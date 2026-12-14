@@ -1158,7 +1158,7 @@ SystemMessage types: string | string[] | CoreSystemMessage | CoreSystemMessage[]
     isOptional: true,
     defaultValue: 'false',
     description:
-      "**Experimental.** Lets runs predict the user's next message once they end, for a chat composer to offer. Requires `memory`. A run asks with the [`promptSuggestion`](/reference/streaming/agents/stream) option. Pass `true` for the defaults, or an object to set the model, instructions, provider options, and limits. Studio shows the prediction in the composer. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
+      "**Experimental.** Lets runs predict the user's next message once they end, for a chat composer to offer. Requires `memory`. A run asks with the [`promptSuggestion`](/reference/streaming/agents/stream) option, or every run asks when `defaultOptions` sets it. Pass `true` for the defaults, or an object to set the model, instructions, provider options, and limits. Studio shows the prediction in the composer. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
     properties: [
       {
         type: 'PromptSuggestionsConfig',

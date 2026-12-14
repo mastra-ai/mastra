@@ -1542,6 +1542,82 @@ describe('Agent Routes Authorization', () => {
     });
   });
 
+  // Each suggestion is a paid model call, so only server code decides whether a run makes one.
+  describe('a client asking for a prompt suggestion', () => {
+    it('is ignored on generate, stream and stream-until-idle', async () => {
+      const captured: any[] = [];
+      const capture = async (_messages: unknown, options: unknown) => {
+        captured.push(options);
+        return { text: 'ok', toUIMessageStreamResponse: () => new Response(), fullStream: new ReadableStream() } as any;
+      };
+      vi.spyOn(mockAgent, 'generate').mockImplementation(capture);
+      vi.spyOn(mockAgent, 'stream').mockImplementation(capture);
+      vi.spyOn(mockAgent, 'streamUntilIdle').mockImplementation(capture);
+
+      for (const route of [GENERATE_AGENT_ROUTE, STREAM_GENERATE_ROUTE, STREAM_UNTIL_IDLE_GENERATE_ROUTE]) {
+        await (route.handler as any)({
+          mastra,
+          agentId: 'test-agent',
+          requestContext: new RequestContext(),
+          abortSignal: new AbortController().signal,
+          messages: [{ role: 'user', content: 'test' }],
+          promptSuggestion: true,
+        }).catch(() => undefined);
+      }
+
+      expect(captured).toHaveLength(3);
+      for (const options of captured) expect(options).not.toHaveProperty('promptSuggestion');
+    });
+
+    it('is ignored in the stream options of signal, message and tool approval routes', async () => {
+      const targets: any[] = [];
+      const capture = vi.fn((_input, target) => {
+        targets.push(target.ifIdle.streamOptions);
+        return { accepted: Promise.resolve({ action: 'deliver', runId: 'run-id' }), signal: { id: 'signal-id' } };
+      });
+      (mockAgent as any).sendSignal = capture;
+      (mockAgent as any).sendMessage = capture;
+      (mockAgent as any).sendToolApproval = vi.fn(async params => {
+        targets.push(params.streamOptions);
+        return { accepted: true, runId: 'run-123', toolCallId: params.toolCallId };
+      });
+      const ifIdle = { streamOptions: { promptSuggestion: true } };
+
+      await (SEND_AGENT_SIGNAL_ROUTE.handler as any)({
+        mastra,
+        agentId: 'test-agent',
+        requestContext: new RequestContext(),
+        signal: { type: 'user-message', contents: 'hello' },
+        resourceId: 'user-a',
+        threadId: 'thread-a',
+        ifIdle,
+      });
+      await (SEND_AGENT_MESSAGE_ROUTE.handler as any)({
+        mastra,
+        agentId: 'test-agent',
+        requestContext: new RequestContext(),
+        message: { contents: 'hello' },
+        resourceId: 'user-a',
+        threadId: 'thread-a',
+        ifIdle,
+      });
+      await (SEND_TOOL_APPROVAL_ROUTE.handler as any)({
+        mastra,
+        agentId: 'test-agent',
+        requestContext: new RequestContext(),
+        abortSignal: new AbortController().signal,
+        resourceId: 'resource-123',
+        threadId: 'thread-123',
+        toolCallId: 'tool-call-123',
+        approved: true,
+        streamOptions: { promptSuggestion: true },
+      });
+
+      expect(targets).toHaveLength(3);
+      for (const streamOptions of targets) expect(streamOptions).not.toHaveProperty('promptSuggestion');
+    });
+  });
+
   describe('well-formed agent memory IDs (#31726)', () => {
     const loneHigh = String.fromCharCode(0xd83d);
     const loneLow = String.fromCharCode(0xde00);

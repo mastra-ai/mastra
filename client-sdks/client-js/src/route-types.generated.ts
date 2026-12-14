@@ -380,7 +380,6 @@ type InputShared_Type_8 = {
     | undefined;
   versions?: InputShared_Type_1 | undefined;
   maxSteps?: number | undefined;
-  promptSuggestion?: boolean | undefined;
   stopWhen?: unknown | undefined;
   model?: string | undefined;
   providerOptions?:
@@ -5369,7 +5368,6 @@ export type PostAgentsAgentIdGenerate_Body = {
     | undefined;
   versions?: InputShared_Type_1 | undefined;
   maxSteps?: number | undefined;
-  promptSuggestion?: boolean | undefined;
   stopWhen?: unknown | undefined;
   model?: string | undefined;
   providerOptions?:
@@ -5528,7 +5526,6 @@ export type PostAgentsAgentIdStreamUntilIdle_Body = {
     | undefined;
   versions?: InputShared_Type_1 | undefined;
   maxSteps?: number | undefined;
-  promptSuggestion?: boolean | undefined;
   stopWhen?: unknown | undefined;
   model?: string | undefined;
   providerOptions?:
@@ -6403,7 +6400,6 @@ export type PostAgentsAgentIdResumeStream_Body = {
     | undefined;
   versions?: InputShared_Type_1 | undefined;
   maxSteps?: number | undefined;
-  promptSuggestion?: boolean | undefined;
   stopWhen?: unknown | undefined;
   model?: string | undefined;
   providerOptions?:
@@ -6695,7 +6691,6 @@ export type PostAgentsAgentIdResumeStreamUntilIdle_Body = {
     | undefined;
   versions?: InputShared_Type_1 | undefined;
   maxSteps?: number | undefined;
-  promptSuggestion?: boolean | undefined;
   stopWhen?: unknown | undefined;
   model?: string | undefined;
   providerOptions?:
@@ -15701,7 +15696,6 @@ export type PostAgentsAgentIdGenerateLegacy_Body = {
     | undefined;
   versions?: InputShared_Type_1 | undefined;
   maxSteps?: number | undefined;
-  promptSuggestion?: boolean | undefined;
   stopWhen?: unknown | undefined;
   model?: string | undefined;
   providerOptions?:

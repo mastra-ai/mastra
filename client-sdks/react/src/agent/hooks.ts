@@ -193,7 +193,6 @@ type SignalContinuationOptions = {
   providerOptions?: ModelSettings['providerOptions'];
   requireToolApproval?: boolean;
   tracingOptions?: TracingOptions;
-  promptSuggestion?: boolean;
 };
 
 type ActiveContinuation = {
@@ -236,9 +235,9 @@ export interface MastraChatProps {
    */
   newThread?: boolean;
   /**
-   * Ask each run to predict the user's next message once it ends. The agent decides whether it can; a prediction
-   * arrives on the thread subscription and shows as `promptSuggestion`. Needs `enableThreadSignals`: the legacy
-   * stream route has no subscription to receive it, so its runs don't ask.
+   * Show the user's likely next message as `promptSuggestion`. The server decides whether a run makes one, through
+   * the agent's `promptSuggestions` option. A suggestion arrives on the thread subscription, so it needs
+   * `enableThreadSignals`.
    */
   promptSuggestions?: boolean;
   /** The suggestion saved on the thread (`thread.metadata.mastra.promptSuggestion`), shown on load. */
@@ -1221,7 +1220,6 @@ export const useChat = ({
       providerOptions,
       requireToolApproval,
       tracingOptions,
-      ...(promptSuggestions ? { promptSuggestion: true } : {}),
     };
     _activeContinuation.current = {
       model,
@@ -1587,17 +1585,6 @@ export const useChat = ({
     return cancellation;
   };
 
-  // The resumed run takes its options from the approval, not from the send that started it.
-  const approvalStreamOptions = ({ model }: ActiveContinuation) =>
-    model !== undefined || promptSuggestions
-      ? {
-          streamOptions: {
-            ...(model !== undefined ? { model } : {}),
-            ...(promptSuggestions ? { promptSuggestion: true } : {}),
-          },
-        }
-      : {};
-
   const approveToolCall = async (toolCallId: string, resumeData?: unknown) => {
     const onChunk = _onChunk.current;
     const currentRunId = _currentRunId.current;
@@ -1617,7 +1604,7 @@ export const useChat = ({
           threadId,
           toolCallId,
           approved: true,
-          ...approvalStreamOptions(continuation),
+          ...(continuation.model !== undefined ? { streamOptions: { model: continuation.model } } : {}),
           ...(resumeData !== undefined ? { resumeData } : {}),
           requestContext: continuation.requestContext,
         });
@@ -1687,7 +1674,7 @@ export const useChat = ({
           threadId,
           toolCallId,
           approved: false,
-          ...approvalStreamOptions(continuation),
+          ...(continuation.model !== undefined ? { streamOptions: { model: continuation.model } } : {}),
           requestContext: continuation.requestContext,
         });
         liveRunId.current ??= currentRunId;

@@ -33,10 +33,11 @@ export const supportAgent = new Agent({
   model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
   memory: new Memory(),
   promptSuggestions: true,
+  defaultOptions: { promptSuggestion: true },
 })
 ```
 
-Open the agent in [Studio](/docs/studio/overview) and send a message. Shortly after the reply ends, the composer shows the predicted next message as its placeholder. Press <kbd>Tab</kbd> to put it in the composer, then edit it or send it. Typing anything else replaces it.
+`promptSuggestions` says the agent can suggest, and `defaultOptions.promptSuggestion` makes every run ask for a suggestion. Open the agent in [Studio](/docs/studio/overview) and send a message. Shortly after the reply ends, the composer shows the predicted next message as its placeholder. Press <kbd>Tab</kbd> to put it in the composer, then edit it or send it. Typing anything else replaces it.
 
 ## Choose the model
 
@@ -101,9 +102,13 @@ const suggestion = getThreadPromptSuggestion(thread?.metadata) // { text, afterM
 
 A run that doesn't set `promptSuggestion`, or an agent without `promptSuggestions`, makes no model call.
 
+### Over HTTP
+
+Each suggestion is a model call you pay for, so your server code decides which runs make one. The agent routes of `@mastra/server` drop a `promptSuggestion` sent by a client, in the request body and in `streamOptions`. To give HTTP clients suggestions, set `promptSuggestion` in the agent's `defaultOptions`, as in [Turn on prompt suggestions](#turn-on-prompt-suggestions). `defaultOptions` can be a function of the request context, so you can ask only for some users or channels.
+
 ### In React
 
-`useChat()` from `@mastra/react/chat` asks each run for a suggestion when you pass `promptSuggestions: true`, and returns the one to show as `promptSuggestion`. Suggestions arrive on the thread subscription, so they need `enableThreadSignals`. Pass the suggestion saved on the thread as `initialPromptSuggestion` to offer it when the conversation opens:
+`useChat()` from `@mastra/react/chat` returns the suggestion to show as `promptSuggestion` when you pass `promptSuggestions: true`. It never asks a run for one: the agent's `defaultOptions` decide that on the server. Suggestions arrive on the thread subscription, so they need `enableThreadSignals`. Pass the suggestion saved on the thread as `initialPromptSuggestion` to offer it when the conversation opens:
 
 ```tsx title="src/components/chat.tsx"
 import { useState } from 'react'

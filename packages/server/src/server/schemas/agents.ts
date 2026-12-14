@@ -448,8 +448,6 @@ export const agentExecutionBodySchema = z
 
     // Execution Control
     maxSteps: z.number().optional(),
-    // Asks the agent to suggest the user's next message after the run. Ignored without `promptSuggestions`.
-    promptSuggestion: z.boolean().optional(),
     // Stop conditions are functions and cannot be validated by zod.
     stopWhen: typedPermissive<StopConditionArg | StopConditionArg[]>(z.unknown()).optional(),
 

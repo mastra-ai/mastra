@@ -488,6 +488,48 @@ describe('prompt suggestions after a run', () => {
     );
   });
 
+  // HTTP routes drop a client's `promptSuggestion`, so server code turns suggestions on through defaults.
+  it.each(['agent', 'durable', 'evented'] as const)(
+    'suggests after a %s run when the agent asks by default',
+    async engine => {
+      const suggestion = slowSuggestionModel();
+      suggestion.release();
+      const memory = new MockMemory();
+      const pubsub = new EventEmitterPubSub();
+      const agent = new Agent({
+        id: `planner-defaults-${engine}`,
+        name: 'Planner',
+        instructions: 'You plan trips.',
+        model: textModel(QUESTION),
+        memory,
+        pubsub,
+        promptSuggestions: { model: suggestion.model },
+        defaultOptions: { promptSuggestion: true },
+      });
+      const runner =
+        engine === 'agent'
+          ? agent
+          : engine === 'evented'
+            ? createEventedAgent({ agent, pubsub })
+            : createDurableAgent({ agent, pubsub });
+      new Mastra({ agents: { planner: runner }, storage: memory.storage, pubsub, logger: false });
+      const threadId = `defaults-${engine}`;
+      const onPromptSuggestion = vi.fn();
+
+      const result = await runner.stream('Plan a weekend in Lisbon.', {
+        memory: { thread: threadId, resource: RESOURCE, onPromptSuggestion },
+      });
+      for await (const _ of result.fullStream) {
+        // drain
+      }
+      if ('cleanup' in result) result.cleanup();
+
+      await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalled());
+      const afterMessageId = await lastAssistantMessageId(memory, threadId);
+      expect(onPromptSuggestion).toHaveBeenCalledWith({ text: 'The 3-day one', afterMessageId });
+    },
+  );
+
   describe.each(['durable', 'evented'] as const)('a %s agent', engine => {
     function setupDurable() {
       const suggestion = slowSuggestionModel();

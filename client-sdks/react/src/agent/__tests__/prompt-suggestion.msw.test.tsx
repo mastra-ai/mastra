@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { SendAgentMessageParams, StreamParams } from '@mastra/client-js';
+import type { SendAgentMessageParams } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { act, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -80,7 +80,8 @@ const renderChat = (props: Partial<MastraChatProps> = {}) =>
 
 describe('useChat prompt suggestions', () => {
   describe('asking for a suggestion', () => {
-    it('asks the run for a suggestion when suggestions are on', async () => {
+    // A suggestion is a paid model call, so the server decides it. The chat only shows what arrives.
+    it('never asks the run for one when suggestions are on', async () => {
       const { sent } = threadRoutes();
       const { result } = renderChat();
 
@@ -88,44 +89,11 @@ describe('useChat prompt suggestions', () => {
         await result.current.sendMessage({ message: 'Museums', threadId: 'thread-1' });
       });
 
-      expect(sent[0]?.ifIdle?.streamOptions).toMatchObject({ promptSuggestion: true });
-    });
-
-    it('does not ask when suggestions are off', async () => {
-      const { sent } = threadRoutes();
-      const { result } = renderChat({ promptSuggestions: false });
-
-      await act(async () => {
-        await result.current.sendMessage({ message: 'Museums', threadId: 'thread-1' });
-      });
-
+      expect(sent).toHaveLength(1);
       expect(sent[0]?.ifIdle?.streamOptions).not.toHaveProperty('promptSuggestion');
     });
 
-    it('does not ask on the legacy stream route, which has no subscription to receive it', async () => {
-      const bodies: StreamParams[] = [];
-      server.use(
-        http.post<never, StreamParams>(`${TEST_BASE_URL}/api/agents/agent-1/stream`, async ({ request }) => {
-          bodies.push(await request.json());
-          return new HttpResponse('data: {"type":"finish","payload":{}}\n\n', {
-            headers: { 'content-type': 'text/event-stream' },
-          });
-        }),
-      );
-      const { result } = renderChat({ enableThreadSignals: false });
-
-      await act(async () => {
-        await result.current.sendMessage({ message: 'Museums', threadId: 'thread-1' });
-      });
-
-      expect(bodies).toHaveLength(1);
-      expect(bodies[0]).not.toHaveProperty('promptSuggestion');
-    });
-  });
-
-  describe('asking again when a tool approval resumes the run', () => {
-    /** A run waiting on a tool approval, plus the bodies of the approvals sent for it. */
-    const runAwaitingApproval = async (props: Partial<MastraChatProps> = {}) => {
+    it.each(['approveToolCall', 'declineToolCall'] as const)('never asks for one on %s', async decide => {
       threadRoutes();
       const approvals: ToolApprovalBody[] = [];
       server.use(
@@ -137,28 +105,13 @@ describe('useChat prompt suggestions', () => {
           },
         ),
       );
-      const chat = renderChat(props);
+      const { result } = renderChat();
       await act(async () => {
-        await chat.result.current.sendMessage({ message: 'Book the museum tour', threadId: 'thread-1' });
+        await result.current.sendMessage({ message: 'Book the museum tour', threadId: 'thread-1' });
       });
-      return { ...chat, approvals };
-    };
-
-    it.each(['approveToolCall', 'declineToolCall'] as const)('asks for a suggestion on %s', async decide => {
-      const { result, approvals } = await runAwaitingApproval();
 
       await act(async () => {
         await result.current[decide]('call-1');
-      });
-
-      expect(approvals[0]?.streamOptions).toMatchObject({ promptSuggestion: true });
-    });
-
-    it('does not ask when suggestions are off', async () => {
-      const { result, approvals } = await runAwaitingApproval({ promptSuggestions: false });
-
-      await act(async () => {
-        await result.current.approveToolCall('call-1');
       });
 
       expect(approvals).toHaveLength(1);

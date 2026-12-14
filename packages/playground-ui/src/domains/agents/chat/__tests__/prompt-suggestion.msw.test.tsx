@@ -177,7 +177,7 @@ describe('the Studio composer', () => {
   });
 
   describe('sending', () => {
-    it('asks the run for a suggestion and drops the offered one', async () => {
+    it('drops the offered suggestion without asking the run for one', async () => {
       const user = userEvent.setup();
       const { sent } = servePlanner({ saved: { text: SAVED, afterMessageId: 'reply-1' } });
       const input = await renderPlanner();
@@ -186,11 +186,11 @@ describe('the Studio composer', () => {
       await user.type(input, 'Three{Enter}');
 
       await waitFor(() => expect(sent).toHaveLength(1), TURN);
-      expect(sent[0]?.ifIdle?.streamOptions).toMatchObject({ promptSuggestion: true });
+      expect(sent[0]?.ifIdle?.streamOptions).not.toHaveProperty('promptSuggestion');
       expect(placeholderOf(input)).not.toBe(SAVED);
     });
 
-    it('asks for nothing when the agent does not suggest prompts', async () => {
+    it('reads no saved suggestion when the agent does not suggest prompts', async () => {
       const user = userEvent.setup();
       const { sent, threadReads } = servePlanner({ saved: { text: SAVED, afterMessageId: 'reply-1' } });
       const input = await renderPlanner({ promptSuggestions: false });

@@ -369,7 +369,7 @@ const result = await agent.generate('message for agent')
             isOptional: true,
             defaultValue: 'false',
             description:
-              "**Experimental.** Predict the user's next message once the run ends, save it on the memory thread, and push it to [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) subscribers. The prediction runs in the background and never delays the result. Ignored unless the agent sets [`promptSuggestions`](/docs/agents/prompt-suggestions) and the run uses memory.",
+              "**Experimental.** Predict the user's next message once the run ends, save it on the memory thread, and push it to [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) subscribers. The prediction runs in the background and never delays the result. Ignored unless the agent sets [`promptSuggestions`](/docs/agents/prompt-suggestions) and the run uses memory. The `@mastra/server` agent routes drop it from client requests, so set it in `defaultOptions` to ask on HTTP runs.",
           },
           {
             name: 'autoResumeSuspendedTools',
