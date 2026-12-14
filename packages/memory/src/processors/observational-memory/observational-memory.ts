@@ -4786,20 +4786,22 @@ ${formattedMessages}
         return { reflected: false, record: latestRecord, usage: reflectResult.usage };
       }
 
-      if (thread && reflectResult.extractedValues) {
+      if (reflectResult.extractedValues) {
         const metadataUpdate = buildThreadMetadataFromExtractedValues(
           this.reflectionConfig.extractors,
           reflectResult.extractedValues,
         );
-        const newMetadata = setThreadOMMetadata(thread.metadata, {
-          currentTask: metadataUpdate.currentTask ?? previousOmMetadata?.currentTask,
-          suggestedResponse: metadataUpdate.suggestedResponse ?? previousOmMetadata?.suggestedResponse,
-          threadTitle: metadataUpdate.threadTitle ?? previousOmMetadata?.threadTitle,
-          extracted: { ...(previousOmMetadata?.extracted ?? {}), ...(metadataUpdate.extracted ?? {}) },
-        });
-        await this.storage.patchThread({
+        await this.storage.updateThreadMetadata({
           id: threadId,
-          metadata: newMetadata,
+          update: freshThread => {
+            const freshOmMetadata = getThreadOMMetadata(freshThread.metadata);
+            return setThreadOMMetadata(freshThread.metadata, {
+              currentTask: metadataUpdate.currentTask ?? freshOmMetadata?.currentTask,
+              suggestedResponse: metadataUpdate.suggestedResponse ?? freshOmMetadata?.suggestedResponse,
+              threadTitle: metadataUpdate.threadTitle ?? freshOmMetadata?.threadTitle,
+              extracted: { ...(freshOmMetadata?.extracted ?? {}), ...(metadataUpdate.extracted ?? {}) },
+            });
+          },
         });
       }
 
