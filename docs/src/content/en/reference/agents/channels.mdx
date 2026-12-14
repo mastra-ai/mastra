@@ -264,9 +264,9 @@ const agent = new Agent({
     name: 'toolApprovers',
     type: "'requester' | 'anyone'",
     isOptional: true,
-    defaultValue: "'requester'",
+    defaultValue: "'anyone'",
     description:
-      "Who may approve or deny a pending tool call in this adapter's channel, or select the buttons of a [paused tool card](#paused-tool-cards). By default, only the user who triggered the call can respond when their identity was recorded; runs without a recorded requester (such as scheduled runs) may allow another channel member to respond. Set `'anyone'` to allow another channel member to respond even when a requester was recorded. Pending-approval and thread-mapping checks still apply.",
+      "Who may approve or deny a pending tool call in this adapter's channel, or select the buttons of a [paused tool card](#paused-tool-cards). By default, anyone who can see the card can respond. Set `'requester'` to let only the user who triggered the call respond when their identity was recorded; runs without a recorded requester (such as scheduled runs) still allow another channel member to answer an approval, but a paused tool card refuses every selection. Pending-approval and thread-mapping checks always apply.",
   },
   {
     name: 'typingStatus',
@@ -477,7 +477,7 @@ Only buttons on the card the call is paused on resume it. Each `toolResumeButton
 
 Mastra checks selections on an `Agent` only when its workflow storage supports concurrent updates, which stops two instances from resuming the same paused call. If the storage lacks that support, Mastra refuses each selection, keeps the card's buttons, and posts the error in the thread. Durable and evented agents work with any storage.
 
-The same users who may answer an approval card may answer a paused tool card: by default the user who triggered the run, or any member with [`toolApprovers: 'anyone'`](#per-adapter-options). The default `onAction` handler routes the button actions. If you provide your own `onAction`, call `defaultHandler()` for actions you don't handle.
+The same users who may answer an approval card may answer a paused tool card: by default anyone who can see the card, or only the user who triggered the run with [`toolApprovers: 'requester'`](#per-adapter-options). The default `onAction` handler routes the button actions. If you provide your own `onAction`, call `defaultHandler()` for actions you don't handle.
 
 ### `toolResumeButton()`
 
