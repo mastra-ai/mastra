@@ -1,7 +1,7 @@
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { expect, it } from 'vitest';
 import { Agent } from '../agent';
-import { defaultRouter, Group } from '../group';
+import { Group, GroupManager, maxTurns, routers, textIncludes } from '../group';
 import type { Router } from '../group';
 import { InMemoryStore } from '../storage/mock';
 
@@ -30,7 +30,7 @@ it('lets a group router decide who answers, in branches and after reload', async
   // Every human post goes to the lead; the lead hands off by mention as usual.
   const router: Router = input => {
     seen.push(`${input.message.sender}:${[...input.spoke].join(',')}`);
-    return input.message.role === 'human' ? ['lead'] : defaultRouter(input);
+    return input.message.role === 'human' ? ['lead'] : undefined;
   };
   const location = { storage: new InMemoryStore(), resourceId: 'team' };
   const group = new Group(
@@ -61,4 +61,60 @@ it('drops unknown handles and the sender from routes', async () => {
   const room = await group.createConversation();
   const messages = await room.send({ sender: 'abhi', content: 'hi' });
   expect(messages.map(m => m.sender)).toEqual(['abhi', 'solo']);
+});
+
+it('rotates human posts through speakers with roundRobin', async () => {
+  const group = new Group({
+    participants: { a: agent('a', 'A here, @b?'), b: agent('b', 'B here.'), c: agent('c', 'C here.') },
+    router: routers.roundRobin(['a', 'b']),
+  });
+  const room = await group.createConversation();
+  const senders = [];
+  for (let i = 0; i < 3; i++) senders.push((await room.send({ sender: 'abhi', content: 'next' }))[1]!.sender);
+  // Agent replies don't hand off, so a's @b is ignored and c is never in the rotation.
+  expect(senders).toEqual(['a', 'b', 'a']);
+  expect(room.messages).toHaveLength(6);
+});
+
+it('runs a sequence and lets stopWhen cut it short', async () => {
+  const group = new Group({
+    participants: { draft: agent('draft', 'v1'), edit: agent('edit', 'v2 DONE'), ship: agent('ship', 'shipped') },
+    router: { type: 'sequence', order: ['draft', 'edit', 'ship'] },
+  });
+  const room = await group.createConversation();
+  expect((await room.send({ sender: 'abhi', content: 'go' })).map(m => m.sender)).toEqual([
+    'abhi',
+    'draft',
+    'edit',
+    'ship',
+  ]);
+  const stopped = await room.send({ sender: 'abhi', content: 'again', stopWhen: textIncludes('DONE') });
+  expect(stopped.map(m => m.sender)).toEqual(['abhi', 'draft', 'edit']);
+  const one = await room.send({ sender: 'abhi', content: 'once', stopWhen: maxTurns(1) });
+  expect(one.map(m => m.sender)).toEqual(['abhi', 'draft']);
+});
+
+it('stores router specs with dynamic groups', async () => {
+  const agents = { a: agent('a', 'A.'), b: agent('b', 'B.') };
+  const manager = new GroupManager(
+    () => storage,
+    async id => agents[id as 'a' | 'b'],
+  );
+  const storage = new InMemoryStore();
+  const created = await manager.create({
+    resourceId: 'team',
+    name: 'Pair',
+    participants: { a: { id: 'a' }, b: { id: 'b' } },
+    router: { type: 'roundRobin' },
+  });
+  expect((await manager.describe(created.id, { resourceId: 'team' })).router).toEqual({ type: 'roundRobin' });
+
+  const group = await manager.get(created.id, { resourceId: 'team' });
+  expect(group.routerSpec).toEqual({ type: 'roundRobin' });
+  const room = await group.createConversation();
+  await room.send({ sender: 'abhi', content: '@b first' });
+  const second = await room.send({ sender: 'abhi', content: '@b second' });
+  // roundRobin ignores mentions: the first post went to a, the second to b.
+  expect(room.messages.filter(m => m.role === 'agent').map(m => m.sender)).toEqual(['a', 'b']);
+  expect(second[1]!.sender).toBe('b');
 });

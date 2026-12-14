@@ -3,9 +3,11 @@ import type { Agent } from '../agent';
 import type { StorageThreadType } from '../memory/types';
 import type { MastraCompositeStore } from '../storage/base';
 import { Group } from './group';
+import { routerSpecSchema } from './routing';
+import type { RouterSpec } from './routing';
 import { stores } from './storage';
 import type { Location } from './storage';
-type Roster = Record<string, { id: string; participation?: 'mention' | 'observe' }>;
+type Roster = Record<string, { id: string; participation?: 'mention' | 'observe' | 'always' }>;
 export class GroupManager {
   constructor(
     private storage: () => MastraCompositeStore | undefined,
@@ -16,7 +18,7 @@ export class GroupManager {
     if (!storage || !resourceId.trim()) throw new Error('Groups require storage and a resourceId');
     return { storage, resourceId };
   }
-  async #resolve(location: Location, id: string, name: string, roster: Roster) {
+  async #resolve(location: Location, id: string, name: string, roster: Roster, router?: RouterSpec) {
     const participants = Object.fromEntries(
       await Promise.all(
         Object.entries(roster).map(
@@ -25,11 +27,21 @@ export class GroupManager {
         ),
       ),
     );
-    return new Group({ id, name, participants }, { ...location, resolveAgent: this.resolveAgent });
+    return new Group({ id, name, participants, router }, { ...location, resolveAgent: this.resolveAgent });
   }
-  async create({ resourceId, name, participants }: { resourceId: string; name: string; participants: Roster }) {
+  async create({
+    resourceId,
+    name,
+    participants,
+    router,
+  }: {
+    resourceId: string;
+    name: string;
+    participants: Roster;
+    router?: RouterSpec;
+  }) {
     const location = this.#location(resourceId);
-    const group = await this.#resolve(location, crypto.randomUUID(), name, participants);
+    const group = await this.#resolve(location, crypto.randomUUID(), name, participants, router);
     const { memory } = await stores(location);
     const now = new Date();
     await memory.saveThread({
@@ -39,7 +51,7 @@ export class GroupManager {
         title: name,
         createdAt: now,
         updatedAt: now,
-        metadata: { kind: 'group', participants },
+        metadata: { kind: 'group', participants, ...(router && { router }) },
       },
     });
     return group;
@@ -51,7 +63,8 @@ export class GroupManager {
     if (!thread || thread.resourceId !== resourceId || thread.metadata?.kind !== 'group')
       throw new Error('Group not found');
     const participants = rosterSchema.parse(thread.metadata.participants);
-    return this.#resolve(location, id, thread.title ?? id, participants);
+    const router = thread.metadata.router ? routerSpecSchema.parse(thread.metadata.router) : undefined;
+    return this.#resolve(location, id, thread.title ?? id, participants, router);
   }
   async list({ resourceId }: { resourceId: string }) {
     const { memory } = await stores(this.#location(resourceId));
@@ -78,11 +91,12 @@ function summarize(thread: StorageThreadType) {
     id: thread.id,
     name: thread.title ?? thread.id,
     participants: rosterSchema.parse(thread.metadata?.participants ?? {}),
+    ...(thread.metadata?.router ? { router: routerSpecSchema.parse(thread.metadata.router) } : {}),
     createdAt: new Date(thread.createdAt),
     updatedAt: new Date(thread.updatedAt),
   };
 }
 const rosterSchema = z.record(
   z.string().regex(/^[a-z][a-z0-9_-]*$/),
-  z.object({ id: z.string().min(1), participation: z.enum(['mention', 'observe']).optional() }),
+  z.object({ id: z.string().min(1), participation: z.enum(['mention', 'observe', 'always']).optional() }),
 );

@@ -2,16 +2,17 @@ import type { Agent } from '../agent';
 import { getOrCreateSpan, SpanType } from '../observability';
 import { deliver, persist } from './delivery';
 import { ConversationEvents } from './events';
-import { defaultRouter } from './participation';
-import type { Router } from './participation';
+import { maxTurns, routers } from './routing';
+import type { RouteInput, Router, StopCondition } from './routing';
 import { stores } from './storage';
 import type { Stores, Location } from './storage';
 import { TaskBoard } from './tasks';
 import type { ConversationTask, TaskChange } from './tasks';
 import { actions } from './tools';
 import type { Action, Agents, Config, ConversationMessage, Link, Participation, State, Turn } from './types';
-type PostOptions = { sender: string; content: string; maxTurns?: number } & Omit<Turn, 'remaining'>;
-type Exchange = Turn & { messages: ConversationMessage[] };
+type PostOptions = { sender: string; content: string; stopWhen?: StopCondition | StopCondition[] } & Turn;
+type Exchange = Turn & { messages: ConversationMessage[]; turns: number; stopWhen: StopCondition[] };
+const list = (stop?: StopCondition | StopCondition[]) => (stop === undefined ? undefined : [stop].flat());
 /** Experimental. The host authorizes membership changes and authenticates human senders. Use one writer per room. */
 export class Conversation {
   readonly id: string;
@@ -27,7 +28,8 @@ export class Conversation {
   #participants = new Map<string, Promise<void>>();
   #lastTime = 0;
   #policies = new Map<string, Participation>();
-  #router: Router = defaultRouter;
+  #router: Router = routers.mentions();
+  #stopWhen: StopCondition[] = [maxTurns(8)];
   #resolved = false;
   #children: Conversation[] = [];
   #owner?: Conversation;
@@ -66,10 +68,12 @@ export class Conversation {
     resourceId,
     title,
     router,
+    stopWhen,
   }: { id?: string; title?: string } & Config & (Location | { storage?: undefined; resourceId?: undefined })) {
     this.id = id;
     this.#groupId = groupId;
     if (router) this.#router = router;
+    this.#stopWhen = list(stopWhen) ?? this.#stopWhen;
     for (const [handle, entry] of Object.entries(participants)) {
       const { agent, participation } = 'agent' in entry ? entry : { agent: entry, participation: undefined };
       this.#validate(handle);
@@ -89,6 +93,7 @@ export class Conversation {
       agents: options.agents,
       participants: options.participants,
       router: options.router,
+      stopWhen: options.stopWhen,
     });
     room.#groupId = options.groupId;
     await room.#persist(await stores(options), options.title);
@@ -122,7 +127,7 @@ export class Conversation {
 
   static async load(options: Location & Config & { id: string }) {
     const db = await stores(options);
-    const room = new Conversation({ id: options.id, agents: {}, router: options.router });
+    const room = new Conversation({ id: options.id, agents: {}, router: options.router, stopWhen: options.stopWhen });
     room.#stores = db;
     const seen = new Set<string>();
     let threadId = room.id;
@@ -284,6 +289,7 @@ export class Conversation {
     const child = new Conversation({ id: crypto.randomUUID(), agents });
     child.#owner = this;
     child.#router = this.#router;
+    child.#stopWhen = this.#stopWhen;
     for (const handle of members) child.#policies.set(handle, this.participation(handle));
     child.#groupId = this.#groupId;
     child.#parent = Object.freeze({ threadId: this.id, messageId });
@@ -452,10 +458,9 @@ export class Conversation {
   }
 
   /** Resolves after storage accepts the post. Keep the same room instance for live subscriptions. */
-  async post({ sender, content, maxTurns = 8, ...callbacks }: PostOptions) {
+  async post({ sender, content, stopWhen, ...callbacks }: PostOptions) {
     await this.#ready;
     if (this.#resolved) throw new Error('Conversation resolved');
-    if (!Number.isSafeInteger(maxTurns) || maxTurns < 0) throw new Error('Invalid turn limit');
     if (!sender.trim() || !content.trim()) throw new Error('Sender and content are required');
     callbacks.signal?.throwIfAborted();
     const message = await this.#append('human', sender, content);
@@ -474,7 +479,8 @@ export class Conversation {
     const turn = {
       ...callbacks,
       tracingContext: span ? { currentSpan: span } : callbacks.tracingContext,
-      remaining: maxTurns,
+      turns: 0,
+      stopWhen: list(stopWhen) ?? this.#stopWhen,
       signal,
       messages: [message],
     };
@@ -487,15 +493,22 @@ export class Conversation {
     return { message, done, cancel: () => controller.abort() };
   }
 
+  async #stopped(turn: Exchange) {
+    for (const stop of turn.stopWhen) if (await stop({ turns: turn.turns, messages: turn.messages })) return true;
+    return false;
+  }
+
   async #route(message: ConversationMessage, spoke: ReadonlySet<string>) {
     const members = this.members;
-    const handles = await this.#router({
+    const input: RouteInput = {
       message,
       members,
       transcript: [...this.#context, ...this.#messages.filter(m => m.id !== message.id)],
       spoke,
       participation: handle => this.participation(handle),
-    });
+    };
+    const routed = await this.#router(input);
+    const handles = routed === undefined ? await routers.mentions()(input) : [routed].flat();
     return [...new Set(handles)].filter(
       h => members.includes(h) && !(message.role === 'agent' && h === message.sender),
     );
@@ -505,7 +518,8 @@ export class Conversation {
     const checked = new Set<string>();
     // A plain @mention hands the turn over once; otherwise two agents thank each other until the turn limit.
     const spoke = new Set<string>();
-    while (turn.remaining > 0) {
+    while (true) {
+      if (await this.#stopped(turn)) return;
       turn.signal?.throwIfAborted();
       if (this.#resolved) return;
       const requested = queue.shift();
@@ -530,7 +544,7 @@ export class Conversation {
       if (!handle) return;
       const agent = this.#agents.get(handle);
       if (!agent) continue;
-      turn.remaining--;
+      turn.turns++;
       const selected: Action[] = [];
       const assigned: ConversationTask[] = [];
       const completed: string[] = [];

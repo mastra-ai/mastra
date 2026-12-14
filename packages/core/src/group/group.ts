@@ -2,7 +2,8 @@ import type { Agent } from '../agent';
 import { GroupChannels } from './channels';
 import type { GroupChannelsConfig } from './channels';
 import { Conversation } from './conversation';
-import type { Router } from './participation';
+import { routers } from './routing';
+import type { Router, RouterSpec, StopCondition } from './routing';
 import { stores } from './storage';
 import type { Location } from './storage';
 import type { Participants } from './types';
@@ -12,6 +13,9 @@ export class Group {
   #channels?: GroupChannels;
   #participants: Participants;
   #router?: Router;
+  #stopWhen?: StopCondition | StopCondition[];
+  /** The stored form of the router, when it was given as a spec. */
+  readonly routerSpec?: RouterSpec;
   constructor(
     {
       id,
@@ -19,18 +23,23 @@ export class Group {
       participants,
       channels,
       router,
+      stopWhen,
     }: {
       id?: string;
       name?: string;
       participants: Participants;
       channels?: GroupChannelsConfig | GroupChannels;
-      router?: Router;
+      /** A router function, or a spec such as `{ type: 'roundRobin' }` that can be stored. */
+      router?: Router | RouterSpec;
+      stopWhen?: StopCondition | StopCondition[];
     },
     private readonly location?: Location & { resolveAgent?: (id: string) => Promise<Agent> },
   ) {
     this.id = id ?? crypto.randomUUID();
     this.name = name ?? this.id;
-    this.#router = router;
+    if (typeof router === 'object') this.routerSpec = router;
+    this.#router = typeof router === 'object' ? routers.from(router, location?.resolveAgent) : router;
+    this.#stopWhen = stopWhen;
     this.#channels = channels instanceof GroupChannels || !channels ? channels : new GroupChannels(channels);
     this.#participants = Object.fromEntries(
       Object.entries(participants).map(([key, value]) => [key, 'agent' in value ? { ...value } : value]),
@@ -39,7 +48,14 @@ export class Group {
   }
   scoped(location: Location) {
     return new Group(
-      { id: this.id, name: this.name, participants: this.#participants, channels: this.channels, router: this.#router },
+      {
+        id: this.id,
+        name: this.name,
+        participants: this.#participants,
+        channels: this.channels,
+        router: this.routerSpec ?? this.#router,
+        stopWhen: this.#stopWhen,
+      },
       location,
     );
   }
@@ -76,7 +92,14 @@ export class Group {
     return Object.keys(this.#participants);
   }
   async createConversation({ title, id }: { title?: string; id?: string } = {}) {
-    const config = { participants: this.#participants, router: this.#router, groupId: this.id, title, id };
+    const config = {
+      participants: this.#participants,
+      router: this.#router,
+      stopWhen: this.#stopWhen,
+      groupId: this.id,
+      title,
+      id,
+    };
     return this.location ? Conversation.create({ ...config, ...this.location }) : new Conversation(config);
   }
   async getConversation(id: string) {
@@ -85,6 +108,7 @@ export class Group {
       ...this.location,
       participants: this.#participants,
       router: this.#router,
+      stopWhen: this.#stopWhen,
       id,
     });
     if (room.groupId !== this.id) throw new Error('Conversation not found');

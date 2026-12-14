@@ -6,5 +6,5 @@ export type { ConversationEvent } from './events';
 export type { ConversationTask, TaskChange } from './tasks';
 export { GroupChannels } from './channels';
 export type { GroupChannelsConfig } from './channels';
-export { defaultRouter, mentioned } from './participation';
-export type { Router, RouteInput } from './participation';
+export { routers, routerSpecSchema, mentioned, maxTurns, textIncludes } from './routing';
+export type { Router, RouteInput, RouterSpec, StopCondition, StopState } from './routing';

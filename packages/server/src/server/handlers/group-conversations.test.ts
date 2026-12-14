@@ -156,3 +156,25 @@ it('manages the conversation task board and notifies subscribers', async () => {
     CREATE_GROUP_TASK_ROUTE.handler({ ...params, content: 'Nope', assignee: 'ghost' }),
   ).rejects.toMatchObject({ status: 400 });
 });
+
+it('stores a router spec and rejects orders that name non-members', async () => {
+  const agent = (id: string) => new Agent({ id, name: id, instructions: id, model: createMockModel({ mockText: id }) });
+  const mastra = new Mastra({ storage: new InMemoryStore(), agents: { a: agent('a'), b: agent('b') } });
+  const ctx = createTestServerContext({ mastra });
+  ctx.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'alice');
+  const participants = { a: { id: 'a' }, b: { id: 'b' } };
+  const body = { name: 'Pipeline', participants, router: { type: 'sequence' as const, order: ['a', 'b'] } };
+  expect(
+    CREATE_GROUP_ROUTE.bodySchema!.safeParse({ ...body, router: { type: 'sequence', order: ['a', 'z'] } }).success,
+  ).toBe(false);
+  const group = await CREATE_GROUP_ROUTE.handler({ ...ctx, ...CREATE_GROUP_ROUTE.bodySchema!.parse(body) });
+  expect(group.router).toEqual(body.router);
+  const room = await CREATE_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id });
+  const sent = await SEND_GROUP_MESSAGE_ROUTE.handler({
+    ...ctx,
+    groupId: group.id,
+    conversationId: room.id,
+    content: 'go',
+  });
+  expect(sent.messages.map(m => m.sender)).toEqual(['You', 'a', 'b']);
+});

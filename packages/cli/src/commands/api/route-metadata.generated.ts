@@ -1256,7 +1256,8 @@ export const API_ROUTE_METADATA = {
     "queryParams": [],
     "bodyParams": [
       "name",
-      "participants"
+      "participants",
+      "router"
     ],
     "hasQuery": false,
     "hasBody": true,

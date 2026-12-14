@@ -68,25 +68,58 @@ Each participant has a participation mode:
 
 A message addresses a participant when it contains their `@handle`. Messages from people also address participants named without the `@`. `@everyone`, `@all`, and `@here` address every member. A message that addresses nobody goes to the agent who spoke last, or to the first member that isn't an observer.
 
-Agents can also hand off to each other. When an agent's reply includes an `@handle`, that participant responds next. Each agent answers at most once per message. `send()` accepts `maxTurns` (default `8`) to limit how many agent turns one message can trigger.
+Agents can also hand off to each other. When an agent's reply includes an `@handle`, that participant responds next. Each agent answers at most once per message.
 
 ## Routing
 
-The rules above come from `defaultRouter`. A router decides which members must answer each post. It runs for messages from people and again for each agent reply, so it controls handoffs too. Observers aren't routed: they see every post and decide through their participation mode.
+The rules above come from `routers.mentions()`, the default router. A router decides which members must answer each post. It runs for messages from people and again for each agent reply, so it controls handoffs too. Observers aren't routed: they see every post and decide through their participation mode.
 
-Pass a `router` to replace the rules. This group sends every message from a person to a lead agent, and keeps the default handoffs between agents:
+Pick a built-in router with the `router` option:
+
+- `routers.mentions()`: the default rules above.
+- `routers.roundRobin(order?)`: each message from a person goes to the next speaker in turn. Agent replies don't hand off.
+- `routers.sequence(order)`: each message from a person runs through the members in order, each one answering the previous one.
+- `routers.selector({ agent, instructions? })`: an agent picks who answers each message from a person. Agent replies still hand off through `@mentions`.
 
 ```typescript title="src/mastra/groups/launch-team.ts"
-import { Group, defaultRouter } from '@mastra/core/conversation'
+import { Group, routers } from '@mastra/core/conversation'
 
 export const launchTeam = new Group({
   name: 'Launch team',
-  participants: { lead: leadAgent, scout: scoutAgent, writer: writerAgent },
-  router: input => (input.message.role === 'human' ? ['lead'] : defaultRouter(input)),
+  participants: { draft: writerAgent, edit: editorAgent },
+  router: routers.sequence(['draft', 'edit']),
 })
 ```
 
-The router receives the `message` being routed, the `members`, the `transcript` before that message, the set of agents that already answered (`spoke`), and a `participation(handle)` lookup. Unknown handles and the message's own sender are dropped from the result. Branches inherit the router of their conversation.
+For a custom policy, pass a function. It receives the `message` being routed, the `members`, the `transcript` before that message, the set of agents that already answered (`spoke`), and a `participation(handle)` lookup. Return one handle or a list of handles. Return `undefined` to fall back to the default rules. This group sends every message from a person to a lead agent and keeps the default handoffs between agents:
+
+```typescript title="src/mastra/groups/launch-team.ts"
+export const launchTeam = new Group({
+  name: 'Launch team',
+  participants: { lead: leadAgent, scout: scoutAgent, writer: writerAgent },
+  router: ({ message }) => (message.role === 'human' ? 'lead' : undefined),
+})
+```
+
+Unknown handles and the message's own sender are dropped from the result. Branches inherit the router of their conversation.
+
+Groups created with `mastra.groups.create()` or `POST /groups` are stored, so they take a router spec instead of a function: `{ type: 'mentions' }`, `{ type: 'roundRobin', order? }`, `{ type: 'sequence', order }`, or `{ type: 'selector', agent, instructions? }`, where `agent` is an agent ID.
+
+### Stopping
+
+Routing decides who answers. `stopWhen` decides when the agent turns a message triggered end. By default a message triggers at most 8 agent turns. Pass one condition or a list to the group, or to a single `send()` or `post()`. Any condition that returns `true` stops the turns.
+
+```typescript
+import { maxTurns, textIncludes } from '@mastra/core/conversation'
+
+await room.send({
+  sender: 'abhi',
+  content: 'Draft the launch post',
+  stopWhen: [maxTurns(4), textIncludes('DONE')],
+})
+```
+
+A condition receives the number of agent `turns` taken and the `messages` added for this message so far.
 
 ## Threads
 

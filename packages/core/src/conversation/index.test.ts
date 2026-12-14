@@ -1,6 +1,7 @@
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { expect, it } from 'vitest';
 import { Agent } from '../agent';
+import { maxTurns } from '../group';
 import { InMemoryStore } from '../storage/mock';
 import { Conversation } from './index';
 
@@ -249,8 +250,8 @@ it('routes @everyone to every member and hands off once on @mentions between age
     resourceId: 'team',
     agents: { writer, scout },
   });
-  const everyone = await room.send({ sender: 'abhi', content: '@everyone hello', maxTurns: 2 });
+  const everyone = await room.send({ sender: 'abhi', content: '@everyone hello', stopWhen: maxTurns(2) });
   expect(everyone.map(m => m.sender)).toEqual(['abhi', 'writer', 'scout']);
-  const chain = await room.send({ sender: 'abhi', content: '@writer start telephone', maxTurns: 8 });
+  const chain = await room.send({ sender: 'abhi', content: '@writer start telephone', stopWhen: maxTurns(8) });
   expect(chain.map(m => m.sender)).toEqual(['abhi', 'writer', 'scout']);
 });

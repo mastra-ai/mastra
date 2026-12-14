@@ -1,5 +1,5 @@
 import type { Conversation, ConversationEvent, Group } from '@mastra/core/conversation';
-import { GroupManager } from '@mastra/core/conversation';
+import { GroupManager, routerSpecSchema } from '@mastra/core/conversation';
 import { z } from 'zod/v4';
 import { HTTPException } from '../http-exception';
 import type { ServerContext } from '../server-adapter/routes';
@@ -43,7 +43,14 @@ function registered(ctx: ServerContext, groupId: string) {
 }
 function describeRegistered(group: Group) {
   const at = new Date(0);
-  return { id: group.id, name: group.name, participants: group.roster, createdAt: at, updatedAt: at };
+  return {
+    id: group.id,
+    name: group.name,
+    participants: group.roster,
+    router: group.routerSpec,
+    createdAt: at,
+    updatedAt: at,
+  };
 }
 async function group(ctx: ServerContext & { groupId: string }) {
   const { groups, resourceId } = scope(ctx);
@@ -291,12 +298,13 @@ export const BRANCH_GROUP_CONVERSATION_ROUTE = createRoute({
 
 const rosterSchema = z.record(
   z.string().regex(/^[a-z][a-z0-9_-]*$/),
-  z.object({ id, participation: z.enum(['mention', 'observe']).optional() }),
+  z.object({ id, participation: z.enum(['mention', 'observe', 'always']).optional() }),
 );
 const groupSchema = z.object({
   id,
   name: z.string(),
   participants: rosterSchema,
+  router: routerSpecSchema.optional(),
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),
 });
@@ -378,14 +386,26 @@ export const CREATE_GROUP_ROUTE = createRoute({
   method: 'POST',
   path: '/groups',
   summary: 'Create a group',
-  bodySchema: z.object({
-    name: z.string().trim().min(1),
-    participants: rosterSchema,
-  }),
+  bodySchema: z
+    .object({
+      name: z.string().trim().min(1),
+      participants: rosterSchema,
+      router: routerSpecSchema.optional(),
+    })
+    .refine(
+      ({ participants, router }) =>
+        !router || !('order' in router) || !router.order || router.order.every(h => h in participants),
+      { message: 'Router order must list group members', path: ['router'] },
+    ),
   responseSchema: groupSchema,
   handler: async ctx => {
     const { groups, resourceId } = scope(ctx);
-    const group = await groups.create({ resourceId, name: ctx.name, participants: ctx.participants });
+    const group = await groups.create({
+      resourceId,
+      name: ctx.name,
+      participants: ctx.participants,
+      router: ctx.router,
+    });
     return groups.describe(group.id, { resourceId });
   },
 });

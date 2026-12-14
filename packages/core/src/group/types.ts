@@ -2,7 +2,7 @@ import type { Agent } from '../agent';
 import type { TracingContext } from '../observability';
 import type { RequestContext } from '../request-context';
 import type { Conversation } from './conversation';
-import type { Router } from './participation';
+import type { Router, StopCondition } from './routing';
 export type Link = Readonly<{ threadId: string; messageId: string }>;
 export type ConversationMessage = Readonly<{
   id: string;
@@ -25,12 +25,13 @@ export type Config = {
   agents?: Agents;
   participants?: Participants;
   resolveAgent?: (id: string) => Promise<Agent>;
-  /** Decides who must answer each post. Defaults to `defaultRouter`. */
+  /** Decides who must answer each post. Defaults to `routers.mentions()`. */
   router?: Router;
+  /** Ends the agent turns a post triggers. Any condition stops them. Defaults to `maxTurns(8)`. */
+  stopWhen?: StopCondition | StopCondition[];
 };
 export type State = { members: Record<string, string>; policies?: Record<string, string>; resolved?: boolean };
 export type Turn = {
-  remaining: number;
   signal?: AbortSignal;
   requestContext?: RequestContext;
   /** Parent span for this exchange. Without one, the conversation starts a root trace per post. */
