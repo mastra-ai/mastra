@@ -38,12 +38,6 @@
     "Qwen3.8-Flash-Next"
   ],
   "reasoning": {
-    "Qwen3.8-Flash-Next": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
-      }
-    ],
     "DeepSeek-V4.1-Flash": [
       {
         "type": "effort",
@@ -56,12 +50,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "Qwen3.8-27B": [
-      {
-        "type": "effort",
-        "values": ["low", "medium"]
-      }
-    ],
     "DeepSeek-V4-Flash": [
       {
         "type": "effort",
@@ -72,6 +60,18 @@
       {
         "type": "effort",
         "values": ["none", "high"]
+      }
+    ],
+    "Qwen3.8-Flash-Next": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
+      }
+    ],
+    "Qwen3.8-27B": [
+      {
+        "type": "effort",
+        "values": ["low", "medium"]
       }
     ],
     "DeepSeek-V4-Flash-Vision-Exp": [

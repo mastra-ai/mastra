@@ -40,7 +40,7 @@ await slack.configure({
 
 ## Constructor parameters
 
-`SlackProviderConfig` combines Slack-specific fields, Slack-adapter overrides (`toolDisplay`, `streaming`, `typingStatus`), and a curated subset of [`ChannelConfig`](/reference/agents/channels) options (such as `handlers`, `inlineMedia`, and `state`) forwarded to every connected agent. All fields are optional.
+`SlackProviderConfig` combines Slack-specific fields, Slack-adapter overrides (`toolDisplay`, `streaming`, `typingStatus`), and a curated subset of [`ChannelConfig`](/reference/agents/channels) options (such as `handlers`, `inlineMedia`, `state`, `resolveResourceId`, and `resolveThreadId`) forwarded to every connected agent. All fields are optional.
 
 <PropertiesTable
   content={[
@@ -121,9 +121,9 @@ await slack.configure({
     name: 'toolApprovers',
     type: "'requester' | 'anyone'",
     isOptional: true,
-    defaultValue: "'requester'",
+    defaultValue: "'anyone'",
     description:
-      "Who can approve or deny tool calls. By default, only the user whose message triggered the call can respond when their identity was recorded; without a recorded requester, another channel member may respond. Set `'anyone'` to allow another member of the shared Slack channel to approve or deny even when a requester was recorded. This bypasses only the requester check; the action still requires a pending approval in the same thread.",
+      "Who can approve or deny tool calls. By default, anyone in the Slack channel who can see the card can respond. Set `'requester'` to let only the user whose message triggered the call respond when their identity was recorded; without a recorded requester, another channel member may still respond. The action always requires a pending approval in the same thread.",
   },
   {
     name: 'typingStatus',
@@ -205,7 +205,14 @@ await slack.configure({
     type: "ChannelConfig['resolveResourceId']",
     isOptional: true,
     description:
-      "Choose who owns a new Slack thread's memory, for example a user account linked to the Slack user. Runs only when a thread is created; existing threads keep their owner. Return the `defaultResourceId` it receives (`slack:<user id>`) to keep the built-in owner. Forwarded to `AgentChannels`.",
+      'Resolves the memory resource ID before a new Slack thread is created. Omitted, agents store Slack threads under `slack:<Slack user id>` and agent controllers under `channel:<Slack thread id>`; use it to map the sender onto your app user id. Return the `defaultResourceId` it receives to keep the built-in owner. Handler-written request context is visible here. Existing threads keep their stored owner.',
+  },
+  {
+    name: 'resolveThreadId',
+    type: "ChannelConfig['resolveThreadId']",
+    isOptional: true,
+    description:
+      'Resolves the Mastra thread id before a new Slack thread is created, after `resolveResourceId`. The id must be unique in the memory store. Existing threads keep their stored id.',
   },
   {
     name: 'logger',

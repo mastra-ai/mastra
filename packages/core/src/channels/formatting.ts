@@ -1,4 +1,5 @@
 import type { ButtonElement, ButtonStyle, CardElement } from 'chat';
+import { z } from 'zod';
 
 import { chatModule } from './chat-lazy';
 import type { PostableMessage } from './types';
@@ -260,6 +261,21 @@ export function withoutButtons(card: CardElement): CardElement {
   return { ...card, children: strip(card.children) as CardElement['children'] };
 }
 
+/** The tool an approval card asks about, carried on its buttons so any instance can name it on a click. */
+const postedApprovalToolSchema = z.object({ toolName: z.string(), argsSummary: z.string() });
+type PostedApprovalTool = z.infer<typeof postedApprovalToolSchema>;
+
+/** The tool an approval card's button carries, or undefined for a card posted without one. */
+export function postedApprovalTool(value: string | undefined): PostedApprovalTool | undefined {
+  if (!value) return undefined;
+  try {
+    return postedApprovalToolSchema.safeParse(JSON.parse(value)).data;
+  } catch {
+    // Not JSON, so not a value this formatter wrote.
+    return undefined;
+  }
+}
+
 /** Format a tool approval request message */
 export function formatToolApproval(
   toolName: string,
@@ -270,13 +286,14 @@ export function formatToolApproval(
   const header = formatToolHeader(toolName, argsSummary);
 
   if (useCards) {
+    const value = JSON.stringify({ toolName, argsSummary } satisfies PostedApprovalTool);
     return ui().Card({
       children: [
         ui().CardText(header),
         ui().CardText('Requires approval to run.'),
         ui().Actions([
-          ui().Button({ id: `tool_approve:${toolCallId}`, label: 'Approve', style: 'primary' }),
-          ui().Button({ id: `tool_deny:${toolCallId}`, label: 'Deny', style: 'danger' }),
+          ui().Button({ id: `tool_approve:${toolCallId}`, label: 'Approve', style: 'primary', value }),
+          ui().Button({ id: `tool_deny:${toolCallId}`, label: 'Deny', style: 'danger', value }),
         ]),
       ],
     });
@@ -301,6 +318,29 @@ export function formatToolApproved(
   }
 
   return `${header} ⋯\n✓ Approved${suffix}`;
+}
+
+/**
+ * Format an approved call's card once the call ends: the decision, then whether
+ * the call completed. A call approved and then blocked (its tool taken away, or
+ * failing) says so instead of staying "Approved".
+ */
+export function formatToolApprovalSettled(
+  toolName: string,
+  argsSummary: string,
+  completed: boolean,
+  byUser: string | undefined,
+  useCards: boolean,
+): PostableMessage {
+  const header = formatToolHeader(toolName, argsSummary);
+  const approved = `✓ Approved${byUser ? ` by ${byUser}` : ''}`;
+  const lines = completed ? [`${header} ✓`, approved] : [`${header} ✗`, approved, "✗ It didn't complete."];
+
+  if (useCards) {
+    return ui().Card({ children: lines.map(line => ui().CardText(line)) });
+  }
+
+  return lines.join('\n');
 }
 
 /** Format a "denied" status message */

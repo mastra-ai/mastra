@@ -12,8 +12,9 @@
  * are integration-level concerns left to the channel integration tests.
  */
 import type { CardElement } from 'chat';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
+import { getChatModule } from './chat-lazy';
 import {
   formatArgsSummary,
   formatResult,
@@ -26,6 +27,7 @@ import {
   formatToolRunning,
   offersToolResume,
   parseToolResumeActionId,
+  postedApprovalTool,
   stripToolPrefix,
   toolResumeButton,
 } from './formatting';
@@ -301,6 +303,22 @@ describe('formatToolApproval (plain text)', () => {
 // ---------------------------------------------------------------------------
 // formatToolApproved (plain text path only)
 // ---------------------------------------------------------------------------
+
+describe('postedApprovalTool', () => {
+  beforeAll(() => getChatModule());
+
+  it('reads back the tool an approval card carries on its buttons', () => {
+    const card = JSON.parse(JSON.stringify(formatToolApproval('refund', 'order 42', 'call-1', true)));
+    const [approve, deny] = card.children.at(-1).children;
+
+    expect(postedApprovalTool(approve.value)).toEqual({ toolName: 'refund', argsSummary: 'order 42' });
+    expect(deny.value).toBe(approve.value);
+  });
+
+  it.each([undefined, '', 'not json', '{"toolName":1}', 'null'])('ignores a value it did not write: %s', value => {
+    expect(postedApprovalTool(value)).toBeUndefined();
+  });
+});
 
 describe('formatToolApproved (plain text)', () => {
   it('includes the tool header and approved status', () => {

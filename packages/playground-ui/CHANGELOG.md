@@ -1,5 +1,154 @@
 # @mastra/playground-ui
 
+## 75.0.0-alpha.7
+
+### Minor Changes
+
+- Factory boards and phases now show the icon and hue stored on them, and people can change both. Click a phase's icon in its settings panel, or the board's icon in its header, to open the `IconPicker`. "Default icon" clears the choice. The boards nav shows each board's icon. A phase with no icon, or one this build doesn't know, draws its kind's default: resting is neutral, working is blue and terminal is green. Lane header bands and stage colors follow the phase's hue. A hue is a whole number of degrees, and the theme sets its lightness and chroma, so any hue reads in both dark and light. ([#32583](https://github.com/mastra-ai/mastra/pull/32583))
+
+  The icon catalog gains `circle-arrow`, `burst`, `merge-request`, `progress-quarter`, `progress-half`, `circle-check`, `circle-x` and `circle-dashed`, so any picker can use Factory's stage art.
+
+  **Changed in `@mastra/playground-ui/components/IconPicker`**
+
+  - An icon's color is now a hue: `{ name, hue? }`, a whole number of degrees from 0 to 359, instead of `{ name, color }`. Without a hue it draws neutral. `ICON_HUES` names the presets the picker offers and replaces `ICON_COLORS`. `IconColor` is removed. `IconPicker` takes `defaultHue` instead of `defaultColor`:
+
+    ```tsx
+    // Before
+    <IconPicker value={{ name: 'rocket', color: 'orange' }} defaultColor="blue" onValueChange={save} />
+    // After
+    <IconPicker value={{ name: 'rocket', hue: ICON_HUES.orange }} defaultHue={ICON_HUES.blue} onValueChange={save} />
+    ```
+
+  **Removed from `@mastra/playground-ui/domains/factory`**
+
+  - Removed `BoardStageIcon`, `IntakeIcon`, `phaseIconKind`, `boardPhaseIconKind`, `stageTone`, `StageTone`, `stageTintClass`, `stageStrongTintClass`, `stageHeaderTintClass` and `stageColorClass`. Use `PhaseIcon`, `phaseAppearance`, `phasePaint`, `phaseLookOf` and `laneHeaderTintClass`, which take the phase's `kind` and `icon`. `phasePaint` returns the classes and the `style` that sets `--icon-hue`; put both on the element:
+
+    ```tsx
+    // Before
+    <BoardStageIcon stage={stage} kind={phaseIconKind(board.id, kind)} />
+    // After
+    <PhaseIcon {...phaseLookOf(board, stage)} />
+    ```
+
+  - Removed the `boardId` prop from `NextPhases`, `PhaseWalkthrough`, `PhaseSetupCard`, `NewPhaseCard`, `PhaseHeader`, `PhaseRunsPanel`, `PhaseSettingsPanel` and `PhasePanel`. It only picked the art, which now comes from each phase. `PhaseMovesPicker` takes the phase's `kind` and `icon` instead of `boardId`.
+  - `CardStagePhase`, `FlowPhase`, `MovesGraphPhase`, `PanelPhase`, `PhaseOutline` and `RuleTargetPhase` carry an optional `icon` next to `kind`.
+  - `FactoryBoardsNav` takes the catalog's boards as they are, plus a `boardHref` function, so a host no longer copies board fields into nav items and new board fields reach the nav on their own. It lists the default board first, and `headerAction` is now a function that receives the board in view, or else the default board. `defaultBoard(boards)` names that board for hosts that open one, such as a bare Factory page:
+
+    ```tsx
+    // Before
+    <FactoryBoardsNav
+      boards={orderedBoards(catalog).map(board => ({ id: board.id, title: board.title, href: boardPath(board.id) }))}
+      headerAction={configured && <SettingsButton board={configured} />}
+    />
+    // After
+    <FactoryBoardsNav
+      boards={catalog}
+      boardHref={board => boardPath(board.id)}
+      headerAction={board => <SettingsButton board={board} />}
+    />
+    ```
+
+### Patch Changes
+
+- Updated the Mona Sans font in `fonts.css` from 2.000 to 2.027, GitHub's latest release, so text at 17px and smaller now uses a double-storey "a". ([#33245](https://github.com/mastra-ai/mastra/pull/33245))
+
+- Fixed the chevron on sidebar links that open another view: it is a bit larger, and on links without a row action it has more room from the right edge. ([#33002](https://github.com/mastra-ai/mastra/pull/33002))
+
+- Fixed empty state illustrations sitting higher than the text next to them. Each drawing is now vertically centered in its box, so the art and the text share one center line (most visible on the Managed Agents setup screen). ([#33006](https://github.com/mastra-ai/mastra/pull/33006))
+
+- Fixed field widths in `SettingsRow`. Every field you type in (`Input`, `InputGroup`, `InputNumber` and `Combobox`) now takes the row's width, also inside a `Field` or a wrapper, and a `Combobox` no longer collapses to its chevron. ([#31241](https://github.com/mastra-ai/mastra/pull/31241))
+
+- The Factory tool picker now lists custom tools that belong to a Mastra Connect connection, such as `jira_search`, under that connection's name (for example **Jira**) instead of under **Custom tools**. Tools that don't match a connection stay under **Custom tools**. ([#33237](https://github.com/mastra-ai/mastra/pull/33237))
+
+- Updated dependencies [[`7f57c26`](https://github.com/mastra-ai/mastra/commit/7f57c2671c02f5055f562cea8d332bd88d01ef3d), [`2167f81`](https://github.com/mastra-ai/mastra/commit/2167f813bb648336efb57ebc4ddffa81df061631), [`7da21fc`](https://github.com/mastra-ai/mastra/commit/7da21fc083f8be6472816e3caab3c73a9f192bd2), [`d6483bc`](https://github.com/mastra-ai/mastra/commit/d6483bc2c32112007fb3e6f5a84ac82fdee57220), [`b2f4b89`](https://github.com/mastra-ai/mastra/commit/b2f4b89f356cc08b43293a7f3a7d81e75356b4b2), [`e261d3b`](https://github.com/mastra-ai/mastra/commit/e261d3b2f5d3c12d8a47022341f3c0892e3c832e), [`08ec05d`](https://github.com/mastra-ai/mastra/commit/08ec05d69615a3bc504a67adcdef2c5a7ccc6b70), [`d4fcb2a`](https://github.com/mastra-ai/mastra/commit/d4fcb2a05ed8ee1e186a1ba73c970d58f3a8fbeb), [`eb84c03`](https://github.com/mastra-ai/mastra/commit/eb84c033fe240967e4747baa0a3749476b8a154e), [`5eb5334`](https://github.com/mastra-ai/mastra/commit/5eb5334bfc17f95cb18e99221009595042182aab), [`23d7c9b`](https://github.com/mastra-ai/mastra/commit/23d7c9bea3d38fb48aa1a2046fd241c8031ae94f), [`b1c9192`](https://github.com/mastra-ai/mastra/commit/b1c9192a46e60607dfdebe3673ef8683ece1a4e7), [`6dac62a`](https://github.com/mastra-ai/mastra/commit/6dac62a9c74245674ae3f3e83e879ea802fb69ad), [`1675a24`](https://github.com/mastra-ai/mastra/commit/1675a240d52f3e522d10fef40cb4d65f88fc6a30), [`5414420`](https://github.com/mastra-ai/mastra/commit/5414420b0c735fd82f419feb084e5a5a07356612)]:
+  - @mastra/core@1.90.0-alpha.7
+  - @mastra/client-js@1.66.0-alpha.7
+  - @mastra/react@1.19.0-alpha.7
+
+## 75.0.0-alpha.6
+
+### Minor Changes
+
+- Reworked the trace panel layout. The trace's entity, status and stats now sit at the top right of the header, the trace actions sit in a toolbar under it, and scores open in a popover from that toolbar instead of a side column tab. ([#33235](https://github.com/mastra-ai/mastra/pull/33235))
+
+  **Migration**
+
+  - Removed `TracePanel.Summary` and `TracePanel.SummarySkeleton`. Pass `TracePanel.Meta` to the new `meta` slot of `TracePanel.Header`, and use `TracePanel.MetaSkeleton` while loading.
+  - Renamed the `summary` slot of `TracePanel.Frame` to `toolbar`. Fill it with `TracePanel.Toolbar`.
+  - Removed the `scores` side view. Render scores inside `TracePanel.Scores` in the toolbar instead. `TracePanel.ScoreButton` goes in its `action` slot.
+
+  ```tsx
+  // Before
+  <TracePanel.Frame
+    header={<TracePanel.Header title={<TracePanel.TraceId />} actions={<><TracePanel.ScoreButton /><TracePanel.CloseButton /></>} />}
+    summary={<TracePanel.Summary entity={<TracePanel.Entity />} status={<TracePanel.Status />} stats={<TracePanel.Stats />} />}
+    body={<TracePanel.Body side={<TracePanel.Side><TracePanel.SideView value="scores"><MyScores /></TracePanel.SideView></TracePanel.Side>} main={main} />}
+  />
+
+  // After
+  <TracePanel.Frame
+    header={
+      <TracePanel.Header
+        title={<TracePanel.TraceId />}
+        meta={<TracePanel.Meta entity={<TracePanel.Entity />} status={<TracePanel.Status />} stats={<TracePanel.Stats />} />}
+        actions={<TracePanel.CloseButton />}
+      />
+    }
+    toolbar={
+      <TracePanel.Toolbar end={<TracePanel.DownloadButton onDownload={download} />}>
+        <TracePanel.Scores count={total} action={<TracePanel.ScoreButton />}>
+          <MyScores />
+        </TracePanel.Scores>
+      </TracePanel.Toolbar>
+    }
+    body={<TracePanel.Body main={main} />}
+  />
+  ```
+
+- Removed the trace panel's side column. Messages are now a tab of the main column, next to Span tree (the default) and Timeline, and feedback opens in a popover from the toolbar. ([#33235](https://github.com/mastra-ai/mastra/pull/33235))
+
+  **Migration**
+
+  - Removed `TracePanel.Side`, `TracePanel.SideView`, `TracePanel.SideSkeleton` and `useTracePanelSide`, and the `side` slot of `TracePanel.Body`.
+  - Removed `TracePanel.SpansToolbar` and `TracePanel.SpanViewSwitch`. `TracePanel.Main` now takes `search`, `spans`, `messages` and `actions` slots and draws the Span tree / Timeline / Messages tabs itself. The Messages tab only shows when `messages` is set.
+  - Replaced `sideView` / `onSideViewChange` on `TracePanel.Root` with `mainView` / `onMainViewChange` (`'spans' | 'messages'`).
+  - Added `TracePanel.Feedback` for the toolbar. Put the feedback thread inside it; it mounts only while the popover is open.
+  - `TracePanel.OpenFullThreadButton` goes in the new `leading` slot of `TracePanel.Messages`, above the first message.
+  - Replaced the `divided` prop of `DataPanel.Header` with `divider: 'auto' | 'always' | 'none'`. Use `divider="always"` where you passed `divided`.
+
+  ```tsx
+  // Before
+  <TracePanel.Body
+    side={
+      <TracePanel.Side>
+        <TracePanel.SideView value="messages"><TracePanel.Messages /></TracePanel.SideView>
+        <TracePanel.SideView value="feedback"><MyFeedback /></TracePanel.SideView>
+      </TracePanel.Side>
+    }
+    main={<TracePanel.Main toolbar={<TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />} spans={<TracePanel.Spans />} />}
+  />
+
+  // After
+  <TracePanel.Toolbar>
+    <TracePanel.Feedback count={count}>
+      <MyFeedback />
+    </TracePanel.Feedback>
+  </TracePanel.Toolbar>
+
+  <TracePanel.Body
+    main={<TracePanel.Main search={<TracePanel.Search />} spans={<TracePanel.Spans />} messages={<TracePanel.Messages />} />}
+  />
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`b5f7067`](https://github.com/mastra-ai/mastra/commit/b5f7067cba0e200366ed2b7cfaf6e85c65ac9d85), [`b971512`](https://github.com/mastra-ai/mastra/commit/b971512fec449a67df188b6380ec185df85d429c), [`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`7aab83c`](https://github.com/mastra-ai/mastra/commit/7aab83ceda4b67b2a1c47d4d983254671e304a18), [`b5f7067`](https://github.com/mastra-ai/mastra/commit/b5f7067cba0e200366ed2b7cfaf6e85c65ac9d85), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/client-js@1.66.0-alpha.6
+  - @mastra/memory@1.45.0-alpha.6
+  - @mastra/core@1.90.0-alpha.6
+  - @mastra/react@1.19.0-alpha.6
+  - @mastra/ai-sdk@1.12.4-alpha.0
+
 ## 75.0.0-alpha.5
 
 ### Patch Changes
