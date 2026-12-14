@@ -832,6 +832,21 @@ Added when a sandbox is configured:
 
 With a static sandbox, capability checks (`executeCommand`, `processes`) decide which tool variants are exposed. With a [runtime-defined sandbox](/docs/sandbox/overview#sandboxes-per-user-or-thread), all sandbox tools are registered and the runtime throws a clear error if the resolved sandbox doesn't implement a requested capability.
 
+The `get_process_output` tool accepts one option:
+
+<PropertiesTable
+  content={[
+  {
+    name: 'processWait',
+    type: "{ mode?: 'block' | 'suspend' }",
+    description:
+      "How a `waitSeconds` wait behaves when it runs out with the process still running. `'block'` (default) returns the output so far and says the process is still running. `'suspend'` suspends the run on the process exit and resumes it once the process ends, so a long wait costs no model steps and no in-run wall-clock time. Needs a context that can suspend, such as a [durable agent](/reference/agents/durable-agent) run; a direct call, or a context that can't suspend, keeps the default result.",
+    isOptional: true,
+    defaultValue: "{ mode: 'block' }",
+  },
+]}
+/>
+
 The `execute_command` tool accepts these options:
 
 <PropertiesTable
@@ -864,6 +879,13 @@ The `execute_command` tool accepts these options:
             type: '(meta: BackgroundProcessExitMeta) => void',
             description:
               'Callback when a background process exits. Meta includes the onStdout fields plus exitCode, stdout, stderr, and killedByAbort (true when the abort signal killed the process, false for a normal exit or kill_process).',
+            isOptional: true,
+          },
+          {
+            name: 'onStart',
+            type: '(meta: BackgroundProcessMeta) => void | Promise<void>',
+            description:
+              'Callback after a background process is spawned, before the tool returns its PID to the agent, so a host can persist the process and answer for it later. Meta matches onStdout. When it fails, the tool reports the process as started but untracked instead of failing the call.',
             isOptional: true,
           },
           {
