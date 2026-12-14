@@ -1,6 +1,9 @@
+import { getBuiltinBuildModel } from '@mastra/code-sdk/onboarding/builtin-model-packs';
 import { useState } from 'react';
 import type { ProviderInfo } from '../../../../api/types';
 import type { OnboardingDraftModel } from '../services/onboardingFlow';
+import { useAccountSource } from './useAccountSource';
+import type { AccountSourceChoice } from './useAccountSource';
 import { useProviderConnection } from './useProviderConnection';
 import type { ProviderConnection, ProviderSelection } from './useProviderConnection';
 import { useProviderModels } from './useProviderModels';
@@ -16,6 +19,8 @@ export interface OnboardingLostConnection {
 /** One account (company or personal) with its connected provider and chosen model. */
 export interface OnboardingModelLane {
   connection: ProviderConnection;
+  /** Whether the lane is on the Mastra Gateway or the user's own provider, when it offers the gateway. */
+  source: AccountSourceChoice;
   connectedProvider?: ProviderInfo;
   catalog: ProviderModels;
   /** The model shown in the picker: the saved pick while it still exists, else the suggestion. */
@@ -24,6 +29,11 @@ export interface OnboardingModelLane {
   choice?: OnboardingDraftModel;
   /** Set while the lane still holds a restored choice that no longer connects, so it can be explained. */
   lostConnection?: OnboardingLostConnection;
+  /**
+   * The lane is on a Mastra Gateway the user may connect but hasn't yet: Create connects it first, so the
+   * lane already counts as ready, on the gateway's recommended model.
+   */
+  connectsOnCreate: boolean;
   /** The saved model is gone from the connected provider's catalog. */
   pickUnavailable: boolean;
   pickModel: (modelId: string) => void;
@@ -56,12 +66,33 @@ function lostConnection(
   return { providerId: restored.providerId, removed: !connection.provider };
 }
 
+/**
+ * Whether Create may connect the lane's gateway itself: the lane is on the gateway tab with nothing else
+ * selected, the gateway isn't connected for this account, this user may connect it, it has a recommended
+ * model to start on, and no connect is already on its way.
+ */
+function gatewayConnectsOnCreate(
+  connection: ProviderConnection,
+  source: AccountSourceChoice,
+  offersGateway: boolean,
+): boolean {
+  const gateway = offersGateway ? connection.gatewayProvider : undefined;
+  if (!gateway || source.source !== 'gateway') return false;
+  if (connection.isPending || connection.catalogError || connection.pending) return false;
+  if (connection.selectedProviderId && connection.selectedProviderId !== gateway.provider) return false;
+  if (connection.isConfigured(gateway, 'api_key') || !connection.canConfigure(gateway, 'api_key')) return false;
+  return getBuiltinBuildModel(gateway.provider) !== undefined;
+}
+
 export function useOnboardingModelLane({
   scope,
   saved,
+  offersGateway = true,
   onSave,
 }: {
   scope: 'org' | 'user';
+  /** False when this account pays itself, so the organization-billed gateway doesn't fit it. */
+  offersGateway?: boolean;
   saved?: OnboardingDraftModel;
   onSave: (next?: OnboardingDraftModel) => void;
 }): OnboardingModelLane {
@@ -77,6 +108,8 @@ export function useOnboardingModelLane({
       onSave({ ...next, modelId: repicked ? saved.modelId : '' });
     },
   });
+  const source = useAccountSource(connection, { offersGateway });
+  const connectsOnCreate = gatewayConnectsOnCreate(connection, source, offersGateway);
   const connectedProvider = connection.connected ? connection.provider : undefined;
   const catalog = useProviderModels(connectedProvider?.provider, scope);
   const pickedId = savedPick(saved, connectedProvider?.provider);
@@ -86,12 +119,30 @@ export function useOnboardingModelLane({
       ? { providerId: connectedProvider.provider, method: connection.method }
       : undefined;
 
+  if (connectsOnCreate && connection.gatewayProvider) {
+    const gatewayModelId = getBuiltinBuildModel(connection.gatewayProvider.provider);
+    return {
+      connection,
+      source,
+      catalog,
+      modelId: gatewayModelId,
+      choice: gatewayModelId
+        ? { providerId: connection.gatewayProvider.provider, method: 'api_key', modelId: gatewayModelId }
+        : undefined,
+      connectsOnCreate,
+      pickUnavailable: false,
+      pickModel: () => {},
+    };
+  }
+
   return {
     connection,
+    source,
     connectedProvider,
     catalog,
     modelId,
     choice: selection && modelId ? { ...selection, modelId } : undefined,
+    connectsOnCreate,
     lostConnection: lostConnection(restored, connection),
     pickUnavailable: Boolean(pickedId) && !catalog.isPending && !modelId,
     pickModel: id => {

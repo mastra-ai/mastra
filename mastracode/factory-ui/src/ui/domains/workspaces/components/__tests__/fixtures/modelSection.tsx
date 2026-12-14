@@ -8,7 +8,7 @@ import type { Mock } from 'vitest';
 import { renderWithProviders } from '../../../../../../../e2e/ui/render';
 import { useOnboardingModelSetup } from '../../../hooks/useOnboardingModelSetup';
 import type { GithubRepo } from '../../../services/github';
-import type { OnboardingDraft } from '../../../services/onboardingFlow';
+import type { OnboardingDraft, OnboardingGatewayConnect } from '../../../services/onboardingFlow';
 import { OnboardingModelSection } from '../../onboarding/OnboardingModelSection';
 
 export const modelSectionRepository: GithubRepo = {
@@ -26,10 +26,12 @@ function ModelSectionHarness({
   initialDraft,
   local,
   onCreate,
+  onGatewayConnects,
 }: {
   initialDraft: OnboardingDraft;
   local: boolean;
   onCreate: Mock<(draft: OnboardingDraft) => void>;
+  onGatewayConnects: Mock<(connects: OnboardingGatewayConnect[]) => void>;
 }) {
   const [draft, setDraft] = useState(initialDraft);
   const setup = useOnboardingModelSetup({
@@ -43,23 +45,31 @@ function ModelSectionHarness({
       local={local}
       creating={false}
       onScopeChange={modelScope => setDraft(current => ({ ...current, modelScope }))}
-      onCreate={() => onCreate(setup.draft)}
+      onCreate={() => {
+        onCreate(setup.draft);
+        onGatewayConnects(setup.gatewayConnects);
+      }}
       onPreview={() => {}}
     />
   );
 }
 
-/** Renders the Model section over real hooks; `onCreate` receives the draft Create would submit. */
+/**
+ * Renders the Model section over real hooks; `onCreate` receives the draft Create would submit and
+ * `onGatewayConnects` the gateway connections it would make first.
+ */
 export function renderModelSection({ draft = {}, local = false }: { draft?: OnboardingDraft; local?: boolean } = {}) {
   const onCreate = vi.fn<(draft: OnboardingDraft) => void>();
+  const onGatewayConnects = vi.fn<(connects: OnboardingGatewayConnect[]) => void>();
   const view = renderWithProviders(
     <ModelSectionHarness
       initialDraft={{ repository: modelSectionRepository, ...draft }}
       local={local}
       onCreate={onCreate}
+      onGatewayConnects={onGatewayConnects}
     />,
   );
-  return { ...view, onCreate };
+  return { ...view, onCreate, onGatewayConnects };
 }
 
 /**

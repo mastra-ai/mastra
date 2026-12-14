@@ -130,6 +130,26 @@ export function onboardingModelPlan(setup: CompleteOnboardingSetup): {
   };
 }
 
+/** A Mastra Gateway Create connects first: the account it is for, and the credential scope it is saved at. */
+export interface OnboardingGatewayConnect {
+  account: 'org' | 'user';
+  /** Absent without sign-in, where there is one credential store. */
+  credentialScope?: 'org' | 'user';
+}
+
+/**
+ * The model a gateway connected at Create starts on: the one the account showed while it can still be used,
+ * else the first the gateway offers. Undefined when the gateway offers none.
+ */
+export function resolveGatewayModelId(
+  models: { id: string; provider: string }[],
+  providerId: string,
+  shownModelId: string,
+): string | undefined {
+  const offered = models.filter(model => model.provider === providerId);
+  return (offered.find(model => model.id === shownModelId) ?? offered[0])?.id;
+}
+
 export type OnboardingDraft = z.infer<typeof draftSchema>;
 export type OnboardingModelScope = NonNullable<OnboardingDraft['modelScope']>;
 export type OnboardingDraftModel = NonNullable<OnboardingDraft['model']>;

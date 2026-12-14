@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { ProviderInfo } from '../../../../api/types';
 import type { ProviderConnection } from './useProviderConnection';
@@ -21,11 +21,30 @@ function sourceOf(provider?: ProviderInfo, gateway?: ProviderInfo): AccountSourc
  * Whether a lane that offers the Mastra Gateway is on it. The selected provider decides, so the tab never
  * disagrees with what Create submits; with nothing selected, the user's pick, else the recommended gateway
  * unless this user can't connect it (a member on the company account), which opens on their own provider.
+ *
+ * A gateway that is already connected for the lane's account is selected without a click, until the user
+ * picks their own provider: that choice stands for as long as the lane does.
  */
-export function useAccountSource(connection: ProviderConnection): AccountSourceChoice {
+export function useAccountSource(
+  connection: ProviderConnection,
+  { offersGateway = true }: { offersGateway?: boolean } = {},
+): AccountSourceChoice {
   const [picked, setPicked] = useState<AccountSource>();
-  const gateway = connection.gatewayProvider;
+  const gateway = offersGateway ? connection.gatewayProvider : undefined;
   const gatewayAllowed = !gateway || connection.canConfigure(gateway, 'api_key');
+  const autoSelect =
+    gateway !== undefined &&
+    picked !== 'own' &&
+    !connection.isPending &&
+    !connection.catalogError &&
+    !connection.pending &&
+    !connection.selectedProviderId &&
+    connection.isConfigured(gateway, 'api_key');
+  const { chooseGateway } = connection;
+  useEffect(() => {
+    // Configured, so this selects at once: it never connects a key on its own.
+    if (autoSelect) chooseGateway();
+  }, [autoSelect, chooseGateway]);
   return {
     source: sourceOf(connection.provider, gateway) ?? picked ?? (gatewayAllowed ? 'gateway' : 'own'),
     choose: next => {

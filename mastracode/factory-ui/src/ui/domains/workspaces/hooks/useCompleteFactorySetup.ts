@@ -5,7 +5,7 @@ import { useApiConfig } from '../../../../api/config';
 import { isProviderConnected } from './useProviderConnection';
 import { queryKeys } from '../../../../api/keys';
 import { availableModelsQueryOptions } from '../../../../hooks/useAvailableModels';
-import { providersQueryOptions } from '../../../../hooks/use-providers';
+import { providersQueryOptions, useConnectMastraGateway } from '../../../../hooks/use-providers';
 import { useLinkRepositoryMutation } from '../../../../hooks/useFactories';
 import { useSetDefaultModel } from '../../../../hooks/use-default-model';
 import {
@@ -24,8 +24,15 @@ import {
   persistOnboardingLinkedRepositories,
   readOnboardingFactory,
   readOnboardingLinkedRepositories,
+  resolveGatewayModelId,
 } from '../services/onboardingFlow';
-import type { OnboardingDraft } from '../services/onboardingFlow';
+import type { OnboardingDraft, OnboardingGatewayConnect } from '../services/onboardingFlow';
+
+export interface CompleteFactorySetupInput {
+  draft: OnboardingDraft;
+  /** Mastra Gateway connections to make before the factory is created; the draft already holds their models. */
+  gatewayConnects?: OnboardingGatewayConnect[];
+}
 
 async function findPendingFactory(baseUrl: string, pendingId: string) {
   try {
@@ -52,8 +59,41 @@ export function useCompleteFactorySetup({ local }: { local: boolean }) {
   const navigate = useNavigate();
   const link = useLinkRepositoryMutation();
   const setPersonalDefault = useSetDefaultModel();
+  const connectGateway = useConnectMastraGateway();
+
+  /**
+   * Connects each account's gateway that is not connected yet, then moves the account onto a model the
+   * connected gateway offers. Already-connected gateways are left alone, so retrying Create never reconnects.
+   */
+  const connectGateways = async (draft: OnboardingDraft, connects: OnboardingGatewayConnect[]) => {
+    const { providers } = await queryClient.query({ ...providersQueryOptions(web), staleTime: 0 });
+    const gateway = providers.find(provider => provider.connectWithMastraAccount);
+    if (!gateway) throw new Error('Mastra Gateway is no longer available. Choose another provider.');
+    const next = { ...draft };
+    for (const { account, credentialScope } of connects) {
+      if (!isProviderConnected(gateway, local ? undefined : account, 'api_key')) {
+        await connectGateway.mutateAsync({ scope: credentialScope });
+      }
+      const field = account === 'org' ? 'model' : 'personal';
+      const shown = next[field];
+      if (!shown) continue;
+      const catalog = await queryClient.query({
+        ...availableModelsQueryOptions(web, { scope: account }),
+        staleTime: 0,
+      });
+      const modelId = resolveGatewayModelId(catalog.models, gateway.provider, shown.modelId);
+      if (!modelId) {
+        const name = account === 'org' ? 'the company account' : 'your account';
+        throw new Error(`Mastra Gateway has no models available for ${name}. Choose another provider.`);
+      }
+      next[field] = { providerId: gateway.provider, method: 'api_key', modelId };
+    }
+    return next;
+  };
+
   return useMutation({
-    mutationFn: async (draft: OnboardingDraft) => {
+    mutationFn: async ({ draft: submitted, gatewayConnects = [] }: CompleteFactorySetupInput) => {
+      const draft = gatewayConnects.length ? await connectGateways(submitted, gatewayConnects) : submitted;
       const parsed = completeOnboardingSchema.safeParse(draft);
       if (!parsed.success) throw new Error('Choose your setup and its required models before creating your factory.');
       const setup = parsed.data;
