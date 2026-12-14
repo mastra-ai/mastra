@@ -11,7 +11,7 @@ export default function Group() {
   const { groupId = '', conversationId } = useParams();
   const navigate = useNavigate();
   const api = useMastraClient();
-  const group = useQuery({ queryKey: ['group', groupId], queryFn: () => api.getGroup(groupId) });
+  const group = useQuery({ queryKey: ['group', groupId], queryFn: () => api.getGroup(groupId).details() });
   const crumbs = [navCrumb('/groups'), { id: 'group', label: group.data?.name ?? 'Group' }];
 
   return (

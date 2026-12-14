@@ -354,11 +354,12 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
   const client = useQueryClient();
   const queryKey = ['group-conversations', groupId];
   async function requestRoom({ title, id, messageId, content }: Command): Promise<Snapshot> {
+    const group = api.getGroup(groupId);
     let room: ManagedRoom | undefined;
-    if (title) room = await api.createConversation(groupId, { title });
-    else if (id && messageId) room = await api.branchGroupConversation(groupId, id, { messageId });
+    if (title) room = await (await group.createConversation({ title })).details();
+    else if (id && messageId) room = await (await group.getConversation(id).branch({ messageId })).details();
     else if (id && content) {
-      const stream = await api.streamGroupMessage(groupId, id, { content });
+      const stream = await group.getConversation(id).stream({ content });
       setLive({});
       try {
         for await (const event of stream) {
@@ -378,8 +379,8 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
       } finally {
         setLive({});
       }
-    } else if (id) room = await api.getGroupConversation(groupId, id);
-    const rooms = await api.listGroupConversations(groupId);
+    } else if (id) room = await group.getConversation(id).details();
+    const rooms = await group.listConversations();
     return { rooms, room };
   }
   const query = useQuery({

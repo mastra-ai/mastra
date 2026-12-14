@@ -140,8 +140,19 @@ const conversation = await group.createConversation()
 | POST | `/groups/:groupId/conversations/:conversationId/messages` | Send a message |
 | POST | `/groups/:groupId/conversations/:conversationId/messages/stream` | Send a message and stream events |
 | POST | `/groups/:groupId/conversations/:conversationId/branches` | Open a thread |
+| POST | `/groups/:groupId/conversations/:conversationId/posts` | Post without waiting for replies |
+| GET | `/groups/:groupId/conversations/:conversationId/events` | Subscribe to live events |
 
-`@mastra/client-js` wraps these routes. `streamGroupMessage()` yields `delta`, `branch`, `done`, and `error` events.
+With `@mastra/client-js`, `getGroup()` and `getConversation()` return handles without making a request. Call `details()` to fetch the current data.
+
+```ts
+const group = client.getGroup(groupId)
+const conversation = await group.createConversation({ title: 'Relay launch' })
+const events = await conversation.subscribe()
+await conversation.post({ content: '@writer Draft the launch announcement.' })
+```
+
+Use `conversation.send()` to wait for replies or `conversation.stream()` to stream a single exchange. `conversation.branch({ messageId })` returns another conversation handle.
 
 Studio has a **Groups** page where you can create groups, chat with agents, and open threads.
 
