@@ -204,7 +204,7 @@ describe('Model provider onboarding', () => {
         await waitFor(() => expect(screen.getByRole('button', { name: 'Create factory' })).toBeEnabled());
         await user.click(screen.getByRole('button', { name: 'Create factory' }));
         expect(onCreate).toHaveBeenCalledWith({
-          repository: modelSectionRepository,
+          repositories: [modelSectionRepository],
           modelScope,
           [modelScope === 'user' ? 'personal' : 'model']: {
             providerId: 'mastra',
@@ -291,7 +291,7 @@ describe('Model provider onboarding', () => {
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(connectBodies).toEqual([{ scope: 'org' }]);
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'factory',
         model: { providerId: 'mastra', method: 'api_key', modelId: 'mastra/anthropic/claude-opus-5.5' },
       });
@@ -316,7 +316,7 @@ describe('Model provider onboarding', () => {
       expect(screen.getByRole('radio', { name: 'Mastra Gateway' })).toBeChecked();
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'factory',
         model: { providerId: 'mastra', method: 'api_key', modelId: 'mastra/anthropic/claude-opus-5.5' },
       });
@@ -565,7 +565,7 @@ describe('Model provider onboarding', () => {
       expect(await screen.findByRole('combobox')).toHaveValue('Model A');
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'factory',
         model: { providerId: 'my-llm', modelId: 'my-llm/model-a', method: 'api_key' },
       });
@@ -583,7 +583,7 @@ describe('Model provider onboarding', () => {
       expect(await screen.findByRole('combobox')).toHaveValue('Model A');
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'user',
         personal: { providerId: 'my-llm', method: 'api_key', modelId: 'my-llm/model-a' },
       });
@@ -605,7 +605,7 @@ describe('Model provider onboarding', () => {
       );
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'user',
         personal: { providerId: 'my-llm', method: 'api_key', modelId: 'my-llm/model-a' },
       });
@@ -701,7 +701,7 @@ describe('Model provider onboarding', () => {
       expect(onFactoryModel).not.toHaveBeenCalled();
       expect(onOMDefaults).not.toHaveBeenCalled();
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'factory',
         model: { providerId: 'openai', modelId: 'openai/gpt-5.6-sol', method: 'api_key' },
       });
@@ -892,7 +892,7 @@ describe('Model provider onboarding', () => {
       expect(onFactoryModel).not.toHaveBeenCalled();
       expect(onOMDefaults).not.toHaveBeenCalled();
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'factory',
         model: { providerId: 'openai', modelId: 'openai/gpt-5.6-sol', method: 'api_key' },
       });
@@ -1137,7 +1137,7 @@ describe('Model provider onboarding', () => {
       expect(await screen.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
       await user.click(screen.getByRole('button', { name: 'Create factory' }));
       expect(onCreate).toHaveBeenCalledWith({
-        repository: modelSectionRepository,
+        repositories: [modelSectionRepository],
         modelScope: 'factory',
         model: { providerId: 'openai', method: 'api_key', modelId: 'openai/gpt-5.6-sol' },
       });
