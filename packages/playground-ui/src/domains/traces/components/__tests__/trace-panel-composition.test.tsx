@@ -438,7 +438,8 @@ describe('TracePanel, fully composed — the header', () => {
     expect((await screen.findByRole('tooltip')).textContent).toBe('Copy to clipboard');
 
     // Header row, in reading order: previous/next, trace id, then what ran, how it ended and the numbers, close last.
-    const headerRow = heading.parentElement?.parentElement as HTMLElement;
+    const headerRow = heading.parentElement?.parentElement;
+    if (!headerRow) throw new Error('The trace heading is not inside a header row');
     const ordered = [
       screen.getByRole('button', { name: /previous trace/i }),
       screen.getByRole('button', { name: /next trace/i }),

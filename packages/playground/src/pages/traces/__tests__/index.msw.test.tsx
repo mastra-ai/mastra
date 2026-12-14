@@ -275,7 +275,7 @@ describe('Traces page usage columns', () => {
       const messagesTab = await screen.findByRole('tab', { name: /Messages/ });
       expect(screen.getByRole('tab', { name: /Span tree/ }).getAttribute('aria-selected')).toBe('true');
       expect(screen.queryByTestId('messages-panel')).toBeNull();
-      expect(screen.getByRole('dialog', { name: 'Trace details' }).className).toContain('w-1/2');
+      expect(screen.getByRole('dialog', { name: 'Trace details' }).getAttribute('data-size')).toBe('half');
 
       fireEvent.click(messagesTab);
 
@@ -358,13 +358,13 @@ describe('Traces page usage columns', () => {
         expect(threadDialog?.getAttribute('data-depth')).toBe('2');
         await waitFor(() => expect(threadView.querySelectorAll('[data-trace-id]')).toHaveLength(2));
         // The trace stays open underneath.
-        expect(traceDialog().className).toContain('w-1/2');
+        expect(traceDialog().getAttribute('data-size')).toBe('half');
 
         fireEvent.click(screen.getByRole('button', { name: 'Back to trace' }));
 
         await waitFor(() => expect(screen.queryByTestId('thread-view-by-trace')).toBeNull());
         expect(screen.getByTestId('messages-panel')).not.toBeNull();
-        expect(traceDialog().className).toContain('w-1/2');
+        expect(traceDialog().getAttribute('data-size')).toBe('half');
         await waitFor(() => {
           expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
           expect(queryClient.isFetching()).toBe(0);
@@ -384,7 +384,7 @@ describe('Traces page usage columns', () => {
       });
       expect(screen.getByRole('tab', { name: /Span tree/ })).not.toBeNull();
       expect(screen.queryByRole('tab', { name: /Messages/ })).toBeNull();
-      expect(screen.getByRole('dialog', { name: 'Trace details' }).className).toContain('w-1/2');
+      expect(screen.getByRole('dialog', { name: 'Trace details' }).getAttribute('data-size')).toBe('half');
     });
   });
 

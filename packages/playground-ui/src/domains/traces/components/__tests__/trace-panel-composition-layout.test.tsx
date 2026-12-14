@@ -42,7 +42,7 @@ const props = (entityType: string): FullTracePanelProps => ({
 const storageKey = (entityType: string) => `mastra:trace-panel-widths:${entityType}`;
 
 const spanPanelFlexGrow = () =>
-  (document.body.querySelector('[data-panel][id="trace-span"]') as HTMLElement | null)?.style.flexGrow;
+  document.body.querySelector<HTMLElement>('[data-panel][id="trace-span"]')?.style.flexGrow;
 
 // jsdom lays nothing out: give the panel group a real width, split across its panels, and report it
 // through ResizeObserver — pixel default sizes only resolve once the group has been measured.

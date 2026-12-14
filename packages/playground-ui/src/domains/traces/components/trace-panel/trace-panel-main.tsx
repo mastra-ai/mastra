@@ -61,12 +61,6 @@ export interface TracePanelMainProps {
 
 type TraceMainTab = TraceSpanView | 'messages';
 
-const MAIN_TABS: { value: TraceMainTab; label: string; icon: ReactNode }[] = [
-  { value: 'tree', label: 'Span tree', icon: <IconCodeTree /> },
-  { value: 'timeline', label: 'Timeline', icon: <IconGanttChart /> },
-  { value: 'messages', label: 'Messages', icon: <IconChatBubble7 /> },
-];
-
 /**
  * The main column: one tab per way to read the trace (Span tree, the default, Timeline, and Messages when the host offers
  * them), then the search and notices above the spans, or the messages. It only lays its slots out: the part in
@@ -78,7 +72,10 @@ export function TracePanelMain({ search, notices, spans, messages, actions }: Tr
   const showMessages = !!messages && mainView === 'messages';
   const tab: TraceMainTab = showMessages ? 'messages' : spanView;
   const pick = (value: TraceMainTab) => {
-    if (value === 'messages') return setMainView('messages');
+    if (value === 'messages') {
+      setMainView('messages');
+      return;
+    }
     setSpanView(value);
     setMainView('spans');
   };
@@ -92,13 +89,25 @@ export function TracePanelMain({ search, notices, spans, messages, actions }: Tr
         <div className="flex shrink-0 items-center gap-0.5 p-2">
           <div className="min-w-0 flex-1">
             <TabList variant="pill-ghost" size="sm">
-              {MAIN_TABS.filter(({ value }) => value !== 'messages' || Boolean(messages)).map(
-                ({ value, label, icon }) => (
-                  <Tab key={value} value={value}>
-                    <Icon size="xs">{icon}</Icon>
-                    {label}
-                  </Tab>
-                ),
+              <Tab value="tree">
+                <Icon size="xs">
+                  <IconCodeTree />
+                </Icon>
+                Span tree
+              </Tab>
+              <Tab value="timeline">
+                <Icon size="xs">
+                  <IconGanttChart />
+                </Icon>
+                Timeline
+              </Tab>
+              {messages && (
+                <Tab value="messages">
+                  <Icon size="xs">
+                    <IconChatBubble7 />
+                  </Icon>
+                  Messages
+                </Tab>
               )}
             </TabList>
           </div>

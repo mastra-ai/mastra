@@ -20,19 +20,14 @@ export interface TracePanelMessagesProps extends TraceThreadItemViewProps {
  */
 export function TracePanelMessages({ className, leading, onHighlightSpans, ...props }: TracePanelMessagesProps) {
   const { setMainView } = useTracePanel();
+  const showHighlightedSpans = (spanIds: string[]) => {
+    setMainView('spans');
+    onHighlightSpans?.(spanIds);
+  };
   return (
     <div data-testid="messages-panel" className={cn('flex h-full min-h-0 flex-col', className)}>
       {leading && <div className="flex justify-center px-4 pt-4">{leading}</div>}
-      <TraceThreadItemView
-        {...props}
-        onHighlightSpans={
-          onHighlightSpans &&
-          (spanIds => {
-            setMainView('spans');
-            onHighlightSpans(spanIds);
-          })
-        }
-      />
+      <TraceThreadItemView {...props} onHighlightSpans={onHighlightSpans && showHighlightedSpans} />
     </div>
   );
 }

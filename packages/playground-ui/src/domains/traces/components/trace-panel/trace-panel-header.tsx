@@ -60,15 +60,16 @@ export interface TracePanelMetaProps {
 export function TracePanelMeta({ entity, status, stats }: TracePanelMetaProps) {
   const { rootSpan } = useTracePanel();
   if (!rootSpan) return null;
+  const labelled = Boolean(entity || status);
   return (
     <>
-      {(entity || status) && (
+      {labelled && (
         <DataPanel.Metadata>
           {entity}
           {status}
         </DataPanel.Metadata>
       )}
-      {(entity || status) &&
+      {labelled &&
         stats && (
           // `ml-3 mr-1`: the status badge before it is flush while the stats after it are padded pills, so the
           // uneven margins put the same space on both sides.
@@ -128,7 +129,7 @@ export function TracePanelScores({ count, action, children }: TracePanelScoresPr
       <PopoverTrigger variant="ghost" size="sm" disabled={!rootSpan}>
         <ScorersIcon />
         Scores
-        {count != null && (
+        {count !== undefined && (
           <Txt as="span" variant="meta" tone="faint" numeric>
             {count}
           </Txt>
@@ -163,7 +164,7 @@ export function TracePanelFeedback({ count, children }: TracePanelFeedbackProps)
       <PopoverTrigger variant="ghost" size="sm" disabled={!rootSpan}>
         <IconChatBubble7 />
         Feedback
-        {count != null && (
+        {count !== undefined && (
           <Txt as="span" variant="meta" tone="faint" numeric>
             {count}
           </Txt>

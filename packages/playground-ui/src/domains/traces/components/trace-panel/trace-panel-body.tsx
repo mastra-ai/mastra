@@ -90,8 +90,8 @@ export function TracePanelBody({ main, span }: TracePanelBodyProps) {
   const showSpan = !!span && (!!selectedSpanId || (keepSpan && fitsKeptSpan));
 
   // The span column is sized in pixels: it keeps its width when the drawer resizes (it widens when a
-  // span opens) and when the column comes and goes; only the main column absorbs the change. The library lays panels out in percentages, so the pixel widths
-  // are owned here.
+  // span opens) and when the column comes and goes; only the main column absorbs the change. The
+  // library lays panels out in percentages, so the pixel widths are owned here.
   const groupRef = useGroupRef();
   const columnsRef = useRef<HTMLDivElement>(null);
   const storageKey = layoutKey ? `mastra:trace-panel-widths:${layoutKey}` : undefined;
