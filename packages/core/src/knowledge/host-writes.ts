@@ -568,10 +568,6 @@ export async function moveKnowledgePage(
   if (!parent) throw new KnowledgeNotFoundError('page', `${toAddress}#${parentKeys.join('/')}`);
   const record = await pageRecord(storage, host.schemas, {}, { current: page, parent });
   if (input.allowVisibilityChange && !expected) throw new Error('Visibility changes require expected id and version.');
-  const guard = await placementGuard(storage, host.runtime, page, {
-    destination: parent,
-    allowVisibilityChange: input.allowVisibilityChange,
-  });
   const destinationRef = parentKeys.length ? `${toAddress}#${parentKeys.join('/')}` : toAddress;
 
   const write = async (store: KnowledgeStorage) => {
@@ -580,6 +576,10 @@ export async function moveKnowledgePage(
       const sequence = await store.sequences?.getSequence({ pageId: parent.id });
       if (sequence?.orderBy !== 'position') throw new Error('An explicit position requires a position sequence.');
     }
+    const guard = await placementGuard(store, host.runtime, page, {
+      destination: parent,
+      allowVisibilityChange: input.allowVisibilityChange,
+    });
     return store.movePage({
       guard,
       ...(input.position !== undefined && { position: input.position }),
