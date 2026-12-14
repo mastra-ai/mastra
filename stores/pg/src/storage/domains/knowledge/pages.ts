@@ -1597,7 +1597,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const page = await this.#requireLivePage(tx, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const parentId = page.parentId;
-      checkPageRecordPlacement(input.record, parentId ? await this.#requireLivePage(tx, parentId) : undefined, page);
+      // The page lock fixes its parent, whose collection policy is immutable. Locking the
+      // parent here would block edits to children while an importer holds the ancestor.
+      checkPageRecordPlacement(
+        input.record,
+        parentId ? await this.#requireLivePage(tx, parentId, false) : undefined,
+        page,
+      );
       const now = new Date();
       const sets = [`"version" = "version" + 1`, `"updatedAt" = $2`, `"updatedBy" = $3::jsonb`];
       const params = new Params();
