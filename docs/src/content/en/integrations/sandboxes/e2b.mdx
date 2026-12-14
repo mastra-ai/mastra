@@ -35,7 +35,7 @@ export const devAgent = new Agent({
   id: 'dev-agent',
   name: 'dev-agent',
   instructions: 'You are a coding assistant working in this workspace.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
+  model: '__ROUTER_ANTHROPIC_MODEL_OPUS__',
   workspace,
 })
 ```
@@ -101,7 +101,8 @@ The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `wo
   {
     name: 'timeout',
     type: 'number',
-    description: 'Execution timeout in milliseconds',
+    description:
+      "How long E2B keeps the sandbox's VM alive, in milliseconds. It doesn't limit commands: pass `timeout` per command for that.",
     isOptional: true,
     defaultValue: '300000 (5 minutes)',
   },

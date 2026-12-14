@@ -17,8 +17,8 @@ export interface AgentCaller extends VerifiedAgent {
 export interface AgentIdentityAuthOptions extends MastraAuthProviderOptions<AgentCaller> {
   /** Identity provider that verifies inbound agent tokens. */
   identity: AgentIdentity;
-  /** Audience inbound tokens must be issued for. Defaults to the provider's own default. */
-  audience?: string;
+  /** Audience inbound tokens must be issued for. */
+  audience: string;
   /** Scopes every inbound agent token must carry. */
   requiredScopes?: string[];
 }
@@ -32,13 +32,13 @@ export interface AgentIdentityAuthOptions extends MastraAuthProviderOptions<Agen
  * const identity = new WorkOSAgentIdentity({ organizationId: 'org_123' });
  * new Mastra({
  *   identity,
- *   server: { auth: new CompositeAuth([userAuth, new AgentIdentityAuth({ identity })]) },
+ *   server: { auth: new CompositeAuth([userAuth, new AgentIdentityAuth({ identity, audience: 'client_123' })]) },
  * });
  * ```
  */
 export class AgentIdentityAuth extends MastraAuthProvider<AgentCaller> {
   private identity: AgentIdentity;
-  private audience?: string;
+  private audience: string;
   private requiredScopes?: string[];
   /** Callers this provider authenticated. CompositeAuth asks every provider, so only these may pass. */
   private readonly callers = new WeakSet<AgentCaller>();
@@ -47,6 +47,7 @@ export class AgentIdentityAuth extends MastraAuthProvider<AgentCaller> {
     assertAgentIdentityLicensed();
     super({ name: 'AgentIdentityAuth', ...options });
     this.identity = options.identity;
+    if (!options.audience?.trim()) throw new Error('AgentIdentityAuth requires an audience');
     this.audience = options.audience;
     this.requiredScopes = options.requiredScopes;
   }
@@ -57,7 +58,8 @@ export class AgentIdentityAuth extends MastraAuthProvider<AgentCaller> {
     try {
       // A license rejected after startup denies inbound agent auth, including tokens issued earlier.
       assertAgentIdentityLicensed();
-      verified = await this.identity.verifyToken(token, {
+      verified = await this.identity.verifyToken({
+        token,
         audience: this.audience,
         requiredScopes: this.requiredScopes,
       });

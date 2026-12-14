@@ -5,6 +5,11 @@ import { isJsonValue, parseKnowledgeSequenceTime } from './json';
  * lowercase letters, digits, `_` and `-`, starting with a letter or digit, at most 64 characters.
  */
 export const KNOWLEDGE_SCHEMA_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/**
+ * A property schema as a sequence's `itemSchema` names it: a config schema's name, or
+ * `<importer id>/<name>` for a schema an importer declares.
+ */
+export const KNOWLEDGE_SCHEMA_REF = /^(?:[a-z][a-z0-9_-]{0,63}\/)?[a-z0-9][a-z0-9_-]{0,63}$/;
 /** At most this many property schemas in one Knowledge. */
 export const MAX_KNOWLEDGE_PROPERTY_SCHEMAS = 50;
 /** At most this many characters in a property schema's `description`. */
@@ -307,6 +312,16 @@ export function checkKnowledgeSchemaName(name: unknown, path = 'itemSchema'): as
   }
 }
 
+/** Refuses an `itemSchema` that is neither a schema name nor `<importer id>/<name>` ({@link KNOWLEDGE_SCHEMA_REF}). */
+export function checkKnowledgeSchemaRef(name: unknown, path = 'itemSchema'): asserts name is string {
+  if (typeof name !== 'string' || !KNOWLEDGE_SCHEMA_REF.test(name)) {
+    schemaInvalid(
+      path,
+      'must be a schema name (lowercase letters, digits, "_" or "-", starting with a letter or digit, at most 64), or "<importer id>/<name>" for a schema an importer declares.',
+    );
+  }
+}
+
 /**
  * Checks a whole `propertySchemas` map: at most {@link MAX_KNOWLEDGE_PROPERTY_SCHEMAS} entries, each
  * named by {@link KNOWLEDGE_SCHEMA_NAME} and passing {@link checkKnowledgeSchema}.
@@ -412,4 +427,72 @@ function checkDeclarationJson(value: unknown, path: string, message: string): vo
   const json = isJsonValue(value, MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH);
   if (json === 'too-deep') schemaInvalid(path, `nests at most ${MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH} levels.`);
   if (!json) schemaInvalid(path, message);
+}
+
+/** JSON values compared regardless of key order, so a schema read back from a store matches the one saved. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const other = b as unknown[];
+    return a.length === other.length && a.every((value, index) => sameJson(value, other[index]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left).filter(key => left[key] !== undefined);
+  return (
+    keys.length === Object.keys(right).filter(key => right[key] !== undefined).length &&
+    keys.every(key => Object.hasOwn(right, key) && sameJson(left[key], right[key]))
+  );
+}
+
+/**
+ * Plans an importer's schema save over the schemas it saved before (by local name): the ones to
+ * write, new or changed. A change items stored under the old schema may no longer meet (a changed
+ * `propertiesSchema`, or a declared type given other properties) refuses the whole save with
+ * {@link KnowledgeSequenceSchemaInvalidError}; new names, new types, labels and descriptions are safe.
+ * Stored schemas and types the importer no longer declares stay; a merged schema that breaks the
+ * schema limits (such as the type count) refuses the save too. @internal
+ */
+export function planKnowledgeImporterSchemas(input: {
+  importer: string;
+  stored: Record<string, unknown>;
+  declared: Record<string, KnowledgePropertySchema>;
+}): Record<string, KnowledgePropertySchema> {
+  const write: Record<string, KnowledgePropertySchema> = {};
+  for (const [name, next] of Object.entries(input.declared)) {
+    const stored = input.stored[name];
+    if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) {
+      write[name] = next;
+      continue;
+    }
+    const before = stored as KnowledgePropertySchema;
+    if (sameJson(before, next)) continue;
+    const path = `propertySchemas.${input.importer}/${name}`;
+    if (!sameJson(before.propertiesSchema, next.propertiesSchema)) {
+      schemaInvalid(
+        `${path}.propertiesSchema`,
+        'changes the properties stored items must have; declare it under a new name instead.',
+      );
+    }
+    const storedTypes = Object.fromEntries(
+      Object.entries(before.types ?? {}).filter(
+        ([, declared]) => declared !== null && typeof declared === 'object' && !Array.isArray(declared),
+      ),
+    );
+    for (const [type, declared] of Object.entries(storedTypes)) {
+      const nextType = next.types && Object.hasOwn(next.types, type) ? next.types[type] : undefined;
+      if (!nextType) continue;
+      if (!sameJson(declared.propertiesSchema, nextType.propertiesSchema)) {
+        schemaInvalid(
+          `${path}.types.${type}.propertiesSchema`,
+          'changes the properties stored items of the type must have; declare a new type instead.',
+        );
+      }
+    }
+    const retained = before.types ? { ...next, types: { ...storedTypes, ...next.types } } : next;
+    if (sameJson(before, retained)) continue;
+    write[name] = checkKnowledgeSchema(retained, path);
+  }
+  return write;
 }

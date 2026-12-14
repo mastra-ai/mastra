@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe } from 'vitest';
-import { PostgresStore } from '../..';
 import { describeStaleDriverCases } from '../../../../../../packages/core/src/workflows/test-utils/stale-driver-cases';
+import { PostgresStore } from '../../index';
 import { TEST_CONFIG } from '../../test-utils';
 
 // A process that stalls past its run lease (a cut database link, a frozen event loop) must not

@@ -65,6 +65,23 @@ describe('knowledge_page create with a path in name', () => {
     expect((await pages(storage)).map(p => p.name)).toEqual(['Area A', 'b', 'c', 'd']);
   });
 
+  it('names the empty parents it created, and none when every parent existed', async () => {
+    const { page, storage } = withStore();
+    const created = await page({ name: 'source/a/b' });
+    const all = await pages(storage);
+    expect(created.createdParents).toEqual([
+      { id: expect.any(String), name: 'source', ref: 'org:acme#source' },
+      { id: expect.any(String), name: 'a', ref: 'org:acme#source/a' },
+    ]);
+    expect(created.createdParents.map((p: { name: string }) => p.name)).toEqual(
+      all.filter(p => p.name !== 'b').map(p => p.name),
+    );
+    const again = await page({ name: 'source/a/c' });
+    expect(again.createdParents).toBeUndefined();
+    const flat = await page({ name: 'Flat', key: 'flat' });
+    expect(flat.createdParents).toBeUndefined();
+  });
+
   it('reads the path relative to parent, and keys only the new page with an explicit key', async () => {
     const { page } = withStore();
     const runbooks = await page({ name: 'Runbooks', key: 'runbooks' });

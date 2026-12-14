@@ -1,5 +1,80 @@
 # @mastra/pg
 
+## 1.41.0-alpha.5
+
+### Patch Changes
+
+- Batched the latest-version reads `listResolved()` performs when it resolves each listed agent with its latest version: one query for the whole page instead of one per agent. ([#33145](https://github.com/mastra-ai/mastra/pull/33145))
+
+- The PostgreSQL store now supports notifications sent with `idempotencyKey`: when several processes send the same key to a thread at the same moment, it stores one record and only one send handles it. Upgrade this store together with `@mastra/core` to get the guarantee. ([#33111](https://github.com/mastra-ai/mastra/pull/33111))
+
+  Some older tables have no primary key on `("threadId", "id")`, because they hold duplicate rows or the database role can't alter them. On those tables, repeated keys are collapsed only when the sends don't race, a `failed` keyed notification is returned as a duplicate instead of being sent again, and the store logs a warning. To restore the guarantee, remove the duplicate rows, have the table owner add the primary key on `("threadId", "id")`, and restart the store. A store instance that found the key missing keeps using the fallback until it restarts.
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96)]:
+  - @mastra/core@1.90.0-alpha.5
+
+## 1.41.0-alpha.4
+
+### Minor Changes
+
+- Knowledge importers can declare their own property schemas, so a sequence importer works without adding its schemas to Knowledge config. ([#32831](https://github.com/mastra-ai/mastra/pull/32831))
+
+  ```ts
+  class FeedbackImporter extends KnowledgeImporter({
+    id: 'feedback',
+    label: 'Feedback',
+    propertySchemas: { feedback: { types: { bug: { label: 'Bug' } } } },
+  }) {
+    async import(ctx) {
+      await ctx.items.upsert({
+        sourceId: 'feedback',
+        title: 'Feedback',
+        body: '',
+        sequence: { itemSchema: 'feedback' },
+      });
+    }
+  }
+  ```
+
+  The schemas are checked when the importer is defined and appear in its manifest as `propertySchemas`. Each run start saves them to the store as `<importer id>/<name>` (here `feedback/feedback`), so importer schemas never clash with config schemas or with each other, and any Knowledge on the same store resolves them. A sequence the importer declares stores that full name as its `itemSchema`, and agents can name it too. An `itemSchema` the importer doesn't declare still names a schema from Knowledge config `propertySchemas`, which takes only plain names.
+
+  A run start refuses incompatible changes to a declared schema's `propertiesSchema` or a declared type's properties; declare a new schema or type instead. Stored schemas and types omitted by an older importer declaration stay available, so rolling back an importer does not delete types or refuse the run. A run start also refuses a declaration whose merge with the stored types would pass the schema limits, such as 50 types, and saves nothing. An unchanged effective schema is not rewritten. New types, labels and descriptions are saved. LibSQL and Postgres keep the saved schemas in a new `mastra_knowledge_sequence_schemas` table.
+
+### Patch Changes
+
+- Fixed notification inbox reads replaying full notification backlogs. Reads without an ID now return a bounded page and mark only that page seen. Summary delivery leaves records unread. List, search, and read pages support an order-bound timestamp-and-ID cursor across in-memory, LibSQL, PostgreSQL, and MongoDB storage. Read with an ID can expand a record after its page has been viewed. ([#32902](https://github.com/mastra-ai/mastra/pull/32902))
+
+  Inbox tool pages default to oldest-first by creation time. Direct storage reads retain newest-first ordering by default. Set `order: 'newest'` to sort by last update instead. Cursors reject a different order. Recent Factory report and rate-limit scans explicitly keep newest-first ordering.
+
+- Added `occurredAt` to Knowledge pages. Importer page items, `knowledge_page` creates and edits, and the storage API can set it, and reads return it; `null` on an edit clears it. MongoDB and MySQL now store it too. A child page of a timeline sequence now sorts at that time instead of when it was imported, so backfilled pages such as chat threads sit beside their message. Fixed importer pages under a timeline not showing on it in PostgreSQL and LibSQL storage: an import that writes such pages now writes them one page at a time, so each lands on the timeline. ([#33095](https://github.com/mastra-ai/mastra/pull/33095))
+
+- Updated dependencies [[`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/core@1.90.0-alpha.4
+
+## 1.41.0-alpha.3
+
+### Patch Changes
+
+- Added expected-parent checks under the Knowledge scope placement lock before expanding templates and advertised support for these checks. ([#33050](https://github.com/mastra-ai/mastra/pull/33050))
+
+- Updated dependencies [[`8383fd6`](https://github.com/mastra-ai/mastra/commit/8383fd648df0dfa9c7eca139dd62e205d0264afd), [`da96085`](https://github.com/mastra-ai/mastra/commit/da9608579e537bf6f72d33d159d8ba03e0a50159), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`3d60a7c`](https://github.com/mastra-ai/mastra/commit/3d60a7ceac928e9f871b52e7380cb38d6c887404), [`6badebe`](https://github.com/mastra-ai/mastra/commit/6badebe2089870d28421878680ef5dab34e47b14), [`05df5aa`](https://github.com/mastra-ai/mastra/commit/05df5aaa60a6e0cf342df4e33e93825dd9a8cc5f), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`1a4b219`](https://github.com/mastra-ai/mastra/commit/1a4b21978086d7f23d445b0826cfe2e53e09ef3d), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`601701e`](https://github.com/mastra-ai/mastra/commit/601701eacc0971fb51cd6ca5b3b1852c0e32d06e), [`50da844`](https://github.com/mastra-ai/mastra/commit/50da84491b8be7d3d5cb7d0cae88f933155fdd91), [`14cb4dd`](https://github.com/mastra-ai/mastra/commit/14cb4dd0e446866501ba0956a4b6b294cf944801), [`87047b4`](https://github.com/mastra-ai/mastra/commit/87047b4a648d24d7e874878393bf1b90404e1eda), [`9664d5a`](https://github.com/mastra-ai/mastra/commit/9664d5ae20a0866be381b2fa8577b108ecefc187), [`ac20ee0`](https://github.com/mastra-ai/mastra/commit/ac20ee0829ec76c193d2d1964a543f29f26ca5b4), [`8e5d9b8`](https://github.com/mastra-ai/mastra/commit/8e5d9b89d55b2b90d6e4d1a402b5c2ef0b64d34f), [`c840241`](https://github.com/mastra-ai/mastra/commit/c840241cfe79218a2b05e3c709e1694907b3124d)]:
+  - @mastra/core@1.90.0-alpha.3
+
+## 1.41.0-alpha.2
+
+### Minor Changes
+
+- Added storage support for retiring Knowledge scopes without reusing their identities. ([#32911](https://github.com/mastra-ai/mastra/pull/32911))
+
+### Patch Changes
+
+- Added host-only scope deletion with an explicit page count. Use knowledge.deleteScope({ scope, expectedScopeId, expectedPages, author }); nested scopes are preserved. The optional expectedScopeId binds deletion to a confirmed scope identity. Preflight refusals return status 'refused' and a reason; successful calls return status 'completed' with counts. Batch failures throw and can follow committed batches. ([#32911](https://github.com/mastra-ai/mastra/pull/32911))
+
+- Excluded retired scopes from declaration listing and renaming. ([#32911](https://github.com/mastra-ai/mastra/pull/32911))
+
+- Updated dependencies [[`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`181631c`](https://github.com/mastra-ai/mastra/commit/181631cc843c9ce8d6a4d2166bd30fe9fb26f975), [`0ab4f50`](https://github.com/mastra-ai/mastra/commit/0ab4f5096a8220158beaf2949786fbece2ea7616), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`adf34eb`](https://github.com/mastra-ai/mastra/commit/adf34eb2a1eb13eace24db7ebcd70e1dc820c978), [`24f761d`](https://github.com/mastra-ai/mastra/commit/24f761d318be3bf4667a5d28361aa3a38a60ae90), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69)]:
+  - @mastra/core@1.90.0-alpha.2
+
 ## 1.40.2-alpha.1
 
 ### Patch Changes

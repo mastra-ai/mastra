@@ -60,7 +60,7 @@ export const oracleAgent = new Agent({
   id: 'oracle-agent',
   name: 'Oracle Agent',
   instructions: 'You are an assistant with persistent OracleDB-backed memory.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({ storage }),
 })
 ```

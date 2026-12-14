@@ -23,7 +23,7 @@ export const agent = new Agent({
   id: 'openai-agent',
   name: 'openai-agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   errorProcessors: [new StreamErrorRetryProcessor({ maxRetries: 5 })],
   maxProcessorRetries: 5,
 })
@@ -73,7 +73,7 @@ export const agent = new Agent({
   id: 'resilient-agent',
   name: 'Resilient agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   errorProcessors: [
     new StreamErrorRetryProcessor({
       retryUnknownErrors: true,
@@ -106,7 +106,7 @@ export const agent = new Agent({
   id: 'resilient-agent',
   name: 'resilient-agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   errorProcessors: [
     new StreamErrorRetryProcessor({
       maxRetries: 2,

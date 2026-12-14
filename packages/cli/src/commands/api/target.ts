@@ -7,6 +7,7 @@ import { getCurrentOrgId, getToken } from '../auth/credentials.js';
 import type { LoginOptions } from '../auth/credentials.js';
 import { fetchServerProjects } from '../server/platform-api.js';
 import { loadProjectConfig } from '../studio/project-config.js';
+import type { ProjectConfig } from '../studio/project-config.js';
 import { ApiCliError } from './errors.js';
 import { parseHeaders } from './headers.js';
 
@@ -73,8 +74,18 @@ export async function resolveTarget(
   }
 
   if (isObservabilityPath(path)) {
+    // An unlinked project with a running `mastra dev` server reads its own local traces;
+    // hosted observability would reject it or return another project's data.
+    const projectConfig = await loadProjectConfig(process.cwd());
+    if (
+      !hasHostedObservabilityConfig(customHeaders, projectConfig) &&
+      (await canReachLocal(timeoutMs, fetchFn, apiPrefix))
+    ) {
+      return { baseUrl: LOCAL_URL, headers: customHeaders, timeoutMs, apiPrefix };
+    }
     return resolvePlatformServiceTarget(OBSERVABILITY_URL, customHeaders, timeoutMs, {
       resolveObservabilityRegion: fetchFn,
+      projectConfig,
     });
   }
 
@@ -138,6 +149,8 @@ async function resolvePlatformServiceTarget(
     includeOrganization?: boolean;
     /** Pick the observability host for the project's region, using this fetch for the lookup. */
     resolveObservabilityRegion?: typeof fetch;
+    /** Already-loaded project config, to avoid reading it twice. */
+    projectConfig?: ProjectConfig | null;
   } = {},
 ): Promise<ResolvedTarget> {
   const env = loadDotenv(process.cwd());
@@ -150,7 +163,8 @@ async function resolvePlatformServiceTarget(
     : await getOptionalToken(envToken ? { allowLogin: false } : undefined);
   const envProjectId = process.env.MASTRA_PROJECT_ID || env.MASTRA_PROJECT_ID;
   const envOrganizationId = process.env.MASTRA_ORGANIZATION_ID || env.MASTRA_ORGANIZATION_ID;
-  const projectConfig = await loadProjectConfig(process.cwd());
+  const projectConfig =
+    options.projectConfig !== undefined ? options.projectConfig : await loadProjectConfig(process.cwd());
   const configProjectId = explicitProjectId || envProjectId ? undefined : projectConfig?.projectId;
   const projectId = explicitProjectId || envProjectId || configProjectId;
   const headers = { ...customHeaders };
@@ -261,6 +275,36 @@ function warnRegionFallback(reason: string): void {
   console.error(
     `Warning: could not determine project region (${reason}); defaulting to US observability. ` +
       'Set MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT or pass --url to override.',
+  );
+}
+
+/**
+ * True when the user has pointed observability at the hosted service: a linked
+ * project, platform credentials or project ID in the environment, an explicit
+ * hosted endpoint, or an explicit project ID header.
+ */
+function hasHostedObservabilityConfig(
+  customHeaders: Record<string, string>,
+  projectConfig: ProjectConfig | null,
+): boolean {
+  if (projectConfig) return true;
+  if (getHeader(customHeaders, PROJECT_ID_HEADER)) return true;
+  const env = loadDotenv(process.cwd());
+  for (const name of ['MASTRA_PROJECT_ID', 'MASTRA_PLATFORM_ACCESS_TOKEN', 'MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT']) {
+    if (process.env[name] || env[name]) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns a hint for authorization failures from hosted observability, where an
+ * unlinked project most likely meant to read traces from its local dev server.
+ */
+export function hostedObservabilityAuthHint(baseUrl: string, status: unknown): string | undefined {
+  if ((status !== 401 && status !== 403) || !isTrustedObservabilityUrl(baseUrl)) return undefined;
+  return (
+    `Hosted observability rejected the request. To read traces from a local \`mastra dev\` server, retry with --url ${LOCAL_URL}. ` +
+    'To read hosted traces, run `mastra auth login` and link the project (deploy it with `mastra deploy`, or set MASTRA_PROJECT_ID).'
   );
 }
 

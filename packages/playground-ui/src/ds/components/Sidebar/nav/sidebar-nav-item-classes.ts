@@ -54,13 +54,14 @@ const withDescriptionClasses =
 
 // Two neutral tones, never more: a row is either quiet (`muted-foreground`) or
 // current (`foreground`). Its icon is one step quieter than the label.
+// An icon given a `tone` (a board's picked hue) carries meaning, so it keeps its own ink.
 // One fill per row, painted on the row's own box: hover and current never stack or differ
 // in size, and there is no pressed state to flash before the row becomes current. This sits
 // on the surface: the outer wrapper on rows with a trailing action, the link itself otherwise.
 const idleSurface =
-  'rounded-lg text-muted-foreground hover:bg-fill-subtle hover:text-foreground [&>svg]:text-muted-icon hover:[&>svg]:text-icon';
+  'rounded-lg text-muted-foreground hover:bg-fill-subtle hover:text-foreground [&>svg:not([data-tone])]:text-muted-icon hover:[&>svg:not([data-tone])]:text-icon';
 
-const activeSurface = 'rounded-lg bg-fill text-foreground [&>svg]:text-icon';
+const activeSurface = 'rounded-lg bg-fill text-foreground [&>svg:not([data-tone])]:text-icon';
 
 const featuredSurface = 'my-2 rounded-lg border border-transparent bg-brand-green text-black hover:brightness-95';
 

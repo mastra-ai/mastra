@@ -10,7 +10,7 @@ import type {
   StoredBoardScope,
   StoredBoardsStorage,
 } from '../storage/domains/boards/base.js';
-import { DEFAULT_INTAKE_ROUTE_ACTOR, readStoredBoard } from '../storage/domains/boards/base.js';
+import { DEFAULT_INTAKE_ROUTE_ACTOR, readStoredBoard, seedActorOf } from '../storage/domains/boards/base.js';
 import type { RetiredAutomationSettings } from '../storage/domains/projects/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { LEGACY_REVIEW_BOARD } from '../storage/domains/work-items/legacy-review.js';
@@ -316,15 +316,15 @@ export class ProjectBoardCache implements ProjectBoardSource {
   /**
    * The definition reset restores for `key`; undefined when there is none. A board the app upserted
    * for every project comes first, so reset never swaps an app's Work for Factory's. Factory's Work
-   * is today's Work for a project Factory created with it (`row` created by
+   * is today's Work for a project Factory created with it (`row` seeded by
    * {@link NEW_PROJECT_SEED_ACTOR}), and Work with Triage for every other project.
    */
   seedFor(key: string, row?: Pick<StoredBoardRecord, 'createdBy'>): StoredBoardInput | undefined {
     const app = this.#appBoards.get(key);
     if (app) return app;
     const seed = this.#seeds.get(key);
-    if (!seed || !this.#isFactoryWork(key) || row?.createdBy === NEW_PROJECT_SEED_ACTOR) return seed;
-    return workSeedWithTriage();
+    if (!seed || !this.#isFactoryWork(key)) return seed;
+    return row && seedActorOf(row.createdBy) === NEW_PROJECT_SEED_ACTOR ? seed : workSeedWithTriage();
   }
 
   /**
@@ -350,6 +350,11 @@ export class ProjectBoardCache implements ProjectBoardSource {
    */
   rememberBoardForAllProjects(board: StoredBoardInput): void {
     this.#appBoards.set(board.key, board);
+  }
+
+  /** Whether the app upserts a board under `key` for every project. */
+  upsertsForAllProjects(key: string): boolean {
+    return this.#appBoards.has(key);
   }
 
   /** Whether `key` is Factory's own Work board, rather than none or an app board under its key. */

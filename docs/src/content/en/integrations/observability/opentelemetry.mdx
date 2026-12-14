@@ -823,13 +823,13 @@ With the `OtelBridge`, your traces maintain proper hierarchy across OTEL and Mas
 ```text
 HTTP POST /api/chat (from Hono middleware)
 └── agent.assistant (from Mastra via OtelBridge)
-    └── model_generation __AI_SDK_OPENAI_MODEL_BASE__ (generation loop)
+    └── model_generation __AI_SDK_OPENAI_MODEL__ (generation loop)
         ├── agent_step assistant (turn 1)
-        │   ├── chat __AI_SDK_OPENAI_MODEL_BASE__ (LLM call)
+        │   ├── chat __AI_SDK_OPENAI_MODEL__ (LLM call)
         │   └── execute_tool search (tool execution)
         │       └── HTTP GET api.example.com (from OTEL auto-instrumentation)
         └── agent_step assistant (turn 2)
-            └── chat __AI_SDK_OPENAI_MODEL_BASE__ (follow-up LLM call)
+            └── chat __AI_SDK_OPENAI_MODEL__ (follow-up LLM call)
 ```
 
 ### Multi-service distributed tracing
@@ -842,9 +842,9 @@ Service A: HTTP POST /api/process
 
 Service B: HTTP POST /api/analyze (incoming call - same trace!)
 └── agent.analyzer (Mastra agent inherits trace context)
-    └── model_generation __AI_SDK_OPENAI_MODEL_BASE__
+    └── model_generation __AI_SDK_OPENAI_MODEL__
         └── agent_step analyzer
-            └── chat __AI_SDK_OPENAI_MODEL_BASE__
+            └── chat __AI_SDK_OPENAI_MODEL__
 ```
 
 Both services must have:

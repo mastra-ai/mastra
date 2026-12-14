@@ -59,7 +59,8 @@ export interface AgentToken {
 }
 
 export interface AgentTokenVerifyOptions {
-  audience?: string;
+  token: string;
+  audience: string;
   requiredScopes?: string[];
 }
 
@@ -70,6 +71,7 @@ export interface VerifiedAgent {
   /** Blueprint id carried by the token, when present. Compare this with `AgentIdentityRecord.blueprintId`. */
   blueprintId?: string;
   provider: string;
+  organizationId?: string;
   /** Mastra agent id, when the token was issued for a Mastra agent. */
   agentId?: string;
   clientId?: string;

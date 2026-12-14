@@ -2,8 +2,8 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 import { describe, expect, it } from 'vitest';
-import { HmacGrantSigner, InMemoryVaultStore, Vault } from '.';
-import type { CredentialSource, VaultAuditRecord } from '.';
+import { HmacGrantSigner, InMemoryVaultStore, Vault } from './index';
+import type { CredentialSource, VaultAuditRecord } from './index';
 
 const signer = new HmacGrantSigner([{ id: 'a', secret: 'a'.repeat(32) }]);
 

@@ -11,7 +11,7 @@ import '@/test/inert-resize-observer';
 const PHONE_QUERY = '(max-width: 639px)';
 
 const providers: ModelPickerProvider[] = [
-  { id: 'anthropic', name: 'Anthropic', models: [{ id: 'claude-sonnet-4-6' }] },
+  { id: 'anthropic', name: 'Anthropic', models: [{ id: 'claude-sonnet-4-6' }, { id: 'claude-opus-4-7' }] },
   { id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-5' }] },
 ];
 
@@ -62,9 +62,9 @@ describe('composer sheets on phones', () => {
     const drawer = await screen.findByRole('dialog', { name: 'Choose a model' });
     expect(drawer.closest('[data-slot="drawer-popup"]')).not.toBeNull();
 
-    fireEvent.click(screen.getByRole('option', { name: 'GPT-5' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Claude Opus 4.7' }));
 
-    expect(onValueChange).toHaveBeenCalledWith({ provider: 'openai', model: 'gpt-5' });
+    expect(onValueChange).toHaveBeenCalledWith({ provider: 'anthropic', model: 'claude-opus-4-7' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose a model' })).toBeNull());
   });
 

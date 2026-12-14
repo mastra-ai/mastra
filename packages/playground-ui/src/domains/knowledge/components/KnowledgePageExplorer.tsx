@@ -27,6 +27,7 @@ import type {
   KnowledgePageEdge,
   KnowledgePagePayload,
   KnowledgePinPayload,
+  KnowledgeScopeDenialPayload,
   KnowledgeScopeGrantPayload,
 } from '../pageTypes';
 
@@ -89,6 +90,8 @@ export interface KnowledgeExplorerGraph {
   pinnedIds: string[];
   /** Access grants between scopes; hosts whose server doesn't send them leave this out. */
   grants?: KnowledgeScopeGrantPayload[];
+  /** `none` rules hiding scopes from principals; hosts whose server doesn't send them leave this out. */
+  denials?: KnowledgeScopeDenialPayload[];
   truncated: boolean;
 }
 
@@ -1807,6 +1810,7 @@ export function KnowledgePageExplorer({
                   edges={linkEdges}
                   pinnedIds={graph.pinnedIds}
                   grants={graph.grants}
+                  denials={graph.denials}
                   selectedPageId={selectedPageId}
                   centerId={drawn.hub}
                   hiddenLinks={hiddenLinks}

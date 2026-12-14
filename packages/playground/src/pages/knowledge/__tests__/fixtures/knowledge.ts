@@ -214,6 +214,19 @@ export const knowledgeGraphWithGrants: KnowledgeGraphResponse = {
   grants: [{ principal: 'role:acme:admin', principalLabel: 'acme admin', target: 'scope-acme', role: 'owner' }],
 };
 
+/** The graph with a none rule: every acme client is kept out of the acme scope, so no one page stands for it. */
+export const knowledgeGraphWithDenials: KnowledgeGraphResponse = {
+  ...knowledgeGraph,
+  denials: [
+    {
+      principal: 'client:acme:$clientId',
+      principalLabel: 'acme clients',
+      target: 'scope-acme',
+      declaredOn: 'org:$orgId',
+    },
+  ],
+};
+
 export const runbookPageView: KnowledgePageResponse = {
   ...paymentsPageView,
   page: runbookPage,

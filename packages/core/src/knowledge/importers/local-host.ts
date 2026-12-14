@@ -6,6 +6,7 @@ import type {
   KnowledgeImporterRunRecord,
   KnowledgeImporterRunStatus,
 } from '../../storage/domains/knowledge/importers';
+import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
 import { mergeKnowledgeItemLinkTargets } from '../links';
@@ -56,6 +57,14 @@ export interface LocalKnowledgeImporterHostOptions {
    * host that keeps bindings in its own config picks up changes without a new host.
    */
   bindings: readonly KnowledgeImporterRunBinding[] | (() => Promise<readonly KnowledgeImporterRunBinding[]>);
+  /**
+   * The property schemas a binding's importer declares, by its importer id. Each run start saves them
+   * to the store under `<importer id>/<name>` (`saveImporterSchemas`) before the run starts, so any
+   * Knowledge on the store resolves them; a change stored items may no longer meet refuses the start.
+   * Each flush asks it again: only a schema the importer declares now wins over a config schema of the
+   * same short name, so a rollback stops shadowing config.
+   */
+  propertySchemas?: (importer: string) => Readonly<Record<string, KnowledgePropertySchema>> | undefined;
   /** Recorded as the writer of imported pages. Default `importer:<bindingId>`. */
   author?: (binding: KnowledgeImporterRunBinding) => string;
   /**
@@ -576,6 +585,12 @@ export function createLocalKnowledgeImporterHost(
       try {
         const { scope } = parseKnowledgeImportTarget(binding.target);
         const { storage, importers: rootImporters } = await storageAndImporters();
+        // Saved before, not inside, the start transaction: a refused change starts nothing.
+        const declared = options.propertySchemas?.(binding.importer);
+        if (declared && Object.keys(declared).length > 0 && storage.sequences) {
+          await storage.saveImporterSchemas({ importer: binding.importer, propertySchemas: { ...declared } });
+          writer.invalidateSchemas();
+        }
         // O2 preselection: exclusive only until the first write is marked, chosen before locking.
         let exclusive = !(await rootImporters.readWriterGuard()).firstWriteAt;
         // Declarations are read now: inside the transaction the scope is materialized through it alone.
@@ -817,6 +832,8 @@ export function createLocalKnowledgeImporterHost(
                 storage: tx,
                 importers,
                 bindingId: binding.id,
+                importer: binding.importer,
+                declared: options.propertySchemas?.(binding.importer),
                 // From the op that wins for each page, as the page sink applies them.
                 declarations: coalesceKnowledgeImportOps(pageOps).flatMap(op =>
                   op.op !== 'remove' && op.item.sequence && !refusedPages.has(op.item.sourceId) ? [op.item] : [],

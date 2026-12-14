@@ -92,7 +92,7 @@ The interactive command also asks whether to enable Mastra Observability, which 
 npx mastra@latest init --dir src/ --components agents,tools,workflows --llm <provider> --example
 ```
 
-To use Mastra Gateway, run the command with `--llm openai`. Then add `MASTRA_GATEWAY_API_KEY` to `.env` and change the `model` in `src/mastra/agents/weather-agent.ts` to `'mastra/__GATEWAY_OPENAI_MODEL__'`.
+To use Mastra Gateway, run the command with `--llm openai`. Then add `MASTRA_GATEWAY_API_KEY` to `.env` and change the `model` in `src/mastra/agents/weather-agent.ts` to `'__MASTRA_GATEWAY_OPENAI_MODEL__'`.
 
 This creates a `src/mastra` folder with an example weather agent and the following files:
 

@@ -20,7 +20,6 @@ import type {
 import type { ProviderMetadata } from '@mastra/core/stream';
 import xxhash from 'xxhash-wasm';
 
-import type { Memory } from '../..';
 import {
   createThreadBranchError,
   MASTRA_THREAD_BRANCH_METADATA_KEY,
@@ -29,6 +28,7 @@ import {
 } from '../../branching/core-compat';
 import { compareMessageTuples, parseThreadBranchMetadata, resourceHasBranch } from '../../branching/lineage';
 import { getThreadBranchParticipation } from '../../branching/query';
+import type { Memory } from '../../index';
 import { WORKING_MEMORY_STATE_ID } from '../working-memory-state/processor';
 import { getMarkerActivationTTL, resolveActivationTTL } from './activation-ttl';
 import { resolveAutoModelId } from './auto-model';
@@ -322,8 +322,8 @@ function parseActivationTTLConfig(
 import { addObservationDateGaps, buildObservationDateHints } from './date-utils';
 import { omDebug, omError } from './debug';
 import {
+  applyReflectionValuesToThreadMetadata,
   buildExtractedValueContextSections,
-  buildThreadMetadataFromExtractedValues,
   getPriorExtractedValues,
 } from './extracted-values';
 import { readNewestWindow, readThreadWindow, trimToNewestWindow } from './history-window';
@@ -857,6 +857,7 @@ export class ObservationalMemory {
 
     this.tokenCounter = new TokenCounter({
       model: typeof observationModel === 'string' ? observationModel : undefined,
+      apiKeys: config.observation?.tokenCounting?.apiKeys,
     });
     this.onDebugEvent = config.onDebugEvent;
 
@@ -2305,6 +2306,8 @@ export class ObservationalMemory {
     resourceId: string | undefined,
     resaveIds?: ReadonlySet<string>,
     generatedMessageIds: readonly string[] = [],
+    /** Parent of the save's `memory: save` span. */
+    observabilityContext?: ObservabilityContext,
   ): Promise<void> {
     const filteredMessages: MastraDBMessage[] = [];
     const storedWithNewCounts: MastraDBMessage[] = [];
@@ -2327,6 +2330,7 @@ export class ObservationalMemory {
         generatedMessageIds,
         threadId,
         resourceId,
+        observabilityContext,
       });
     }
 
@@ -3464,6 +3468,25 @@ ${formattedMessages}
       record?.observedTimezone,
     );
     return blocks || undefined;
+  }
+
+  /**
+   * Save the pending message token count on a record, under the record's commit lock.
+   * @internal
+   */
+  async setPendingMessageTokens(opts: {
+    recordId: string;
+    threadId: string;
+    resourceId?: string;
+    pendingTokens: number;
+    abortSignal?: AbortSignal;
+  }): Promise<void> {
+    const { recordId, threadId, resourceId, pendingTokens, abortSignal } = opts;
+    await runOMCommit(
+      this.buffering.getLockKey(threadId, resourceId),
+      () => this.storage.setPendingMessageTokens(recordId, pendingTokens),
+      { abortSignal },
+    );
   }
 
   /**
@@ -4763,20 +4786,15 @@ ${formattedMessages}
         return { reflected: false, record: latestRecord, usage: reflectResult.usage };
       }
 
-      if (thread && reflectResult.extractedValues) {
-        const metadataUpdate = buildThreadMetadataFromExtractedValues(
-          this.reflectionConfig.extractors,
-          reflectResult.extractedValues,
-        );
-        const newMetadata = setThreadOMMetadata(thread.metadata, {
-          currentTask: metadataUpdate.currentTask ?? previousOmMetadata?.currentTask,
-          suggestedResponse: metadataUpdate.suggestedResponse ?? previousOmMetadata?.suggestedResponse,
-          threadTitle: metadataUpdate.threadTitle ?? previousOmMetadata?.threadTitle,
-          extracted: { ...(previousOmMetadata?.extracted ?? {}), ...(metadataUpdate.extracted ?? {}) },
-        });
-        await this.storage.patchThread({
+      if (reflectResult.extractedValues) {
+        await this.storage.updateThreadMetadata({
           id: threadId,
-          metadata: newMetadata,
+          update: thread =>
+            applyReflectionValuesToThreadMetadata(
+              thread.metadata,
+              this.reflectionConfig.extractors,
+              reflectResult.extractedValues,
+            ),
         });
       }
 

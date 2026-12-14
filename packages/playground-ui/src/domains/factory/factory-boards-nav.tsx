@@ -1,28 +1,29 @@
+import type { InstalledBoardInfo } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 
+import { BoardIcon } from './board/board-icons';
+import { defaultBoard, orderedBoards } from './board/ordered-boards';
 import { SidebarEmptyNote, SidebarLoadError, SidebarNavigationSkeleton } from './sidebar-list-states';
 import { Sidebar, useMaybeSidebarState } from '@/ds/components/Sidebar';
-import { IconKanbanView } from '@/ds/icons/central/IconKanbanView';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import type { LinkComponent } from '@/ds/types/link-component';
 
-export type FactoryBoardsNavBoard = {
-  id: string;
-  title: string;
-  href: string;
-};
+/** A board from the catalog, as the host received it. */
+export type FactoryBoardsNavBoard = Pick<InstalledBoardInfo, 'id' | 'title' | 'icon'>;
 
 export type FactoryBoardsNavProps = {
-  /** Undefined while loading. */
-  boards: FactoryBoardsNavBoard[] | undefined;
+  /** The catalog's boards, in any order; undefined while loading. The default board lists first. */
+  boards: readonly FactoryBoardsNavBoard[] | undefined;
+  /** Where a board's link goes. */
+  boardHref: (board: FactoryBoardsNavBoard) => string;
   error?: boolean;
   onRetry?: () => void;
   retrying?: boolean;
   isActive?: (href: string) => boolean;
   /** Shown only to people who may add a board. */
   newBoardHref?: string;
-  /** Beside the Boards header, e.g. board settings. */
-  headerAction?: ReactNode;
+  /** Beside the Boards header, e.g. board settings, for the board in view or else the default board. */
+  headerAction?: (board: FactoryBoardsNavBoard) => ReactNode;
   /** Revealed beside a board on hover or focus. */
   boardAction?: (board: FactoryBoardsNavBoard) => ReactNode;
   /** Called when a board or New board link is followed, e.g. to close a mobile sidebar. */
@@ -37,6 +38,7 @@ export type FactoryBoardsNavProps = {
  */
 export function FactoryBoardsNav({
   boards,
+  boardHref,
   error,
   onRetry,
   retrying,
@@ -49,9 +51,11 @@ export function FactoryBoardsNav({
 }: FactoryBoardsNavProps) {
   const sidebarLink = useMaybeSidebarState()?.LinkComponent;
   const Link: LinkComponent = LinkComponent ?? sidebarLink ?? 'a';
+  const listed = boards && orderedBoards(boards);
+  const inView = boards && boardInView(boards, boardHref, isActive);
   return (
     <section className="flex flex-col gap-1" aria-label="Boards">
-      <Sidebar.NavHeader className="mt-0" action={headerAction}>
+      <Sidebar.NavHeader className="mt-0" action={inView && headerAction?.(inView)}>
         Boards
       </Sidebar.NavHeader>
       <Sidebar.NavList>
@@ -61,24 +65,24 @@ export function FactoryBoardsNav({
               Couldn’t load boards
             </SidebarLoadError>
           </li>
-        ) : !boards ? (
+        ) : !listed ? (
           <li>
             <SidebarNavigationSkeleton label="Loading boards" rows={2} />
           </li>
-        ) : boards.length === 0 ? (
+        ) : listed.length === 0 ? (
           <li>
             <SidebarEmptyNote>No boards installed.</SidebarEmptyNote>
           </li>
         ) : (
-          boards.map(board => (
+          listed.map(board => (
             <Sidebar.NavLink
               key={board.id}
-              link={{ name: board.title, url: board.href }}
-              isActive={isActive?.(board.href)}
+              link={{ name: board.title, url: boardHref(board) }}
+              isActive={isActive?.(boardHref(board))}
               action={boardAction?.(board)}
               render={
-                <Link href={board.href} onClick={onNavigate}>
-                  <IconKanbanView />
+                <Link href={boardHref(board)} onClick={onNavigate}>
+                  <BoardIcon icon={board.icon} />
                   <Sidebar.NavLabel>{board.title}</Sidebar.NavLabel>
                 </Link>
               }
@@ -100,4 +104,13 @@ export function FactoryBoardsNav({
       </Sidebar.NavList>
     </section>
   );
+}
+
+/** The board whose page is open, or else the project's default board. */
+function boardInView(
+  boards: readonly FactoryBoardsNavBoard[],
+  boardHref: (board: FactoryBoardsNavBoard) => string,
+  isActive: ((href: string) => boolean) | undefined,
+): FactoryBoardsNavBoard | undefined {
+  return boards.find(board => isActive?.(boardHref(board))) ?? defaultBoard(boards);
 }

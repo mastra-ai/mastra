@@ -742,6 +742,13 @@ export type StorageListAgentsInput = {
    */
   status?: 'draft' | 'published' | 'archived';
   /**
+   * Resolve each listed agent with its latest version, whatever its status, instead of the version
+   * it resolves with by default (its active one). `status` still filters the rows alone.
+   * Defaults to false; `status: 'draft'` resolves with the latest version too.
+   * Honoured by `listResolved`.
+   */
+  resolveLatest?: boolean;
+  /**
    * Restrict results to this set of agent IDs. Used by the favorites feature
    * to fetch a specific subset of favorited agents. When provided as an
    * empty array, the result is empty.

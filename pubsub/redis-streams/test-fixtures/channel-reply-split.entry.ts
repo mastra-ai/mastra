@@ -18,15 +18,17 @@ import { RedisStreamsPubSub } from '../src/index.ts';
  * steps can land on different processes. Roles:
  * - `api`: starts the run, reads its stream and runs workers. With HANDOFF=1 it
  *   stops its workers while its model step is still open, so another process
- *   runs the tool steps (the deploy case).
+ *   runs the tool steps (the deploy case). With API_RUNS_STEPS=0 it runs no
+ *   steps at all, as Managed Agents' API does.
  * - `worker`: runs steps. With CRASH_AFTER_POST=1 it dies right after Slack
- *   accepts a post, before the tool result is saved.
+ *   accepts a post, before the step that posted it is saved.
  * The Slack thread is shared through Redis so every process posts to the same one.
  */
 const role = process.env.ROLE!;
 const prefix = process.env.KEY_PREFIX!;
 const calls = Number(process.env.CALLS ?? 3);
 const texts = Array.from({ length: calls }, (_, i) => `reply ${i}`);
+const runsSteps = role !== 'api' || process.env.API_RUNS_STEPS !== '0';
 
 const redis = createClient({ url: process.env.REDIS_URL });
 await redis.connect();
@@ -40,21 +42,24 @@ const chatThread = {
     const id = `${process.pid}-${Math.random().toString(36).slice(2)}`;
     const streamed = Symbol.asyncIterator in content;
     await redis.rPush(slackKey, JSON.stringify({ id, role, pid: process.pid, streamed } satisfies Message));
+    let text = '';
     if (streamed) {
-      let text = '';
       for await (const chunk of content) {
         text += chunk;
         await redis.hSet(`${slackKey}:text`, id, text);
       }
     } else {
-      await redis.hSet(`${slackKey}:text`, id, content.markdown);
-      console.info(`posted:${JSON.stringify({ role, pid: process.pid, text: content.markdown })}`);
-      if (process.env.CRASH_AFTER_POST === '1') {
-        console.info('crashing-after-post');
-        process.exit(1);
-      }
+      text = content.markdown;
+      await redis.hSet(`${slackKey}:text`, id, text);
+    }
+    console.info(`posted:${JSON.stringify({ role, pid: process.pid, text })}`);
+    if (process.env.CRASH_AFTER_POST === '1') {
+      console.info('crashing-after-post');
+      process.exit(1);
     }
     return {
+      id,
+      threadId: slackKey,
       delete: async () => {
         await redis.sAdd(`${slackKey}:deleted`, id);
       },
@@ -62,10 +67,26 @@ const chatThread = {
   },
 };
 
+/** Edits and deletes by message id, as Slack's API does from any process. */
+const adapter = {
+  async editMessage(threadId: string, id: string, { markdown }: { markdown: string }) {
+    if (threadId !== slackKey) throw new Error('channel_not_found');
+    await redis.hSet(`${slackKey}:text`, id, markdown);
+    await redis.hIncrBy(`${slackKey}:edits`, id, 1);
+    return { id, threadId, raw: {} };
+  },
+  async deleteMessage(threadId: string, id: string) {
+    if (threadId !== slackKey) throw new Error('channel_not_found');
+    await redis.sAdd(`${slackKey}:deleted`, id);
+  },
+};
+
 const render = {
   platform: 'slack',
   textDisplay: 'hidden',
-  streaming: { enabled: true },
+  // With STREAMING=0 every reply is posted whole by its tool step.
+  streaming: { enabled: process.env.STREAMING !== '0' },
+  adapter,
   chatThread,
 } as unknown as ChatChannelRenderContext;
 const resolveRender = async () => render;
@@ -146,7 +167,13 @@ const agent = new Agent({
     ? {}
     : { tools: ({ requestContext }) => createChannelReplyTool(requestContext, { resolveRender, link }) }),
   inputProcessors: [new ChannelReplyModeProcessor({ resolveRender, adapter: () => ({ replyMode: 'tool' }) })],
-  outputProcessors: [new ChannelReplyStreamProcessor(resolveRender, () => false)],
+  outputProcessors: [
+    new ChannelReplyStreamProcessor(
+      resolveRender,
+      () => false,
+      async () => storage.getStore('memory'),
+    ),
+  ],
   durable: { executionEngine: 'evented' },
 });
 
@@ -172,9 +199,9 @@ const mastra = new Mastra({
   agents: { 'slack-agent': agent },
   storage,
   pubsub,
-  workers: [new OrchestrationWorker({ leaseRenewIntervalMs: 1_000 })],
+  workers: runsSteps ? [new OrchestrationWorker({ leaseRenewIntervalMs: 1_000 })] : false,
 });
-await mastra.startWorkers();
+if (runsSteps) await mastra.startWorkers();
 
 if (role === 'worker') {
   console.info(`worker-ready:${process.pid}`);

@@ -287,6 +287,16 @@ describe('factory_signal_session', () => {
 
   it('stores the 11th message in 10 minutes from the same sender for later, and allows another sender', async () => {
     const { run, notifications, auditRecorder } = setup();
+    for (let i = 0; i < 101; i++) {
+      await notifications.createNotification({
+        threadId: 'thread-session-b',
+        source: 'factory-session',
+        kind: 'message',
+        summary: 'old',
+        createdAt: new Date('2020-01-01'),
+        attributes: { 'from-session': 'session-1' },
+      });
+    }
     for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
       await expect(
         run(USER, 'factory_signal_session', { sessionId: 'session-b', message: `ping ${i}` }),

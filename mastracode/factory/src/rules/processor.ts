@@ -358,7 +358,11 @@ export function reportMemorySettingsUnavailable(
   requestContext: NonNullable<ProcessInputArgs['requestContext']>,
   reason: string,
 ): void {
-  requestContext.set('mastra__factoryMemorySettings', { status: 'unavailable', reason });
+  // Kept when it already records this failure, so a repeated failed load leaves the context unchanged.
+  const current = requestContext.get('mastra__factoryMemorySettings') as { status?: unknown; reason?: unknown } | null;
+  if (current?.status !== 'unavailable' || current.reason !== reason) {
+    requestContext.set('mastra__factoryMemorySettings', { status: 'unavailable', reason });
+  }
   console.warn('[Factory Memory Settings] Failed to load settings for run', { error: reason });
   if (reportedUnavailableMemorySettings.has(requestContext)) return;
   reportedUnavailableMemorySettings.add(requestContext);

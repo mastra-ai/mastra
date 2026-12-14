@@ -207,6 +207,7 @@ export default defineConfig({
       {
         rollupTypes: {
           'tools/mcp-types.d.ts': ['@modelcontextprotocol/server', '@modelcontextprotocol/core'],
+          'server/openapi-types.d.ts': ['hono-openapi', '@standard-community/standard-openapi'],
         },
       },
     );

@@ -210,9 +210,11 @@ const { token } = await identity.getToken({ agentId: 'support' })
 
 `getToken` requests an autonomous organization token when you pass only `agentId`, or a user-delegated token when you pass the user's access token as `subjectToken`. It won't accept another agent's token. `audience`, `scopes`, and `onBehalfOf` are rejected, because WorkOS doesn't take those fields when it creates a token, and the returned token won't include an audience WorkOS didn't issue. Empty `subjectToken` is rejected, as is `organizationId` on a user-delegated request.
 
+`verifyToken({ token, audience: 'client_123' })` returns the verified `organizationId` on success. The `organizationId` constructor option sets the default for autonomous tokens and restricts incoming tokens to that organization. Set `audience` to your WorkOS client ID. Check the verified organization before granting access to tenant data.
+
 `verifyToken` accepts a token only when `sub_profile` is `ai_agent`. `agent_blueprint_id` maps that token to a blueprint and doesn't authenticate a user token. WorkOS signs user and agent tokens with the same key, and a user access token can satisfy the SDK's required claims. That token is rejected even when it carries `agent_blueprint_id`.
 
-`revoke(agentId)` drops this process's cached token and waits for issuance already in flight here. Those steps stay in this process. The session scan lists active sessions for the shared blueprint, so it can end a session another replica created. It still misses a session created after the scan.
+`revoke({ agentId })` drops this process's cached token and waits for issuance already in flight here. Those steps stay in this process. The session scan lists active sessions for the shared blueprint, so it can end a session another replica created. It still misses a session created after the scan.
 
 <PropertiesTable
   content={[
@@ -240,7 +242,7 @@ const { token } = await identity.getToken({ agentId: 'support' })
     name: 'organizationId',
     type: 'string',
     isOptional: true,
-    description: 'Default organization for autonomous tokens when the request has none.',
+    description: 'Default organization for autonomous tokens and required organization for incoming tokens.',
   },
   {
     name: 'blueprints',

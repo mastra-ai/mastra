@@ -5,7 +5,7 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
 import { loadStepResults } from '../run-journal';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 // On storage v2 an evented run's step messages leave out what the processor loads from storage:
 // earlier steps' results and the state.
