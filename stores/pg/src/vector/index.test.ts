@@ -4,7 +4,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 
 import type { PgVectorConfig } from '../shared/config';
 import { buildDeleteFilterQuery } from './sql-builder';
-import { PgVector } from '.';
+import { PgVector } from './index';
 
 describe('PgVector', () => {
   let vectorDB: PgVector;

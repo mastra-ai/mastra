@@ -135,6 +135,7 @@ import {
 } from './integrations/platform/foundation/connect-event-poller.js';
 import { isPlatformConnectEventSource } from './integrations/platform/foundation/connect-events.js';
 import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
+import { postedRunErrorReset, withRunErrorsPostedOnce } from './integrations/posted-run-error.js';
 import { runIntegrationHook } from './integrations/run-hook.js';
 import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
 import { integrationDisplayName, logIntegrationSummary } from './integrations/startup-summary.js';
@@ -2410,6 +2411,7 @@ export class MastraFactory {
         outputProcessors: [
           ...integrations.flatMap(integration => integration.processors?.output ?? []),
           new FactoryReplyCredentialProcessor(),
+          postedRunErrorReset,
         ],
         ...(vector ? { vector, ...embedding } : {}),
         extraTools: async ({ requestContext }: { requestContext: RequestContext }) => {
@@ -3185,7 +3187,7 @@ export class MastraFactory {
         integration.id,
       );
       // Integrations return a channels CONFIG; the factory owns construction and teardown.
-      const channels = new AgentControllerChannels(integration.channels!(context));
+      const channels = new AgentControllerChannels(withRunErrorsPostedOnce(integration.channels!(context)));
       prepared.base.controller.setChannels(channels);
       for (const adapter of Object.values(channels.adapters)) {
         const disconnect = (adapter as unknown as { disconnect?: () => Promise<void> }).disconnect;

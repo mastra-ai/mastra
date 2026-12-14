@@ -87,8 +87,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
 
   it('reads back every field of a board, with phases in the order they were written', async () => {
     const { boards, scope } = await setup();
-    const input = board('release', { description: 'Ships releases.' });
-    input.phases = [input.phases[0]!, input.phases[2]!, input.phases[1]!];
+    const input = board('release', { description: 'Ships releases.', icon: { name: 'rocket', hue: 44 } });
+    input.phases = [input.phases[0]!, input.phases[2]!, { ...input.phases[1]!, icon: { name: 'hammer', hue: 256 } }];
 
     const created = await boards.create(scope, input, 'user-1');
 
@@ -96,6 +96,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
       key: 'release',
       name: 'Board release',
       description: 'Ships releases.',
+      icon: { name: 'rocket', hue: 44 },
       revision: 1,
       createdBy: 'user-1',
       updatedBy: 'user-1',
@@ -120,9 +121,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
           conditions: [{ field: 'item.labels', operator: 'contains', value: 'auto' }],
         },
       },
+      icon: { name: 'hammer', hue: 256 },
     });
     expect(created.phases[1]).toMatchObject({
       description: null,
+      icon: null,
       runner: null,
       nextPhases: null,
       autoStart: false,
@@ -130,6 +133,40 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
       exitTool: null,
     });
     expect(await boards.list(scope)).toEqual([created]);
+  });
+
+  it('clears an icon a replace leaves out, on the board and on its phases', async () => {
+    const { boards, scope } = await setup();
+    const input = board('release', { icon: { name: 'rocket', hue: 44 } });
+    input.phases = input.phases.map(phase => ({ ...phase, icon: { name: 'star', hue: 356 } }));
+    await boards.create(scope, input, 'user-1');
+
+    const { key: _key, ...plain } = board('release');
+    const replaced = await boards.replace(scope, 'release', plain, { expectedRevision: 1, actor: 'user-1' });
+
+    expect(replaced.icon).toBeNull();
+    expect(replaced.phases.map(phase => phase.icon)).toEqual([null, null, null]);
+    expect(await boards.get(scope, 'release')).toEqual(replaced);
+  });
+
+  it('reads a malformed icon in a row edited by hand as none, on the board and on its phases', async () => {
+    const { boards, scope } = await setup();
+    const input = board('release', { icon: { name: 'rocket', hue: 44 } });
+    input.phases = input.phases.map(phase => ({ ...phase, icon: { name: 'star', hue: 356 } }));
+    await boards.create(scope, input, 'user-1');
+    const { ops } = storageOf.get(boards)!;
+    const where = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId, board_key: 'release' };
+    await ops.updateMany('factory_boards', where, { icon_name: 'Rocket Ship', icon_hue: 400 });
+    await ops.updateMany('factory_board_phases', { ...where, phase_key: 'intake' }, { icon_hue: 400 });
+
+    const read = await boards.get(scope, 'release');
+
+    expect(read?.icon).toBeNull();
+    expect(read?.phases.map(phase => phase.icon)).toEqual([
+      null,
+      { name: 'star', hue: 356 },
+      { name: 'star', hue: 356 },
+    ]);
   });
 
   it("reads back the goal a phase's runner pursues", async () => {
@@ -574,6 +611,98 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
       await boards.delete(scope, 'release', { expectedRevision: 1 });
       expect(await boards.seedBoards(scope, [board('work'), board('release')])).toEqual([]);
       expect(await stored(boards, scope)).toEqual([['work', 'Our work', 4]]);
+    });
+
+    it('adds the icon columns to boards stored before icons, which read as having none until a write sets one', async () => {
+      const { scope } = await setup();
+      const { url, drop } = await emptyDatabase();
+      onTestFinished(drop);
+      const old =
+        backend === 'postgres'
+          ? new PgFactoryStorage({ connectionString: url })
+          : new LibSQLFactoryStorage({ id: 'old', url });
+      const { icon_name: _boardName, icon_hue: _boardHue, ...oldBoardColumns } = FACTORY_BOARDS_SCHEMA.columns;
+      const { icon_name: _phaseName, icon_hue: _phaseHue, ...oldPhaseColumns } = FACTORY_BOARD_PHASES_SCHEMA.columns;
+      await old.ensureCollections([
+        { ...FACTORY_BOARDS_SCHEMA, columns: oldBoardColumns },
+        { ...FACTORY_BOARD_PHASES_SCHEMA, columns: oldPhaseColumns },
+        FACTORY_BOARD_DEFINITION_VERSIONS_SCHEMA,
+      ]);
+      const now = new Date();
+      const project = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId };
+      await old.ops.insertOne('factory_boards', {
+        ...project,
+        board_key: 'release',
+        name: 'Release',
+        description: null,
+        position: 0,
+        revision: 2,
+        created_by: 'user-1',
+        created_at: now,
+        updated_by: 'user-1',
+        updated_at: now,
+      });
+      for (const [position, phase] of [
+        { key: 'intake', kind: 'resting', next: ['done'] },
+        { key: 'done', kind: 'terminal', next: null },
+      ].entries()) {
+        await old.ops.insertOne('factory_board_phases', {
+          ...project,
+          board_key: 'release',
+          phase_key: phase.key,
+          position,
+          name: phase.key,
+          description: null,
+          kind: phase.kind,
+          runner: null,
+          next_phases: phase.next,
+          auto_start: false,
+          auto_start_when: null,
+          exit_tool: null,
+          tools: null,
+          outcomes: null,
+        });
+      }
+      await old.close();
+
+      const storage =
+        backend === 'postgres'
+          ? new PgFactoryStorage({ connectionString: url })
+          : new LibSQLFactoryStorage({ id: 'new', url });
+      const boards = storage.registerDomain(new StoredBoardsStorage());
+      await storage.init();
+      onTestFinished(() => storage.close());
+
+      const before = (await boards.get(scope, 'release'))!;
+      expect(before).toMatchObject({ name: 'Release', revision: 2, icon: null });
+      expect(before.phases.map(phase => [phase.key, phase.icon])).toEqual([
+        ['intake', null],
+        ['done', null],
+      ]);
+
+      await boards.replace(
+        scope,
+        'release',
+        {
+          name: 'Release',
+          icon: { name: 'rocket', hue: 44 },
+          phases: [
+            {
+              key: 'intake',
+              name: 'intake',
+              kind: 'resting',
+              nextPhases: ['done'],
+              icon: { name: 'inbox' },
+            },
+            { key: 'done', name: 'done', kind: 'terminal' },
+          ],
+        },
+        { expectedRevision: 2, actor: 'user-1' },
+      );
+
+      const after = (await boards.get(scope, 'release'))!;
+      expect(after.icon).toEqual({ name: 'rocket', hue: 44 });
+      expect(after.phases.map(phase => phase.icon)).toEqual([{ name: 'inbox' }, null]);
     });
 
     /** A database with none of the boards tables: a fresh file on libsql, a fresh schema on Postgres. */

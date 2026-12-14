@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { ICON_NAMES, parseIconAppearance } from '@internal/icons';
+import type { IconAppearance } from '@internal/icons';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
@@ -13,17 +15,15 @@ import {
   IconPickerSearch,
   IconPickerTrigger,
 } from './icon-picker';
-import { ICON_NAMES, parseIconAppearance } from './lib/icon-appearance';
-import type { IconAppearance, IconColor } from './lib/icon-appearance';
 
 afterEach(cleanup);
 
-function Harness({ initial, defaultColor }: { initial?: IconAppearance; defaultColor?: IconColor }) {
+function Harness({ initial, defaultHue }: { initial?: IconAppearance; defaultHue?: number }) {
   const [value, setValue] = useState(initial);
   return (
     <IconPicker
       value={value}
-      defaultColor={defaultColor}
+      defaultHue={defaultHue}
       fallback={<span>default</span>}
       onValueChange={next => {
         emitted(next);
@@ -53,10 +53,10 @@ beforeEach(() => {
   Element.prototype.animate = animate;
 });
 
-async function open(initial?: IconAppearance, defaultColor?: IconColor) {
+async function open(initial?: IconAppearance, defaultHue?: number) {
   emitted.mockClear();
   const user = userEvent.setup();
-  render(<Harness initial={initial} defaultColor={defaultColor} />);
+  render(<Harness initial={initial} defaultHue={defaultHue} />);
   await user.click(screen.getByRole('button', { name: /^Board icon/ }));
   await screen.findByRole('toolbar', { name: 'Icons' });
   return user;
@@ -67,7 +67,7 @@ const gridCells = () => within(screen.getByRole('toolbar', { name: 'Icons' })).g
 
 describe('IconPicker', () => {
   it('searches and picks an icon in the current color, then closes', async () => {
-    const user = await open(undefined, 'orange');
+    const user = await open(undefined, 44);
 
     await user.type(screen.getByRole('searchbox', { name: 'Search icons' }), 'rock');
     expect(screen.getAllByRole('button', { pressed: false }).map(cell => cell.getAttribute('aria-label'))).toEqual([
@@ -75,7 +75,7 @@ describe('IconPicker', () => {
     ]);
     await user.click(icon('Rocket'));
 
-    expect(emitted).toHaveBeenLastCalledWith({ name: 'rocket', color: 'orange' });
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'rocket', hue: 44 });
     expect(screen.queryByRole('toolbar')).toBeNull();
     expect(screen.getByRole('button', { name: 'Board icon: Rocket, Orange' })).toBeTruthy();
   });
@@ -85,7 +85,7 @@ describe('IconPicker', () => {
 
     await user.type(screen.getByRole('searchbox', { name: 'Search icons' }), 'rock{Enter}');
 
-    expect(emitted).toHaveBeenLastCalledWith({ name: 'rocket', color: 'neutral' });
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'rocket' });
   });
 
   it('does nothing on Enter before anything is typed', async () => {
@@ -98,7 +98,7 @@ describe('IconPicker', () => {
   });
 
   it('names the picker dialog and keeps the colors behind one swatch until it is opened', async () => {
-    await open({ name: 'bot', color: 'blue' });
+    await open({ name: 'bot', hue: 256 });
 
     expect(screen.getByRole('dialog', { name: 'Choose an icon' })).toBeTruthy();
     expect(screen.queryByRole('radiogroup')).toBeNull();
@@ -106,7 +106,7 @@ describe('IconPicker', () => {
   });
 
   it('applies a clicked color at once when an icon is set, and gives the row back to the search', async () => {
-    const user = await open({ name: 'bot', color: 'blue' });
+    const user = await open({ name: 'bot', hue: 256 });
     const toggle = screen.getByRole('button', { name: 'Color: Blue' });
 
     await user.click(toggle);
@@ -114,7 +114,7 @@ describe('IconPicker', () => {
     expect(screen.getByRole('searchbox', { name: 'Search icons' }).closest('[inert]')).not.toBeNull();
     await user.click(screen.getByRole('radio', { name: 'Green' }));
 
-    expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', color: 'green' });
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', hue: 154 });
     expect(screen.queryByRole('radiogroup', { name: 'Color' })).toBeNull();
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByRole('searchbox', { name: 'Search icons' }).closest('[inert]')).toBeNull();
@@ -124,13 +124,13 @@ describe('IconPicker', () => {
   });
 
   it('focuses the current color on opening, moves with arrow keys, and Escape folds the colors before the picker', async () => {
-    const user = await open({ name: 'bot', color: 'blue' });
+    const user = await open({ name: 'bot', hue: 256 });
 
     await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
     expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Blue' }));
     await user.keyboard('{ArrowRight}');
 
-    expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', color: 'purple' });
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', hue: 294 });
     expect(screen.getByRole('radiogroup', { name: 'Color' })).toBeTruthy();
 
     await user.keyboard('{Escape}');
@@ -140,7 +140,7 @@ describe('IconPicker', () => {
   });
 
   it('ripples a new color out from the top-left icon, leaving the default still', async () => {
-    const user = await open({ name: 'bot', color: 'blue' });
+    const user = await open({ name: 'bot', hue: 256 });
     const cells = gridCells();
     // 8 columns: the first icon sits right of the default, then one step right and one step down are equally far.
     const nearTopLeft = [cells[1], cells[2], cells[9], cells[10]];
@@ -164,8 +164,19 @@ describe('IconPicker', () => {
     expect(pulseDelays.size).toBe(cells.length - 1);
   });
 
+  it('changes color without a pulse in a browser that has no Web Animations', async () => {
+    Reflect.deleteProperty(Element.prototype, 'animate');
+    const user = await open({ name: 'bot', hue: 256 });
+
+    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', hue: 154 });
+    expect(screen.getByRole('button', { name: 'Color: Green' })).toBeTruthy();
+  });
+
   it('restarts the pulse wave when the color changes again mid-wave', async () => {
-    const user = await open({ name: 'bot', color: 'blue' });
+    const user = await open({ name: 'bot', hue: 256 });
     await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
     await user.click(screen.getByRole('radio', { name: 'Green' }));
     const firstWave = animate.mock.calls.length;
@@ -178,7 +189,7 @@ describe('IconPicker', () => {
   });
 
   it('folds the colors when Tab moves on to the icons, giving the row back to the search', async () => {
-    const user = await open({ name: 'bot', color: 'blue' });
+    const user = await open({ name: 'bot', hue: 256 });
     const toggle = screen.getByRole('button', { name: 'Color: Blue' });
     await user.click(toggle);
 
@@ -190,7 +201,7 @@ describe('IconPicker', () => {
   });
 
   it('closes the colors by playing their opening backwards', async () => {
-    const user = await open({ name: 'bot', color: 'blue' });
+    const user = await open({ name: 'bot', hue: 256 });
     await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
     const row = screen.getByRole('radiogroup', { name: 'Color' });
     const search = screen.getByRole('searchbox', { name: 'Search icons' }).closest<HTMLElement>('[inert]');
@@ -213,7 +224,7 @@ describe('IconPicker', () => {
     expect(emitted).not.toHaveBeenCalled();
     await user.click(icon('Star'));
 
-    expect(emitted).toHaveBeenLastCalledWith({ name: 'star', color: 'pink' });
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'star', hue: 356 });
   });
 
   it('says so when nothing matches, in a live region that was already there', async () => {
@@ -247,7 +258,7 @@ describe('IconPicker', () => {
     await user.keyboard('{Enter}');
 
     // The default leads the grid, so the fourth cell is the third icon.
-    expect(emitted).toHaveBeenLastCalledWith({ name: ICON_NAMES[2], color: 'neutral' });
+    expect(emitted).toHaveBeenLastCalledWith({ name: ICON_NAMES[2] });
   });
 
   it('jumps to the default and the last icon with Home and End', async () => {
@@ -273,7 +284,7 @@ describe('IconPicker', () => {
   });
 
   it('goes back to the host default from the first cell, which draws the fallback', async () => {
-    const user = await open({ name: 'bot', color: 'blue' });
+    const user = await open({ name: 'bot', hue: 256 });
 
     expect(gridCells()[0]).toBe(icon('Default icon'));
     expect(icon('Default icon').textContent).toBe('default');
@@ -284,19 +295,62 @@ describe('IconPicker', () => {
   });
 
   it('keeps the cleared icon color for the next pick', async () => {
-    const user = await open({ name: 'bot', color: 'blue' });
+    const user = await open({ name: 'bot', hue: 256 });
 
     await user.click(icon('Default icon'));
     await user.click(screen.getByRole('button', { name: 'Board icon' }));
     await user.click(await screen.findByRole('button', { name: 'Star' }));
 
-    expect(emitted).toHaveBeenLastCalledWith({ name: 'star', color: 'blue' });
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'star', hue: 256 });
   });
 
-  it('names a stored color this build does not know as Neutral', async () => {
-    await open(parseIconAppearance({ name: 'rocket', color: 'teal' }));
+  it('draws a stored hue out of range as Neutral', async () => {
+    await open(parseIconAppearance({ name: 'rocket', hue: 400 }));
 
     expect(screen.getByRole('button', { name: 'Board icon: Rocket, Neutral' })).toBeTruthy();
+  });
+
+  it('names a hue no swatch has by its degrees, checks no swatch, and keeps it until another is picked', async () => {
+    const user = await open({ name: 'rocket', hue: 200 });
+
+    expect(screen.getByRole('button', { name: 'Board icon: Rocket, Hue 200°' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Color: Hue 200°' }));
+    expect(screen.queryByRole('radio', { checked: true })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Neutral' }));
+    await user.click(screen.getByRole('radio', { name: 'Blue' }));
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'rocket', hue: 256 });
+  });
+
+  it('follows the host default hue until a hue is chosen', async () => {
+    const user = userEvent.setup();
+    const withDefault = (defaultHue: number) => (
+      <IconPicker value={undefined} defaultHue={defaultHue} fallback={<span>default</span>} onValueChange={emitted}>
+        <IconPickerTrigger label="Board icon" />
+        <IconPickerContent>
+          <IconPickerGrid />
+        </IconPickerContent>
+      </IconPicker>
+    );
+    const { rerender } = render(withDefault(0));
+    emitted.mockClear();
+    // The host's default changes, as when a phase moves from resting to working.
+    rerender(withDefault(256));
+    await user.click(screen.getByRole('button', { name: /^Board icon/ }));
+    await user.click(await screen.findByRole('button', { name: 'Star' }));
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'star', hue: 256 });
+  });
+
+  it('keeps a neutral icon neutral, not the hue chosen before it', async () => {
+    const user = await open(undefined, 44);
+
+    await user.click(screen.getByRole('button', { name: 'Color: Orange' }));
+    await user.click(screen.getByRole('radio', { name: 'Neutral' }));
+    await user.click(icon('Star'));
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'star', hue: undefined });
+    expect(screen.getByRole('button', { name: 'Board icon: Star, Neutral' })).toBeTruthy();
   });
 
   it('marks the default pressed while no icon is set, and leaves it out of a search', async () => {
@@ -310,7 +364,7 @@ describe('IconPicker', () => {
   });
 
   it('marks the current icon pressed and the colors as a labelled radio group', async () => {
-    const user = await open({ name: 'rocket', color: 'purple' });
+    const user = await open({ name: 'rocket', hue: 294 });
 
     expect(screen.getAllByRole('button', { pressed: true }).map(cell => cell.getAttribute('aria-label'))).toEqual([
       'Rocket',

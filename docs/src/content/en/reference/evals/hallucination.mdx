@@ -160,7 +160,7 @@ Use static context when you have known ground truth to compare against:
 import { createHallucinationScorer } from '@mastra/evals/scorers/prebuilt'
 
 const scorer = createHallucinationScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     context: [
       'The first iPhone was announced on January 9, 2007.',
@@ -180,7 +180,7 @@ import { createHallucinationScorer } from '@mastra/evals/scorers/prebuilt'
 import { extractToolResults } from '@mastra/evals/scorers/utils'
 
 const scorer = createHallucinationScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     getContext: ({ run, step }) => {
       // Extract tool results as context
@@ -201,7 +201,7 @@ import { createHallucinationScorer } from '@mastra/evals/scorers/prebuilt'
 import { extractToolResults } from '@mastra/evals/scorers/utils'
 
 const hallucinationScorer = createHallucinationScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     getContext: ({ run }) => {
       const toolResults = extractToolResults(run.output)
@@ -213,7 +213,7 @@ const hallucinationScorer = createHallucinationScorer({
 const agent = new Agent({
   id: 'my-agent',
   name: 'my-agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: 'You are a helpful assistant.',
   evals: {
     scorers: [hallucinationScorer],
@@ -229,7 +229,7 @@ import { createHallucinationScorer } from '@mastra/evals/scorers/prebuilt'
 import { myAgent } from './agent'
 
 const scorer = createHallucinationScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   options: {
     context: ['Known fact 1', 'Known fact 2'],
   },

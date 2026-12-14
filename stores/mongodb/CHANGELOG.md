@@ -1,5 +1,11 @@
 # @mastra/mongodb
 
+## 1.28.3-alpha.4
+
+### Patch Changes
+
+- Knowledge scope placement in MongoDB no longer leaves lock documents behind. A transactional placement still takes the `scope-lock:<address>` record so placements of the same scope serialize, but the record is deleted inside the same transaction instead of staying in the state collection until `clearAll()`. ([#33188](https://github.com/mastra-ai/mastra/pull/33188))
+
 ## 1.28.3-alpha.3
 
 ### Patch Changes

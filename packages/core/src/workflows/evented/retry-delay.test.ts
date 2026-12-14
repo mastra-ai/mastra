@@ -16,7 +16,7 @@ import { InMemoryStore } from '../../storage/mock';
 import { createWorkflow as createDefaultWorkflow } from '../create';
 import { createStep as createDefaultStep } from '../workflow';
 import { WorkflowEventProcessor } from './workflow-event-processor';
-import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from '.';
+import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from './index';
 
 const DELAY_MS = 250;
 // Node never fires a timer early, but performance.now() and the timer clock

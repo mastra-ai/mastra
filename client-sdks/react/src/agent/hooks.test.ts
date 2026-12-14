@@ -78,7 +78,21 @@ const subscribeToThreadMock = vi.fn(async (_params: any) => {
   }
   return subscription;
 });
-const generateMock = vi.fn(async () => ({
+const generateMock = vi.fn(
+  async (): Promise<{
+    response: { uiMessages: unknown[] };
+    finishReason: string;
+    suspendPayload?: { toolCallId: string; toolName: string; args: unknown };
+  }> => ({
+    response: { uiMessages: [] },
+    finishReason: 'stop',
+  }),
+);
+const approveToolCallGenerateMock = vi.fn(async () => ({
+  response: { uiMessages: [] },
+  finishReason: 'stop',
+}));
+const declineToolCallGenerateMock = vi.fn(async () => ({
   response: { uiMessages: [] },
   finishReason: 'stop',
 }));
@@ -114,6 +128,8 @@ vi.mock('@mastra/client-js', () => ({
         stream: streamMock,
         subscribeToThread: subscribeToThreadMock,
         generate: generateMock,
+        approveToolCallGenerate: approveToolCallGenerateMock,
+        declineToolCallGenerate: declineToolCallGenerateMock,
         network: networkMock,
         approveNetworkToolCall: approveNetworkToolCallMock,
         declineNetworkToolCall: declineNetworkToolCallMock,
@@ -290,6 +306,87 @@ describe('useChat forwards clientTools', () => {
 
     expect(rejection).toBe(error);
     expect(result.current.toolCallApprovals).not.toHaveProperty('submit-plan-call');
+    expect(result.current.isRunning).toBe(false);
+  });
+
+  it('rolls back a failed generate approval so the chat is not stuck running', async () => {
+    const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
+    const error = new Error('approve generate failed');
+    generateMock.mockResolvedValueOnce({
+      finishReason: 'suspended',
+      suspendPayload: { toolCallId: 'tool-call-generate-1', toolName: 'askUser', args: {} },
+      response: { uiMessages: [] },
+    });
+    let rejectApproval!: (error: Error) => void;
+    approveToolCallGenerateMock.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectApproval = reject;
+        }),
+    );
+
+    await act(async () => {
+      await result.current.sendMessage({
+        mode: 'generate',
+        message: 'hi',
+      });
+    });
+
+    const approval = result.current.approveToolCallGenerate('tool-call-generate-1');
+    await waitFor(() => {
+      expect(result.current.toolCallApprovals).toHaveProperty('tool-call-generate-1', { status: 'approved' });
+      expect(result.current.isRunning).toBe(true);
+    });
+
+    let rejection: unknown;
+    await act(async () => {
+      rejectApproval(error);
+      try {
+        await approval;
+      } catch (caught) {
+        rejection = caught;
+      }
+    });
+
+    expect(rejection).toBe(error);
+    expect(approveToolCallGenerateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ toolCallId: 'tool-call-generate-1' }),
+    );
+    expect(result.current.toolCallApprovals).not.toHaveProperty('tool-call-generate-1');
+    expect(result.current.isRunning).toBe(false);
+  });
+
+  it('rolls back a failed generate decline so the chat is not stuck running', async () => {
+    const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
+    const error = new Error('decline generate failed');
+    generateMock.mockResolvedValueOnce({
+      finishReason: 'suspended',
+      suspendPayload: { toolCallId: 'tool-call-generate-2', toolName: 'askUser', args: {} },
+      response: { uiMessages: [] },
+    });
+    declineToolCallGenerateMock.mockRejectedValueOnce(error);
+
+    await act(async () => {
+      await result.current.sendMessage({
+        mode: 'generate',
+        message: 'hi',
+      });
+    });
+
+    let rejection: unknown;
+    await act(async () => {
+      try {
+        await result.current.declineToolCallGenerate('tool-call-generate-2');
+      } catch (caught) {
+        rejection = caught;
+      }
+    });
+
+    expect(rejection).toBe(error);
+    expect(declineToolCallGenerateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ toolCallId: 'tool-call-generate-2' }),
+    );
+    expect(result.current.toolCallApprovals).not.toHaveProperty('tool-call-generate-2');
     expect(result.current.isRunning).toBe(false);
   });
 
@@ -1850,6 +1947,61 @@ describe('useChat forwards clientTools', () => {
     expect(part.toolName).toBe('askHuman');
     expect(part.state).toBe('output-available');
     expect(part.output).toEqual({ declined: true });
+  });
+
+  // #33072: a rejected network approval left the optimistic decision in place and isRunning stuck true,
+  // so the approval buttons stayed hidden and the user could not retry.
+  it('rolls back a failed network approval so the user can retry', async () => {
+    const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
+
+    await act(async () => {
+      await result.current.sendMessage({ mode: 'network', message: 'approve it' });
+    });
+
+    let rejectApproval: (error: Error) => void = () => {};
+    approveNetworkToolCallMock.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectApproval = reject;
+        }),
+    );
+
+    let approval!: Promise<void>;
+    act(() => {
+      approval = result.current.approveNetworkToolCall('sendEmail', 'run-net-1');
+    });
+
+    await waitFor(() => expect(result.current.isRunning).toBe(true));
+    expect(result.current.networkToolCallApprovals['run-net-1-sendEmail']).toEqual({ status: 'approved' });
+
+    let rejection: unknown;
+    await act(async () => {
+      rejectApproval(new Error('approve network failed'));
+      rejection = await approval.catch(error => error);
+    });
+
+    expect(rejection).toEqual(new Error('approve network failed'));
+    expect(result.current.networkToolCallApprovals).not.toHaveProperty('run-net-1-sendEmail');
+    expect(result.current.isRunning).toBe(false);
+  });
+
+  it('rolls back a failed network decline so the user can retry', async () => {
+    const { result } = renderHook(() => useChat({ agentId: 'test-agent' }), { wrapper });
+
+    await act(async () => {
+      await result.current.sendMessage({ mode: 'network', message: 'decline it' });
+    });
+
+    declineNetworkToolCallMock.mockRejectedValueOnce(new Error('decline network failed'));
+
+    let rejection: unknown;
+    await act(async () => {
+      rejection = await result.current.declineNetworkToolCall('askHuman').catch(error => error);
+    });
+
+    expect(rejection).toEqual(new Error('decline network failed'));
+    expect(result.current.networkToolCallApprovals).not.toHaveProperty('askHuman');
+    expect(result.current.isRunning).toBe(false);
   });
 
   it('associates active network messages with their execution until completion', async () => {
