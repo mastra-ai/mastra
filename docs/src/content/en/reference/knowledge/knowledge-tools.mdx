@@ -150,6 +150,8 @@ Lists the page tree under a starting point, so an agent can see how a scope or s
 
 Returns `{ from?, entries, nextCursor?, more? }`. `from` is `{ ref, name }`. Each entry is `{ ref, name, depth, children, scope? }`, plus `description` when `descriptions` is `true`: `depth` is 1 for the starting point's children, `children` counts the readable child pages (and child scopes, for a scope), and `scope` is `true` for a scope. Held-scope entries also include `role?`, `can?` (`write`, `read` or `none`) and `empty?`. An `empty: true` entry has no page the run can read yet, and its `name` is the scope address.
 
+A list shows only `depth` levels. At the last level it shows, an entry's `children` counts its readable child pages and child scopes that this result doesn't include. To see them, list again with `from` set to that entry's `ref`, or raise `depth`. For example, without `from` at `depth: 1`, each held scope shows with its `children` count and none of its pages.
+
 A result stops at `limit` entries or at the read cap (about 1,000 tokens of entries by default), whichever comes first, and always holds at least one entry. When it stops early, `more` says how many entries were left out and gives the cursor that continues where it stopped.
 
 ## `knowledge_read`
