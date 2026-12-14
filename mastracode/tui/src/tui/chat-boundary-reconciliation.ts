@@ -13,7 +13,8 @@ interface CompactToolGroupingParticipant {
   getShellNaturalWidth?(): number | undefined;
   setShellGroupWidth?(width: number | undefined): void;
   getShellPreviewLines?(): string[] | undefined;
-  setShellGroupPreview?(lines: string[] | undefined): void;
+  getShellPreviewRows?(): number;
+  setShellGroupPreview?(lines: string[] | undefined, minRows?: number): void;
   setShellHeld?(held: boolean): void;
 }
 
@@ -92,13 +93,16 @@ export function reconcileChatBoundarySpacers(chatContainer: Container): void {
       .map(participant => participant.getShellNaturalWidth?.())
       .filter((width): width is number => width !== undefined);
     const groupWidth = widths.length > 0 ? Math.max(...widths) : undefined;
-    // The box's first call draws its preview: the latest output of any call in the box.
+    // The box's last call draws its preview (the latest output of any call in the box) at the bottom,
+    // so output only ever changes the end of the box. It keeps the rows the preview already used.
     const previews = currentCompactRun.map(participant => participant.getShellPreviewLines?.());
     const preview = previews.findLast(lines => lines && lines.length > 0) ?? previews.find(lines => lines);
+    const previewRows = Math.max(0, ...currentCompactRun.map(participant => participant.getShellPreviewRows?.() ?? 0));
+    const last = currentCompactRun.length - 1;
     currentCompactRun.forEach((participant, index) => {
       participant.setCompactToolGroupLabelColor?.(color);
       participant.setShellGroupWidth?.(groupWidth);
-      participant.setShellGroupPreview?.(index === 0 ? preview : undefined);
+      participant.setShellGroupPreview?.(index === last ? preview : undefined, previewRows);
     });
     currentCompactRun = [];
   };

@@ -1068,8 +1068,58 @@ For the streaming version of the same chunk shape, see the [ChunkType reference]
   },
   {
     name: 'usage',
-    type: 'TokenUsage',
-    description: 'Token usage statistics for the generation.',
+    type: 'LanguageModelUsage',
+    description:
+      "Token usage summed across every step of the run. A field is `undefined` when the provider doesn't report it. For a single step, read `steps[i].usage`.",
+    properties: [
+      {
+        type: 'LanguageModelUsage',
+        parameters: [
+          {
+            name: 'inputTokens',
+            type: 'number',
+            isOptional: true,
+            description: 'Input (prompt) tokens.',
+          },
+          {
+            name: 'outputTokens',
+            type: 'number',
+            isOptional: true,
+            description: 'Output (completion) tokens.',
+          },
+          {
+            name: 'totalTokens',
+            type: 'number',
+            isOptional: true,
+            description: 'Total tokens.',
+          },
+          {
+            name: 'reasoningTokens',
+            type: 'number',
+            isOptional: true,
+            description: 'Reasoning tokens, for reasoning models.',
+          },
+          {
+            name: 'cachedInputTokens',
+            type: 'number',
+            isOptional: true,
+            description: 'Input tokens read from the provider cache.',
+          },
+          {
+            name: 'cacheCreationInputTokens',
+            type: 'number',
+            isOptional: true,
+            description: 'Input tokens written to the provider cache.',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    name: 'totalUsage',
+    type: 'LanguageModelUsage',
+    description:
+      'Token usage summed across every step of the run, with the same fields as `usage`. When the provider omits `totalTokens` and reports both `inputTokens` and `outputTokens`, Mastra fills it in as their sum. If either count is missing, `totalTokens` stays undefined.',
   },
   {
     name: 'steps',

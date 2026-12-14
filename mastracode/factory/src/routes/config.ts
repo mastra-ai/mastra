@@ -10,6 +10,7 @@ import type {
   OMConfigInfo,
   OMRoleConfigInfo,
   PersonalModelDefaultsResponse,
+  ProviderAccountInfo,
   ProviderCredentialSource,
   ProviderInfo,
   ProviderOMDefaultsResponse,
@@ -26,7 +27,9 @@ import type {
   CustomProviderModelTestResult,
 } from '@mastra/code-sdk/agents/custom-provider-check';
 import { MASTRACODE_GATEWAY_ID, MastraCodeGateway } from '@mastra/code-sdk/agents/mastracode-gateway';
+import { getOAuthProvider } from '@mastra/code-sdk/auth/storage';
 import type { AuthStorage } from '@mastra/code-sdk/auth/storage';
+import type { OAuthCredentials } from '@mastra/code-sdk/auth/types';
 import { MIN_OBSERVATION_THRESHOLD } from '@mastra/code-sdk/constants';
 import {
   customProviderHeaderProblem,
@@ -52,12 +55,14 @@ import type { ApiRoute } from '@mastra/core/server';
 
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { BoardRegistry } from '../boards/registry.js';
 import { resolveFactoryModelPolicy, routedPersonalDefaults } from '../session/credential-policy.js';
 import { DEFAULT_OBSERVATION_THRESHOLD, DEFAULT_REFLECTION_THRESHOLD } from '../session/memory-settings-hydration.js';
 import type {
+  CredentialAccount,
   CredentialRecord,
   CredentialScope as StoredCredentialScope,
   LoginSessionKind,
@@ -99,6 +104,7 @@ import type { SessionAddress } from './model-pack-routes.js';
 import {
   credentialLabel,
   getAuthProviderId,
+  getTenantCredentialsStorage,
   listTenantCredentialsForRequest,
   MASTRA_GATEWAY_CATALOG_PROVIDER,
   resolveCredentialContext,
@@ -107,6 +113,7 @@ import {
   tenantOrgId,
   WEB_OAUTH_PROVIDERS,
 } from './provider-credentials.js';
+import type { CredentialContext } from './provider-credentials.js';
 import { loose, Route } from './route.js';
 import type { RouteAuth, RouteDependencies } from './route.js';
 import { readRunningPackages } from './running-packages.js';
@@ -122,6 +129,7 @@ export type {
   OMConfigInfo,
   OMRoleConfigInfo,
   PersonalModelDefaultsResponse,
+  ProviderAccountInfo,
   ProviderCredentialSource,
   ProviderInfo,
   ProviderOMDefaultsResponse,
@@ -138,7 +146,7 @@ export interface OMSession {
   thread?: {
     getId: () => string | null;
     getById?: (input: { threadId: string }) => Promise<{ metadata?: Record<string, unknown> } | null>;
-    setSettingOn?: (input: { threadId: string; key: string; value: unknown }) => Promise<void>;
+    setSettingsOn?: (input: { threadId: string; settings: Record<string, unknown> }) => Promise<void>;
   };
 }
 
@@ -233,6 +241,8 @@ export async function listProviders({
   controller,
   authStorage,
   tenantCredentials,
+  tenantAccounts,
+  orgAdmin,
   deploymentProviders,
   listCustomProviders,
   connectWithMastraAccount,
@@ -240,6 +250,10 @@ export async function listProviders({
   controller: ModelCatalog;
   authStorage?: AuthStorage;
   tenantCredentials?: CredentialRecord[];
+  /** Tenant mode: the caller's and the org's OAuth subscriptions. */
+  tenantAccounts?: CredentialAccount[];
+  /** Tenant mode: the caller manages the org's subscriptions, so sees whose they are under any name. */
+  orgAdmin?: boolean;
   deploymentProviders?: ReadonlySet<string>;
   listCustomProviders?: () => Promise<ScopedCustomProvider[]>;
   /** The auth provider can act on the Mastra platform as the caller. */
@@ -270,18 +284,14 @@ export async function listProviders({
     let source: ProviderInfo['source'] = 'none';
     let orgKey: boolean | undefined;
     let userCredential: ProviderInfo['userCredential'];
-    let userCredentialExpired = false;
     let orgCredential: ProviderInfo['orgCredential'];
-    let orgCredentialExpired = false;
     if (tenantCredentials) {
       const userRec = tenantCredentials.find(r => r.scope === 'user' && r.provider === authProviderId);
       const orgRec = tenantCredentials.find(r => r.scope === 'org' && r.provider === authProviderId);
       // Any shared org credential (API key or org-wide OAuth) counts.
       orgKey = orgRec !== undefined;
       userCredential = userRec?.credential.type;
-      userCredentialExpired = userRec?.refreshFailedAt !== undefined;
       orgCredential = orgRec?.credential.type;
-      orgCredentialExpired = orgRec?.refreshFailedAt !== undefined;
       if (userRec?.credential.type === 'oauth') {
         source = 'oauth-user';
       } else if (userRec?.credential.type === 'api_key') {
@@ -305,6 +315,34 @@ export async function listProviders({
       source = 'env';
     }
 
+    const oauthProvider = getOAuthProvider(authProviderId);
+    const ownerOf = (credentials: OAuthCredentials) => {
+      const owner = oauthProvider?.getAccountOwner?.(credentials);
+      return owner ? { owner } : {};
+    };
+    const accounts: ProviderAccountInfo[] = tenantCredentials
+      ? (tenantAccounts ?? [])
+          .filter(account => account.provider === authProviderId)
+          .map(account => ({
+            id: account.id,
+            scope: account.scope,
+            ...(account.label ? { label: account.label } : {}),
+            // An admin can name a shared subscription to keep its owner from members.
+            ...(account.scope === 'user' || orgAdmin ? ownerOf(account.credential) : {}),
+            ...(account.refreshFailedAt ? { expired: true as const } : {}),
+          }))
+      : (authStorage?.listAccounts(authProviderId) ?? []).map(account => ({
+          id: account.id,
+          ...(account.label ? { label: account.label } : {}),
+          ...ownerOf(account),
+        }));
+    // A scope's sign-in reads as expired only once none of its subscriptions can serve a request.
+    const signInExpiredAt = (scope: StoredCredentialScope) => {
+      const held = accounts.filter(account => account.scope === scope);
+      return held.length > 0 && held.every(account => account.expired);
+    };
+    const userCredentialExpired = signInExpiredAt('user');
+    const orgCredentialExpired = signInExpiredAt('org');
     const flowKind = WEB_OAUTH_PROVIDERS[model.provider]?.flow;
     seen.set(model.provider, {
       provider: model.provider,
@@ -316,6 +354,7 @@ export async function listProviders({
       ...(orgCredential ? { orgCredential } : {}),
       ...(orgCredentialExpired ? { orgCredentialExpired: true as const } : {}),
       ...(flowKind ? { oauth: { supported: true as const, modes: [flowKind] } } : {}),
+      ...(accounts.length > 0 ? { accounts } : {}),
       // A server that already has a gateway key needs no key minted, so the one-click connect is not offered.
       ...(tenantCredentials &&
       connectWithMastraAccount &&
@@ -1109,6 +1148,7 @@ export type ProviderRoutesDeps = Pick<
   | 'customProviders'
   | 'deploymentProviders'
   | 'onCredentialsChanged'
+  | 'factoryProjects'
 >;
 
 /**
@@ -1127,8 +1167,24 @@ export class ProviderRoutes {
     const { controller, authStorage, auth, deploymentProviders } = options;
     const onCredentialsChanged = options.onCredentialsChanged ?? (() => {});
     const connectWithMastraAccount = auth.fetchPlatformAsUser !== undefined;
-    const listTenantProviders = (records: CredentialRecord[]) =>
-      listProviders({ controller, tenantCredentials: records, deploymentProviders, connectWithMastraAccount });
+    // A write's response answers as the next GET would: same single read, same owner visibility.
+    // The admin check runs only when an org subscription is listed, and a failed check hides its
+    // owner rather than failing a personal write.
+    const listTenantProviders = async (c: Context, storage: ModelCredentialsStorage, orgId: string, userId: string) => {
+      const records = await storage.listCredentialsWithAccounts(orgId, userId);
+      const tenantAccounts = records.flatMap(record => record.accounts);
+      const orgAdmin =
+        tenantAccounts.some(account => account.scope === 'org') &&
+        (await auth.isOrganizationAdmin(c, orgId).catch(() => false));
+      return listProviders({
+        controller,
+        tenantCredentials: records,
+        tenantAccounts,
+        orgAdmin,
+        deploymentProviders,
+        connectWithMastraAccount,
+      });
+    };
 
     return [
       registerApiRoute('/web/config/providers', {
@@ -1137,15 +1193,19 @@ export class ProviderRoutes {
         handler: async c => {
           try {
             // Tenant mode lists the caller's rows and never exposes the
-            // server-global auth.json; local mode is unchanged.
-            const tenantCredentials = await listTenantCredentialsForRequest({
-              c: loose(c),
-              auth,
-              credentials: options.modelCredentials,
-            });
+            // server-global auth.json; local mode is unchanged. One read, so the
+            // source and the subscriptions can't disagree.
+            await auth.ensureUser(loose(c));
+            const tenant = auth.tenant(loose(c));
+            const storage = tenant ? await getTenantCredentialsStorage(options.modelCredentials) : undefined;
+            const records =
+              tenant && storage
+                ? await storage.listCredentialsWithAccounts(tenantOrgId(tenant), tenant.userId)
+                : undefined;
+            const tenantCredentials = tenant ? (records ?? []) : auth.enabled() ? [] : undefined;
+            const tenantAccounts = records?.flatMap(record => record.accounts);
             // Tenant mode also reports whether the caller may write org-wide
             // keys, so the settings UI can gate the "Everyone in org" option.
-            const tenant = auth.tenant(loose(c));
             const orgKeyAdmin = tenant ? await auth.isOrganizationAdmin(loose(c), tenantOrgId(tenant)) : undefined;
             const customProviders = options.customProviders;
             const listCustomProviders = customProviders
@@ -1160,6 +1220,8 @@ export class ProviderRoutes {
                 controller,
                 authStorage: tenantCredentials ? undefined : authStorage,
                 tenantCredentials,
+                tenantAccounts,
+                orgAdmin: orgKeyAdmin,
                 deploymentProviders,
                 listCustomProviders,
                 connectWithMastraAccount,
@@ -1167,6 +1229,8 @@ export class ProviderRoutes {
               ...(orgKeyAdmin !== undefined ? { orgKeyAdmin } : {}),
             });
           } catch (error) {
+            // An access refusal from `ensureUser` keeps its 403.
+            if (error instanceof HTTPException) throw error;
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
           }
         },
@@ -1211,8 +1275,7 @@ export class ProviderRoutes {
               // per-request, never written into process.env.
               await ctx.storage.setCredential(tenant, getAuthProviderId(provider), { type: 'api_key', key });
               onCredentialsChanged(tenant);
-              const records = await ctx.storage.listCredentials(ctx.orgId, ctx.userId);
-              const providers = await listTenantProviders(records);
+              const providers = await listTenantProviders(loose(c), ctx.storage, ctx.orgId, ctx.userId);
               return c.json({ ok: true, provider: providers.find(p => p.provider === provider) });
             }
             if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
@@ -1244,7 +1307,7 @@ export class ProviderRoutes {
               const tenant = scope === 'org' ? { orgId: ctx.orgId } : { orgId: ctx.orgId, userId: ctx.userId };
               await ctx.storage.removeCredential(tenant, getAuthProviderId(provider));
               onCredentialsChanged(tenant);
-              const providers = await listTenantProviders(await ctx.storage.listCredentials(ctx.orgId, ctx.userId));
+              const providers = await listTenantProviders(loose(c), ctx.storage, ctx.orgId, ctx.userId);
               return c.json({ ok: true, provider: providers.find(p => p.provider === provider) });
             }
             if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
@@ -1285,7 +1348,7 @@ export class ProviderRoutes {
               await ctx.storage.setCredential(tenant, MASTRA_GATEWAY_PROVIDER, { type: 'api_key', key: apiKey });
               onCredentialsChanged(tenant);
             }
-            const providers = await listTenantProviders(await ctx.storage.listCredentials(ctx.orgId, ctx.userId));
+            const providers = await listTenantProviders(loose(c), ctx.storage, ctx.orgId, ctx.userId);
             return c.json({ ok: true, provider: providers.find(p => p.provider === MASTRA_GATEWAY_CATALOG_PROVIDER) });
           } catch (error) {
             return gatewayFailure(loose(c), error);
@@ -1301,7 +1364,14 @@ export class ProviderRoutes {
           if ('response' in ctx) return ctx.response;
           if (ctx.mode !== 'tenant') return c.json({ error: MASTRA_SIGN_IN_REQUIRED }, 400);
           try {
-            return c.json(await getGatewayCredits(auth, loose(c), ctx.orgId));
+            const factoryProjectId = c.req.query('factoryId')?.trim() || undefined;
+            const scopes = await gatewayKeyScopes(ctx, factoryProjectId, options.factoryProjects);
+            if ('response' in scopes) return scopes.response;
+            // The tenant's key the runs use. Never the server's: its balance and organization belong to the deployment,
+            // so runs on it leave the member's credits unknown.
+            const apiKey = await tenantGatewayKey(ctx, scopes.tenants);
+            const runsOnServerKey = Boolean(MastraCodeGateway.getMastraGatewayApiKey());
+            return c.json(await getGatewayCredits(auth, loose(c), ctx.orgId, apiKey, { runsOnServerKey }));
           } catch (error) {
             return gatewayFailure(loose(c), error);
           }
@@ -1309,6 +1379,41 @@ export class ProviderRoutes {
       }),
     ];
   }
+}
+
+type TenantCredentialContext = Extract<CredentialContext, { mode: 'tenant' }>;
+type GatewayKeyTenant = { orgId: string; userId?: string };
+
+/**
+ * Where the runs read their Mastra Gateway key from: a Factory's runs from the one scope its model setting picks, as
+ * the model list does; otherwise the caller's own key, else their organization's.
+ */
+async function gatewayKeyScopes(
+  ctx: TenantCredentialContext,
+  factoryProjectId: string | undefined,
+  factoryProjects: FactoryProjectsStorage | undefined,
+): Promise<{ tenants: GatewayKeyTenant[] } | { response: Response }> {
+  const mine = { orgId: ctx.orgId, userId: ctx.userId };
+  const org = { orgId: ctx.orgId };
+  if (!factoryProjectId) return { tenants: [mine, org] };
+  if (!factoryProjects) return { response: Response.json({ error: 'factory_unavailable' }, { status: 503 }) };
+  await factoryProjects.ensureReady();
+  const project = await factoryProjects.get({ orgId: ctx.orgId, id: factoryProjectId });
+  if (!project) return { response: Response.json({ error: 'factory_project_not_found' }, { status: 404 }) };
+  return { tenants: [effectiveModelScope(project.modelScope, 'run') === 'factory' ? org : mine] };
+}
+
+/** The first Mastra Gateway key stored at `tenants`, in order. */
+async function tenantGatewayKey(
+  ctx: TenantCredentialContext,
+  tenants: GatewayKeyTenant[],
+): Promise<string | undefined> {
+  for (const tenant of tenants) {
+    const credential = await ctx.storage.getCredential(tenant, MASTRA_GATEWAY_PROVIDER);
+    const key = credential?.type === 'api_key' ? credential.key.trim() : undefined;
+    if (key) return key;
+  }
+  return undefined;
 }
 
 export class ConfigRoutes extends Route<ConfigRoutesDeps> {
@@ -1842,6 +1947,8 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
             const fallbackModelId = models.find(model => model.id === candidate)?.id ?? null;
             return c.json({ fallbackModelId, models });
           } catch (error) {
+            // An access refusal from `ensureUser` keeps its 403.
+            if (error instanceof HTTPException) throw error;
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
           }
         },

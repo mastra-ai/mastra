@@ -42,9 +42,16 @@ export interface PanelPhase {
   runner?: PanelPhaseRunner | null;
   autoStart?: boolean;
   autoStartWhen?: PanelRuleGroup | null;
-  exitTool?: { id: string; autoApprove?: boolean; autoApproveWhen?: PanelRuleGroup } | null;
-  tools?: readonly string[] | null;
+  exitTool?: {
+    id: string;
+    autoApprove?: boolean;
+    autoApproveWhen?: PanelRuleGroup;
+    approved?: string;
+    refused?: string;
+  } | null;
   outcomes?: readonly PanelPhaseOutcome[] | null;
+  /** Session tools the phase grants, by id. */
+  tools?: readonly string[] | null;
 }
 
 /** A phase rule a half-filled condition row can hold. */
@@ -113,8 +120,8 @@ export interface RuleNoteInfo {
   /** Warnings mark the rule's chip; the rest only explain it. */
   tone: 'warning' | 'muted';
   text: string;
-  /** A note the rule panel acts on: the latest skipped item, or letting outside authors match. */
-  kind?: 'skips' | 'outsiders';
+  /** A note the rule panel acts on: the latest skipped item. */
+  kind?: 'skips';
 }
 
 /** The item a rule skipped last. */
@@ -199,8 +206,6 @@ export interface IntakeTestResultInfo {
   placement: { place: string; boardName: string; boardHref: string } | null;
   /** Why the item isn't routed. */
   reason: string | null;
-  /** The project still files new items with the old route list. */
-  legacyEvaluator: boolean;
   note: string | null;
   /** What each board answered, in the order intake asks them. */
   boards: readonly IntakeTestBoardAnswer[];

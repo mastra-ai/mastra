@@ -41,6 +41,9 @@ export async function resolveTarget(
         }
       }
       break;
+    case 'agent-controller':
+      resolved = mastra.getAgentController(targetId) ?? null;
+      break;
     case 'workflow':
       try {
         resolved = mastra.getWorkflowById(targetId);

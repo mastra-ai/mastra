@@ -107,7 +107,8 @@ export interface CreateEventedAgentOptions<
  *
  * In one process it runs on any pubsub, including the default one. Running its
  * steps on several processes needs a pubsub that redelivers unacknowledged
- * events and a workflows store with step guards.
+ * events, a workflows store with step guards, and a server cache (`cache` on
+ * `Mastra`) that every process shares.
  *
  * @see https://mastra.ai/docs/server/pubsub#evented-workflows-and-agents
  *

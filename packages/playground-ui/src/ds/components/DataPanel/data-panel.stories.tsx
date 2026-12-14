@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
+import { Badge } from '../Badge';
 import { Button } from '../Button';
 import { TooltipProvider } from '../Tooltip';
 import { DataPanel } from './data-panel';
@@ -9,7 +10,7 @@ import { IconRobot } from '@/ds/icons/central/IconRobot';
 import { IconStopwatch } from '@/ds/icons/central/IconStopwatch';
 
 const meta: Meta<typeof DataPanel> = {
-  title: 'Composite/DataPanel',
+  title: 'Design System/Composite/DataPanel',
   component: DataPanel,
   decorators: [
     Story => (
@@ -144,6 +145,48 @@ export const Inline: Story = {
               Inline content line {i + 1}
             </p>
           ))}
+        </DataPanel.Content>
+      </DataPanel>
+    </div>
+  ),
+};
+
+/**
+ * A header kept on one row (`wrap={false}`) and ruled even inside a wrapper (`divided`), a pill meta set flush,
+ * a destructive section heading, and a body laid out as blocks in line with the heading (`blocks`).
+ */
+export const HeaderAndBodyOptions: Story = {
+  render: () => (
+    <div className="grid h-150 grid-cols-1 gap-4 p-4 md:grid-cols-2">
+      <DataPanel variant="inline" title="Tool weather-lookup">
+        <div>
+          <DataPanel.Header wrap={false} divided>
+            <DataPanel.HeaderContent>
+              <DataPanel.Heading>weather-lookup</DataPanel.Heading>
+              <DataPanel.Metadata>
+                <DataPanel.Meta tooltip="Status" flush>
+                  <Badge variant="success">Available</Badge>
+                </DataPanel.Meta>
+              </DataPanel.Metadata>
+            </DataPanel.HeaderContent>
+            <DataPanel.HeaderActions>
+              <DataPanel.CloseButton icon="x" onClick={() => {}} />
+            </DataPanel.HeaderActions>
+          </DataPanel.Header>
+        </div>
+        <DataPanel.Content blocks>
+          <DataPanel.SectionHeading>Input</DataPanel.SectionHeading>
+          <DataPanel.SectionHeading tone="destructive">Failed calls</DataPanel.SectionHeading>
+        </DataPanel.Content>
+      </DataPanel>
+      <DataPanel variant="inline" title="Spans">
+        <DataPanel.Header>
+          <DataPanel.Heading>Spans</DataPanel.Heading>
+        </DataPanel.Header>
+        <DataPanel.Content flush>
+          <p className="border-b border-border px-3 py-2 text-caption text-muted-foreground">
+            A flush body runs to the panel&apos;s edges.
+          </p>
         </DataPanel.Content>
       </DataPanel>
     </div>

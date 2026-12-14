@@ -1,10 +1,12 @@
 import { Button } from '@mastra/playground-ui/components/Button';
+import { Input } from '@mastra/playground-ui/components/Input';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
 import { SegmentedControl, SegmentedControlItem } from '@mastra/playground-ui/components/SegmentedControl';
+import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useDebouncedValue } from '@mastra/playground-ui/hooks/use-debounced-value';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 
 import { queryKeys } from '../../../../api/keys';
 import { useGitLabProjectsQuery, useGitLabStatusQuery } from '../../../../hooks/useGitLabData';
@@ -28,23 +30,27 @@ import { OnboardingStepCard } from './onboarding/OnboardingStepCard';
 
 export interface VcsFactoryStepProps {
   initialRepository?: SourceControlRepository;
+  initialName?: string;
   githubRedirecting: boolean;
   githubCallback?: GitHubAppCallbackResult;
   onDismissGithubCallback: () => void;
   onConnect: () => void;
   onManageConnection: () => void;
   onSelectRepository: (repository: SourceControlRepository) => void;
+  onNameChange?: (name: string | undefined) => void;
   onPreviewRepository?: (repository: SourceControlRepository | undefined) => void;
 }
 
 export function VcsFactoryStep({
   initialRepository,
+  initialName,
   githubRedirecting,
   githubCallback,
   onDismissGithubCallback,
   onConnect,
   onManageConnection,
   onSelectRepository,
+  onNameChange,
   onPreviewRepository,
 }: VcsFactoryStepProps) {
   // Decided once on arrival: a GitHub App result is about GitHub, so it opens there even over a GitLab
@@ -55,6 +61,8 @@ export function VcsFactoryStep({
     return initialRepository && repositoryHost(initialRepository);
   });
   const [chosenRepository, setChosenRepository] = useState(initialRepository);
+  const [customName, setCustomName] = useState<string | undefined>(initialName);
+  const factoryNameId = useId();
   const [query, setQuery] = useState('');
   const debouncedQuery = useDebouncedValue(query, 750);
   // Clearing the box shows the full list at once; only typing waits for the debounce.
@@ -83,10 +91,23 @@ export function VcsFactoryStep({
   const refreshFailed = host === 'github' && refreshRepos.isError;
   const statusPending = githubStatus.isPending || gitlabStatus.isPending;
   const chooseRepository = (repository: SourceControlRepository) => {
+    if (customName !== undefined) {
+      const trimmed = customName.trim();
+      if (!trimmed) {
+        setCustomName(undefined);
+        onNameChange?.(undefined);
+      } else {
+        onNameChange?.(trimmed);
+      }
+    }
     setChosenRepository(repository);
     onPreviewRepository?.(repository);
   };
   const resetChoice = () => {
+    if (customName !== undefined && !customName.trim()) {
+      setCustomName(undefined);
+      onNameChange?.(undefined);
+    }
     setChosenRepository(undefined);
     onPreviewRepository?.(undefined);
     // A refresh failure was about the list it refreshed.
@@ -276,6 +297,33 @@ export function VcsFactoryStep({
             </div>
           )}
         </OnboardingSearchInset>
+      )}
+      {showRepositories && repositoryForProvider && (
+        <OnboardingInset className="flex-row items-center justify-between gap-3 px-3 py-2">
+          <Txt as="label" htmlFor={factoryNameId} variant="caption" tone="muted" className="shrink-0">
+            Factory name
+          </Txt>
+          <Input
+            id={factoryNameId}
+            size="sm"
+            maxLength={200}
+            value={customName ?? repositoryForProvider.name}
+            placeholder={repositoryForProvider.name}
+            onChange={event => {
+              const next = event.target.value;
+              setCustomName(next);
+              const trimmed = next.trim();
+              onNameChange?.(trimmed || undefined);
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                onSelectRepository(repositoryForProvider);
+              }
+            }}
+            className="max-w-60 min-w-0 flex-1"
+          />
+        </OnboardingInset>
       )}
     </OnboardingStepCard>
   );

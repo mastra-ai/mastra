@@ -1,8 +1,10 @@
-import { SpanType } from '@mastra/core/observability';
+import { EntityType, SpanType } from '@mastra/core/observability';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { expect, waitFor } from 'storybook/test';
 
 import type { LightSpanRecord } from '../../types';
+import { SpanDataPanel } from '../span-data-panel';
 import { TracePanel } from './index';
 import type { TracePanelFrameProps, TraceSpanView } from './index';
 import { Button } from '@/ds/components/Button';
@@ -61,19 +63,30 @@ interface StoryPanelProps {
   variant?: TracePanelFrameProps['variant'];
   spanView?: TraceSpanView;
   streamed?: boolean;
+  keepSpan?: boolean;
 }
 
 /**
  * Every part of the panel, each in its slot. The data comes from the story, as it would from any host:
  * nothing inside the panel fetches.
  */
-function FullComposition({ spans, variant, spanView, streamed }: StoryPanelProps) {
+/** Counts how often the span column mounts its content, for stories that check it never does. */
+const spanMounts = { count: 0 };
+function CountSpanMounts() {
+  useEffect(() => {
+    spanMounts.count += 1;
+  }, []);
+  return null;
+}
+
+function FullComposition({ spans, variant, spanView, streamed, keepSpan }: StoryPanelProps) {
   const [traceId, setTraceId] = useState<string | undefined>(rootSpan.traceId);
   return (
     <TracePanel
       traceId={traceId}
       spans={spans}
       spanView={spanView}
+      keepSpan={keepSpan}
       onClose={() => setTraceId(undefined)}
       // The story's own navigation: any host opens things through callbacks, here a no-op.
       navigation={{ onOpenAgent: () => {}, onOpenWorkflow: () => {}, onOpenTrace: () => {}, onOpenTool: () => {} }}
@@ -89,7 +102,7 @@ function FullComposition({ spans, variant, spanView, streamed }: StoryPanelProps
                 <TracePanel.ScoreButton />
                 <TracePanel.DatasetButton onSaveAsDatasetItem={() => {}} />
                 <TracePanel.OpenPageButton />
-                <TracePanel.DownloadButton onDownload={() => {}} />
+                <TracePanel.DownloadButton onDownload={async () => {}} />
                 {variant !== 'inline' && <TracePanel.CloseButton />}
               </>
             }
@@ -105,11 +118,14 @@ function FullComposition({ spans, variant, spanView, streamed }: StoryPanelProps
         body={
           <TracePanel.Body
             side={
-              <TracePanel.Side
-                feedback={<p className="text-label text-muted-foreground">The host renders its feedback here.</p>}
-                feedbackCount={2}
-                scores={<p className="text-label text-muted-foreground">The host renders its scores here.</p>}
-              />
+              <TracePanel.Side>
+                <TracePanel.SideView value="feedback" count={2}>
+                  <p className="text-label text-muted-foreground">The host renders its feedback here.</p>
+                </TracePanel.SideView>
+                <TracePanel.SideView value="scores">
+                  <p className="text-label text-muted-foreground">The host renders its scores here.</p>
+                </TracePanel.SideView>
+              </TracePanel.Side>
             }
             main={
               <TracePanel.Main
@@ -124,10 +140,23 @@ function FullComposition({ spans, variant, spanView, streamed }: StoryPanelProps
                 }
               />
             }
-            span={<TracePanel.SpanDetail span={undefined} />}
+            span={
+              <>
+                <CountSpanMounts />
+                <TracePanel.SpanDetail span={undefined}>
+                  <SpanDataPanel.Tab value="details">
+                    <SpanDataPanel.Details />
+                  </SpanDataPanel.Tab>
+                </TracePanel.SpanDetail>
+              </>
+            }
           />
         }
-        dialogs={<TracePanel.ScoreDialog scorers={{}} onTriggerScorer={async () => {}} />}
+        dialogs={
+          <TracePanel.ScoreDialog>
+            <TracePanel.ScorerPicker scorers={{}} onTriggerScorer={async () => {}} />
+          </TracePanel.ScoreDialog>
+        }
       />
     </TracePanel>
   );
@@ -227,4 +256,93 @@ export const HostElements: Story = {
       />
     </TracePanel>
   ),
+};
+
+const workflowRoot: LightSpanRecord = {
+  ...rootSpan,
+  name: "workflow run: 'daily-report'",
+  spanType: SpanType.WORKFLOW_RUN,
+  entityType: EntityType.WORKFLOW_RUN,
+  entityId: 'daily-report',
+  entityName: 'Daily report',
+};
+
+/** The rendered width of a trace column, or `undefined` when it is not mounted. */
+const columnWidth = (canvasElement: HTMLElement, id: string) =>
+  canvasElement.querySelector<HTMLElement>(`#${id}`)?.getBoundingClientRect().width;
+
+/**
+ * A kept span column in a drawer too narrow for it (a wide drawer at a 960px viewport): it stays closed
+ * until a span opens, so the timeline keeps its full grid.
+ */
+export const KeptSpanColumnNarrow: Story = {
+  args: { spans: traceSpans(workflowRoot), variant: 'inline', spanView: 'timeline', keepSpan: true },
+  render: args => (
+    <div className="h-screen w-[768px]">
+      <FullComposition {...args} />
+    </div>
+  ),
+  beforeEach: () => {
+    spanMounts.count = 0;
+  },
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThan(0));
+    await expect(columnWidth(canvasElement, 'trace-span')).toBeUndefined();
+    await expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThanOrEqual(384);
+    // Not even mounted for a frame before the body was measured.
+    await expect(spanMounts.count).toBe(0);
+  },
+};
+
+/** The same kept column where the drawer has room: it shows beside the timeline, which keeps its grid. */
+export const KeptSpanColumnWide: Story = {
+  ...KeptSpanColumnNarrow,
+  render: args => (
+    <div className="h-screen w-[1400px]">
+      <FullComposition {...args} />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    await waitFor(() => expect(columnWidth(canvasElement, 'trace-span')).toBeGreaterThan(0));
+    await expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThanOrEqual(384);
+  },
+};
+
+/**
+ * Resizing the drawer across the width the kept column needs: it drops and returns with no errors. A
+ * layout the library queued for three columns must not be applied once the span column has gone.
+ */
+export const KeptSpanColumnResize: Story = {
+  ...KeptSpanColumnNarrow,
+  render: args => (
+    <div data-resize-host className="h-screen" style={{ width: 1400 }}>
+      <FullComposition {...args} />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const errors: string[] = [];
+    // The browser reports a ResizeObserver loop as an error event while the drawer resizes; it is benign.
+    const onError = (event: ErrorEvent) => {
+      if (!event.message.startsWith('ResizeObserver loop')) errors.push(event.message);
+    };
+    window.addEventListener('error', onError);
+    try {
+      const host = canvasElement.querySelector<HTMLElement>('[data-resize-host]');
+      if (!host) throw new Error('resize host not rendered');
+      await waitFor(() => expect(columnWidth(canvasElement, 'trace-span')).toBeGreaterThan(0));
+      for (const width of [768, 1400, 960, 1400]) {
+        host.style.width = `${width}px`;
+        await waitFor(() =>
+          width >= 1400
+            ? expect(columnWidth(canvasElement, 'trace-span')).toBeGreaterThan(0)
+            : expect(columnWidth(canvasElement, 'trace-span')).toBeUndefined(),
+        );
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      await expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThanOrEqual(384);
+      await expect(errors).toEqual([]);
+    } finally {
+      window.removeEventListener('error', onError);
+    }
+  },
 };

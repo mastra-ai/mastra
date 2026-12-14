@@ -11,7 +11,7 @@ In this guide, you'll build a tool-calling AI agent using Mastra and Hono. Using
 
 ## Before you begin
 
-- You'll need an API key from a supported [model provider](/models). If you don't have a preference, use [OpenAI](/models/providers/openai).
+- You'll need an API key from a supported [model provider](/models). For access to the latest models, [Mastra Gateway](/docs/mastra-platform/gateway/quickstart) is recommended. A single Mastra Gateway API key gives you access to OpenAI, Anthropic, Google, and other providers.
 - Install Node.js `v22.13.0` or later
 
 ## Create a new Hono app (optional)
@@ -40,11 +40,19 @@ Run [`mastra init`](/reference/cli/mastra#mastra-init). When prompted, choose a 
 npx mastra@latest init
 ```
 
+The interactive command also asks whether to enable Mastra Observability, which opens a browser sign-in if you choose yes. To skip the prompts, for example when a coding agent runs the setup, pass the options as flags, which skips the sign-in. Replace `<provider>` with your model provider (e.g. `openai`). The command writes a placeholder key to `.env.example`. Add that variable to `.env` with your API key:
+
+```bash npm2yarn
+npx mastra@latest init --dir src/ --components agents,tools,workflows --llm <provider> --example
+```
+
+To use Mastra Gateway, run the command with `--llm openai`. Then add `MASTRA_GATEWAY_API_KEY` to `.env` and change the `model` in `src/mastra/agents/weather-agent.ts` to `'mastra/__GATEWAY_OPENAI_MODEL__'`.
+
 This creates a `src/mastra` folder with an example weather agent and the following files:
 
-- `index.ts`: Mastra config, including memory
+- `index.ts`: Mastra config, including storage and observability
 - `tools/weather-tool.ts`: A tool to fetch the weather for a location
-- `agents/weather-agent.ts`: A weather agent with a prompt that uses the tool
+- `agents/weather-agent.ts`: A weather agent with memory and a prompt that uses the tool
 
 You'll pass the `src/mastra/index.ts` file to the Hono server adapter later.
 

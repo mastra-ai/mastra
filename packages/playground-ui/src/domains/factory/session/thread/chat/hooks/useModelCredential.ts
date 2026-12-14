@@ -1,10 +1,9 @@
 import { providerDisplayName } from '@internal/factory-contract';
 import type { ModelCredentialHolder } from '@internal/factory-contract';
-import { useAvailableModelsQuery } from '@mastra/react/hooks/factory';
 
 import { useSessionHost } from '../context/SessionHostContext';
 import type { SessionViewer } from '../context/SessionHostContext';
-import { useChatModelScope } from '../context/useChatModelScope';
+import { useChatModelCatalog } from '../context/useChatModelCatalog';
 import { useChatSessionContext } from '../context/useChatSessionContext';
 import type { ThreadOwner } from '../services/reply-credential';
 
@@ -69,22 +68,24 @@ function teammateWarning(holder: CredentialHolder, credential: string): string |
 
 /** The credential this session's requests to `modelId` run on right now, and who holds it. */
 export function useModelCredential(modelId: string | undefined): ModelCredential | undefined {
-  const authQuery = useSessionHost().data.useViewer();
+  const { viewer } = useSessionHost().data;
   const { owner, draftSessionId } = useChatSessionContext();
-  const { catalogTarget, modelScope, projectQuery } = useChatModelScope();
-  const modelsQuery = useAvailableModelsQuery(catalogTarget);
-  const model = modelId ? modelsQuery.data?.find(entry => entry.id === modelId) : undefined;
+  const catalog = useChatModelCatalog();
+  const model = modelId ? catalog?.models?.find(entry => entry.id === modelId) : undefined;
 
-  if (!authQuery.data?.authEnabled || !model?.credentialHolder) return undefined;
+  if (!viewer?.authEnabled || !model?.credentialHolder) return undefined;
 
-  const holder = resolveHolder(model.credentialHolder, owner, authQuery.data.user, Boolean(draftSessionId));
+  const holder = resolveHolder(model.credentialHolder, owner, viewer.user, Boolean(draftSessionId));
   const credential = model.credentialLabel ?? `${providerDisplayName(model.provider)} connection`;
   return {
     provider: model.provider,
     credential,
     holder,
     // A hybrid Factory routes card work to the organization's keys and everything else to personal ones.
-    holderDescription: describeHolder(holder, projectQuery.data?.modelScope === 'hybrid' && modelScope === 'factory'),
+    holderDescription: describeHolder(
+      holder,
+      catalog?.projectModelScope === 'hybrid' && catalog.modelScope === 'factory',
+    ),
     warning: teammateWarning(holder, credential),
   };
 }

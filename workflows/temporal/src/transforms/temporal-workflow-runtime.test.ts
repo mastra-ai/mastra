@@ -408,6 +408,52 @@ describe('temporal workflow runtime helper module', () => {
     });
   });
 
+  // Regression for #31831: a child that succeeds with null/undefined used to fall through
+  // `childResult?.result ?? childResult`, leaking the child's run envelope to the next parent step.
+  // Every row's envelope crosses a JSON boundary first, because Temporal's default payload converter
+  // removes object properties whose value is `undefined`: `null` survives, while an `undefined`
+  // result reaches the parent as an absent `result` key.
+  it.each([
+    { name: 'null', output: null },
+    { name: 'undefined', output: undefined },
+    { name: 'false', output: false },
+    { name: 'zero', output: 0 },
+    { name: 'empty string', output: '' },
+    { name: 'a plain object', output: { city: 'SF', child: true } },
+    { name: 'a nested result object', output: { result: { value: 6 } } },
+  ])('forwards $name child workflow output without the run envelope', async ({ output }) => {
+    const receive = vi.fn(async ({ inputData }) => ({ received: inputData }));
+    proxyActivities.mockReturnValue({ receive });
+    const childResult = JSON.parse(
+      JSON.stringify({
+        status: 'success',
+        input: { city: 'SF' },
+        result: output,
+        state: undefined,
+        steps: {},
+      }),
+    );
+    expect('result' in childResult).toBe(output !== undefined);
+    executeChild.mockResolvedValue(childResult);
+
+    const { createWorkflow } = await import('./temporal-workflow-runtime.mjs');
+    const workflow = createWorkflow('parent-workflow')
+      .thenWorkflow('childWorkflow', 'child-workflow')
+      .then('receive')
+      .commit();
+    const result = await workflow({ inputData: { city: 'SF' } });
+
+    expect(receive).toHaveBeenCalledTimes(1);
+    expect(receive.mock.calls[0]?.[0]).toHaveProperty('inputData', output);
+
+    const childStep = result.steps['child-workflow'] as { status: string; payload?: unknown; output?: unknown };
+    expect(childStep.status).toBe('success');
+    expect(childStep).toHaveProperty('output', output);
+    expect(childStep).toHaveProperty('payload', { city: 'SF' });
+
+    expect(result).toHaveProperty('result.received', output);
+  });
+
   it('supports delay entries in the workflow graph', async () => {
     proxyActivities.mockReturnValue({
       'fetch-weather': vi.fn(async ({ inputData }) => inputData),

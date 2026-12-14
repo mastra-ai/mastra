@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { CompactNumber } from './compact-number';
 
 const meta: Meta<typeof CompactNumber> = {
-  title: 'Elements/CompactNumber',
+  title: 'Design System/Elements/CompactNumber',
   component: CompactNumber,
   parameters: {
     layout: 'centered',

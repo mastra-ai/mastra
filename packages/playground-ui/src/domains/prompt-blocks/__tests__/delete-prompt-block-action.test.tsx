@@ -1,121 +1,76 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeletePromptBlockAction } from '..';
 import { LinkComponentProvider } from '@/lib/framework';
+import { Toaster, toast } from '@/lib/toast';
 import { StubLink, stubLinkPaths } from '@/test/link-provider';
-import { server } from '@/test/msw-server';
-import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
+import { renderWithProviders } from '@/test/render';
 
-vi.mock('@/utils/toast', () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
-}));
+const navigate = vi.fn<(path: string) => void>();
 
-const { toast } = await import('@/utils/toast');
-
-const navigate = vi.fn();
-
-const installRadixDomShims = () => {
-  if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {};
-  if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = () => false;
-  if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = () => {};
-  if (typeof globalThis.ResizeObserver === 'undefined') {
-    class StubResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-    (globalThis as unknown as { ResizeObserver: typeof StubResizeObserver }).ResizeObserver = StubResizeObserver;
-  }
-};
-
-const renderAction = (props?: { blockId?: string; blockName?: string }) =>
+const renderAction = (onDelete: () => Promise<void>) =>
   renderWithProviders(
     <LinkComponentProvider Link={StubLink} navigate={navigate} paths={stubLinkPaths}>
-      <DeletePromptBlockAction blockId={props?.blockId ?? 'block-123'} blockName={props?.blockName ?? 'My Block'} />
+      <DeletePromptBlockAction blockName="My Block" onDelete={onDelete} />
+      <Toaster />
     </LinkComponentProvider>,
   );
 
+beforeEach(() => {
+  navigate.mockReset();
+});
+
+afterEach(() => {
+  toast.dismiss();
+});
+
 describe('DeletePromptBlockAction', () => {
-  beforeAll(() => {
-    installRadixDomShims();
+  it('asks to confirm, naming the block', async () => {
+    renderAction(async () => {});
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('My Block');
   });
 
-  beforeEach(() => {
-    navigate.mockReset();
-    (toast.success as ReturnType<typeof vi.fn>).mockReset();
-    (toast.error as ReturnType<typeof vi.fn>).mockReset();
-  });
+  describe('when the person cancels', () => {
+    it('closes without deleting', async () => {
+      const onDelete = vi.fn(async () => {});
+      renderAction(onDelete);
 
-  it('opens the confirmation dialog with the block name when clicked', async () => {
-    renderAction({ blockName: 'My Block' });
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
 
-    fireEvent.click(screen.getByTestId('prompt-block-delete'));
-
-    const dialog = await screen.findByTestId('prompt-block-delete-dialog');
-    expect(dialog.textContent).toContain('My Block');
-  });
-
-  it('does not fire a DELETE request when the user cancels', async () => {
-    let deleteCalled = false;
-    server.use(
-      http.delete(`${TEST_BASE_URL}/api/stored/prompt-blocks/block-123`, () => {
-        deleteCalled = true;
-        return HttpResponse.json({ success: true });
-      }),
-    );
-
-    renderAction();
-
-    fireEvent.click(screen.getByTestId('prompt-block-delete'));
-    fireEvent.click(await screen.findByTestId('prompt-block-delete-cancel'));
-
-    await waitFor(() => {
-      expect(screen.queryByTestId('prompt-block-delete-dialog')).toBeNull();
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(onDelete).not.toHaveBeenCalled();
     });
-    expect(deleteCalled).toBe(false);
   });
 
-  it('calls DELETE, toasts success, and navigates after the request resolves', async () => {
-    let deleteCalled = false;
-    server.use(
-      http.delete(`${TEST_BASE_URL}/api/stored/prompt-blocks/block-123`, () => {
-        deleteCalled = true;
-        return HttpResponse.json({ success: true });
-      }),
-    );
+  describe('when the host deletes the block', () => {
+    it('says so and goes back to the list', async () => {
+      const onDelete = vi.fn(async () => {});
+      renderAction(onDelete);
 
-    renderAction();
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete prompt block' }));
 
-    fireEvent.click(screen.getByTestId('prompt-block-delete'));
-    fireEvent.click(await screen.findByTestId('prompt-block-delete-confirm'));
-
-    await waitFor(() => {
-      expect(deleteCalled).toBe(true);
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/prompt-blocks'));
+      expect(onDelete).toHaveBeenCalledTimes(1);
+      expect(await screen.findByText('Prompt block deleted')).not.toBeNull();
     });
-    await waitFor(() => {
-      expect(toast.success).toHaveBeenCalledWith('Prompt block deleted');
-    });
-    expect(navigate).toHaveBeenCalledWith('/prompt-blocks');
   });
 
-  it('toasts an error and keeps the dialog open when the DELETE fails', async () => {
-    server.use(
-      http.delete(`${TEST_BASE_URL}/api/stored/prompt-blocks/block-123`, () =>
-        HttpResponse.json({ error: 'boom' }, { status: 500 }),
-      ),
-    );
+  describe('when the deletion fails', () => {
+    it('stays open and says why', async () => {
+      renderAction(() => Promise.reject(new Error('In use')));
 
-    renderAction();
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete prompt block' }));
 
-    fireEvent.click(screen.getByTestId('prompt-block-delete'));
-    fireEvent.click(await screen.findByTestId('prompt-block-delete-confirm'));
-
-    await waitFor(() => {
-      expect(toast.error).toHaveBeenCalled();
+      expect(await screen.findByText('In use')).not.toBeNull();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(screen.getByRole('alertdialog')).not.toBeNull();
     });
-    expect(navigate).not.toHaveBeenCalled();
-    expect(await screen.findByTestId('prompt-block-delete-dialog')).toBeTruthy();
   });
 });

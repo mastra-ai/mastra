@@ -92,6 +92,10 @@ describeForAllEngines('AIMock scenario: resume timeout validation (COR-1426)', e
             });
             expect(persisted?.snapshot.status).toBe('suspended');
           });
+          // The suspension can show before its execution lets go of the run; this process ends only after.
+          await vi.waitFor(async () => {
+            expect((await workflows!.getRunOwnership({ runId: output.runId }))?.live).not.toBe(true);
+          });
           const baseAgent = agent.agent;
           entry?.cleanup?.();
           globalRunRegistry.delete(output.runId);

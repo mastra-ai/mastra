@@ -280,7 +280,7 @@ export const emptyFeedback: ListFeedbackResponse = {
 };
 
 export const emptyScorers: GetScoresScorers_Response = {};
-export const emptyEntityNames: Awaited<ReturnType<MastraClient['getEntityNames']>> = { entityNames: [] };
+export const emptyEntityNames: Awaited<ReturnType<MastraClient['getEntityNames']>> = { names: [] };
 export const emptyEnvironments: Awaited<ReturnType<MastraClient['getEnvironments']>> = { environments: [] };
 export const emptyDatasets: Awaited<ReturnType<MastraClient['listDatasets']>> = {
   datasets: [],

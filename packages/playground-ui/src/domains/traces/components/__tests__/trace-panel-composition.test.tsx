@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { TraceInFlight } from './compositions/fixture-trace';
 import { FullTracePanel } from './compositions/full-trace-panel';
 import type { FullTracePanelProps } from './compositions/full-trace-panel';
 import { deepTraceFixture, nestedSpanFixture, rootSpanFixture } from './fixtures/trace-spans';
@@ -226,7 +227,9 @@ describe('TracePanel, fully composed — header actions', () => {
   it('waits for the trace to load before saving it as a dataset item', () => {
     const onSaveAsDatasetItem = vi.fn();
     const { rerender } = render(
-      <FullTracePanel {...baseProps} spans={[]} isLoading onSaveAsDatasetItem={onSaveAsDatasetItem} />,
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} onSaveAsDatasetItem={onSaveAsDatasetItem} />
+      </TraceInFlight>,
     );
 
     const addToDataset = screen.getByRole('button', { name: 'Add to dataset' });
@@ -235,12 +238,14 @@ describe('TracePanel, fully composed — header actions', () => {
     expect(onSaveAsDatasetItem).not.toHaveBeenCalled();
 
     rerender(
-      <FullTracePanel
-        {...baseProps}
-        spans={rootSpanFixture}
-        isLoading={false}
-        onSaveAsDatasetItem={onSaveAsDatasetItem}
-      />,
+      <TraceInFlight inFlight={false}>
+        <FullTracePanel
+          {...baseProps}
+          spans={rootSpanFixture}
+
+          onSaveAsDatasetItem={onSaveAsDatasetItem}
+        />
+      </TraceInFlight>,
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Add to dataset' }));
@@ -309,11 +314,19 @@ describe('TracePanel, fully composed — trace error', () => {
 
 describe('TracePanel, fully composed — summary row while loading', () => {
   it('holds the summary row with a skeleton until the root span lands', () => {
-    const { rerender } = render(<FullTracePanel {...baseProps} spans={[]} isLoading />);
+    const { rerender } = render(
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} />
+      </TraceInFlight>,
+    );
 
     expect(screen.getByRole('status', { name: 'Loading trace summary' })).toBeDefined();
 
-    rerender(<FullTracePanel {...baseProps} spans={rootSpanFixture} isLoading={false} />);
+    rerender(
+      <TraceInFlight inFlight={false}>
+        <FullTracePanel {...baseProps} spans={rootSpanFixture} />
+      </TraceInFlight>,
+    );
 
     expect(screen.queryByRole('status', { name: 'Loading trace summary' })).toBeNull();
     expect(screen.getByLabelText(/^Started at /)).toBeDefined();
@@ -323,23 +336,47 @@ describe('TracePanel, fully composed — summary row while loading', () => {
 describe('TracePanel, fully composed — span selected from the URL', () => {
   describe('when the trace is still loading', () => {
     it('keeps the requested span instead of clearing it', () => {
-      const { rerender } = render(<FullTracePanel {...baseProps} spans={[]} isLoading initialSpanId="root" />);
+      const { rerender } = render(
+        <TraceInFlight inFlight>
+          <FullTracePanel {...baseProps} spans={[]} initialSpanId="root" />
+        </TraceInFlight>,
+      );
 
-      rerender(<FullTracePanel {...baseProps} spans={rootSpanFixture} isLoading={false} initialSpanId="root" />);
+      rerender(
+        <TraceInFlight inFlight={false}>
+          <FullTracePanel {...baseProps} spans={rootSpanFixture} initialSpanId="root" />
+        </TraceInFlight>,
+      );
 
       expect(isSelectedRow('agent run')).toBe(true);
     });
 
     it('scrolls the requested span into view once the timeline renders', () => {
-      const { rerender } = render(<FullTracePanel {...baseProps} spans={[]} isLoading initialSpanId="root" />);
-      rerender(<FullTracePanel {...baseProps} spans={rootSpanFixture} isLoading={false} initialSpanId="root" />);
+      const { rerender } = render(
+        <TraceInFlight inFlight>
+          <FullTracePanel {...baseProps} spans={[]} initialSpanId="root" />
+        </TraceInFlight>,
+      );
+      rerender(
+        <TraceInFlight inFlight={false}>
+          <FullTracePanel {...baseProps} spans={rootSpanFixture} initialSpanId="root" />
+        </TraceInFlight>,
+      );
 
       expect(scrollIntoView).toHaveBeenCalled();
     });
 
     it('scrolls a nested span into view once its parent expands', () => {
-      const { rerender } = render(<FullTracePanel {...baseProps} spans={[]} isLoading initialSpanId="child" />);
-      rerender(<FullTracePanel {...baseProps} spans={nestedSpanFixture} isLoading={false} initialSpanId="child" />);
+      const { rerender } = render(
+        <TraceInFlight inFlight>
+          <FullTracePanel {...baseProps} spans={[]} initialSpanId="child" />
+        </TraceInFlight>,
+      );
+      rerender(
+        <TraceInFlight inFlight={false}>
+          <FullTracePanel {...baseProps} spans={nestedSpanFixture} initialSpanId="child" />
+        </TraceInFlight>,
+      );
 
       expect(scrollIntoView).toHaveBeenCalledTimes(1);
     });
@@ -482,7 +519,11 @@ describe('TracePanel, fully composed — the header', () => {
 
 describe('TracePanel, fully composed — the body', () => {
   it('shows a tree-shaped placeholder while loading, rather than an empty trace', () => {
-    render(<FullTracePanel {...baseProps} spans={[]} isLoading />);
+    render(
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} />
+      </TraceInFlight>,
+    );
 
     expect(screen.getAllByRole('status', { name: 'Loading spans' }).length).toBeGreaterThan(0);
     expect(screen.queryByText('No spans found for this trace.')).toBeNull();
@@ -490,7 +531,11 @@ describe('TracePanel, fully composed — the body', () => {
   });
 
   it('keeps a single search field while loading, so the header does not jump when spans land', () => {
-    render(<FullTracePanel {...baseProps} spans={[]} isLoading />);
+    render(
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} />
+      </TraceInFlight>,
+    );
 
     expect(screen.getAllByLabelText('Search spans')).toHaveLength(1);
     // The header owns the search; the tree placeholder is only span rows, not a second field.
@@ -500,18 +545,22 @@ describe('TracePanel, fully composed — the body', () => {
 
   it('holds back the side tabs until the spans land, so the first tab does not flip from Feedback to Messages', () => {
     const { rerender } = render(
-      <FullTracePanel {...baseProps} spans={[]} isLoading feedbackTabSlot={() => <p>feedback body</p>} />,
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} feedbackTabSlot={() => <p>feedback body</p>} />
+      </TraceInFlight>,
     );
 
     expect(screen.queryByRole('tab')).toBeNull();
     expect(screen.queryByText('feedback body')).toBeNull();
 
     rerender(
-      <FullTracePanel
-        {...baseProps}
-        feedbackTabSlot={() => <p>feedback body</p>}
-        messagesPanelSlot={<p>messages body</p>}
-      />,
+      <TraceInFlight inFlight={false}>
+        <FullTracePanel
+          {...baseProps}
+          feedbackTabSlot={() => <p>feedback body</p>}
+          messagesPanelSlot={<p>messages body</p>}
+        />
+      </TraceInFlight>,
     );
 
     expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Messages', 'Feedback']);
@@ -610,7 +659,11 @@ describe('TracePanel, fully composed — span selection', () => {
 
   it('holds a requested span while the trace is still loading', () => {
     const onSpanSelect = vi.fn();
-    render(<FullTracePanel {...baseProps} spans={[]} isLoading initialSpanId="span-1" onSpanSelect={onSpanSelect} />);
+    render(
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} initialSpanId="span-1" onSpanSelect={onSpanSelect} />
+      </TraceInFlight>,
+    );
 
     // An in-flight fetch must not wipe a selection the URL asked for.
     expect(onSpanSelect).not.toHaveBeenCalled();
@@ -650,7 +703,7 @@ describe('TracePanel, fully composed — an anchored subtrace', () => {
 describe('TracePanel, fully composed — downloading the trace', () => {
   describe('when the reader asks for the JSON', () => {
     it('hands the trace id to the host, which loads and saves it', () => {
-      const onDownloadTrace = vi.fn<(traceId: string) => void>();
+      const onDownloadTrace = vi.fn(() => Promise.resolve());
       render(<FullTracePanel {...baseProps} onDownloadTrace={onDownloadTrace} />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Download trace JSON' }));
@@ -660,13 +713,14 @@ describe('TracePanel, fully composed — downloading the trace', () => {
   });
 
   describe('when the host is still downloading', () => {
-    it('refuses a second download', () => {
-      const onDownloadTrace = vi.fn<(traceId: string) => void>();
-      render(<FullTracePanel {...baseProps} onDownloadTrace={onDownloadTrace} isDownloadingTrace />);
+    it('refuses a second download', async () => {
+      const onDownloadTrace = vi.fn(() => new Promise<never>(() => {}));
+      render(<FullTracePanel {...baseProps} onDownloadTrace={onDownloadTrace} />);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Download trace JSON', busy: true }));
+      fireEvent.click(screen.getByRole('button', { name: 'Download trace JSON' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Download trace JSON', busy: true }));
 
-      expect(onDownloadTrace).not.toHaveBeenCalled();
+      expect(onDownloadTrace).toHaveBeenCalledTimes(1);
     });
   });
 });

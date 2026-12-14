@@ -17,7 +17,7 @@ Use [`handleChatStream()`](/reference/ai-sdk/handle-chat-stream) if you need a f
 
 :::note Disconnect behavior
 
-By default, `chatRoute()` forwards the incoming request's `AbortSignal` to `agent.stream()`. If the client disconnects, Mastra aborts the in-flight generation.
+By default, `chatRoute()` forwards the incoming request's `AbortSignal` to `agent.stream()`. If the client disconnects, Mastra aborts the in-flight generation. If the agent has memory with message history enabled and `readOnly` isn't set, Mastra still saves the user message and the assistant text produced before the cancellation, see [Aborted runs and saved messages](/docs/memory/memory-processors#aborted-runs-and-saved-messages).
 
 Set `resumable: true` to let the generation continue after a disconnect and allow AI SDK UI to reconnect to the active stream. Resumable chats don't support abort-based cancellation because `useChat().stop()` is indistinguishable from a refresh or network interruption at the server.
 

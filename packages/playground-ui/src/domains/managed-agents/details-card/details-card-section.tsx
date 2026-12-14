@@ -21,16 +21,19 @@ export function DetailsCardSection({ label, action, onEdit, children }: DetailsC
         <span className="flex items-center gap-1">
           {action}
           {onEdit ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Edit ${label.toLowerCase()}`}
-              tooltip={`Edit ${label.toLowerCase()}`}
-              className="-my-1 -mr-2 opacity-0 group-focus-within/section:opacity-100 group-hover/section:opacity-100 pointer-coarse:opacity-100"
-              onClick={onEdit}
-            >
-              <IconPencil />
-            </Button>
+            // Revealed on hover or focus; always shown on touch, which has no hover.
+            <span className="flex opacity-0 group-focus-within/section:opacity-100 group-hover/section:opacity-100 pointer-coarse:opacity-100">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Edit ${label.toLowerCase()}`}
+                tooltip={`Edit ${label.toLowerCase()}`}
+                className="-my-1 -mr-2"
+                onClick={onEdit}
+              >
+                <IconPencil />
+              </Button>
+            </span>
           ) : null}
         </span>
       </div>

@@ -146,6 +146,28 @@ describe('api command registration', () => {
     });
   });
 
+  it('marks word-search help examples as Mastra Platform only, directly above the command', async () => {
+    const renderHelp = async (group: string) => {
+      let help = '';
+      const program = new Command()
+        .exitOverride()
+        .configureOutput({ writeOut: text => (help += text), writeErr: () => {} });
+      registerApiCommand(program);
+      await program.parseAsync(['node', 'mastra', 'api', group, 'query', '--help']).catch(() => {});
+      return help;
+    };
+
+    for (const group of ['trace', 'span']) {
+      const lines = (await renderHelp(group)).split('\n');
+      const searchLine = lines.findIndex(line => line.includes('"op":"hasAllTokens"'));
+      expect(searchLine).toBeGreaterThan(0);
+      expect(lines[searchLine - 1]).toBe(
+        '  # Word search (hasAllTokens) works only on Mastra Platform; self-hosted servers reject it.',
+      );
+      expect(lines.filter(line => line.trimStart().startsWith('#'))).toHaveLength(1);
+    }
+  });
+
   it('exposes score and feedback deletion commands', () => {
     const program = new Command();
     registerApiCommand(program);

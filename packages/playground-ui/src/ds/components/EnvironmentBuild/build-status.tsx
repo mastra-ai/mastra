@@ -29,7 +29,7 @@ export function EnvironmentBuildStatus({
       <div className="flex items-center gap-3">
         {status === undefined ? (
           <span role="status" aria-label="Loading build status">
-            <Skeleton aria-hidden className="h-5 w-16 rounded-full motion-reduce:before:animate-none" />
+            <Skeleton aria-hidden shape="pill" className="h-5 w-16" />
           </span>
         ) : status ? (
           <span className="flex items-center gap-2">
@@ -48,7 +48,13 @@ export function EnvironmentBuildStatus({
         </Button>
       </div>
       {build?.error && (
-        <Txt as="span" font="mono" variant="meta" className="text-destructive max-w-96 truncate" title={build.error}>
+        <Txt
+          as="span"
+          font="mono"
+          variant="meta"
+          className="max-w-96 truncate text-destructive-indicator"
+          title={build.error}
+        >
           {build.error}
         </Txt>
       )}

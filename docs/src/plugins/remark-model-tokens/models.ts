@@ -55,4 +55,9 @@ export const MODEL_TOKENS: Record<string, string> = {
   __BEDROCK_MODEL_SONNET_BARE__: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
   __BEDROCK_MODEL_LLAMA_SCOUT_BARE__: 'us.meta.llama4-scout-17b-instruct-v1:0',
   __BEDROCK_MODEL_HAIKU_BARE__: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+
+  // Mastra platform
+  // The model a managed agent gets when none is given. Must match DEFAULT_MODEL in the
+  // Platform's managed-agents server; don't bump it with the model generation.
+  __MANAGED_AGENT_DEFAULT_MODEL__: 'openai/gpt-5-mini',
 }

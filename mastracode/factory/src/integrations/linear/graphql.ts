@@ -513,6 +513,36 @@ export async function updateIssueState(
   if (!data.issueUpdate.success) throw new Error('Linear did not accept the issue update.');
 }
 
+export type LinearIssueTarget = { transport: LinearGraphqlTransport; id: string; teamId: string };
+
+export type LinearIssuePatch = { title?: string; description?: string | null; stateId?: string };
+
+type UpdatedLinearIssue = {
+  identifier: string;
+  url: string;
+  state: { id: string; name: string; type: string } | null;
+  title: string;
+  description: string | null;
+};
+
+/** Edit only the supplied fields, returning the issue as confirmed by Linear. */
+export async function editIssue(target: LinearIssueTarget, input: LinearIssuePatch): Promise<UpdatedLinearIssue> {
+  const data = await run<{ issueUpdate: { success: boolean; issue: UpdatedLinearIssue | null } | null }>(
+    target.transport,
+    `mutation EditIssue($id: String!, $input: IssueUpdateInput!) {
+      issueUpdate(id: $id, input: $input) {
+        success
+        issue { identifier url title description state { id name type } }
+      }
+    }`,
+    { id: target.id, input },
+  );
+  if (!data.issueUpdate?.success || !data.issueUpdate.issue) {
+    throw new Error('Linear did not confirm the issue update.');
+  }
+  return data.issueUpdate.issue;
+}
+
 /** A team's workflow states. `teamId` accepts the team's UUID or key. Empty when the team doesn't exist. */
 export async function listWorkflowStates(
   transport: LinearGraphqlTransport,

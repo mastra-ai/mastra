@@ -16,7 +16,7 @@
  *
  * `model-4xx` now runs in parity mode (`expectParity`): COR-1429 makes the stale
  * check scenario-aware, so its matching `finish.stepResult` does not make the
- * unrelated COR-1390 finish declaration fail before comparison.
+ * unrelated finish declaration fail before comparison.
  */
 
 import { it, expect, vi } from 'vitest';

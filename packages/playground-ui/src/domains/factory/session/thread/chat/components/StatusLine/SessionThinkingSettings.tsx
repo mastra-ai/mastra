@@ -1,3 +1,4 @@
+import { UNSET_THINKING_LEVEL_LABEL } from '../../services/thinkingLevels';
 import { useSessionThinking } from './useSessionThinking';
 
 import { ThinkingLevelRamp } from '@/ds/components/ThinkingLevel';
@@ -17,14 +18,14 @@ export function SessionThinkingSettings({ modelId, switchingModel }: SessionThin
     return (
       <div
         role="group"
-        aria-label={state.loading ? 'Thinking: loading' : `Thinking: unavailable. ${state.unavailableReason}`}
+        aria-label={state.waiting ? 'Thinking: loading' : `Thinking: unavailable. ${state.unavailableReason}`}
       >
         <ThinkingLevelRamp
           options={options}
           value={undefined}
           label="Thinking"
-          loading={state.loading}
-          unavailableReason={state.loading ? undefined : state.unavailableReason}
+          loading={state.waiting}
+          unavailableReason={state.waiting ? undefined : state.unavailableReason}
           onChange={setLevel}
         />
       </div>
@@ -37,6 +38,7 @@ export function SessionThinkingSettings({ modelId, switchingModel }: SessionThin
         options={options}
         value={state.effective.level}
         label="Thinking"
+        unsetLabel={`${UNSET_THINKING_LEVEL_LABEL} (${state.source})`}
         onChange={setLevel}
         reset={state.resettable ? { label: 'Use default', onClick: resetLevel } : undefined}
       />

@@ -857,7 +857,7 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
     while (true) {
       throwIfAborted();
       if (!(await recoveryStillExists())) {
-        await rm(ownerDirectory, { recursive: true, force: true });
+        await this.#removeLeaseRecoveryOwners(ownerDirectory);
         return false;
       }
       let ownerNames: string[];
@@ -882,7 +882,7 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
       }
 
       if (!(await recoveryStillExists())) {
-        await rm(ownerDirectory, { recursive: true, force: true });
+        await this.#removeLeaseRecoveryOwners(ownerDirectory);
         return false;
       }
       const nextGeneration = latestName ? Number(latestName.slice(0, -5)) + 1 : 0;
@@ -957,7 +957,17 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
 
   async #removeLeaseMutationRecovery(recoveryPath: string): Promise<void> {
     await unlink(recoveryPath).catch(() => {});
-    await rm(`${recoveryPath}.owners`, { recursive: true, force: true });
+    await this.#removeLeaseRecoveryOwners(`${recoveryPath}.owners`);
+  }
+
+  /**
+   * A contender that saw the marker before it was unlinked can still be writing an owner candidate here.
+   * Leave the directory to it: its next marker check fails and it removes the directory itself.
+   */
+  async #removeLeaseRecoveryOwners(ownerDirectory: string): Promise<void> {
+    await rm(ownerDirectory, { recursive: true, force: true }).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY') throw error;
+    });
   }
 
   /** Releases this holder's immutable lock generation after any earlier recovery has completed. */

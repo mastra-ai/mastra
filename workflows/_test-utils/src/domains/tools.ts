@@ -64,14 +64,28 @@ export function createToolsTests(context: DurableAgentTestContext) {
       expect(agent.id).toContain('multi-tool-agent');
     });
 
+    // toolsMetadata is stored with the run and reloaded on every step, so a large tool
+    // description or schema used to cost hundreds of KB per step. Only the fields the
+    // durable loop reads may be stored, and the approval and suspend flags must survive.
     it('should serialize tool metadata in workflow input', async () => {
       const mockModel = createTextStreamModel('Hello');
 
+      const largeSchema = z.object(
+        Object.fromEntries(
+          Array.from({ length: 200 }, (_, i) => [
+            `field${i}`,
+            z.string().describe(`Field ${i}: ${'long field description '.repeat(10)}`),
+          ]),
+        ),
+      );
+
       const testTool = createTool({
         id: 'test-tool',
-        description: 'A test tool',
-        inputSchema: z.object({ input: z.string() }),
-        execute: async ({ input }) => `Result: ${input}`,
+        description: 'A test tool. '.repeat(500),
+        inputSchema: largeSchema,
+        suspendSchema: z.object({ reason: z.string() }),
+        requireApproval: true,
+        execute: async () => 'done',
       });
 
       const agent = await createAgent({
@@ -84,9 +98,9 @@ export function createToolsTests(context: DurableAgentTestContext) {
 
       const result = await agent.prepare('Use the tool');
 
-      // Tool metadata should be serializable
-      const serialized = JSON.stringify(result.workflowInput.toolsMetadata);
-      expect(() => JSON.parse(serialized)).not.toThrow();
+      // Compare what is stored: the JSON form of the workflow input.
+      const stored = JSON.parse(JSON.stringify(result.workflowInput.toolsMetadata));
+      expect(stored).toEqual([{ id: 'test-tool', name: 'testTool', requireApproval: true, hasSuspendSchema: true }]);
     });
 
     it('should handle tools with complex input schemas', async () => {

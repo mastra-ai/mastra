@@ -18,46 +18,74 @@ const scope: FactoryToolScope = {
 
 const sourceControl = {} as SourceControlStorageHandle;
 
-function recreateTool(outcome: 'reset' | 'not-found' | 'not-here', found = true) {
-  const resetSandbox = vi.fn(async () => outcome);
+function restartTool(
+  outcomes: { restart?: 'restarted' | 'not-found' | 'not-here' | Error; reset?: 'reset' | 'not-found' | 'not-here' },
+  found = true,
+) {
+  const restartSandbox = vi.fn(async () => {
+    if (outcomes.restart instanceof Error) throw outcomes.restart;
+    return outcomes.restart ?? ('restarted' as const);
+  });
+  const resetSandbox = vi.fn(async () => outcomes.reset ?? ('reset' as const));
   const getSourceControlBySessionId = vi.fn(async () => (found ? sourceControl : null));
   const tool = createFactorySandboxTools(scope, {
     sessions: { getSourceControlBySessionId },
+    restartSandbox,
     resetSandbox,
     findSandbox: vi.fn(async () => undefined),
-  }).factory_recreate_sandbox!;
-  const run = () =>
-    (tool.execute as (input: { reason: string }, context: unknown) => Promise<unknown>)(
-      { reason: 'echo ok times out' },
-      {},
-    );
-  return { tool, run, resetSandbox, getSourceControlBySessionId };
+  }).restart_sandbox!;
+  const run = (input: { reason: string; recreate?: boolean } = { reason: 'echo ok times out' }) =>
+    (tool.execute as (input: { reason: string; recreate?: boolean }, context: unknown) => Promise<unknown>)(input, {});
+  return { tool, run, restartSandbox, resetSandbox, getSourceControlBySessionId };
 }
 
-describe('factory_recreate_sandbox', () => {
-  it("resets the calling session's own sandbox, on turns nobody signed in started too", async () => {
-    const { run, resetSandbox, getSourceControlBySessionId } = recreateTool('reset');
+const sessionInput = { sourceControl, orgId: 'org-1', sessionId: 'session-1' };
+
+describe('restart_sandbox', () => {
+  it("restarts the calling session's own sandbox, keeping its files, on turns nobody signed in started too", async () => {
+    const { run, restartSandbox, resetSandbox, getSourceControlBySessionId } = restartTool({});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    await expect(run()).resolves.toEqual({ recreated: true, next: 'Your next command starts a fresh sandbox.' });
+    await expect(run()).resolves.toMatchObject({ restarted: true });
 
     expect(getSourceControlBySessionId).toHaveBeenCalledWith('session-1');
-    expect(resetSandbox).toHaveBeenCalledWith({ sourceControl, orgId: 'org-1', sessionId: 'session-1' });
+    expect(restartSandbox).toHaveBeenCalledWith(sessionInput);
+    expect(resetSandbox).not.toHaveBeenCalled();
   });
 
-  it('warns the agent that unsaved work is lost', () => {
-    const { tool } = recreateTool('reset');
-    expect(tool.description).toContain('not saved elsewhere may be lost');
+  it('replaces the sandbox when the agent asks to recreate it', async () => {
+    const { run, restartSandbox, resetSandbox } = restartTool({});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(run({ reason: 'onStart hook failed', recreate: true })).resolves.toMatchObject({ recreated: true });
+
+    expect(restartSandbox).not.toHaveBeenCalled();
+    expect(resetSandbox).toHaveBeenCalledWith(sessionInput);
+  });
+
+  it('replaces a sandbox the restart finds gone', async () => {
+    const gone = Object.assign(new Error('gone'), { status: 410 });
+    const { run, resetSandbox } = restartTool({ restart: gone });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(run()).resolves.toMatchObject({ recreated: true });
+    expect(resetSandbox).toHaveBeenCalledWith(sessionInput);
+  });
+
+  it('warns the agent that recreating loses unsaved work', () => {
+    const { tool } = restartTool({});
+    expect(tool.description).toContain('not saved elsewhere is lost');
   });
 
   it.each([
-    ['not-found' as const, true, 'This session has no sandbox to recreate.'],
-    ['reset' as const, false, 'This session has no sandbox to recreate.'],
-    ['not-here' as const, true, 'This session has no sandbox running yet.'],
-  ])('reports %s (row found: %s) as an error', async (outcome, found, message) => {
-    const { run } = recreateTool(outcome, found);
+    [{ restart: 'not-found' as const }, true, 'This session has no sandbox.'],
+    [{}, false, 'This session has no sandbox.'],
+    [{ restart: 'not-here' as const }, true, 'This session has no sandbox running yet.'],
+  ])('reports %o (row found: %s) as an error', async (outcomes, found, message) => {
+    const { run, resetSandbox } = restartTool(outcomes, found);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(run()).rejects.toThrow(message);
+    expect(resetSandbox).not.toHaveBeenCalled();
   });
 });
 
@@ -65,6 +93,7 @@ function portUrlTool(sandbox: object | undefined, found = true, browser?: object
   const findSandbox = vi.fn(async () => sandbox);
   const tool = createFactorySandboxTools(scope, {
     sessions: { getSourceControlBySessionId: vi.fn(async () => (found ? sourceControl : null)) },
+    restartSandbox: vi.fn(async () => 'restarted' as const),
     resetSandbox: vi.fn(async () => 'reset' as const),
     findSandbox,
     // Only setCookies matters here.

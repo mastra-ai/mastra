@@ -43,7 +43,7 @@ function IntegrationError({ description, error }: { description: ReactNode; erro
   return (
     <Metadata>
       {description != null && <Metadata.Item>{description}</Metadata.Item>}
-      <Metadata.Item className="text-destructive-foreground">{error}</Metadata.Item>
+      <Metadata.Item tone="destructive">{error}</Metadata.Item>
     </Metadata>
   );
 }

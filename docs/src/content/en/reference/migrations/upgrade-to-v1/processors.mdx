@@ -54,7 +54,7 @@ To migrate, update processor message type imports and usage.
 
 Deprecated input-processor exports which include the built-in processors have been removed from `@mastra/core/agent/input-processors/processors`. Use `@mastra/core/processors` instead. This change consolidates processor types under the unified `Processor` interface.
 
-Import `InputProcessor` from `@mastra/core/processors`, or use `Processor`, which can optionally implement a `processInput` function.
+Import `InputProcessor` from `@mastra/core/processors`. To define a processor as an object literal with the general `Processor` type, use `satisfies Processor` instead of a type annotation so TypeScript keeps the hooks you implemented.
 
 ```diff
 - import { InputProcessor, ModerationProcessor } from '@mastra/core/agent/input-processors/processors';

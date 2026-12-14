@@ -11,10 +11,16 @@ import {
   knowledgePagesResetMessage,
   legacyKnowledgeTablesToDrop,
   KnowledgeInvalidCursorError,
+  knowledgeItemLinkLimit,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgePagesSchemaInspection, KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
-import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
+import {
+  createKnowledgeUlid,
+  KnowledgeConflictError,
+  KnowledgeNotFoundError,
+  KnowledgeUnsupportedCapabilityError,
+} from '@mastra/core/storage';
 import type {
   AddKnowledgeNoteInput,
   CreateKnowledgePageInput,
@@ -158,6 +164,7 @@ function toPage(row: Row): KnowledgePage {
     updatedAt: new Date(row.updatedAt),
     ...(row.deletedAt == null ? {} : { deletedAt: new Date(row.deletedAt) }),
     ...(row.deletedBy == null ? {} : { deletedBy: String(row.deletedBy) }),
+    ...(row.occurredAt == null ? {} : { occurredAt: new Date(row.occurredAt) }),
   };
 }
 
@@ -540,6 +547,30 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     checkTemplates(input.pages ?? []);
 
     return this.#tx(async session => {
+      if (input.expectedParentId !== undefined && !session) {
+        throw new KnowledgeUnsupportedCapabilityError(
+          'atomic scope placement',
+          `Placing scope "${input.address}" needs a transaction because its parent must be checked. ` +
+            'Run MongoDB as a replica set or another transaction-capable deployment.',
+        );
+      }
+      // Every transactional placement of this address takes one lock record. A checked placement and
+      // a plain late link to the same scope must not interleave: a null-parent check could pass
+      // while a link commits, and the checked placement's templates would land under the old parent.
+      // A second transaction writing the record conflicts and retries.
+      const lockId = `scope-lock:${input.address}`;
+      let locks: Collection<{ _id: string; n: number }> | null = null;
+      if (session) {
+        const state = await this.#c('state');
+        locks = state.db.collection<{ _id: string; n: number }>(state.collectionName);
+        await locks.updateOne({ _id: lockId }, { $inc: { n: 1 } }, { upsert: true, session });
+      }
+      // The lock document is deleted inside the same transaction, so it serializes this placement
+      // without leaving a record behind; a rolled-back transaction rolls back the record too.
+      const release = async (result: MaterializeKnowledgeScopeResult) => {
+        if (locks) await locks.deleteOne({ _id: lockId }, { session });
+        return result;
+      };
       const now = new Date();
       let scope = await this.#scopeByAddress(input.address, session);
       let created = false;
@@ -576,6 +607,14 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         parentConflict = { existingParentId: scope.parentId, requestedParentId: input.parentId ?? null };
       }
 
+      if (input.expectedParentId !== undefined && input.expectedParentId !== scope.parentId) {
+        return release({
+          scope,
+          created,
+          parentConflict: { existingParentId: scope.parentId, requestedParentId: input.expectedParentId },
+        });
+      }
+
       for (const child of input.children ?? []) {
         if (await this.#scopeByAddress(child.address, session)) continue;
         await this.#insertScope(session, {
@@ -591,7 +630,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
 
       await this.#materializeTemplates(session, scope, input.pages ?? [], input.provenance, now);
 
-      return { scope, created, ...(parentConflict ? { parentConflict } : {}) };
+      return release({ scope, created, ...(parentConflict ? { parentConflict } : {}) });
     });
   }
 
@@ -693,7 +732,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       await this.#c('pages')
     )
       .aggregate([
-        { $match: { isScope: true, declaration: { $type: 'string' } } },
+        { $match: { isScope: true, deletedAt: null, declaration: { $type: 'string' } } },
         { $group: { _id: '$declaration', scopes: { $sum: 1 } } },
       ])
       .toArray();
@@ -713,6 +752,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         .find(
           {
             isScope: true,
+            deletedAt: null,
             $or: [{ declaration: input.from }, { declaration: { $regex: `^${escapeRegex(`${input.from}/`)}` } }],
           },
           { projection: { _id: 0, id: 1, address: 1, declaration: 1 }, session },
@@ -913,6 +953,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         description: input.description,
         body: input.body,
         position: input.position,
+        occurredAt: input.occurredAt,
         provenance: input.provenance,
         at: new Date(),
       });
@@ -929,6 +970,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       description?: string;
       body?: string;
       position?: string;
+      occurredAt?: Date;
       provenance: KnowledgeProvenance;
       at: Date;
     },
@@ -949,6 +991,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       canonicalName: core.canonicalKnowledgeName(input.name),
       ...(input.description === undefined ? {} : { description: input.description }),
       ...(input.body === undefined ? {} : { body: input.body }),
+      ...(input.occurredAt === undefined ? {} : { occurredAt: input.occurredAt }),
       depth,
       version: 1,
       createdBy: input.provenance,
@@ -999,6 +1042,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         else set.description = input.description;
       }
       if (input.body !== undefined) set.body = input.body;
+      if (input.occurredAt === null) unset.occurredAt = '';
+      else if (input.occurredAt !== undefined) set.occurredAt = input.occurredAt;
       const updated = await (
         await this.#c('pages')
       ).findOneAndUpdate(
@@ -1363,6 +1408,17 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return ids.map(String);
   }
 
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }): Promise<string[]> {
+    if (!input.refs.length || !input.toPageIds.length) return [];
+    const ids = await (
+      await this.#c('links')
+    ).distinct('fromPageId', {
+      toPageId: { $in: input.toPageIds },
+      ref: { $in: input.refs },
+    });
+    return ids.map(String);
+  }
+
   /** Resolved links touching `pageIds`, both ends live and readable, notes only through visible notes. */
   async #visibleLinks(
     pageIds: string[],
@@ -1445,6 +1501,27 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       linked.get(edge.toPageId)?.in.add(edge.fromPageId);
     }
     return Object.fromEntries([...linked].map(([id, sets]) => [id, { in: sets.in.size, out: sets.out.size }]));
+  }
+
+  // This store keeps no sequences, so no link can name a timeline item.
+  async listItemLinkWindow(input: {
+    pageId: string;
+    itemIds: string[];
+    read: KnowledgeReadScope;
+    limit?: number;
+  }): Promise<never[]> {
+    knowledgeItemLinkLimit(input.limit);
+    return [];
+  }
+
+  // No sequences here either, so no item links a page.
+  async listItemLinksTo(input: {
+    pageId: string;
+    read: KnowledgeReadScope;
+    limit?: number;
+  }): Promise<{ edges: never[]; more: false }> {
+    knowledgeItemLinkLimit(input.limit);
+    return { edges: [], more: false };
   }
 
   async listPageLinks(input: {
@@ -1934,6 +2011,10 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   /** Deletes every document but keeps the collections, indexes and schema-version marker. */
   async clearAll(): Promise<void> {
     await this.#tx(async session => {
+      const state = await this.#c('state');
+      await state.db
+        .collection<{ _id: string; n: number }>(state.collectionName)
+        .deleteMany({ _id: /^scope-lock:/ }, { session });
       for (const name of ['activity', 'pins', 'notes', 'links', 'pages'] as const) {
         await (await this.#c(name)).deleteMany({}, { session });
       }

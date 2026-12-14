@@ -88,7 +88,6 @@ function renderExperimentPage(initialPath: string) {
           datasetId="ds-1"
           experimentStatus="completed"
           results={[agentMarkdownResult, workflowResult]}
-          isLoadingResults={false}
         >
           <StudioFrame>
             <OpenItemButton />

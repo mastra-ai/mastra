@@ -35,6 +35,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'gateways/cloudflare-ai-gateway',
+          label: 'Cloudflare AI Gateway',
+        },
+        {
+          type: 'doc',
           id: 'gateways/mastra',
           label: 'Mastra',
         },
@@ -112,7 +117,7 @@ const sidebars = {
         {
           type: 'doc',
           id: 'providers/xai',
-          label: 'xAI',
+          label: 'SpaceXSI',
         },
         {
           type: 'doc',
@@ -257,12 +262,12 @@ const sidebars = {
         {
           type: 'doc',
           id: 'providers/amd',
-          label: 'AMD',
+          label: 'AMD Token Factory (China)',
         },
         {
           type: 'doc',
           id: 'providers/amd-tokenlab',
-          label: 'AMD Token Lab',
+          label: 'AMD Token Lab (Global)',
         },
         {
           type: 'doc',
@@ -283,6 +288,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/arcee',
           label: 'Arcee',
+        },
+        {
+          type: 'doc',
+          id: 'providers/liquid',
+          label: 'Architect Inference',
         },
         {
           type: 'doc',
@@ -408,11 +418,6 @@ const sidebars = {
           type: 'doc',
           id: 'providers/cloudferro-sherlock',
           label: 'CloudFerro Sherlock',
-        },
-        {
-          type: 'doc',
-          id: 'providers/cloudflare-ai-gateway',
-          label: 'Cloudflare AI Gateway',
         },
         {
           type: 'doc',
@@ -593,6 +598,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/gmicloud',
           label: 'GMI Cloud',
+        },
+        {
+          type: 'doc',
+          id: 'providers/gnani',
+          label: 'Gnani AI',
         },
         {
           type: 'doc',
@@ -818,11 +828,6 @@ const sidebars = {
           type: 'doc',
           id: 'providers/kunavo',
           label: 'Kunavo',
-        },
-        {
-          type: 'doc',
-          id: 'providers/liquid',
-          label: 'Liquid Inference',
         },
         {
           type: 'doc',
@@ -1221,6 +1226,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/respan',
+          label: 'Respan',
+        },
+        {
+          type: 'doc',
           id: 'providers/routing-run',
           label: 'routing.run',
         },
@@ -1263,6 +1273,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/sarvam',
           label: 'Sarvam AI',
+        },
+        {
+          type: 'doc',
+          id: 'providers/saygm',
+          label: 'SayGM',
         },
         {
           type: 'doc',
@@ -1358,6 +1373,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/submodel',
           label: 'submodel',
+        },
+        {
+          type: 'doc',
+          id: 'providers/subq',
+          label: 'SubQ',
         },
         {
           type: 'doc',

@@ -1,9 +1,7 @@
-import { useAvailableModelsQuery, useBoardAgents, useBoardModelPacks } from '@mastra/react/hooks/factory';
 import {
   PhaseSettingsPanel,
   DEFAULT_SESSION,
   MAX_OUTCOMES,
-  PHASE_TOOLS,
   cardRuleProblem,
   defaultOutcomes,
   exitToolOutcome,
@@ -12,14 +10,17 @@ import {
   outcomeProblems,
   withAutoStart,
   withKind,
+  withExitOutcome,
   withNextPhases,
   CARD_FACTS,
 } from '..';
 
-import type { PanelModelPacks, StoredPhaseInfo, RuleField } from '..';
+import type { PhaseToolChanges, StoredPhaseInfo, RuleField } from '..';
 import type { BoardSettingsSkill } from './board-settings-host';
 import { useBoardSettingsHost } from './board-settings-host';
 import { ConditionCells } from './condition-cells';
+import { phaseOffersModels } from './phase-runners';
+import type { PhaseRunners } from './phase-runners';
 import { skillBadges } from './skill-badge-labels';
 
 type Runner = NonNullable<StoredPhaseInfo['runner']>;
@@ -35,12 +36,13 @@ export function PhasePanel({
   kindLocked,
   skills,
   skillsEditable,
-  factoryId,
+  runners,
   boardId,
   disabled,
   total,
   unfinished,
   onChange,
+  onTools,
   onUnfinished,
   onRemove,
   onClose,
@@ -55,7 +57,8 @@ export function PhasePanel({
   skills: BoardSettingsSkill[] | undefined;
   /** Whether the user may edit the factory's skills, which is separate from editing the board. */
   skillsEditable: boolean;
-  factoryId: string;
+  /** What the phase can run on: agents, model packs, and the models when the phase offers them. */
+  runners: PhaseRunners;
   boardId: string;
   disabled: boolean;
   /** Cards in the phase now; undefined while loading. */
@@ -63,6 +66,8 @@ export function PhasePanel({
   /** The rule fields with a half-filled condition row, whose last whole rule isn't judged yet. */
   unfinished: readonly RuleField[];
   onChange: (phase: StoredPhaseInfo) => void;
+  /** New tool grants by phase key, which can reach phases other than this one. */
+  onTools: (changes: PhaseToolChanges) => void;
   /** A rule editor has a half-filled condition row, which holds the save. */
   onUnfinished: (field: RuleField, unfinished: boolean) => void;
   /** Unset when the phase can't be removed. */
@@ -70,17 +75,8 @@ export function PhasePanel({
   onClose: () => void;
 }) {
   const host = useBoardSettingsHost();
-  const agents = useBoardAgents(factoryId).data;
-  const modelPacksQuery = useBoardModelPacks(factoryId);
-  const modelPacks = panelModelPacks(modelPacksQuery);
-  // Only a code agent's working phase in a project sharing packs offers models, and a gateway's catalog has thousands.
-  const agentId = phase.runner?.agentId;
-  const offersModels =
-    phase.kind === 'working' &&
-    (agentId === undefined || agentId === agents?.[0]?.id) &&
-    modelPacks?.status === 'ready' &&
-    modelPacks.packs.length > 0;
-  const models = useAvailableModelsQuery({ factoryProjectId: factoryId, enabled: offersModels }).data;
+  const { agents, modelPacks } = runners;
+  const models = phaseOffersModels(phase, runners) ? runners.models : undefined;
   const sources = host.sourceSuggestions;
   const exitToolId = phase.exitTool?.id ?? '';
   const skillName = phase.runner?.skill;
@@ -116,11 +112,11 @@ export function PhasePanel({
         defaults,
         problems: own ? outcomeProblems(own) : [],
         added: own ? newOutcome(phase, phases, own) : undefined,
-        exitToolPick: exitToolOutcome(own ?? defaults, phases),
+        exitToolPick: exitToolOutcome(own ?? defaults, phase.exitTool?.approved),
         max: MAX_OUTCOMES,
       }}
+      toolCatalog={host.toolCatalog}
       defaultSession={DEFAULT_SESSION}
-      phaseTools={PHASE_TOOLS}
       boardId={boardId}
       disabled={disabled}
       total={total}
@@ -169,7 +165,6 @@ export function PhasePanel({
       onKind={kind => onChange(withKind(phase, kind, phases))}
       onAutoStart={checked => onChange(withAutoStart(phase, checked))}
       onRunner={setRunner}
-      onTools={tools => onChange({ ...phase, tools })}
       onExitTool={value => onChange({ ...phase, exitTool: value ? { ...phase.exitTool, id: value } : null })}
       onAutoApprove={checked =>
         onChange({
@@ -182,8 +177,12 @@ export function PhasePanel({
           },
         })
       }
-      onNextPhases={nextPhases => onChange(withNextPhases(phase, nextPhases))}
-      onOutcomes={outcomes => onChange({ ...phase, outcomes })}
+      onExitOutcome={(result, outcome) =>
+        onChange({ ...phase, exitTool: { ...phase.exitTool, id: exitToolId, [result]: outcome } })
+      }
+      onTools={onTools}
+      onNextPhases={nextPhases => onChange(withExitOutcome(withNextPhases(phase, nextPhases), phases))}
+      onOutcomes={outcomes => onChange(withExitOutcome(renamedExitOutcome(phase, outcomes), phases))}
       onUnfinished={onUnfinished}
       onRemove={onRemove}
       onClose={onClose}
@@ -191,15 +190,18 @@ export function PhasePanel({
   );
 }
 
-/**
- * What the panel knows of the packs a phase can name. A retry in flight shows as loading, not as the old
- * error. A host that lists no packs serves no phase models, so the panel has no model row.
- */
-function panelModelPacks(query: ReturnType<typeof useBoardModelPacks>): PanelModelPacks | undefined {
-  if (query.data && !query.isError) {
-    const { modelPacks, defaultModelPackId } = query.data;
-    return modelPacks && { status: 'ready', packs: modelPacks, defaultPackId: defaultModelPackId ?? undefined };
+/** The phase with new outcomes. An exit tool naming an outcome whose key a person retyped follows it to the new key. */
+function renamedExitOutcome(phase: StoredPhaseInfo, outcomes: StoredPhaseInfo['outcomes']): StoredPhaseInfo {
+  if (!phase.exitTool) return { ...phase, outcomes };
+  const before = phase.outcomes ?? [];
+  const renamed = (named: string | undefined) => {
+    const at = before.findIndex(outcome => outcome.key === named);
+    return at >= 0 && outcomes?.length === before.length ? (outcomes[at]?.key ?? named) : named;
+  };
+  const exitTool = { ...phase.exitTool };
+  for (const result of ['approved', 'refused'] as const) {
+    const key = renamed(exitTool[result]);
+    if (key !== undefined) exitTool[result] = key;
   }
-  if (query.isError && !query.isFetching) return { status: 'error', onRetry: () => void query.refetch() };
-  return { status: 'loading' };
+  return { ...phase, outcomes, exitTool };
 }

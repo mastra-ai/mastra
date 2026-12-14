@@ -26,7 +26,7 @@
     "@mastra/observability": "latest",
     "@mastra/rag": "latest",
     "pdf-parse": "^2.4.5",
-    "zod": "^4.3.6"
+    "zod": "^4.5.0"
   },
   "devDependencies": {
     "@types/node": "^25.2.3",

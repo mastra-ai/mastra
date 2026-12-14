@@ -33,7 +33,7 @@ import ReviewQueuePage from '@/pages/experiments/review-queue';
 import { legacyTraceCapabilities, traceQueryCapabilities } from '@/pages/traces/__tests__/fixtures/trace-query';
 import { server } from '@/test/msw-server';
 import { TEST_BASE_URL } from '@/test/render';
-import { pickTraceSideView, traceSideViewLabel } from '@/test/trace-side-view';
+import { findTraceSideTab, pickTraceSideView, traceSideColumn, traceSideViewLabel } from '@/test/trace-side-view';
 
 /**
  * Renders the real experiment route tree (parent list page + nested
@@ -142,6 +142,8 @@ beforeEach(() => {
       HttpResponse.json(resultsResponse),
     ),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () => HttpResponse.json(experimentTraceSpans)),
+    // The trace drawer reads the whole trace: its tree, messages and tool results.
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(experimentTraceSpans)),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/spans/:spanId`, ({ params }) => {
       const detail = experimentSpanDetailById[String(params.spanId)];
       return detail ? HttpResponse.json(detail) : HttpResponse.json({ error: 'not found' }, { status: 404 });
@@ -171,15 +173,13 @@ const treeRow = (title: string) => {
 
 describe('experiment item sub-route', () => {
   describe('given the experiment route on a metrics-capable store', () => {
-    it('when the page loads, then it requests metrics filtered by the route experimentId and renders cost, tokens and avg duration', async () => {
+    it('when the page loads, then it requests metrics filtered by the route experimentId and renders cost and tokens', async () => {
       renderExperimentRoute();
 
       expect(await screen.findByText('Total tokens')).toBeDefined();
       expect(await screen.findByText('12,400')).toBeDefined();
       expect(await screen.findByText('$0.012')).toBeDefined();
-      expect(await screen.findByText('1.85s avg per item')).toBeDefined();
 
-      expect(metricRequests.length).toBeGreaterThanOrEqual(3);
       for (const body of [...metricRequests, ...breakdownRequests]) {
         expect(body.filters).toEqual({ experimentId: EXPERIMENT_ID });
       }
@@ -417,15 +417,16 @@ describe('experiment item sub-route', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'See trace' }));
 
       const traceDialog = await screen.findByRole('dialog', { name: 'Trace experiment-trace-1' });
-      const sideColumn = traceDialog.querySelector('[data-trace-side-column]') as HTMLElement;
-      expect(await within(sideColumn).findByRole('tab', { name: /^feedback \(1\)/i })).toBeDefined();
-      expect(await within(sideColumn).findByRole('tab', { name: /scores \(1\)/i })).toBeDefined();
+      expect(await findTraceSideTab(/^feedback \(1\)/i, traceDialog)).toBeDefined();
+      expect(await findTraceSideTab(/scores \(1\)/i, traceDialog)).toBeDefined();
 
       await pickTraceSideView(/^scores/i, traceDialog);
-      expect(await within(sideColumn).findByText('Experiment relevance')).toBeDefined();
+      expect(await within(traceSideColumn(traceDialog)).findByText('Experiment relevance')).toBeDefined();
 
       await pickTraceSideView(/^feedback/i, traceDialog);
-      expect(await within(sideColumn).findByText('Trace feedback for the experiment run')).toBeDefined();
+      expect(
+        await within(traceSideColumn(traceDialog)).findByText('Trace feedback for the experiment run'),
+      ).toBeDefined();
     });
 
     it('opens the existing experiment score details for a matching trace score', async () => {
@@ -613,6 +614,9 @@ describe('experiment item sub-route', () => {
     it('keeps only the span matching the metadata text in the trace drawer search', async () => {
       server.use(
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () =>
+          HttpResponse.json(experimentTraceSpansWithMetadata),
+        ),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () =>
           HttpResponse.json(experimentTraceSpansWithMetadata),
         ),
       );

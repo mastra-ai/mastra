@@ -337,6 +337,7 @@ describe('chat run errors', () => {
         HttpResponse.json({
           remaining: 0,
           unlimited: false,
+          outOfCredits: true,
           canAddCredits: true,
           addCreditsUrl: 'https://projects.mastra.ai/add-credits/org-1',
         }),

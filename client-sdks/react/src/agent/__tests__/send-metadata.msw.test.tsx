@@ -3,6 +3,7 @@ import type { SendAgentMessageParams, SendAgentSignalParams } from '@mastra/clie
 import { act, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
+import { CLIENT_MESSAGE_ID_KEY } from '../../lib/mastra-db';
 import { server } from '../../test/msw-server';
 import { renderHookWithProviders, TEST_BASE_URL } from '../../test/render';
 import { useChat } from '../hooks';
@@ -134,11 +135,70 @@ describe('useChat sendMessage metadata', () => {
         message: 'hello',
         threadId: 'thread-1',
         metadata: { source: 'quick-action' },
+        clientMessageId: 'shown-1',
       });
     });
 
     expect(signals).toHaveLength(1);
-    expect(signals[0]!.signal.metadata).toEqual({ source: 'quick-action' });
+    // The fallback carries the shown bubble's key too, so its echo keeps the bubble.
+    expect(signals[0]!.signal.metadata).toEqual({ source: 'quick-action', clientMessageId: 'shown-1' });
+  });
+
+  it('settles a new thread’s first message under its key when the subscription route is unavailable', async () => {
+    server.use(
+      http.post(`${TEST_BASE_URL}/api/agents/agent-1/threads/subscribe`, () =>
+        HttpResponse.json({ error: 'Not Found' }, { status: 404 }),
+      ),
+      http.post(
+        `${TEST_BASE_URL}/api/agents/agent-1/stream`,
+        () =>
+          new HttpResponse(new ReadableStream({ start: controller => controller.close() }), {
+            headers: { 'content-type': 'text/event-stream' },
+          }),
+      ),
+    );
+    const { result } = renderHookWithProviders(() =>
+      useChat({
+        agentId: 'agent-1',
+        resourceId: 'resource-1',
+        threadId: 'thread-1',
+        newThread: true,
+        enableThreadSignals: true,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.sendMessage({ message: 'hello', threadId: 'thread-1', clientMessageId: 'shown-1' });
+    });
+
+    const userMessages = result.current.messages.filter(message => message.role === 'user');
+    expect(userMessages).toHaveLength(1);
+    expect(userMessages[0]!.content.metadata?.status).toBeUndefined();
+    expect(userMessages[0]!.content.metadata?.clientMessageId).toBe('shown-1');
+  });
+
+  it('shows one copy of a message sent without a thread id when the subscription route is unavailable', async () => {
+    server.use(
+      http.post(`${TEST_BASE_URL}/api/agents/agent-1/threads/subscribe`, () =>
+        HttpResponse.json({ error: 'Not Found' }, { status: 404 }),
+      ),
+      http.post(
+        `${TEST_BASE_URL}/api/agents/agent-1/stream`,
+        () =>
+          new HttpResponse(new ReadableStream({ start: controller => controller.close() }), {
+            headers: { 'content-type': 'text/event-stream' },
+          }),
+      ),
+    );
+    const { result } = renderChat();
+
+    await act(async () => {
+      await result.current.sendMessage({ message: 'hello', clientMessageId: 'shown-1' });
+    });
+
+    const userMessages = result.current.messages.filter(message => message.role === 'user');
+    expect(userMessages).toHaveLength(1);
+    expect(userMessages[0]!.content.metadata?.clientMessageId).toBe('shown-1');
   });
 
   it('leaves the outgoing message unchanged when no metadata is provided', async () => {
@@ -151,5 +211,40 @@ describe('useChat sendMessage metadata', () => {
 
     const outgoing = requests[0]!.message as { metadata: Record<string, unknown> };
     expect(Object.keys(outgoing.metadata)).toEqual(['clientMessageId']);
+  });
+
+  it('shows the sent message under its client id before the send request resolves', async () => {
+    let releaseSend: () => void = () => {};
+    const sendHeld = new Promise<void>(resolve => {
+      releaseSend = resolve;
+    });
+    server.use(
+      http.post(`${TEST_BASE_URL}/api/agents/agent-1/threads/subscribe`, () => {
+        const body = new ReadableStream<Uint8Array>({ start() {} });
+        return new HttpResponse(body, { headers: { 'content-type': 'text/event-stream' } });
+      }),
+      http.post(`${TEST_BASE_URL}/api/agents/agent-1/send-message`, async () => {
+        await sendHeld;
+        return HttpResponse.json({ accepted: true, runId: 'run-1', signal: { id: 'signal-1' } });
+      }),
+    );
+    const { result } = renderChat();
+
+    // A caller that drops its own copy of the prompt in the same tick relies on this
+    // append happening before sendMessage's first await, or the bubble blinks.
+    let sending: Promise<void> | undefined;
+    act(() => {
+      sending = result.current.sendMessage({ message: 'hello', threadId: 'thread-1', clientMessageId: 'shown-1' });
+    });
+
+    const shown = result.current.messages.filter(
+      message => message.role === 'user' && message.content.metadata?.[CLIENT_MESSAGE_ID_KEY] === 'shown-1',
+    );
+    expect(shown).toHaveLength(1);
+
+    releaseSend();
+    await act(async () => {
+      await sending;
+    });
   });
 });

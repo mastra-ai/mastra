@@ -50,19 +50,24 @@ function PinnedRowItem({ row }: { row: PinnedRow }) {
         {row.change ? (
           <span
             aria-label={CHANGE_LABEL[row.change]}
-            className={`w-3 shrink-0 text-center ${removed ? 'text-muted-foreground' : 'text-foreground'}`}
+            className={`w-4 shrink-0 text-center ${removed ? 'text-muted-foreground' : 'text-foreground'}`}
           >
             <Txt as="span" variant="label">
               {CHANGE_MARK[row.change]}
             </Txt>
           </span>
         ) : null}
-        <Txt as="span" variant="label" className={`min-w-0 truncate ${removed ? 'line-through opacity-70' : ''}`}>
-          <KnowledgePageLink pageId={row.listOf ?? row.id}>{row.name ?? 'A pinned page'}</KnowledgePageLink>
+        <Txt as="span" variant="label" truncate className="min-w-0">
+          <KnowledgePageLink
+            pageId={row.listOf ?? row.id}
+            className={removed ? 'min-w-0 truncate text-muted-foreground line-through' : undefined}
+          >
+            {row.name ?? 'A pinned page'}
+          </KnowledgePageLink>
         </Txt>
         {row.listOf ? <Badge size="xs">Listing</Badge> : null}
         {row.scope ? (
-          <Txt as="span" variant="meta" tone="muted" className="truncate">
+          <Txt as="span" variant="meta" tone="muted" truncate>
             {row.scope}
           </Txt>
         ) : null}
@@ -84,7 +89,8 @@ function PinnedRowItem({ row }: { row: PinnedRow }) {
         <Txt
           variant="caption"
           tone="muted"
-          className="ml-5 break-words whitespace-pre-wrap"
+          wrap="pre"
+          className="ml-6"
           data-testid={row.listOf ? 'pinned-knowledge-listing' : undefined}
         >
           {row.text}
@@ -102,7 +108,7 @@ export function PinnedKnowledgeActivity({ pinned, defaultOpen }: { pinned: Pinne
   const label = pinned.mode === 'snapshot' ? 'Pinned knowledge' : 'Pinned knowledge updated';
   return (
     <ActivityItem
-      icon={<IconPin className="text-badge-amber-indicator" aria-hidden />}
+      icon={<IconPin tone="amber" aria-hidden />}
       label={label}
       detail={summary(pinned)}
       badges={<Badge size="xs">{pinned.mode}</Badge>}

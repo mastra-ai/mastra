@@ -8,8 +8,8 @@ import { useSidebarHeaderSlots } from '../domains/chat/components/useSidebarHead
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
 import type { BoardKind } from '@mastra/playground-ui/domains/factory';
 import type { FactoryProject } from '../domains/workspaces/services/github';
-import { BoardNavigationProvider, BoardContent } from '@mastra/playground-ui/domains/factory';
-import { useBoardHost } from './board/useBoardHost';
+import { BoardNavigationProvider } from '@mastra/playground-ui/domains/factory';
+import { HostedBoard } from './board/HostedBoard';
 import { useRouterBoardNavigation } from './board/useRouterBoardNavigation';
 import { BoardLoadingSkeleton } from '../domains/factory/components/BoardLoadingSkeleton';
 import { LoadErrorState } from '../ui/LoadErrorState';
@@ -78,16 +78,9 @@ function InstalledBoard({ factory, definition }: { factory: FactoryProject; defi
 function LinkedBoard({ factory, definition }: { factory: FactoryProject; definition: InstalledBoardInfo }) {
   const kind = definition.id;
   const navigation = useRouterBoardNavigation(factory.id, kind);
-  const host = useBoardHost(factory, definition);
   return (
     <BoardNavigationProvider value={navigation}>
-      <BoardContent
-        key={`${factory.id}:${kind}`}
-        factoryProjectId={factory.id}
-        kind={kind}
-        definition={definition}
-        host={host}
-      />
+      <HostedBoard key={`${factory.id}:${kind}`} factory={factory} definition={definition} />
     </BoardNavigationProvider>
   );
 }

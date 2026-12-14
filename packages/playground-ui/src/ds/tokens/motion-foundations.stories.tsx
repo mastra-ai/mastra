@@ -4,7 +4,7 @@ import { Durations } from './animations';
 import { FoundationPage, FoundationSection, Specimen } from './foundations-layout';
 
 const meta: Meta = {
-  title: 'Foundations/Motion',
+  title: 'Design System/Foundations/Motion',
   parameters: {
     layout: 'fullscreen',
     docs: {

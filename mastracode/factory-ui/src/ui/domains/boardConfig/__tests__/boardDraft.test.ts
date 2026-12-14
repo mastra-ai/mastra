@@ -119,7 +119,7 @@ describe('withKind', () => {
     kind: 'working',
     runner: { skill: 'factory-plan', context: 'work' },
     exitTool: { id: 'submit_plan', autoApprove: true },
-    tools: ['factory_review_source'],
+    tools: ['source_control_create_change_request'],
     autoStart: true,
     nextPhases: ['done'],
   };
@@ -223,7 +223,7 @@ describe('phase outcomes', () => {
     expect(outcomeProblems([{ key: long, label: 'Done', to: 'done' }, added!])).toEqual([{}, {}]);
   });
 
-  it("picks the outcome an exit tool's success reports as the server does", () => {
+  it("picks the outcome an exit tool's success reports as the server does: only the one the phase names", () => {
     const phases: StoredPhaseInfo[] = [
       ...board,
       { key: 'review', name: 'Review', kind: 'working', runner: { context: 'work' } },
@@ -232,10 +232,20 @@ describe('phase outcomes', () => {
     const review = { key: 'review', label: 'Review', to: 'review' };
     const fixing = { key: 'fix', label: 'Fix', to: 'fixing' };
     const done = { key: 'done', label: 'Done', to: 'done' };
-    expect(exitToolOutcome([done, { key: 'advance', label: 'Ship', to: 'done' }], phases)?.key).toBe('advance');
-    expect(exitToolOutcome([done, review], phases)).toBe(review);
-    expect(exitToolOutcome([done, review, fixing], phases)).toBeUndefined();
-    expect(exitToolOutcome([done], phases)).toBeUndefined();
+    // Nothing is inferred: unnamed, the call or the agent names the outcome.
+    expect(exitToolOutcome([done, { key: 'advance', label: 'Ship', to: 'done' }])).toBeUndefined();
+    expect(exitToolOutcome([done, review])).toBeUndefined();
+    expect(exitToolOutcome([done])).toBeUndefined();
+    expect(exitToolOutcome([done, review, fixing], 'fix')).toBe(fixing);
+    expect(exitToolOutcome([done, review], 'fix')).toBeUndefined();
+    const drop = { key: 'drop', label: 'Drop', to: 'backlog' };
+    const exits = (outcomes: (typeof done)[], approved?: string) =>
+      phaseHasProblem({ ...phases[3], exitTool: { id: 'submit_plan', approved }, outcomes }, phases);
+    expect(exits([done])).toBe(false);
+    // No outcome follows: the agent reports one once approved, and the server accepts the board.
+    expect(exits([done, drop])).toBe(false);
+    expect(exits([done, drop], 'drop')).toBe(false);
+    expect(exits([done, drop], 'ship')).toBe(true);
   });
 
   it('flags keys and labels the server would refuse, and holds the phase back', () => {

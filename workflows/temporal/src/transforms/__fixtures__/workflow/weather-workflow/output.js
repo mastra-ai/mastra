@@ -279,7 +279,8 @@ class TemporalExecutionEngine {
                 ...this.executionContext
               }]
             });
-            return childResult?.result ?? childResult;
+            const shouldUnwrapChildResult = childResult !== null && typeof childResult === 'object' && ('result' in childResult || childResult.status === 'success' && 'steps' in childResult);
+            return shouldUnwrapChildResult ? childResult.result : childResult;
           });
         }
       case 'mapping':

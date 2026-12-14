@@ -1,4 +1,8 @@
-import { createKnowledgeLegacyUpgradeTests, createKnowledgePageStoreTests } from '@internal/storage-test-utils';
+import {
+  createKnowledgeKeepApartTests,
+  createKnowledgeLegacyUpgradeTests,
+  createKnowledgePageStoreTests,
+} from '@internal/storage-test-utils';
 import { MongoClient } from 'mongodb';
 import { afterAll, vi } from 'vitest';
 
@@ -12,6 +16,7 @@ const uri =
   'mongodb://mongodb:mongodb@localhost:27018/?authSource=admin&directConnection=true&serverSelectionTimeoutMS=2000';
 
 createKnowledgePageStoreTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
+createKnowledgeKeepApartTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 
 const LEGACY_DB = 'knowledge_legacy_test';
 const client = new MongoClient(uri);

@@ -17,6 +17,7 @@ import {
   versionsList,
   versionsWithModelListDraft,
 } from './fixtures/agent-editor-lock';
+import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';
@@ -75,7 +76,7 @@ const registerHandlers = (
     http.get(`${BASE_URL}/api/auth/capabilities`, () => HttpResponse.json({ enabled: false, login: null })),
     http.post(`${BASE_URL}/api/agents/${AGENT_ID}/threads/subscribe`, () => HttpResponse.json({ ok: true })),
     http.get(`${BASE_URL}/api/tools`, () => HttpResponse.json({ tools: {} })),
-    http.get(`${BASE_URL}/api/datasets`, () => HttpResponse.json({ datasets: [], total: 0, page: 1, perPage: 50 })),
+    http.get(`${BASE_URL}/api/datasets`, () => HttpResponse.json(buildListDatasetsResponse([]))),
     http.get(`${BASE_URL}/api/mcp/servers`, () => HttpResponse.json({ servers: {} })),
   );
 };

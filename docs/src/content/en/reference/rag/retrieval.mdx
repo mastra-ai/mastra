@@ -31,15 +31,21 @@ For an agent that answers from your docs or policies, with each customer or team
 
 The simplest approach is direct semantic search. This method uses vector similarity to find chunks that are semantically similar to the query:
 
+Examples that use `ModelRouterEmbeddingModel` go through the Mastra model router and don't need the AI SDK packages below. Examples on this page that use `openai.embedding()` from `@ai-sdk/openai` call OpenAI directly through the AI SDK. For those, install `ai@7` and `@ai-sdk/openai@4` (the provider major that matches `ai` v7, see the [embeddings reference](/reference/rag/embeddings)), and set `OPENAI_API_KEY`:
+
+```bash npm2yarn
+npm install ai@7 @ai-sdk/openai@4
+```
+
 ```ts
+import { openai } from '@ai-sdk/openai'
 import { embed } from 'ai'
 import { PgVector } from '@mastra/pg'
-import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 
 // Convert query to embedding
 const { embedding } = await embed({
   value: 'What are the main points in the article?',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
 })
 
 // Query vector store

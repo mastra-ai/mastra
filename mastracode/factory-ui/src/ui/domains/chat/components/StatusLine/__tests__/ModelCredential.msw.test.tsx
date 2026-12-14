@@ -87,6 +87,8 @@ function renderModelCredential({
     switching: false,
     isLoading: false,
     error: undefined,
+    // The chat engine reads the catalog; this test plays the engine.
+    catalog: { models: catalog.models },
     select: async () => {},
   };
   const submitComposer = vi.fn((event: { preventDefault: () => void }) => event.preventDefault());

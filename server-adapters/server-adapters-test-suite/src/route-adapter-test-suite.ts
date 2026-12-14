@@ -442,6 +442,15 @@ export function createRouteAdapterTestSuite(config: AdapterTestSuiteConfig) {
       // observational memory routes require OM-enabled agent configuration
       '/memory/observational-memory',
       '/memory/observational-memory/buffer-status',
+      // Thread-branching routes require a branching-capable MastraMemory
+      // (supportsThreadBranching); the generic suite's mock memory is
+      // non-branching, so handlers correctly fail closed with 501
+      // BRANCHING_UNSUPPORTED. Branch behavior is covered by
+      // packages/server/src/server/handlers/thread-branching.test.ts.
+      '/memory/threads/:threadId/branch',
+      '/memory/threads/:threadId/parent',
+      '/memory/threads/:threadId/branches',
+      '/memory/threads/:threadId/branch-history',
       // skill publish requires blob storage not available in InMemoryStore
       '/stored/skills/:storedSkillId/publish',
       // POST /stored/agents requires a builder-resolved model policy and a
@@ -536,7 +545,8 @@ export function createRouteAdapterTestSuite(config: AdapterTestSuiteConfig) {
 
     // Routes that are only served under `mastra dev` and return 404 otherwise.
     // MASTRA_DEV is scoped to these routes because it also relaxes auth elsewhere.
-    const devOnlyRoutes = ['/mcp/:serverId/events/:eventName/emit'];
+    // The built-in MCP Server Card is also served without server.auth only under `mastra dev`.
+    const devOnlyRoutes = ['/mcp/:serverId/events/:eventName/emit', '/mcp/server-card'];
 
     // Group routes by first path segment (e.g., /agents/:id/tools -> 'agents')
     const routesByCategory = activeRoutes.reduce<Record<string, typeof activeRoutes>>((acc, route) => {

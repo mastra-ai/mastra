@@ -8,7 +8,6 @@ import type { FlowEmphasis } from './rule-chip';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { IconArrowSplitUp } from '@/ds/icons/central/IconArrowSplitUp';
 import { IconFlag2 } from '@/ds/icons/central/IconFlag2';
-import { IconHammer } from '@/ds/icons/central/IconHammer';
 import { IconHand5Finger } from '@/ds/icons/central/IconHand5Finger';
 import { IconLock } from '@/ds/icons/central/IconLock';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
@@ -36,8 +35,6 @@ export interface FlowPhaseWork {
   /** The exit tool, and who approves it. */
   exit: { id: string; approval: string } | undefined;
   goal: { maxRuns?: number } | undefined;
-  /** The phase's tools by name, comma-separated; empty when it has none. */
-  tools: string;
 }
 
 interface PhaseNodeProps {
@@ -67,7 +64,7 @@ interface PhaseNodeProps {
 }
 
 /** A phase card's box, shared with the canvas skeleton so a loading board holds the same shape. */
-export const PHASE_CARD = 'relative flex w-75 flex-col gap-1.75 rounded-2xl px-3.25 pt-2.75 pb-3 max-sm:w-full';
+export const PHASE_CARD = 'relative flex w-75 flex-col gap-1.5 rounded-2xl p-3 max-sm:w-full';
 
 /** A phase on the canvas: who works its cards, how they leave, and where they can go next. */
 export function PhaseNode({
@@ -149,7 +146,7 @@ export function PhaseNode({
         </span>
       )}
       {(next.length > 0 || moves) && (
-        <div className="flex gap-2 border-t border-border pt-2.5">
+        <div className="flex gap-2 border-t border-border pt-2">
           {moves ? (
             <MovesPicker
               boardId={boardId}
@@ -160,7 +157,12 @@ export function PhaseNode({
               {...moves}
             />
           ) : (
-            <IconArrowSplitUp className="mt-1.25 size-icon-xs shrink-0 text-muted-foreground" aria-hidden />
+            // Centred on the 24px chips beside it, where the picker's 24px button sits when moves can change.
+            <IconArrowSplitUp
+              tone="muted"
+              className="mt-[calc((var(--spacing)*6-var(--spacing-icon-xs))/2)] size-icon-xs shrink-0"
+              aria-hidden
+            />
           )}
           <ul aria-label="Moves to" className="flex min-w-0 flex-wrap gap-1.5">
             {next.map(key => {
@@ -170,7 +172,7 @@ export function PhaseNode({
                   {target && <BoardStageIcon stage={key} kind={phaseIconKind(boardId, target.kind)} decorative />}
                   <span className="truncate text-body-sm text-foreground">{target?.name ?? key}</span>
                   {automatic.has(key) && (
-                    <IconZap className="size-icon-xs shrink-0 text-muted-foreground" aria-label="on its own" />
+                    <IconZap tone="muted" className="size-icon-xs shrink-0" aria-label="on its own" />
                   )}
                 </li>
               );
@@ -185,7 +187,7 @@ export function PhaseNode({
 function PhaseWork({ kind, work }: { kind: BoardPhaseKind; work: FlowPhaseWork | undefined }) {
   if (kind === 'resting') return <WorkRow icon={IconHand5Finger} label="Waits for someone" />;
   if (kind !== 'working' || !work) return null;
-  const { goal, tools } = work;
+  const { goal } = work;
   return (
     <>
       <WorkRow
@@ -209,7 +211,6 @@ function PhaseWork({ kind, work }: { kind: BoardPhaseKind; work: FlowPhaseWork |
           detail={goal.maxRuns === undefined ? undefined : `Pauses after ${goal.maxRuns} runs`}
         />
       )}
-      {tools && <WorkRow icon={IconHammer} label={tools} />}
     </>
   );
 }
@@ -234,7 +235,8 @@ function WorkRow({
 }) {
   return (
     <div className="flex min-w-0 items-start gap-1.5">
-      <Icon className="mt-0.75 size-icon-xs shrink-0 text-muted-foreground" />
+      {/* Centred on the label's first line. */}
+      <Icon className="mt-[calc((var(--text-body-sm--line-height)-var(--spacing-icon-xs))/2)] size-icon-xs shrink-0 text-muted-foreground" />
       {/* Spread apart while both fit on a line; the detail alone on the next line starts under the label. */}
       <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3">
         <span
@@ -296,26 +298,31 @@ function MovesPicker({
             type="button"
             aria-label={`Change moves from ${phase.name}`}
             className={cn(
-              'group/moves relative z-10 -mx-1.25 grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-fill-hover hover:text-foreground',
+              // Pulled out by the room around its icon, so the icon lines up with the card's other icons.
+              'group/moves relative z-10 -mx-[calc((var(--spacing)*6-var(--spacing-icon-xs))/2)] grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-fill-hover hover:text-foreground',
               'data-popup-open:bg-fill-hover data-popup-open:text-foreground',
               focusRing,
             )}
           >
-            <IconArrowSplitUp
+            <span
               className={cn(
                 SWAP,
                 shown
                   ? 'opacity-0'
                   : 'group-hover/node:opacity-0 group-focus-visible/moves:opacity-0 group-data-popup-open/moves:opacity-0',
               )}
-            />
-            <IconPlusMedium
+            >
+              <IconArrowSplitUp className="size-icon-xs" />
+            </span>
+            <span
               className={cn(
                 SWAP,
                 !shown &&
                   'opacity-0 group-hover/node:opacity-100 group-focus-visible/moves:opacity-100 group-data-popup-open/moves:opacity-100',
               )}
-            />
+            >
+              <IconPlusMedium className="size-icon-xs" />
+            </span>
           </button>
         }
       />

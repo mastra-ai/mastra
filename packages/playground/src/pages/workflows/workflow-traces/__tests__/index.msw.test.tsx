@@ -5,6 +5,7 @@ import { Route, Routes, useLocation } from 'react-router';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import WorkflowTraces from '..';
 import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
+import { WORKFLOW_ID, weatherWorkflow } from '@/domains/workflows/__tests__/fixtures/workflow';
 import {
   emptyTraceQueryFields,
   traceQueryCapabilities,
@@ -25,7 +26,9 @@ import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
 const TRACE_COLUMN_STORAGE_KEY = `mastra:traces:columns:${TEST_BASE_URL}:/api`;
-const WORKFLOW_ID = 'weather-workflow';
+// The key the workflow is registered under in the Mastra config. Studio routes use it, but traces
+// store the workflow's own id (WORKFLOW_ID), so the two must differ here.
+const WORKFLOW_KEY = 'weatherWorkflow';
 
 const LocationProbe = () => {
   const location = useLocation();
@@ -34,6 +37,7 @@ const LocationProbe = () => {
 
 const setHandlers = (onQuery: (body: unknown) => void) => {
   server.use(
+    http.get(`${TEST_BASE_URL}/api/workflows/${WORKFLOW_KEY}`, () => HttpResponse.json(weatherWorkflow)),
     http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(traceQueryCapabilities)),
     http.get(`${TEST_BASE_URL}/api/scores/scorers`, () => HttpResponse.json(emptyScorers)),
     http.get(`${TEST_BASE_URL}/api/datasets`, () => HttpResponse.json(buildListDatasetsResponse([]))),
@@ -68,7 +72,7 @@ const renderPage = (search = '') =>
         />
       </Routes>
     </TestLinkProvider>,
-    { router: { initialEntries: [`/workflows/${WORKFLOW_ID}/traces${search}`] } },
+    { router: { initialEntries: [`/workflows/${WORKFLOW_KEY}/traces${search}`] } },
   );
 
 const getFilterChips = () => document.querySelectorAll<HTMLElement>('[data-slot="filter-bar-chip"]');
@@ -134,6 +138,7 @@ describe('WorkflowTraces page', () => {
 
       const body = JSON.stringify(onQuery.mock.calls.at(-1)?.[0]);
       expect(body).toContain(JSON.stringify({ literal: WORKFLOW_ID }));
+      expect(body).not.toContain(WORKFLOW_KEY);
       expect(body).toContain(JSON.stringify({ literal: 'workflow_run' }));
     });
   });

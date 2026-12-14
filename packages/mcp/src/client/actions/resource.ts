@@ -1,5 +1,5 @@
 import type { IMastraLogger } from '@mastra/core/logger';
-import type { Resource, ResourceTemplateType } from '@modelcontextprotocol/client';
+import type { CompleteResult, Resource, ResourceTemplateType } from '@modelcontextprotocol/client';
 import { ProtocolErrorCode } from '@modelcontextprotocol/client';
 import type { InternalMastraMCPClient } from '../client';
 
@@ -127,6 +127,35 @@ export class ResourceClientActions {
    */
   public async read(uri: string) {
     return this.client.readResource(uri);
+  }
+
+  /**
+   * Asks the server to suggest values for one variable of a resource template (`completion/complete`).
+   *
+   * @param params.uri - The template's `uriTemplate` (e.g. `file:///{path}`) or a concrete URI matching it
+   * @param params.argument - The variable being completed and what has been typed so far
+   * @param params.context - Values of the template's other, already-chosen variables
+   * @returns At most 100 suggestions, with `total` and `hasMore` when the server sets them
+   * @throws {SdkError} With code `CapabilityNotSupported` when the server doesn't support completions
+   *
+   * @example
+   * ```typescript
+   * const { values } = await client.resources.complete({
+   *   uri: 'file:///{path}',
+   *   argument: { name: 'path', value: 'src/' },
+   * });
+   * ```
+   */
+  public async complete({
+    uri,
+    argument,
+    context,
+  }: {
+    uri: string;
+    argument: { name: string; value: string };
+    context?: { arguments?: Record<string, string> };
+  }): Promise<CompleteResult['completion']> {
+    return this.client.complete({ ref: { type: 'ref/resource', uri }, argument, ...(context ? { context } : {}) });
   }
 
   /**

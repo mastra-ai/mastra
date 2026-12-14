@@ -44,6 +44,7 @@ import {
   createOwnedStagingDirectory,
   publishStagedProject,
   writeEmptyScaffold,
+  writePreviewRegistryConfig,
 } from './utils';
 
 export {
@@ -405,6 +406,8 @@ export const create = async (args: CreateOptions): Promise<void> => {
           materializationController.signal.throwIfAborted();
         }
       }
+
+      await writePreviewRegistryConfig(staging.projectPath);
 
       if (options.install) {
         if (platformSetupPromise) {

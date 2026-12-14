@@ -432,3 +432,7 @@ const toneOfVoice = createRubricScorer({
 ### Limit response length
 
 Use `checks.matches(/^[\s\S]{1,1000}$/)` to require an answer between 1 and 1,000 characters. Choose a limit appropriate to the task. See [Text checks](/docs/evals/quick-checks#text-checks).
+
+### Test stateful agents
+
+When an agent has memory, context stored during one test case can leak into the next. See [Testing stateful agents](/docs/guides/testing-stateful-agents) to isolate threads and resources, seed known memory, and check what the agent stores.

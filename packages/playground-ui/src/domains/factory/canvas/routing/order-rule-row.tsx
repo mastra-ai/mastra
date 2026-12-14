@@ -48,26 +48,29 @@ export function OrderRuleRow({
       >
         {icon}
         {rank}
-        <Txt as="span" variant="caption" tone="ink" className="min-w-0 flex-1 truncate">
+        <Txt as="span" variant="caption" tone="ink" truncate className="min-w-0 flex-1">
           {label}
         </Txt>
-        <span className="flex min-w-0 shrink-0 items-center gap-1.25">
+        <span className="flex min-w-0 shrink-0 items-center gap-1.5">
           {stage && <BoardStageIcon stage={stage.key} kind={stage.kind} decorative />}
-          <Txt as="span" variant="caption" tone="muted" className="truncate">
+          <Txt as="span" variant="caption" tone="muted" truncate>
             {phase}
           </Txt>
         </span>
-        <Txt as="span" variant="caption" tone="muted" className="w-7.5 shrink-0 text-right tabular-nums">
+        <Txt as="span" variant="caption" tone="muted" numeric align="end" className="w-7.5 shrink-0">
           {filed}
         </Txt>
       </button>
       {notes.map(note => (
-        <Txt key={note.text} as="span" variant="caption" tone="muted" className="flex items-center gap-1.5 pl-4.5">
+        // Indented past the trigger icon and its gap, so a note starts under the rule's name.
+        <span key={note.text} className="flex items-center gap-1.5 ps-[calc(var(--spacing-icon-xs)+--spacing(1.5))]">
           {note.tone === 'warning' && (
-            <IconExclamationTriangle className="size-icon-xs shrink-0 text-warning-indicator" aria-hidden />
+            <IconExclamationTriangle tone="warning" className="size-icon-xs shrink-0" aria-hidden />
           )}
-          {note.text}
-        </Txt>
+          <Txt as="span" variant="caption" tone="muted">
+            {note.text}
+          </Txt>
+        </span>
       ))}
     </li>
   );

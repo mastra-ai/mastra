@@ -274,6 +274,12 @@ export abstract class ExecutionEngine extends MastraBase {
     storageVersion?: 1 | 2;
     /** Called once the run is handed to workers. Engines that execute in-process ignore it. @internal */
     onDispatched?: () => void;
+    /**
+     * Called when the publish handing a fresh start to workers rejects. Resolves true when the caller
+     * settled the run as never dispatched, false when a worker had taken the start, which then counts
+     * as dispatched. Engines that execute in-process ignore it. @internal
+     */
+    settleRejectedStart?: (error: unknown) => Promise<boolean>;
     /** For a storage v2 resume or restart, what the store reported for the loaded state. @internal */
     storedState?: { seq: number; patchBytes: number; patchCount: number };
     /** For a storage v2 nested start or time travel, the version of the parent's state it starts from. @internal */

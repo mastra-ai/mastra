@@ -1,11 +1,10 @@
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useLayoutEffect, useRef, useState } from 'react';
+import { DisclosureChevron } from '../../../ds/components/DisclosureChevron';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../../../ds/components/Tooltip';
 import { Txt } from '../../../ds/components/Txt';
 import { IconChatBubble7 } from '../../../ds/icons/central/IconChatBubble7';
-import { IconChevronDownMedium } from '../../../ds/icons/central/IconChevronDownMedium';
-import { IconChevronTopMedium } from '../../../ds/icons/central/IconChevronTopMedium';
 import { IconEyeOpen } from '../../../ds/icons/central/IconEyeOpen';
 import { IconMagnifyingGlass } from '../../../ds/icons/central/IconMagnifyingGlass';
 import { IconWrite } from '../../../ds/icons/central/IconWrite';
@@ -38,7 +37,7 @@ function ConfigBadge({ icon: Icon, tooltip, enabled, value }: ConfigBadgeProps) 
         >
           <Icon className="size-3 shrink-0" />
           {value !== undefined && (
-            <Txt as="span" variant="meta" className="tabular-nums">
+            <Txt as="span" variant="meta" numeric>
               {value}
             </Txt>
           )}
@@ -153,7 +152,7 @@ export function MemorySidebarView({
               onClick={() => onTabChange(showMemory ? 'threads' : 'memory')}
               aria-pressed={showMemory}
               data-testid="memory-sidebar-card"
-              className="group/memory-card w-full shrink-0 cursor-pointer bg-transparent px-3 py-2.5 text-left"
+              className="group/memory-card w-full shrink-0 cursor-pointer bg-transparent p-3 text-left"
             >
               <span className="flex items-center justify-between gap-2">
                 <span className="flex min-w-0 items-center gap-1.5 text-foreground">
@@ -162,11 +161,7 @@ export function MemorySidebarView({
                     Memory
                   </Txt>
                 </span>
-                {showMemory ? (
-                  <IconChevronDownMedium className="size-icon-md shrink-0 text-muted-foreground" />
-                ) : (
-                  <IconChevronTopMedium className="size-icon-md shrink-0 text-muted-foreground" />
-                )}
+                <DisclosureChevron direction="up" open={showMemory} tone="muted" className="size-icon-md" />
               </span>
 
               {!showMemory ? (

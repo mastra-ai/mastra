@@ -209,6 +209,33 @@ Visit [Mastra Client SDK](/docs/server/mastra-client) for more configuration opt
   </TabItem>
 </Tabs>
 
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Call a protected route without credentials:
+
+   ```bash
+   curl -i http://localhost:4111/api/agents
+   ```
+
+   The response is `401 Unauthorized`.
+
+1. Repeat the request with the signed session token from `authClient.getSession()` (see [Bearer token](#bearer-token)):
+
+   ```bash
+   curl -i http://localhost:4111/api/agents \
+     -H "Authorization: Bearer <token>"
+   ```
+
+   The response is `200 OK` with a JSON object of your agents.
+
+1. Open [Studio](http://localhost:4111) and confirm the sign-in form accepts the email and password of a Better Auth user.
+
 ## Troubleshooting
 
 - **401 on every request**: confirm your Better Auth handler is mounted and your app can create a valid session. Check that your client sends either a session cookie or an `Authorization: Bearer <signed-token>` header.

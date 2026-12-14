@@ -11,14 +11,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageRow } from '../message-row';
 import { DatasetSaveProvider } from '@/domains/chat';
 import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
-import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';
 
 const mcpEmptyHandlers = [
   http.get(`${BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json({ servers: [], totalCount: 0 })),
-  http.get(`${BASE_URL}/api/datasets`, () => HttpResponse.json(buildListDatasetsResponse([]))),
 ];
 
 beforeEach(() => {
@@ -49,7 +47,7 @@ const Providers = ({ children, datasetEnabled }: { children: ReactNode; datasetE
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
           {datasetEnabled ? (
-            <DatasetSaveProvider enabled threadId="thread-1" agentId="agent-1">
+            <DatasetSaveProvider renderPicker={() => null} isListedDataset={() => false} onSaveItem={async () => {}}>
               {inner}
             </DatasetSaveProvider>
           ) : (
@@ -320,6 +318,29 @@ describe('MessageRow chrome', () => {
     );
 
     expect(screen.queryByRole('button', { name: /copy/i })).toBeNull();
+  });
+
+  describe('when a stored signal row draws as a badge', () => {
+    it.each(['state', 'reactive', 'notification'])('shows the %s badge without message actions', type => {
+      render(
+        <MessageRow
+          message={baseMessage({
+            role: 'signal',
+            content: {
+              format: 2,
+              parts: [{ type: 'text', text: 'UTC: Wednesday, 3:35 PM' }],
+              metadata: { signal: { type, tagName: 'current-time' } },
+            },
+          })}
+          onReadAloud={() => {}}
+        />,
+        { wrapper: Providers },
+      );
+
+      expect(screen.getByText(/UTC: Wednesday, 3:35 PM/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Copy message' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Read aloud' })).toBeNull();
+    });
   });
 
   it('renders the dataset save action on user messages when dataset save is enabled', () => {

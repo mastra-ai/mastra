@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 import type { SpanRecord } from '../../../types';
 
-import { SpanDataPanelView } from '../../span-data-panel-view';
+import { ComposedSpanPanel } from '../../__tests__/composed-span-panel';
 import { SpanErrorDetails } from '../span-error-renderer';
 import { SpanInputRenderer } from '../span-input-renderers';
 import { SpanOutputRenderer } from '../span-output-renderers';
@@ -40,7 +40,7 @@ describe('Span metadata JSON sections', () => {
   const span = { ...emptySpan, metadata: { origin: 'metadata-value' }, attributes: { custom: 'attribute-value' } };
 
   it('open folded on their root in the data panel, with their heading always shown', async () => {
-    render(<SpanDataPanelView span={span} spanId={span.spanId} traceId={span.traceId} />);
+    render(<ComposedSpanPanel span={span} spanId={span.spanId} traceId={span.traceId} />);
 
     for (const title of ['Metadata', 'Attributes']) {
       const section = screen.getByRole('region', { name: title });
@@ -148,9 +148,9 @@ describe('SpanErrorDetails', () => {
   });
 });
 
-describe('SpanDataPanelView integration', () => {
+describe('ComposedSpanPanel integration', () => {
   const renderPanel = (span: SpanRecord) =>
-    renderWithProviders(<SpanDataPanelView traceId="trace-1" spanId={span.spanId} span={span} />);
+    renderWithProviders(<ComposedSpanPanel traceId="trace-1" spanId={span.spanId} span={span} />);
   const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${name}`, 'i') }));
   const tabPanel = (name: string) => screen.getByRole('tabpanel', { name });
 

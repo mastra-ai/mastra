@@ -117,6 +117,8 @@ With the write tools, an agent can:
 
 The agent puts each page in the scope that matches its audience. A fact for the whole team goes in the team's scope. A fact for one user goes in that user's `resource:` scope.
 
+An agent can't delete a page that has child pages. To let it delete a page with everything under it in one call, set `tools: { write: { allowBulkEdits: true } }`. The agent must pass the number of pages it expects to delete, so a section that grew since it looked is left alone. See [`knowledge_page`](/reference/knowledge/knowledge-tools#knowledge_page).
+
 On a long page, the agent edits only the lines it read, so it can't overwrite parts it hasn't seen. If someone changed the page after the agent read those lines, the edit is refused.
 
 ## Access checks

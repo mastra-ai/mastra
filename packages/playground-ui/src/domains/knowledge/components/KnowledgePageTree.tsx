@@ -2,14 +2,21 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
 import { scopeSource, scopeTitle } from '../lib/pageAddress';
+import { sequenceItemCountLabel } from '../lib/pageKind';
 import { buildPageTree, childCountLabel, pageAncestorIds, visiblePageRows } from '../lib/pageTree';
+import { composeSequenceRows } from '../lib/sequencePreview';
+import type { SequencePreview, SequenceTreeEntry } from '../lib/sequencePreview';
 import { prefersMotion } from '../lib/useLeavingNodes';
 import type { KnowledgePagePayload } from '../pageTypes';
+import type { KnowledgeExplorerSequenceItem } from './KnowledgePageExplorer';
+import { KnowledgeSequenceItemLine, KnowledgeSequenceMoreLabel } from './KnowledgeSequencePreview';
 import { KnowledgeSourceIcon } from './KnowledgeSourceIcon';
 
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
+import { IconClock } from '@/ds/icons/central/IconClock';
 import { IconFileText } from '@/ds/icons/central/IconFileText';
 import { IconFolder1 } from '@/ds/icons/central/IconFolder1';
+import { IconListNumbers } from '@/ds/icons/central/IconListNumbers';
 import { IconPin } from '@/ds/icons/central/IconPin';
 import { cn } from '@/utils/cn';
 
@@ -38,6 +45,16 @@ const COMFORT_BOTTOM = 0.7;
 /** The key {@link KnowledgePageTree}'s `loadMore` uses for the root level. */
 export const KNOWLEDGE_TREE_ROOT = '';
 
+const NO_PREVIEWS: ReadonlyMap<string, SequencePreview> = new Map();
+
+const entryKey = (entry: SequenceTreeEntry) =>
+  entry.kind === 'page'
+    ? entry.row.page.id
+    : entry.kind === 'item'
+      ? `item:${entry.sequence.id}:${entry.item.id}`
+      : `more:${entry.sequence.id}`;
+const entryDepth = (entry: SequenceTreeEntry) => (entry.kind === 'page' ? entry.row.depth : entry.depth);
+
 /**
  * The Knowledge page tree: scopes and pages nested by parent, siblings in
  * stored order. Selecting a page from elsewhere (graph, search) opens the path
@@ -48,6 +65,10 @@ export const KNOWLEDGE_TREE_ROOT = '';
  * a chevron), listens to `onExpandedChange` to load the opened levels, and passes `loadMore` for
  * levels with more children to fetch. A page's `childCount`, when the server sends one, shows beside
  * its name. Selecting a page with children also opens it.
+ *
+ * A host that lists sequence items passes `onOpenSequenceList`: a sequence with items then always has a
+ * chevron, and opening it shows the `sequencePreviews` rows the host loaded for it, in the sequence's
+ * order, with "N more · Open list" after them. Item rows join the keyboard order like pages.
  */
 export function KnowledgePageTree({
   pages,
@@ -58,6 +79,9 @@ export function KnowledgePageTree({
   mayHaveChildren,
   onExpandedChange,
   loadMore,
+  sequencePreviews = NO_PREVIEWS,
+  onOpenSequenceItem,
+  onOpenSequenceList,
   'aria-label': ariaLabel = 'Knowledge pages',
 }: {
   pages: KnowledgePagePayload[];
@@ -71,6 +95,10 @@ export function KnowledgePageTree({
   onExpandedChange?: (expanded: ReadonlySet<string>) => void;
   /** Parent id ({@link KNOWLEDGE_TREE_ROOT} for the roots) to a loader for its next children. */
   loadMore?: ReadonlyMap<string, () => void>;
+  /** The first rows of each opened sequence, by its page id. */
+  sequencePreviews?: ReadonlyMap<string, SequencePreview>;
+  onOpenSequenceItem?: (sequence: KnowledgePagePayload, item: KnowledgeExplorerSequenceItem) => void;
+  onOpenSequenceList?: (sequence: KnowledgePagePayload) => void;
   'aria-label'?: string;
 }) {
   const roots = useMemo(() => buildPageTree(pages), [pages]);
@@ -104,10 +132,15 @@ export function KnowledgePageTree({
   const rows = useMemo(
     () =>
       visiblePageRows(roots, expanded).map(row =>
-        !row.hasChildren && mayHaveChildren?.(row.page) ? { ...row, hasChildren: true } : row,
+        !row.hasChildren &&
+        (mayHaveChildren?.(row.page) ||
+          (!!onOpenSequenceList && !row.page.isScope && (row.page.sequence?.itemCount ?? 0) > 0))
+          ? { ...row, hasChildren: true }
+          : row,
       ),
-    [roots, expanded, mayHaveChildren],
+    [roots, expanded, mayHaveChildren, onOpenSequenceList],
   );
+  const entries = useMemo(() => composeSequenceRows(rows, sequencePreviews), [rows, sequencePreviews]);
   // Bring the selected row into view when it is selected, as soon as it exists, and again if rows that load
   // later push it out of view (a deep page's levels arrive one after another). Once the user scrolls, presses a key or
   // a pointer in the tree it is left alone. The row goes a third of the way down the scroller, middle-top, not
@@ -141,9 +174,9 @@ export function KnowledgePageTree({
     element.scrollIntoView?.({ block: 'start', behavior: first && prefersMotion() ? 'smooth' : 'auto' });
     // The margin only steers this scroll; left on, focus() scrolls and a resized pane would keep a stale gap.
     element.style.scrollMarginTop = '';
-  }, [rows, selectedPageId]);
+  }, [entries, selectedPageId]);
   const activeId =
-    focusedId && rows.some(row => row.page.id === focusedId)
+    focusedId && entries.some(entry => entryKey(entry) === focusedId)
       ? focusedId
       : (rows.find(row => row.page.id === selectedPageId)?.page.id ?? rows[0]?.page.id);
 
@@ -162,27 +195,40 @@ export function KnowledgePageTree({
     itemRefs.current.get(id)?.focus();
   };
 
+  const keyAt = (index: number) => {
+    const entry = entries[index];
+    return entry ? entryKey(entry) : undefined;
+  };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>, index: number) => {
-    const row = rows[index];
-    if (!row) return;
+    const entry = entries[index];
+    if (!entry) return;
+    const row = entry.kind === 'page' ? entry.row : null;
+    const depth = entryDepth(entry);
     switch (event.key) {
       case 'ArrowDown':
-        focus(rows[index + 1]?.page.id);
+        focus(keyAt(index + 1));
         break;
       case 'ArrowUp':
-        focus(rows[index - 1]?.page.id);
+        focus(keyAt(index - 1));
         break;
       case 'ArrowRight':
-        if (row.hasChildren && !row.expanded) toggle(row.page.id, true);
-        else if (row.expanded) focus(rows[index + 1]?.page.id);
+        if (row?.hasChildren && !row.expanded) toggle(row.page.id, true);
+        else if (row?.expanded) focus(keyAt(index + 1));
         break;
-      case 'ArrowLeft':
-        if (row.expanded) toggle(row.page.id, false);
-        else focus(rows.slice(0, index).findLast(candidate => candidate.depth < row.depth)?.page.id);
+      case 'ArrowLeft': {
+        if (row?.expanded) {
+          toggle(row.page.id, false);
+          break;
+        }
+        const parent = entries.slice(0, index).findLast(candidate => entryDepth(candidate) < depth);
+        focus(parent ? entryKey(parent) : undefined);
         break;
+      }
       case 'Enter':
       case ' ':
-        onSelect(row.page);
+        if (row) onSelect(row.page);
+        else if (entry.kind === 'item') onOpenSequenceItem?.(entry.sequence, entry.item);
+        else if (entry.kind === 'more') onOpenSequenceList?.(entry.sequence);
         break;
       default:
         return;
@@ -206,25 +252,77 @@ export function KnowledgePageTree({
       onPointerDown={() => (userScrolled.current = true)}
       onKeyDown={() => (userScrolled.current = true)}
     >
-      {rows.map((row, index) => {
-        const selected = row.page.id === selectedPageId;
-        ancestorAt[row.depth] = row.page.id;
+      {entries.map((entry, index) => {
+        const key = entryKey(entry);
+        const depthHere = entryDepth(entry);
+        if (entry.kind === 'page') ancestorAt[depthHere] = entry.row.page.id;
         // Levels whose last loaded child is this row's subtree end here: offer their next children.
-        const nextDepth = rows[index + 1]?.depth ?? -1;
+        const nextEntry = entries[index + 1];
+        const nextDepth = nextEntry ? entryDepth(nextEntry) : -1;
         const closing: Array<{ parentId: string; depth: number }> = [];
-        for (let depth = row.depth - 1; depth >= nextDepth; depth--) {
+        for (let depth = depthHere - 1; depth >= nextDepth; depth--) {
           const parentId = depth < 0 ? KNOWLEDGE_TREE_ROOT : ancestorAt[depth];
           if (parentId !== undefined) closing.push({ parentId, depth: depth + 1 });
         }
-        if (row.expanded && rows[index + 1]?.depth !== row.depth + 1)
-          closing.unshift({ parentId: row.page.id, depth: row.depth + 1 });
+        if (entry.kind === 'page' && entry.row.expanded && nextDepth !== depthHere + 1)
+          closing.unshift({ parentId: entry.row.page.id, depth: depthHere + 1 });
+        const loadMoreRows = closing.map(({ parentId, depth }) => {
+          const more = loadMore?.get(parentId);
+          return more ? (
+            <button
+              key={`more-${parentId}`}
+              type="button"
+              className="flex h-8 w-full items-center text-left text-caption text-muted-foreground hover:text-foreground"
+              style={{ paddingLeft: `${depth * 12 + 42}px` }}
+              onClick={more}
+            >
+              Load more
+            </button>
+          ) : null;
+        });
+        const setRef = (element: HTMLDivElement | null) => {
+          if (element) itemRefs.current.set(key, element);
+          else itemRefs.current.delete(key);
+        };
+        if (entry.kind !== 'page') {
+          const open = () =>
+            entry.kind === 'item'
+              ? onOpenSequenceItem?.(entry.sequence, entry.item)
+              : onOpenSequenceList?.(entry.sequence);
+          return (
+            <Fragment key={key}>
+              <div
+                ref={setRef}
+                role="treeitem"
+                aria-level={depthHere + 1}
+                aria-selected={false}
+                tabIndex={key === activeId ? 0 : -1}
+                data-testid={entry.kind === 'item' ? 'knowledge-tree-sequence-item' : 'knowledge-tree-sequence-more'}
+                onFocus={() => setFocusedId(key)}
+                onKeyDown={event => onKeyDown(event, index)}
+                onClick={open}
+                className={cn(
+                  'flex h-7 cursor-pointer items-center gap-2 rounded-md pr-2 outline-none hover:bg-fill-subtle focus-visible:bg-fill-subtle',
+                  entry.kind === 'item' ? 'text-body-sm text-foreground' : 'text-caption text-muted-foreground',
+                )}
+                style={{ paddingLeft: `${depthHere * 12 + 24}px` }}
+              >
+                {entry.kind === 'item' ? (
+                  <KnowledgeSequenceItemLine item={entry.item} orderBy={entry.orderBy} slot={entry.slot} />
+                ) : (
+                  <KnowledgeSequenceMoreLabel count={entry.count} />
+                )}
+              </div>
+              {loadMoreRows}
+            </Fragment>
+          );
+        }
+        const { row } = entry;
+        const selected = row.page.id === selectedPageId;
         return (
-          <Fragment key={row.page.id}>
+          <Fragment key={key}>
             <div
-              ref={element => {
-                if (element) itemRefs.current.set(row.page.id, element);
-                else itemRefs.current.delete(row.page.id);
-              }}
+              ref={setRef}
               role="treeitem"
               aria-level={row.depth + 1}
               aria-selected={selected}
@@ -259,10 +357,24 @@ export function KnowledgePageTree({
               ) : (
                 <span className="size-3 shrink-0" aria-hidden />
               )}
+              {entry.slot ? (
+                <span
+                  data-testid="knowledge-sequence-item-slot"
+                  className="flex size-4 shrink-0 items-center justify-center rounded-full border border-border text-caption text-muted-foreground tabular-nums"
+                >
+                  {entry.slot}
+                </span>
+              ) : null}
               <span className="flex shrink-0 items-center text-muted-foreground [&>svg]:size-icon-sm" aria-hidden>
                 {scopeSource(row.page)?.icon ? (
                   <KnowledgeSourceIcon page={row.page} />
-                ) : row.page.isScope || row.hasChildren ? (
+                ) : row.page.isScope ? (
+                  <IconFolder1 />
+                ) : row.page.sequence?.orderBy === 'timeline' ? (
+                  <IconClock data-testid="knowledge-tree-icon-timeline" />
+                ) : row.page.sequence ? (
+                  <IconListNumbers data-testid="knowledge-tree-icon-ordered" />
+                ) : row.hasChildren ? (
                   <IconFolder1 />
                 ) : (
                   <IconFileText />
@@ -271,17 +383,26 @@ export function KnowledgePageTree({
               <span className={cn('min-w-0 flex-1 truncate', row.page.isScope && 'font-medium')}>
                 {scopeTitle(row.page)}
               </span>
+              {sequenceItemCountLabel(row.page) ? (
+                <span
+                  data-testid="knowledge-tree-item-count"
+                  className="shrink-0 text-caption text-subtle-foreground tabular-nums"
+                >
+                  {sequenceItemCountLabel(row.page)}
+                </span>
+              ) : null}
               {row.page.childCount ? (
                 <span
                   data-testid="knowledge-tree-count"
                   aria-label={`${childCountLabel(row.page)} below`}
                   className="shrink-0 text-caption text-subtle-foreground tabular-nums"
                 >
-                  {childCountLabel(row.page)}
+                  {/* Beside a sequence's item count, say what the second number counts. */}
+                  {row.page.sequence ? `${childCountLabel(row.page)} below` : childCountLabel(row.page)}
                 </span>
               ) : null}
               {pinned.has(row.page.id) ? (
-                <IconPin className="size-icon-xs shrink-0 text-badge-amber-indicator" aria-label="Pinned" />
+                <IconPin tone="amber" className="size-icon-xs shrink-0" aria-label="Pinned" />
               ) : null}
               {row.page.isScope && row.page.address && row.page.address !== scopeTitle(row.page) ? (
                 <span
@@ -292,20 +413,7 @@ export function KnowledgePageTree({
                 </span>
               ) : null}
             </div>
-            {closing.map(({ parentId, depth }) => {
-              const more = loadMore?.get(parentId);
-              return more ? (
-                <button
-                  key={`more-${parentId}`}
-                  type="button"
-                  className="flex h-8 w-full items-center text-left text-caption text-muted-foreground hover:text-foreground"
-                  style={{ paddingLeft: `${depth * 12 + 42}px` }}
-                  onClick={more}
-                >
-                  Load more
-                </button>
-              ) : null;
-            })}
+            {loadMoreRows}
           </Fragment>
         );
       })}

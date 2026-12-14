@@ -13,8 +13,8 @@ interface BoardHeaderProps {
   /** The write in flight holds the board still. */
   locked: boolean;
   writes: BoardActionWrites;
-  /** The project's rules didn't load, so the canvas shows none. */
-  rulesFailed: boolean;
+  /** The project's rules couldn't be read, so the canvas shows none. */
+  rulesUnavailable: boolean;
   onChange: (patch: Pick<BoardDraft, 'name'> | Pick<BoardDraft, 'description'>) => void;
 }
 
@@ -26,7 +26,7 @@ export function BoardSettingsHeader({
   manageable,
   locked,
   writes,
-  rulesFailed,
+  rulesUnavailable,
   onChange,
 }: BoardHeaderProps) {
   const { reset, remove } = writes;
@@ -38,17 +38,17 @@ export function BoardSettingsHeader({
       manageable={manageable}
       editable={board.editable}
       problems={board.problems}
-      rulesFailed={rulesFailed}
+      rulesFailed={rulesUnavailable}
       actions={{
         boardName: board.name,
         resettable: board.source !== 'stored',
         deletable: board.source !== 'builtin',
-        busy: reset.isPending || remove.isPending,
+        busy: reset.running || remove.running,
         disabled: locked,
-        onReset: () => reset.mutate(board.revision ?? 0),
-        onDelete: () => remove.mutate(board.revision ?? 0),
+        onReset: () => reset.send(board.revision ?? 0),
+        onDelete: () => remove.send(board.revision ?? 0),
       }}
-      errors={{ resetError: reset.error?.reasons, deleteError: remove.error?.reasons }}
+      errors={{ resetError: reset.refusal?.reasons, deleteError: remove.refusal?.reasons }}
       onChange={onChange}
     />
   );

@@ -563,6 +563,399 @@ describe('subscribeToThread withInitialHistory', () => {
     }
   });
 
+  // The same per-process counters, without a takeover: a run that suspends twice on one process
+  // reaches streamSeq 2 there, and a plain resume on another process starts at 1. (#32529)
+  for (const fenced of [true, false]) {
+    it(`reports the outcome of a resume by a process with a lower stream sequence (${fenced ? 'fenced' : 'unfenced'}, #32529)`, async () => {
+      const { emit, pubsub, subscribe } = setup(() => []);
+      pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+      const { subscription, collected, consumed } = await subscribe();
+      const generation = (value: number) => (fenced ? { generation: value } : {});
+      try {
+        // Process A: the run suspends, resumes there, and suspends again.
+        await emit({ type: 'run-registered', runId, streamId: 'a-1', streamSeq: 1, sourceId: 'a', ...generation(1) });
+        await emit({ type: 'run-suspended', runId, streamId: 'a-1' });
+        await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', ...generation(2) });
+        await emit({ type: 'run-suspended', runId, streamId: 'a-2' });
+        // Process B resumes it and finishes it.
+        await emit({ type: 'run-registered', runId, streamId: 'b-1', streamSeq: 1, sourceId: 'b', ...generation(3) });
+        await emit({
+          type: 'stream-part',
+          runId,
+          streamId: 'b-1',
+          sourceId: 'b',
+          part: { type: 'text-delta', payload: { text: 'answer from B' } },
+        });
+        await emit({ type: 'run-completed', runId, streamId: 'b-1', status: 'success', persisted: true });
+        await nextTicks(10);
+        expect(collected.filter(p => p.type === 'text-delta').map(p => p.payload.text)).toEqual(['answer from B']);
+        expect(collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status)).toEqual([
+          'suspended',
+          'suspended',
+          'success',
+        ]);
+      } finally {
+        subscription.unsubscribe();
+        await consumed;
+      }
+    });
+  }
+
+  // A follower can see a resumed stream's parts before its registration and track it under a
+  // placeholder sequence. The registration's real sequence must replace it. (#32529)
+  it('orders a resumed stream by its registered sequence when its parts arrive first (#32529)', async () => {
+    const { emit, pubsub, subscribe } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const { subscription, collected, consumed } = await subscribe();
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-1', streamSeq: 1, sourceId: 'a' });
+      await emit({ type: 'run-suspended', runId, streamId: 'a-1' });
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a' });
+      await emit({ type: 'run-suspended', runId, streamId: 'a-2' });
+      await emit({
+        type: 'stream-part',
+        runId,
+        streamId: 'a-3',
+        sourceId: 'a',
+        part: { type: 'text-delta', payload: { text: 'resumed answer' } },
+      });
+      await nextTicks(10);
+      await emit({ type: 'run-registered', runId, streamId: 'a-3', streamSeq: 3, sourceId: 'a' });
+      await emit({ type: 'run-completed', runId, streamId: 'a-3', status: 'success', persisted: true });
+      await nextTicks(10);
+      expect(collected.filter(p => p.type === 'text-delta').map(p => p.payload.text)).toEqual(['resumed answer']);
+      expect(collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status)).toEqual([
+        'suspended',
+        'suspended',
+        'success',
+      ]);
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
+  // A resume can register in another process and then fail to start: it publishes `run-discarded`
+  // and runs nothing. A follower that read the parked half after that registration withheld its
+  // prompt and suspension as answered, and must show them once the discard arrives. (#32529)
+  const parkedPromptCase = async (fenced: boolean, resumeOutcome: Record<string, unknown>) => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId, withRunStatus: true }, pubsub);
+    const generation = (value: number) => (fenced ? { generation: value } : {});
+    const approval = { type: 'tool-call-approval', payload: { toolCallId: 'call-1', toolName: 'deploy', args: {} } };
+    const collected: any[] = [];
+    let consumed: Promise<void> | undefined;
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', ...generation(2) });
+      await emit({ type: 'stream-part', runId, streamId: 'a-2', sourceId: 'a', part: approval });
+      await emit({ type: 'run-suspended', runId, streamId: 'a-2' });
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'b-1',
+        streamSeq: 1,
+        sourceId: 'b',
+        ...generation(3),
+        discardable: true,
+      });
+      // A resume that runs starts its stream as soon as its registration is published.
+      if (resumeOutcome.type !== 'run-discarded') {
+        await emit({
+          type: 'stream-part',
+          runId,
+          streamId: 'b-1',
+          sourceId: 'b',
+          part: { type: 'start', payload: {} },
+        });
+      }
+      // The follower reads only now, after B registered but before B's outcome.
+      consumed = (async () => {
+        for await (const part of subscription.stream) collected.push(part);
+      })();
+      await nextTicks(10);
+      await emit({ runId, streamId: 'b-1', ...resumeOutcome });
+      await nextTicks(10);
+      return {
+        prompts: collected.filter(p => p.type === 'tool-call-approval'),
+        statuses: collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status),
+        approval,
+      };
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  };
+
+  for (const fenced of [true, false]) {
+    it(`restores a parked prompt when another process discards its resume (${fenced ? 'fenced' : 'unfenced'}, #32529)`, async () => {
+      const { prompts, statuses, approval } = await parkedPromptCase(fenced, { type: 'run-discarded' });
+      expect(prompts).toEqual([expect.objectContaining({ runId, payload: approval.payload })]);
+      expect(statuses).toEqual(['suspended']);
+    });
+  }
+
+  // A resume's registration can reach a follower before the parked half's `run-suspended`, and the follower can start
+  // reading the resume's stream meanwhile. Reading it is not evidence that it ran, so the half's suspension still counts
+  // when the resume is discarded. (#32529)
+  it('keeps a parked prompt when a discardable resume is read before the suspension arrives (#32529)', async () => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId, withRunStatus: true }, pubsub);
+    const approval = { type: 'tool-call-approval', payload: { toolCallId: 'call-1', toolName: 'deploy', args: {} } };
+    const collected: any[] = [];
+    const consumed = (async () => {
+      for await (const part of subscription.stream) collected.push(part);
+    })();
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', generation: 2 });
+      await emit({ type: 'stream-part', runId, streamId: 'a-2', sourceId: 'a', part: approval });
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'b-1',
+        streamSeq: 1,
+        sourceId: 'b',
+        generation: 3,
+        discardable: true,
+      });
+      await nextTicks(10);
+      await emit({ type: 'run-suspended', runId, streamId: 'a-2' });
+      await nextTicks(10);
+      await emit({ type: 'run-discarded', runId, streamId: 'b-1' });
+      await nextTicks(10);
+      expect(collected.filter(p => p.type === 'tool-call-approval')).toHaveLength(1);
+      expect(collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status)).toEqual(['suspended']);
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
+  it('keeps the parked status when the follower reads a discardable resume first (#32529)', async () => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId, withRunStatus: true }, pubsub);
+    const collected: any[] = [];
+    const consumed = (async () => {
+      for await (const part of subscription.stream) collected.push(part);
+    })();
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', generation: 2 });
+      // The parked half isn't live here, so the follower reads the resume's stream first.
+      pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'b-1',
+        streamSeq: 1,
+        sourceId: 'b',
+        generation: 3,
+        discardable: true,
+      });
+      await nextTicks(10);
+      await emit({ type: 'run-suspended', runId, streamId: 'a-2' });
+      await nextTicks(10);
+      await emit({ type: 'run-discarded', runId, streamId: 'b-1' });
+      await nextTicks(10);
+      expect(collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status)).toEqual(['suspended']);
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
+  // The parked half's `run-suspended` may never reach this follower. Once the resume shows it ran, the half it answered
+  // must not keep the follower from reading the resume's output. (#32529)
+  it('reads a resume once it runs even if the parked half never ended here (#32529)', async () => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId, withRunStatus: true }, pubsub);
+    const approval = { type: 'tool-call-approval', payload: { toolCallId: 'call-1', toolName: 'deploy', args: {} } };
+    const collected: any[] = [];
+    const consumed = (async () => {
+      for await (const part of subscription.stream) collected.push(part);
+    })();
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', generation: 2 });
+      await emit({ type: 'stream-part', runId, streamId: 'a-2', sourceId: 'a', part: approval });
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'b-1',
+        streamSeq: 1,
+        sourceId: 'b',
+        generation: 3,
+        discardable: true,
+      });
+      await emit({
+        type: 'stream-part',
+        runId,
+        streamId: 'b-1',
+        sourceId: 'b',
+        part: { type: 'text-delta', payload: { id: 't', text: 'deployed' } },
+      });
+      await vi.waitFor(() => expect(collected.some(p => p.type === 'text-delta')).toBe(true));
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
+  // A resume's first part can arrive after a later resume registered. It retires only the segments it follows, so the
+  // later resume's output and outcome still reach the subscriber. (#32529)
+  it('keeps a later resume when an earlier one shows it ran late (#32529)', async () => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId, withRunStatus: true }, pubsub);
+    const text = (id: string) => ({ type: 'text-delta', payload: { id, text: id } });
+    const collected: any[] = [];
+    const consumed = (async () => {
+      for await (const part of subscription.stream) collected.push(part);
+    })();
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', generation: 2 });
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'b-1',
+        streamSeq: 1,
+        sourceId: 'b',
+        generation: 3,
+        discardable: true,
+      });
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'c-1',
+        streamSeq: 1,
+        sourceId: 'c',
+        generation: 4,
+        discardable: true,
+      });
+      await emit({ type: 'stream-part', runId, streamId: 'b-1', sourceId: 'b', part: text('b') });
+      await emit({ type: 'run-suspended', runId, streamId: 'b-1' });
+      await emit({ type: 'stream-part', runId, streamId: 'c-1', sourceId: 'c', part: text('c') });
+      await emit({ type: 'run-completed', runId, streamId: 'c-1', status: 'success' });
+      await vi.waitFor(() =>
+        expect(collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status)).toContain('success'),
+      );
+      expect(collected.some(p => p.type === 'text-delta' && p.payload.id === 'c')).toBe(true);
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
+  // A restored prompt is a shown prompt: if its run is then aborted, a subscriber without run statuses still gets the
+  // abort that closes it. (#32529)
+  it('closes a restored prompt when its run is aborted (#32529)', async () => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId }, pubsub);
+    const approval = { type: 'tool-call-approval', payload: { toolCallId: 'call-1', toolName: 'deploy', args: {} } };
+    const collected: any[] = [];
+    let consumed: Promise<void> | undefined;
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', generation: 2 });
+      await emit({ type: 'stream-part', runId, streamId: 'a-2', sourceId: 'a', part: approval });
+      await emit({ type: 'run-suspended', runId, streamId: 'a-2' });
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'b-1',
+        streamSeq: 1,
+        sourceId: 'b',
+        generation: 3,
+        discardable: true,
+      });
+      consumed = (async () => {
+        for await (const part of subscription.stream) collected.push(part);
+      })();
+      await nextTicks(10);
+      await emit({ type: 'run-discarded', runId, streamId: 'b-1' });
+      await nextTicks(10);
+      expect(collected.map(p => p.type)).toEqual(['tool-call-approval']);
+      await emit({ type: 'run-aborted', runId, streamId: 'a-2' });
+      await vi.waitFor(() => expect(collected.map(p => p.type)).toEqual(['tool-call-approval', 'abort']));
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
+  // A resume that does run answers the prompt: it stays hidden. (#32529)
+  it('keeps a parked prompt hidden when another process resumes the run (#32529)', async () => {
+    const { prompts, statuses } = await parkedPromptCase(true, {
+      type: 'run-completed',
+      status: 'success',
+      persisted: true,
+    });
+    expect(prompts).toEqual([]);
+    expect(statuses).toEqual(['success']);
+  });
+
+  // streamSeq is a per-process counter, so a process taking the run over can register a lower
+  // streamSeq than a stream it superseded. That stale sequence must not mark the recovered stream
+  // as an already-answered half and drop its outcome. (#32529)
+  it('reports the outcome of a forced takeover by a process with a lower stream sequence (#32529)', async () => {
+    const { emit, pubsub, subscribe } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const { subscription, collected, consumed } = await subscribe();
+    try {
+      // Process A: the run suspends in a tool.
+      await emit({ type: 'run-registered', runId, streamId: 'a-1', streamSeq: 1, generation: 1, sourceId: 'a' });
+      await emit({ type: 'run-suspended', runId, streamId: 'a-1' });
+      // Process B resumes it, then dies mid-run.
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'b-1',
+        streamSeq: 1,
+        generation: 2,
+        sourceId: 'b',
+        discardable: true,
+      });
+      // Process A force-recovers it: its second stream for the run.
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'a-2',
+        streamSeq: 2,
+        generation: 3,
+        supersedes: true,
+        sourceId: 'a',
+      });
+      // Process C force-recovers it: its first stream for the run, and the one that finishes it.
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'c-1',
+        streamSeq: 1,
+        generation: 4,
+        supersedes: true,
+        sourceId: 'c',
+      });
+      await emit({
+        type: 'stream-part',
+        runId,
+        streamId: 'c-1',
+        sourceId: 'c',
+        part: { type: 'text-delta', payload: { text: 'answer from C' } },
+      });
+      await emit({ type: 'run-completed', runId, streamId: 'a-2', status: 'success', persisted: false });
+      await emit({ type: 'run-completed', runId, streamId: 'c-1', status: 'success', persisted: true });
+      await nextTicks(10);
+      expect(collected.filter(p => p.type === 'text-delta').map(p => p.payload.text)).toEqual(['answer from C']);
+      expect(collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status)).toEqual([
+        'suspended',
+        'success',
+      ]);
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
   it('reports a run handed back at shutdown as interrupted, then its recovered outcome (#30480)', async () => {
     const { emit, pubsub, subscribe } = setup(() => []);
     pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
