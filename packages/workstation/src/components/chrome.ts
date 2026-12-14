@@ -1,5 +1,5 @@
 import { visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
-import { describeError, safeText } from '../conversation.js';
+import { describeError, safeText, statusOf } from '../conversation.js';
 import type { Theme } from '../theme.js';
 import { fitLine, fitStart, paint, rule } from './style.js';
 
@@ -43,6 +43,8 @@ export type ViewState =
   | { kind: 'loading'; message: string }
   | { kind: 'empty'; message: string }
   | { kind: 'denied'; message: string }
+  /** The credential was refused as missing or expired (401), not as lacking permission. */
+  | { kind: 'signed-out'; message: string }
   | { kind: 'unsupported'; message: string }
   | { kind: 'not-implemented'; message: string }
   /** Exists, but the service hasn't made it readable yet (for example, a trace still being indexed). */
@@ -55,12 +57,10 @@ export type ViewState =
 
 /** Keeps refused, unsupported and failed reads distinct from a successful empty result. */
 export function errorState(error: unknown): ViewState {
-  const status =
-    typeof error === 'object' && error !== null && 'status' in error && typeof error.status === 'number'
-      ? error.status
-      : undefined;
+  const status = statusOf(error);
   const message = describeError(error);
-  if (status === 401 || status === 403) return { kind: 'denied', message };
+  if (status === 401) return { kind: 'signed-out', message };
+  if (status === 403) return { kind: 'denied', message };
   if (status === 501) return { kind: 'unsupported', message };
   return { kind: 'error', message };
 }
@@ -69,6 +69,7 @@ const stateLabels: Record<ViewState['kind'], string> = {
   loading: 'Loading',
   empty: 'Empty',
   denied: 'Access denied',
+  'signed-out': 'Signed out',
   unsupported: 'Not supported',
   'not-implemented': 'Not available yet',
   pending: 'Not indexed yet',
@@ -80,7 +81,7 @@ const stateLabels: Record<ViewState['kind'], string> = {
 /** A blank line, the state's status line and its wrapped explanation. */
 export function stateView(theme: Theme, width: number, state: ViewState): string[] {
   const color =
-    state.kind === 'error' || state.kind === 'denied'
+    state.kind === 'error' || state.kind === 'denied' || state.kind === 'signed-out'
       ? theme.error
       : state.kind === 'unsupported' ||
           state.kind === 'not-implemented' ||

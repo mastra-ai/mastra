@@ -38,6 +38,18 @@ export function isKnownInstructionBlock(
   return block.type === 'prompt_block_ref' ? typeof fields.id === 'string' : typeof fields.content === 'string';
 }
 
+/**
+ * `PlatformAgent.update` published the change, but reloading the agent's instructions or tools
+ * afterwards failed. `body` is the published agent. Don't repeat the update; refresh to recover.
+ */
+export class PlatformAgentReloadError extends MastraPlatformError {
+  readonly published = true;
+  constructor(message: string, agent: unknown, options?: { cause?: unknown }) {
+    super(message, undefined, agent, options);
+    this.name = 'PlatformAgentReloadError';
+  }
+}
+
 /** A managed agent's saved configuration, as the Platform stores it. */
 export interface PlatformAgentStoredConfig {
   id: string;
@@ -47,6 +59,12 @@ export interface PlatformAgentStoredConfig {
   instructions: PlatformStoredInstructions;
   /** The instructions the agent runs with, prompt blocks resolved. Read-only. */
   resolvedInstructions?: string;
+  /**
+   * `true` when the Platform returned only the resolved instructions, not the stored ones. Then
+   * `instructions` holds the resolution, and `update` refuses to change it: saving the resolution
+   * would replace any prompt-block references with their current text.
+   */
+  instructionsReadOnly?: true;
   /** Gateway model as `provider/model`, e.g. `openai/gpt-5-mini`. */
   model?: string;
   /** Project Connect connections attached to the agent, as stored, including any no longer usable. */
@@ -139,9 +157,9 @@ const detailsSchema = z.looseObject({
 });
 const stringList = z.array(z.string());
 
-const nonEmptyIds = z.array(z.string().trim().min(1)).refine(ids => new Set(ids).size === ids.length, {
-  message: 'IDs must not repeat',
-});
+const ids = (list: z.ZodArray<z.ZodString>) =>
+  list.refine(items => new Set(items).size === items.length, { message: 'IDs must not repeat' });
+const nonEmptyIds = ids(z.array(z.string().trim().min(1)));
 const changesSchema = z
   .object({
     name: z.string().trim().min(1, 'Name is required').max(200),
@@ -151,7 +169,8 @@ const changesSchema = z
       z.array(unknownBlock).min(1, 'Instructions need at least one block'),
     ]),
     model: z.string().regex(/^[^/\s]+\/\S+$/, 'Model must be provider/model, e.g. openai/gpt-5-mini'),
-    connectionIds: nonEmptyIds,
+    // The Platform attaches at most 100 connections to an agent.
+    connectionIds: ids(z.array(z.string().trim().min(1)).max(100, 'An agent can have at most 100 connections')),
     skillIds: nonEmptyIds,
     builtinTools: nonEmptyIds,
     codeMode: z.boolean(),
@@ -177,7 +196,14 @@ function fieldOf(config: PlatformAgentStoredConfig, field: keyof PlatformAgentCo
   return config[field];
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** JSON with object keys sorted, so equal values compare equal whatever order the Platform sends keys in. */
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, item: unknown) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : item,
+  );
+const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 
 /** Saving an agent's configuration: the update itself, kept on `PlatformAgent`. */
 export interface ConfigurableAgent {
@@ -220,6 +246,7 @@ export class PlatformAgentConfiguration {
       ...(details.description ? { description: details.description } : {}),
       instructions: (details.storedInstructions ?? resolved ?? '') as PlatformStoredInstructions,
       ...(resolved !== undefined && { resolvedInstructions: resolved }),
+      ...(details.storedInstructions == null && { instructionsReadOnly: true as const }),
       ...(details.modelId && { model: details.modelId }),
       connectionIds: connectionIds.success ? connectionIds.data : [],
       usableConnectionIds: (details.attachedConnections ?? []).map(connection => connection.id),
@@ -250,6 +277,13 @@ export class PlatformAgentConfiguration {
     }
     const touched = FIELDS.filter(field => changes[field] !== undefined);
     const current = await this.read(options);
+    if (touched.includes('instructions') && current.instructionsReadOnly) {
+      throw new MastraPlatformError(
+        `Agent ${this.#agent.id}'s stored instructions were not returned, so they can't be changed here without replacing prompt-block references with their text`,
+        400,
+        undefined,
+      );
+    }
     const conflicts = touched.filter(field => !same(fieldOf(current, field), fieldOf(baseline, field)));
     if (conflicts.length) throw new PlatformAgentConfigConflictError(conflicts, current);
     const changed = touched.filter(field => !same(changes[field], fieldOf(current, field)));
@@ -260,8 +294,7 @@ export class PlatformAgentConfiguration {
       await this.#agent.update(input);
     } catch (error) {
       // Published, but the local agent's reload failed: report it; the save must not be repeated.
-      if (!(error instanceof MastraPlatformError) || !error.message.startsWith(`Updated agent ${this.#agent.id},`))
-        throw error;
+      if (!(error instanceof PlatformAgentReloadError)) throw error;
       runtimeWarning = error.message;
     }
     try {

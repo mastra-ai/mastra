@@ -32,8 +32,20 @@ export function describeError(error: unknown): string {
       : isRecord(error) && typeof error.message === 'string'
         ? error.message
         : String(error);
-  return safeText(redactText(message));
+  const text = safeText(redactText(message));
+  // A 401 means the credential itself was refused: retrying can't help, signing in again can.
+  return statusOf(error) === 401 ? `${text} · ${SIGN_IN_AGAIN}` : text;
 }
+
+/** The HTTP status of a failed request, also when it is the cause of a later failure. */
+export function statusOf(error: unknown): number | undefined {
+  for (let current = error, depth = 0; isRecord(current) && depth < 5; current = current.cause, depth++)
+    if (typeof current.status === 'number') return current.status;
+  return undefined;
+}
+
+export const SIGN_IN_AGAIN =
+  'The Platform session is missing or expired. Run mastra auth login, then restart mastra workstation.';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;

@@ -224,6 +224,13 @@ describe('Traces', () => {
     await see(app, () => expect(frame(app)).toContain('List traces failed (403)'));
     expect(frame(app)).not.toContain('No traces recorded');
 
+    // An expired session is a sign-in problem, not a missing permission.
+    server!.failObservability(projectId, 401);
+    await press(app, '\r', /./);
+    await press(app, 'r', 'Signed out');
+    await see(app, () => expect(frame(app)).toContain('mastra auth login'));
+    expect(frame(app)).not.toContain('Access denied');
+
     server!.failObservability(projectId, undefined);
     await press(app, '\r', /./);
     await press(app, 'r', 'agent run: Support');

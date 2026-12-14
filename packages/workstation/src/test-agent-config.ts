@@ -12,6 +12,8 @@ export interface StoredAgent {
   model: { provider: 'mastra'; name: string };
   skillIds: string[];
   metadata: { connectConnectionIds?: string[]; builtinTools?: string[]; codeMode?: boolean };
+  /** Answers without `storedInstructions`, as the Platform does when it returns only their resolution. */
+  resolvedOnly?: boolean;
 }
 
 export interface AgentConfigControls {
@@ -24,6 +26,11 @@ export interface AgentConfigControls {
   failNextPatch(status: number): void;
   /** Delays every PATCH until the returned function is called. */
   holdPatches(): () => void;
+  /**
+   * Holds every details read that arrives until `stop()`, then until `release()`; each answers with
+   * the agent as it was when asked. `held` resolves once a read is being held.
+   */
+  holdReads(): { held: Promise<void>; stop: () => void; release: () => void };
 }
 
 /** Shared prompt blocks a stored instruction can reference. */
@@ -97,6 +104,7 @@ export function mountAgentConfig(
   const patches: { agentId: string; body: Record<string, unknown> }[] = [];
   let nextFailure: number | undefined;
   let patchHold: Promise<void> | undefined;
+  let readHold: { wait: Promise<void>; reached: () => void } | undefined;
   const usable = () =>
     [...options.connections.values()].filter(
       row => row.resourceId === null && !row.unlinked && (row.status === 'active' || row.status === 'needs_reauth'),
@@ -127,9 +135,15 @@ export function mountAgentConfig(
   app.get(`${prefix}/agents/:agentId/models`, c => c.json({ models: modelCatalog }));
   app.use(`${prefix}/agents/:agentId`, async (c, next) => {
     const id = c.req.param('agentId');
-    const record = stored.get(id);
-    if (c.req.method !== 'GET' || !record) return next();
+    const current = stored.get(id);
+    if (c.req.method !== 'GET' || !current) return next();
+    const hold = readHold;
+    const record = hold ? structuredClone(current) : current;
     await next();
+    if (hold) {
+      hold.reached();
+      await hold.wait;
+    }
     if (!c.res.ok) return;
     const details = (await c.res.clone().json()) as Record<string, unknown>;
     const ids = record.metadata.connectConnectionIds ?? [];
@@ -142,7 +156,7 @@ export function mountAgentConfig(
         name: record.name,
         description: record.description ?? '',
         instructions: resolve(record.instructions),
-        storedInstructions: record.instructions,
+        ...(!record.resolvedOnly && { storedInstructions: record.instructions }),
         provider: record.model.provider,
         modelId: record.model.name,
         tools: {
@@ -223,6 +237,24 @@ export function mountAgentConfig(
     },
     failNextPatch(status) {
       nextFailure = status;
+    },
+    holdReads() {
+      let release = () => {};
+      let reached = () => {};
+      const wait = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      const held = new Promise<void>(resolve => {
+        reached = resolve;
+      });
+      readHold = { wait, reached };
+      return {
+        held,
+        stop: () => {
+          readHold = undefined;
+        },
+        release,
+      };
     },
     holdPatches() {
       let resume = () => {};

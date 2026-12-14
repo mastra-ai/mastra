@@ -4,7 +4,15 @@ import { projectId, resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 
-const keys = { escape: '\x1b', up: '\x1b[A', down: '\x1b[B', ctrlE: '\x05', ctrlS: '\x13', end: '\x1b[F' };
+const keys = {
+  escape: '\x1b',
+  up: '\x1b[A',
+  down: '\x1b[B',
+  ctrlE: '\x05',
+  ctrlS: '\x13',
+  end: '\x1b[F',
+  ctrlR: '\x12',
+};
 const FIELDS = ['Name', 'Description', 'Instructions', 'Model', 'Connections', 'Skills', 'Built-in tools', 'Code mode'];
 
 const apps: TestApp[] = [];
@@ -273,6 +281,70 @@ describe('Agent configuration', () => {
     expect(config.patches()).toEqual([{ agentId: 'support', body: { name: 'Support Desk' } }]);
   });
 
+  it("drops a refused save's snapshot once a refresh reads newer values", async () => {
+    const { app, config } = await openConfig('Support');
+    await press(app, '\r', 'Enter done · Esc cancel');
+    app.stdin.write(' Desk');
+    await press(app, '\r', '1 unsaved change');
+    config.edit('support', { name: 'Helpdesk' });
+    await press(app, keys.ctrlS, 'Review changes');
+    await press(app, 'y', 'Not saved: name changed on the Platform since you loaded it');
+    config.edit('support', { name: 'Service desk' });
+    await press(app, keys.ctrlR, 'Service desk · configuration · 1 unsaved change');
+    // r now reloads; it doesn't put back the older values the refused save saw.
+    await press(app, 'r', 'Reloaded the stored configuration.');
+    expect(frame(app)).toContain('Service desk · configuration · 1 unsaved change');
+    expect(frame(app)).not.toContain('Helpdesk');
+  });
+
+  it('keeps instructions read-only when the Platform returns only their resolution', async () => {
+    const { app, config } = await openConfig('Publisher');
+    await field(app, 'Instructions');
+    await press(app, '\r', 'Esc done (kept in the draft, not saved)');
+    app.stdin.write(' Extra.');
+    await press(app, keys.escape, '1 unsaved change');
+    config.edit('publisher', { resolvedOnly: true });
+    await press(app, 'r', 'Instructions are read-only now: the Platform returned only their resolution');
+    expect(frame(app)).toContain('· read-only');
+    await press(app, keys.ctrlS, 'Review changes');
+    await press(app, 'y', /Not saved: .*stored instructions were not returned/);
+    expect(config.patches()).toEqual([]);
+
+    await press(app, 'u', 'Reverted instructions');
+    await press(app, '\r', 'The Platform returned only the resolved instructions, so they are read-only here.');
+    await field(app, 'Code mode');
+    await press(app, ' ', '1 unsaved change');
+    await press(app, keys.ctrlS, 'Review changes');
+    await press(app, 'y', 'Saved code mode');
+    expect(config.patches()).toEqual([{ agentId: 'publisher', body: { codeMode: true } }]);
+  });
+
+  it('says block instructions became read-only rather than that they changed', async () => {
+    const { app, config } = await openConfig('Support');
+    await field(app, 'Instructions');
+    await press(app, '\r', /Enter edit/);
+    await press(app, ']', '1 unsaved change');
+    await press(app, keys.escape, 'Ctrl+S review & save');
+    config.edit('support', { resolvedOnly: true });
+    await press(app, 'r', 'Instructions are read-only now: the Platform returned only their resolution');
+    expect(frame(app)).not.toContain('changed on the Platform while you were editing');
+  });
+
+  it('says which drafted fields changed on the Platform when a reload replaces the values the draft is checked against', async () => {
+    const { app, config } = await openConfig('Support');
+    await press(app, '\r', 'Enter done · Esc cancel');
+    app.stdin.write(' Desk');
+    await press(app, '\r', '1 unsaved change');
+    config.edit('support', { name: 'Helpdesk' });
+    await press(app, 'r', 'name changed on the Platform while you were editing; your draft is kept');
+    expect(frame(app)).toContain('Helpdesk · configuration · 1 unsaved change');
+
+    // A reload that moves nothing under the draft says only that it reloaded.
+    config.edit('support', { description: 'Changed elsewhere' });
+    await press(app, 'r', 'Reloaded the stored configuration.');
+    expect(config.patches()).toEqual([]);
+  });
+
   it('sends one write however often the save is confirmed while it runs', async () => {
     const { app, config } = await openConfig('Publisher');
     await field(app, 'Code mode');
@@ -287,6 +359,54 @@ describe('Agent configuration', () => {
     expect(config.patches()).toHaveLength(1);
   });
 
+  it('keeps the read-back of a save when a refresh asked during the save answers after it', async () => {
+    const { app, config } = await openConfig('Publisher');
+    await field(app, 'Code mode');
+    // The summary under the selected field: what the screen holds as stored.
+    const codeMode = () => {
+      const lines = frame(app).split('\n');
+      return lines[lines.findIndex(line => line.includes('▸  Code mode')) + 1]?.split('│')[1]?.trim();
+    };
+    const before = codeMode();
+    await press(app, ' ', '1 unsaved change');
+    const resumePatch = config.holdPatches();
+    await press(app, keys.ctrlS, 'Review changes');
+    await press(app, 'y', 'Saving…');
+    await vi.waitFor(() => expect(config.patches()).toHaveLength(1));
+    // A refresh during the save reads the agent before the write lands, and answers last.
+    const read = config.holdReads();
+    app.stdin.write(keys.ctrlR);
+    await read.held;
+    await new Promise(resolve => setTimeout(resolve, 100));
+    read.stop();
+    resumePatch();
+    await press(app, 'Saved code mode', 'Saved code mode');
+    const saved = codeMode();
+    expect(saved).not.toBe(before);
+    read.release();
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(codeMode()).toBe(saved);
+    expect(frame(app)).not.toContain('unsaved change');
+    expect(config.patches()).toHaveLength(1);
+  });
+
+  it('does the refresh asked for during a save once the save fails', async () => {
+    const { app, config } = await openConfig('Publisher');
+    await field(app, 'Code mode');
+    await press(app, ' ', '1 unsaved change');
+    config.failNextPatch(500);
+    const resumePatch = config.holdPatches();
+    await press(app, keys.ctrlS, 'Review changes');
+    await press(app, 'y', 'Saving…');
+    await vi.waitFor(() => expect(config.patches()).toHaveLength(1));
+    config.edit('publisher', { name: 'Publisher two' });
+    app.stdin.write(keys.ctrlR);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    resumePatch();
+    await see(app, () => expect(frame(app)).toContain('Publisher two · configuration · 1 unsaved change'));
+    expect(frame(app)).toContain('Not saved');
+  });
+
   it('reports a rejected save without clearing the draft', async () => {
     const { app, config, sdk } = await openConfig('Publisher');
     await field(app, 'Code mode');
@@ -296,6 +416,13 @@ describe('Agent configuration', () => {
     await press(app, 'y', /Not saved: .*/);
     expect(frame(app)).toContain('1 unsaved change');
     expect((await read(sdk, 'publisher')).codeMode).toBe(false);
+    expect(frame(app)).not.toContain('mastra auth login');
+
+    // A refused credential says how to sign in again rather than looking like a permission refusal.
+    config.failNextPatch(401);
+    await press(app, keys.ctrlS, 'Review changes');
+    await press(app, 'y', 'Run mastra auth login, then restart mastra workstation.');
+    expect(frame(app)).toContain('1 unsaved change');
   });
 
   it('keeps an unsaved draft while returning to the chat, and guards leaving the agent', async () => {

@@ -750,7 +750,7 @@ function tabLine(
     const definition = categories.find(item => item.id === id)!;
     const key = definition.environment ? (environmentId ? `${id}:${environmentId}` : undefined) : id;
     const state = key ? listings.get(key)?.state : undefined;
-    return state?.kind === 'error' || state?.kind === 'denied';
+    return state?.kind === 'error' || state?.kind === 'denied' || state?.kind === 'signed-out';
   };
   const full = categories.map(item => item.label).join('  ');
   if (full.length + 2 > width) {

@@ -180,9 +180,10 @@ export class PlatformOwnedConnections {
    * under this project's connect routes is accepted, and an agent's link always names the agent.
    */
   #launchUrl(raw: string, connectionId: string): string {
+    // Under the API URL's own path, if it has one (e.g. behind a proxy at https://host/platform).
     const base = new URL(`${this.#apiUrl}${this.#mount}/`);
-    const url = raw.startsWith('/connect/') ? new URL(`${this.#mount}${raw}`, base) : new URL(raw, base);
-    const expected = `${this.#mount}/connect/connections/${encodeURIComponent(connectionId)}/launch`;
+    const url = raw.startsWith('/connect/') ? new URL(raw.slice(1), base) : new URL(raw, base);
+    const expected = `${base.pathname}connect/connections/${encodeURIComponent(connectionId)}/launch`;
     if (url.origin !== base.origin || url.pathname !== expected || url.username || url.password) {
       throw new MastraPlatformError('The Platform returned an unexpected launch link', undefined, undefined);
     }

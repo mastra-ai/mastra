@@ -325,7 +325,10 @@ export class ProjectWorkspace extends Screen {
     const contentActive = focused && this.#focus === 'content' && !this.#overlay && !this.env.shell.confirming;
     const domain = domains.find(item => item.id === this.#domain)!;
     const state = this.#environmentState;
-    const environmentContext = state?.kind === 'error' || state?.kind === 'denied' ? ' · environments unavailable' : '';
+    const environmentContext =
+      state?.kind === 'error' || state?.kind === 'denied' || state?.kind === 'signed-out'
+        ? ' · environments unavailable'
+        : '';
 
     let content: string[];
     if (this.#overlay === 'palette' && this.#palette)

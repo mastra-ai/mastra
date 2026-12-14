@@ -15,9 +15,8 @@ import { toStandardSchema } from '@mastra/core/schema';
 import { MastraModelOutput } from '@mastra/core/stream';
 import type { ChunkType, FullOutput } from '@mastra/core/stream';
 import { createTool } from '@mastra/core/tools';
-import { MastraPlatformError } from '../provisioning/index';
 
-import { PlatformAgentConfiguration } from './configuration';
+import { PlatformAgentConfiguration, PlatformAgentReloadError } from './configuration';
 import type { PlatformStoredInstructions } from './configuration';
 import { PlatformAgentConversation } from './conversation';
 
@@ -261,7 +260,7 @@ export class PlatformAgent extends Agent<string> {
    * Instructions given as blocks are stored as blocks; the agent then runs with the instructions
    * the Platform resolves from them, which this reads back. Changing connections, skills, built-in
    * tools, or code mode also reloads the agent's tools. If the update is published but a reload
-   * fails, this throws a `MastraPlatformError` whose `body` is the published agent; call
+   * fails, this throws a `PlatformAgentReloadError` whose `body` is the published agent; call
    * {@link refreshInstructions} or {@link refreshTools} to retry the reload alone. Until then
    * {@link instructionsStale} reports instructions that are behind the saved ones.
    */
@@ -296,22 +295,20 @@ export class PlatformAgent extends Agent<string> {
       });
     }
     if (failed.length === 1 && failed[0]!.startsWith('tools: ')) {
-      throw new MastraPlatformError(
+      throw new PlatformAgentReloadError(
         `Updated agent ${this.id}, but couldn't reload its tools: ${failed[0]!.slice(7)}. Call refreshTools() to retry.`,
-        undefined,
         record,
         { cause: causes[0] },
       );
     }
     if (failed.length) {
-      throw new MastraPlatformError(
+      throw new PlatformAgentReloadError(
         `Updated agent ${this.id}, but couldn't reload its ${failed.join('; ')}. Call ${[
           failed.some(item => item.startsWith('instructions')) && 'refreshInstructions()',
           failed.some(item => item.startsWith('tools')) && 'refreshTools()',
         ]
           .filter(Boolean)
           .join(' and ')} to retry.`,
-        undefined,
         record,
         { cause: causes.length === 1 ? causes[0] : new AggregateError(causes) },
       );

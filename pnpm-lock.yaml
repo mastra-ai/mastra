@@ -237,7 +237,7 @@ overrides:
   strnum@<2.4.2: 2.4.2
   inline-style-parser@<0.2.9: 0.2.9
 
-packageExtensionsChecksum: sha256-Z3L+5CANgT1WIXWxBIPGDiWFSb5Pq9qwd9mO/VYvWxQ=
+packageExtensionsChecksum: sha256-vxyoSfXYOAgwJktwtgvOAiauHf6f2CBc3EplloJjW4E=
 
 patchedDependencies:
   '@changesets/get-dependents-graph@2.1.4': eb65c5cbf43c61ce6dcb0c77fa30d9aebcdffa3a70dee1faefc4cde4125f28fa

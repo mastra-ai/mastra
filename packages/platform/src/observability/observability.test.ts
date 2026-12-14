@@ -324,7 +324,7 @@ describe('project observability region', () => {
     expect(api.requests.map(request => request.path)).toEqual(['/v1/projects/proj-a/environments']);
   });
 
-  it('maps regions the Platform lists outside the EU to us, matching where their spans are stored', async () => {
+  it('places other listed regions in us, as the Platform’s query service does, when no endpoint names them', async () => {
     const { us, project } = await regionalSetup({
       'proj-a': [environment('env-sg', 'production', 'production', 'sin', '2026-01-01T00:00:00.000Z')],
     });
@@ -333,6 +333,23 @@ describe('project observability region', () => {
 
     expect(observability.region).toBe('us');
     expect(observability.endpoint).toBe(us.url);
+  });
+
+  it('queries an endpoint configured for the project’s exact region, as deploys export there', async () => {
+    const apac = await queryService({ 'proj-a': projectA }, ['proj-a']);
+    const { us, project } = await regionalSetup({
+      'proj-a': [environment('env-sg', 'production', 'production', 'sin', '2026-01-01T00:00:00.000Z')],
+    });
+
+    const observability = await project('proj-a', {
+      observabilityEndpoints: { us: us.url, apac: apac.url },
+    }).getObservability();
+    await observability.listTraces();
+
+    expect(observability.region).toBe('apac');
+    expect(observability.endpoint).toBe(apac.url);
+    expect(apac.requests.length).toBeGreaterThan(0);
+    expect(us.requests).toHaveLength(0);
   });
 
   it('refuses an unlisted region instead of guessing, and sends no query', async () => {

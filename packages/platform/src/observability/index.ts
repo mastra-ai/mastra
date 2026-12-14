@@ -6,8 +6,11 @@ import type { PlatformApi, PlatformEnvironment, PlatformEnvironments } from '../
 /** Observability query endpoints by observability region, e.g. `{ us: 'https://…', eu: 'https://…' }`. */
 export type ObservabilityEndpoints = Record<string, string>;
 
-/** Where a project's spans land. Platform maps every region other than EU to `us`. */
-export type ObservabilityRegion = 'us' | 'eu';
+/**
+ * Where a project's spans are queried: `us` or `eu`, as the Platform's query service places projects,
+ * or a region such as `apac` when the endpoint map names one for the project's exact region.
+ */
+export type ObservabilityRegion = string;
 
 export type PlatformObservabilitySetupProblem =
   /** No endpoint map was configured, or it has no endpoint for the project's region. */
@@ -62,8 +65,8 @@ function endpointUrl(region: string, value: unknown): string {
 }
 
 /**
- * Validates an observability endpoint map. Keys are observability regions (`us`, `eu`); values are
- * the query service's base URL, without the `/api` prefix.
+ * Validates an observability endpoint map. Keys are observability regions (`us`, `eu`, or an exact
+ * region such as `apac`); values are the query service's base URL, without the `/api` prefix.
  */
 export function parseObservabilityEndpoints(value: unknown): Record<string, string> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -117,9 +120,18 @@ interface RegionList {
   regions: { code: string; observabilityRegion: string }[];
 }
 
+/**
+ * The project's observability region. Deploys export spans to an endpoint configured for their exact
+ * region when the Platform has one (e.g. `apac`), otherwise to the default; the query service places
+ * every project in `us` or `eu`. So an endpoint configured for the exact region wins, and otherwise
+ * the query service's placement is used. Configure an exact-region endpoint only when the project's
+ * deploys export there; the SDK can't tell. Unlike the query service, a region code the Platform
+ * doesn't list is refused rather than placed in `us`.
+ */
 async function projectRegion(
   api: PlatformApi,
   environments: readonly PlatformEnvironment[],
+  endpoints: Record<string, string>,
   signal: AbortSignal | undefined,
 ): Promise<ObservabilityRegion> {
   const environment = regionEnvironment(environments);
@@ -138,6 +150,7 @@ async function projectRegion(
       code,
     );
   }
+  if (Object.hasOwn(endpoints, observabilityRegion)) return observabilityRegion;
   return observabilityRegion === 'eu' ? 'eu' : 'us';
 }
 
@@ -184,7 +197,7 @@ export async function openObservability(
     }
     environment = { id: selected.id, name: selected.name };
   }
-  const region = await projectRegion(context.api, environments, signal);
+  const region = await projectRegion(context.api, environments, endpoints, signal);
   const endpoint = endpoints[region];
   if (!endpoint) {
     throw new PlatformObservabilitySetupError(

@@ -4,7 +4,7 @@
 
 Added ways to edit a managed agent's stored configuration and to manage accounts owned by a user or an agent.
 
-**Agent configuration**: `agent.configuration` reads what the Platform stores for an agent, including instructions kept as ordered blocks that reference shared prompt blocks, and saves only the fields you changed. A save is refused, naming the fields, when someone changed them on the Platform since you read them. `agent.update({ instructions })` now also accepts blocks; after a save the agent runs the Platform's resolved text, and `agent.refreshInstructions()` reloads it if that read failed.
+**Agent configuration**: `agent.configuration` reads what the Platform stores for an agent, including instructions kept as ordered blocks that reference shared prompt blocks, and saves only the fields you changed. A save is refused, naming the fields, when someone changed them on the Platform since you read them. `agent.update({ instructions })` now also accepts blocks; after a save the agent runs the Platform's resolved text, and `agent.refreshInstructions()` reloads it if that read failed. When an update is published but reloading the agent fails, `agent.update()` throws `PlatformAgentReloadError` so you know not to send it again.
 
 ```ts
 const config = await agent.configuration.read();

@@ -1,0 +1,87 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { MastraPlatform } from '@mastra/platform';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The terminal UI is the edge: capture what the launcher hands it instead of drawing a screen.
+const launched = vi.hoisted(() => ({ options: undefined as undefined | { platform: MastraPlatform } }));
+vi.mock('@mastra/workstation', () => ({
+  launchWorkstation: async (options: { platform: MastraPlatform }) => {
+    launched.options = options;
+  },
+}));
+
+const env = ['HOME', 'MASTRA_PLATFORM_ACCESS_TOKEN', 'MASTRA_API_TOKEN', 'MASTRA_ORG_ID', 'MASTRA_RESOURCE_ID'];
+const saved = Object.fromEntries(env.map(name => [name, process.env[name]]));
+const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
+
+let home: string;
+let server: ReturnType<typeof createServer>;
+let apiUrl: string;
+const orgHeaders: (string | undefined)[] = [];
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), 'workstation-cli-'));
+  await mkdir(join(home, '.mastra'));
+  // A saved login for a different organization than the environment token's.
+  await writeFile(
+    join(home, '.mastra', 'credentials.json'),
+    JSON.stringify({
+      token: 'saved-token',
+      user: { id: 'user_saved', email: 'saved@example.test', firstName: null, lastName: null },
+      organizationId: 'org_saved',
+      currentOrgId: 'org_saved',
+    }),
+  );
+  for (const name of env) delete process.env[name];
+  process.env.HOME = home;
+  process.env.MASTRA_API_TOKEN = 'env-token';
+  process.env.MASTRA_RESOURCE_ID = 'user_env';
+  Object.assign(process.stdin, { isTTY: true });
+  Object.assign(process.stdout, { isTTY: true });
+  orgHeaders.length = 0;
+  server = createServer((req, res) => {
+    orgHeaders.push(req.headers['x-organization-id'] as string | undefined);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ projects: [] }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  apiUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  launched.options = undefined;
+  vi.resetModules();
+});
+
+afterEach(async () => {
+  for (const name of env) {
+    if (saved[name] === undefined) delete process.env[name];
+    else process.env[name] = saved[name];
+  }
+  Object.assign(process.stdin, { isTTY: tty.stdin });
+  Object.assign(process.stdout, { isTTY: tty.stdout });
+  await new Promise(resolve => server.close(resolve));
+  await rm(home, { recursive: true, force: true });
+});
+
+async function launch() {
+  // Imported after HOME is set: the credentials module reads its location when it loads.
+  const { workstationAction } = await import('./workstation.js');
+  await workstationAction({ apiUrl });
+  await launched.options!.platform.projects.list();
+}
+
+// The first import loads the platform SDK from source, which can take several seconds.
+describe('mastra workstation', { timeout: 30_000 }, () => {
+  it("doesn't pair an environment token with the saved login's organization", async () => {
+    await launch();
+    expect(orgHeaders).toEqual([undefined]);
+  });
+
+  it('uses MASTRA_ORG_ID for an environment token', async () => {
+    process.env.MASTRA_ORG_ID = 'org_env';
+    await launch();
+    expect(orgHeaders).toEqual(['org_env']);
+  });
+});

@@ -107,6 +107,8 @@ Use a consistent `serviceName` to filter data from a specific application or dep
 
 To get notified when a value such as an error rate or cost crosses a threshold, [create alerts](/docs/mastra-platform/observability/alerts).
 
+To browse a project's traces, span trees, and logs in a full-screen terminal view, run [`mastra workstation`](/reference/cli/mastra#mastra-workstation) and open **Traces**. From a conversation with a managed agent, `/trace` opens the run's trace. Workstation reads from the project's region and needs that region's query service URL in `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS`. It only reads.
+
 ## Query observability data
 
 Browse hosted traces from the terminal with the Mastra CLI:

@@ -159,6 +159,24 @@ describe('accounts owned by the signed-in user and by agents', () => {
     }
   });
 
+  it('keeps the API URL’s own path in the launch link, as for a Platform behind a path prefix', async () => {
+    const prefixed = new MastraProject({
+      accessToken: USER,
+      projectId: PROJECT_ID,
+      apiUrl: `${platform.url}/gateway`,
+      // The proxy in front of the Platform: strips its prefix before forwarding.
+      fetch: (input, init) => fetch(String(input).replace(`${platform.url}/gateway`, platform.url), init),
+    });
+
+    const launch = await prefixed.getAgentConnections('agent_a').connect('linear');
+
+    const url = new URL(launch.launchUrl);
+    expect(url.pathname).toBe(
+      `/gateway/v1/server/projects/${PROJECT_ID}/connect/connections/${launch.connectionId}/launch`,
+    );
+    expect(url.searchParams.get('agent')).toBe('agent_a');
+  });
+
   it('validates ids before sending anything', async () => {
     expect(() => project().getAgentConnections(' ')).toThrow();
     await expect(project().getUserConnections().disconnect('')).rejects.toThrow();

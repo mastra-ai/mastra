@@ -6,7 +6,7 @@ import { Screen } from './components/screen.js';
 import type { Env } from './components/screen.js';
 import { block, fitLine } from './components/style.js';
 import { TextField } from './components/text-field.js';
-import { accumulate, describeError, emptyConversation, safeText } from './conversation.js';
+import { accumulate, describeError, emptyConversation, safeText, statusOf } from './conversation.js';
 import type { Conversation, Entry } from './conversation.js';
 import {
   approvalPrompt,
@@ -136,7 +136,7 @@ export class Thread extends Screen {
       })().catch(error => {
         if (disposed) return;
         this.#connected = false;
-        this.#notice = `${describeError(error)} · /reconnect to retry`;
+        this.#notice = statusOf(error) === 401 ? describeError(error) : `${describeError(error)} · /reconnect to retry`;
         this.changed();
       });
       return () => {

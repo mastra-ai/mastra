@@ -43,6 +43,8 @@ async function startManagedAgents() {
   ];
   const agents: Record<string, Stored> = {};
   const patches: Array<{ agentId: string; body: Record<string, unknown> }> = [];
+  // Agents whose details omit `storedInstructions`, as the Platform's view does without a stored agent.
+  const unstored = new Set<string>();
   // `detailsAfterPatch` makes that many detail reads fail once the next update lands.
   const failures: { details: number; patch: 0 | 403; detailsAfterPatch: number } = {
     details: 0,
@@ -73,7 +75,7 @@ async function startManagedAgents() {
       name: agent.name,
       ...(agent.description !== undefined && { description: agent.description }),
       instructions: resolve(agent.instructions),
-      storedInstructions: agent.instructions,
+      ...(!unstored.has(id) && { storedInstructions: agent.instructions }),
       provider: agent.model.provider,
       modelId: agent.model.name,
       tools: Object.fromEntries(
@@ -183,6 +185,7 @@ async function startManagedAgents() {
     agents,
     patches,
     failures,
+    unstored,
     promptBlocks,
     heldReads: () => heldReads,
     hold() {
@@ -198,6 +201,7 @@ async function startManagedAgents() {
     seed() {
       for (const key of Object.keys(agents)) delete agents[key];
       patches.length = 0;
+      unstored.clear();
       failures.details = 0;
       failures.patch = 0;
       failures.detailsAfterPatch = 0;
@@ -272,6 +276,23 @@ describe('agent configuration', () => {
     expect(after).toEqual({ ...before, description: 'Billing and invoices' });
     expect(api.agents.billing!.instructions).toEqual(BLOCKS);
     expect(api.agents.billing!.metadata.avatarRevision).toBe(3);
+  });
+
+  it('refuses to save instructions it could only read resolved, so references are never flattened', async () => {
+    api.unstored.add('billing');
+    const agent = await project().getAgent('billing');
+    const before = await agent.configuration.read();
+    expect(before.instructionsReadOnly).toBe(true);
+    expect(before.instructions).toBe(before.resolvedInstructions);
+
+    await expect(agent.configuration.update(before, { instructions: 'Flattened' })).rejects.toThrow(
+      /stored instructions were not returned/,
+    );
+    expect(api.patches).toEqual([]);
+    expect(api.agents.billing!.instructions).toEqual(BLOCKS);
+
+    await agent.configuration.update(before, { description: 'Still editable' });
+    expect(api.patches).toEqual([{ agentId: 'billing', body: { description: 'Still editable' } }]);
   });
 
   it('edits and reorders blocks without flattening references, and runs with the resolved text', async () => {

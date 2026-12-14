@@ -1,5 +1,6 @@
+import { MastraPlatformError } from '@mastra/platform';
 import { describe, expect, it } from 'vitest';
-import { messageText, redactText, safeText } from './conversation.js';
+import { describeError, messageText, redactText, safeText, SIGN_IN_AGAIN } from './conversation.js';
 
 describe('Terminal conversation text', () => {
   it('removes screen, title, hyperlink, and control commands from remote text', () => {
@@ -39,5 +40,15 @@ describe('Terminal conversation text', () => {
     expect(
       messageText([{ type: 'data-user-message', data: { contents: [{ type: 'text', text: 'Queued message' }] } }]),
     ).toBe('Queued message');
+  });
+
+  it('says how to sign in again for a refused credential, also when it caused a later failure', () => {
+    const refused = new MastraPlatformError('GET /agents/support failed (401): Unauthorized', 401, undefined);
+    const readBack = new MastraPlatformError('Saved agent support, but reading it back failed', undefined, undefined, {
+      cause: refused,
+    });
+    expect(describeError(refused)).toContain(SIGN_IN_AGAIN);
+    expect(describeError(readBack)).toContain(SIGN_IN_AGAIN);
+    expect(describeError(new MastraPlatformError('Forbidden', 403, undefined))).not.toContain(SIGN_IN_AGAIN);
   });
 });

@@ -62,7 +62,14 @@ function storedValue(config: PlatformAgentStoredConfig, field: Field): unknown {
   return config[field];
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** JSON with object keys sorted, so equal values compare equal whatever order the Platform sends keys in. */
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, item: unknown) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : item,
+  );
+const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 
 function blockKind(block: Block): string {
   if (!isKnownInstructionBlock(block)) return `${safeText(block.type)} (kept as stored)`;
@@ -97,6 +104,9 @@ export class AgentConfig extends Screen {
   #warning = '';
   #conflict?: PlatformAgentStoredConfig;
   #reloads = 0;
+  #saves = 0;
+  /** A refresh asked for while a save ran; its read was dropped, so a save that fails reloads instead. */
+  #refreshDuringSave = false;
   #models: Catalog<PlatformAgentModelChoice[]> = {};
   #tools: Catalog<PlatformBuiltinToolGroup[]> = {};
   #connections: Catalog<{ id: string; integrationId: string; status: string; label?: string }[]> = {};
@@ -128,17 +138,40 @@ export class AgentConfig extends Screen {
     );
     this.effect('config', [this.refreshes, this.#reloads], () => {
       const controller = new AbortController();
+      // A save reads the configuration back; a read started before it must not replace that.
+      const saves = this.#saves;
+      const startedSaving = this.#mode.kind === 'saving';
+      if (startedSaving) this.#refreshDuringSave = true;
+      const outdated = () =>
+        controller.signal.aborted || startedSaving || this.#saves !== saves || this.#mode.kind === 'saving';
       void this.agent.configuration
         .read({ signal: controller.signal })
         .then(config => {
-          if (controller.signal.aborted) return;
+          if (outdated()) return;
+          const previous = this.#config;
+          const moved = previous
+            ? (Object.keys(this.#draft) as Field[]).filter(
+                field => !same(storedValue(previous, field), storedValue(config, field)),
+              )
+            : [];
           this.#config = config;
+          // These values are newer than any snapshot a refused save kept.
+          this.#conflict = undefined;
           this.#state = { kind: 'empty', message: '' };
           this.#prune();
+          // The draft is now checked against these values, so say which drafted fields moved under it.
+          const kept = moved.filter(field => field in this.#draft);
+          // Instructions that became read-only can't be saved at all, which matters more than having moved.
+          if (config.instructionsReadOnly && 'instructions' in this.#draft)
+            this.#notice =
+              'Instructions are read-only now: the Platform returned only their resolution. u reverts them.';
+          else if (kept.length)
+            this.#notice = `${kept.map(label).join(', ')} changed on the Platform while you were editing; your draft is kept. Review it before saving.`;
+          else if (this.#notice === RELOADING) this.#notice = 'Reloaded the stored configuration.';
           this.changed();
         })
         .catch(error => {
-          if (controller.signal.aborted) return;
+          if (outdated()) return;
           if (this.#config) this.#notice = `Stale: reloading failed · ${describeError(error)}`;
           else this.#state = errorState(error);
           this.changed();
@@ -386,7 +419,7 @@ export class AgentConfig extends Screen {
       this.#notice = 'Loaded the Platform’s values; your draft is kept on top. Review it before saving again.';
     } else if (data === 'r') {
       this.#reloads++;
-      this.#notice = 'Reloading the stored configuration…';
+      this.#notice = RELOADING;
     } else return false;
     if (!isKey(data, 'pageDown') && !isKey(data, 'pageUp') && (isKey(data, 'up') || isKey(data, 'down')))
       this.#scroll = 0;
@@ -415,6 +448,8 @@ export class AgentConfig extends Screen {
       const area = new TextArea({ placeholder: 'Describe the agent' });
       area.value = this.#value('description') ?? '';
       this.#mode = { kind: 'text', field: 'description', area };
+    } else if (field === 'instructions' && this.#config!.instructionsReadOnly) {
+      this.#notice = 'The Platform returned only the resolved instructions, so they are read-only here.';
     } else if (field === 'instructions') {
       const instructions = this.#value('instructions') as PlatformStoredInstructions;
       if (typeof instructions === 'string') {
@@ -512,6 +547,8 @@ export class AgentConfig extends Screen {
   async #save() {
     const baseline = this.#config!;
     const draft = this.#draft;
+    this.#saves++;
+    this.#refreshDuringSave = false;
     this.#mode = { kind: 'saving' };
     this.#notice = 'Saving…';
     this.#warning = '';
@@ -537,7 +574,10 @@ export class AgentConfig extends Screen {
         this.#notice = 'Saved. r reloads the configuration.';
         this.handlers.onSaved();
       } else this.#notice = `Not saved: ${describeError(error)}`;
+      // The save read nothing back, so do the refresh that was asked for while it ran.
+      if (this.#refreshDuringSave && !(error instanceof PlatformAgentConfigConflictError)) this.#reloads++;
     } finally {
+      this.#refreshDuringSave = false;
       if (!this.disposed) {
         this.#mode = { kind: 'fields' };
         this.changed();
@@ -556,7 +596,8 @@ export class AgentConfig extends Screen {
         return safeText((this.#value('description') ?? '').split('\n')[0] || '(none)');
       case 'instructions': {
         const value = this.#value('instructions') as PlatformStoredInstructions;
-        return typeof value === 'string' ? `text · ${value.split('\n').length} lines` : `${value.length} blocks`;
+        const shape = typeof value === 'string' ? `text · ${value.split('\n').length} lines` : `${value.length} blocks`;
+        return config.instructionsReadOnly ? `${shape} · read-only` : shape;
       }
       case 'model':
         return safeText(this.#value('model') ?? 'Platform default');
@@ -807,6 +848,8 @@ export class AgentConfig extends Screen {
     return lines;
   }
 }
+
+const RELOADING = 'Reloading the stored configuration…';
 
 function label(field: Field): string {
   return FIELDS.find(item => item.id === field)?.label.toLowerCase() ?? field;

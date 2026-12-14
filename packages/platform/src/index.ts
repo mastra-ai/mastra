@@ -70,6 +70,7 @@ export {
   isKnownInstructionBlock,
   PlatformAgentConfigConflictError,
   PlatformAgentConfiguration,
+  PlatformAgentReloadError,
 } from './agents/configuration';
 export type {
   PlatformAgentConfigChanges,
