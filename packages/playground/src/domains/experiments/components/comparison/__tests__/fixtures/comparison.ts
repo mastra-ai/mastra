@@ -162,7 +162,7 @@ export const usageBreakdownByExperimentId: Record<string, MetricBreakdownRespons
   },
 };
 
-/** Raw score rows as `GET /api/scores/run/:experimentId` returns them (`entityId` = dataset item id). */
+/** Raw score rows as `GET /api/experiments/:experimentId/scores` returns them (`entityId` = dataset item id). */
 const makeScoreRow = (
   runId: string,
   entityId: string,

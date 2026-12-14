@@ -101,7 +101,7 @@ export function buildScoreEvent(args: {
   return {
     type: 'score',
     score: {
-      scoreId: generateSignalId(),
+      scoreId: score.scoreId ?? generateSignalId(),
       timestamp: new Date(),
       traceId,
       spanId,

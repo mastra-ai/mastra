@@ -11,6 +11,12 @@ import type { EntityType } from './tracing';
  * Used by evaluator/scorer flows to attach score data to a recorded span or trace.
  */
 export interface ScoreInput {
+  /**
+   * Id for the score event. Generated when omitted. Pass a deterministic id so a retried
+   * submission of the same score replaces it instead of adding a duplicate.
+   */
+  scoreId?: string;
+
   /** Identifier of the scorer (e.g., "relevance", "accuracy", "toxicity") */
   scorerId: string;
 

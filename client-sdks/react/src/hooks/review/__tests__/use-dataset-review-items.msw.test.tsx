@@ -36,7 +36,7 @@ const makeWrapper = () => {
 };
 
 beforeEach(() => {
-  server.use(http.get(`${BASE_URL}/api/scores/run/:experimentId`, () => HttpResponse.json(scoresResponse([]))));
+  server.use(http.get(`${BASE_URL}/api/experiments/:experimentId/scores`, () => HttpResponse.json(scoresResponse([]))));
 });
 
 afterEach(() => {
@@ -202,7 +202,7 @@ describe('useReviewItems', () => {
 
     it('shows each review item the scores of its dataset item', async () => {
       setupHandlers();
-      server.use(http.get(`${BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () => HttpResponse.json(itemScores)));
+      server.use(http.get(`${BASE_URL}/api/experiments/${EXPERIMENT_ID}/scores`, () => HttpResponse.json(itemScores)));
 
       const { result } = renderHook(() => useReviewItems({ experimentId: EXPERIMENT_ID }), { wrapper: makeWrapper() });
 
@@ -212,7 +212,7 @@ describe('useReviewItems', () => {
 
     it('shows the scores on the pages of the review queue too', async () => {
       servePagedResults({ [EXPERIMENT_ID]: manyResults(2, [0, 1]) });
-      server.use(http.get(`${BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () => HttpResponse.json(itemScores)));
+      server.use(http.get(`${BASE_URL}/api/experiments/${EXPERIMENT_ID}/scores`, () => HttpResponse.json(itemScores)));
 
       const { result } = renderHook(() => useInfiniteReviewItems({ experiments: [experiment] }), {
         wrapper: makeWrapper(),

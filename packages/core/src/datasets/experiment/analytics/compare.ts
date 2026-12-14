@@ -8,6 +8,7 @@
 import type { ScoreRowData } from '../../../evals/types';
 import type { Mastra } from '../../../mastra';
 import { computeScorerStats, isRegression } from './aggregate';
+import { listExperimentScores } from './scores';
 import type {
   CompareExperimentsConfig,
   ComparisonResult,
@@ -62,13 +63,16 @@ export async function compareExperiments(mastra: Mastra, config: CompareExperime
     throw new Error('Storage not configured. Configure storage in Mastra instance.');
   }
 
-  const experimentsStore = await storage.getStore('experiments');
-  const scoresStore = await storage.getStore('scores');
+  const [experimentsStore, scoresStore, observabilityStore] = await Promise.all([
+    storage.getStore('experiments'),
+    storage.getStore('scores'),
+    storage.getStore('observability'),
+  ]);
 
   if (!experimentsStore) {
     throw new Error('ExperimentsStorage not configured.');
   }
-  if (!scoresStore) {
+  if (!scoresStore && !observabilityStore) {
     throw new Error('ScoresStorage not configured.');
   }
 
@@ -100,9 +104,10 @@ export async function compareExperiments(mastra: Mastra, config: CompareExperime
   ]);
 
   // 5. Load scores for both experiments
+  // Scores store and observability store, so scores that only reached observability count too.
   const [scoresA, scoresB] = await Promise.all([
-    scoresStore.listScoresByRunId({ runId: experimentIdA, pagination: { page: 0, perPage: false } }),
-    scoresStore.listScoresByRunId({ runId: experimentIdB, pagination: { page: 0, perPage: false } }),
+    listExperimentScores(mastra, experimentIdA),
+    listExperimentScores(mastra, experimentIdB),
   ]);
 
   // 6. Handle empty experiments
@@ -127,8 +132,8 @@ export async function compareExperiments(mastra: Mastra, config: CompareExperime
   }
 
   // 8. Group scores by scorer and item
-  const scoresMapA = groupScoresByScorerAndItem(scoresA.scores);
-  const scoresMapB = groupScoresByScorerAndItem(scoresB.scores);
+  const scoresMapA = groupScoresByScorerAndItem(scoresA);
+  const scoresMapB = groupScoresByScorerAndItem(scoresB);
 
   // 9. Find all unique scorers
   const allScorerIds = new Set([...scoresMapA.keys(), ...scoresMapB.keys()]);

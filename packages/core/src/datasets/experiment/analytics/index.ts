@@ -7,3 +7,4 @@
 export * from './types';
 export * from './aggregate';
 export * from './compare';
+export * from './scores';

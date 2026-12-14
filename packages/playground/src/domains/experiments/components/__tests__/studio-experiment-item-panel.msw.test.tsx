@@ -34,7 +34,7 @@ const patchCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
 beforeEach(() => {
   patchCalls.length = 0;
   server.use(
-    http.get(`${TEST_BASE_URL}/api/scores/run/:experimentId`, () =>
+    http.get(`${TEST_BASE_URL}/api/experiments/:experimentId/scores`, () =>
       HttpResponse.json({ scores: [], pagination: { total: 0, page: 0, perPage: 100, hasMore: false } }),
     ),
     http.patch(

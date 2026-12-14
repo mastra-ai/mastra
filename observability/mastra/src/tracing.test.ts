@@ -3483,5 +3483,19 @@ describe('Tracing', () => {
       expect(event.score.scorerName).toBe('Accuracy Scorer');
       expect(event.score.targetEntityType).toBe('agent');
     });
+
+    it('keeps a caller-supplied scoreId and generates one otherwise', async () => {
+      const { buildScoreEvent } = await import('./recorded');
+      const given = buildScoreEvent({
+        traceId: 'trace-1',
+        score: { scoreId: 'expscore:e:i:0:s', scorerId: 's', score: 1 },
+      });
+      const first = buildScoreEvent({ traceId: 'trace-1', score: { scorerId: 's', score: 1 } });
+      const second = buildScoreEvent({ traceId: 'trace-1', score: { scorerId: 's', score: 1 } });
+
+      expect(given.score.scoreId).toBe('expscore:e:i:0:s');
+      expect(first.score.scoreId).toEqual(expect.any(String));
+      expect(first.score.scoreId).not.toBe(second.score.scoreId);
+    });
   });
 });

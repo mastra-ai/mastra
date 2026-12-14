@@ -13,6 +13,7 @@ import {
   LIST_ALL_EXPERIMENTS_ROUTE,
   EXPERIMENT_REVIEW_SUMMARY_ROUTE,
   GET_ANY_EXPERIMENT_ROUTE,
+  LIST_EXPERIMENT_SCORES_ROUTE,
   DELETE_ANY_EXPERIMENT_ROUTE,
   LIST_EXPERIMENTS_ROUTE,
   TRIGGER_EXPERIMENT_ROUTE,
@@ -63,6 +64,7 @@ export const DATASETS_ROUTES = [
   // Cross-dataset experiment get/delete (covers experiments orphaned by dataset deletion)
   // MUST come after the review summary so /experiments/review-summary is not matched as :experimentId
   GET_ANY_EXPERIMENT_ROUTE,
+  LIST_EXPERIMENT_SCORES_ROUTE,
   DELETE_ANY_EXPERIMENT_ROUTE,
   // Experiment operations (dataset-scoped)
   LIST_EXPERIMENTS_ROUTE,

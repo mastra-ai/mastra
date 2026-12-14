@@ -22101,6 +22101,36 @@ export interface GetExperimentsExperimentId_RouteContract {
 }
 
 // ============================================================================
+// Route: GET /experiments/:experimentId/scores
+// ============================================================================
+export type GetExperimentsExperimentIdScores_PathParams = GetExperimentsExperimentId_PathParams;
+
+export type GetExperimentsExperimentIdScores_QueryParams = GetScoresRunRunId_QueryParams;
+
+export type GetExperimentsExperimentIdScores_Response = GetScoresRunRunId_Response;
+
+export type GetExperimentsExperimentIdScores_Request = Simplify<
+  (GetExperimentsExperimentIdScores_PathParams extends never
+    ? {}
+    : { params: GetExperimentsExperimentIdScores_PathParams }) &
+    (GetExperimentsExperimentIdScores_QueryParams extends never
+      ? {}
+      : {} extends GetExperimentsExperimentIdScores_QueryParams
+        ? { query?: GetExperimentsExperimentIdScores_QueryParams }
+        : { query: GetExperimentsExperimentIdScores_QueryParams }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface GetExperimentsExperimentIdScores_RouteContract {
+  pathParams: GetExperimentsExperimentIdScores_PathParams;
+  queryParams: GetExperimentsExperimentIdScores_QueryParams;
+  body: never;
+  request: GetExperimentsExperimentIdScores_Request;
+  response: GetExperimentsExperimentIdScores_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
 // Route: DELETE /experiments/:experimentId
 // ============================================================================
 export type DeleteExperimentsExperimentId_PathParams = GetExperimentsExperimentId_PathParams;
@@ -26389,6 +26419,7 @@ export interface RouteTypes {
   'GET /experiments': GetExperiments_RouteContract;
   'GET /experiments/review-summary': GetExperimentsReviewSummary_RouteContract;
   'GET /experiments/:experimentId': GetExperimentsExperimentId_RouteContract;
+  'GET /experiments/:experimentId/scores': GetExperimentsExperimentIdScores_RouteContract;
   'DELETE /experiments/:experimentId': DeleteExperimentsExperimentId_RouteContract;
   'GET /datasets/:datasetId/experiments': GetDatasetsDatasetIdExperiments_RouteContract;
   'POST /datasets/:datasetId/experiments': PostDatasetsDatasetIdExperiments_RouteContract;
@@ -26976,6 +27007,9 @@ export interface Client {
   '/experiments/:experimentId': {
     DELETE: DeleteExperimentsExperimentId_RouteContract;
     GET: GetExperimentsExperimentId_RouteContract;
+  };
+  '/experiments/:experimentId/scores': {
+    GET: GetExperimentsExperimentIdScores_RouteContract;
   };
   '/experiments/review-summary': {
     GET: GetExperimentsReviewSummary_RouteContract;

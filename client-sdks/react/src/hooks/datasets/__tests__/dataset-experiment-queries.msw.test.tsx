@@ -12,6 +12,7 @@ import {
   useAllDatasetExperimentResultsQueries,
   useDatasetExperiment,
   useDatasetExperimentsQueries,
+  useScoresByExperimentId,
   useScoresByExperimentIdsQueries,
 } from '../use-dataset-experiments';
 import { useDatasetItemVersions } from '../use-dataset-item-versions';
@@ -27,7 +28,7 @@ type CompareExperimentsResponse = Awaited<ReturnType<MastraClient['compareExperi
 type TraceLightResponse = Awaited<ReturnType<MastraClient['getTraceLight']>>;
 type DatasetExperimentResponse = Awaited<ReturnType<MastraClient['getDatasetExperiment']>>;
 type ExperimentResultsResponse = Awaited<ReturnType<MastraClient['listDatasetExperimentResults']>>;
-type ScoresResponse = Awaited<ReturnType<MastraClient['listScoresByRunId']>>;
+type ScoresResponse = Awaited<ReturnType<MastraClient['listExperimentScores']>>;
 
 const NOW = '2026-09-01T00:00:00.000Z';
 
@@ -407,11 +408,81 @@ describe('useAllDatasetExperimentResultsQueries', () => {
   });
 });
 
+describe('useScoresByExperimentId', () => {
+  describe('when the experiment scores span several pages', () => {
+    it('reads every page of the experiment scores endpoint and groups rows by item id', async () => {
+      const pages: number[] = [];
+      server.use(
+        http.get('*/api/experiments/exp-a/scores', ({ request }) => {
+          const url = new URL(request.url);
+          const page = Number(url.searchParams.get('page'));
+          pages.push(page);
+          expect(url.searchParams.get('perPage')).toBe('100');
+          const response: ScoresResponse = {
+            scores: [scoreRow('exp-a', page === 0 ? 'item-1' : 'item-2')],
+            pagination: { total: 2, page, perPage: 100, hasMore: page === 0 },
+          };
+          return HttpResponse.json(response);
+        }),
+      );
+
+      const { wrapper } = makeWrapper();
+      const { result } = renderHook(() => useScoresByExperimentId({ experimentId: 'exp-a' }), { wrapper });
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(pages).toEqual([0, 1]);
+      expect(Object.keys(result.current.data ?? {})).toEqual(['item-1', 'item-2']);
+    });
+  });
+
+  describe('when the server predates the experiment scores endpoint', () => {
+    it('falls back to the scores-by-run endpoint for every page', async () => {
+      const legacyPages: number[] = [];
+      server.use(
+        http.get('*/api/experiments/exp-a/scores', () => HttpResponse.json({ error: 'Not Found' }, { status: 404 })),
+        http.get('*/api/scores/run/exp-a', ({ request }) => {
+          const page = Number(new URL(request.url).searchParams.get('page'));
+          legacyPages.push(page);
+          const response: ScoresResponse = {
+            scores: [scoreRow('exp-a', page === 0 ? 'item-1' : 'item-2')],
+            pagination: { total: 2, page, perPage: 100, hasMore: page === 0 },
+          };
+          return HttpResponse.json(response);
+        }),
+      );
+
+      const { wrapper } = makeWrapper();
+      const { result } = renderHook(() => useScoresByExperimentId({ experimentId: 'exp-a' }), { wrapper });
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(legacyPages).toEqual([0, 1]);
+      expect(Object.keys(result.current.data ?? {})).toEqual(['item-1', 'item-2']);
+    });
+
+    it('does not fall back when the endpoint fails for another reason', async () => {
+      let legacyCalls = 0;
+      server.use(
+        http.get('*/api/experiments/exp-a/scores', () => HttpResponse.json({ error: 'boom' }, { status: 500 })),
+        http.get('*/api/scores/run/exp-a', () => {
+          legacyCalls++;
+          return HttpResponse.json({ scores: [], pagination: { total: 0, page: 0, perPage: 100, hasMore: false } });
+        }),
+      );
+
+      const { wrapper } = makeWrapper();
+      const { result } = renderHook(() => useScoresByExperimentId({ experimentId: 'exp-a' }), { wrapper });
+
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(legacyCalls).toBe(0);
+    });
+  });
+});
+
 describe('useScoresByExperimentIdsQueries', () => {
   describe('when given several experiments', () => {
     it('groups each experiment scores by dataset item id', async () => {
       server.use(
-        http.get('*/api/scores/run/:runId', ({ params }) => {
+        http.get('*/api/experiments/:runId/scores', ({ params }) => {
           const runId = String(params.runId);
           const response: ScoresResponse = {
             scores: [scoreRow(runId, 'item-1')],

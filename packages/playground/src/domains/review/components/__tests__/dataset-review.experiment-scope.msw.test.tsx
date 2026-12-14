@@ -258,7 +258,7 @@ describe('DatasetReview with an open agent result', () => {
             pagination: { total: 1, page: 0, perPage: 100, hasMore: false },
           }),
         ),
-        http.get('*/api/scores/run/:experimentId', () => HttpResponse.json(emptyScoresResponse)),
+        http.get('*/api/experiments/:experimentId/scores', () => HttpResponse.json(emptyScoresResponse)),
         http.get('*/api/scores/scorers', () => HttpResponse.json(noScorers)),
         http.get('*/api/observability/capabilities', () => HttpResponse.json(metricsUnavailableCapabilities)),
       );

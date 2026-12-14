@@ -42,7 +42,7 @@ beforeEach(() => {
     http.get(`${TEST_BASE_URL}/api/datasets/:datasetId/experiments/:experimentId/results`, () =>
       HttpResponse.json(emptyResults),
     ),
-    http.get(`${TEST_BASE_URL}/api/scores/run/:experimentId`, () => HttpResponse.json(emptyScores)),
+    http.get(`${TEST_BASE_URL}/api/experiments/:experimentId/scores`, () => HttpResponse.json(emptyScores)),
     // The comparison's trace drawer stays mounted (closed) and loads the scorer registry.
     http.get(`${TEST_BASE_URL}/api/scores/scorers`, () => HttpResponse.json(noScorers)),
     // Metrics off: per-item usage is covered by the comparison layout test.
@@ -269,7 +269,7 @@ describe('CompareExperimentsPage query loading', () => {
           requested.add(`results:${params.experimentId}`);
           return HttpResponse.json(emptyResults);
         }),
-        http.get(`${TEST_BASE_URL}/api/scores/run/:experimentId`, ({ params }) => {
+        http.get(`${TEST_BASE_URL}/api/experiments/:experimentId/scores`, ({ params }) => {
           requested.add(`scores:${params.experimentId}`);
           return HttpResponse.json(emptyScores);
         }),
