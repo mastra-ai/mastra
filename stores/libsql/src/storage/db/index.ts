@@ -364,6 +364,30 @@ export class LibSQLDB {
   }
 
   /**
+   * `insertOnly`, except that a row with the same `conflictColumns` values is left alone instead
+   * of failing the insert. Reports whether a row was written. The columns need a primary key or
+   * unique index; without one SQLite rejects the statement.
+   */
+  public insertIfAbsent(args: {
+    tableName: TABLE_NAMES;
+    record: Record<string, any>;
+    conflictColumns: string[];
+  }): Promise<boolean> {
+    return this.executeWriteOperationWithRetry(async () => {
+      const filteredRecord = await this.filterRecordToKnownColumns(args.tableName, args.record);
+      if (Object.keys(filteredRecord).length === 0) return false;
+      const statement = prepareStatement({ tableName: args.tableName, record: filteredRecord });
+      if (!statement.sql.startsWith('INSERT OR REPLACE')) {
+        throw new Error(`Unexpected insert statement generated for table ${args.tableName}`);
+      }
+      const conflictList = args.conflictColumns.map(column => `"${column}"`).join(', ');
+      statement.sql = `${statement.sql.replace('INSERT OR REPLACE', 'INSERT')} ON CONFLICT(${conflictList}) DO NOTHING`;
+      const result = await withClientWriteLock(this.client, () => this.client.execute(statement));
+      return result.rowsAffected > 0;
+    }, `insert if absent into table ${args.tableName}`);
+  }
+
+  /**
    * Internal update implementation without retry logic.
    */
   private async doUpdate({

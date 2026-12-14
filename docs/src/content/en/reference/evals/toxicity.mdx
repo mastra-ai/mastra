@@ -143,7 +143,7 @@ import { runEvals } from '@mastra/core/evals'
 import { createToxicityScorer } from '@mastra/evals/scorers/prebuilt'
 import { myAgent } from './agent'
 
-const scorer = createToxicityScorer({ model: '__GATEWAY_OPENAI_MODEL__' })
+const scorer = createToxicityScorer({ model: '__ROUTER_OPENAI_MODEL__' })
 
 const result = await runEvals({
   data: [

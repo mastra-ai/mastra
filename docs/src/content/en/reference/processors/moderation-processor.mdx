@@ -173,7 +173,7 @@ export const agent = new Agent({
   id: 'moderated-agent',
   name: 'moderated-agent',
   instructions: 'You are a helpful assistant',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [
     new ModerationProcessor({
       model: 'openrouter/openai/gpt-oss-safeguard-20b',
@@ -201,7 +201,7 @@ export const agent = new Agent({
   id: 'output-moderated-agent',
   name: 'output-moderated-agent',
   instructions: 'You are a helpful assistant',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   outputProcessors: [
     // Batch stream parts first to reduce LLM calls
     new BatchPartsProcessor({

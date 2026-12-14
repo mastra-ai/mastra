@@ -31,12 +31,14 @@ import {
   validateStepInput,
   validateStepStateData,
   applyStateDelta,
+  toPortableStateDelta,
   createDeprecationProxy,
   omitPriorSuspensionFields,
   runCountDeprecationMessage,
   validateStepSuspendData,
   defineStateAccessors,
 } from '../utils';
+import type { PortableStateDelta } from '../utils';
 import { keepsRunLogsInProcess } from './setup-warning';
 import { currentStorageVersion } from './workflow-event-processor/storage-scope';
 
@@ -355,7 +357,9 @@ export class StepExecutor extends MastraBase {
                       if (value === undefined) written[key] = undefined;
                       else if (Object.prototype.hasOwnProperty.call(stateData, key)) written[key] = stateData[key];
                     }
-                    stateUpdate = { ...(stateUpdate ?? params.state), ...written };
+                    // The view drops deleted keys; the delta keeps them as `undefined` so branch merges delete them too.
+                    stateUpdate = { ...(stateUpdate ?? params.state) };
+                    applyStateDelta(stateUpdate, written);
                     stateDelta = { ...stateDelta, ...written };
                   },
                   retryCount,
@@ -452,7 +456,7 @@ export class StepExecutor extends MastraBase {
       const baseStepInfo = omitPriorSuspensionFields(stepInfo) as typeof stepInfo;
       let finalResult: StepResult<any, any, any, any> & {
         __state?: Record<string, any>;
-        __stateDelta?: Record<string, any>;
+        __stateDelta?: PortableStateDelta;
       };
       if (suspended) {
         finalResult = {
@@ -492,7 +496,7 @@ export class StepExecutor extends MastraBase {
       }
 
       if (stateDelta) {
-        finalResult.__stateDelta = stateDelta;
+        finalResult.__stateDelta = toPortableStateDelta(stateDelta);
       }
 
       completeWorkflowSpan(workflowStepSpan, {

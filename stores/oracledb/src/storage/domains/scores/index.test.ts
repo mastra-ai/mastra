@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ScoresOracle } from '.';
+import { ScoresOracle } from './index';
 
 function createScoresOracle(): ScoresOracle {
   return new ScoresOracle({ poolManager: {} as any });

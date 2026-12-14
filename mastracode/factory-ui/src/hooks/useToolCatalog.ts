@@ -23,7 +23,8 @@ export function useToolCatalogQuery() {
 export function useToolCatalogState(): ToolCatalogState {
   const { status, data, refetch } = useToolCatalogQuery();
   const connect = useConnectToolsQuery();
-  const hasConnectTools = data?.tools.some(tool => tool.group === 'connect') ?? false;
+  // Custom tools can be a connection's tools too, so they wait for the connections to be grouped.
+  const hasConnectTools = data?.tools.some(tool => tool.group === 'connect' || tool.group === 'custom') ?? false;
   const connections = useMemo(
     (): CatalogConnection[] | undefined =>
       connect.data?.connections

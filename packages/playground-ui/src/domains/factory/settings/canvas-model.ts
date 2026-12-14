@@ -5,7 +5,7 @@ import type {
   IntakeSkippedResponse,
   IntakeTestResponse,
 } from '@mastra/client-js';
-import type { BoardParts, StoredPhaseInfo, RuleEvent } from '..';
+import type { BoardParts, StoredPhaseInfo, RuleEvent } from '../index';
 import {
   boardFlow,
   arrivalFallback,
@@ -22,7 +22,7 @@ import {
   DEFAULT_SESSION,
   exitToolOutcome,
   nextPhasesOf,
-} from '..';
+} from '../index';
 
 export type RuleSkips = IntakeSkippedResponse['skipped'][number];
 export type BoardFlowParts = BoardParts;

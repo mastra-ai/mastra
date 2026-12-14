@@ -1376,6 +1376,18 @@ https://mastra.ai/en/docs/memory/overview`,
     return thread ? [{ id: thread.id, resourceId: thread.resourceId }] : [];
   }
 
+  /**
+   * @internal Lists threads like `listThreads` and reports which listed threads carry branch lineage,
+   * so transports can skip ancestry authorization for ordinary threads. `branchedThreadIds` is
+   * undefined when the implementation cannot tell, and every listed thread must then be treated as branched.
+   */
+  protected async __mastraListThreadsWithBranchState(
+    args: StorageListThreadsInput,
+  ): Promise<StorageListThreadsOutput & { branchedThreadIds?: string[] }> {
+    const result = await this.listThreads(args);
+    return { ...result, branchedThreadIds: this.supportsThreadBranching ? undefined : [] };
+  }
+
   /** @internal Trusted transport hook for authorizing a generated destination before branch persistence. */
   protected __mastraBranchThreadWithGeneratedId(
     _input: BranchThreadInput & { generatedThreadId: string },

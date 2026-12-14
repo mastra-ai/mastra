@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, forwardRef } from 'react';
-import { getIsLinkActive, Sidebar, SidebarProvider, useSidebar } from '.';
-import type { SidebarProviderProps, SidebarSection } from '.';
+import { getIsLinkActive, Sidebar, SidebarProvider, useSidebar } from './index';
+import type { SidebarProviderProps, SidebarSection } from './index';
 import { Avatar } from '@/ds/components/Avatar';
 import { Badge } from '@/ds/components/Badge';
 import {

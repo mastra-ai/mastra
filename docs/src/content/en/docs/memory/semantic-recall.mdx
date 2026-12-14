@@ -78,7 +78,7 @@ Semantic recall is disabled by default. To enable it, set `semanticRecall: true`
       id: 'support-agent',
       name: 'SupportAgent',
       instructions: 'You are a helpful support agent.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       memory: new Memory({
         storage: new LibSQLStore({
           id: 'agent-storage',
@@ -88,7 +88,7 @@ Semantic recall is disabled by default. To enable it, set `semanticRecall: true`
           id: 'agent-vector',
           url: 'file:./local.db',
         }),
-        embedder: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+        embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
         options: {
           semanticRecall: true,
         },
@@ -108,7 +108,7 @@ Semantic recall is disabled by default. To enable it, set `semanticRecall: true`
       id: 'support-agent',
       name: 'SupportAgent',
       instructions: 'You are a helpful support agent.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       memory: new Memory({
         storage: new MongoDBStore({
           id: 'agent-storage',
@@ -120,7 +120,7 @@ Semantic recall is disabled by default. To enable it, set `semanticRecall: true`
           uri: process.env.MONGODB_URI,
           dbName: process.env.MONGODB_DB_NAME,
         }),
-        embedder: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+        embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
         options: {
           semanticRecall: true,
         },
@@ -309,7 +309,7 @@ const agent = new Agent({
 })
 ```
 
-The default is 16,384 characters, about 4,096 tokens of English text, which fits `openai/text-embedding-3-small` and its 8,191-token limit. The limit is in characters because each embedding provider uses its own tokenizer. Chinese, Japanese, and Korean text, and code, use more tokens per character than English, so lower `maxChunkChars` when that kind of text makes up most of your messages.
+The default is 16,384 characters, about 4,096 tokens of English text, which fits `__ROUTER_OPENAI_EMBEDDING_MODEL__` and its 8,191-token limit. The limit is in characters because each embedding provider uses its own tokenizer. Chinese, Japanese, and Korean text, and code, use more tokens per character than English, so lower `maxChunkChars` when that kind of text makes up most of your messages.
 
 When you don't set `maxChunkChars` and the embedder declares its input limit, Memory derives the chunk size from that limit. [FastEmbed](#using-fastembed-local) models declare their 512-token window, so they need no configuration.
 
@@ -367,7 +367,7 @@ import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 const agent = new Agent({
   id: 'agent',
   memory: new Memory({
-    embedder: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+    embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
     options: {
       semanticRecall: true,
     },
@@ -391,7 +391,7 @@ const agent = new Agent({
   memory: new Memory({
     embedder: new ModelRouterEmbeddingModel({
       providerId: 'openrouter',
-      modelId: 'openai/text-embedding-3-small',
+      modelId: '__ROUTER_OPENAI_EMBEDDING_MODEL__',
     }),
   }),
 })
@@ -411,7 +411,7 @@ import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 const agent = new Agent({
   id: 'agent',
   memory: new Memory({
-    embedder: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+    embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
   }),
 })
 ```
@@ -474,7 +474,7 @@ To name the vector index, Memory needs the embedder's output dimension. By defau
 import { Memory } from '@mastra/memory'
 
 const memory = new Memory({
-  embedder: 'openai/text-embedding-3-small',
+  embedder: '__ROUTER_OPENAI_EMBEDDING_MODEL__',
   embeddingDimension: 1536,
   options: {
     semanticRecall: true,

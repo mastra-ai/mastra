@@ -2,7 +2,7 @@
 import type { DatasetRecord } from '@mastra/client-js';
 import { describe, expect, it } from 'vitest';
 
-import { DatasetsList } from '..';
+import { DatasetsList } from '../index';
 import { expectArrowNavigation, expectRovingTabindex, interactiveRows } from '@/test/keyboard';
 import { TestLinkProvider } from '@/test/link-provider';
 import { renderWithProviders } from '@/test/render';

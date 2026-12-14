@@ -59,27 +59,27 @@ export const Roles: Story = {
       </Txt>
       <Txt variant="lead">lead · responsive introduction</Txt>
       <Txt as="h1" variant="display">
-        display · 22/500 · onboarding hero
+        display · 22/515 · onboarding hero
       </Txt>
       <Txt as="h1" variant="title">
-        title · 18/500 · page title
+        title · 18/515 · page title
       </Txt>
       <Txt as="h2" variant="heading">
-        heading · 16/500 · page and panel headings
+        heading · 16/515 · page and panel headings
       </Txt>
       <Txt as="h3" variant="subheading">
-        subheading · 14/500 · sections and cards
+        subheading · 14/515 · sections and cards
       </Txt>
-      <Txt variant="body">body · 14/400 · prose and descriptions</Txt>
-      <Txt variant="label">label · 13/500 · control labels, nav items, buttons</Txt>
+      <Txt variant="body">body · 14/465 · prose and descriptions</Txt>
+      <Txt variant="label">label · 13/515 · control labels, nav items, buttons</Txt>
       <Txt variant="card-title">card-title · 13/550 · expanded card title</Txt>
       <Txt variant="card-title-tight">card-title-tight · 13/550 · compact card title</Txt>
       <Txt variant="card-title-strong">card-title-strong · 13/600 · emphasized card title</Txt>
-      <Txt variant="body-sm">body-sm · 13/400 · table cells, menus, field values</Txt>
-      <Txt variant="column">column · 12/500 · column headers</Txt>
-      <Txt variant="caption">caption · 12/400 · secondary copy</Txt>
-      <Txt variant="eyebrow">eyebrow · 12/500 · section label</Txt>
-      <Txt variant="meta">meta · 10/500 · badges and keycaps</Txt>
+      <Txt variant="body-sm">body-sm · 13/465 · table cells, field values, chat and markdown prose</Txt>
+      <Txt variant="column">column · 12/515 · column headers</Txt>
+      <Txt variant="caption">caption · 12/465 · secondary copy</Txt>
+      <Txt variant="eyebrow">eyebrow · 12/515 · section label</Txt>
+      <Txt variant="meta">meta · 10/515 · badges and keycaps</Txt>
     </div>
   ),
 };
