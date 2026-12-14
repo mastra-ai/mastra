@@ -41,6 +41,7 @@ export class GroupManager {
     router?: RouterSpec;
   }) {
     const location = this.#location(resourceId);
+    if (router?.type === 'selector') await this.resolveAgent(router.agent);
     const group = await this.#resolve(location, crypto.randomUUID(), name, participants, router);
     const { memory } = await stores(location);
     const now = new Date();

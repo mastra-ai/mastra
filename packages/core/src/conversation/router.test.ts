@@ -118,3 +118,23 @@ it('stores router specs with dynamic groups', async () => {
   expect(room.messages.filter(m => m.role === 'agent').map(m => m.sender)).toEqual(['a', 'b']);
   expect(second[1]!.sender).toBe('b');
 });
+
+it('rejects a selector spec whose agent does not exist', async () => {
+  const storage = new InMemoryStore();
+  const manager = new GroupManager(
+    () => storage,
+    async id => {
+      if (id === 'a') return agent('a', 'A.');
+      throw new Error(`Agent ${id} not found`);
+    },
+  );
+  await expect(
+    manager.create({
+      resourceId: 'team',
+      name: 'Picked',
+      participants: { a: { id: 'a' } },
+      router: { type: 'selector', agent: 'missing' },
+    }),
+  ).rejects.toThrow('missing');
+  expect(await manager.list({ resourceId: 'team' })).toEqual([]);
+});
