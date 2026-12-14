@@ -1,10 +1,12 @@
 import { z } from 'zod/v4';
 import type { Agent } from '../agent';
-import type { ConversationMessage, Participation } from './types';
+import type { ConversationMessage, Link, Participation } from './types';
 
 export type RouteInput = Readonly<{
   /** The post being routed: a human post, or an agent reply that may hand the turn on. */
   message: ConversationMessage;
+  /** The conversation the post is in. A thread has a `parent`: the conversation and message it branched from. */
+  conversation: Readonly<{ id: string; parent?: Link }>;
   members: readonly string[];
   transcript: readonly ConversationMessage[];
   /** Agents that already answered during this exchange. */

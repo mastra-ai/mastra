@@ -601,6 +601,7 @@ export class Conversation {
     const members = this.members;
     const input: RouteInput = {
       message,
+      conversation: { id: this.id, parent: this.#parent },
       members,
       transcript: [...this.#context, ...this.#messages.filter(m => m.id !== message.id)],
       spoke,

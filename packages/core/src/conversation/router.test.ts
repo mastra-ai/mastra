@@ -202,3 +202,21 @@ it('treats @handles in agent replies as references and records tool handoffs', a
   ]);
   expect(events).toEqual([{ type: 'handoff', from: 'writer', to: 'scout', reason: 'needs research' }]);
 });
+
+it('tells a router which conversation a post is in, so a thread can route differently', async () => {
+  const location = { storage: new InMemoryStore(), resourceId: 'team' };
+  const group = new Group(
+    {
+      participants: { lead: agent('lead', 'Lead here.'), worker: agent('worker', 'Worker here.') },
+      router: ({ message, conversation }) =>
+        message.role === 'human' ? (conversation.parent ? 'worker' : 'lead') : [],
+    },
+    location,
+  );
+  const room = await group.createConversation();
+  const [post] = await room.send({ sender: 'abhi', content: 'hello' });
+  expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'lead']);
+  const thread = await room.branch({ messageId: post!.id });
+  const restored = await group.getConversation(thread.id);
+  expect((await restored.send({ sender: 'abhi', content: 'hello' })).map(m => m.sender)).toEqual(['abhi', 'worker']);
+});
