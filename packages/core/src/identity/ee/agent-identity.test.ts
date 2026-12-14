@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { clearLicenseCache } from '../../auth/ee';
 import { Mastra } from '../../mastra';
-import { AgentIdentity, AgentIdentityAuth, agentAuthDiscoveryRoutes } from '.';
-import type { AgentIdentityRecord, AgentToken, AgentTokenRequest, VerifiedAgent } from '.';
+import { AgentIdentity, AgentIdentityAuth, agentAuthDiscoveryRoutes } from './index';
+import type { AgentIdentityRecord, AgentToken, AgentTokenRequest, VerifiedAgent } from './index';
 
 class InMemoryAgentIdentity extends AgentIdentity {
   readonly provider = 'memory';
