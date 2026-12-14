@@ -21,8 +21,8 @@ export interface CardSessionPanelPrefetchOptions {
  * on a card's draft. It resolves once the card and the catalog answered, so a held navigation can wait
  * for the panel, and never rejects: the page shows a read that failed. A card's draft resolves with the
  * card, or undefined when it is gone or couldn't be read, so a host can chain its own reads on it.
- * A card another read of the tab holds, such as the board it was clicked on, is not read again
- * while that read is fresh.
+ * A card another read of the tab holds, such as the board it was clicked on, shows at once while
+ * it is read again.
  */
 export function prefetchCardSessionPanel(
   queryClient: QueryClient,

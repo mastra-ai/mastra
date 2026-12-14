@@ -17,9 +17,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MastraReactProvider } from '../../../mastra-react-provider';
 import { server } from '../../../test/msw-server';
 import { TEST_BASE_URL } from '../../../test/render';
-import { factoryKeys } from '../keys';
 import { prefetchCardSessionPanel } from '../prefetch-card-session-panel';
-import { FEED_STALE_TIME } from '../stale-time';
 import { boardCatalogQueryOptions } from '../use-boards';
 import { useCardControls } from '../use-card-controls';
 import { useDraftCard } from '../use-card-session';
@@ -192,40 +190,13 @@ describe('prefetchCardSessionPanel', () => {
   });
 
   describe('when the card opens from the board that lists it', () => {
-    it('shows the card at once, without reading it again', async () => {
+    it('shows the card at once, then reads it once for changes', async () => {
       servePanel();
       const { queryClient, wrapper } = setup();
       await openBoard(queryClient);
-
-      const sent = recordRequests();
-      const { result } = renderHook(() => useDraftCard(FP, 'w1'), { wrapper });
-
-      expect(result.current.item?.title).toBe('Fix it');
-      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-      expect(cardReads(sent)).toEqual([]);
-    });
-
-    it('lets the route loader answer with the card, without reading it again', async () => {
-      servePanel();
-      const { queryClient } = setup();
-      await openBoard(queryClient);
-
-      const sent = recordRequests();
-      const item = await prefetchCardSessionPanel(queryClient, factory, { workItemId: 'w1' });
-
-      expect(item?.title).toBe('Fix it');
-      expect(cardReads(sent)).toEqual([]);
-    });
-
-    it('shows the card at once from a board read gone stale, then reads it once for changes', async () => {
-      servePanel();
-      const { queryClient, wrapper } = setup();
-      await openBoard(queryClient);
-      vi.setSystemTime(Date.now() + FEED_STALE_TIME + 1);
       serveCards([{ ...card, title: 'Fix it now' }]);
 
       const sent = recordRequests();
-      void prefetchCardSessionPanel(queryClient, factory, { workItemId: 'w1' });
       const { result } = renderHook(() => useDraftCard(FP, 'w1'), { wrapper });
 
       expect(result.current.item?.title).toBe('Fix it');
@@ -233,17 +204,18 @@ describe('prefetchCardSessionPanel', () => {
       expect(cardReads(sent)).toEqual([`GET /web/factory/projects/${FP}/work-items?workItemId=w1`]);
     });
 
-    it('shows the card at once from a board read a feed event marked changed, then reads it once', async () => {
+    it('shows the card at once when the route loader started its read first', async () => {
       servePanel();
       const { queryClient, wrapper } = setup();
       await openBoard(queryClient);
-      await queryClient.invalidateQueries({ queryKey: factoryKeys.workItems(FP), refetchType: 'none' });
       serveCards([{ ...card, title: 'Fix it now' }]);
 
       const sent = recordRequests();
+      const loaded = prefetchCardSessionPanel(queryClient, factory, { workItemId: 'w1' });
       const { result } = renderHook(() => useDraftCard(FP, 'w1'), { wrapper });
 
       expect(result.current.item?.title).toBe('Fix it');
+      expect((await loaded)?.title).toBe('Fix it now');
       await waitFor(() => expect(result.current.item?.title).toBe('Fix it now'));
       expect(cardReads(sent)).toEqual([`GET /web/factory/projects/${FP}/work-items?workItemId=w1`]);
     });
@@ -252,7 +224,6 @@ describe('prefetchCardSessionPanel', () => {
       servePanel();
       const { queryClient, wrapper } = setup();
       await openBoard(queryClient);
-      vi.setSystemTime(Date.now() + FEED_STALE_TIME + 1);
       serveCards([]);
 
       const { result } = renderHook(() => useDraftCard(FP, 'w1'), { wrapper });

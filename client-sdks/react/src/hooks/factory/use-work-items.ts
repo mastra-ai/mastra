@@ -319,45 +319,32 @@ export function workItemInSnapshot(board: BoardSnapshot, workItemId: string | un
   return board.workItems.find(card => card.id === workItemId) ?? null;
 }
 
-/** A card as a read the tab holds has it, and when that read answered. */
-interface HeldCardRead {
-  snapshot: BoardSnapshot;
-  updatedAt: number;
-}
-
 /**
- * The card `workItemId` from the read of this project's cards that holds it and answered last:
- * a board view, a session's cards, a search. Every read under `workItems` holds a board snapshot.
- * A read marked changed (a feed event on a board not on screen) still shows the card, as stale.
+ * The card `workItemId` as the latest of this project's card reads holds it: a board view, a
+ * session's cards, a search. Every read under `workItems` holds a board snapshot.
  */
-function cardFromHeldReads(client: QueryClient, factoryProjectId: string, workItemId: string) {
-  let held: HeldCardRead | undefined;
-  const reads = client.getQueryCache().findAll({ queryKey: factoryKeys.workItems(factoryProjectId) });
-  for (const { queryKey, state } of reads) {
-    const updatedAt = state.isInvalidated ? 0 : state.dataUpdatedAt;
-    if (held && updatedAt <= held.updatedAt) continue;
+function heldCard(client: QueryClient, factoryProjectId: string, workItemId: string): BoardSnapshot | undefined {
+  let latest: { card: WorkItem; at: number } | undefined;
+  for (const { queryKey, state } of client
+    .getQueryCache()
+    .findAll({ queryKey: factoryKeys.workItems(factoryProjectId) })) {
+    if (latest && state.dataUpdatedAt <= latest.at) continue;
     const card = client.getQueryData<BoardSnapshot>(queryKey)?.workItems.find(({ id }) => id === workItemId);
-    if (card) held = { snapshot: { workItems: [card] }, updatedAt };
+    if (card) latest = { card, at: state.dataUpdatedAt };
   }
-  return held;
+  return latest && { workItems: [latest.card] };
 }
 
 /**
  * One card by id, for a page that shows it off the board. Given the tab's `queryClient`, a card
- * another read already holds (the board it was clicked on, a session's cards) shows at once, as
- * fresh as that read: it is read again only once that read would be.
+ * another read already holds (the board it was clicked on, a session's cards) shows at once while
+ * it is read again.
  */
 export function workItemQueryOptions(
   factory: Factory | undefined,
   workItemId: string | undefined,
   queryClient?: QueryClient,
 ): UseQueryOptions<BoardSnapshot, Error, WorkItem | null, ReturnType<typeof factoryKeys.workItem>> {
-  let held: HeldCardRead | undefined;
-  // Lazy: React Query asks only when it creates the card's query, or holds no data for it.
-  const heldRead =
-    factory && workItemId && queryClient
-      ? () => (held ??= cardFromHeldReads(queryClient, factory.factoryProjectId, workItemId))
-      : undefined;
   return queryOptions({
     queryKey: factoryKeys.workItem(factory?.factoryProjectId, workItemId),
     queryFn:
@@ -369,8 +356,13 @@ export function workItemQueryOptions(
     // Refreshed with the board, by the feed provider and on return to a hidden tab.
     refetchOnWindowFocus: true,
     select: (board: BoardSnapshot) => workItemInSnapshot(board, workItemId),
-    initialData: heldRead && (() => heldRead()?.snapshot),
-    initialDataUpdatedAt: heldRead && (() => heldRead()?.updatedAt),
+    initialData:
+      factory && workItemId && queryClient
+        ? () => heldCard(queryClient, factory.factoryProjectId, workItemId)
+        : undefined,
+    // Always stale: a held read's time can't date the card, since local card writes move it and a
+    // feed event can mark it changed without reading it.
+    initialDataUpdatedAt: 0,
   });
 }
 
