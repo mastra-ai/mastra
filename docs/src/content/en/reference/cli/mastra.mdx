@@ -988,8 +988,6 @@ Explicit permissions are required. Pass a comma-separated list, repeat `--permis
 
 Use optional `--projects <project-id,...>` to request a project allowlist. Pass project IDs, not names or slugs. Repeat the flag to add more projects. Without it, token creation doesn't request a project restriction.
 
-If the platform creates the token without a requested permission, the command revokes that token and exits with an error. If the revoke also fails, the error shows the `mastra auth tokens revoke` command to run.
-
 ```bash
 mastra auth tokens create ci --permissions org:read,deploys:write --projects project_1
 mastra auth tokens create database-admin --permission databases:write

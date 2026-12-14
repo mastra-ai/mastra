@@ -56,66 +56,6 @@ export async function createToken(
 
   const data = (await resp.json()) as { token: TokenInfo; secret: string };
   const granted = data.token.permissions ?? [];
-  // A Platform that predates token permissions ignores the field and mints a
-  // plain key; revoke it and fail rather than hand back a key that will 403 later.
-  const missing = permissions.filter(p => !granted.includes(p));
-  let problem: string | undefined;
-  if (missing.length > 0) {
-    problem = `Token ${data.token.id} was created without ${missing.join(', ')}; this Platform may not support token permissions yet.`;
-  } else if (projects) {
-    try {
-      // Verify the issued secret directly: session refresh must never substitute
-      // the creator's credential for the key whose restrictions are being checked.
-      const verification = await fetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/verify`, {
-        headers: { ...authHeaders(data.secret, orgId), 'x-mastra-auth-capabilities': 'scoped-api-keys-v1' },
-        signal: AbortSignal.timeout(10_000),
-        redirect: 'error',
-      });
-      if (!verification.ok) throw new Error('Verification failed');
-      const verified: unknown = await verification.json();
-      if (
-        !verified ||
-        typeof verified !== 'object' ||
-        !('authType' in verified) ||
-        verified.authType !== 'api-key' ||
-        !('organizationId' in verified) ||
-        verified.organizationId !== orgId ||
-        !('apiKey' in verified) ||
-        !verified.apiKey ||
-        typeof verified.apiKey !== 'object' ||
-        !('id' in verified.apiKey) ||
-        verified.apiKey.id !== data.token.id ||
-        !('scope' in verified.apiKey) ||
-        !verified.apiKey.scope ||
-        typeof verified.apiKey.scope !== 'object' ||
-        !('projects' in verified.apiKey.scope)
-      ) {
-        throw new Error('Unproven key identity or scope');
-      }
-      const issuedProjects: unknown = verified.apiKey.scope.projects;
-      const requestedProjects = new Set(projects);
-      if (
-        !Array.isArray(issuedProjects) ||
-        !issuedProjects.every(project => typeof project === 'string' && requestedProjects.has(project)) ||
-        new Set(issuedProjects).size !== requestedProjects.size
-      ) {
-        throw new Error('Project scope mismatch');
-      }
-    } catch {
-      // Do not include verifier errors or response bodies: they may contain the secret.
-      problem = `Token ${data.token.id} project scope could not be verified. No secret has been returned.`;
-    }
-  }
-  if (problem) {
-    try {
-      await revokeToken(token, orgId, data.token.id, AbortSignal.timeout(10_000));
-    } catch {
-      throw new Error(
-        `${problem} Revoking it also failed (cleanup request failed). Revoke it with: mastra auth tokens revoke ${data.token.id}`,
-      );
-    }
-    throw new Error(`${problem} It has been revoked.`);
-  }
   return { id: data.token.id, secret: data.secret, permissions: granted };
 }
 
@@ -196,11 +136,10 @@ export async function listTokensAction() {
   console.info('');
 }
 
-export async function revokeToken(token: string, orgId: string, tokenId: string, signal?: AbortSignal): Promise<void> {
+export async function revokeToken(token: string, orgId: string, tokenId: string): Promise<void> {
   const resp = await platformFetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/tokens/${encodeURIComponent(tokenId)}`, {
     method: 'DELETE',
     headers: authHeaders(token, orgId),
-    signal,
   });
 
   if (!resp.ok) {
