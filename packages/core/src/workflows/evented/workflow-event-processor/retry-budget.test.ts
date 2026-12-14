@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
-import { createStep, createWorkflow } from '..';
 import { InMemoryServerCache } from '../../../cache/inmemory';
 import { CachingPubSub } from '../../../events/caching-pubsub';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
@@ -8,7 +7,8 @@ import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
 import { MockStore } from '../../../storage/mock';
 import { markNonRedeliverable } from '../helpers';
-import { WorkflowEventProcessor } from '.';
+import { createStep, createWorkflow } from '../index';
+import { WorkflowEventProcessor } from './index';
 
 function makeStartEvent(workflowId: string, runId: string, id?: string): Event {
   return {

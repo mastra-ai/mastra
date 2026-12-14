@@ -20,7 +20,6 @@ import type {
 import type { ProviderMetadata } from '@mastra/core/stream';
 import xxhash from 'xxhash-wasm';
 
-import type { Memory } from '../..';
 import {
   createThreadBranchError,
   MASTRA_THREAD_BRANCH_METADATA_KEY,
@@ -29,6 +28,7 @@ import {
 } from '../../branching/core-compat';
 import { compareMessageTuples, parseThreadBranchMetadata, resourceHasBranch } from '../../branching/lineage';
 import { getThreadBranchParticipation } from '../../branching/query';
+import type { Memory } from '../../index';
 import { WORKING_MEMORY_STATE_ID } from '../working-memory-state/processor';
 import { getMarkerActivationTTL, resolveActivationTTL } from './activation-ttl';
 import { resolveAutoModelId } from './auto-model';

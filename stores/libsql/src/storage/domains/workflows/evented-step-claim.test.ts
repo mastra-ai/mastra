@@ -2,8 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
-import { LibSQLStore } from '../..';
 import { describeStepClaimCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/step-claim-cases';
+import { LibSQLStore } from '../../index';
 
 // LibSQL guards evented step writes, so the claim rides on the guarded running write.
 describe('LibSQL evented step claim', () => {

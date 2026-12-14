@@ -3,7 +3,7 @@ import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockStore } from '../../storage/mock';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 // Evented `setState` merges without validating, as it always has. `updateState` merges and
 // validates the merged state on both storage versions.

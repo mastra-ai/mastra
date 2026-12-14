@@ -2,7 +2,7 @@ import { createClient } from '@libsql/client';
 import { TABLE_AGENT_VERSIONS } from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 
-import { AgentsLibSQL } from '.';
+import { AgentsLibSQL } from './index';
 
 describe('AgentsLibSQL', () => {
   it('adds modelList to an existing agent versions table', async () => {

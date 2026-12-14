@@ -14,8 +14,8 @@ import {
   PhaseIcon,
   phasePaint,
   phaseLookOf,
-} from '..';
-import type { PullRequestSubscription } from '..';
+} from '../index';
+import type { PullRequestSubscription } from '../index';
 import { useCardPanelHost } from './card-panel-host';
 import { iconTones } from '@/ds/icons/icon-tones';
 import { cn } from '@/utils/cn';
