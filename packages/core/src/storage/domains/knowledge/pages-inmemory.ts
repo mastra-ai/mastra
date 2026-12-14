@@ -248,6 +248,14 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }
 
   #pageReadable(page: KnowledgePage, read: KnowledgeReadScope): boolean {
+    if (read !== 'all' && read.scopeDiscovery?.dependencies) {
+      for (const id of read.scopeDiscovery.dependencies) {
+        const live = this.#pages.get(id);
+        const edge = read.projectionEdges?.[id];
+        if (!edge || !live || live.deletedAt || live.parentId !== edge.parentId || live.scopeId !== edge.scopeId)
+          throw new KnowledgeConflictError('route placement');
+      }
+    }
     if (read !== 'all' && !page.isScope) {
       if (read.visiblePageIds && !read.visiblePageIds.includes(page.id)) return false;
       if (read.visiblePageIds || (read.plainPagesOnly && this.#containsTypedPages)) {

@@ -38,9 +38,41 @@ export async function canReadKnowledgePage(run: KnowledgeRun, page: KnowledgePag
   return true;
 }
 
+function rememberRoute(run: KnowledgeRun, page: KnowledgePage) {
+  for (const row of [page, ...(run.authorizedParents.get(page) ?? [])]) {
+    const prior = run.routeDependencies.get(row.id);
+    if (prior && (prior.parentId !== row.parentId || prior.scopeId !== row.scopeId || prior.version !== row.version))
+      throw new KnowledgeConflictError('route placement');
+    run.routeDependencies.set(row.id, row);
+  }
+}
+
+async function verifyRoutes(run: KnowledgeRun) {
+  const expected = run.routeDependencies;
+  if (!expected.size) return;
+  const current = await run.storage.getPages({ ids: [...expected.keys()], read: run.directRead });
+  if (
+    current.length !== expected.size ||
+    current.some(row => {
+      const prior = expected.get(row.id);
+      return (
+        !prior ||
+        row.deletedAt ||
+        prior.parentId !== row.parentId ||
+        prior.scopeId !== row.scopeId ||
+        prior.version !== row.version
+      );
+    })
+  )
+    throw new KnowledgeConflictError('route placement');
+}
+
 /** Compute a fresh forward closure. A readable ID in a routed scope is never a traversal seed. */
 export async function publishedEntries(run: KnowledgeRun) {
-  if (run.entries) return run.entries;
+  if (run.entries) {
+    await verifyRoutes(run);
+    return run.entries;
+  }
   const entries = new Map<string, KnowledgePage>();
   if (!run.runtime.hasRoutes()) return entries;
   const routes = run.storage.routes;
@@ -60,7 +92,11 @@ export async function publishedEntries(run: KnowledgeRun) {
       ({ source, target, seed }) => !entries.has(target.id) && (seed || reached(run, entries, source)),
     );
     if (!next.length) break;
-    for (const { target } of next) entries.set(target.id, target);
+    for (const { source, target } of next) {
+      rememberRoute(run, source);
+      rememberRoute(run, target);
+      entries.set(target.id, target);
+    }
   }
   run.entries = entries;
   return entries;
@@ -85,6 +121,8 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
   const ids = new Set<string>();
   const direct: string[] = [];
   const edges: Record<string, { parentId: string; scopeId: string }> = Object.create(null);
+  for (const row of run.routeDependencies.values())
+    if (!row.isScope && row.parentId) edges[row.id] = { parentId: row.parentId, scopeId: row.scopeId };
   let cursor: string | undefined;
   do {
     const batch = await storage.listPages({ read, cursor, limit: MAX_KNOWLEDGE_PAGE_LIST_LIMIT });
@@ -111,6 +149,7 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
     }
     cursor = batch.nextCursor;
   } while (cursor);
+  await verifyRoutes(run);
   read.visiblePageIds = [...ids];
   read.projectionEdges = edges;
   if (runtime.hasRoutes()) {
@@ -120,6 +159,7 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
       routed: rules.filter(([, entry]) => entry.declaration.discovery === 'routes').map(([key]) => key),
       legacy: [...concrete].filter(([, entry]) => entry.declaration.discovery === 'legacy').map(([key]) => key),
       published: [...entries.keys()],
+      dependencies: [...run.routeDependencies.keys()].filter(id => edges[id]),
       direct,
     };
   }

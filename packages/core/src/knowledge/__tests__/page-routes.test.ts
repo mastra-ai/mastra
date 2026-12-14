@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { MastraCompositeStore } from '../../storage';
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
 import { listKnowledgeTreeChildren, readKnowledgePage } from '../explorer-pages';
@@ -39,6 +40,46 @@ async function fixture() {
 }
 
 describe('published discovery routes', () => {
+  it.each(['listing', 'pins'])('rejects a route source move during %s projection', async surface => {
+    const { kb, home, target, start, a, publish, principals, call } = await fixture();
+    const store = await kb.getStorage();
+    const reader = new Knowledge({
+      storage: new MastraCompositeStore({ id: 'viewer', domains: { knowledge: store } }),
+      tools: true,
+      scopes: {
+        ...knowledgeMemoryScopes(),
+        'resource:$resourceId': { access: [{ principal: 'self', role: 'editor' }] },
+        'docs:$id': { discovery: 'routes', access: [{ principal: 'self', role: 'viewer' }] },
+      },
+      propertySchemas: { records: { types: { sealed: { label: 'Private', sensitive: true } } } },
+    });
+    await reader.upsertPage({ scope: home, path: 'sealed', name: 'Private', schema: 'records', type: 'sealed' });
+    await publish(start.id, a.scopeId);
+    await store.addPinAudience({ pageId: a.scopeId, kind: 'list', audience: [home], createdBy: 'host' });
+    const project = async () =>
+      surface === 'listing'
+        ? call('knowledge_list', {}, reader)
+        : store.listPins({ read: await reader.readScopeFor(principals), audience: [home], count: true, limit: 1 });
+    const marker = surface === 'listing' ? target : a.scopeId;
+    expect(JSON.stringify(await project())).toContain(marker);
+    const list = store.listPages.bind(store);
+    const spy = vi.spyOn(store, 'listPages').mockImplementationOnce(async input => {
+      await reader.movePage({
+        scope: home,
+        path: 'start',
+        parent: 'sealed',
+        expected: start,
+        allowVisibilityChange: true,
+      });
+      return list(input);
+    });
+    try {
+      await expect(project()).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(JSON.stringify(await project())).not.toContain(marker);
+  });
   it('drops a moved descendant from an outstanding listing but preserves exact reads', async () => {
     const { kb, principals, start, a, target, child, publish, call } = await fixture();
     const store = await kb.getStorage();

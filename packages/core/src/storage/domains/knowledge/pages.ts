@@ -101,7 +101,13 @@ export type KnowledgeReadScope =
       /** @internal Placement edges used to authorize this projection. */
       projectionEdges?: Record<string, { parentId: string; scopeId: string }>;
       /** @internal Only affects discovery of the scope itself, never the grant on its pages. */
-      scopeDiscovery?: { routed: string[]; legacy: string[]; published: string[]; direct: string[] };
+      scopeDiscovery?: {
+        routed: string[];
+        legacy: string[];
+        published: string[];
+        dependencies?: string[];
+        direct: string[];
+      };
       /** @internal In-memory fast path; test live ancestry on use. */
       plainPagesOnly?: boolean;
     };
