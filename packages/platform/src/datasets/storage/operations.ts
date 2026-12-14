@@ -109,12 +109,58 @@ export function operationKind(operation: Operation, args: unknown[]): OperationK
   return typeof kind === 'function' ? kind(args[0] as Input) : kind;
 }
 
+/**
+ * What a successful answer must hold. Anything else (a `null` where a record is due, a record where a list
+ * is due) doesn't say whether a write ran, so it's treated like an unreadable answer.
+ */
+export type ResultShape = 'void' | 'nullable' | 'record' | 'array';
+
+const RESULT_SHAPES: Record<Operation, ResultShape> = {
+  getDatasetById: 'nullable',
+  getItemById: 'nullable',
+  getExperimentById: 'nullable',
+  getExperimentResultById: 'nullable',
+  getItemsByVersion: 'array',
+  getItemHistory: 'array',
+  batchInsertItems: 'array',
+  getReviewSummary: 'array',
+  deleteDataset: 'void',
+  deleteItem: 'void',
+  purgeItem: 'void',
+  batchDeleteItems: 'void',
+  deleteExperiment: 'void',
+  deleteExperimentResults: 'void',
+  listDatasets: 'record',
+  listItems: 'record',
+  listDatasetVersions: 'record',
+  listExperiments: 'record',
+  listExperimentResults: 'record',
+  createDataset: 'record',
+  updateDataset: 'record',
+  addItem: 'record',
+  updateItem: 'record',
+  createDatasetVersion: 'record',
+  createExperiment: 'record',
+  updateExperiment: 'record',
+  addExperimentResult: 'record',
+  upsertExperimentResult: 'record',
+  updateExperimentResult: 'record',
+};
+
+export function resultMatches(operation: Operation, result: unknown): boolean {
+  switch (RESULT_SHAPES[operation]) {
+    case 'void':
+      return true;
+    case 'nullable':
+      return result === null || (typeof result === 'object' && !Array.isArray(result));
+    case 'array':
+      return Array.isArray(result);
+    case 'record':
+      return result !== null && typeof result === 'object' && !Array.isArray(result);
+  }
+}
+
 /** Methods that resolve to nothing; the wire answers `null` for them. */
-export const voidOperations: ReadonlySet<Operation> = new Set<Operation>([
-  'deleteDataset',
-  'deleteItem',
-  'purgeItem',
-  'batchDeleteItems',
-  'deleteExperiment',
-  'deleteExperimentResults',
-]);
+export const voidOperations: ReadonlySet<Operation> = new Set(
+  (Object.keys(RESULT_SHAPES) as Operation[]).filter(op => RESULT_SHAPES[op] === 'void'),
+);

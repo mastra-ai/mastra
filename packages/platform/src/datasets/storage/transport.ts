@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { decodeFetchFailure, decodeResponse, decodeSuccess, markOutcomeUnknown } from './errors';
 import type { Failure } from './errors';
-import { operationKind, voidOperations } from './operations';
+import { operationKind, resultMatches, voidOperations } from './operations';
 import type { Operation, StorageDomainName } from './operations';
 import { encodeArgs, reviveResult } from './wire';
 
@@ -68,15 +68,16 @@ export class Transport {
   /** Runs one operation, retrying only when that can't duplicate a write. */
   async request(domain: StorageDomainName, op: Operation, args: unknown[]): Promise<unknown> {
     const operation = `${domain}.${op}`;
-    const kind = operationKind(op, args);
     const body = encodeArgs(args);
+    // Classified from what's sent: JSON drops getters and fields a `toJSON` leaves out, such as an `externalId`.
+    const kind = operationKind(op, (JSON.parse(body) as { args: unknown[] }).args);
     const policy = this.#policy;
     const started = policy.now();
 
     // Once an attempt may have run the call, a later failure can't say it wasn't applied.
     let earlierUnknown = false;
     for (let attempts = 1; ; attempts++) {
-      const outcome = await this.#attempt(operation, body, {
+      const outcome = await this.#attempt(op, operation, body, {
         operation,
         attempts,
         elapsedMs: policy.now() - started,
@@ -85,7 +86,9 @@ export class Transport {
       if (!('retry' in outcome)) return voidOperations.has(op) ? undefined : reviveResult(op, outcome.result);
 
       const fail = () =>
-        earlierUnknown || outcome.retry === 'unknown' ? markOutcomeUnknown(outcome.error) : outcome.error;
+        earlierUnknown || outcome.retry === 'unknown' || outcome.outcomeUnknown
+          ? markOutcomeUnknown(outcome.error)
+          : outcome.error;
       const repeatable = outcome.retry === 'safe' || (outcome.retry === 'unknown' && kind !== 'write');
       if (!repeatable) throw fail();
       const delay =
@@ -98,6 +101,7 @@ export class Transport {
   }
 
   async #attempt(
+    op: Operation,
     operation: string,
     body: string,
     context: { operation: string; attempts: number; elapsedMs: number; earlierUnknown: boolean },
@@ -128,7 +132,7 @@ export class Transport {
         text,
       );
     }
-    return decodeSuccess(context, response.status, text);
+    return decodeSuccess(context, response.status, text, result => resultMatches(op, result));
   }
 }
 

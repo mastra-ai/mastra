@@ -83,13 +83,16 @@ export interface PlatformDatasetsStorageBatchErrorInit {
  * A `batchInsertItems` call that was sent in several chunks failed after the first chunk, or with an
  * unknown outcome. Each chunk is atomic: it was saved entirely, at one new dataset version, or not at all.
  *
- * To continue:
+ * `retrySafe` is always `false`: earlier chunks are saved, or the failed one may be, so repeating the
+ * whole call can duplicate items. Use `failedChunkOutcome` and the indexes below to continue:
  * - `'not_saved'`: resume from `failedChunk.start`. If every item had an `externalId`, re-running the
  *   whole import is also safe: saved items resolve to their existing ids.
  * - `'unknown'`: re-running the same import is safe only if every item had an `externalId`. Otherwise
  *   the failed chunk may still be saved after this error, because the Platform can finish a write after
- *   the request ends. Wait, then check the dataset (its `version` from `getDatasetById`, or
- *   `getItemsByVersion`) before importing the failed chunk again.
+ *   the request ends. Check the dataset's `version` (from `getDatasetById`) before importing anything
+ *   else: if it's past the last saved version, the chunk was saved. If not, its outcome isn't confirmed,
+ *   even after waiting, and importing it again can duplicate it. Items from `notSentFrom` on were never
+ *   sent and are safe to import.
  */
 export class PlatformDatasetsStorageBatchError extends PlatformDatasetsStorageError {
   /** Items from the chunks before the failed one, in input order. These are stored. */
@@ -116,7 +119,8 @@ export class PlatformDatasetsStorageBatchError extends PlatformDatasetsStorageEr
       category: 'THIRD_PARTY',
       operation: 'datasets.batchInsertItems',
       status: typed?.status ?? (init.cause as { status?: number }).status,
-      retrySafe: init.failedChunkOutcome === 'not_saved',
+      // Earlier chunks are saved, or the failed one may be: repeating the whole call can duplicate items.
+      retrySafe: false,
       retryAfterMs: typed?.retryAfterMs,
       attempts: typed?.attempts ?? 1,
       cause: init.cause,
@@ -153,7 +157,7 @@ function batchMessage({
   const failedRange = `${count(failedChunk.start)}–${count(failedChunk.end - 1)}`;
   const next =
     failedChunkOutcome === 'unknown'
-      ? `Re-running the same import is safe only if every item had an \`externalId\`. Otherwise the failed chunk may still be saved after this error: check the dataset before importing items ${failedRange} again.`
+      ? `Re-running the same import is safe only if every item had an \`externalId\`. Otherwise items ${failedRange} may still be saved after this error: importing them again can duplicate them unless the dataset's version shows they were saved.`
       : `Resume from item ${count(failedChunk.start)}. If every item had an \`externalId\`, re-running the whole import is also safe.`;
   return `Saved ${count(savedItems.length)} of ${count(total)} items${versions}. ${failed}${notSent} ${next}`;
 }
@@ -170,6 +174,8 @@ export interface Failure {
   error: Error;
   retry: Retry;
   retryAfterMs?: number;
+  /** The call may have been applied even though it isn't retried, e.g. a generic Platform error. */
+  outcomeUnknown?: true;
 }
 
 interface Context {
@@ -253,8 +259,10 @@ export function decodeResponse(
       };
     }
     case 'DATASETS_STORAGE_INTERNAL':
+      // The Platform's catch-all: it may come after a commit, so a write's outcome is unknown. Not retried.
       return {
         retry: 'never',
+        outcomeUnknown: true,
         error: typed({
           id: body.id,
           category: 'SYSTEM',
@@ -318,12 +326,18 @@ export function decodeResponse(
 }
 
 /**
- * Reads a 2xx answer. One that isn't JSON or has no `result` (a proxy page, a cut-off body) doesn't
- * say whether the call ran, so its outcome is unknown. An explicit `result: null` is a lookup miss.
+ * Reads a 2xx answer. One that isn't JSON, has no `result`, or has a result of the wrong shape (a proxy
+ * page, a cut-off body, `null` from a write) doesn't say whether the call ran, so its outcome is unknown.
+ * An explicit `result: null` from a lookup is a miss.
  */
-export function decodeSuccess(context: Context, status: number, text: string): { result: unknown } | Failure {
+export function decodeSuccess(
+  context: Context,
+  status: number,
+  text: string,
+  matches: (result: unknown) => boolean,
+): { result: unknown } | Failure {
   const body = parseBody(text);
-  if (body && Object.hasOwn(body, 'result')) return { result: body.result };
+  if (body && Object.hasOwn(body, 'result') && matches(body.result)) return { result: body.result };
   return {
     retry: 'unknown',
     error: new PlatformDatasetsStorageError({

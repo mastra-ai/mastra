@@ -237,6 +237,21 @@ describe('error mapping', () => {
     expect(error.message).toContain('without a readable result');
   });
 
+  it('types a `result: null` from a write instead of returning it', async () => {
+    faultOnce('datasets.createDataset', { runThen: { status: 200, body: { result: null } } });
+    const error = await failure(datasets.createDataset({ name: 'd' }));
+    expect(error).toMatchObject({ id: 'DATASETS_STORAGE_HTTP_ERROR', status: 200, retrySafe: false, attempts: 1 });
+    expect(requestsFor('datasets.createDataset')).toHaveLength(1);
+  });
+
+  it('types a record where a list is due, and sends the write once', async () => {
+    await backed.datasets.createDataset({ id: 'ds', name: 'ds' });
+    faultOnce('datasets.batchInsertItems', { runThen: { status: 200, body: { result: { items: [] } } } });
+    const error = await failure(datasets.batchInsertItems({ datasetId: 'ds', items: [{ input: 1 }] }));
+    expect(error).toMatchObject({ id: 'DATASETS_STORAGE_HTTP_ERROR', status: 200, retrySafe: false, attempts: 1 });
+    expect(backed.standin.runs.get('datasets.batchInsertItems')).toBe(1);
+  });
+
   it('reads an explicit `result: null` as a lookup miss', async () => {
     faultOnce('datasets.getDatasetById', { respond: { status: 200, body: { result: null } } });
     await expect(datasets.getDatasetById({ id: 'missing' })).resolves.toBeNull();
@@ -402,6 +417,22 @@ describe('retries', () => {
     // A 429 alone is retry-safe; after a send that may have committed, it can't say the batch wasn't saved.
     expect(error).toMatchObject({ id: 'DATASETS_STORAGE_HTTP_ERROR', status: 429, retrySafe: false, attempts: 2 });
     expect(backed.standin.runs.get('datasets.batchInsertItems')).toBe(1);
+  });
+
+  // The externalId below is a getter, so JSON never sends it: the Platform inserts the item without one.
+  it('classifies a batch by the ids actually sent, not getters JSON drops', async () => {
+    class Item {
+      input = 1;
+      get externalId() {
+        return 'a';
+      }
+    }
+    faultOnce('datasets.batchInsertItems', { runThenHang: 1500 });
+    const error = await failure(datasets.batchInsertItems({ datasetId: 'ds', items: [new Item()] }));
+    expect(error).toMatchObject({ id: 'DATASETS_STORAGE_TIMEOUT', retrySafe: false, attempts: 1 });
+    expect(backed.standin.runs.get('datasets.batchInsertItems')).toBe(1);
+    const sent = JSON.parse(requestsFor('datasets.batchInsertItems')[0]!.body) as { args: [{ items: object[] }] };
+    expect(sent.args[0].items[0]).not.toHaveProperty('externalId');
   });
 
   it('sends a batch without externalIds once after an unknown outcome', async () => {

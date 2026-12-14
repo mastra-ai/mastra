@@ -6,7 +6,12 @@ import {
 } from '@mastra/core/storage';
 import type { BatchInsertItemsInput, DatasetItem, DatasetRecord } from '@mastra/core/storage';
 import { DEFAULT_API_URL, env, envAccessToken, tokenProjectId } from '../../project-credentials';
-import { isOutcomeUnknown, markOutcomeUnknown, PlatformDatasetsStorageBatchError } from './errors';
+import {
+  isOutcomeUnknown,
+  markOutcomeUnknown,
+  PlatformDatasetsStorageBatchError,
+  PlatformDatasetsStorageError,
+} from './errors';
 import { datasetsOperations, experimentsOperations } from './operations';
 import type { Operation, StorageDomainName } from './operations';
 import { Transport } from './transport';
@@ -241,7 +246,7 @@ async function batchInsertItems(transport: Transport, limits: ChunkLimits, input
     validateDatasetItemPayloadSerialization(item, `items[${index}]`);
   }
   const chunks = planChunks(input.items, limits);
-  if (chunks.length === 1) return transport.request('datasets', 'batchInsertItems', [input]);
+  if (chunks.length === 1) return insertChunk(transport, input);
 
   const dataset = (await transport.request('datasets', 'getDatasetById', [
     { id: input.datasetId, ...(input.filters && { filters: input.filters }) },
@@ -254,9 +259,7 @@ async function batchInsertItems(transport: Transport, limits: ChunkLimits, input
   for (const [k, chunk] of chunks.entries()) {
     let result: DatasetItem[];
     try {
-      result = (await transport.request('datasets', 'batchInsertItems', [
-        { ...input, items: input.items.slice(chunk.start, chunk.end) },
-      ])) as DatasetItem[];
+      result = await insertChunk(transport, { ...input, items: input.items.slice(chunk.start, chunk.end) });
     } catch (error) {
       const cause = withGlobalIndexes(error, chunk.start);
       const unknown = isOutcomeUnknown(cause);
@@ -280,6 +283,23 @@ async function batchInsertItems(transport: Transport, limits: ChunkLimits, input
     savedItems.push(...result);
   }
   return savedItems;
+}
+
+// Core answers one item per item sent, in order. Any other count doesn't say what was saved.
+async function insertChunk(transport: Transport, input: BatchInsertItemsInput): Promise<DatasetItem[]> {
+  const result = (await transport.request('datasets', 'batchInsertItems', [input])) as DatasetItem[];
+  if (result.length === input.items.length) return result;
+  throw markOutcomeUnknown(
+    new PlatformDatasetsStorageError({
+      id: 'DATASETS_STORAGE_HTTP_ERROR',
+      category: 'THIRD_PARTY',
+      operation: 'datasets.batchInsertItems',
+      status: 200,
+      retrySafe: false,
+      attempts: 1,
+      text: `The Mastra Platform answered \`datasets.batchInsertItems\` with ${result.length} items for ${input.items.length} sent. A write may have been applied.`,
+    }),
+  );
 }
 
 // Conflict indexes refer to the chunk; callers sent the whole list.

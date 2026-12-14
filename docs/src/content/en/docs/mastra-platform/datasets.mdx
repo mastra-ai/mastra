@@ -102,7 +102,7 @@ When a local store would throw, such as for a missing dataset, an identity confl
 | `PROJECT_DATABASE_FAILED` | Database setup failed. Retry the setup in Studio. | `true` |
 | `PROJECT_DATABASE_PROVISIONING` | The database is still being set up after 30 seconds of retries. | `true` |
 | `STORAGE_UNAVAILABLE` | The project database couldn't be reached. | From the Platform |
-| `DATASETS_STORAGE_INTERNAL` | The Platform failed to run the call. | `false` |
+| `DATASETS_STORAGE_INTERNAL` | The Platform failed to run the call. A write may have been applied. | `false` |
 | `DATASETS_STORAGE_OPERATION_UNSUPPORTED` | The Platform doesn't support this call for your `@mastra/core` version. | `true` |
 | `DATASETS_STORAGE_NOT_AVAILABLE` | Datasets storage isn't enabled for the organization or install. | `true` |
 | `DATASETS_STORAGE_UNAUTHORIZED`, `DATASETS_STORAGE_FORBIDDEN` | The token is invalid, or lacks the permission. | `true` |
@@ -116,15 +116,15 @@ Datasets storage retries a failed call for up to 30 seconds, waiting as long as 
 
 - Reads are retried after any temporary failure.
 - Writes are retried only when the Platform didn't run them: while the database is being set up, after a rate limit, or when the connection was refused.
-- Writes that are safe to repeat are retried like reads. These are updates and deletes, `createDataset` with an `id`, and `addItem` or `batchInsertItems` when every item has an `externalId`.
+- Writes that are safe to repeat are retried like reads: `updateDataset`, `deleteDataset`, `purgeItem`, `updateExperiment`, `deleteExperiment`, `upsertExperimentResult`, `updateExperimentResult`, `deleteExperimentResults`, `createDataset` with an `id`, and `addItem` or `batchInsertItems` when every item has an `externalId`.
 
-Other writes, such as `addExperimentResult`, are sent once. After a timeout or a dropped connection, check whether the write was applied before repeating it.
+Other writes, including `updateItem`, `deleteItem`, `batchDeleteItems`, and `addExperimentResult`, are sent once. After a timeout or a dropped connection, check whether the write was applied before repeating it.
 
 ## Large imports
 
 `batchInsertItems`, which `dataset.addItems` and Studio's CSV import use, sends large imports in chunks of up to 500 items or 4 MiB, one after another. Each chunk is saved entirely or not at all, and creates one dataset version. An import of 1,250 items creates three versions, so an experiment started during the import against the latest version sees only part of it.
 
-If a chunk after the first fails, or its outcome is unknown, the call throws `PlatformDatasetsStorageBatchError` with the `DATASETS_STORAGE_BATCH_PARTIAL` id. It reports what was saved:
+If a chunk after the first fails, or its outcome is unknown, the call throws `PlatformDatasetsStorageBatchError` with the `DATASETS_STORAGE_BATCH_PARTIAL` id. Its `retrySafe` is always `false`, because repeating the whole call can duplicate the saved chunks. It reports what was saved:
 
 | Field | Description |
 | - | - |
@@ -139,7 +139,9 @@ To continue an import:
 
 - **The original import had an `externalId` on every item**: run the same import again, with the same `externalId`s. Saved items resolve to their existing IDs, and only missing items are added. This works for both outcomes. Adding `externalId`s only now doesn't help: they can't match items saved without them.
 - **Without `externalId`, `'not_saved'`**: import `items.slice(error.failedChunk.start)`.
-- **Without `externalId`, `'unknown'`**: the failed chunk may still be saved after the error, because the Platform can finish a write after the request ends. Wait, then check the dataset: if its `version` from `getDatasetById` is higher than the last saved version (`error.savedVersions.at(-1) ?? error.previousVersion`), or `getItemsByVersion` shows the chunk's items, the chunk was saved, so import `items.slice(error.notSentFrom)`. Otherwise import `items.slice(error.failedChunk.start)`. The check is reliable only once the Platform has finished, and only when nothing else writes to the dataset meanwhile.
+- **Without `externalId`, `'unknown'`**: the failed chunk may still be saved after the error, because the Platform can finish a write after the request ends. Before importing anything else, check the dataset's `version` from `getDatasetById`:
+  - If it's higher than the last saved version (`error.savedVersions.at(-1) ?? error.previousVersion`), the chunk was saved. Import `items.slice(error.notSentFrom)`.
+  - Otherwise, import `items.slice(error.notSentFrom)`, which were never sent, and treat the failed chunk as unconfirmed. An unchanged version, even after waiting, doesn't prove the chunk wasn't saved: importing it again can duplicate those items if the earlier attempt is saved later.
 
 For imports you may need to resume, set an `externalId` on every item.
 
