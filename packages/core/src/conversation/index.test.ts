@@ -319,3 +319,54 @@ it('saves a thread opened without a title with an empty title', async () => {
   const memory = await storage.getStore('memory');
   expect((await memory!.getThreadById({ threadId: thread.id }))?.title).toBe('');
 });
+
+it('posts only through conversation_reply for a participant set to reply with the tool', async () => {
+  const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+  const replyCall = (id: string, content: string) => [
+    {
+      type: 'tool-call',
+      toolCallId: id,
+      toolCallType: 'function',
+      toolName: 'conversation_reply',
+      input: JSON.stringify({ content }),
+    },
+    { ...finish, finishReason: 'tool-calls' },
+  ];
+  const text = (delta: string) => [
+    { type: 'text-start', id: 'x' },
+    { type: 'text-delta', id: 'x', delta },
+    { type: 'text-end', id: 'x' },
+    finish,
+  ];
+  const steps = [
+    replyCall('r1', 'On it.'),
+    replyCall('r2', 'A-7 ships Tuesday.'),
+    text('Posted both.'),
+    text('Nothing to add.'),
+  ];
+  let i = 0;
+  const clerk = new Agent({
+    id: 'clerk',
+    name: 'Clerk',
+    instructions: 'Answer',
+    model: new MockLanguageModelV2({
+      doStream: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        stream: convertArrayToReadableStream(steps[i++] as any),
+      }),
+    }),
+  });
+  const room = await Conversation.create({
+    storage: new InMemoryStore(),
+    resourceId: 'team',
+    participants: { clerk: { agent: clerk, reply: 'tool' } },
+  });
+  const replies = await room.send({ sender: 'abhi', content: '@clerk when does A-7 ship?' });
+  expect(replies.map(m => [m.sender, m.content])).toEqual([
+    ['abhi', '@clerk when does A-7 ship?'],
+    ['clerk', 'On it.'],
+    ['clerk', 'A-7 ships Tuesday.'],
+  ]);
+  expect((await room.send({ sender: 'abhi', content: '@clerk thanks' })).map(m => m.sender)).toEqual(['abhi']);
+});

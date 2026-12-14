@@ -19,7 +19,16 @@ export type Participation =
   | 'observe'
   | 'always'
   | ((message: ConversationMessage, context: readonly ConversationMessage[]) => Decision | Promise<Decision>);
-export type Participants = Record<string, Agent | { agent: Agent; participation?: Participation }>;
+export type Participants = Record<
+  string,
+  | Agent
+  | {
+      agent: Agent;
+      participation?: Participation;
+      /** How the agent posts. `text` (default): its text output is the post. `tool`: only `conversation_reply` calls post, one post each; a turn without a call is silent. */
+      reply?: 'text' | 'tool';
+    }
+>;
 export type Config = {
   groupId?: string;
   agents?: Agents;

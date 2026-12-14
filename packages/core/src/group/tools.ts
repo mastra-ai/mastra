@@ -9,6 +9,7 @@ export function actions(
   observing: boolean,
   team: { change: (change: TaskChange) => Promise<ConversationTask[]>; list: () => ConversationTask[] },
   handoff: (to: string, reason?: string) => void,
+  reply?: (content: string) => void,
 ) {
   const content = z.string().trim().min(1);
   const handle = z.string().regex(/^[a-z][a-z0-9_-]*$/);
@@ -87,7 +88,22 @@ export function actions(
       'branch',
       'Open a separate thread about the latest message with target. Use only when asked to open a thread or when a sub-topic needs its own discussion. Include the issue and ask for a response.',
     ),
-    ...(observing ? { conversation_reply: post('reply', 'Post a public response here.') } : {}),
+    ...(reply
+      ? {
+          conversation_reply: createTool({
+            id: 'conversation_reply',
+            description:
+              'Post a message here. Each call is one post; call it again to post more. Your plain text is not posted.',
+            inputSchema: z.object({ content }),
+            execute: async input => {
+              reply(input.content);
+              return 'Posted';
+            },
+          }),
+        }
+      : observing
+        ? { conversation_reply: post('reply', 'Post a public response here.') }
+        : {}),
     ...(child
       ? {}
       : {
