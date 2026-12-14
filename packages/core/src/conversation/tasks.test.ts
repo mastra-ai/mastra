@@ -2,7 +2,9 @@ import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-
 import { expect, it } from 'vitest';
 import { Agent } from '../agent';
 import type { ConversationEvent } from '../group';
+import type { TaskRecord } from '../storage/domains/thread-state/base';
 import { InMemoryStore } from '../storage/mock';
+import { TASK_STATE_TYPE } from '../tools/builtin/task-tools';
 import { Conversation } from './index';
 
 const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
@@ -101,4 +103,16 @@ it('keeps tasks across updates when the conversation has no storage', async () =
   const task = await room.createTask({ actor: 'writer', content: 'Draft tagline' });
   await room.updateTask({ actor: 'writer', taskId: task.id, status: 'completed', result: 'Debug anywhere.' });
   expect(await room.listTasks()).toMatchObject([{ id: task.id, status: 'completed', result: 'Debug anywhere.' }]);
+});
+
+it('stores group tasks as standard thread task records the built-in task tools can read', async () => {
+  const storage = new InMemoryStore();
+  const writer = new Agent({ id: 'w', name: 'w', instructions: 'w', model: 'openai/gpt-4.1-mini' });
+  const room = await Conversation.create({ storage, resourceId: 'r', agents: { writer } });
+  await room.createTask({ actor: 'writer', content: 'Draft tagline', activeForm: 'Drafting tagline' });
+  const state = await storage.getStore('threadState');
+  const records = await state!.getState<TaskRecord[]>({ threadId: room.id, type: TASK_STATE_TYPE });
+  expect(records).toMatchObject([
+    { content: 'Draft tagline', status: 'pending', activeForm: 'Drafting tagline', createdBy: 'writer' },
+  ]);
 });

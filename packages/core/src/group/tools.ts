@@ -39,6 +39,7 @@ export function actions(
         'Add a task to the shared board for work someone commits to doing. Assign it to a participant handle to ask them to do it, or leave assignee empty to take it yourself.',
       inputSchema: z.object({
         content,
+        activeForm: z.string().min(1).optional().describe("Present continuous form, e.g. 'Researching competitors'"),
         assignee: z
           .string()
           .regex(/^[a-z][a-z0-9_-]*$/)

@@ -311,6 +311,7 @@ const groupSchema = z.object({
 const taskSchema = z.object({
   id,
   content: z.string(),
+  activeForm: z.string(),
   status: z.enum(['pending', 'in_progress', 'completed']),
   createdBy: id,
   assignee: id.optional(),
@@ -352,10 +353,14 @@ export const CREATE_GROUP_TASK_ROUTE = createRoute({
   path: '/groups/:groupId/conversations/:conversationId/tasks',
   summary: 'Add a task to the conversation board',
   pathParamSchema,
-  bodySchema: z.object({ content: z.string().trim().min(1), assignee: id.optional() }),
+  bodySchema: z.object({
+    content: z.string().trim().min(1),
+    activeForm: z.string().trim().min(1).optional(),
+    assignee: id.optional(),
+  }),
   responseSchema: taskSchema,
-  handler: async ({ content, assignee, ...ctx }) =>
-    changeTask(ctx, room => room.createTask({ actor: 'You', content, assignee })),
+  handler: async ({ content, activeForm, assignee, ...ctx }) =>
+    changeTask(ctx, room => room.createTask({ actor: 'You', content, activeForm, assignee })),
 });
 
 export const UPDATE_GROUP_TASK_ROUTE = createRoute({

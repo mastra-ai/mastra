@@ -3437,6 +3437,7 @@ type Shared_Type_62 = {
 type Shared_Type_63 = {
   id: string;
   content: string;
+  activeForm: string;
   status: 'pending' | 'in_progress' | 'completed';
   createdBy: string;
   assignee?: string | undefined;
@@ -9534,6 +9535,7 @@ export type PostGroupsGroupIdConversationsConversationIdTasks_PathParams =
 
 export type PostGroupsGroupIdConversationsConversationIdTasks_Body = {
   content: string;
+  activeForm?: string | undefined;
   assignee?: string | undefined;
 };
 

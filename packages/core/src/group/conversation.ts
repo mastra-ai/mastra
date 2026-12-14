@@ -309,8 +309,18 @@ export class Conversation {
   }
 
   /** Add a shared task. The host authenticates `actor`. */
-  createTask({ actor, content, assignee }: { actor: string; content: string; assignee?: string }) {
-    return this.#changeTask(actor, { content, assignee });
+  createTask({
+    actor,
+    content,
+    activeForm,
+    assignee,
+  }: {
+    actor: string;
+    content: string;
+    activeForm?: string;
+    assignee?: string;
+  }) {
+    return this.#changeTask(actor, { content, activeForm, assignee });
   }
 
   /** Update a shared task. The host authenticates `actor`. */

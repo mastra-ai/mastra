@@ -1,17 +1,18 @@
-import type { ThreadStateStorage } from '../storage/domains/thread-state/base';
+import type { TaskRecord, ThreadStateStorage } from '../storage/domains/thread-state/base';
+import { TASK_STATE_TYPE } from '../tools/builtin/task-tools';
 
-export type ConversationTask = Readonly<{
-  id: string;
-  content: string;
-  status: 'pending' | 'in_progress' | 'completed';
-  createdBy: string;
-  assignee?: string;
-  result?: string;
-  /** Thread the assignee works the task in. */
-  threadId?: string;
-}>;
+/** The standard thread task record, plus who owns it in the group. */
+export type ConversationTask = Readonly<
+  TaskRecord & {
+    createdBy: string;
+    assignee?: string;
+    result?: string;
+    /** Thread the assignee works the task in. */
+    threadId?: string;
+  }
+>;
 export type TaskChange =
-  | { content: string; assignee?: string }
+  | { content: string; activeForm?: string; assignee?: string }
   | { id: string; status?: ConversationTask['status']; result?: string; threadId?: string };
 
 /** Shared by a conversation and its threads. Stored in the root thread's `task` ThreadState slot. */
@@ -38,7 +39,8 @@ export class TaskBoard {
 
   async #load() {
     if (!this.state) return;
-    this.#tasks = (await this.state.getState<ConversationTask[]>({ threadId: this.threadId, type: 'task' })) ?? [];
+    this.#tasks =
+      (await this.state.getState<ConversationTask[]>({ threadId: this.threadId, type: TASK_STATE_TYPE })) ?? [];
   }
 
   /** Serialized read-modify-write so concurrent turns don't drop each other's updates. */
@@ -48,7 +50,14 @@ export class TaskBoard {
       await this.#load();
       let task: ConversationTask;
       if ('content' in change) {
-        task = Object.freeze({ id: crypto.randomUUID(), status: 'pending', createdBy: actor, ...change });
+        const { activeForm, ...rest } = change;
+        task = Object.freeze({
+          id: crypto.randomUUID(),
+          status: 'pending',
+          activeForm: activeForm ?? `Working on: ${change.content}`,
+          createdBy: actor,
+          ...rest,
+        });
         this.#tasks = [...this.#tasks, task];
       } else {
         const current = this.#tasks.find(t => t.id === change.id);
@@ -56,7 +65,7 @@ export class TaskBoard {
         task = Object.freeze({ ...current, ...change });
         this.#tasks = this.#tasks.map(t => (t.id === task.id ? task : t));
       }
-      await this.state?.setState({ threadId: this.threadId, type: 'task', value: this.#tasks });
+      await this.state?.setState({ threadId: this.threadId, type: TASK_STATE_TYPE, value: this.#tasks });
       for (const listener of this.#listeners) listener(task);
       return task;
     });
