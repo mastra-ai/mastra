@@ -46,7 +46,7 @@ export function BoardSettingsOtherBoards({
     return {
       line: chip(line),
       href: host.configHref(key, phaseKey ?? undefined),
-      stage: phaseKey && target ? { key: phaseKey, boardId: key, kind: phase?.kind ?? 'resting' } : undefined,
+      stage: phaseKey && target ? { kind: phase?.kind ?? 'resting', icon: phase?.icon } : undefined,
       phaseName: phaseName(target, line.rule.target.phaseKey),
       boardName: target ? boardName(target) : key,
     };

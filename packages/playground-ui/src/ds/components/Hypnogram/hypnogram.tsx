@@ -107,8 +107,8 @@ function useWidth() {
   return { ref, width };
 }
 
-function colorStyle(segment: HypnogramSegment): CSSProperties | undefined {
-  return segment.color ? { color: segment.color } : undefined;
+function colorStyle({ style, color }: HypnogramSegment): CSSProperties | undefined {
+  return color ? { ...style, color } : style;
 }
 
 export type HypnogramPlotProps = Omit<
@@ -475,6 +475,7 @@ export function HypnogramLegendItem({
   fill = 'solid',
   tone,
   className,
+  style,
   children,
 }: {
   fill?: HypnogramSegment['fill'];
@@ -482,6 +483,8 @@ export function HypnogramLegendItem({
   tone?: IconTone;
   /** Sets the swatch color, like a segment's `className`, for a hue the tones don't have. */
   className?: string;
+  /** Custom properties the swatch's classes read, like a segment's `style`. */
+  style?: CSSProperties;
   children: ReactNode;
 }) {
   const id = `hypnogram-key${useId().replace(/[^\w-]/g, '')}`;
@@ -493,6 +496,7 @@ export function HypnogramLegendItem({
         height={8}
         viewBox="0 0 12 8"
         className={cn('shrink-0', tone && iconTones[tone], className)}
+        style={style}
       >
         {fill === 'hatched' ? (
           <>
