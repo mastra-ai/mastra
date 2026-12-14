@@ -989,8 +989,9 @@ export class AgentChannels {
       try {
         if (event.thread) {
           const error = err instanceof Error ? err : new Error(String(err));
-          const formatError = this.adapterConfigs[platform]?.formatError;
-          await event.thread.post(formatError ? formatError(error, { requestContext }) : `❌ Error: ${error.message}`);
+          const formatted = this.adapterConfigs[platform]?.formatError?.(error, { requestContext });
+          const errorMessage = formatted === undefined ? `❌ Error: ${error.message}` : formatted;
+          if (errorMessage !== null) await event.thread.post(errorMessage);
         }
       } catch (postErr) {
         this.log('warn', 'Failed to post error message for action', { ...actionEventContext, error: postErr });
