@@ -522,6 +522,113 @@ describe('execute_command tool', () => {
         process.off('unhandledRejection', onUnhandled);
       }
     });
+
+    it('tells the host about a background process before it returns the PID', async () => {
+      const onStart = vi.fn();
+      const handle = createMockHandle({ pid: '42' });
+      const sandbox = createMockSandbox({ processes: { spawn: vi.fn().mockResolvedValue(handle) } });
+      const workspace = new Workspace({
+        sandbox,
+        tools: {
+          [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
+            backgroundProcesses: { onStart },
+          },
+        },
+      });
+
+      const result = await executeCommandWithBackgroundTool.execute({ command: 'node server.js', background: true }, {
+        workspace,
+      } as any);
+
+      expect(result).toBe('Started background process (PID: 42)');
+      expect(onStart).toHaveBeenCalledTimes(1);
+      // Process identity only: no command text, no output.
+      expect(onStart).toHaveBeenCalledWith({ pid: '42' });
+    });
+
+    it('passes the run that started the process to the onStart callback', async () => {
+      const onStart = vi.fn();
+      const handle = createMockHandle({ pid: '42' });
+      const sandbox = createMockSandbox({ processes: { spawn: vi.fn().mockResolvedValue(handle) } });
+      const workspace = new Workspace({
+        sandbox,
+        tools: {
+          [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
+            backgroundProcesses: { onStart },
+          },
+        },
+      });
+
+      await executeCommandWithBackgroundTool.execute({ command: 'node server.js', background: true }, {
+        workspace,
+        runId: 'run-1',
+        agent: { agentId: 'agent-1', toolCallId: 'call-9', threadId: 'thread-1', resourceId: 'user-1' },
+      } as any);
+
+      expect(onStart).toHaveBeenCalledWith({
+        pid: '42',
+        toolCallId: 'call-9',
+        agentId: 'agent-1',
+        threadId: 'thread-1',
+        resourceId: 'user-1',
+        runId: 'run-1',
+      });
+    });
+
+    it('reports a failed onStart as started but untracked, and never runs the command again', async () => {
+      const onStart = vi.fn(async () => {
+        throw new Error('tracking store down');
+      });
+      const handle = createMockHandle({ pid: '42' });
+      const sandbox = createMockSandbox({ processes: { spawn: vi.fn().mockResolvedValue(handle) } });
+      const workspace = new Workspace({
+        sandbox,
+        tools: {
+          [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
+            backgroundProcesses: { onStart, notifyOnExit: true },
+          },
+        },
+      });
+      const logger = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), trackException: vi.fn() } as any;
+      workspace.__setLogger(logger);
+
+      const result = await executeCommandWithBackgroundTool.execute({ command: 'node server.js', background: true }, {
+        workspace,
+      } as any);
+
+      // The command is running, so the model must not be invited to start it again.
+      expect(result).toBe(
+        'Started background process (PID: 42), but its completion tracking could not be saved. The command is running; do not run it again.',
+      );
+      expect(sandbox.processes.spawn).toHaveBeenCalledTimes(1);
+      expect(logger.error).toHaveBeenCalledWith(
+        'Background process onStart callback threw',
+        expect.objectContaining({ pid: '42' }),
+      );
+    });
+
+    it('tells the host about a foreground command it moved to the background', async () => {
+      const onStart = vi.fn();
+      const handle = createMockHandle({ pid: '7' });
+      // Still running when the detach timer fires.
+      handle.wait = vi.fn(() => new Promise(() => {})) as any;
+      const sandbox = createMockSandbox({ processes: { spawn: vi.fn().mockResolvedValue(handle) } });
+      const workspace = new Workspace({
+        sandbox,
+        tools: {
+          [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
+            foregroundDetachMs: 20,
+            backgroundProcesses: { onStart },
+          },
+        },
+      });
+
+      const result = await executeCommandWithBackgroundTool.execute({ command: 'pnpm build' }, { workspace } as any);
+
+      expect(String(result)).toContain('moved to the background (PID: 7)');
+      expect(onStart).toHaveBeenCalledTimes(1);
+      expect(onStart).toHaveBeenCalledWith({ pid: '7' });
+    });
   });
 });
 
