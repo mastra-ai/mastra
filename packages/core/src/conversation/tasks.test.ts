@@ -46,7 +46,7 @@ it('lets agents assign shared tasks, wakes the assignee and persists the board a
         const id = /\\"tasks\\":\[{\\"id\\":\\"([0-9a-f-]{36})\\"/.exec(prompt)?.[1];
         return call('conversation_task_update', { id, status: 'completed', result: 'Debug offline. Ship faster.' });
       },
-      () => text('Done: Debug offline. Ship faster.'),
+      () => text('Done: Offline-first debugging for everyone.'),
     ]),
   });
   const options = { storage: new InMemoryStore(), resourceId: 'team', agents: { scout, writer } };
@@ -56,6 +56,7 @@ it('lets agents assign shared tasks, wakes the assignee and persists the board a
 
   const replies = await room.send({ sender: 'abhi', content: '@scout who owns the tagline?' });
   expect(replies.map(m => m.sender)).toEqual(['abhi', 'scout', 'writer']);
+  expect(replies[2]!.content).toBe('Completed "Draft the Relay tagline":\nDebug offline. Ship faster.');
 
   const [task] = await room.listTasks();
   expect(task).toMatchObject({
