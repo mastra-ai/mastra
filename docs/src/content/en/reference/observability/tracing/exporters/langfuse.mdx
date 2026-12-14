@@ -238,4 +238,4 @@ const tracingOptions = {
 }
 ```
 
-The exporter sends the array as a JSON string in the `langfuse.observation.skills_available` span attribute. `version` is optional.
+The exporter sends the array as a JSON string in the `langfuse.observation.skills_available` span attribute. Each skill needs a `name`, and `version` is optional. A `skills` value in any other shape is forwarded as trace metadata.

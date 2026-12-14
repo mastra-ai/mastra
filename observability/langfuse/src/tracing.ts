@@ -335,8 +335,9 @@ function mapMastraToLangfuseAttributes(
         }
 
         // Skill tracing: mastra.metadata.langfuse.skills → langfuse.observation.skills_available
-        // A non-array `skills` value stays a custom key, as before.
-        const hasSkills = Array.isArray(parsed.skills);
+        // Only a list of `{ name }` objects counts as skills. Any other value stays a custom key.
+        const hasSkills =
+          Array.isArray(parsed.skills) && parsed.skills.every((skill: any) => typeof skill?.name === 'string');
         if (hasSkills) {
           attributes['langfuse.observation.skills_available'] = JSON.stringify(parsed.skills);
         }

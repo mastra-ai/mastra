@@ -229,7 +229,7 @@ Metadata on the root span is also forwarded. Mastra sets `runId` and `resourceId
 Notes:
 
 - The reserved `prompt` key is used for [prompt linking](#prompt-linking) and isn't forwarded as trace metadata.
-- The reserved `skills` key is used for [skill tracing](#skill-tracing) when its value is an array, and isn't forwarded as trace metadata.
+- The reserved `skills` key is used for [skill tracing](#skill-tracing) when its value is a list of objects with a `name`, and isn't forwarded as trace metadata. Any other `skills` value is forwarded like a custom key.
 - The reserved identity keys `agentId`, `agentName`, `workflowId`, and `workflowName` are set from the root span and take precedence over custom values with the same name.
 - Keys under `langfuse` take precedence over root span metadata with the same name.
 - Values are sent as strings, because Langfuse maps trace metadata attributes as strings. Numbers, booleans, and objects are serialized with JSON. Langfuse Cloud restores them to their original types on ingestion.

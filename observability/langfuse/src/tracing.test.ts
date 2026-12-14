@@ -405,13 +405,14 @@ describe('LangfuseExporter', () => {
       expect(attrs['langfuse.trace.metadata.customerId']).toBe('abc');
     });
 
-    it('forwards a non-array skills value as trace metadata', async () => {
+    it('forwards a skills list without skill names as trace metadata', async () => {
       exporter = new LangfuseExporter({ publicKey: 'pk-test', secretKey: 'sk-test' });
-      await exportSpan(exporter, makeSpan({ metadata: { langfuse: { skills: 'refund-policy' } } }));
+      const skills = ['typescript', 'react'];
+      await exportSpan(exporter, makeSpan({ metadata: { langfuse: { skills } } }));
 
       const attrs = processedSpans[0].attributes;
       expect(attrs['langfuse.observation.skills_available']).toBeUndefined();
-      expect(attrs['langfuse.trace.metadata.skills']).toBe('refund-policy');
+      expect(attrs['langfuse.trace.metadata.skills']).toBe(JSON.stringify(skills));
     });
 
     it('maps skills for a run nested under an existing span', async () => {
