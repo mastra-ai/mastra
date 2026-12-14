@@ -8,10 +8,11 @@ import { InMemoryStore } from '../storage/mock';
 
 const alice: Author = { userId: 'U1', userName: 'alice', fullName: 'Alice', isBot: false, isMe: false };
 
-function agent(id: string, reply: string) {
+function agent(id: string, reply: string, metadata?: Record<string, unknown>) {
   return new Agent({
     id,
     name: id,
+    metadata,
     instructions: 'test',
     model: new MockLanguageModelV2({
       doStream: async () => ({
@@ -73,8 +74,11 @@ describe('group channels', () => {
     const storage = new InMemoryStore();
     const group = new Group({
       id: 'launch',
-      participants: { writer: agent('writer', 'Relay: debug offline.'), scout: agent('scout', 'Two rivals.') },
-      channels: { adapters: { slack }, avatars: { writer: 'https://example.com/writer.png' } },
+      participants: {
+        writer: agent('writer', 'Relay: debug offline.', { avatarUrl: 'https://example.com/writer.png' }),
+        scout: agent('scout', 'Two rivals.'),
+      },
+      channels: { adapters: { slack } },
     });
     const mastra = new Mastra({ storage, groups: { launch: group }, logger: false });
     await group.channels!.initialize(mastra, group);

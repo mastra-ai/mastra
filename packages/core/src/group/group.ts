@@ -36,6 +36,10 @@ export class Group {
   get members() {
     return Object.keys(this.#participants);
   }
+  getAgent(handle: string): Agent | undefined {
+    const participant = this.#participants[handle];
+    return participant && ('agent' in participant ? participant.agent : participant);
+  }
   async createConversation({ title, id }: { title?: string; id?: string } = {}) {
     const config = { participants: this.#participants, groupId: this.id, title, id };
     return this.location ? Conversation.create({ ...config, ...this.location }) : new Conversation(config);

@@ -12,8 +12,6 @@ export type GroupChannelsConfig = {
   resourceId?: (thread: Thread) => string;
   /** Bot display name the platform mentions. */
   userName?: string;
-  /** Per-handle avatar URLs used when the platform supports posting as a custom identity (Slack). */
-  avatars?: Record<string, string>;
 };
 
 /**
@@ -78,7 +76,7 @@ export class GroupChannels {
         .then(conversation => {
           conversation.subscribe(event => {
             if (event.type !== 'message.created' || event.message.role !== 'agent') return;
-            void this.#send(thread, event.message.sender, event.message.content).catch(() => {});
+            void this.#send(group, thread, event.message.sender, event.message.content).catch(() => {});
           });
           return conversation;
         });
@@ -88,15 +86,19 @@ export class GroupChannels {
     return room;
   }
 
-  /** Slack can post as a custom name and avatar from one bot (`chat:write.customize`); other platforms get a name prefix. */
-  async #send(thread: Thread, handle: string, content: string) {
+  /**
+   * Slack can post as a custom name and avatar from one bot (`chat:write.customize`); other platforms get a name prefix.
+   * The avatar comes from the agent's `metadata.avatarUrl` when it is a public http(s) URL Slack can fetch.
+   */
+  async #send(group: Group, thread: Thread, handle: string, content: string) {
     const adapter = thread.adapter as Adapter & {
       webClient?: { chat: { postMessage(args: Record<string, unknown>): Promise<unknown> } };
       decodeThreadId(id: string): { channel?: string; threadTs?: string } | unknown;
     };
     if (adapter.name === 'slack' && adapter.webClient) {
       const { channel, threadTs } = adapter.decodeThreadId(thread.id) as { channel: string; threadTs?: string };
-      const icon = this.#config.avatars?.[handle];
+      const avatarUrl = (await group.getAgent(handle)?.getMetadata())?.avatarUrl;
+      const icon = typeof avatarUrl === 'string' && /^https?:\/\//.test(avatarUrl) ? avatarUrl : undefined;
       await adapter.webClient.chat.postMessage({
         channel,
         thread_ts: threadTs || undefined,
