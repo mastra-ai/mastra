@@ -2,7 +2,7 @@
 '@mastra/langfuse': minor
 ---
 
-Added skill tracing for Langfuse. Set `skills` under `metadata.langfuse` to report which skills a model call could use. Langfuse shows them on the Skills tab of each generation.
+Added skill tracing for Langfuse. Set `skills` under `metadata.langfuse` to report which skills a model call could use. Langfuse shows them on the Skills tab of each generation. An array under `metadata.langfuse.skills` is no longer forwarded as `skills` trace metadata.
 
 ```ts
 await agent.generate('Can I get a refund?', {
