@@ -95,14 +95,15 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
       // Only the reviewer approves or asks for reviewers, so the builder can't approve its own
       // change request. Diff comments and threads stay open: the builder answers review feedback.
       tools: ['source_control_review_change_request', 'source_control_request_reviewers'],
-      // A review ends with an outcome: approval keeps the card here, requested changes send an
-      // authoring card back to Building (a pull request's own card follows its pull request).
+      // A review ends with an outcome: approval keeps the card here, requested changes send the
+      // card back to Building only when Factory opened its pull request (a person's pull request,
+      // and a pull request's own card, stay here for their author).
       outcomes: [
         { key: 'approve', label: 'Approved', to: 'pr-review' },
         { key: 'request-changes', label: 'Changes requested', to: 'execute' },
       ],
       // Merged, closed, or set aside in Intake. An issue card can go back to its builder for a
-      // fix; a pull request's own card never reaches the builder's lanes (workPullRequestCardRejection).
+      // fix; a pull request's own card never reaches the builder's lanes (pullRequestCardRejection).
       nextPhases: ['intake', 'planning', 'execute', 'done', 'canceled'],
     },
     done: {

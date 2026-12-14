@@ -341,7 +341,12 @@ async function harness(
     // Merges and closes move a card only where a route sends it: Ship's own settle its cards.
     await seeded.boards.createIntakeRoute(
       scope,
-      { name: 'Merged pull requests ship', on: ['pull_request.merged'], when: null, target: { boardKey: 'ship', phaseKey: 'shipped' } },
+      {
+        name: 'Merged pull requests ship',
+        on: ['pull_request.merged'],
+        when: null,
+        target: { boardKey: 'ship', phaseKey: 'shipped' },
+      },
       'admin',
     );
     await seeded.boards.createIntakeRoute(
@@ -745,6 +750,41 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
       await reviewer.verdict({ verdict: 'request changes' });
       await expect(reviewer.verdict({ verdict: 'approve' })).resolves.toMatchObject({ status: 'reported' });
       await reviewer.runEnds();
+      expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
+    });
+
+    // Factory's builder works only on pull requests Factory's app opened: the reviewer's requested
+    // changes on a maintainer's pull request that closes the issue leave the card in review.
+    it("keeps the card in review when the reviewer requests changes on a maintainer's pull request", async () => {
+      const h = await harness(backend, loop);
+      const id = await cardInBuild(h);
+      const opened = pullRequest('opened', 'delivery-opened');
+      await h.deliver({
+        ...opened,
+        payload: {
+          ...opened.payload,
+          pull_request: {
+            ...opened.payload.pull_request,
+            head: { ref: 'maintainer/fix-42', sha: SHA },
+            body: 'Fixes #42',
+            user: { login: 'maintainer', type: 'User' },
+          },
+        },
+      });
+      expect(await h.cards()).toHaveLength(1);
+      // A board that routes the maintainer's pull request into review has it there already;
+      // otherwise a person sends the card on to review it.
+      if ((await h.card(id)).stages[0] !== loop.review) {
+        await expect(h.move(id, loop.review)).resolves.toMatchObject({ status: 'accepted' });
+      }
+
+      const reviewer = await h.agent(id, 'review');
+      await expect(reviewer.verdict({ verdict: 'request changes' })).resolves.toMatchObject({
+        status: 'reported',
+        note: expect.stringContaining('The card stays in this phase'),
+      });
+      await expect(reviewer.runEnds()).resolves.toBe(false);
+      await h.settle();
       expect(await h.card(id)).toMatchObject({ stages: [loop.review] });
     });
 
