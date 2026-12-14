@@ -4,7 +4,7 @@ Use `mastra api trace query` when a normal trace list cannot express the require
 
 ## Command contract
 
-The command sends `POST /api/observability/traces/query`. It uses the same target and credentials as other observability commands, including the EU host for EU projects (see [`mastra-api.md`](mastra-api.md#target-resolution)).
+The command sends `POST /api/observability/traces/query`. It uses the same target and credentials as other observability commands, including the EU host for EU projects (see [`mastra-api.md`](mastra-api.md#target-resolution)). To query a local `mastra dev` server, always pass `--url http://localhost:4111`; without it, the command may query hosted Observability (see [`mastra-api.md`](mastra-api.md#target-resolution)). The local server must record traces first: see [`mastra-api.md`](mastra-api.md#local-traces) for the storage and exporter setup.
 
 The inline JSON input is required. Before recommending the command, confirm that the installed CLI exposes it:
 

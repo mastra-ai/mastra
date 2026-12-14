@@ -169,15 +169,15 @@ export const weatherAgent = new Agent({
 
       Use the weatherTool to get weather data. It currently returns mock data, so tell users the result is not real weather.
 `,
-  model: "google/gemini-4-neon",
+  model: "google/gemini-3.8-flash",
   tools: { weatherTool },
 });
 ```
 
-**Note:** Model format is `"provider/model-name"`. Examples:
+**Note:** Model format is `"provider/model-name"`. Use the recommended default for the provider whose API key the user has, and verify it with `scripts/provider-registry.mjs` (see [`model-selection.md`](model-selection.md)):
 
-- `"google/gemini-4-neon"`
-- `"openai/gpt-6.2-sol"`
+- `"google/gemini-3.8-flash"`
+- `"openai/gpt-6.1-sol"`
 - `"anthropic/claude-sonnet-5-5"`
 
 ### Step 8: Create mastra entry point

@@ -105,6 +105,8 @@ export function areValidComponents(values: string[]): values is Component[] {
   return values.every(value => COMPONENTS.includes(value as Component));
 }
 
+// The mastra skill recommends the OpenAI, Anthropic and Google defaults below (RECOMMENDED_MODELS in
+// mastra-ai/skills skills/mastra/scripts/provider-registry.mjs). Update both together.
 export const getModelIdentifier = (llmProvider: LLMProvider): ModelRouterModelId => {
   let model: ModelRouterModelId = 'openai/gpt-6.1-sol';
 
