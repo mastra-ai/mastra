@@ -13,19 +13,6 @@
  */
 const TOOL_RESULT_OUTPUT_TYPES = new Set(['text', 'json', 'error-text', 'error-json', 'content', 'execution-denied']);
 
-function isJsonValue(value: unknown): boolean {
-  if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-    return true;
-  }
-  if (Array.isArray(value)) {
-    return value.every(isJsonValue);
-  }
-  if (typeof value === 'object') {
-    return Object.values(value as Record<string, unknown>).every(isJsonValue);
-  }
-  return false;
-}
-
 // AI SDK v6 accepts a provider-keyed record for file ids.
 function isFileId(value: unknown): boolean {
   if (typeof value === 'string') return true;
@@ -77,7 +64,8 @@ function isValidToolResultOutput(value: Record<string, unknown>): boolean {
   }
 
   if (type === 'json' || type === 'error-json') {
-    return 'value' in value && isJsonValue(value.value);
+    // In-memory values may hold `undefined` members, which JSON serialization drops.
+    return value.value !== undefined;
   }
 
   if (type === 'content') {

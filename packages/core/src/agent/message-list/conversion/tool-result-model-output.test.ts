@@ -140,6 +140,20 @@ describe('stored tool model output repair', () => {
   });
 
   it.each(promptPaths)(
+    'keeps an in-memory json output with undefined members on the %s prompt path',
+    async (_, getPrompt) => {
+      const modelOutput = { type: 'json', value: { summary: 'short', optional: undefined } };
+      const list = new MessageList();
+      list.add(makeToolResultMessage({ modelOutput }), 'response');
+
+      const part = toolResultPart(await getPrompt(list));
+
+      expect(part?.output).toEqual(modelOutput);
+      expect(JSON.stringify(part?.output)).not.toContain('RAW_RESULT');
+    },
+  );
+
+  it.each(promptPaths)(
     'uses the raw result when stored metadata is absent or nullish on the %s prompt path',
     async (_, getPrompt) => {
       for (const metadata of [undefined, { modelOutput: null }, { modelOutput: undefined }]) {
