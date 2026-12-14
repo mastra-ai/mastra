@@ -1702,18 +1702,30 @@ export const useChat = ({
     setToolCallApprovals(prev => ({ ...prev, [toolCallId]: { status: 'approved' } }));
 
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
-    const response = await agent.approveToolCallGenerate({
-      runId: currentRunId,
-      toolCallId,
-      ...continuation,
-    });
+    try {
+      const response = await agent.approveToolCallGenerate({
+        runId: currentRunId,
+        toolCallId,
+        ...continuation,
+      });
 
-    if (response && 'uiMessages' in response.response && response.response.uiMessages) {
-      const dbMessages = dbFromServerUiMessages(response.response.uiMessages, { mode: 'generate' });
-      setMessages(prev => [...prev, ...dbMessages]);
+      if (response && 'uiMessages' in response.response && response.response.uiMessages) {
+        const dbMessages = dbFromServerUiMessages(response.response.uiMessages, { mode: 'generate' });
+        setMessages(prev => [...prev, ...dbMessages]);
+      }
+
+      setIsRunning(false);
+    } catch (error) {
+      // A failed generate resume never reached the model, so the optimistic
+      // approval must not stick or leave the chat stuck running (#33072).
+      setToolCallApprovals(prev => {
+        const next = { ...prev };
+        delete next[toolCallId];
+        return next;
+      });
+      setIsRunning(false);
+      throw error;
     }
-
-    setIsRunning(false);
   };
 
   const declineToolCallGenerate = async (toolCallId: string) => {
@@ -1729,18 +1741,30 @@ export const useChat = ({
     setToolCallApprovals(prev => ({ ...prev, [toolCallId]: { status: 'declined' } }));
 
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
-    const response = await agent.declineToolCallGenerate({
-      runId: currentRunId,
-      toolCallId,
-      ...continuation,
-    });
+    try {
+      const response = await agent.declineToolCallGenerate({
+        runId: currentRunId,
+        toolCallId,
+        ...continuation,
+      });
 
-    if (response && 'uiMessages' in response.response && response.response.uiMessages) {
-      const dbMessages = dbFromServerUiMessages(response.response.uiMessages, { mode: 'generate' });
-      setMessages(prev => [...prev, ...dbMessages]);
+      if (response && 'uiMessages' in response.response && response.response.uiMessages) {
+        const dbMessages = dbFromServerUiMessages(response.response.uiMessages, { mode: 'generate' });
+        setMessages(prev => [...prev, ...dbMessages]);
+      }
+
+      setIsRunning(false);
+    } catch (error) {
+      // A failed generate resume never reached the model, so the optimistic
+      // decline must not stick or leave the chat stuck running (#33072).
+      setToolCallApprovals(prev => {
+        const next = { ...prev };
+        delete next[toolCallId];
+        return next;
+      });
+      setIsRunning(false);
+      throw error;
     }
-
-    setIsRunning(false);
   };
 
   const approveNetworkToolCall = async (toolName: string, runId?: string) => {
