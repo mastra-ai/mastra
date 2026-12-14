@@ -34,13 +34,13 @@ import { StagehandBrowser } from '@mastra/stagehand'
 
 const browser = new StagehandBrowser({
   headless: false,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 export const stagehandAgent = new Agent({
   id: 'stagehand-agent',
   name: 'Stagehand Agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   browser,
   instructions: `You are a web automation assistant.
 
@@ -133,7 +133,7 @@ Use screenshots when you need to visually inspect the page, for example, evaluat
 ```typescript
 const browser = new StagehandBrowser({
   headless: false,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -142,7 +142,7 @@ To disable the screenshot tool for models that don't support vision, use `exclud
 ```typescript
 const browser = new StagehandBrowser({
   headless: false,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   excludeTools: ['stagehand_screenshot'],
 })
 ```
@@ -156,7 +156,7 @@ const browser = new StagehandBrowser({
   env: 'BROWSERBASE',
   apiKey: process.env.BROWSERBASE_API_KEY,
   projectId: process.env.BROWSERBASE_PROJECT_ID,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 ```
 
@@ -169,7 +169,7 @@ Stagehand can opt into Beta browser recording tools:
 ```typescript
 const browser = new StagehandBrowser({
   headless: false,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   recording: {
     outputDir: './browser-recordings',
   },

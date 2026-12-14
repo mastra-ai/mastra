@@ -109,7 +109,7 @@ export const sanityAgent = new Agent({
       context ? `# Data reference\n\n${context}` : '',
     ].join('\n\n')
   },
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   // Looking up an answer can take several steps
   defaultOptions: { maxSteps: 10 },
   tools: async ({ requestContext }) => {

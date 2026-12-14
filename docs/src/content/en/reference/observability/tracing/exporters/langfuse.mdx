@@ -202,7 +202,7 @@ const agent = new Agent({
   id: 'support-agent',
   name: 'support-agent',
   instructions: prompt.compile(),
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   defaultGenerateOptions: {
     tracingOptions: buildTracingOptions(
       withLangfusePrompt({ name: prompt.name, version: prompt.version }),

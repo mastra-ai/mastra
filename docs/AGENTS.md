@@ -20,7 +20,7 @@ Relevant guidance:
 - @CONTRIBUTING.md: Setup, frontmatter, and MDX syntax
 - .claude/skills/docs-diagrams: Existing image-to-Mermaid conversions
 
-Use model tokens from src/plugins/remark-model-tokens/models.ts for model names and IDs.
+Use model tokens from src/plugins/remark-model-tokens/models.ts for model names and IDs. Use `__ROUTER_*__` in Mastra code that uses the provider's own key, `__MASTRA_GATEWAY_*__` for a Mastra agent through Gateway, `__GATEWAY_API_*__` for Gateway HTTP API/SDK examples, and `__AI_SDK_*__` for bare AI SDK names. Never hand-compose `mastra/` onto a router ID; the Gateway ID can differ.
 
 Follow @styleguides/AUTHORING_WORKFLOW.md for operational commands and checks.
 

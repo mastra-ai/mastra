@@ -44,7 +44,7 @@ export const yourAgent = new Agent({
   id: 'your-agent',
   name: 'Your Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       slack: createSlackAdapter(),
@@ -251,7 +251,7 @@ export const yourAgent = new Agent({
   id: 'your-agent',
   name: 'Your Agent',
   instructions: 'You help the team with their work.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       slack: {
@@ -341,7 +341,7 @@ export const yourAgent = new Agent({
   id: 'your-agent',
   name: 'Your Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       slack: createSlackAdapter(),
@@ -431,7 +431,7 @@ export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'Support Agent',
   instructions: 'You are a helpful support assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       discord: createDiscordAdapter({
@@ -464,7 +464,7 @@ export const visionAgent = new Agent({
   id: 'vision-agent',
   name: 'Vision Agent',
   instructions: 'You can see images, watch videos, and listen to audio.',
-  model: '__GATEWAY_GOOGLE_MODEL_FLASH__',
+  model: '__ROUTER_GOOGLE_MODEL_FLASH__',
   channels: {
     adapters: {
       discord: createDiscordAdapter(),
@@ -507,7 +507,7 @@ export const yourAgent = new Agent({
   id: 'your-agent',
   name: 'Your Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   channels: {
     adapters: {
       slack: createSlackAdapter(),

@@ -73,7 +73,7 @@ const agent = new Agent({
   id: 'shop-assistant',
   name: 'shop-assistant',
   instructions: ['You are a helpful shopping assistant.', instructions],
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { execute_typescript: tool },
 })
 ```
@@ -128,7 +128,7 @@ const agent = new Agent({
   id: 'ops-assistant',
   name: 'ops-assistant',
   instructions: ['You are an ops assistant.', sales.instructions, inventory.instructions],
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { sales_code: sales.tool, inventory_code: inventory.tool },
 })
 ```

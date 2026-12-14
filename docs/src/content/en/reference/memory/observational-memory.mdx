@@ -22,7 +22,7 @@ export const agent = new Agent({
   id: 'my-agent',
   name: 'my-agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   memory: new Memory({
     options: {
       observationalMemory: true,
@@ -71,7 +71,7 @@ By default, live date hints follow the observation block rather than changing it
     name: 'autoModels',
     type: 'Record<string, string>',
     description:
-      'Overrides the model automatic selection picks for a provider, keyed by provider ID. For example, `{ openai: "__GATEWAY_OPENAI_MODEL_LUNA__" }`. Providers not listed use the built-in pick.',
+      'Overrides the model automatic selection picks for a provider, keyed by provider ID. For example, `{ openai: "openai/gpt-6-luna" }`. Providers not listed use the built-in pick.',
     isOptional: true,
   },
   {
@@ -515,7 +515,7 @@ import { z } from 'zod'
 const memory = new Memory({
   options: {
     observationalMemory: {
-      model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+      model: '__ROUTER_OPENAI_MODEL_LUNA__',
       observation: {
         extract: [
           new Extractor({
@@ -614,7 +614,7 @@ export const agent = new Agent({
   id: 'health-assistant',
   name: 'health-assistant',
   instructions: 'You are a health and wellness assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       observationalMemory: {
@@ -650,7 +650,7 @@ export const agent = new Agent({
   id: 'my-agent',
   name: 'my-agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       observationalMemory: {
@@ -659,7 +659,7 @@ export const agent = new Agent({
           model: 'auto',
         },
         reflection: {
-          model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+          model: '__ROUTER_OPENAI_MODEL_LUNA__',
         },
         // highlight-end
       },
@@ -680,7 +680,7 @@ export const agent = new Agent({
   id: 'my-agent',
   name: 'my-agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   memory: new Memory({
     options: {
       observationalMemory: {
@@ -1405,7 +1405,7 @@ const memory = new Memory({ storage })
 const om = new ObservationalMemory({
   storage: storage.stores.memory!,
   memory,
-  model: '__GATEWAY_GOOGLE_MODEL_FLASH__',
+  model: '__ROUTER_GOOGLE_MODEL_FLASH__',
   observation: {
     messageTokens: 20_000,
   },
@@ -1420,7 +1420,7 @@ export const agent = new Agent({
   id: 'my-agent',
   name: 'My Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   inputProcessors: [omProcessor],
   outputProcessors: [omProcessor],
 })
@@ -1797,9 +1797,9 @@ import { ModelByInputTokens } from '@mastra/memory'
 
 const selector = new ModelByInputTokens({
   upTo: {
-    10_000: 'google/gemini-2.5-flash', // Fast for small inputs
-    40_000: '__GATEWAY_OPENAI_MODEL_LUNA__', // Stronger for medium inputs
-    1_000_000: '__GATEWAY_OPENAI_MODEL__', // Most capable for large inputs
+    10_000: '__ROUTER_GOOGLE_MODEL_FLASH__', // Fast for small inputs
+    40_000: '__ROUTER_OPENAI_MODEL_LUNA__', // Stronger for medium inputs
+    1_000_000: '__ROUTER_OPENAI_MODEL__', // Most capable for large inputs
   },
 })
 ```
@@ -1840,7 +1840,7 @@ import { skillResultRedactor } from '@mastra/memory/hooks'
 const memory = new Memory({
   options: {
     observationalMemory: {
-      model: '__GATEWAY_GOOGLE_MODEL_FLASH__',
+      model: '__ROUTER_GOOGLE_MODEL_FLASH__',
       hooks: {
         beforeObservation: skillResultRedactor(),
       },

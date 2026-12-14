@@ -35,7 +35,7 @@ const ciAgent = new Agent({
   id: 'ci-agent',
   name: 'CI Agent',
   instructions: 'Triage CI failures and explain what broke.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({ storage }),
 })
 
@@ -141,7 +141,7 @@ export const ciAgent = new Agent({
   id: 'ci-agent',
   name: 'CI Agent',
   instructions: 'Triage CI failures and explain what broke.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({ storage }),
   notifications: {
     deliveryPolicy: {

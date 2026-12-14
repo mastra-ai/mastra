@@ -959,7 +959,7 @@ const agent = await mastraClient.createStoredAgent({
   instructions: 'You are a helpful assistant.',
   model: {
     provider: 'openai',
-    name: 'gpt-5.4',
+    name: '__AI_SDK_OPENAI_MODEL__',
   },
 })
 ```
@@ -973,7 +973,7 @@ const draft = await mastraClient.createStoredAgent({
   instructions: 'You are a helpful assistant.',
   model: {
     provider: 'openai',
-    name: '__AI_SDK_OPENAI_MODEL_BASE__',
+    name: '__AI_SDK_OPENAI_MODEL__',
   },
   autoPublish: false,
 })
@@ -991,7 +991,7 @@ const agent = await mastraClient.createStoredAgent({
   instructions: 'You are a helpful assistant.',
   model: {
     provider: 'openai',
-    name: 'gpt-5.4',
+    name: '__AI_SDK_OPENAI_MODEL__',
   },
   tools: { calculator: {}, weather: {} },
   workflows: { 'data-processing': {} },
@@ -1029,7 +1029,7 @@ const agent = await mastraClient.createStoredAgent({
   instructions: 'You are a helpful assistant.',
   model: {
     provider: 'openai',
-    name: 'gpt-5.4',
+    name: '__AI_SDK_OPENAI_MODEL__',
   },
   durable: { cleanupTimeoutMs: 0 },
 })

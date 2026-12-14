@@ -19,17 +19,17 @@ npx create-mastra@latest
 
 The default starter creates an agent harness with workspace tools, memory, task tracking, web access, recurring schedules, storage, and observability. Select the Mastra Gateway, OpenAI, Anthropic, Gemini, or xAI as your model provider.
 
-Provide both the project name and provider to create the project without prompts. This example uses Anthropic; you can also pass `openai`, `google`, `xai`, or `mastra`. With `mastra`, also pass `--llm-api-key` to skip the browser sign-in, see [Mastra Gateway](#mastra-gateway):
+Provide both the project name and provider to create the project without prompts. This example uses Mastra Gateway, which is recommended for new projects because one key works across providers and calls show per-request cost. You can also pass `openai`, `anthropic`, `google`, or `xai`. With `mastra`, the command opens the browser to sign in and create a key; pass `--llm-api-key` to skip the browser sign-in, see [Mastra Gateway](#mastra-gateway):
 
 ```bash npm2yarn
-npx create-mastra@latest my-mastra-project --llm anthropic
+npx create-mastra@latest my-mastra-project --llm mastra
 ```
 
 Omit `--llm` to select the provider and optionally enter its API key interactively. The interactive setup also offers to connect your project to the Mastra platform. If enabled, the command opens the browser authentication flow and creates a platform project with the same name as the local project. It then writes `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID` to `.env`.
 
 ### Mastra Gateway
 
-Select **Mastra Gateway** to call every model with one key. The command opens the browser to sign in to Mastra, creates a Gateway API key, and writes it to `.env` as `MASTRA_GATEWAY_API_KEY`. The agent's models use the `mastra/` prefix, for example `mastra/openai/gpt-6.1-sol`.
+Mastra Gateway is the recommended provider for new projects. Select **Mastra Gateway** to call every model with one key. The command opens the browser to sign in to Mastra, creates a Gateway API key, and writes it to `.env` as `MASTRA_GATEWAY_API_KEY`. The agent's models use the `mastra/` prefix, for example `__MASTRA_GATEWAY_OPENAI_MODEL__`.
 
 Model calls are paid per token from your Gateway credits. If your balance is $0, the command offers to open the Add credits page of the Mastra dashboard, where you pick an amount and can turn on automatic top-ups. Setup continues while you do that, and the final summary links the page again.
 

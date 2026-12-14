@@ -509,12 +509,12 @@ The LLM-based scorer provides:
 ```typescript
 // Evaluate based on task requirements (no expected trajectory)
 const openScorer = createTrajectoryAccuracyScorerLLM({
-  model: { provider: 'openai', name: 'gpt-5.4' },
+  model: { provider: 'openai', name: '__AI_SDK_OPENAI_MODEL__' },
 })
 
 // Evaluate against a static expected trajectory
 const guidedScorer = createTrajectoryAccuracyScorerLLM({
-  model: { provider: 'openai', name: 'gpt-5.4' },
+  model: { provider: 'openai', name: '__AI_SDK_OPENAI_MODEL__' },
   expectedTrajectory: {
     steps: [
       { stepType: 'tool_call', name: 'search-tool' },

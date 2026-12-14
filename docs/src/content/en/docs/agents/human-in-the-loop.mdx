@@ -42,7 +42,7 @@ const agent = new Agent({
   id: 'my-agent',
   name: 'My Agent',
   instructions: 'You help users manage records.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: { deleteTool },
 })
 
@@ -194,7 +194,7 @@ export const approvalBoundAgent = new Agent({
   id: 'approval-bound-agent',
   name: 'Approval Bound Agent',
   instructions: 'You help users with refunds and record deletions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { issueRefundTool, deleteRecordTool },
   hooks: {
     beforeToolCall: ({ toolName, input }) => {
@@ -480,7 +480,7 @@ const agent = new Agent({
   id: 'my-agent',
   name: 'My Agent',
   instructions: 'You are a helpful assistant',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: { weatherTool },
   memory: new Memory(),
   defaultOptions: {
@@ -707,7 +707,7 @@ const dataAgent = new Agent({
   name: 'Data Agent',
   description: 'Handles database queries and user data retrieval',
   instructions: 'You look up users in the database.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: { findUserTool },
 })
 
@@ -716,7 +716,7 @@ const supervisorAgent = new Agent({
   name: 'Supervisor Agent',
   instructions: `You coordinate data retrieval tasks.
     Delegate to data-agent for user lookups.`,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   agents: { dataAgent },
   memory: new Memory(),
 })

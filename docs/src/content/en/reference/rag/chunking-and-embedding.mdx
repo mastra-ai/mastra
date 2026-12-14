@@ -70,7 +70,7 @@ For markdown documents where preserving the semantic relationships between secti
 const chunks = await doc.chunk({
   strategy: 'semantic-markdown',
   joinThreshold: 500,
-  modelName: '__AI_SDK_OPENAI_MODEL_BASE__',
+  modelName: '__AI_SDK_OPENAI_MODEL__',
 })
 ```
 
@@ -139,7 +139,7 @@ Google (gemini-embedding-001):
 
 ```ts
 const { embeddings } = await embedMany({
-  model: google('gemini-embedding-001', {
+  model: google('__AI_SDK_GOOGLE_EMBEDDING_MODEL__', {
     outputDimensionality: 256, // Truncates excessive values from the end
   }),
   values: chunks.map(chunk => chunk.text),
