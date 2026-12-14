@@ -140,16 +140,18 @@ describe('stored tool model output repair', () => {
   });
 
   it.each(promptPaths)(
-    'keeps an in-memory json output with undefined members on the %s prompt path',
+    'keeps in-memory json and error-json outputs with undefined members on the %s prompt path',
     async (_, getPrompt) => {
-      const modelOutput = { type: 'json', value: { summary: 'short', optional: undefined } };
-      const list = new MessageList();
-      list.add(makeToolResultMessage({ modelOutput }), 'response');
+      for (const type of ['json', 'error-json']) {
+        const modelOutput = { type, value: { summary: 'short', optional: undefined } };
+        const list = new MessageList();
+        list.add(makeToolResultMessage({ modelOutput }), 'response');
 
-      const part = toolResultPart(await getPrompt(list));
+        const part = toolResultPart(await getPrompt(list));
 
-      expect(part?.output).toEqual(modelOutput);
-      expect(JSON.stringify(part?.output)).not.toContain('RAW_RESULT');
+        expect(part?.output).toEqual(modelOutput);
+        expect(JSON.stringify(part?.output)).not.toContain('RAW_RESULT');
+      }
     },
   );
 
