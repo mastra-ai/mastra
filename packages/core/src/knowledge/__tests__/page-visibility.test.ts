@@ -33,7 +33,9 @@ describe('same-scope visibility ceiling', () => {
   it('treats a hidden branch like missing references, including untyped descendants', async () => {
     const { parent, child, visible, scope, read, store } = await setup();
     for (const ref of [parent.id, child.id, 'Hidden', scope + '#private/child', 'missing'])
-      await expect(read(ref)).rejects.toThrow(`Knowledge page "${ref}" not found.`);
+      await expect(read(ref)).rejects.toThrow(
+        `Knowledge page "${ref}" not found or not readable. Check the reference and your held scopes and access. Use knowledge_read without a page to list your held scopes and access.`,
+      );
     await expect(read(visible.id)).resolves.toMatchObject({ page: { body: 'public' } });
     expect(await store.getPage({ id: child.id, read: 'all' })).toEqual(child);
   });
