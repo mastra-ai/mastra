@@ -47,6 +47,8 @@ import {
   traceList,
   traceListWithTwoTraces,
   traceSpanScores,
+  traceSpanScoresFirstPage,
+  traceSpanScoresSecondPage,
   emptyTraceSpanScores,
   traceUsageBreakdown,
 } from './fixtures/traces';
@@ -879,6 +881,10 @@ describe('Traces side panel scores tab', () => {
       http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
         HttpResponse.json(scoresResponse),
       ),
+      // The score drawer loads the picked score by id.
+      http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores/:scoreId`, ({ params }) =>
+        HttpResponse.json({ score: scoresResponse.scores.find(score => score.id === params.scoreId) ?? null }),
+      ),
     );
 
     const { queryClient } = renderPage('/traces?traceId=trace-a');
@@ -904,6 +910,27 @@ describe('Traces side panel scores tab', () => {
       fireEvent.click(within(scoreDialog).getByRole('button', { name: /close/i }));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Score score-1' })).toBeNull());
       expect(screen.getByRole('dialog', { name: 'Trace details', hidden: true })).not.toBeNull();
+    });
+
+    it('opens a score picked on the second page', async () => {
+      const scoresTab = await openScoresTab(traceSpanScoresFirstPage);
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, ({ request }) =>
+          HttpResponse.json(
+            new URL(request.url).searchParams.get('page') === '1'
+              ? traceSpanScoresSecondPage
+              : traceSpanScoresFirstPage,
+          ),
+        ),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a/scores/score-11`, () =>
+          HttpResponse.json({ score: traceSpanScoresSecondPage.scores[0] }),
+        ),
+      );
+
+      fireEvent.click(await within(scoresTab).findByRole('button', { name: /next/i }));
+      fireEvent.click(await within(scoresTab).findByRole('button', { name: 'Open Relevance score' }));
+
+      expect(await screen.findByRole('dialog', { name: 'Score score-11' })).not.toBeNull();
     });
 
     it('lists each scorer against its value', async () => {
