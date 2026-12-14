@@ -2,6 +2,7 @@ import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
+import { Notice } from '@mastra/playground-ui/components/Notice';
 import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useMastraClient } from '@mastra/react';
@@ -33,6 +34,7 @@ type Snapshot = {
     id: string;
     members: string[];
     messages: { id: string; sender: string; content: string; taskId?: string }[];
+    waiting?: { handle: string; messageId: string };
     resolved: boolean;
     parent?: { threadId: string; messageId: string };
   };
@@ -43,6 +45,23 @@ type ManagedRoom = NonNullable<Snapshot['room']>;
 function responders(text: string, room: ManagedRoom) {
   return room.members.filter(n => new RegExp(`(^|\\s)@${n}\\b`, 'i').test(text));
 }
+/** Bold the room's @handles so references stand out from prose. */
+function withMentions(text: string, members: string[]) {
+  if (!members.length) return text;
+  return text.replace(new RegExp(`(^|[\\s(])@(${members.join('|')})\\b`, 'g'), '$1**@$2**');
+}
+/** One line of plain text for list previews. */
+function preview(text: string) {
+  return text
+    .replace(/[*_`#>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+const participation: Record<string, string> = {
+  mention: 'Replies when mentioned',
+  observe: 'Watches every message, speaks up when needed',
+  always: 'Replies to every message',
+};
 function visibleMessages(room: ManagedRoom) {
   return room.messages.filter(m => m.sender === 'You' || m.content.trim() !== 'PASS');
 }
@@ -55,10 +74,12 @@ function ChatInput({
   room,
   send,
   busy,
+  placeholder,
 }: {
   room: ManagedRoom;
   send: (content: string) => Promise<void>;
   busy: boolean;
+  placeholder?: string;
 }) {
   const [draft, setDraft] = useState('');
   const [file, setFile] = useState<{ name: string; text: string }>();
@@ -112,7 +133,7 @@ function ChatInput({
         ref={input}
         rows={2}
         aria-label={room.parent ? 'Reply in thread' : 'Message conversation'}
-        placeholder={room.parent ? 'Reply in thread' : 'Write a message or @mention an agent'}
+        placeholder={placeholder ?? (room.parent ? 'Reply in thread' : 'Message the group, or @mention an agent')}
         className="block field-sizing-content max-h-44 w-full resize-none bg-transparent text-body text-foreground outline-hidden"
         value={draft}
         onChange={e => {
@@ -210,6 +231,8 @@ function Transcript({
   live = [],
   busy,
   origin,
+  activity = [],
+  note,
 }: {
   groupId: string;
   boardId: string;
@@ -220,12 +243,17 @@ function Transcript({
   live?: Live[];
   busy: boolean;
   origin?: ManagedRoom['messages'][number];
+  /** Participants working on a turn nobody in this tab started, e.g. from Slack or another tab. */
+  activity?: string[];
+  /** The latest handoff, shown while the next participant works. */
+  note?: string;
 }) {
   const log = useRef<HTMLDivElement>(null);
   const messages = visibleMessages(room);
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [messages.length, pending, live]);
+  }, [messages.length, pending, live, activity.length]);
+  const asked = room.waiting && room.messages.find(m => m.id === room.waiting?.messageId);
   return (
     <>
       <div ref={log} role="log" className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
@@ -272,7 +300,7 @@ function Transcript({
                     )}
                   </div>
                   <MarkdownRenderer>
-                    {m.taskId ? m.content.replace(/^Completed ".*":\n/, '') : m.content}
+                    {withMentions(m.taskId ? m.content.replace(/^Completed ".*":\n/, '') : m.content, room.members)}
                   </MarkdownRenderer>
                   {m.taskId && (
                     <TaskCard
@@ -312,22 +340,6 @@ function Transcript({
                   <MarkdownRenderer>{pending}</MarkdownRenderer>
                 </div>
               </article>
-              {live.map((m, i) => (
-                <article key={i} className="mt-4 flex items-start gap-3">
-                  <div className="mt-1">
-                    <Face name={m.sender} />
-                  </div>
-                  <div className="min-w-0 flex-1 wrap-anywhere">
-                    <div className="flex min-h-8 items-center gap-2">
-                      <Txt as="span" variant="card-title-strong" tone="ink">
-                        {m.sender}
-                      </Txt>
-                      <Txt tone="muted">Typing…</Txt>
-                    </div>
-                    <MarkdownRenderer>{m.text}</MarkdownRenderer>
-                  </div>
-                </article>
-              ))}
               {!live.length && (
                 <div role="status" className="mt-4 flex items-center gap-3">
                   <div className="flex -space-x-1">
@@ -355,12 +367,55 @@ function Transcript({
               )}
             </>
           )}
+          {live.map((m, i) => (
+            <article key={i} className="mt-4 flex items-start gap-3">
+              <div className="mt-1 w-avatar-sm shrink-0">
+                <Face name={m.sender} />
+              </div>
+              <div className="min-w-0 flex-1 wrap-anywhere">
+                <div className="flex min-h-8 items-center gap-2">
+                  <Txt as="span" variant="card-title-strong" tone="ink">
+                    {m.sender}
+                  </Txt>
+                  <Txt tone="muted">Typing…</Txt>
+                </div>
+                <MarkdownRenderer>{withMentions(m.text, room.members)}</MarkdownRenderer>
+              </div>
+            </article>
+          ))}
+          {!pending && !live.length && activity.length > 0 && (
+            <div role="status" className="mt-4 flex items-center gap-3">
+              <div className="flex -space-x-1">
+                {activity.map(n => (
+                  <Face key={n} name={n} small />
+                ))}
+              </div>
+              {note && <Txt tone="muted">{note}.</Txt>}
+              <Txt tone="muted">
+                {activity.join(', ')} {activity.length > 1 ? 'are' : 'is'} working
+              </Txt>
+            </div>
+          )}
         </div>
       </div>
+      {asked && room.waiting && !pending && (
+        <div className="mx-auto mb-2 w-[calc(100%-2rem)] max-w-3xl">
+          <Notice variant="info" title={`${room.waiting.handle} needs your answer to continue`}>
+            <Notice.Message>{preview(asked.content)}</Notice.Message>
+          </Notice>
+        </div>
+      )}
       {room.resolved ? (
-        <Txt tone="muted">Thread resolved</Txt>
+        <div className="mx-auto mb-4 w-[calc(100%-2rem)] max-w-3xl rounded-xl border border-dashed border-border p-3 text-center">
+          <Txt tone="muted">This thread is resolved. Its outcome was posted back to the conversation.</Txt>
+        </div>
       ) : (
-        <ChatInput room={room} busy={busy} send={content => run({ id: room.id, content })} />
+        <ChatInput
+          room={room}
+          busy={busy}
+          placeholder={room.waiting ? `Answer ${room.waiting.handle}` : undefined}
+          send={content => run({ id: room.id, content })}
+        />
       )}
     </>
   );
@@ -458,6 +513,48 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
     // Back and forward change the URL without a click: follow it.
     if (conversationId && root && conversationId !== root.id && !isPending) mutate({ id: conversationId });
   }, [conversationId, root, isPending, mutate]);
+  const [activity, setActivity] = useState<string[]>([]);
+  const [note, setNote] = useState<string>();
+  const busyRef = useRef(false);
+  busyRef.current = action.isPending;
+  const rootId = root?.id;
+  useEffect(() => {
+    // Follow turns this tab didn't start: Slack, other tabs, resumed exchanges, and task work.
+    if (!rootId) return;
+    const abort = new AbortController();
+    const conversation = api.getGroup(groupId).getConversation(rootId);
+    const refresh = () => {
+      if (busyRef.current) return;
+      void requestRoom({ id: rootId })
+        .then(data => client.setQueryData(queryKey, data))
+        .catch(() => {});
+    };
+    void (async () => {
+      const events = await conversation.subscribe(abort.signal);
+      for await (const event of events) {
+        if (event.type === 'participant.started') setActivity(old => [...new Set([...old, event.handle])]);
+        if (event.type === 'participant.finished') setActivity(old => old.filter(h => h !== event.handle));
+        if (event.type === 'handoff') setNote(`${event.from} handed off to ${event.to}`);
+        if (event.type === 'task.updated') void client.invalidateQueries({ queryKey: ['group-tasks', groupId] });
+        if (event.type === 'turn.completed' || event.type === 'turn.failed') {
+          setActivity([]);
+          setNote(undefined);
+        }
+        if (
+          ['message.created', 'turn.completed', 'thread.created', 'thread.resolved', 'human.requested'].includes(
+            event.type,
+          )
+        )
+          refresh();
+      }
+    })().catch(() => {});
+    return () => abort.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupId, rootId]);
+  const roster = useQuery({
+    queryKey: ['group', groupId],
+    queryFn: () => api.getGroup(groupId).details(),
+  });
   const thread = stack.at(-1)?.parent ? stack.at(-1) : undefined;
   function open(cmd: Command) {
     if (!stack.length && room) setStack([room]);
@@ -524,7 +621,8 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
                 </span>
                 <span className="truncate">
                   <Txt as="span" tone="muted">
-                    {(root?.id === r.id ? visibleMessages(root).at(-1)?.content : previews[r.id]) || 'No messages yet'}
+                    {preview((root?.id === r.id ? visibleMessages(root).at(-1)?.content : previews[r.id]) ?? '') ||
+                      'No messages yet'}
                   </Txt>
                 </span>
                 {threadCounts[r.id] ? (
@@ -577,6 +675,8 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
                 room={root}
                 pending={sending?.id === root.id ? sending.content : undefined}
                 live={live[root.id]}
+                activity={activity}
+                note={note}
               />
             </section>
             {(thread || people) && (
@@ -616,7 +716,9 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
                         <div>
                           <Txt tone="ink">@{name}</Txt>
                           <div>
-                            <Txt tone="muted">Group member</Txt>
+                            <Txt tone="muted">
+                              {participation[roster.data?.participants[name]?.participation ?? 'mention']}
+                            </Txt>
                           </div>
                         </div>
                       </div>
