@@ -10,6 +10,7 @@ export const QUERY_OBSERVABILITY_TOOL = 'queryObservability';
 export const OBSERVABILITY_READ_ACTIONS = [
   'aggregateTraces',
   'aggregateSpans',
+  'aggregateAnnotations',
   'getMetricAggregate',
   'getMetricBreakdown',
   'getMetricTimeSeries',

@@ -50,6 +50,16 @@ function andTrace(widget: TraceWhere | undefined, page: TraceWhere | undefined):
   return widget && page ? { op: 'and', args: [widget, page] } : (widget ?? page);
 }
 
+/** An annotation query's `traceWhere` may filter on annotations, which the trace predicate type doesn't model. */
+type AnnotationTraceWhere = NonNullable<Extract<DashboardQuery, { source: 'annotationAggregate' }>['traceWhere']>;
+
+function andAnnotationTrace(
+  widget: AnnotationTraceWhere | undefined,
+  page: TraceWhere | undefined,
+): AnnotationTraceWhere | undefined {
+  return widget && page ? { op: 'and', args: [widget, page] } : (widget ?? page);
+}
+
 function andSpan(widget: SpanWhere | undefined, page: SpanWhere | undefined): SpanWhere | undefined {
   return widget && page ? { op: 'and', args: [widget, page] } : (widget ?? page);
 }
@@ -89,7 +99,7 @@ export function pageQuery(query: DashboardQuery, page: DashboardPageContext): Da
     return where ? { ...query, where } : query;
   }
   if (query.source === 'annotationAggregate') {
-    const traceWhere = andTrace(query.traceWhere as TraceWhere | undefined, page.traceWhere);
+    const traceWhere = andAnnotationTrace(query.traceWhere, page.traceWhere);
     return traceWhere ? { ...query, traceWhere } : query;
   }
   const combined = intersectFilters(page.filters, query.filters);
@@ -165,7 +175,7 @@ export function buildRequest(
   if (query.source === 'annotationAggregate') {
     const { source: _source, id: _id, compare: _compare, traceWhere, interval: own, limit, ...rest } = query;
     const bucket = own ?? interval;
-    const combined = andTrace(traceWhere as TraceWhere | undefined, page.traceWhere);
+    const combined = andAnnotationTrace(traceWhere, page.traceWhere);
     return {
       method: 'aggregateAnnotations',
       args: {
