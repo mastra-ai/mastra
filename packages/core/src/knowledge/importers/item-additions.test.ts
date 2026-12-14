@@ -289,6 +289,15 @@ describe('importer item keys', () => {
     expect(await page('crm/old|key/child')).not.toBeNull();
   });
 
+  it('refuses moving an imported page to a path whose key holds "|"', async () => {
+    const { run, page } = setup();
+    await run([{ op: 'upsert', item: item({ sourceId: 'r', path: ['old'] }) }]);
+    const receipt = await run([{ op: 'upsert', item: item({ sourceId: 'r', path: ['a|b'] }) }]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 1 } });
+    expect(await page('crm/a|b')).toBeNull();
+    expect(await page('crm/old')).not.toBeNull();
+  });
+
   it('refuses keyed items on a store without page re-key', async () => {
     const { knowledge, run, page } = setup();
     const storage = await knowledge.getStorage();

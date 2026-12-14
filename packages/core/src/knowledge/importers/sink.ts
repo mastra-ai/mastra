@@ -1231,6 +1231,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       // A page a person moved out of the target stays where they put it, and so does the child of
       // a merged-away parent.
       const rekey = (item.path !== undefined || item.key !== undefined) && !current.outside && page.key !== key;
+      // A page saved with a "|" key keeps it; a new one from a later path is refused.
+      if (rekey && knowledgePageLabelSeparatorProblem('key', key)) throw new KnowledgeImportRefusalError('invalid');
       if (!current.outside && !parentMerged && (page.parentId !== destination.page.id || rekey)) {
         // A page can't move under its own subtree.
         if (
