@@ -1,0 +1,146 @@
+---
+title: "Datasets storage | Mastra platform"
+description: "Store your own Mastra app's datasets and experiments in a Mastra platform project with project.datasets.storage, and handle Platform errors, retries, and large imports."
+packages:
+  - "@mastra/platform"
+  - "@mastra/core"
+draft: true
+---
+
+# Datasets storage
+
+`project.datasets.storage` stores your Mastra app's [datasets](/docs/evals/datasets) and [experiments](/docs/evals/experiments) in a Mastra platform project. Your app keeps running experiments with its own agents, scorers, and Studio, while the rows live in the project, where Platform Studio and your team see them.
+
+:::note
+Datasets storage isn't enabled for every organization yet. If calls answer `DATASETS_STORAGE_NOT_AVAILABLE`, contact Mastra support.
+:::
+
+## When to use datasets storage
+
+`project.datasets` offers two ways in:
+
+| Use | When |
+| - | - |
+| `project.datasets.<method>`, such as `project.datasets.create()` | Scripts, CI jobs, and the `mastra datasets` CLI. Your code runs each item and submits results. `startExperiment` isn't supported. |
+| `project.datasets.storage` | Your own Mastra app. Its datasets manager, experiment runner, and Studio work as with a local store, including `startExperiment`. |
+
+Both read and write the same rows.
+
+## Before you start
+
+- The project needs managed agents set up, because its datasets live in their database. Run `project.setupAgents()` or set up agents in Studio. Until then, reads answer as an empty project and writes throw `PROJECT_DATABASE_NOT_SET_UP`.
+- The [access token](/docs/mastra-platform/access-tokens) needs `datasets:write` and `experiments:write` to write. A read-only token can read.
+
+## Configure storage
+
+Install the packages:
+
+```bash npm2yarn
+npm install @mastra/platform @mastra/libsql
+```
+
+Add both storage domains to a [composite store](/reference/storage/composite). Everything else, such as memory, workflows, and scores, stays in your default store:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { LibSQLStore } from '@mastra/libsql'
+import { MastraProject } from '@mastra/platform'
+
+const project = new MastraProject({ accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN })
+const { datasets, experiments } = project.datasets.storage
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'storage',
+    default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
+    domains: { datasets, experiments },
+  }),
+})
+```
+
+Always add both domains: experiment rows reference dataset IDs and versions. Since the object's keys match the domain keys, `domains: { ...project.datasets.storage }` does the same.
+
+Run an experiment as you would with any store:
+
+```typescript
+const dataset = await mastra.datasets.get({ id: 'support-questions' })
+const run = await dataset.startExperiment({
+  targetType: 'agent',
+  targetId: 'support-agent',
+  scorers: ['answer-relevancy'],
+})
+```
+
+The experiment runs in your app, with your agent and scorers. The dataset, experiment, and results are stored in the project. Scores go to your default store, or to the Platform when your app exports [observability](/docs/mastra-platform/observability/overview) to it.
+
+## Errors
+
+When a local store would throw, such as for a missing dataset, an identity conflict, or a schema validation failure, datasets storage throws the same error. Platform failures throw `PlatformDatasetsStorageError`, a `MastraError` with these fields:
+
+| Field | Description |
+| - | - |
+| `id` | What failed, from the table below. |
+| `operation` | The storage call, such as `datasets.addItem`. |
+| `status` | The HTTP status. `undefined` for network errors and timeouts. |
+| `retrySafe` | `true` only when the Platform didn't run the call, so repeating it can't duplicate a write. |
+| `retryAfterMs` | How long the Platform asked you to wait, when it did. |
+| `attempts` | How many requests were sent, including retries. |
+
+| `id` | Meaning | `retrySafe` |
+| - | - | - |
+| `PROJECT_DATABASE_NOT_SET_UP` | The project has no database yet. Set up agents, then retry. | `true` |
+| `PROJECT_DATABASE_FAILED` | Database setup failed. Retry the setup in Studio. | `true` |
+| `PROJECT_DATABASE_PROVISIONING` | The database is still being set up after 30 seconds of retries. | `true` |
+| `STORAGE_UNAVAILABLE` | The project database couldn't be reached. | From the Platform |
+| `DATASETS_STORAGE_INTERNAL` | The Platform failed to run the call. | `false` |
+| `DATASETS_STORAGE_OPERATION_UNSUPPORTED` | The Platform doesn't support this call for your `@mastra/core` version. | `true` |
+| `DATASETS_STORAGE_NOT_AVAILABLE` | Datasets storage isn't enabled for the organization or install. | `true` |
+| `DATASETS_STORAGE_UNAUTHORIZED`, `DATASETS_STORAGE_FORBIDDEN` | The token is invalid, or lacks the permission. | `true` |
+| `DATASETS_STORAGE_TIMEOUT` | No answer came back. A write may have been applied. | `false` |
+| `DATASETS_STORAGE_NETWORK` | The connection failed. | `true` only when the request was never sent |
+| `DATASETS_STORAGE_HTTP_ERROR` | Any other answer, such as a gateway error. | `true` only for status 429 |
+
+## Retries
+
+Datasets storage retries a failed call for up to 30 seconds, waiting as long as the Platform asks, or backing off from 250 ms to 4 s. It retries only when that can't duplicate a write:
+
+- Reads are retried after any temporary failure.
+- Writes are retried only when the Platform didn't run them: while the database is being set up, after a rate limit, or when the connection was refused.
+- Writes that are safe to repeat are retried like reads. These are updates and deletes, `createDataset` with an `id`, and `addItem` or `batchInsertItems` when every item has an `externalId`.
+
+Other writes, such as `addExperimentResult`, are sent once. After a timeout or a dropped connection, check whether the write was applied before repeating it.
+
+## Large imports
+
+`batchInsertItems`, which `dataset.addItems` and Studio's CSV import use, sends large imports in chunks of up to 500 items or 4 MiB, one after another. Each chunk is saved entirely or not at all, and creates one dataset version. An import of 1,250 items creates three versions, so an experiment started during the import against the latest version sees only part of it.
+
+If a chunk after the first fails, or its outcome is unknown, the call throws `PlatformDatasetsStorageBatchError` with the `DATASETS_STORAGE_BATCH_PARTIAL` id. It reports what was saved:
+
+| Field | Description |
+| - | - |
+| `savedItems` | Items from the chunks before the failed one, in input order. These are stored. |
+| `savedVersions` | The dataset versions those chunks created. |
+| `previousVersion` | The dataset version before the call. |
+| `failedChunk` | `{ start, end }` input indexes of the failed chunk. `end` is exclusive. |
+| `failedChunkOutcome` | `'not_saved'` when the chunk wasn't stored, `'unknown'` when no answer came back. |
+| `notSentFrom` | Items from this index on were never sent. |
+
+To continue an import:
+
+- **With an `externalId` on every item** (recommended): run the whole import again. Saved items resolve to their existing IDs, and only missing items are added.
+- **Without `externalId`, `'not_saved'`**: import `items.slice(error.failedChunk.start)`.
+- **Without `externalId`, `'unknown'`**: compare the dataset's `version` from `getDatasetById` with the last saved version (`error.savedVersions.at(-1) ?? error.previousVersion`). If it's higher, the failed chunk was saved: import `items.slice(error.notSentFrom)`. Otherwise import `items.slice(error.failedChunk.start)`. This is exact only when nothing else writes to the dataset meanwhile.
+
+## Limitations
+
+- Writes other than those listed under [Retries](#retries) aren't idempotent. A timed-out `addItem` without `externalId` or `addExperimentResult` may have been applied.
+- Reads aren't paged on the server, so large datasets and experiments take longer to load.
+- `init()` does nothing, and `dangerouslyClearAll()` throws: the Platform owns the data.
+
+## Related
+
+- [Datasets](/docs/evals/datasets)
+- [Experiments](/docs/evals/experiments)
+- [Composite storage](/reference/storage/composite)
+- [Access tokens](/docs/mastra-platform/access-tokens)

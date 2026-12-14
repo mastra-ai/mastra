@@ -250,12 +250,21 @@ export class MastraProject {
   }
 
   /**
-   * The project's datasets and experiments, with the same methods as core's `mastra.datasets`.
-   * Run experiments from your own code and save them with `createExperiment`, `submitExperimentResult` and
-   * `finalizeExperiment`; `startExperiment` isn't supported. Needs managed agents set up.
+   * The project's datasets and experiments. Needs managed agents set up. Two ways in:
+   * - The same methods as core's `mastra.datasets`, for scripts and CI. Run experiments from your own
+   *   code and save them with `createExperiment`, `submitExperimentResult` and `finalizeExperiment`;
+   *   `startExperiment` isn't supported.
+   * - `project.datasets.storage`: storage domains for your own Mastra's `MastraCompositeStore`, so its
+   *   datasets manager, experiment runner (including `startExperiment`) and Studio use the project's rows.
    */
   get datasets(): PlatformDatasets {
-    this.#datasets ??= new PlatformDatasets(this.#services.client);
+    this.#datasets ??= new PlatformDatasets(this.#services.client, {
+      apiUrl: this.#apiUrl,
+      projectId: this.projectId,
+      accessToken: this.#accessToken,
+      organizationId: this.#organizationId,
+      fetch: this.#options.fetch,
+    });
     return this.#datasets;
   }
 
