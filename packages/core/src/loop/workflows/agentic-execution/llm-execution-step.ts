@@ -1703,7 +1703,8 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         !inputData.processorRetryFeedback &&
         (
           messageList.get.all.db().find(message => message.id === currentMessageId)?.content.metadata?.mastra as
-            { responseBoundary?: boolean } | undefined
+            | { responseBoundary?: boolean }
+            | undefined
         )?.responseBoundary === true;
       if (carriedMessageSealed) {
         currentMessageId = rotateLoopResponseMessageId(currentMessageId);
@@ -2604,7 +2605,8 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                         // `prepareStep` that reshapes the tool set for this step is
                         // the version the predicate sees.
                         activeTools: readScoped(scopeCtx, STEP_ACTIVE_TOOLS_KEY, 'stepActiveTools') as
-                          string[] | undefined,
+                          | string[]
+                          | undefined,
                         requireToolApproval: resolveRunToolApprovalPolicy(requireToolApproval, requestContext),
                         autoResumeSuspendedTools,
                         // Output processors reach the loop wrapped in a workflow, so the
