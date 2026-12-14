@@ -119,7 +119,7 @@ await conversation.send({
 
 ## Tracing
 
-When [observability](/docs/observability/overview) is configured on the `Mastra` instance that registers the participants, each post produces one trace. A `conversation '<id>'` span records the post as input and every reply as output, and each agent turn appears as a nested agent run. To attach the post to an existing trace instead, pass `tracingContext: { currentSpan }` to `send()` or `post()`.
+When [observability](/docs/observability/overview) is configured on the `Mastra` instance that registers the participants, each post produces one trace. A `conversation '<id>'` span records the post as input and every reply as output, and each agent turn is recorded as a nested agent run. To attach the post to an existing trace instead, pass `tracingContext: { currentSpan }` to `send()` or `post()`.
 
 ## Reopen conversations
 
