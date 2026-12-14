@@ -146,7 +146,7 @@ describe('DatasetItemPanel', () => {
       renderPurePanel({ item: { ...baseItem, groundTruth: 0 } });
       await enterEditMode();
 
-      const editor = screen.getByRole('textbox', { name: 'Ground Truth (JSON, optional)' });
+      const editor = screen.getByRole('textbox', { name: 'Ground Truth (JSON)' });
       expect(editor.textContent).toBe('0');
     });
   });

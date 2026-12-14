@@ -161,9 +161,7 @@ describe('EditDatasetPage, when a field cannot load its options', () => {
       await waitFor(() =>
         expect(screen.queryByText('Could not load the workflows to import schemas from.')).toBeNull(),
       );
-      expect(screen.getByRole('button', { name: 'Schema Configuration (Optional)' }).hasAttribute('disabled')).toBe(
-        false,
-      );
+      expect(screen.getByRole('button', { name: 'Schema Configuration' }).hasAttribute('disabled')).toBe(false);
     });
   });
 });

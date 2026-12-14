@@ -74,7 +74,7 @@ export function TraceColumnsMenuMetadataDialog({ keys }: TraceColumnsMenuMetadat
           </DialogHeader>
           <DialogBody>
             <Field invalid={Boolean(metadataError)}>
-              <FieldLabel>Metadata key</FieldLabel>
+              <FieldLabel required>Metadata key</FieldLabel>
               <Combobox
                 options={options}
                 value={metadataKey}
