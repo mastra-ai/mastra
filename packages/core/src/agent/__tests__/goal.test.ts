@@ -430,6 +430,22 @@ describe('Agent objective methods', () => {
     expect(requestContext.get(PUBLIC_GOAL_REQUEST_CONTEXT_KEY)).toEqual(record);
     expect(publicGetObjectiveFromRequestContext(requestContext)).toEqual(record);
   });
+
+  it('keeps the previous request-context objective when the durable write fails', async () => {
+    const saved = { objective: 'Saved', status: 'active' as const, runsUsed: 0, startedAt: 1, updatedAt: 1 };
+    const replacement = { ...saved, objective: 'Unsaved', updatedAt: 2 };
+    const requestContext = new RequestContext();
+    requestContext.set(GOAL_REQUEST_CONTEXT_KEY, saved);
+    const store = {
+      getState: vi.fn(),
+      setState: vi.fn().mockRejectedValue(new Error('write failed')),
+      deleteState: vi.fn(),
+    };
+
+    await expect(writeObjective(store, THREAD, replacement, requestContext)).rejects.toThrow('write failed');
+
+    expect(getObjectiveFromRequestContext(requestContext)).toEqual(saved);
+  });
 });
 
 describe('in-loop goal scoring', () => {

@@ -168,11 +168,13 @@ export async function writeObjective(
   record: GoalObjectiveRecord,
   requestContext?: RequestContext,
 ): Promise<void> {
-  // The request-context projection is per request and does not need a store.
-  // Persistence still requires both a thread-state store and a threadId.
+  // Without a store and threadId the objective is projected for this request only.
+  // With them, project only after the write succeeds so a failed write can't
+  // replace the saved objective on the request context.
+  if (store && threadId) {
+    await store.setState({ threadId, type: GOAL_STATE_TYPE, value: record });
+  }
   requestContext?.set(GOAL_REQUEST_CONTEXT_KEY, record);
-  if (!store || !threadId) return;
-  await store.setState({ threadId, type: GOAL_STATE_TYPE, value: record });
 }
 
 /** Drop the objective for a thread. */
