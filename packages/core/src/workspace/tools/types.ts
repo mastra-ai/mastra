@@ -184,6 +184,14 @@ export interface BackgroundProcessExitMeta extends BackgroundProcessMeta {
  * never fire, even when the command keeps running in a remote sandbox.
  */
 export interface BackgroundProcessConfig {
+  /**
+   * Callback run once, after a command has been spawned as a background process and
+   * before its PID is returned to the model, so a host can persist the process identity.
+   * Unlike the other callbacks, a failure here is reported back instead of swallowed: the
+   * command has already started, so the model is told it is running untracked rather than
+   * being invited to run it a second time.
+   */
+  onStart?: (meta: BackgroundProcessMeta) => void | Promise<void>;
   /** Callback for stdout chunks from the background process. */
   onStdout?: (data: string, meta: BackgroundProcessMeta) => void;
   /** Callback for stderr chunks from the background process. */
@@ -231,6 +239,46 @@ export interface ExecuteCommandToolConfig extends WorkspaceToolConfig {
    * schema has no `description` arg. Default: false.
    */
   requireDescription?: boolean;
+}
+
+/**
+ * Payload shared by the two halves of a suspended `get_process_output` wait: what the run
+ * tells the host to watch for, and what the host sends back when it resumes.
+ *
+ * It carries process identity and, on the way back, exit metadata — nothing else. Command
+ * text, output, environment values and secrets never travel in it.
+ */
+export interface SandboxProcessWaitPayload {
+  /** Discriminates this suspension from any other tool's payload. */
+  kind: 'sandbox-process-exit';
+  /** The background process whose exit the run is waiting for. */
+  pid: string;
+  /**
+   * Exit code the resuming host observed, when it has one. Advisory only: the tool re-reads
+   * the process from the sandbox's process manager and reports that exit code instead.
+   */
+  exitCode?: number;
+}
+
+/**
+ * Extended configuration for the get_process_output tool.
+ */
+export interface GetProcessOutputToolConfig extends WorkspaceToolConfig {
+  /**
+   * How a `get_process_output` call behaves when its `waitSeconds` wait runs out with the
+   * process still running.
+   *
+   * - `'block'` (default): the call returns the output so far, as it always has.
+   * - `'suspend'`: the call suspends the run on the process's exit — `context.agent.suspend`
+   *   with `{ kind: 'sandbox-process-exit', pid }` — and is resumed with the exit of that
+   *   same process, so a long command costs the run no model steps and no in-run wall-clock.
+   *   Needs a context that can suspend (a durable agent run); a direct tool call, or a run
+   *   whose context has no `suspend`, keeps the default result instead.
+   */
+  processWait?: {
+    /** Default: `'block'`. */
+    mode?: 'block' | 'suspend';
+  };
 }
 
 /**
@@ -395,6 +443,8 @@ export type WorkspaceToolsConfig = {
 } & {
   [K in typeof WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]?: ExecuteCommandToolConfig;
 } & {
+  [K in typeof WORKSPACE_TOOLS.SANDBOX.GET_PROCESS_OUTPUT]?: GetProcessOutputToolConfig;
+} & {
   [K in typeof WORKSPACE_TOOLS.FILESYSTEM.READ_FILE]?: ReadFileToolConfig;
 } & {
   [K in (typeof WORKSPACE_TOOLS.COMPUTER)[keyof typeof WORKSPACE_TOOLS.COMPUTER]]?: ComputerToolConfig;
@@ -403,6 +453,7 @@ export type WorkspaceToolsConfig = {
       Exclude<
         WorkspaceToolName,
         | typeof WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND
+        | typeof WORKSPACE_TOOLS.SANDBOX.GET_PROCESS_OUTPUT
         | typeof WORKSPACE_TOOLS.FILESYSTEM.READ_FILE
         | (typeof WORKSPACE_TOOLS.COMPUTER)[keyof typeof WORKSPACE_TOOLS.COMPUTER]
       >,

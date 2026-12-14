@@ -13,7 +13,7 @@
 
 import type { AnySpan, SkillActionAttributes, WorkspaceActionAttributes } from '../../observability/types/tracing';
 import { SpanType } from '../../observability/types/tracing';
-import type { ToolExecutionContext } from '../../tools/types';
+import type { AnyToolExecutionContext } from '../../tools/types';
 import type { Workspace } from '../workspace';
 
 /**
@@ -125,7 +125,7 @@ function sanitizeWorkspaceTraceData(value: unknown, seen = new WeakSet<object>()
  * ```
  */
 export function startWorkspaceSpan(
-  context: ToolExecutionContext | undefined,
+  context: AnyToolExecutionContext | undefined,
   workspace: Workspace | undefined,
   options: WorkspaceSpanOptions,
 ): WorkspaceSpanHandle {
@@ -221,7 +221,10 @@ const noOpSkillHandle: SkillSpanHandle = {
  * Returns a handle with `end()` and `error()`. With no parent span every
  * operation is a safe no-op.
  */
-export function startSkillSpan(context: ToolExecutionContext | undefined, options: SkillSpanOptions): SkillSpanHandle {
+export function startSkillSpan(
+  context: AnyToolExecutionContext | undefined,
+  options: SkillSpanOptions,
+): SkillSpanHandle {
   const currentSpan = context?.tracing?.currentSpan ?? context?.tracingContext?.currentSpan;
 
   if (!currentSpan) {

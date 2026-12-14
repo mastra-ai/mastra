@@ -8,6 +8,7 @@ import { markExitSeen, watchExit, willNotifyOnExit } from './execute-command';
 import { coerceNumericString, emitWorkspaceMetadata, getDynamicSandboxCacheKeyHint, requireSandbox } from './helpers';
 import { DEFAULT_TAIL_LINES, noteDroppedOutput, truncateOutput, sandboxToModelOutput } from './output-helpers';
 import { startWorkspaceSpan } from './tracing';
+import type { SandboxProcessWaitPayload } from './types';
 
 const MAX_WAIT_SECONDS = 300;
 
@@ -17,6 +18,41 @@ const LEFT_BEHIND_NOTE =
 const ABORTED_PROCESS_NOTE =
   'Process aborted: the run that started or was waiting on this process was cancelled (by the user or system), so it was killed before it finished.';
 
+/** Kind shared by the suspension that parks a wait and the resume that ends it. */
+const PROCESS_WAIT_KIND = 'sandbox-process-exit';
+
+/**
+ * What a parked wait tells the host: the identity of the process to watch, and nothing else. No
+ * command text, no output, no environment values or secrets.
+ */
+const processWaitSuspendSchema = z.object({
+  kind: z.literal(PROCESS_WAIT_KIND).describe(`Always "${PROCESS_WAIT_KIND}".`),
+  pid: z.string().describe('PID of the process whose exit the run is waiting for.'),
+});
+
+/**
+ * What a host returns to resume. `exitCode` is accepted so a host that watched the process itself
+ * can hand it over, but it is advisory: the tool re-reads the process and reports what the process
+ * manager sees.
+ */
+const processWaitResumeSchema = z.object({
+  kind: z.literal(PROCESS_WAIT_KIND).describe(`Always "${PROCESS_WAIT_KIND}".`),
+  pid: z.string().describe('PID of the process whose exit ended the wait.'),
+  exitCode: z.number().optional().describe('Exit code the host observed. Advisory: the tool re-reads the process.'),
+});
+
+/**
+ * Reads a resume payload that is meant for this tool. Anything that is not shaped like a
+ * process-wait resume is ignored, so an unrelated resume reaching this call cannot be answered
+ * with a fabricated exit. A payload for a different process is returned so the call can refuse it.
+ */
+function processWaitResumeOf(value: unknown): SandboxProcessWaitPayload | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const payload = value as Partial<SandboxProcessWaitPayload>;
+  if (payload.kind !== PROCESS_WAIT_KIND || typeof payload.pid !== 'string') return undefined;
+  return { kind: PROCESS_WAIT_KIND, pid: payload.pid };
+}
+
 export const getProcessOutputTool = createTool({
   id: WORKSPACE_TOOLS.SANDBOX.GET_PROCESS_OUTPUT,
   description: `Get the current output (stdout, stderr) and status of a background process by its PID.
@@ -24,6 +60,11 @@ export const getProcessOutputTool = createTool({
 Use this after starting a background command with execute_command (background: true) to check if the process is still running and read its output. Pass waitSeconds to wait for it to finish first.`,
   toModelOutput: sandboxToModelOutput,
   outputSchema: z.string(),
+  // Declared so a host knows what to answer a parked wait with, and so a malformed resume is
+  // rejected while the run is still suspended instead of being handed to the model. A call that
+  // never suspends (the default) never sees either schema.
+  suspendSchema: processWaitSuspendSchema,
+  resumeSchema: processWaitResumeSchema,
   inputSchema: z.object({
     pid: z.string().describe('The process ID returned when the background command was started'),
     tail: z
@@ -56,7 +97,27 @@ Use this after starting a background command with execute_command (background: t
       if (!sandbox.processes) {
         throw new SandboxFeatureNotSupportedError('processes');
       }
-      const handle = await sandbox.processes.get(pid);
+
+      // Opt-in suspension (`processWait: { mode: 'suspend' }`) parks a wait that runs out with the
+      // process still running, so the run resumes on that process's exit instead of spending model
+      // steps on more waits. It needs a context that can suspend (a durable agent run); a direct
+      // call, or one whose context cannot suspend, keeps the result it has always had.
+      const suspendWaits =
+        workspace.getToolsConfig()?.[WORKSPACE_TOOLS.SANDBOX.GET_PROCESS_OUTPUT]?.processWait?.mode === 'suspend' &&
+        typeof context?.agent?.suspend === 'function';
+      const resumePayload = suspendWaits ? processWaitResumeOf(context?.agent?.resumeData) : undefined;
+      if (resumePayload && resumePayload.pid !== pid) {
+        // A resume that names another process must never be answered with this process's exit.
+        span.end({ success: false });
+        return `Refused to resume the wait for PID ${pid}: it was resumed for PID ${resumePayload.pid}. Nothing was read.`;
+      }
+
+      // A parked wait can be resumed more than once, by more than one host, so the handle is read
+      // without releasing it: the authoritative exit stays readable when a duplicate or late resume
+      // arrives for the same PID, instead of turning into "no such process".
+      const handle = suspendWaits
+        ? await sandbox.processes.get(pid, { release: false })
+        : await sandbox.processes.get(pid);
       if (!handle) {
         span.end({ success: false });
         return `No background process found with PID ${pid}.${getDynamicSandboxCacheKeyHint(workspace)}`;
@@ -106,6 +167,17 @@ Use this after starting a background command with execute_command (background: t
       const exitCode = handle.exitCode ?? result?.exitCode;
       const running = exitCode === undefined;
       if (!running) markExitSeen(handle);
+
+      // The wait ran out with the process still running: park the run on this process's exit. The
+      // host resumes this same run and tool call with this process's identity — never a new
+      // process — and the resume re-reads it, so the exit reported here is never a claim by the host.
+      if (running && waited && suspendWaits && !resumePayload) {
+        span.end({ success: true }, { suspended: true, pid: handle.pid });
+        const suspendPayload: SandboxProcessWaitPayload = { kind: PROCESS_WAIT_KIND, pid: handle.pid };
+        await context?.agent?.suspend?.(suspendPayload);
+        // A suspended tool call returns no output; the resumed call reports the exit.
+        return;
+      }
 
       const tokenLimit = workspace.getToolsConfig()?.[WORKSPACE_TOOLS.SANDBOX.GET_PROCESS_OUTPUT]?.maxOutputTokens;
       const stdout = noteDroppedOutput(

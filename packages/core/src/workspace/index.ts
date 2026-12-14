@@ -56,6 +56,8 @@ export {
   type WorkspaceToolConfig,
   type WorkspaceToolsConfig,
   type ExecuteCommandToolConfig,
+  type GetProcessOutputToolConfig,
+  type SandboxProcessWaitPayload,
   type ComputerToolConfig,
   type BackgroundProcessConfig,
   type BackgroundProcessMeta,

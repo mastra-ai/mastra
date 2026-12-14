@@ -6,7 +6,7 @@
 
 import path from 'node:path';
 
-import type { ToolExecutionContext } from '../../tools/types';
+import type { AnyToolExecutionContext } from '../../tools/types';
 import { WorkspaceNotAvailableError, FilesystemNotAvailableError, SandboxNotAvailableError } from '../errors';
 import type { WorkspaceFilesystem } from '../filesystem';
 import type { LSPDiagnostic, DiagnosticSeverity } from '../lsp/types';
@@ -33,7 +33,7 @@ export function coerceNumericString(value: unknown): unknown {
  * Extract workspace from tool execution context.
  * Throws if workspace is not available.
  */
-export function requireWorkspace(context: ToolExecutionContext): Workspace {
+export function requireWorkspace(context: AnyToolExecutionContext): Workspace {
   if (!context?.workspace) {
     throw new WorkspaceNotAvailableError();
   }
@@ -44,7 +44,7 @@ export function requireWorkspace(context: ToolExecutionContext): Workspace {
  * Extract filesystem from workspace in tool execution context.
  * Throws if workspace or filesystem is not available.
  */
-export function requireFilesystem(context: ToolExecutionContext): {
+export function requireFilesystem(context: AnyToolExecutionContext): {
   workspace: Workspace;
   filesystem: WorkspaceFilesystem;
 } {
@@ -59,7 +59,7 @@ export function requireFilesystem(context: ToolExecutionContext): {
  * Extract sandbox from workspace in tool execution context.
  * Throws if workspace or sandbox is not available.
  */
-export function requireSandbox(context: ToolExecutionContext): {
+export function requireSandbox(context: AnyToolExecutionContext): {
   workspace: Workspace;
   sandbox: WorkspaceSandbox;
 } {
@@ -83,7 +83,7 @@ export function getDynamicSandboxCacheKeyHint(workspace: Workspace): string {
  * Emit workspace metadata as a data chunk so the UI can render workspace info immediately.
  * Should be called at the start of every workspace tool's execute function.
  */
-export async function emitWorkspaceMetadata(context: ToolExecutionContext, toolName: string) {
+export async function emitWorkspaceMetadata(context: AnyToolExecutionContext, toolName: string) {
   const workspace = requireWorkspace(context);
   const info = await workspace.getInfo({ requestContext: context?.requestContext, resolveDynamicProviders: false });
   const toolCallId = context?.agent?.toolCallId;

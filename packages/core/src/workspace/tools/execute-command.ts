@@ -17,7 +17,15 @@ import type { Workspace } from '../workspace';
 import { coerceNumericString, emitWorkspaceMetadata, requireSandbox } from './helpers';
 import { DEFAULT_TAIL_LINES, noteDroppedOutput, truncateOutput, sandboxToModelOutput } from './output-helpers';
 import { startWorkspaceSpan } from './tracing';
-import type { ExecuteCommandToolConfig } from './types';
+import type { BackgroundProcessConfig, BackgroundProcessMeta, ExecuteCommandToolConfig } from './types';
+
+/**
+ * Appended to the result of a background command whose `onStart` callback failed. The command has
+ * already started, so the model is told plainly that it is running untracked rather than being
+ * offered an error it could retry, which would start it a second time.
+ */
+const TRACKING_UNAVAILABLE_NOTE =
+  'its completion tracking could not be saved. The command is running; do not run it again.';
 
 /**
  * Base input schema for execute_command (no background param).
@@ -371,6 +379,33 @@ function processOwner(context: any) {
     resourceId: context?.agent?.resourceId || context?.resourceId || undefined,
     runId: context?.runId || undefined,
   };
+}
+
+/**
+ * Records a process that is now running in the background, through the configured `onStart`
+ * callback, so a host can persist its identity and watch it later.
+ *
+ * A failure is reported, never thrown: the command has already started, and an error the model
+ * could retry would start it a second time. Returns false when the callback failed, so the caller
+ * can tell the model the process is running untracked; it still observes the exit in this process.
+ */
+async function startBackgroundTracking(
+  onStart: BackgroundProcessConfig['onStart'],
+  meta: BackgroundProcessMeta,
+  workspace: Workspace,
+): Promise<boolean> {
+  if (!onStart) return true;
+  try {
+    await onStart(meta);
+    return true;
+  } catch (error) {
+    workspace.logger?.error('Background process onStart callback threw', {
+      error,
+      pid: meta.pid,
+      toolCallId: meta.toolCallId,
+    });
+    return false;
+  }
 }
 
 /**
@@ -737,9 +772,20 @@ async function executeCommand(input: Record<string, any>, context: any) {
         : undefined,
     });
 
+    // Record the process before observation starts: a host that persists it in `onStart` must have
+    // it stored before an exit callback can arrive for it.
+    const tracked = await startBackgroundTracking(
+      bgConfig?.onStart,
+      { pid: handle.pid, toolCallId, ...owner },
+      workspace,
+    );
+
     observeExit(handle, { command, context, workspace, owner });
 
     span.end({ success: true }, { pid: Number(handle.pid) || undefined });
+    if (!tracked) {
+      return `Started background process (PID: ${handle.pid}), but ${TRACKING_UNAVAILABLE_NOTE}`;
+    }
     const notified = exitNotificationTarget(context, bgConfig?.notifyOnExit)
       ? ". You'll be notified when it exits"
       : '';
@@ -797,7 +843,15 @@ async function executeCommand(input: Record<string, any>, context: any) {
 
       if ('detached' in outcome) {
         const handle = outcome.detached;
-        observeExit(handle, { command, context, workspace, owner: processOwner(context) });
+        const owner = processOwner(context);
+        // A detached foreground command is a process the model will poll, so it is recorded the
+        // same way an explicit background spawn is.
+        const tracked = await startBackgroundTracking(
+          toolConfig?.backgroundProcesses?.onStart,
+          { pid: handle.pid, toolCallId, ...owner },
+          workspace,
+        );
+        observeExit(handle, { command, context, workspace, owner });
         span.end({ success: true }, { pid: Number(handle.pid) || undefined });
         const parts = formatCommandOutput(
           noteDroppedOutput(await truncateOutput(handle.stdout, tail, tokenLimit, tokenFrom), stdout.dropped, 'stdout'),
@@ -806,9 +860,12 @@ async function executeCommand(input: Record<string, any>, context: any) {
         const notified = exitNotificationTarget(context, toolConfig?.backgroundProcesses?.notifyOnExit)
           ? " You'll be notified when it exits."
           : '';
+        const moved = `Still running after ${formatWait(detachMs)}, so it was moved to the background (PID: ${handle.pid}).`;
         return appendTerminalLine(
           parts,
-          `Still running after ${formatWait(detachMs)}, so it was moved to the background (PID: ${handle.pid}).${notified} Use get_process_output to check on it or kill_process to stop it.`,
+          tracked
+            ? `${moved}${notified} Use get_process_output to check on it or kill_process to stop it.`
+            : `${moved} But ${TRACKING_UNAVAILABLE_NOTE} Use get_process_output to check on it or kill_process to stop it.`,
         );
       }
       result = outcome.result;

@@ -744,6 +744,13 @@ export type ToolExecuteContext<TContext, TRequestContext extends Record<string, 
 };
 
 /**
+ * A tool execution context whatever suspend/resume schemas its tool declares. Helpers that only
+ * read `workspace`, tracing or `writer` take this, so a tool that declares typed schemas (and
+ * therefore has a typed `suspend`) can still use them.
+ */
+export type AnyToolExecutionContext = ToolExecutionContext<any, any, any>;
+
+/**
  * The `execute` callback of `createTool({ execute })` / `new Tool(...)`: called as
  * `execute(inputData, context)`.
  *
