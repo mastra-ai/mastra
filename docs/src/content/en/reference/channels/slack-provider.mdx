@@ -201,6 +201,13 @@ await slack.configure({
     description: 'Additional options passed directly to the Chat SDK.',
   },
   {
+    name: 'resolveResourceId',
+    type: "ChannelConfig['resolveResourceId']",
+    isOptional: true,
+    description:
+      "Choose who owns a new Slack thread's memory, for example a user account linked to the Slack user. Runs only when a thread is created. Defaults to `slack:<user id>`. Forwarded to `AgentChannels`.",
+  },
+  {
     name: 'logger',
     type: "SlackAdapterConfig['logger']",
     isOptional: true,
