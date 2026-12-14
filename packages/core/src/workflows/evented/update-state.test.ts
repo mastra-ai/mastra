@@ -17,7 +17,13 @@ async function run(workflow: { createRun: () => Promise<any> }, initialState: Re
   });
   await mastra.startWorkers();
   try {
-    const result = await (await workflow.createRun()).start({ inputData: {}, initialState });
+    const result = await (
+      await workflow.createRun()
+    ).start({
+      inputData: {},
+      initialState,
+      outputOptions: { includeState: true },
+    });
     // A storage v2 result's `steps` is a loader.
     return {
       ...result,
@@ -128,5 +134,80 @@ describe.each([1, 2] as const)('evented step state writers on storage v%i', stor
 
     expect(result.status).toBe('success');
     expect(result.steps.read.output).toStrictEqual({ a: 2, b: 10 });
+  });
+
+  // Evented updateState used to spread the deletion marker back into the state
+  // view, so getState() still had an own property for the removed key. (#33047)
+  it('drops a key deleted with undefined from getState in the same step', async () => {
+    const workflow = createWorkflow({
+      id: `evented-updatestate-deletes-v${storageVersion}`,
+      inputSchema: z.object({}),
+      outputSchema: z.any(),
+      options: { storageVersion },
+    })
+      .then(
+        createStep({
+          id: 'write',
+          inputSchema: z.object({}),
+          outputSchema: z.any(),
+          execute: async ({ updateState, getState }) => {
+            await updateState({ removable: undefined });
+            const state = await getState();
+            return {
+              count: state.count,
+              removablePresent: Object.hasOwn(state, 'removable'),
+            };
+          },
+        }),
+      )
+      .then(readStep())
+      .commit();
+
+    const result = await run(workflow, { count: 5, removable: 'remove-me' });
+
+    expect(result.status).toBe('success');
+    expect(result.steps.write.output).toEqual({ count: 5, removablePresent: false });
+    expect(result.steps.read.output).toEqual({ count: 5 });
+    expect(Object.hasOwn(result.steps.read.output, 'removable')).toBe(false);
+    expect(result.state).toEqual({ count: 5 });
+    expect(Object.hasOwn(result.state ?? {}, 'removable')).toBe(false);
+  });
+
+  it('drops a key a parallel branch deletes with undefined', async () => {
+    const workflow = createWorkflow({
+      id: `evented-updatestate-parallel-deletes-v${storageVersion}`,
+      inputSchema: z.object({}),
+      outputSchema: z.any(),
+      options: { storageVersion },
+    })
+      .parallel([
+        createStep({
+          id: 'remove',
+          inputSchema: z.object({}),
+          outputSchema: z.any(),
+          execute: async ({ updateState }) => {
+            await updateState({ removable: undefined });
+            return {};
+          },
+        }),
+        createStep({
+          id: 'add',
+          inputSchema: z.object({}),
+          outputSchema: z.any(),
+          execute: async ({ updateState }) => {
+            await updateState({ added: 1 });
+            return {};
+          },
+        }),
+      ])
+      .then(readStep())
+      .commit();
+
+    const result = await run(workflow, { count: 5, removable: 'remove-me' });
+
+    expect(result.status).toBe('success');
+    expect(result.steps.read.output).toEqual({ count: 5, added: 1 });
+    expect(Object.hasOwn(result.steps.read.output, 'removable')).toBe(false);
+    expect(Object.hasOwn(result.state ?? {}, 'removable')).toBe(false);
   });
 });

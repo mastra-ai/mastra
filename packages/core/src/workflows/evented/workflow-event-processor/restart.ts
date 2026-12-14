@@ -1,6 +1,6 @@
 import { getEntryId } from '../../step-entry';
 import type { RestartExecutionParams, StepFlowEntry, StepResult } from '../../types';
-import { getStepIds } from '../../utils';
+import { applyStateDelta, getStepIds } from '../../utils';
 import { resolveCurrentState } from '../helpers';
 
 /** Recognize only the captured occurrence; a saved ID may also occur later in the graph. */
@@ -37,7 +37,7 @@ export function resolveCompletedRestartEntry(
       if (result.status === 'success') outputs[id] = result.output;
       // Match aggregateBranchResults, consuming deltas in declaration order.
       const { __stateDelta, ...cleaned } = result as typeof result & { __stateDelta?: Record<string, any> };
-      Object.assign(nextState, __stateDelta);
+      if (__stateDelta) applyStateDelta(nextState, __stateDelta);
       stepResults[id] = cleaned;
     }
     output = outputs;
