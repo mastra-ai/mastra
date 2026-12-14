@@ -1,0 +1,73 @@
+{
+  "providerId": "quickbooks",
+  "localId": "quickbooks",
+  "templateSha": "bb789a55bfcf744b3c83aa9132e4ffa562106aa3",
+  "templateRepo": "NangoHQ/integration-templates",
+  "generatedAt": "2026-12-14T22:05:13.327Z",
+  "toolCount": 47,
+  "skippedActions": [
+    {
+      "action": "create-estimate",
+      "reason": "imports unsupported template SDK types: NangoAction"
+    },
+    {
+      "action": "list-bills",
+      "reason": "imports unsupported template SDK types: NangoAction"
+    },
+    {
+      "action": "update-customer",
+      "reason": "imports unsupported module: @nangohq/runner-sdk"
+    }
+  ],
+  "files": {
+    "index.ts": "d9b7b3a996c25392d6cfd13729507f6ae861981b5318d370c70e3e399b63212d",
+    "tools.ts": "b93c9d0110f79be6db649bf1ae32f8debd4c3210fa0dafce99ca06c65de89204",
+    "tools/create-account.ts": "edd7b731668521856ac898dad4b93e3b80bfe8cf6c3a93f9f71f0ff18c052b34",
+    "tools/create-bill.ts": "452441b0154d92de0ec4f830b3afb05cb9cf09f5a54131e4b32df64ad6a1aaeb",
+    "tools/create-credit-memo.ts": "12d21de053dce8d4f4644af291427818b40825d1ed8ba4f1ffc6921a9c01b3cb",
+    "tools/create-customer.ts": "2706b8aa1d528031e64ba47e6a7fd509dc39e0921083e1e77b03a7f54bd85bc1",
+    "tools/create-deposit.ts": "3ca86d5e570ab99af728df3485f42d90a1848bca100c4d845424d6b7a75e433f",
+    "tools/create-invoice.ts": "0cfbb46a0b8fc6b3e1bc803e0523e93a029001315cecda716a30d044118b5147",
+    "tools/create-item.ts": "dab1c9e5fe92614df1e6f217f84cc5235e5691b28741da9f889d22b23f3747b9",
+    "tools/create-journal-entry.ts": "e768bd60c5bf10ab05a3336a605db8598303d7b2fc285618a9585b57005b2cb4",
+    "tools/create-payment.ts": "6d6e535ecfa78e4026c1c92d0cb54d21c1877a5ed6c40680767ade392a527577",
+    "tools/create-purchase-order.ts": "1f6d12d14fd89592355a0589812e62e1f93bdd7478bd85fa912327380c6e02d9",
+    "tools/create-vendor.ts": "38b36ca1e58e4f3641493b279ea2b2968b36fed5305658002fcccda51dba575e",
+    "tools/get-account.ts": "180d327613252b7497fd6cdc6cdfbfa764b180ba60b4d0a73f616fe0718f5f76",
+    "tools/get-bill.ts": "0dd7c7040e3d3330f887d854caed380c62c3ea2b1a53fb9ba80bb85ddfa21b59",
+    "tools/get-credit-memo.ts": "1c573f24645f92d13707c7dfbb36254db8b89cdd42ebbaf078e73cd8edca00e2",
+    "tools/get-customer.ts": "a155bf44d9390fdd7075795c6df1023c93f3f594f052b3e0444bfe76b46a17e9",
+    "tools/get-deposit.ts": "df23bced82f6f3eeb50648633ecaf820fbdac57967b61b6eb3d1a35bcc41bb88",
+    "tools/get-estimate.ts": "f792257380cd90a0bb067a7635f49e2abbcfa124686b2c0da064a983c4620544",
+    "tools/get-invoice.ts": "88284f5c5d373585d81faffc7448bb17fe6b4ea6eefc90b7ec9f2f0b294d4a05",
+    "tools/get-item.ts": "d0daa6afd456a4b072b896b583fd4e27f0ec439798b3f2daba997656b635a6d4",
+    "tools/get-journal-entry.ts": "67b6b1f8a585c99745ef3322386c2f4ccfbc89ac7cbbb0986f3d3bd2372193b9",
+    "tools/get-payment.ts": "c8ff4e83f27dd3d61d6bd2958875c0166209f7b902c24d33ca48eeb60d9137f0",
+    "tools/get-purchase-order.ts": "5da64ef267c041b60676ece3a2bd57bf8cfe9dbeb842bd18570ddaff7c8adfbe",
+    "tools/get-vendor.ts": "9e6bd2230c78a28123106d6f492ace78f1a221b98c6b5cfdd9ed211afc403160",
+    "tools/list-accounts.ts": "779a368b956c29747b3f6b2d43e68dd91654d85e93800ad09ab9e21dc365063a",
+    "tools/list-credit-memos.ts": "09989b457bc089ac1b6d86dc5ee556b04212622406157f9fb16afb7f9503dad1",
+    "tools/list-customers.ts": "3a4ea16f33856a7ab4846689fa4967328569c73088d7414dd03011b27f165911",
+    "tools/list-deposits.ts": "ed1c388fba5f3998e911144d396895b67c78b47d3321776aa4ed0a4a17eb119d",
+    "tools/list-estimates.ts": "df2d0e19b01c8e1540dfa7c5c9577b8239973cf8cbce139a8bb8137fd3e65966",
+    "tools/list-invoices.ts": "c7df6af7d0a4667863832f69900c2c2a7c64165ff59cfea3f0ee26334964a94d",
+    "tools/list-items.ts": "4202afc65fa67744e4dcc0ec7c6459b0f02d395866581a43bc0687340807e03b",
+    "tools/list-journal-entries.ts": "4fcecf3f8f82ebeba9ab7ff38bb17e6d6232602b431f4993195fc8a04e5b8bc7",
+    "tools/list-payments.ts": "d44b52444e2b841ece1b20562ea6c66aea075cdd407117adb1d46c1b8a58236c",
+    "tools/list-purchase-orders.ts": "7f909e502a5dbaafef2572be8b547f7b53c477a00da587638d906464dd192463",
+    "tools/list-vendors.ts": "93aa5ea384a8b717acb810c7b045a5b9c764525a1655688f191acff86ffc04e5",
+    "tools/query-entities.ts": "d8e3a23424dfa891a1cb75ab81f77e9dbad4d1b4f6ad9d60ca231505b1ada63e",
+    "tools/send-invoice.ts": "2cd9d0a953499438e7600ea1d4f1726b6997c923b5a5d7e5cce0e78ada04edfa",
+    "tools/update-account.ts": "b00adcb2c003e8c61be7c4b7952581e0a4764939889ae920cf4b6e9da79f6941",
+    "tools/update-bill.ts": "2bf5e21ce3c7fc78eba45b7f85e36ada3570a67913f659886ffec9f7cff36e75",
+    "tools/update-credit-memo.ts": "d94d6b268af8a5504f7513e1bf39fe6e32d54ad7f44593c1a43fdfa26c9ad41c",
+    "tools/update-deposit.ts": "081c125aeb0bdf17f747cdf3e1e76b8a50e196ff6d4d549e72e7f74150635604",
+    "tools/update-estimate.ts": "05dfa0e0ccb34fad880c6a69be3afc436e0f328f25a1404d424c47ce40b57c29",
+    "tools/update-invoice.ts": "ba17ccc7fa67eacc1a0a4443eed86fd66f02b63db576e29a1a7bfdc8be52dca9",
+    "tools/update-item.ts": "0705423549ed9ed60b930bd18d29cacbdc1311162d35cd6ed40c697034652be7",
+    "tools/update-journal-entry.ts": "34cdc6a25244e2305107fbdaf941e516e9d5811a8be54e31495ae44d9380c4b9",
+    "tools/update-payment.ts": "8ee0b887ac389421c223d5e0d25f9253444097791ecfb0c0834e504b706f361b",
+    "tools/update-purchase-order.ts": "956c469641ab39bfd61394ce22bdfe5f49d4dcf00b3dfb57565cad4439e8a368",
+    "tools/update-vendor.ts": "d173e3f1fcd64bb0dc30c8251eb1a9983da362b3e00f9cb038bc56ee73fd5bbc"
+  }
+}

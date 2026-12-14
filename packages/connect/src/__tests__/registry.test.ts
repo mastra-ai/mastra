@@ -39,6 +39,7 @@ describe('shipped provider registry', () => {
       'openai',
       'outlook',
       'posthog',
+      'quickbooks',
       'resend',
       'sendgrid',
       'sharepoint-online',

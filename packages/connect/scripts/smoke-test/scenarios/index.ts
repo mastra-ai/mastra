@@ -28,6 +28,7 @@ import { oneDriveScenario } from './one-drive.js';
 import { openaiScenario } from './openai.js';
 import { outlookScenario } from './outlook.js';
 import { posthogScenario } from './posthog.js';
+import { quickbooksScenario } from './quickbooks.js';
 import { resendScenario } from './resend.js';
 import { sendgridScenario } from './sendgrid.js';
 import { sharepointOnlineScenario } from './sharepoint-online.js';
@@ -74,6 +75,7 @@ export const scenarios: Scenario[] = [
   openaiScenario,
   outlookScenario,
   posthogScenario,
+  quickbooksScenario,
   resendScenario,
   sendgridScenario,
   sharepointOnlineScenario,
