@@ -125,4 +125,14 @@ describe.each(['headers', 'sections'] as const)('HTML %s chunking with CSS selec
       { text: 'charlie', metadata: { section: 'Two' } },
     ]);
   });
+
+  it('starts sections for matches nested inside another match', async () => {
+    const nested = '<section class="title"><h2>Install</h2><p>alpha</p></section><p>bravo</p>';
+    const chunks = await chunkWith(mode, nested, [
+      ['section.title', 'Group'],
+      ['h2', 'Heading'],
+    ]);
+    expect(chunks.at(-1)).toEqual({ text: 'alpha bravo', metadata: { Heading: 'Install' } });
+    expect(chunks.slice(0, -1).map(chunk => chunk.text)).toEqual(['']);
+  });
 });

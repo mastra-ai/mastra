@@ -85,6 +85,14 @@ function splitByHeadings(html: string, headings: [string, string][]): HeadingSec
   }
   if (keyByHeading.size === 0) return [];
 
+  // A match that contains other matches is walked into, so nested matches still start their own sections.
+  const containsHeading = new Set<unknown>();
+  for (const element of keyByHeading.keys()) {
+    for (let parent = (element as any).parentNode; parent; parent = parent.parentNode) {
+      if (keyByHeading.has(parent)) containsHeading.add(parent);
+    }
+  }
+
   const sections: HeadingSection[] = [{ content: '' }];
   const walk = (node: any) => {
     if (node.nodeType === 3) {
@@ -93,7 +101,7 @@ function splitByHeadings(html: string, headings: [string, string][]): HeadingSec
     }
     if (keyByHeading.has(node)) {
       sections.push({ heading: node, key: keyByHeading.get(node), content: '' });
-      return;
+      if (!containsHeading.has(node)) return;
     }
     const tagName = node.tagName?.toLowerCase();
     if (tagName === 'head') return;
