@@ -1,0 +1,28 @@
+{
+  "providerId": "workday-cc",
+  "localId": "workday-cc",
+  "templateSha": "bb789a55bfcf744b3c83aa9132e4ffa562106aa3",
+  "templateRepo": "NangoHQ/integration-templates",
+  "generatedAt": "2026-12-14T21:56:13.934Z",
+  "toolCount": 15,
+  "skippedActions": [],
+  "files": {
+    "index.ts": "83efdfc0c3d2de4c827540d7f856da35dcefcb931d5622586c02d7af07b73046",
+    "tools.ts": "73a12dcb7f9d566c7ed098a0413a01629b90a91b49b64b220d82ee654f6edaec",
+    "tools/execute-wql-query.ts": "fe4b3261b0f65a86b1c66ea3fe7ed7e7bf60861aa590944af598dd82c81e7a97",
+    "tools/get-custom-object-definition.ts": "62edea3bfd6fde20420e2f74d12afe5617a0ab78764d87c5f3b99722e277e2f4",
+    "tools/get-job-requisition.ts": "5efed1d4b71556ebbbaab263f8e71f46f2dca30a8d69848895208605fc20dec8",
+    "tools/get-organization.ts": "9d4d8dd06aee279c40bb1d8b2005fd50d9f5a1fe314827c375b213683e1bea3d",
+    "tools/get-supervisory-organization.ts": "40cf792b11cda7e1ada5b8cd27936877626d41b4e0b7629ffbf7cfcd37a83313",
+    "tools/get-time-off-detail.ts": "4cc7baac5c31419ed6da10b79cbefd3ae2866eb7f71f88a734bb47238806f204",
+    "tools/get-worker-compensation.ts": "fc4dc67940ca9fe5ca5e79cf08246a8e5e8f5780d2f716e0e8ed8218398c1168",
+    "tools/get-worker.ts": "dc9fa1ef9f40b689405b3263c0594b752fc617d4c676d173bd99643df42a252a",
+    "tools/list-job-requisitions.ts": "76ea489a69901364d1645ba37d94ee92fc2aa0bf74153295695dd83cbc00c482",
+    "tools/list-organizations.ts": "f7ef70f107139618a20698498906cda662bf70da63f5381d5edb06f99457261d",
+    "tools/list-supervisory-organizations.ts": "feba9488de815637571ed72a7324c3dd0a45fc5f147de0c61084b5f1fd51a474",
+    "tools/list-worker-absence-balances.ts": "f6ac6b7514cbe82f4ab6bf4be64f146944a7a0fd4195858e19f573508f918453",
+    "tools/list-worker-time-off.ts": "6282ca2fb82c6d381424766fe552d0c3e8f806240fe8192b0ac70fbe61c2cba5",
+    "tools/list-workers.ts": "1aace834d639b681e1112378d7e7b1bf250d39fbb8da500faf97c32e74d41e4f",
+    "tools/submit-time-off-request.ts": "8d00dc7408d2ba5b4368e9279ca80f29a506679a8f728fca7040af035d10ae0c"
+  }
+}

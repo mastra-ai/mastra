@@ -36,6 +36,7 @@ import { snowflakeScenario } from './snowflake.js';
 import { stripeScenario } from './stripe.js';
 import { supabaseScenario } from './supabase.js';
 import { twitterScenario } from './twitter-v2.js';
+import { workdayCcScenario } from './workday-cc.js';
 import { workosScenario } from './workos.js';
 import { zendeskScenario } from './zendesk.js';
 
@@ -82,6 +83,7 @@ export const scenarios: Scenario[] = [
   stripeScenario,
   supabaseScenario,
   twitterScenario,
+  workdayCcScenario,
   workosScenario,
   zendeskScenario,
 ];

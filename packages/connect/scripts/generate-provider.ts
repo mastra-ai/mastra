@@ -2813,6 +2813,183 @@ export function dropConfluenceBaseUrlOverrides(code: string, slug: string): stri
   return rewritten;
 }
 
+/**
+ * The canonical Workday tenant resolution every workday-cc action gets: a
+ * non-empty `tenant` string in the connection config wins, the connection
+ * metadata is the fallback, and a missing tenant is a `missing_tenant`
+ * ActionError before any proxy call. The upstream templates disagree with each
+ * other (config-only, metadata-only, either precedence, and one
+ * model-controlled `tenant` input), so a connection configured only one way
+ * worked with some tools and failed with others.
+ */
+const WORKDAY_TENANT_RESOLUTION = `const connection = await platformProxy.getConnection();
+        const configTenant = connection.connection_config?.['tenant'];
+        let tenant = typeof configTenant === 'string' && configTenant.length > 0 ? configTenant : undefined;
+        if (tenant === undefined) {
+            const metadataTenant = (await platformProxy.getMetadata<{ tenant?: string }>())?.['tenant'];
+            tenant = typeof metadataTenant === 'string' && metadataTenant.length > 0 ? metadataTenant : undefined;
+        }
+        if (tenant === undefined) {
+            throw new platformProxy.ActionError({
+                type: 'missing_tenant',
+                message: 'Workday tenant is not configured. Set a non-empty tenant string in the connection config (preferred) or in the connection metadata.'
+            });
+        }`;
+
+const workdayTenantRewrite = (pattern: RegExp): readonly StatementRewrite[] => [
+  { pattern, replacement: WORKDAY_TENANT_RESOLUTION, count: 1, what: 'canonical tenant resolution' },
+];
+
+/** Both list-workers and list-supervisory-organizations parse an inline metadata-only schema. */
+const WORKDAY_METADATA_ONLY_INLINE_SCHEMA =
+  /const metadata = await platformProxy\.getMetadata\(\);\s*const MetadataSchema = z\.object\(\{\s*tenant: z\.string\(\)\.min\(1\)\s*\}\);\s*const parsedMetadata = MetadataSchema\.safeParse\(metadata\);\s*if \(!parsedMetadata\.success\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'missing_tenant',\s*message: 'Tenant is missing in connection metadata\.'\s*\}\);\s*\}\s*const tenant = parsedMetadata\.data\.tenant;/;
+
+/**
+ * Per-action rewrites that install WORKDAY_TENANT_RESOLUTION in place of each
+ * template's own tenant lookup, plus removal of the tenant schemas and the
+ * model-controlled `tenant` input that lookup leaves orphaned. The registry is
+ * deliberately exhaustive: a workday-cc action without an entry fails
+ * generation, so a new upstream action cannot ship with its own divergent
+ * tenant semantics unreviewed. Drop entries once the upstream templates agree
+ * on this resolution themselves.
+ */
+const WORKDAY_FIXES: Readonly<Record<string, ProviderActionFixes>> = {
+  'execute-wql-query': {
+    exec: workdayTenantRewrite(
+      /const connection = await platformProxy\.getConnection\(\);\s*const tenant = connection\.connection_config\?\.\['tenant'\];\s*if \(!tenant \|\| typeof tenant !== 'string'\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'missing_tenant',\s*message: 'Tenant is missing in connection configuration\.'\s*\}\);\s*\}/,
+    ),
+  },
+  'get-custom-object-definition': {
+    exec: workdayTenantRewrite(
+      /const metadata = await platformProxy\.getMetadata\(\);\s*const parsedMetadata = MetadataSchema\.safeParse\(metadata\);\s*if \(!parsedMetadata\.success\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'invalid_metadata',\s*message: 'Connection metadata must include a tenant string\.'\s*\}\);\s*\}\s*const tenant = parsedMetadata\.data\.tenant;/,
+    ),
+    statements: [
+      {
+        pattern: /const MetadataSchema = z\.object\(\{\s*tenant: z\.string\(\)\.min\(1\)\s*\}\);/,
+        replacement: '',
+        count: 1,
+        what: 'orphaned metadata schema',
+      },
+    ],
+  },
+  'get-job-requisition': {
+    exec: workdayTenantRewrite(
+      /const connection = await platformProxy\.getConnection\(\);\s*let tenant = connection\.connection_config\?\.\['tenant'\];\s*if \(!tenant \|\| typeof tenant !== 'string'\) \{\s*const metadata = z\.object\(\{ tenant: z\.string\(\)\.optional\(\) \}\)\.parse\(await platformProxy\.getMetadata\(\)\);\s*tenant = metadata\.tenant;\s*\}\s*if \(!tenant \|\| typeof tenant !== 'string'\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'missing_tenant',\s*message: 'Tenant is missing in connection configuration\.'\s*\}\);\s*\}/,
+    ),
+  },
+  'get-organization': {
+    exec: workdayTenantRewrite(
+      /const connection = await platformProxy\.getConnection\(\);\s*const metadata = await platformProxy\.getMetadata<\{ tenant\?: string \}>\(\);\s*const tenant = connection\.connection_config\?\.\['tenant'\] \?\? metadata\?\.\['tenant'\];\s*if \(typeof tenant !== 'string' \|\| tenant\.length === 0\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'invalid_connection',\s*message: 'Missing tenant in connection configuration or metadata'\s*\}\);\s*\}/,
+    ),
+  },
+  'get-supervisory-organization': {
+    exec: workdayTenantRewrite(
+      /let tenant: string;\s*if \(input\.tenant\) \{\s*tenant = input\.tenant;\s*\} else \{\s*const connectionResult = ConnectionSchema\.safeParse\(await platformProxy\.getConnection\(\)\);\s*if \(!connectionResult\.success\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'invalid_connection',\s*message: 'Missing tenant in connection configuration or input\.'\s*\}\);\s*\}\s*tenant = connectionResult\.data\.connection_config\.tenant;\s*\}/,
+    ),
+    statements: [
+      {
+        // A model-controlled tenant input could point the call at another
+        // tenant; the connection decides the tenant everywhere else, so it
+        // decides it here too.
+        pattern:
+          /,\s*tenant: z\s*\.?\s*string\(\)\s*\.optional\(\)\s*\.describe\('The Workday tenant name\. When omitted, read from the connection configuration\.'\)/,
+        replacement: '',
+        count: 1,
+        what: 'model-controlled tenant input',
+      },
+      {
+        pattern:
+          /const ConnectionSchema = z\.object\(\{\s*connection_config: z\.object\(\{\s*tenant: z\.string\(\)\s*\}\)\s*\}\);/,
+        replacement: '',
+        count: 1,
+        what: 'orphaned connection schema',
+      },
+    ],
+  },
+  'get-time-off-detail': {
+    exec: workdayTenantRewrite(
+      /const connection = await platformProxy\.getConnection\(\);\s*const metadata = await platformProxy\.getMetadata<\{ tenant\?: string \}>\(\);\s*const tenant = connection\.connection_config\?\.\['tenant'\] \?\? metadata\?\.\['tenant'\];\s*if \(typeof tenant !== 'string' \|\| tenant\.length === 0\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'missing_tenant',\s*message: 'Tenant is missing in connection configuration or metadata\.'\s*\}\);\s*\}/,
+    ),
+    statements: [
+      {
+        pattern:
+          /const MetadataSchema = z\.object\(\{\s*tenant: z\.string\(\)\.optional\(\)\.describe\('The Workday tenant identifier from connection metadata\.'\)\s*\}\);/,
+        replacement: '',
+        count: 1,
+        what: 'orphaned metadata schema',
+      },
+    ],
+  },
+  'get-worker-compensation': {
+    exec: workdayTenantRewrite(
+      /const metadata = await platformProxy\.getMetadata\(\);\s*const metadataSchema = z\.object\(\{\s*tenant: z\.string\(\)\.min\(1\)\s*\}\);\s*const metadataResult = metadataSchema\.safeParse\(metadata\);\s*if \(!metadataResult\.success\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'invalid_metadata',\s*message: 'tenant is required in metadata\.'\s*\}\);\s*\}\s*const tenant = metadataResult\.data\.tenant;/,
+    ),
+  },
+  'get-worker': {
+    exec: workdayTenantRewrite(
+      /const metadata = await platformProxy\.getMetadata\(\);\s*const metadataResult = MetadataSchema\.safeParse\(metadata\);\s*if \(!metadataResult\.success\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'invalid_metadata',\s*message: 'Missing tenant in metadata\.',\s*parse_error: metadataResult\.error\.message\s*\}\);\s*\}\s*const tenant = metadataResult\.data\.tenant;/,
+    ),
+    statements: [
+      {
+        pattern:
+          /const MetadataSchema = z\.object\(\{\s*tenant: z\.string\(\)\.min\(1\)\.describe\('The Workday tenant identifier\. Example: "zktechnology_pt1"'\)\s*\}\);/,
+        replacement: '',
+        count: 1,
+        what: 'orphaned metadata schema',
+      },
+    ],
+  },
+  'list-job-requisitions': {
+    exec: workdayTenantRewrite(
+      /const connection = await platformProxy\.getConnection\(\);\s*const configSchema = z\.object\(\{\s*tenant: z\.string\(\)\s*\}\);\s*const parsedConfig = configSchema\.safeParse\(connection\.connection_config\);\s*if \(!parsedConfig\.success\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'invalid_connection_config',\s*message: 'Missing tenant in connection config\.'\s*\}\);\s*\}\s*const tenant = parsedConfig\.data\.tenant;/,
+    ),
+  },
+  'list-organizations': {
+    exec: workdayTenantRewrite(
+      /const connection = await platformProxy\.getConnection\(\);\s*let tenant = connection\.connection_config\?\.\['tenant'\];\s*if \(typeof tenant !== 'string' \|\| tenant\.length === 0\) \{\s*const metadata = await platformProxy\.getMetadata\(\);\s*tenant = metadata\?\.\['tenant'\];\s*\}\s*if \(typeof tenant !== 'string' \|\| tenant\.length === 0\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'invalid_configuration',\s*message: 'Missing tenant in connection configuration or metadata\.'\s*\}\);\s*\}/,
+    ),
+    statements: [
+      {
+        pattern:
+          /const MetadataSchema = z\s*\.object\(\{\s*tenant: z\.string\(\)\.describe\('Workday tenant identifier used in API paths\. Example: "yourtenant"'\)\s*\}\)\s*\.describe\('Metadata for Workday tenant configuration\.'\);/,
+        replacement: '',
+        count: 1,
+        what: 'orphaned metadata schema',
+      },
+    ],
+  },
+  'list-supervisory-organizations': { exec: workdayTenantRewrite(WORKDAY_METADATA_ONLY_INLINE_SCHEMA) },
+  'list-worker-absence-balances': {
+    exec: workdayTenantRewrite(
+      /const connection = await platformProxy\.getConnection\(\);\s*const metadata = await platformProxy\.getMetadata<\{ tenant\?: string \}>\(\);\s*const tenant = connection\.connection_config\?\.\['tenant'\] \?\? metadata\?\.\['tenant'\];\s*if \(typeof tenant !== 'string' \|\| tenant\.length === 0\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'invalid_connection_config',\s*message: 'Missing required connection_config\.tenant for Workday proxy call\.'\s*\}\);\s*\}/,
+    ),
+  },
+  'list-worker-time-off': {
+    exec: workdayTenantRewrite(
+      /const connection = await platformProxy\.getConnection\(\);\s*const tenant = connection\.connection_config\?\.\['tenant'\];\s*if \(!tenant \|\| typeof tenant !== 'string'\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'invalid_connection_config',\s*message: 'Missing tenant in connection configuration\.'\s*\}\);\s*\}/,
+    ),
+  },
+  'list-workers': { exec: workdayTenantRewrite(WORKDAY_METADATA_ONLY_INLINE_SCHEMA) },
+  'submit-time-off-request': {
+    exec: workdayTenantRewrite(
+      /const connection = await platformProxy\.getConnection\(\);\s*let tenant = connection\.connection_config\?\.\['tenant'\];\s*if \(!tenant \|\| typeof tenant !== 'string'\) \{\s*const metadata = await platformProxy\.getMetadata\(\);\s*tenant = metadata\?\.\['tenant'\];\s*\}\s*if \(!tenant \|\| typeof tenant !== 'string'\) \{\s*throw new platformProxy\.ActionError\(\{\s*type: 'missing_tenant',\s*message: 'Tenant is missing in connection configuration\.'\s*\}\);\s*\}/,
+    ),
+  },
+};
+
+function adaptWorkdayAction(action: ExtractedAction): ExtractedAction {
+  const fixes = WORKDAY_FIXES[action.candidate.actionSlug];
+  if (!fixes) {
+    throw new Error(
+      `workday-cc/${action.candidate.actionSlug}: no tenant resolution override registered; review the new template's tenant handling and add a WORKDAY_FIXES entry installing WORKDAY_TENANT_RESOLUTION.`,
+    );
+  }
+  let adapted = action;
+  if (fixes.exec) adapted = rewriteExecBody(adapted, fixes.exec);
+  if (fixes.statements) adapted = rewriteModuleStatements(adapted, fixes.statements);
+  return { ...adapted, moduleStatements: adapted.moduleStatements.filter(statement => statement.trim() !== '') };
+}
+
 function applyProviderActionOverrides(action: ExtractedAction): ExtractedAction {
   if (action.candidate.providerId === 'gitlab') {
     return adaptGitLabAction(action);
@@ -2828,6 +3005,9 @@ function applyProviderActionOverrides(action: ExtractedAction): ExtractedAction 
   }
   if (action.candidate.providerId === 'confluence') {
     return routeConfluenceThroughProviderBase(action);
+  }
+  if (action.candidate.providerId === 'workday-cc') {
+    return adaptWorkdayAction(action);
   }
   if (action.candidate.providerId === 'openai' && action.candidate.actionSlug === 'create-image') {
     return adaptOpenAICreateImage(action);

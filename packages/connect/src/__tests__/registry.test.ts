@@ -47,6 +47,7 @@ describe('shipped provider registry', () => {
       'stripe',
       'supabase',
       'twitter-v2',
+      'workday-cc',
       'workos',
       'zendesk',
     ]);
