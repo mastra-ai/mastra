@@ -962,6 +962,39 @@ describe('TokenLimiterProcessor', () => {
         expect(tokens).toBe(estimateTokenCount('toolUser declined') + 3.8);
       });
 
+      it('counts the whole untyped object even when it has a reason field', () => {
+        processor = new TokenLimiterProcessor({ limit: 100 });
+        const output = { reason: 'short', payload: 'x'.repeat(500) };
+        const [, , message] = toolResultPrompt(output);
+
+        const tokens = (processor as any).countPromptMessageTokens(message);
+
+        expect(tokens).toBe(estimateTokenCount('tool' + JSON.stringify(output)) - 12 + 3.8);
+      });
+
+      it('trims an older group whose untyped tool result has a short reason and a large payload', async () => {
+        const limiter = new TokenLimiterProcessor({ limit: 60 });
+        const prompt = [
+          ...toolResultPrompt({ reason: 'blocked', payload: 'Blocked by application policy. '.repeat(20) }),
+          { role: 'user', content: [{ type: 'text', text: 'Thanks' }] },
+        ] as LanguageModelV2Prompt;
+
+        const result = await limiter.processLLMRequest({
+          prompt,
+          model: createMockModel(),
+          stepNumber: 1,
+          steps: [],
+          state: {},
+        });
+
+        expect(result).toEqual({
+          prompt: [
+            { role: 'user', content: [{ type: 'text', text: 'Run the command' }] },
+            { role: 'user', content: [{ type: 'text', text: 'Thanks' }] },
+          ],
+        });
+      });
+
       it('trims an older group whose untyped tool result exceeds the budget', async () => {
         const limiter = new TokenLimiterProcessor({ limit: 60 });
         const prompt = [

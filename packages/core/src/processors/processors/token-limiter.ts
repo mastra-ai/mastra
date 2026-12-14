@@ -481,10 +481,9 @@ export class TokenLimiterProcessor implements Processor<'token-limiter', TokenLi
           // A custom `toModelOutput` or hook can put shapes the prompt type does
           // not describe here (an untyped object, `execution-denied`). Count them
           // instead of assuming a content array, which aborted the run (#32867).
-          const output: unknown = part.output;
-          const reason = (output as { reason?: unknown } | null)?.reason;
-          if (typeof reason === 'string') {
-            tokenString += reason;
+          const output = part.output as { type?: unknown; reason?: unknown } | null;
+          if (output?.type === 'execution-denied' && typeof output.reason === 'string') {
+            tokenString += output.reason;
           } else {
             tokenString += JSON.stringify(output) ?? '';
             overhead -= 12;
