@@ -1699,6 +1699,13 @@ List the Factory projects available to the current organization:
 mastra api factory project list
 ```
 
+Set the model your own new Factory sessions start on, then read back your default model and model packs:
+
+```bash
+mastra api factory default-model update '{"modelId":"openai/gpt-6.2-sol"}'
+mastra api factory default-model get
+```
+
 Inspect the generated request schema before sending a governed work-item transition:
 
 ```bash

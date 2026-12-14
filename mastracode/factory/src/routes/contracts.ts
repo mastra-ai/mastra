@@ -2,6 +2,7 @@ import type {
   BoardPhasesFilter,
   BoardPhasesResponse,
   CardChangeRequest,
+  PersonalModelDefaultsResponse,
   RunQueueResponse,
   WorkItemFilterOptionsResponse,
 } from '@internal/factory-contract';
@@ -596,6 +597,14 @@ export const modelPackSetSchema = z
     const problem = modelPackSetProblem(set);
     if (problem) ctx.addIssue({ code: 'custom', message: problem });
   });
+
+/** The caller's own model defaults: their default model, and the model packs they route on. */
+const personalModelDefaultsResponseSchema = z.object({
+  modelId: z.string().nullable(),
+  thinkingLevel: z.enum(THINKING_LEVELS).nullable(),
+  modelPacks: modelPacksSchema,
+  defaultModelPackId: defaultModelPackIdSchema,
+}) satisfies z.ZodType<PersonalModelDefaultsResponse>;
 
 const projectSchema = entitySchema;
 const projectResponseSchema = z.object({ project: projectSchema });
@@ -1882,6 +1891,26 @@ export const FACTORY_ROUTE_CONTRACTS = {
       "Revert a project's edited Factory skill to its original SKILL.md, or delete a skill the project created",
     pathSchema: skillPathSchema,
     responseSchema: skillRevertResponseSchema,
+  },
+  defaultModelGet: {
+    method: 'GET',
+    path: '/web/config/default-model',
+    description: 'Get your own default model and model packs, which your new sessions start on',
+    responseSchema: personalModelDefaultsResponseSchema,
+  },
+  defaultModelUpdate: {
+    method: 'PUT',
+    path: '/web/config/default-model',
+    description: 'Set the model your own new sessions start on',
+    bodySchema: z.object({ modelId: modelIdSchema }),
+    responseSchema: z.object({ ok: z.literal(true), modelId: z.string() }),
+  },
+  modelPacksUpdate: {
+    method: 'PUT',
+    path: '/web/config/model-packs',
+    description: 'Replace your own model packs and pick which one your new sessions start on',
+    bodySchema: modelPackSetSchema,
+    responseSchema: personalModelDefaultsResponseSchema,
   },
 } as const satisfies Record<string, FactoryRouteContract>;
 
