@@ -38,6 +38,8 @@ export interface KnowledgeStorageCapabilities {
   supportsPinKinds?: boolean;
   /** The adapter implements {@link KnowledgeStorage.transaction}. */
   supportsTransactions?: boolean;
+  /** Serialized transaction views support the coordination ledger. */
+  coordinationV1?: boolean;
   /** Atomically checks materializeScope.expectedParentId before expanding children or templates. */
   supportsExpectedParent?: boolean;
   /**
@@ -236,6 +238,13 @@ export function createKnowledgeUlid(now = Date.now()): string {
 }
 
 export abstract class KnowledgeStorage extends StorageDomain implements KnowledgePageStore {
+  /** Internal host records, accessible only on a transaction view. */
+  get coordination():
+    | { read(key: string): Promise<string | null>; insert(key: string, value: string): Promise<boolean> }
+    | undefined {
+    return undefined;
+  }
+
   get routes(): KnowledgePageStore['routes'] {
     return undefined;
   }

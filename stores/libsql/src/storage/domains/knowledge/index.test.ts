@@ -263,6 +263,7 @@ createKnowledgeSchemaResetTests(async () => {
           'mastra_knowledge_pin_audiences',
           'mastra_knowledge_page_links',
           'mastra_knowledge_page_routes',
+          'mastra_knowledge_coordination',
           ...Object.values(LIBSQL_KNOWLEDGE_SEQUENCE_TABLES),
         ]),
       );
