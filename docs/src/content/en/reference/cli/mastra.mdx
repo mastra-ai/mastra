@@ -1651,7 +1651,7 @@ For observability commands (`trace`, `span`, `log`, `score`, `metric`, and `feed
 1. `http://localhost:4111` when a local `mastra dev` server is reachable and the project isn't connected to the Mastra platform. A project counts as connected when it has a `.mastra-project.json` file, when `MASTRA_PROJECT_ID`, `MASTRA_PLATFORM_ACCESS_TOKEN`, or `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` is set in your environment or `.env` file, or when you pass an `X-Mastra-Project-Id` header.
 1. The hosted United States endpoint at `https://observability.mastra.ai`, or the European Union endpoint when the project's region is in the EU.
 
-Trace Intelligence commands (`learning`) always target `https://output.signals.mastra.ai` unless you pass `--url`. When the CLI selects either hosted target automatically, it resolves credentials in this order:
+Trace Intelligence commands (`learning`) target `https://output.signals.mastra.ai`. When the CLI selects either hosted target automatically, it resolves credentials in this order:
 
 1. Explicit `Authorization` and `X-Mastra-Project-Id` headers passed with `--header`.
 1. `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID` from your environment.
