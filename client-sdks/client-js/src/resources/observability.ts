@@ -152,6 +152,7 @@ export interface LegacyGetTracesResponse {
 }
 
 export type ListScoresBySpanParams = SpanIds & PaginationArgs;
+export type ListScoresByTraceParams = Pick<SpanIds, 'traceId'> & PaginationArgs;
 
 type QueryTracesBaseInput = Omit<
   TraceQueryRequest,
@@ -484,6 +485,19 @@ export class Observability extends BaseResource {
     const queryString = toQueryParams(pagination);
     return this.request(
       `/observability/traces/${encodeURIComponent(traceId)}/${encodeURIComponent(spanId)}/scores${queryString ? `?${queryString}` : ''}`,
+    );
+  }
+
+  /**
+   * Retrieves a trace's scores, whichever of its spans they were saved on
+   * @param params - Parameters containing trace ID and pagination options
+   * @returns Promise containing scores and pagination info
+   */
+  listScoresByTrace(params: ListScoresByTraceParams): Promise<ListScoresResponse> {
+    const { traceId, ...pagination } = params;
+    const queryString = toQueryParams(pagination);
+    return this.request(
+      `/observability/traces/${encodeURIComponent(traceId)}/scores${queryString ? `?${queryString}` : ''}`,
     );
   }
 

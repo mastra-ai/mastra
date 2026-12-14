@@ -412,6 +412,18 @@ const scores = await mastraClient.listScoresBySpan({
 })
 ```
 
+## Getting scores by trace
+
+Retrieve a trace's scores, whichever of its spans they were saved on. A live scorer on an agent that runs inside a workflow step or as a sub-agent saves its score on that agent's span, so a read of the root span alone misses it:
+
+```typescript
+const scores = await mastraClient.listScoresByTrace({
+  traceId: 'trace-123',
+  page: 0,
+  perPage: 20,
+})
+```
+
 ## Get a score by ID
 
 Use `getScore()` to retrieve one observability score:

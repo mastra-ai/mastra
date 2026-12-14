@@ -510,3 +510,29 @@ export const LIST_SCORES_BY_SPAN_ROUTE = createRoute({
     }
   },
 });
+
+export const LIST_SCORES_BY_TRACE_ROUTE = createRoute({
+  method: 'GET',
+  path: '/observability/traces/:traceId/scores',
+  responseType: 'json',
+  pathParamSchema: getTraceArgsSchema,
+  // List endpoints accept optional query params; use partial() to allow empty queries.
+  queryParamSchema: wrapSchemaForQueryParams(paginationArgsSchema.partial()),
+  responseSchema: listScoresResponseSchema,
+  summary: 'List scores by trace',
+  description: 'Returns all scores for a trace, whichever of its spans they were saved on',
+  tags: ['Observability'],
+  requiresAuth: true,
+  handler: async ({ mastra, ...params }) => {
+    try {
+      const pagination = pickParams(paginationArgsSchema, params);
+      const { traceId } = pickParams(getTraceArgsSchema, params);
+
+      const scoresStore = await getScoresStore(mastra);
+
+      return await scoresStore.listScoresByTrace({ traceId, pagination });
+    } catch (error) {
+      return handleError(error, 'Error getting scores by trace');
+    }
+  },
+});
