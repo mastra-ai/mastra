@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isWSL } from './credentials.js';
 
@@ -34,9 +34,13 @@ describe.runIf(usesXdgOpen)('login output', { timeout: 30_000 }, () => {
     );
     chmodSync(opener, 0o755);
 
-    const script = `const { login } = await import(${JSON.stringify(credentials)}); await login(undefined, { timeoutMs: 100 }).catch(() => {});`;
+    const script = `const { login } = await import(${JSON.stringify(credentials)}); await login(undefined, { timeoutMs: 1000 }).catch(() => {});`;
+    // The child runs outside Vitest's source aliases, before workspace packages are built in CI.
+    const tsconfig = join(home, 'tsconfig.json');
+    const auth = fileURLToPath(new URL('../../../../platform/src/auth/index.ts', import.meta.url));
+    writeFileSync(tsconfig, JSON.stringify({ compilerOptions: { paths: { '@mastra/platform/auth': [auth] } } }));
     const child = spawn(process.execPath, ['--import', tsx, '--input-type=module', '-e', script], {
-      env: { PATH: `${home}${delimiter}${process.env.PATH}`, HOME: home, ...env },
+      env: { PATH: `${home}${delimiter}${process.env.PATH}`, HOME: home, TSX_TSCONFIG_PATH: tsconfig, ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';

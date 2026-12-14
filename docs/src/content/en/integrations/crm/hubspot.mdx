@@ -40,7 +40,7 @@ export const hubspotAgent = new Agent({
   name: 'HubSpot agent',
   instructions:
     'You help people search, create, and update contacts, companies, deals, and tickets, and manage notes, tasks, and marketing emails in HubSpot.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['hubspot'] }),
 })
 ```

@@ -1166,6 +1166,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             factorySandbox.create(
               {
                 sessionId: session.id,
+                threadId: session.sessionId,
                 ...(session.factoryProjectId ? { factoryId: session.factoryProjectId } : {}),
                 ...(resolvedEnvironment ? { factoryName: resolvedEnvironment.factoryName } : {}),
                 // Physical VM id persisted from a prior start (undefined on first

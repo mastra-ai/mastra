@@ -1,7 +1,7 @@
 import { MastraError } from '@mastra/core/error';
 import { describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../../db';
-import { AgentsDSQL } from '.';
+import { AgentsDSQL } from './index';
 
 /**
  * Unit tests for the best-effort draft cleanup in `AgentsDSQL.create()`.

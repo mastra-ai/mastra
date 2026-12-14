@@ -23,7 +23,7 @@ export const agent = new Agent({
   id: 'support-agent',
   name: 'Support Agent',
   instructions: 'You are a helpful support agent.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
   inputProcessors: [new AnthropicCacheProcessor({ ttl: '1h' })],
 })
 ```

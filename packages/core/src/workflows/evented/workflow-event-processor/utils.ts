@@ -1,6 +1,6 @@
-import type { StepFlowEntry, Workflow } from '../..';
 import type { Mastra } from '../../../mastra';
 import type { StepExecutionParentWorkflow } from '../../../worker/types';
+import type { StepFlowEntry, Workflow } from '../../index';
 import { getEntryId, getEntryWorkflow } from '../../step-entry';
 import type { SingleStepEntry } from '../../types';
 import { isSingleStepEntry } from '../../utils';
