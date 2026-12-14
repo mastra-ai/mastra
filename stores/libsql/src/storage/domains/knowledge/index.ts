@@ -1,5 +1,4 @@
 import { resolve } from 'node:path';
-
 import {
   inspectKnowledgePagesSchema,
   legacyKnowledgeTablesToDrop,
@@ -9,9 +8,10 @@ import {
   KNOWLEDGE_STORAGE_SCHEMA_VERSION,
   TABLE_KNOWLEDGE_PAGES_STATE,
 } from '@internal/core/knowledge-compat';
+
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
-import type { KnowledgePage, KnowledgePageStore } from '@mastra/core/storage';
+import type { KnowledgePage, KnowledgePageStore, KnowledgeReadScope } from '@mastra/core/storage';
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
 import type {
@@ -105,6 +105,16 @@ function sequenceTables(client: object): { sequences: boolean } {
 }
 
 export class KnowledgeLibSQL extends KnowledgeStorage {
+  protected override checkedProjection<T>(read: KnowledgeReadScope | undefined, result: Promise<T>): Promise<T> {
+    // Older core versions have no projection hook. Only ordinary reads can run without it.
+    if (!read || read === 'all' || !read.projectionEdges) return result;
+    if (!super.checkedProjection)
+      return result.then(() => {
+        throw new Error('Page projections require a compatible core version.');
+      });
+    return super.checkedProjection(read, result);
+  }
+
   readonly #client: Client;
   readonly #db: LibSQLDB;
   readonly #pages: LibSQLKnowledgePages;
@@ -154,6 +164,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     }
     if (coreFeatures.has('knowledge-sequences')) {
       this.#sequences = new LibSQLKnowledgeSequences({
+        checkedProjection: this.checkedProjection.bind(this),
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
         provisioned: sequenceTables(this.#client),

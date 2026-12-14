@@ -352,7 +352,13 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   #provisioned = { itemLinks: false, sequences: false };
   #committed?: { itemLinks: boolean; sequences: boolean };
 
-  constructor(config: { client: DbClient; schemaName?: string }) {
+  readonly #checkedProjection: <T>(read: KnowledgeReadScope, result: Promise<T>) => Promise<T>;
+  constructor(config: {
+    checkedProjection: <T>(read: KnowledgeReadScope, result: Promise<T>) => Promise<T>;
+    client: DbClient;
+    schemaName?: string;
+  }) {
+    this.#checkedProjection = config.checkedProjection;
     this.#client = config.client;
     this.#schemaName = config.schemaName;
     this.#t = tables(config.schemaName);
@@ -736,7 +742,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
-  async listSequenceSummaries({
+  listSequenceSummaries(input: Parameters<KnowledgeSequencesStorage['listSequenceSummaries']>[0]) {
+    return this.#checkedProjection(input.read, this.#listSequenceSummaries(input));
+  }
+
+  async #listSequenceSummaries({
     pageIds,
     read,
   }: {
@@ -1044,7 +1054,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return `${filter.item(alias)} AND (${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#t.pages} sp ON sp."id" = st."id" AND sp."isScope" AND sp."deletedAt" IS NULL WHERE ${readable}))`;
   }
 
-  async getItem(input: {
+  getItem(input: Parameters<KnowledgeSequencesStorage['getItem']>[0]) {
+    return this.#checkedProjection(input.read, this.#getItem(input));
+  }
+
+  async #getItem(input: {
     sequenceId: string;
     id: string;
     read: KnowledgeReadScope;
@@ -1059,7 +1073,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toItem(row) : null;
   }
 
-  async listItems(input: ListKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemsPage> {
+  listItems(input: Parameters<KnowledgeSequencesStorage['listItems']>[0]) {
+    return this.#checkedProjection(input.read, this.#listItems(input));
+  }
+
+  async #listItems(input: ListKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemsPage> {
     const {
       checkKnowledgeSequenceReadLimit,
       decodeKnowledgeSequenceCursor,
@@ -1103,7 +1121,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return { items, nextCursor: rows.length > input.limit && last ? encodeKnowledgeSequenceCursor(last) : null };
   }
 
-  async searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]> {
+  searchItems(input: Parameters<KnowledgeSequencesStorage['searchItems']>[0]) {
+    return this.#checkedProjection(input.read, this.#searchItems(input));
+  }
+
+  async #searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]> {
     const { checkKnowledgeSequenceReadLimit, knowledgeSequenceTypeFilter } = await loadCore();
     checkKnowledgeSequenceReadLimit(input.limit);
     const typeFilter = knowledgeSequenceTypeFilter(input);

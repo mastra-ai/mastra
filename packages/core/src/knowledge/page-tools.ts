@@ -2204,7 +2204,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         const made = feedback?.madeParents ?? [];
         const refs = directOnly
           ? { refs: new Map<string, string>(), scopes: new Map<string, string>() }
-          : await pageRefs(run, [page, ...made]);
+          : await pageRefs(args.op === 'move' || args.op === 'merge' ? await start(host, context) : run, [
+              page,
+              ...made,
+            ]);
         return {
           page: { ...pageSummary(page, refs), version: page.version },
           // Parents a path in name created, empty, so the caller can fill or remove them.

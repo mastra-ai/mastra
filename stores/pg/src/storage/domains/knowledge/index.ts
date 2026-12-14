@@ -1,7 +1,12 @@
 import { createKnowledgePagesCoreLoader, KNOWLEDGE_PAGES_SCHEMA_VERSION } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeStorage } from '@mastra/core/storage';
-import type { KnowledgePage, KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
+import type {
+  KnowledgePage,
+  KnowledgePageStore,
+  KnowledgeTransactionOptions,
+  KnowledgeReadScope,
+} from '@mastra/core/storage';
 import { defaults as pgDefaults } from 'pg';
 
 import { TransactionClient, TransactionDeadlineError, trustedTransactionClient } from '../../client';
@@ -168,6 +173,16 @@ type PageStoreMethod = {
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgePG extends KnowledgeStorage {
+  protected override checkedProjection<T>(read: KnowledgeReadScope | undefined, result: Promise<T>): Promise<T> {
+    // Older core versions have no projection hook. Only ordinary reads can run without it.
+    if (!read || read === 'all' || !read.projectionEdges) return result;
+    if (!super.checkedProjection)
+      return result.then(() => {
+        throw new Error('Page projections require a compatible core version.');
+      });
+    return super.checkedProjection(read, result);
+  }
+
   static getExportDDL(schemaName?: string): string[] {
     return [...pgKnowledgePagesDDL(schemaName), ...pgKnowledgeSequencesDDL(schemaName)].map(
       statement => `${statement};`,
@@ -220,6 +235,7 @@ export class KnowledgePG extends KnowledgeStorage {
     });
     if (coreFeatures.has('knowledge-sequences')) {
       this.#sequences = new PgKnowledgeSequences({
+        checkedProjection: this.checkedProjection.bind(this),
         client,
         schemaName,
       });
@@ -302,7 +318,11 @@ export class KnowledgePG extends KnowledgeStorage {
       const client = new TransactionDbClient(tx);
       if (this.#importers) await new PgKnowledgeImporters({ client, schemaName: this.#schemaName }).clearOnReset();
       const sequences = this.#sequences
-        ? new PgKnowledgeSequences({ client, schemaName: this.#schemaName }).sharesTablesWith(this.#sequences)
+        ? new PgKnowledgeSequences({
+            checkedProjection: this.checkedProjection.bind(this),
+            client,
+            schemaName: this.#schemaName,
+          }).sharesTablesWith(this.#sequences)
         : undefined;
       await sequences?.dropOnReset();
       await resetPgKnowledgePagesSchema(client, this.#schemaName);

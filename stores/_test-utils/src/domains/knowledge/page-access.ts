@@ -1,9 +1,30 @@
 import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
 import { MastraCompositeStore } from '@mastra/core/storage';
 import type { KnowledgeStorage } from '@mastra/core/storage';
+import { noopObserve } from '@mastra/core/tools';
 import { expect, it } from 'vitest';
 
 export function createKnowledgePageAccessTests(createStore: () => KnowledgeStorage | Promise<KnowledgeStorage>) {
+  it('returns fresh scoped refs after committed moves and merges', async () => {
+    const store = await createStore();
+    await store.init();
+    await store.dangerouslyClearAll();
+    const scope = 'resource:lab';
+    const storage = new MastraCompositeStore({ id: 'refs', domains: { knowledge: store } });
+    const kb = new Knowledge({ storage, tools: true, scopes: knowledgeMemoryScopes() });
+    const { page: source } = await kb.upsertPage({ scope, path: 'source', name: 'Source' });
+    const { page: target } = await kb.upsertPage({ scope, path: 'target', name: 'Target' });
+    const { page: other } = await kb.upsertPage({ scope, path: 'other', name: 'Other' });
+    const tool = kb.createTools({ principals: [scope] }).knowledge_page!;
+    const call = (args: object) => tool.execute!(args as never, { observe: noopObserve });
+    await expect(call({ op: 'move', scope, page: source.id, parent: target.id })).resolves.toMatchObject({
+      page: { ref: scope + '#target/source' },
+    });
+    await expect(call({ op: 'merge', page: other.id, into: target.id })).resolves.toMatchObject({
+      page: { ref: scope + '#target' },
+    });
+  });
+
   it('rechecks authorization and placement on cursor replay and concurrent moves', async () => {
     const store = await createStore();
     await store.init();
@@ -147,7 +168,43 @@ export function createKnowledgePageAccessTests(createStore: () => KnowledgeStora
     expect(pins).not.toMatch(/private|AAA|quartz child/);
     expect(await store.getPage({ id: child.id, read })).toBeNull();
     expect(await store.getPage({ id: child.id, read: 'all' })).toMatchObject({ id: child.id });
-    await kb.movePage({ scope, path: 'zzz', parent: 'aaa' });
+    const seq = store.sequences;
+    const sequenceId = visible.id;
+    if (seq) {
+      await seq.markSequence({ pageId: sequenceId });
+      await seq.upsertItem({
+        resolvedSchema: null,
+        sequenceId,
+        externalId: 'item',
+        writtenBy: 'importer:example',
+        occurredAt: new Date(),
+        body: 'quartz message',
+      });
+    }
+    const id = (await seq?.listItems({ sequenceId, read, limit: 1 }))?.items[0]?.id;
+    if (seq) expect(id).toBeTruthy();
+    const original = store.getPages.bind(store);
+    let interrupted = false;
+    store.getPages = async input => {
+      if (!interrupted && input.read === 'all') {
+        interrupted = true;
+        await kb.movePage({ scope, path: 'zzz', parent: 'aaa' });
+      }
+      return original(input);
+    };
+    try {
+      await expect(store.getPage({ id: visible.id, read })).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    } finally {
+      store.getPages = original;
+    }
+    expect(interrupted).toBe(true);
+    if (seq && id) {
+      const conflict = { name: 'KnowledgeConflictError' };
+      await expect(seq.getItem({ sequenceId, id, read })).rejects.toMatchObject(conflict);
+      await expect(seq.listItems({ sequenceId, read, limit: 1 })).rejects.toMatchObject(conflict);
+      await expect(seq.searchItems({ query: 'quartz', read, limit: 1 })).rejects.toMatchObject(conflict);
+      await expect(seq.listSequenceSummaries({ pageIds: [sequenceId], read })).rejects.toMatchObject(conflict);
+    }
     await expect(store.getPage({ id: visible.id, read })).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
     await expect(store.listPages({ read, limit: 1 })).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
     expect(await store.getPage({ id: visible.id, read: await current.readScopeFor([scope]) })).toBeNull();

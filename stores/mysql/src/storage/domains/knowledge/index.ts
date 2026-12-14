@@ -9,13 +9,23 @@ import {
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
-import type { KnowledgePageStore } from '@mastra/core/storage';
+import type { KnowledgePageStore, KnowledgeReadScope } from '@mastra/core/storage';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 import type { StoreOperationsMySQL } from '../operations';
 import { KNOWLEDGE_PAGE_DDL, KNOWLEDGE_PAGE_UPGRADES, MySQLKnowledgePages } from './pages';
 
 export class KnowledgeMySQL extends KnowledgeStorage {
+  protected override checkedProjection<T>(read: KnowledgeReadScope | undefined, result: Promise<T>): Promise<T> {
+    // Older core versions have no projection hook. Only ordinary reads can run without it.
+    if (!read || read === 'all' || !read.projectionEdges) return result;
+    if (!super.checkedProjection)
+      return result.then(() => {
+        throw new Error('Page projections require a compatible core version.');
+      });
+    return super.checkedProjection(read, result);
+  }
+
   static getExportDDL(): string[] {
     return KNOWLEDGE_PAGE_DDL.map(statement => `${statement};`);
   }
