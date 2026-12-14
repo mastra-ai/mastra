@@ -43,6 +43,7 @@ import {
   cleanupOwnedStagingDirectory,
   createOwnedStagingDirectory,
   publishStagedProject,
+  writeAgentsMd,
   writeEmptyScaffold,
   writePreviewRegistryConfig,
 } from './utils';
@@ -408,6 +409,7 @@ export const create = async (args: CreateOptions): Promise<void> => {
       }
 
       await writePreviewRegistryConfig(staging.projectPath);
+      await writeAgentsMd(staging.projectPath);
 
       if (options.install) {
         if (platformSetupPromise) {

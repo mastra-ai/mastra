@@ -1,5 +1,12 @@
 # @mastra/voice-google-gemini-live
 
+## 0.14.23-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354)]:
+  - @mastra/schema-compat@1.4.4-alpha.0
+
 ## 0.14.22
 
 ### Patch Changes

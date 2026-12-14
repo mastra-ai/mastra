@@ -82,6 +82,8 @@ After installing dependencies, the command:
 1. Detects supported coding assistants on `PATH` and installs Mastra skills. If none are detected, it installs universal skills.
 1. Creates an initial Git commit when the current directory and generated project aren't already inside Git repositories.
 
+Mastra skills give coding agents current Mastra APIs and model IDs. Without them, agents write Mastra code from memory and can use outdated APIs or model IDs. Skip them only when you manage skills another way or no coding agent works in the project, for example in CI.
+
 Use `--no-skills` or `--no-git` to skip these steps. Skills and Git setup failures produce warnings but don't remove a successfully created project.
 
 ## Conflicts and validation
@@ -124,7 +126,8 @@ Invalid flags, project names, and GitHub URLs are rejected before any project fi
   {
     name: '--no-skills',
     type: 'boolean',
-    description: 'Skip automatic Mastra skills installation.',
+    description:
+      'Skip installing Mastra skills. Coding agents use them for current Mastra APIs and model IDs; keep them unless you install skills another way.',
     isOptional: true,
   },
   {

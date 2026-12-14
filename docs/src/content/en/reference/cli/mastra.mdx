@@ -1451,7 +1451,7 @@ Providing both the project name and `--llm` skips the interactive setup prompts.
 npx mastra@latest create my-app --template mastra-ai/mastra/templates/template-agent-harness#main
 ```
 
-The command installs Mastra skills for detected coding assistants and initializes Git when appropriate. Use `--no-skills` or `--no-git` to opt out.
+The command installs Mastra skills for detected coding assistants and initializes Git when appropriate. Skills give coding agents current Mastra APIs and model IDs, so skip them only when you manage skills another way or no coding agent works in the project, for example in CI. Use `--no-skills` or `--no-git` to opt out.
 
 See the [`create-mastra` reference](/reference/cli/create-mastra) for mode behavior, conflicts, validation, and complete flag descriptions.
 

@@ -55,6 +55,7 @@ import type {
   DeleteTracesRequest,
   DeleteTracesResponse,
   ListScoresResponse,
+  GetTraceScoreResponse,
   Trajectory,
   ListLogsArgs,
   ListLogsResponse,
@@ -154,6 +155,7 @@ export interface LegacyGetTracesResponse {
 }
 
 export type ListScoresBySpanParams = SpanIds & PaginationArgs;
+export type GetTraceScoreParams = Pick<SpanIds, 'traceId'> & { scoreId: string };
 
 type QueryTracesBaseInput = Omit<
   TraceQueryRequest,
@@ -500,6 +502,14 @@ export class Observability extends BaseResource {
     return this.request(
       `/observability/traces/${encodeURIComponent(traceId)}/${encodeURIComponent(spanId)}/scores${queryString ? `?${queryString}` : ''}`,
     );
+  }
+
+  /**
+   * Retrieves one of a trace's scores by ID, whichever of its spans it was saved on.
+   * @returns Promise containing the score, `null` when the trace has no score with that ID
+   */
+  getTraceScore({ traceId, scoreId }: GetTraceScoreParams): Promise<GetTraceScoreResponse> {
+    return this.request(`/observability/traces/${encodeURIComponent(traceId)}/scores/${encodeURIComponent(scoreId)}`);
   }
 
   /**
