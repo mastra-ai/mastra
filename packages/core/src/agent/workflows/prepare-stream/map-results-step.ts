@@ -8,6 +8,7 @@ import type { ModelLoopStreamArgs, ModelMethodType } from '../../../llm/model/mo
 import {
   CONTINUATION_STOP_CAUSE_KEY,
   DELEGATION_FAILURE_KEY,
+  FAILED_STEP_USAGE_KEY,
   UPSTREAM_ERROR_MODEL_KEY,
 } from '../../../loop/run-scope-keys';
 import { agentLoopTermination, executionFailureTermination } from '../../../loop/shared/execution-outcome';
@@ -143,10 +144,16 @@ export function createMapResultsStep<OUTPUT = undefined>({
     const reportError = async (error: unknown) => {
       if (errorReported) return;
       errorReported = true;
+      // The failed step's usage is added to runUsage only after onError returns. A step that
+      // reported no usage adds nothing; it must not leave earlier totals unknown.
+      const failedStepUsage = runHookUsage(runScope.get(FAILED_STEP_USAGE_KEY));
+      const totalUsage = Object.keys(failedStepUsage).length
+        ? addRunHookUsage(runUsage, failedStepUsage)
+        : (runUsage ?? {});
       await fireRunHooks(
         runHooks,
         'onError',
-        { ...runHookEvent('error'), error: runHookError(error), totalUsage: runUsage ?? {} },
+        { ...runHookEvent('error'), error: runHookError(error), totalUsage },
         capabilities.logger,
       );
     };

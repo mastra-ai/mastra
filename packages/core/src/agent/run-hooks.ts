@@ -61,7 +61,7 @@ export type RunFinishEvent = RunHookEvent & {
 
 export type RunErrorEvent = RunHookEvent & {
   error: { name: string; message: string; id?: string };
-  /** Tokens the run's steps used before it failed. */
+  /** Tokens the run's steps used, including what the step that failed reported. */
   totalUsage: RunHookUsage;
 };
 

@@ -65,6 +65,40 @@ function omittingInputCount(llm: LLMock, call: number) {
   return () => omitting;
 }
 
+/** A model whose `call`th response finishes, reporting its usage, and then fails. */
+function failingAfterUsage(llm: LLMock, call: number) {
+  const model = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` })(
+    SCENARIO_MODEL_ID,
+  );
+  let calls = 0;
+  const failing: typeof model = {
+    ...model,
+    specificationVersion: model.specificationVersion,
+    provider: model.provider,
+    modelId: model.modelId,
+    supportedUrls: model.supportedUrls,
+    doGenerate: options => model.doGenerate(options),
+    doStream: async options => {
+      const result = await model.doStream(options);
+      if (++calls !== call) return result;
+      return {
+        ...result,
+        stream: result.stream.pipeThrough(
+          new TransformStream({
+            transform(part, controller) {
+              controller.enqueue(part);
+            },
+            flush(controller) {
+              controller.enqueue({ type: 'error', error: new Error('Stream broke') });
+            },
+          }),
+        ),
+      };
+    },
+  };
+  return () => failing;
+}
+
 function lookupTool() {
   return createTool({
     id: 'lookup',
@@ -223,6 +257,56 @@ describeForAllEngines(
       expect(sequence(log)).toEqual(['agent:onError']);
       expect(log[0]!.event.error.message).toContain('Bad request');
       expect(log[0]!.event.totalUsage).toEqual({});
+    });
+
+    it('count the tokens a failed step reported in the total onError reports', async () => {
+      const log: Logged[] = [];
+
+      await runLoopScenario({
+        engine,
+        llm: getMock(),
+        prompt: 'What is the status of alpha?',
+        tools: { lookup: lookupTool() },
+        stopWhen: stepCountIs(5),
+        runHooks: recordingHooks('agent', log),
+        errorProcessors: [{ id: 'no-retry', processAPIError: async () => ({ retry: false }) }],
+        onError: () => {},
+        model: failingAfterUsage(getMock(), 2),
+        fixtures: toolThenAnswer,
+      });
+
+      expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']);
+      expect(log[1]!.event.error.message).toContain('Stream broke');
+      expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
+    });
+
+    it('keep the earlier total when the step that fails reported no usage', async () => {
+      const log: Logged[] = [];
+
+      await runLoopScenario({
+        engine,
+        llm: getMock(),
+        prompt: 'What is the status of alpha?',
+        tools: { lookup: lookupTool() },
+        stopWhen: stepCountIs(5),
+        runHooks: recordingHooks('agent', log),
+        errorProcessors: [{ id: 'no-retry', processAPIError: async () => ({ retry: false }) }],
+        onError: () => {},
+        fixtures: llm => {
+          llm.on(
+            { endpoint: 'chat', hasToolResult: false },
+            { toolCalls: [lookupCall], usage: { input_tokens: 3, output_tokens: 5 } },
+          );
+          llm.on(
+            { endpoint: 'chat', hasToolResult: true },
+            { error: { message: 'Bad request', type: 'invalid_request_error', code: 'bad_request' }, status: 400 },
+          );
+        },
+      });
+
+      expect(sequence(log)).toEqual(['agent:onStepFinish', 'agent:onError']);
+      expect(log[1]!.event.error.message).toContain('Bad request');
+      expect(log[1]!.event.totalUsage).toEqual({ inputTokens: 3, outputTokens: 5, totalTokens: 8 });
     });
 
     it("leave a run total unknown once a provider leaves a step's count out, as the stream does", async () => {
