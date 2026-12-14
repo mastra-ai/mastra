@@ -679,6 +679,12 @@ export class Conversation {
         !requested,
         {
           change: async change => {
+            if ('id' in change) {
+              const current = board.tasks.find(t => t.id === change.id);
+              const owner = current && (current.assignee ?? current.createdBy);
+              if (owner && owner !== handle)
+                throw new Error(`Task ${change.id} belongs to @${owner}; only they can update it.`);
+            }
             const task = await this.#changeTask(handle, change);
             taskId ??= task.id;
             if (!('id' in change) && task.assignee && task.assignee !== handle) assigned.push(task);

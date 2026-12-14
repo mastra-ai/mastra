@@ -138,3 +138,33 @@ it('serializes group board writes with task tool writes on the same thread', asy
   const records = await state.getState<TaskRecord[]>({ threadId: room.id, type: TASK_STATE_TYPE });
   expect(records?.map(t => t.content).sort()).toEqual(['group 1', 'group 2', 'tool 1', 'tool 2']);
 });
+
+it("does not let a participant complete another participant's task", async () => {
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: scripted([() => call('team_task_create', { content: 'Draft the tagline' }), () => text('On it.')]),
+  });
+  const reviewer = new Agent({
+    id: 'reviewer',
+    name: 'Reviewer',
+    instructions: 'Review',
+    model: scripted([
+      () => call('team_task_update', { id: 'task_draft_the_tagline', status: 'completed', result: 'Reviewer copy' }),
+      () => text('PASS'),
+    ]),
+  });
+  const room = await Conversation.create({
+    storage: new InMemoryStore(),
+    resourceId: 'team',
+    agents: { writer, reviewer },
+    participation: { reviewer: 'observe' },
+  });
+
+  const replies = await room.send({ sender: 'abhi', content: '@writer draft a tagline' });
+
+  expect(replies.map(m => m.sender)).toEqual(['abhi', 'writer']);
+  expect(await room.listTasks()).toMatchObject([{ createdBy: 'writer', status: 'pending' }]);
+  expect(replies.filter(m => m.taskId).map(m => m.sender)).toEqual(['writer']);
+});
