@@ -8,7 +8,7 @@ import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconFloppyDisk1 } from '@/ds/icons/central/IconFloppyDisk1';
 
 const meta = {
-  title: 'Composite/SaveBar',
+  title: 'Design System/Composite/SaveBar',
   component: SaveBar,
   parameters: {
     docs: {

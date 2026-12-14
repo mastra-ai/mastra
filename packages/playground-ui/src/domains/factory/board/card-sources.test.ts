@@ -21,6 +21,7 @@ describe('cardSourceOf', () => {
     expect(cardSourceOf({ integrationId: 'jira', type: 'issue' })).toBe('jira-issue');
     expect(cardSourceOf({ integrationId: 'incidentio', type: 'follow-up' })).toBe('incidentio-follow-up');
     expect(cardSourceOf({ integrationId: 'vanta', type: 'vulnerability' })).toBe('vanta-vulnerability');
+    expect(cardSourceOf({ integrationId: 'mastra-alerts', type: 'alert' })).toBe('platform-alert');
     expect(cardSourceOf({ integrationId: 'slack', type: 'thread' })).toBe('slack-thread');
   });
 });

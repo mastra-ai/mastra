@@ -12,31 +12,54 @@ Stores files in Google Cloud Storage. For interface details, see [WorkspaceFiles
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/gcs
+npm install @mastra/gcs@latest
 ```
 
 ## Usage
 
-Add a `GCSFilesystem` to a workspace and assign it to an agent:
+Add the bucket name and the path to a service account key file to `.env`. The service account needs permission to read, write, and delete objects in the bucket. `GOOGLE_APPLICATION_CREDENTIALS` is read by [Application Default Credentials](#using-application-default-credentials):
 
-```typescript
-import { Agent } from '@mastra/core/agent'
+```bash title=".env"
+GCS_BUCKET=my-gcs-bucket
+GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account-key.json
+```
+
+Create the workspace in its own file so agents and scripts can share it:
+
+```typescript title="src/mastra/workspace.ts"
 import { Workspace } from '@mastra/core/workspace'
 import { GCSFilesystem } from '@mastra/gcs'
 
-const workspace = new Workspace({
+export const workspace = new Workspace({
   filesystem: new GCSFilesystem({
-    bucket: 'my-gcs-bucket',
-    projectId: 'my-project-id',
-    credentials: JSON.parse(process.env.GCS_SERVICE_ACCOUNT_KEY),
+    bucket: process.env.GCS_BUCKET!,
   }),
 })
+```
 
-const agent = new Agent({
+Assign the workspace to an agent:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
   id: 'file-agent',
-  name: 'file-agent',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
 })
 ```
 
@@ -72,6 +95,29 @@ const filesystem = new GCSFilesystem({
   credentials: '/path/to/service-account-key.json',
 })
 ```
+
+## Verify the setup
+
+Run a short script that writes a file through the workspace, reads it back, and deletes it:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+The script prints `Filesystem works`. If it throws, check `GCS_BUCKET`, the key file path, and that the service account can read, write, and delete objects in the bucket.
 
 ## Constructor parameters
 
@@ -129,7 +175,8 @@ const filesystem = new GCSFilesystem({
   {
     name: 'readOnly',
     type: 'boolean',
-    description: 'When true, all write operations are blocked',
+    description:
+      'When true, workspace write tools are disabled if every mounted filesystem is read-only. When this filesystem is one of several `mounts` and others are writable, the tools stay available but writes to this mount fail. Sandbox mounts with `credentials` passed as a key object are not mounted read-only by gcsfuse, so whether they can write depends on the service account bucket permissions. Key file paths are not passed to sandbox mounts, so those mounts use anonymous access, and what they can read or write depends on the bucket permissions for unauthenticated users. Direct calls such as `writeFile()` on the filesystem are not blocked.',
     isOptional: true,
     defaultValue: 'false',
   },

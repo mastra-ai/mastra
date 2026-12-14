@@ -627,7 +627,9 @@ describe('checkoutSessionBranch', () => {
     expect(sandbox.calls).toContain('git -C /workspace/repo fetch --unshallow --filter=blob:none origin main');
     expect(sandbox.calls).toContain('git -C /workspace/repo fetch --filter=blob:none origin refs/pull/42/head');
     expect(sandbox.calls).toContain('git -C /workspace/repo checkout -b factory/pr-42 FETCH_HEAD');
-    expect(sandbox.calls).toContain('git -C /workspace/repo config credential.helper !gh auth git-credential');
+    expect(sandbox.calls).toContain(
+      'git -C /workspace/repo config --replace-all credential.helper !gh auth git-credential',
+    );
   });
 
   it('starts a GitLab merge-request session on the MR head using transient OAuth credentials', async () => {
@@ -689,8 +691,27 @@ describe('checkoutSessionBranch', () => {
       pullRequestNumber: 42,
     });
 
-    expect(sandbox.calls).toContain('git -C /workspace/repo config credential.helper !gh auth git-credential');
+    expect(sandbox.calls).toContain(
+      'git -C /workspace/repo config --replace-all credential.helper !gh auth git-credential',
+    );
     expect(sandbox.calls.join('\n')).not.toContain('fetch');
+  });
+
+  it('installs the credential helper when the checkout already has several helper values (#30685)', async () => {
+    const sandbox = new FakeSandbox(script => {
+      // Real git exits 5 when a plain `config <key> <value>` would overwrite multiple values.
+      if (script.includes('config credential.helper ')) {
+        return { exitCode: 5, stdout: '', stderr: 'error: cannot overwrite multiple values with a single value' };
+      }
+      if (script.includes('branch --show-current')) return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      if (script.includes('show-ref')) return { exitCode: 1, stdout: '', stderr: '' };
+      return OK;
+    });
+
+    await expect(checkoutSessionBranch(sandbox, '/workspace/repo', opts)).resolves.not.toThrow();
+    expect(sandbox.calls).toContain(
+      'git -C /workspace/repo config --replace-all credential.helper !gh auth git-credential',
+    );
   });
 
   it('installs the credential helper on a non-PR session', async () => {
@@ -702,7 +723,9 @@ describe('checkoutSessionBranch', () => {
 
     await checkoutSessionBranch(sandbox, '/workspace/repo', opts);
 
-    expect(sandbox.calls).toContain('git -C /workspace/repo config credential.helper !gh auth git-credential');
+    expect(sandbox.calls).toContain(
+      'git -C /workspace/repo config --replace-all credential.helper !gh auth git-credential',
+    );
   });
 
   it('installs the credential helper on a non-PR session already on its branch', async () => {
@@ -713,7 +736,9 @@ describe('checkoutSessionBranch', () => {
 
     await checkoutSessionBranch(sandbox, '/workspace/repo', opts);
 
-    expect(sandbox.calls).toContain('git -C /workspace/repo config credential.helper !gh auth git-credential');
+    expect(sandbox.calls).toContain(
+      'git -C /workspace/repo config --replace-all credential.helper !gh auth git-credential',
+    );
     expect(sandbox.calls.join('\n')).not.toContain('fetch');
   });
 
@@ -747,14 +772,16 @@ describe('syncEnvironmentRepository', () => {
     await syncEnvironmentRepository(sandbox, '/workspace/docs', { ...opts, tokenEnvName: 'GH_TOKEN_2' });
 
     expect(sandbox.calls).toContain(
-      'git -C /workspace/docs config credential.helper !f() { GH_TOKEN="${GH_TOKEN_2:-$GH_TOKEN}" gh auth git-credential "$@"; }; f',
+      'git -C /workspace/docs config --replace-all credential.helper !f() { GH_TOKEN="${GH_TOKEN_2:-$GH_TOKEN}" gh auth git-credential "$@"; }; f',
     );
   });
 
   it('installs the plain gh credential helper for repositories GH_TOKEN covers, and none for non-GitHub hosts', async () => {
     const github = new FakeSandbox(() => OK);
     await syncEnvironmentRepository(github, '/workspace/docs', opts);
-    expect(github.calls).toContain('git -C /workspace/docs config credential.helper !gh auth git-credential');
+    expect(github.calls).toContain(
+      'git -C /workspace/docs config --replace-all credential.helper !gh auth git-credential',
+    );
 
     const gitlab = new FakeSandbox(() => OK);
     await syncEnvironmentRepository(gitlab, '/workspace/docs', {
@@ -762,7 +789,7 @@ describe('syncEnvironmentRepository', () => {
       authUsername: 'oauth2',
       tokenEnvName: 'GH_TOKEN_2',
     });
-    expect(gitlab.calls.join('\n')).not.toContain('config credential.helper');
+    expect(gitlab.calls.join('\n')).not.toContain('credential.helper');
   });
 
   it('refuses a token variable name it would have to quote into the helper', () => {
@@ -1278,7 +1305,7 @@ describe('runSetupCommand', () => {
     expect(err.message).toContain('ERR_PNPM_NO_LOCKFILE');
   });
 
-  it('fails with a phase-tagged timeout instead of hanging on a wedged sandbox', async () => {
+  it('fails as a setup failure with a phase-tagged timeout instead of hanging on a wedged sandbox', async () => {
     vi.useFakeTimers();
     try {
       const sandbox = new FakeSandbox();
@@ -1288,9 +1315,10 @@ describe('runSetupCommand', () => {
       const outcome = pending.catch(e => e);
       await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
       const err = await outcome;
-      expect(err).toBeInstanceOf(Error);
-      expect(err.message).toContain('timed out');
-      expect(err.message).toContain('setup command');
+      // The boot records only a SetupCommandError as failed, so the next start skips the command.
+      expect(err).toBeInstanceOf(SetupCommandError);
+      expect(err.code).toBe('setup-failed');
+      expect(err.message).toBe('Setup command timed out after 900s');
     } finally {
       vi.useRealTimers();
     }
@@ -1340,7 +1368,9 @@ describe('runTeardownCommand', () => {
       await vi.advanceTimersByTimeAsync(21);
 
       const err = await outcome;
-      expect(err.message).toContain('teardown command');
+      expect(err).toBeInstanceOf(SetupCommandError);
+      expect(err.code).toBe('teardown-failed');
+      expect(err.message).toContain('Teardown command timed out');
       expect(execute).toHaveBeenCalledWith('sh', ['-c', expect.any(String)], { timeout: 20 });
     } finally {
       vi.useRealTimers();
@@ -1366,6 +1396,32 @@ describe('sh transport retry', () => {
       await pending;
 
       expect(sandbox.calls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('names the full budget when a setup command times out after a retried transport error', async () => {
+    vi.useFakeTimers();
+    try {
+      const sandbox = new FakeSandbox();
+      let attempts = 0;
+      // The proxy fails once while the VM comes up, then the command hangs.
+      sandbox.executeCommand = () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject(Object.assign(new Error('Platform proxy request failed with 503'), { status: 503 }));
+        }
+        return new Promise<never>(() => {});
+      };
+
+      const outcome = runSetupCommand(sandbox, '/workspace/worktrees/feat-x', 'pnpm i').catch(e => e);
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+      const err = await outcome;
+
+      expect(attempts).toBe(2);
+      expect(err).toBeInstanceOf(SetupCommandError);
+      expect(err.message).toBe('Setup command timed out after 900s');
     } finally {
       vi.useRealTimers();
     }

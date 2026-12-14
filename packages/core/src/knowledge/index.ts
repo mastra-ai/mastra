@@ -2,24 +2,33 @@ import { randomUUID } from 'node:crypto';
 import { MastraBase } from '../base';
 import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
-import type { KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
-import type { KnowledgeNote, KnowledgePage } from '../storage/domains/knowledge/pages';
+import { checkKnowledgeSchemas, MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../storage/domains/knowledge';
+import type { KnowledgePropertySchema, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
+import type {
+  KnowledgePageSearchHit,
+  SearchKnowledgePagesInput,
+  KnowledgeNote,
+  KnowledgePage,
+} from '../storage/domains/knowledge/pages';
 import { augmentWithInit, getStorageSource } from '../storage/storageWithInit';
 import type { ToolAction } from '../tools';
-import { knowledgeAccessGrants } from './access';
+import { knowledgeAccessGrants, knowledgeScopeDenials } from './access';
+import type { KnowledgeScopeDenial } from './access';
 import { emitKnowledgeChanges } from './changes';
 import type { KnowledgeChangeEvent, KnowledgeChangeListener } from './changes';
 import type { KnowledgeConfig } from './config';
-import { KnowledgeDeclarationError, strongerKnowledgeRole } from './declarations';
+import { KnowledgeDeclarationError, knowledgeRoleAtLeast, strongerKnowledgeRole } from './declarations';
 import type {
   KnowledgeRole,
   KnowledgeScopeDeclaration as ScopeDeclaration,
   KnowledgeScopeDeclarationInfo,
 } from './declarations';
+import { DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT, searchKnowledgeExplorerPages } from './explorer-pages';
 import type { HeldScopeEntry } from './held-scopes-state-processor';
 import {
   addKnowledgeNote,
   moveKnowledgePage,
+  relinkKnowledgePage,
   removeKnowledgeNote,
   removeKnowledgePage,
   updateKnowledgeNote,
@@ -29,6 +38,7 @@ import type {
   KnowledgeAddNoteInput,
   KnowledgeHostWriter,
   KnowledgeMovePageInput,
+  KnowledgeRelinkPageInput,
   KnowledgeRemovePageInput,
   KnowledgeUpdateNoteInput,
   KnowledgeUpsertPageInput,
@@ -49,6 +59,7 @@ export type { KnowledgeImporterServiceHost, KnowledgeImporterServiceStartOptions
 let hostWriterOf: (knowledge: Knowledge) => KnowledgeHostWriter;
 import { buildKnowledgeInstructions } from './instructions';
 import type { KnowledgeInstructionsOption } from './instructions';
+import { knowledgeListedItemTypes } from './item-types';
 import { reindexKnowledgeLinks } from './links';
 import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
@@ -58,8 +69,15 @@ import { reembedKnowledge } from './reembed';
 import type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed';
 import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from './run';
 import type { KnowledgeRunContext } from './run';
+import { KnowledgeSchemaRuntime } from './schema-runtime';
+import type { KnowledgeResolvedItemSchema } from './schema-runtime';
+import { deleteKnowledgeScope } from './scope-delete';
+import type { KnowledgeDeleteScopeInput } from './scope-delete';
 import { KnowledgeScopeRuntime } from './scope-runtime';
 import type { KnowledgeAccessExplanation } from './scope-runtime';
+import { fuse, readSemanticPageHit } from './search';
+
+export type { KnowledgeDeleteScopeInput } from './scope-delete';
 
 function resolvePins(pins: KnowledgeConfig['pinnedContext']): false | PinBudget {
   if (!pins) return false;
@@ -106,7 +124,8 @@ export class Knowledge extends MastraBase {
   #storageSource?: MastraCompositeStore;
   #storagePromise?: Promise<KnowledgeStorage>;
   #runtime: KnowledgeScopeRuntime;
-  #tools: { read: boolean; write: boolean; maxTokens?: number };
+  readonly #schemas: KnowledgeSchemaRuntime;
+  #tools: { read: boolean; write: boolean; maxTokens?: number; allowBulkEdits?: boolean };
   #pins: false | PinBudget;
   #instructions?: KnowledgeInstructionsOption;
   #importers?: KnowledgeConfig['importers'];
@@ -151,6 +170,7 @@ export class Knowledge extends MastraBase {
             read: Boolean(tools.read),
             write: Boolean(tools.write),
             maxTokens: typeof tools.read === 'object' ? tools.read.maxTokens : undefined,
+            allowBulkEdits: typeof tools.write === 'object' && tools.write.allowBulkEdits === true,
           }
         : { read: Boolean(tools), write: Boolean(tools) };
     const maxTokens = this.#tools.maxTokens;
@@ -176,10 +196,16 @@ export class Knowledge extends MastraBase {
     if (config.vector && config.embedder) {
       this.#semantic = new KnowledgeSemanticIndex(config.vector, config.embedder, config.embedderOptions);
     }
+    this.#schemas = new KnowledgeSchemaRuntime(
+      config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas),
+      () => this.getStorage(),
+      message => this.logger.warn(message),
+    );
     this.#runtime = new KnowledgeScopeRuntime(
       config.scopes,
       () => this.getStorage(),
       message => this.logger.warn(message),
+      () => this.#schemas.sensitiveItemTypes(),
     );
     if (this.#pins) this.#warnOnPinOvercommit(this.#pins);
     this.hasOwnStorage = config.storage !== undefined;
@@ -194,6 +220,26 @@ export class Knowledge extends MastraBase {
    * rules reach in one hop. Undeclared principals throw; an empty list reads nothing. Never `'all'`.
    * Pass the result as `read` to the store's read methods.
    */
+  /**
+   * The property schema `name` resolves to: config `propertySchemas` first, then the store's own
+   * (`getSchemas()`), or null when neither declares it. Pass it as `resolvedSchema` to item writes.
+   *
+   * @experimental
+   */
+  async schema(name: string): Promise<KnowledgePropertySchema | null> {
+    return this.#schemas.schema(name);
+  }
+
+  /**
+   * A sequence's stored `itemSchema` name as reads return it: `{ name, resolved, schemaMissing }`,
+   * or null when it names none. Resolved now, so readers see the current schema.
+   *
+   * @experimental
+   */
+  async itemSchema(name: string | null): Promise<KnowledgeResolvedItemSchema | null> {
+    return this.#schemas.itemSchema(name);
+  }
+
   async readScopeFor(principals: readonly string[]): Promise<KnowledgeReadScope> {
     await this.#runtime.resolve();
     return this.#runtime.readScopeFor(principals);
@@ -236,6 +282,9 @@ export class Knowledge extends MastraBase {
    * declarations as last resolved, not storage (see {@link Knowledge.resolveScopeDeclarations}). For
    * browsing UIs that draw access between scopes.
    *
+   * Declared grants, not effective access: a `none` rule can remove them for runs holding its
+   * principal. See {@link Knowledge.scopeDenials} and {@link Knowledge.explainAccess}.
+   *
    * @experimental
    */
   scopeGrants(scope: { address: string; parentAddress?: string | null }): KnowledgeScopeGrant[] {
@@ -245,6 +294,18 @@ export class Knowledge extends MastraBase {
       strongest.set(grant.principal, strongerKnowledgeRole(strongest.get(grant.principal) ?? null, grant.role));
     }
     return [...strongest].map(([principal, role]) => ({ principal, role }));
+  }
+
+  /**
+   * The `none` rules declared on one scope (a child scope includes its parent's): each principal
+   * bound for this scope's params, a wildcard param left as `$name`, with the declaration it sits on.
+   * A run holding a matching principal gets no role on the scope, whatever grants it. Reads the
+   * declarations as last resolved, not storage.
+   *
+   * @experimental
+   */
+  scopeDenials(scope: { address: string; parentAddress?: string | null }): KnowledgeScopeDenial[] {
+    return knowledgeScopeDenials(this.#runtime.compiled, scope);
   }
 
   /**
@@ -281,8 +342,10 @@ export class Knowledge extends MastraBase {
         runtime: this.#runtime,
         getStorage: () => this.getStorage(),
         semantic: this.#semantic,
+        schemas: this.#schemas,
         warn: message => this.logger.warn(message),
         maxTokens: this.#tools.maxTokens,
+        ...(this.#tools.allowBulkEdits ? { allowBulkEdits: true } : {}),
         ...(principals ? { principals } : {}),
         ...(options?.author ? { author: options.author } : {}),
         ...(options?.requireExpectedVersion ? { requireExpectedVersion: true } : {}),
@@ -294,6 +357,33 @@ export class Knowledge extends MastraBase {
           context as KnowledgeRunContext & { requestContext?: { delete?(key: string): void } }
         )?.requestContext?.delete?.(PINNED_READ_MEMO_KEY),
     );
+  }
+
+  /**
+   * Host-only page and note search under the caller's trusted read scope.
+   * Uses hybrid ranking when vector and embedder are configured, otherwise keyword search.
+   * Semantic failures warn and return keyword results. Defaults to 20 results, at most 100.
+   * @experimental
+   */
+  async searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]> {
+    const store = await this.getStorage();
+    if (input.scopeIds?.length === 0) return [];
+    if (!this.#semantic) return searchKnowledgeExplorerPages(store, input);
+    const limit = input.limit ?? DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Knowledge list limit must be a positive integer');
+    const max = Math.min(limit, MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const [lexical, semantic] = await Promise.all([
+      searchKnowledgeExplorerPages(store, { ...input, limit: max }),
+      !input.query.trim()
+        ? Promise.resolve([])
+        : this.#semantic
+            .search(input.query, max, candidate => readSemanticPageHit(store, candidate, input.read, input.scopeIds))
+            .catch(error => {
+              this.logger.warn(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
+              return [];
+            }),
+    ]);
+    return fuse([lexical, semantic], max);
   }
 
   /**
@@ -314,8 +404,26 @@ export class Knowledge extends MastraBase {
   }
 
   /**
-   * Deletes the page at `scope#path`; `null` when there is none. Refuses a page with child pages
-   * and a page declared in config. Host-only, like {@link Knowledge.upsertPage}. Not retried: a
+   * Host-only: soft-delete a count-confirmed scope, retaining nested scopes and their ancestors.
+   * Returns `status: 'refused'` before writes when the scope is missing, its identity changed, or
+   * the page count changed; `status: 'completed'` includes deletion and retention counts.
+   * Batch failures throw and may follow committed batches; confirm a new count before retrying.
+   * Vector cleanup is best effort. Failed cleanup or an in-flight embedding that finishes after
+   * deletion can leave orphan vectors; search re-reads stored content and omits deleted content.
+   * @experimental
+   */
+  deleteScope(input: KnowledgeDeleteScopeInput) {
+    return deleteKnowledgeScope(this.#hostWriter(), input);
+  }
+
+  /**
+   * Deletes the page at `scope#path`, or with this `id`; `null` when there is no page at the path.
+   * Refuses a page declared in config, and a page with child pages unless `withChildren` and
+   * `expectedPages` (the subtree's page count, at most 10,000) are given; then the whole subtree goes,
+   * deepest first in chunks of 1,000 pages, and the root page is returned. A failed chunk stops the
+   * delete with every page left still under its parent; on stores with transactions the failed chunk
+   * deletes none of its pages, on others the pages it already deleted stay deleted and are counted.
+   * The error gives the `expectedPages` that finishes it. Host-only, like {@link Knowledge.upsertPage}. Not retried: a
    * concurrent write to the same page between the read and the delete throws, so remove from one
    * sync worker or retry the call. Pass `expected` to delete only the page you read, at the version
    * you read: anything else at the path throws `KnowledgeConflictError` and nothing is deleted.
@@ -333,12 +441,27 @@ export class Knowledge extends MastraBase {
    * `KnowledgeNotFoundError` for a missing page or parent, and refuses a page declared in config, a
    * move into its own subtree, a key the new parent already has, and a move past the depth limit.
    * Host-only, like {@link Knowledge.upsertPage}. Not retried: a concurrent write to the page
-   * between the read and the move throws.
+   * between the read and the move throws. Pass `expected` to move only the page you read, at the
+   * version you read: anything else at the path throws `KnowledgeConflictError` and nothing moves.
    *
    * @experimental
    */
   movePage(input: KnowledgeMovePageInput): Promise<KnowledgePage> {
     return moveKnowledgePage(this.#hostWriter(), input);
+  }
+
+  /**
+   * Updates the link index for one page after a write that didn't go through `upsertPage`,
+   * `removePage` or `movePage` (for example a write by id through the store), running the same link
+   * steps those methods run: `change` says what the write changed. Cheaper than
+   * {@link Knowledge.reindexLinks}, which reads every page. Throws `KnowledgeNotFoundError` for an id
+   * no page has; a failed link update throws, and `reindexLinks()` repairs it. Host-only, like
+   * {@link Knowledge.upsertPage}.
+   *
+   * @experimental
+   */
+  relinkPage(input: KnowledgeRelinkPageInput): Promise<void> {
+    return relinkKnowledgePage(this.#hostWriter(), input);
   }
 
   /**
@@ -382,7 +505,16 @@ export class Knowledge extends MastraBase {
   get importers(): KnowledgeImporters | undefined {
     const importers = this.#importers;
     if (!importers) return undefined;
-    const host = createKnowledgeImporterHost(this, { bindings: importers.map(importer => importer.binding) });
+    const declared = new Map(
+      importers.map(importer => [
+        importer.binding.importer,
+        (importer.constructor as KnowledgeImporterClass).definition.propertySchemas,
+      ]),
+    );
+    const host = createKnowledgeImporterHost(this, {
+      bindings: importers.map(importer => importer.binding),
+      propertySchemas: importer => declared.get(importer),
+    });
     return {
       host,
       run: (bindingId, options) => runKnowledgeImport({ ...options, importers, host, bindingId }),
@@ -399,6 +531,8 @@ export class Knowledge extends MastraBase {
       getStorage: () => this.getStorage(),
       semantic: this.#semantic,
       warn: (message: string) => this.logger.warn(message),
+      schema: name => this.#schemas.schema(name),
+      invalidateSchemas: () => this.#schemas.invalidate(),
     };
   }
 
@@ -504,7 +638,30 @@ export class Knowledge extends MastraBase {
   /** The scopes a run holds a role on this turn, with that role. @internal */
   async __heldScopes(context: KnowledgeRunContext): Promise<HeldScopeEntry[]> {
     const run = await KnowledgeRun.start(this.#runtime, await this.getStorage(), context);
-    return (await heldScopes(run)).flatMap(({ address, role }) => (role ? [{ address, role }] : []));
+    return Promise.all(
+      (await heldScopes(run)).flatMap(({ address, page, role, can }) => {
+        if (!role) return [];
+        return [
+          (async (): Promise<HeldScopeEntry> => {
+            // Listed item types whose role here differs from the scope's: read only, or writable.
+            const readOnly: string[] = [];
+            const writable: string[] = [];
+            for (const type of page ? knowledgeListedItemTypes(run.runtime.compiled, address) : []) {
+              const { role: typeRole } = await run.itemRole(page!, type);
+              const typeCan = knowledgeRoleAtLeast(typeRole, 'contributor') ? 'write' : typeRole ? 'read' : 'none';
+              if (can === 'write' && typeCan === 'read') readOnly.push(type);
+              if (can === 'read' && typeCan === 'write') writable.push(type);
+            }
+            return {
+              address,
+              role,
+              ...(readOnly.length ? { readOnlyItemTypes: readOnly } : {}),
+              ...(writable.length ? { writableItemTypes: writable } : {}),
+            };
+          })(),
+        ];
+      }),
+    );
   }
 
   /** @internal */
@@ -651,16 +808,23 @@ export {
   listKnowledgeTreeChildren,
   MAX_KNOWLEDGE_EXPLORER_PAGE_LINKS,
   MAX_KNOWLEDGE_LINK_COUNT_PAGES,
+  readKnowledgeItemLinks,
   readKnowledgePage,
   readKnowledgePageLinkCounts,
   readKnowledgePageLinks,
   readKnowledgePageActivity,
   readKnowledgePageGraph,
   readKnowledgeScopeGrants,
+  readKnowledgeScopeDenials,
   searchKnowledgeExplorerPages,
 } from './explorer-pages';
 export type {
+  KnowledgeExplorerPage,
+  KnowledgeExplorerSequence,
+  KnowledgeExplorerStore,
   KnowledgeGraphScopeGrant,
+  KnowledgeGraphScopeDenial,
+  KnowledgeItemLinks,
   KnowledgePageGraph,
   KnowledgePageGraphEdge,
   KnowledgePageGraphLimits,
@@ -674,6 +838,7 @@ export type { PinEntry as KnowledgePinnedEntry } from './pinned';
 export { knowledgeAgentScopes, knowledgePersonaScopes } from './agent-scopes';
 export { knowledgeScopeAddress, knowledgeMemoryScopes, KnowledgeDeclarationError } from './declarations';
 export { decodeKnowledgeScopeId, encodeKnowledgeScopeId } from './scope-address';
+export type { KnowledgeResolvedItemSchema } from './schema-runtime';
 export type {
   KnowledgePageTemplate,
   KnowledgePinnedList,
@@ -681,11 +846,13 @@ export type {
   KnowledgeScopeDeclarationInfo,
   KnowledgeScopeDeclarations,
   KnowledgeAccessRule,
+  KnowledgeItemTypeAccess,
   KnowledgeRole,
 } from './declarations';
 import { KnowledgeSemanticIndex } from './semantic';
 export type { KnowledgeAccessExplanation } from './scope-runtime';
-export type { KnowledgeAccessGrant } from './access';
+export type { KnowledgeAccessDenial, KnowledgeAccessGrant, KnowledgeScopeDenial } from './access';
+export { KnowledgeExclusiveScopeError } from './access';
 
 /** One principal scope's strongest declared role on a scope. See {@link Knowledge.scopeGrants}. @experimental */
 export interface KnowledgeScopeGrant {
@@ -698,6 +865,7 @@ export type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed'
 export type {
   KnowledgeAddNoteInput,
   KnowledgeMovePageInput,
+  KnowledgeRelinkPageInput,
   KnowledgeRemovePageInput,
   KnowledgeUpdateNoteInput,
   KnowledgeUpsertPageInput,

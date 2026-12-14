@@ -1,24 +1,23 @@
 ---
-title: "Cloudflare | Deploy"
-description: "Deploy a Mastra server to Cloudflare Workers with @mastra/deployer-cloudflare, generated Wrangler configuration, bindings, and runtime settings."
+title: 'Cloudflare | Deploy'
+description: 'Run a Mastra server on Cloudflare Workers with a hand-written @mastra/hono Worker entry, D1 storage, and the cf CLI for local development and deployment.'
+setup_prompt:
+  project: new
 ---
 
-import Steps from "@site/src/components/Steps";
-import StepItem from "@site/src/components/StepItem";
+import Steps from '@site/src/components/Steps';
+import StepItem from '@site/src/components/StepItem';
 
 # Cloudflare
 
-Use `@mastra/deployer-cloudflare` to deploy your Mastra server to Cloudflare Workers. The deployer bundles your code and generates a `wrangler.jsonc` file conforming to Cloudflare's [wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/), ready to deploy with no additional configuration. The generated configuration minifies the Worker, and Wrangler 4.150 and later upload source maps by default, see [Minification and source maps](/reference/deployer/cloudflare#minification-and-source-maps).
-
-:::note
-
-If you're using a [server adapter](/docs/server/server-adapters) or [web framework](/docs/deployment/web-framework), deploy the way you normally would for that framework.
-
-:::
+Run your Mastra server on Cloudflare Workers by writing the Worker entry yourself with the [Hono server adapter](/reference/server/hono-adapter). You keep full control of the Worker: its configuration, its bindings, and how each request reaches Mastra. This guide uses Cloudflare's [`cf` CLI](https://www.npmjs.com/package/cf) to run the Worker locally in workerd and deploy it, and [Cloudflare D1](/integrations/databases/cloudflare-d1) for storage.
 
 ## Before you begin
 
-You'll need a [Mastra application](/docs) and a [Cloudflare](https://cloudflare.com/) account.
+You'll need:
+
+- A [Cloudflare](https://cloudflare.com/) account, which you only need when you deploy
+- Node.js 22.23+, 24.22+, or 26.12+, which `cf` requires
 
 :::warning
 Cloudflare Workers use an ephemeral filesystem, so any storage you configure (including observability storage) must be hosted externally. If you're using [LibSQLStore](/integrations/databases/libsql) with a file URL, switch to a remotely hosted database.
@@ -26,69 +25,365 @@ Cloudflare Workers use an ephemeral filesystem, so any storage you configure (in
 
 ## Installation
 
-Add the `@mastra/deployer-cloudflare` package to your project:
+Create a Worker project with `cf`:
 
 ```bash npm2yarn
-npm install @mastra/deployer-cloudflare@latest
+npx cf@latest init mastra-worker
+cd mastra-worker
 ```
 
-Import [`CloudflareDeployer`](/reference/deployer/cloudflare) and set it as the deployer in your Mastra configuration:
+Install Mastra, the Hono adapter, and D1 storage:
 
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-// highlight-next-line
-import { CloudflareDeployer } from '@mastra/deployer-cloudflare'
+```bash npm2yarn
+npm install @mastra/core@latest @mastra/hono@latest @mastra/memory@latest @mastra/cloudflare-d1@latest hono@4 zod@latest
+```
 
-export const mastra = new Mastra({
-  // highlight-start
-  deployer: new CloudflareDeployer({
-    name: 'your-project-name',
-    vars: {
-      NODE_ENV: 'production',
+Install Hono 4, because `@mastra/hono` doesn't support Hono 5 yet.
+
+You only need `@mastra/observability` if you configure [tracing](#send-traces). Keep Zod up to date: older releases take longer to load and can push a Worker over Cloudflare's startup time limit.
+
+## Configure the project
+
+Replace `cloudflare.config.ts` with a configuration that enables the `nodejs_compat` flag, binds a D1 database, and declares your model provider API key as a secret:
+
+```typescript title="cloudflare.config.ts"
+import { bindings, defineConfig } from 'cf/config'
+import * as entrypoint from './src/index.ts' with { type: 'cf-worker' }
+
+export default defineConfig({
+  worker: {
+    name: 'mastra-worker',
+    compatibilityDate: '2026-11-27',
+    compatibilityFlags: ['nodejs_compat'],
+    entrypoint,
+    env: {
+      DB: bindings.d1({ name: 'mastra-db' }),
+      OPENAI_API_KEY: bindings.secret(),
     },
-  }),
-  // highlight-end
+  },
 })
 ```
 
-To test your Cloudflare Worker locally, also install the [`wrangler` CLI](https://developers.cloudflare.com/workers/wrangler/install-and-update/):
+Mastra needs `nodejs_compat` to run on Workers.
+
+Generate the binding types so the `Env` type includes `DB` and `OPENAI_API_KEY`. Run this again whenever you change the bindings in `cloudflare.config.ts`:
 
 ```bash npm2yarn
-npm install -D wrangler
+npx cf workers types
 ```
 
-## Usage
+Then turn on minification in the `vite.config.ts` that `cf init` created. Neither `cf` nor Vite minifies the Worker by default, and an unminified Mastra Worker is about twice the size:
 
-After setting up your project, push it to your remote Git provider of choice (e.g. GitHub).
+```typescript title="vite.config.ts"
+import { cloudflare } from '@cloudflare/vite-plugin'
+import { defineConfig } from 'vite-plus'
+
+export default defineConfig({
+  plugins: [cloudflare()],
+  lint: {
+    options: { typeAware: true, typeCheck: true },
+  },
+  // highlight-next-line
+  build: { minify: true },
+})
+```
+
+Minifying makes the upload much smaller. Cloudflare checks the compressed size against your plan's [Worker size limit](https://developers.cloudflare.com/workers/platform/limits/#worker-size).
+
+### Keep TypeScript out of the bundle
+
+`@mastra/server` loads the `typescript` package on demand. TypeScript 7 isn't bundled, but if your project installs TypeScript 6 or older, the compiler is bundled into the Worker and makes it noticeably larger. Either use TypeScript 7, or alias `typescript` to an empty module:
+
+```typescript title="src/stubs/typescript.ts"
+export default {}
+```
+
+```typescript title="vite.config.ts"
+import { cloudflare } from '@cloudflare/vite-plugin'
+import { defineConfig } from 'vite-plus'
+
+export default defineConfig({
+  plugins: [cloudflare()],
+  lint: {
+    options: { typeAware: true, typeCheck: true },
+  },
+  // highlight-start
+  resolve: {
+    alias: { typescript: new URL('./src/stubs/typescript.ts', import.meta.url).pathname },
+  },
+  // highlight-end
+  build: { minify: true },
+})
+```
+
+## Create the Mastra instance
+
+Create Mastra in a function the entry file calls on the first request. Import `env` from `cloudflare:workers` and wrap the D1 binding so it's read on each query:
+
+```typescript title="src/mastra/index.ts"
+import { env } from 'cloudflare:workers'
+import { Mastra } from '@mastra/core/mastra'
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { D1Store } from '@mastra/cloudflare-d1'
+
+// Read env.DB on each query instead of once.
+const db = new Proxy({} as D1Database, {
+  get(_, key) {
+    const value = Reflect.get(env.DB, key)
+    return typeof value === 'function' ? value.bind(env.DB) : value
+  },
+})
+
+export function createMastra() {
+  const assistant = new Agent({
+    id: 'assistant',
+    name: 'Assistant',
+    instructions: 'You are a helpful assistant.',
+    model: '__GATEWAY_OPENAI_MODEL__',
+    memory: new Memory({
+      options: { generateTitle: true },
+    }),
+  })
+
+  return new Mastra({
+    agents: { assistant },
+    storage: new D1Store({ id: 'd1-storage', binding: db }),
+  })
+}
+```
+
+The entry file reuses this Mastra instance for the life of the isolate. When you deploy a change to bindings only, Cloudflare can keep running isolates, so an instance that held on to the first `env.DB` would keep using the old database. Reading the binding on each query avoids that.
+
+Mastra creates its tables once per isolate, on first use. If you point `DB` at a different database, isolates that are already running won't create the tables there. Copy the schema and data to the new database before you switch the binding. Stop writes to the Worker first, and resume them only after the binding points at the new database, so no messages are lost between the export and the switch:
+
+```bash npm2yarn
+npx wrangler d1 export <old-database> --remote --output=mastra.sql
+npx wrangler d1 execute <new-database> --remote --file=mastra.sql
+```
+
+For file size limits and large databases, see Cloudflare's [import and export guide](https://developers.cloudflare.com/d1/best-practices/import-export-data/).
+
+D1 stores threads, messages, and workflow state, but it can't store traces. To keep traces, route observability data to a [provider that supports it](/docs/observability/integrations/exporters/mastra-storage#storage-provider-support) with [composite storage](/reference/storage/composite#specialized-storage-for-observability).
+
+## Write the entry file
+
+Create the Hono app and Mastra on the first request, then reuse them for the rest of the isolate's life:
+
+```typescript title="src/index.ts"
+import { Hono } from 'hono'
+import { MastraServer } from '@mastra/hono'
+import { createMastra } from './mastra'
+import { flushAfterResponse } from './flush'
+
+async function createApp() {
+  const mastra = createMastra()
+  const hono = new Hono()
+  await new MastraServer({ app: hono, mastra }).init()
+  return { hono, mastra }
+}
+
+let app: ReturnType<typeof createApp> | undefined
+
+export default {
+  async fetch(request, env, ctx) {
+    app ??= createApp().catch(error => {
+      app = undefined
+      throw error
+    })
+    const { hono, mastra } = await app
+    const response = await hono.fetch(request, env, ctx)
+    return flushAfterResponse(response, mastra, ctx)
+  },
+} satisfies ExportedHandler<Env>
+```
+
+Requests that arrive while setup is running wait for the same setup. If setup fails, the entry clears `app` so the next request tries again.
+
+Pass `ctx` to `hono.fetch()`. Mastra uses it to keep work running after the response is sent, such as generating a thread title. Without `ctx`, the Worker stops that work when the response ends and the thread stays untitled.
+
+### Send traces
+
+The Hono adapter doesn't flush traces when a request ends. `flushAfterResponse()` sends buffered spans with `ctx.waitUntil(mastra.observability.flush())` once the response body has been sent. Waiting for the body matters for streaming routes: the response is returned while the agent is still running, so a flush at that point would miss the spans that end later.
+
+```typescript title="src/flush.ts"
+import type { Mastra } from '@mastra/core/mastra'
+
+export function flushAfterResponse(response: Response, mastra: Mastra, ctx: ExecutionContext) {
+  if (!response.body) {
+    ctx.waitUntil(mastra.observability.flush())
+    return response
+  }
+  const { readable, writable } = new TransformStream()
+  ctx.waitUntil(response.body.pipeTo(writable).finally(() => mastra.observability.flush()))
+  return new Response(readable, response)
+}
+```
+
+Keep it if you configure [observability](/docs/observability/overview); without observability, `flush()` does nothing.
+
+## Run locally
+
+Add your model provider API key to a `.env` file in the project root:
+
+```bash title=".env"
+OPENAI_API_KEY=sk-...
+```
+
+Start the Worker in workerd:
+
+```bash npm2yarn
+npx cf dev
+```
+
+`cf dev` serves the Worker at `http://localhost:8787` and simulates D1 locally. List your agents:
+
+```bash
+curl http://localhost:8787/api/agents
+```
+
+Since the [Mastra server](/docs/server/overview) prefixes every API endpoint with `/api`, add it to your URLs when making requests.
+
+Send a message to the agent with a thread so memory is used:
+
+```bash
+curl -X POST http://localhost:8787/api/agents/assistant/generate \
+  -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"My name is Ada."}],"memory":{"thread":"thread-1","resource":"user-1"}}'
+```
+
+## Deploy
 
 <Steps>
   <StepItem>
-    Connect your repository to Cloudflare. On the "Workers & Pages" dashboard, select **Create application** and choose your Git provider in the next step. Continue with the setup process and select the repository you want to deploy.
+    Log in to Cloudflare:
 
-    :::note
-
-    Remember to set your environment variables needed to run your application (e.g. your [model provider](/models/providers) API key). You can upload secrets from your `.env` file using `npx wrangler secret bulk .env`. See [Secrets](/reference/deployer/cloudflare#secrets) for details.
-
-    :::
+    ```bash npm2yarn
+    npx cf auth login
+    ```
   </StepItem>
 
   <StepItem>
-    Once you're ready, select **Deploy** and wait for the first deployment to complete.
-  </StepItem>
+    Deploy the Worker and upload its secrets from `.env`:
 
-  <StepItem>
-    Try out your newly deployed function by going to `https://<your-project-name>.<slug>.workers.dev/api/agents`. The response is a JSON list of all available agents.
+    ```bash npm2yarn
+    npx cf deploy --secrets-file .env
+    ```
 
-    Since the [Mastra server](/docs/server/overview) prefixes every API endpoint with `/api`, you have to add it to your URLs when making requests.
-  </StepItem>
-
-  <StepItem>
-    You can now call your Mastra endpoints over HTTP.
-
-    :::note
-
-    Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
-
-    :::
+    `cf deploy` creates the D1 database if it doesn't exist yet. Only keys declared in `cloudflare.config.ts` are uploaded. If you use another model provider key, declare it under `env` with `bindings.secret()` first. To change a secret later, run `npx cf workers secrets update OPENAI_API_KEY`.
   </StepItem>
 </Steps>
+
+## Verify the deployment
+
+Call the agents endpoint of your deployed Worker:
+
+```bash
+curl https://mastra-worker.<your-subdomain>.workers.dev/api/agents
+```
+
+The response is a JSON object keyed by agent ID, with an `assistant` entry for the agent from [Create the Mastra instance](#create-the-mastra-instance). If you configured authentication, add your credentials to the request, for example an `Authorization: Bearer <token>` header.
+
+:::note
+Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
+:::
+
+## Reduce startup time
+
+Cloudflare runs the Worker's top-level code when you upload it, and rejects Workers whose startup takes too long. You can do less work there by creating Mastra at module scope and loading the Hono adapter on the first request.
+
+Bindings aren't available while Cloudflare validates the upload. The D1 wrapper from [Create the Mastra instance](#create-the-mastra-instance) only reads `env.DB` when D1 is queried, so you can create Mastra at module scope:
+
+```typescript title="src/mastra/index.ts"
+import { env } from 'cloudflare:workers'
+import { Mastra } from '@mastra/core/mastra'
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { D1Store } from '@mastra/cloudflare-d1'
+
+// Read env.DB on each query instead of at startup.
+const db = new Proxy({} as D1Database, {
+  get(_, key) {
+    const value = Reflect.get(env.DB, key)
+    return typeof value === 'function' ? value.bind(env.DB) : value
+  },
+})
+
+const assistant = new Agent({
+  id: 'assistant',
+  name: 'Assistant',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    options: { generateTitle: true },
+  }),
+})
+
+export const mastra = new Mastra({
+  agents: { assistant },
+  storage: new D1Store({ id: 'd1-storage', binding: db }),
+})
+```
+
+Then import `hono` and `@mastra/hono` dynamically, so they load on the first request instead of at startup:
+
+```typescript title="src/index.ts"
+import type { Hono } from 'hono'
+import { mastra } from './mastra'
+import { flushAfterResponse } from './flush'
+
+let app: Promise<Hono> | undefined
+
+async function createApp() {
+  const [{ Hono }, { MastraServer }] = await Promise.all([import('hono'), import('@mastra/hono')])
+  const hono = new Hono()
+  await new MastraServer({ app: hono, mastra }).init()
+  return hono
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    app ??= createApp().catch(error => {
+      app = undefined
+      throw error
+    })
+    const response = await (await app).fetch(request, env, ctx)
+    return flushAfterResponse(response, mastra, ctx)
+  },
+} satisfies ExportedHandler<Env>
+```
+
+Measure the effect on your own Worker with `npx cf workers check`. It builds the Worker, runs its startup locally, and writes a CPU profile to `worker-startup.cpuprofile`.
+
+## Channels
+
+If your Worker uses [`channels()`](/reference/connect/channels) from `@mastra/connect`, `npx cf dev` works but `npx cf build` fails with:
+
+```text
+Rolldown failed to resolve import "zlib-sync" from ".../node_modules/@discordjs/ws/dist/index.js".
+```
+
+`@discordjs/ws` imports `zlib-sync` as an optional dependency and falls back when it's missing. Mark it as external in `vite.config.ts` so the build leaves the import in place:
+
+```typescript title="vite.config.ts"
+import { cloudflare } from '@cloudflare/vite-plugin'
+import { defineConfig } from 'vite-plus'
+
+export default defineConfig({
+  plugins: [cloudflare()],
+  lint: {
+    options: { typeAware: true, typeCheck: true },
+  },
+  build: {
+    minify: true,
+    // highlight-next-line
+    rolldownOptions: { external: ['zlib-sync'] },
+  },
+})
+```
+
+## Related
+
+- [Hono adapter reference](/reference/server/hono-adapter)
+- [Cloudflare D1 storage](/integrations/databases/cloudflare-d1)
+- [Server adapters](/docs/server/server-adapters)

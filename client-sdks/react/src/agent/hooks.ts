@@ -227,6 +227,11 @@ export interface MastraChatProps {
    * chunk and skips run parts already covered by it. Requires thread signals.
    */
   withInitialHistory?: boolean | { perPage?: number };
+  /**
+   * The thread is not created yet. Nothing is subscribed for it until a send creates it,
+   * so a host can name the thread before it exists.
+   */
+  newThread?: boolean;
 }
 
 interface SharedArgs {
@@ -242,6 +247,9 @@ interface SharedArgs {
 /** JSON-serializable metadata attached to a user message sent through `useChat`. */
 export type UserMessageMetadata = NonNullable<SendAgentSignalParams['signal']['metadata']>;
 
+/** Attributes rendered on the user message tag the model sees, e.g. `{ timeZone: 'Asia/Tokyo' }`. */
+export type UserMessageAttributes = NonNullable<SendAgentSignalParams['signal']['attributes']>;
+
 export type SendMessageArgs = {
   message: string;
   coreUserMessages?: CoreUserMessage[];
@@ -252,6 +260,12 @@ export type SendMessageArgs = {
    * precedence over user-supplied values.
    */
   metadata?: UserMessageMetadata;
+  /**
+   * Attributes for the user message tag the model sees. Sent only on the
+   * thread-signals path; the legacy `stream`, `generate` and `network` routes
+   * have no attributes field and drop them.
+   */
+  attributes?: UserMessageAttributes;
 } & (
   | ({ mode: 'generate' } & Omit<GenerateArgs, 'coreUserMessages'>)
   | ({ mode: 'stream' } & Omit<StreamArgs, 'coreUserMessages'>)
@@ -273,10 +287,22 @@ export type StreamArgs = SharedArgs & {
   /**
    * Client-generated correlation id stamped on the optimistic pending bubble
    * and the outgoing message metadata so the server echo can reconcile them.
+   * `sendMessage` mints one on the thread-signals path; pass your own to keep
+   * the id a message you already show is keyed by.
    */
   clientMessageId?: string;
   /** Custom user-message metadata sent alongside the thread signal. */
   metadata?: UserMessageMetadata;
+  /** User-message attributes sent alongside the thread signal. */
+  attributes?: UserMessageAttributes;
+};
+
+export type QueueMessageArgs = {
+  message: string;
+  /** Keys the queued bubble, e.g. by the id a message the caller already shows is keyed by; one is minted when absent. */
+  clientMessageId?: string;
+  /** Attributes for the user message tag the model sees. */
+  attributes?: UserMessageAttributes;
 };
 
 export type NetworkArgs = SharedArgs & {
@@ -305,6 +331,47 @@ const showsFailure = (conversation: MastraDBMessage[], runId: string, error: unk
       message.content.metadata?.runId === runId &&
       message.content.parts.some(part => part.type === 'text' && part.text === failureText(error)),
   );
+
+const threadSubscriptionKey = ({
+  agentId,
+  resourceId,
+  threadId,
+  streamPath,
+  historyConfigKey,
+}: {
+  agentId: string;
+  resourceId?: string;
+  threadId: string;
+  streamPath?: string;
+  historyConfigKey: string;
+}) => `${agentId}:${resourceId ?? ''}:${threadId}:${streamPath ?? ''}:${historyConfigKey}`;
+
+// A caller that already shows the message keys it by this id, so the bubble stays the same element.
+const withClientMessageKey = (message: MastraDBMessage, clientMessageId: string | undefined): MastraDBMessage =>
+  clientMessageId
+    ? {
+        ...message,
+        content: {
+          ...message.content,
+          metadata: { ...message.content.metadata, [CLIENT_MESSAGE_ID_KEY]: clientMessageId },
+        },
+      }
+    : message;
+
+// The optimistic bubble of a message the thread stream will echo: the echo finds it by its client key.
+const pendingUserMessage = (message: MastraDBMessage, id: string, clientMessageId: string): MastraDBMessage => ({
+  ...message,
+  id,
+  content: {
+    ...message.content,
+    metadata: {
+      ...message.content.metadata,
+      mode: 'stream',
+      status: 'pending',
+      [CLIENT_MESSAGE_ID_KEY]: clientMessageId,
+    },
+  },
+});
 
 // The conversation showing why an older run failed, under that run's own messages: a newer run's chunks go on into the
 // last message. A conversation holding none of the run's messages can't place it, and stays as it is.
@@ -370,6 +437,7 @@ export const useChat = ({
   enableThreadSignals = false,
   streamPath,
   withInitialHistory,
+  newThread,
 }: MastraChatProps) => {
   const threadSignalsDisabled = enableThreadSignals === false;
   const _currentRunId = useRef<string | undefined>(undefined);
@@ -437,7 +505,7 @@ export const useChat = ({
       : `history:${withInitialHistory.perPage ?? ''}`;
   const openSubscriptionKey =
     !threadSignalsDisabled && threadId
-      ? `${agentId}:${resourceId || agentId}:${threadId}:${streamPath ?? ''}:${historyConfigKey}`
+      ? threadSubscriptionKey({ agentId, resourceId: resourceId || agentId, threadId, streamPath, historyConfigKey })
       : undefined;
   const initialHistoryPagination: { hasMore: boolean } | undefined =
     withInitialHistory && openSubscriptionKey && subscriptionPagination?.key === openSubscriptionKey
@@ -707,7 +775,7 @@ export const useChat = ({
 
   const ensureThreadSubscription = useCallback(
     async ({ threadId, resourceId }: { threadId: string; resourceId?: string }) => {
-      const subscriptionKey = `${agentId}:${resourceId ?? ''}:${threadId}:${streamPath ?? ''}:${historyConfigKey}`;
+      const subscriptionKey = threadSubscriptionKey({ agentId, resourceId, threadId, streamPath, historyConfigKey });
       if (_threadSubscriptionKeyRef.current === subscriptionKey && _threadSubscriptionPromiseRef.current) {
         await _threadSubscriptionPromiseRef.current;
         return;
@@ -951,13 +1019,28 @@ export const useChat = ({
       closeThreadSubscription();
       return;
     }
+    // A thread that does not exist yet has nothing to follow. Its first send opens the subscription, so a draft
+    // that is never sent holds no live connection.
+    if (newThread) {
+      if (_threadSubscriptionKeyRef.current !== openSubscriptionKey) closeThreadSubscription();
+      return;
+    }
 
     void ensureThreadSubscription({ threadId, resourceId: resourceId || agentId }).catch(error => {
       if (!isAbortError(error)) {
         console.error('[useChat] Thread subscription failed', error);
       }
     });
-  }, [agentId, closeThreadSubscription, ensureThreadSubscription, resourceId, threadId, threadSignalsDisabled]);
+  }, [
+    agentId,
+    closeThreadSubscription,
+    ensureThreadSubscription,
+    newThread,
+    openSubscriptionKey,
+    resourceId,
+    threadId,
+    threadSignalsDisabled,
+  ]);
 
   const generate = async ({
     coreUserMessages,
@@ -1072,6 +1155,7 @@ export const useChat = ({
     signalId,
     clientMessageId,
     metadata,
+    attributes,
   }: StreamArgs) => {
     const {
       frequencyPenalty,
@@ -1195,6 +1279,15 @@ export const useChat = ({
       releaseRunning();
     };
 
+    // The turn goes out on the legacy route instead: its bubble stays, no longer pending, under the same key.
+    const sendPendingOnLegacyRoute = async () => {
+      setMessages(prev => [
+        ...prev.filter(message => message.id !== signalId),
+        withClientMessageKey(fromCoreUserMessagesToMastraDBMessage(coreUserMessages), clientMessageId),
+      ]);
+      await streamWithLegacyRoute();
+    };
+
     if (!threadId || _threadSignalsUnsupportedRef.current || threadSignalsDisabled) {
       await streamWithLegacyRoute();
       return;
@@ -1205,7 +1298,7 @@ export const useChat = ({
     await ensureThreadSubscription({ threadId, resourceId: resourceId || agentId });
 
     if (_threadSignalsUnsupportedRef.current) {
-      await streamWithLegacyRoute();
+      await sendPendingOnLegacyRoute();
       return;
     }
 
@@ -1243,9 +1336,10 @@ export const useChat = ({
     try {
       const result = await agent.sendMessage({
         message:
-          clientMessageId || metadata
+          clientMessageId || metadata || attributes
             ? {
                 contents: messageContents,
+                ...(attributes ? { attributes } : {}),
                 metadata: { ...metadata, ...(clientMessageId ? { [CLIENT_MESSAGE_ID_KEY]: clientMessageId } : {}) },
               }
             : messageContents,
@@ -1305,7 +1399,12 @@ export const useChat = ({
               id: resolvedSignalId,
               type: 'user-message',
               contents: messageContents,
-              ...(metadata ? { metadata } : {}),
+              ...(attributes ? { attributes } : {}),
+              ...(clientMessageId || metadata
+                ? {
+                    metadata: { ...metadata, ...(clientMessageId ? { [CLIENT_MESSAGE_ID_KEY]: clientMessageId } : {}) },
+                  }
+                : {}),
             },
             resourceId: resourceId || agentId,
             threadId,
@@ -1321,8 +1420,7 @@ export const useChat = ({
           }
           if (isThreadSignalUnsupportedError(signalError)) {
             markThreadSignalsUnsupported();
-            setMessages(prev => [...prev, fromCoreUserMessagesToMastraDBMessage(coreUserMessages)]);
-            await streamWithLegacyRoute();
+            await sendPendingOnLegacyRoute();
             return;
           }
           throw signalError;
@@ -1604,18 +1702,30 @@ export const useChat = ({
     setToolCallApprovals(prev => ({ ...prev, [toolCallId]: { status: 'approved' } }));
 
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
-    const response = await agent.approveToolCallGenerate({
-      runId: currentRunId,
-      toolCallId,
-      ...continuation,
-    });
+    try {
+      const response = await agent.approveToolCallGenerate({
+        runId: currentRunId,
+        toolCallId,
+        ...continuation,
+      });
 
-    if (response && 'uiMessages' in response.response && response.response.uiMessages) {
-      const dbMessages = dbFromServerUiMessages(response.response.uiMessages, { mode: 'generate' });
-      setMessages(prev => [...prev, ...dbMessages]);
+      if (response && 'uiMessages' in response.response && response.response.uiMessages) {
+        const dbMessages = dbFromServerUiMessages(response.response.uiMessages, { mode: 'generate' });
+        setMessages(prev => [...prev, ...dbMessages]);
+      }
+
+      setIsRunning(false);
+    } catch (error) {
+      // Drop the optimistic approval and stop running so the user can retry
+      // instead of being stuck behind a failed request (#33072).
+      setToolCallApprovals(prev => {
+        const next = { ...prev };
+        delete next[toolCallId];
+        return next;
+      });
+      setIsRunning(false);
+      throw error;
     }
-
-    setIsRunning(false);
   };
 
   const declineToolCallGenerate = async (toolCallId: string) => {
@@ -1631,18 +1741,30 @@ export const useChat = ({
     setToolCallApprovals(prev => ({ ...prev, [toolCallId]: { status: 'declined' } }));
 
     const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
-    const response = await agent.declineToolCallGenerate({
-      runId: currentRunId,
-      toolCallId,
-      ...continuation,
-    });
+    try {
+      const response = await agent.declineToolCallGenerate({
+        runId: currentRunId,
+        toolCallId,
+        ...continuation,
+      });
 
-    if (response && 'uiMessages' in response.response && response.response.uiMessages) {
-      const dbMessages = dbFromServerUiMessages(response.response.uiMessages, { mode: 'generate' });
-      setMessages(prev => [...prev, ...dbMessages]);
+      if (response && 'uiMessages' in response.response && response.response.uiMessages) {
+        const dbMessages = dbFromServerUiMessages(response.response.uiMessages, { mode: 'generate' });
+        setMessages(prev => [...prev, ...dbMessages]);
+      }
+
+      setIsRunning(false);
+    } catch (error) {
+      // Drop the optimistic decline and stop running so the user can retry
+      // instead of being stuck behind a failed request (#33072).
+      setToolCallApprovals(prev => {
+        const next = { ...prev };
+        delete next[toolCallId];
+        return next;
+      });
+      setIsRunning(false);
+      throw error;
     }
-
-    setIsRunning(false);
   };
 
   const approveNetworkToolCall = async (toolName: string, runId?: string) => {
@@ -1657,28 +1779,40 @@ export const useChat = ({
 
     _currentRunId.current = networkRunId;
     setIsRunning(true);
+    const approvalKey = runId ? `${runId}-${toolName}` : toolName;
     setNetworkToolCallApprovals(prev => ({
       ...prev,
-      [runId ? `${runId}-${toolName}` : toolName]: { status: 'approved' },
+      [approvalKey]: { status: 'approved' },
     }));
 
-    const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
-    const response = await agent.approveNetworkToolCall({
-      runId: networkRunId,
-      ...continuation,
-    });
+    try {
+      const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
+      const response = await agent.approveNetworkToolCall({
+        runId: networkRunId,
+        ...continuation,
+      });
 
-    await response.processDataStream({
-      onChunk: async (chunk: NetworkChunkType) => {
-        setMessages(prev =>
-          accumulateNetworkChunk({ chunk, conversation: prev, metadata: { mode: 'network', runId: networkRunId } }),
-        );
-        void onNetworkChunk?.(chunk);
-      },
-    });
+      await response.processDataStream({
+        onChunk: async (chunk: NetworkChunkType) => {
+          setMessages(prev =>
+            accumulateNetworkChunk({ chunk, conversation: prev, metadata: { mode: 'network', runId: networkRunId } }),
+          );
+          void onNetworkChunk?.(chunk);
+        },
+      });
 
-    setMessages(prev => finishStreamingAssistantMessage(prev));
-    setIsRunning(false);
+      setMessages(prev => finishStreamingAssistantMessage(prev));
+      setIsRunning(false);
+    } catch (error) {
+      // Drop the optimistic decision and stop running so the user can retry (#33072).
+      setNetworkToolCallApprovals(prev => {
+        const next = { ...prev };
+        delete next[approvalKey];
+        return next;
+      });
+      setIsRunning(false);
+      throw error;
+    }
   };
 
   const declineNetworkToolCall = async (toolName: string, runId?: string) => {
@@ -1693,31 +1827,43 @@ export const useChat = ({
 
     _currentRunId.current = networkRunId;
     setIsRunning(true);
+    const approvalKey = runId ? `${runId}-${toolName}` : toolName;
     setNetworkToolCallApprovals(prev => ({
       ...prev,
-      [runId ? `${runId}-${toolName}` : toolName]: { status: 'declined' },
+      [approvalKey]: { status: 'declined' },
     }));
 
-    const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
-    const response = await agent.declineNetworkToolCall({
-      runId: networkRunId,
-      ...continuation,
-    });
+    try {
+      const agent = baseClient.getAgent(agentId, undefined, { stream: streamPath });
+      const response = await agent.declineNetworkToolCall({
+        runId: networkRunId,
+        ...continuation,
+      });
 
-    await response.processDataStream({
-      onChunk: async (chunk: NetworkChunkType) => {
-        setMessages(prev =>
-          accumulateNetworkChunk({ chunk, conversation: prev, metadata: { mode: 'network', runId: networkRunId } }),
-        );
-        void onNetworkChunk?.(chunk);
-      },
-    });
+      await response.processDataStream({
+        onChunk: async (chunk: NetworkChunkType) => {
+          setMessages(prev =>
+            accumulateNetworkChunk({ chunk, conversation: prev, metadata: { mode: 'network', runId: networkRunId } }),
+          );
+          void onNetworkChunk?.(chunk);
+        },
+      });
 
-    setMessages(prev => finishStreamingAssistantMessage(prev));
-    setIsRunning(false);
+      setMessages(prev => finishStreamingAssistantMessage(prev));
+      setIsRunning(false);
+    } catch (error) {
+      // Drop the optimistic decision and stop running so the user can retry (#33072).
+      setNetworkToolCallApprovals(prev => {
+        const next = { ...prev };
+        delete next[approvalKey];
+        return next;
+      });
+      setIsRunning(false);
+      throw error;
+    }
   };
 
-  const sendMessage = async ({ mode = 'stream', metadata: userMetadata, ...args }: SendMessageArgs) => {
+  const sendMessage = async ({ mode = 'stream', metadata: userMetadata, attributes, ...args }: SendMessageArgs) => {
     if (!isRunning && !isAwaitingToolApproval) _currentRunId.current = undefined;
     const coreUserMessages = [createUserMessage(args.message, args.coreUserMessages)];
 
@@ -1738,29 +1884,24 @@ export const useChat = ({
         ? `client-set-${uuid()}`
         : undefined;
     const signalId = clientSetId;
-    const clientMessageId = clientSetId;
+    // A caller that already shows the message under its own id passes it here, so the echo keeps that key.
+    const requestedClientMessageId = 'clientMessageId' in args ? args.clientMessageId : undefined;
+    const clientMessageId = clientSetId && (requestedClientMessageId ?? clientSetId);
 
     if (signalId) {
       // Signal path: append the user turn optimistically as `pending` with a
       // visibly client-owned id. The server echo can replace the final message
       // id while the matching client id reconciles the pending bubble.
-      const metadata: MastraDBMessageMetadata = {
-        ...dbUserMessage.content.metadata,
-        mode: 'stream',
-        status: 'pending',
-        [CLIENT_MESSAGE_ID_KEY]: clientMessageId,
-      };
-      const pendingMessage = { ...dbUserMessage, id: clientSetId, content: { ...dbUserMessage.content, metadata } };
-      setMessages(s => [...s, pendingMessage]);
+      setMessages(s => [...s, pendingUserMessage(dbUserMessage, signalId, requestedClientMessageId ?? signalId)]);
     } else {
-      setMessages(s => [...s, dbUserMessage]);
+      setMessages(s => [...s, withClientMessageKey(dbUserMessage, requestedClientMessageId)]);
     }
 
     try {
       if (mode === 'generate') {
         await generate({ ...args, coreUserMessages });
       } else if (mode === 'stream') {
-        await stream({ ...args, coreUserMessages, signalId, clientMessageId, metadata: userMetadata });
+        await stream({ ...args, coreUserMessages, signalId, clientMessageId, metadata: userMetadata, attributes });
       } else if (mode === 'network') {
         await network({ ...args, coreUserMessages });
       }
@@ -1789,9 +1930,36 @@ export const useChat = ({
     }
   };
 
+  /**
+   * Queues a message behind the active run of the hook's thread, whose stream echoes it. It shows at once as pending
+   * until the server's copy replaces it, and goes when the server refuses or cancels it.
+   */
+  const queueMessage = async ({ message, clientMessageId, attributes }: QueueMessageArgs): Promise<void> => {
+    if (!threadId) throw new Error('useChat needs a threadId to queue a message');
+    const id = `client-set-${uuid()}`;
+    const key = clientMessageId ?? id;
+    const dbUserMessage = fromCoreUserMessagesToMastraDBMessage([createUserMessage(message)]);
+    setMessages(s => [...s, pendingUserMessage(dbUserMessage, id, key)]);
+    try {
+      await baseClient.getAgent(agentId).queueMessage({
+        message: {
+          contents: message,
+          ...(attributes ? { attributes } : {}),
+          metadata: { [CLIENT_MESSAGE_ID_KEY]: key },
+        },
+        resourceId: resourceId || agentId,
+        threadId,
+      });
+    } catch (error) {
+      setMessages(s => s.filter(m => !(m.id === id && m.content.metadata?.status === 'pending')));
+      throw error;
+    }
+  };
+
   return {
     setMessages,
     sendMessage,
+    queueMessage,
     isRunning,
     activeRunId: isRunning || isAwaitingToolApproval ? _currentRunId.current : undefined,
     isAwaitingToolApproval,

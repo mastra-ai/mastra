@@ -168,7 +168,7 @@ Returns: `DurableAgent`
 
 Wraps an `Agent` with fire-and-forget durable execution on the built-in evented workflow engine. Like `createDurableAgent`, it returns a result you stream from, but the run is started without being awaited: events on the Mastra instance's PubSub drive execution independently of the caller. Register the agent on a `Mastra` instance with storage to get evented execution; without one, the agent falls back to the default in-process engine and logs a warning. It doesn't accept `id` or `name` overrides.
 
-An evented agent runs in one process on any PubSub backend. Running its steps on several processes needs a backend that redelivers unacknowledged events and a storage adapter with workflow step guards. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
+An evented agent runs in one process on any PubSub backend. Running its steps on several processes needs a backend that redelivers unacknowledged events, a storage adapter with workflow step guards, and a server cache on `Mastra` that every process shares. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
 
 ```typescript
 import { createEventedAgent } from '@mastra/core/agent/durable'
@@ -193,7 +193,7 @@ Returns: `EventedAgent` (a subclass of `DurableAgent`)
     type: 'MastraServerCache | false',
     isOptional: true,
     description:
-      'Cache for stored stream events, which enables resumable streams. If omitted, the agent inherits the cache from the Mastra instance, or uses an InMemoryServerCache. Set to `false` to disable caching.',
+      'Cache for stored stream events, which enables resumable streams. If omitted, the agent inherits the cache from the Mastra instance, or uses an InMemoryServerCache. Once the agent is registered, evented run frames use the Mastra cache instead, because evented steps append there. Set to `false` to disable caching.',
   },
   {
     name: 'pubsub',
@@ -402,7 +402,7 @@ Indexed replay is limited to events still available in the configured cache. The
 
 A failed cache write loses only that event from the cache. It has no `index`, and the events written before and after it still replay when the cache numbers and appends an event in one step. The in-memory and Valkey caches always do. `RedisServerCache` does while Redis scripting works, and switches to two steps when the client has no `eval` or Redis Cluster rejects the script with `CROSSSLOT`. A custom cache that keeps the default `listPushIndexed()` also takes two steps. A two-step cache can leave a gap that makes offset replay skip later events, so replay such a log without an `offset` and skip indexes already processed. Cache replay can't recover an event the cache never stored. A transport that retains it, such as `RedisStreamsPubSub`, can still deliver it without an `index`.
 
-An evented agent (`createEventedAgent()`) on a cross-process PubSub, such as Redis Streams, can use the default in-memory server cache when its steps run in the process that started the run. That process numbers the events. Use a shared cache such as `RedisServerCache` on the `Mastra` instance when steps run in another process, such as a dedicated worker started with `workers: true`. That process can't share the in-memory counter, so its events aren't numbered and an offset can't skip them. Mastra logs a warning in the worker when this happens. Also use a shared cache when an observer reconnects through another process, such as a different server replica, because it can't replay from the starting process's in-memory cache.
+With a PubSub that reaches other processes, such as Redis Streams, set a server cache that every process shares, such as `RedisServerCache`, on the `Mastra` instance. With the default in-memory cache, a step of an evented agent (`createEventedAgent()`) that runs outside the process that started the run, such as on a dedicated worker, publishes its events without an index, so an offset can't skip them. An observer that reconnects through another process, such as a different server replica, can't replay from the starting process's cache either. Mastra logs a warning at startup when an evented agent runs on this setup. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
 
 By default `observe()` waits indefinitely for events. If the process running the run dies, the run stops producing events but never emits a completion event, so the observed stream would wait forever. Pass `idleTimeoutMs` to end the stream after a bounded period of silence. Before timing out, `observe()` can consult an optional `isAlive` check. Return `true` while work continues, such as during a long-running tool call or a pause for human input. A `false` result ends the stream with an error, as does omitting `isAlive`. A transient throw from `isAlive` is treated as "still alive", so a momentary check failure never ends a live stream.
 

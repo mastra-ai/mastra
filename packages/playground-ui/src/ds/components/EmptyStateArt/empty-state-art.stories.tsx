@@ -13,7 +13,7 @@ import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
 const names = Object.keys(sceneByName).filter((name): name is EmptyStateArtName => name in sceneByName);
 
 const meta: Meta<typeof EmptyStateArt> = {
-  title: 'Feedback/EmptyStateArt',
+  title: 'Design System/Feedback/EmptyStateArt',
   component: EmptyStateArt,
   parameters: { layout: 'centered' },
   args: { name: 'knowledge', state: 'idle' },

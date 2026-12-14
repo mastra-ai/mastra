@@ -1,11 +1,14 @@
+import { createHash } from 'node:crypto';
 import { createAnthropic } from '@ai-sdk/anthropic-v6';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider-v6';
+import { z } from 'zod/v4';
 import { MastraError } from '../../../error/index.js';
-import { prepareToolsForMastraGateway } from '../mastra-gateway-provider-tools.js';
+import { markMastraGatewayChatModel, prepareToolsForMastraGateway } from '../mastra-gateway-provider-tools.js';
 import { PROVIDER_REGISTRY } from '../provider-registry.js';
 import { MastraModelGateway } from './base.js';
 import type { ProviderConfig, GatewayLanguageModel } from './base.js';
 import { GATEWAY_AUTH_HEADER, MASTRA_USER_AGENT } from './constants.js';
+import { CATALOG_REFRESH_MS, CATALOG_RETRY_MS, RefreshingCache } from './refreshing-cache.js';
 
 export interface MastraGatewayConfig {
   apiKey?: string;
@@ -58,7 +61,49 @@ function withGatewayProviderTools(
   const doStream = model.doStream.bind(model);
   model.doGenerate = async options => doGenerate(prepareToolsForMastraGateway(options, routerId));
   model.doStream = async options => doStream(prepareToolsForMastraGateway(options, routerId));
-  return model as unknown as GatewayLanguageModel;
+  return markMastraGatewayChatModel(model) as unknown as GatewayLanguageModel;
+}
+
+/** The Gateway answered `/v1/models` with an error status. */
+class GatewayCatalogError extends Error {
+  constructor(readonly status: number) {
+    super(`Gateway model catalog unavailable (${status})`);
+  }
+}
+
+/**
+ * Each Gateway URL and key's chat models. The Gateway's full catalog is ~3 MB, so it is shared by
+ * every MastraGateway instance: a host that builds one per request (one per agent key) still
+ * downloads it at most once per refresh, and answers from the last good list meanwhile.
+ * Keyed by a hash of the key so the map holds no copy of it.
+ */
+export const gatewayChatModelCatalogs = new RefreshingCache<string, string[]>({
+  refreshAfterMs: CATALOG_REFRESH_MS,
+  retryAfterMs: CATALOG_RETRY_MS,
+  // A list is ~20 kB, so this caps the cache at roughly 10 MB.
+  maxEntries: 500,
+  // A revoked or downgraded key must stop listing models it can no longer call.
+  discardsValue: error => error instanceof GatewayCatalogError && (error.status === 401 || error.status === 403),
+});
+
+/** The gateway's `GET /v1/credits` answer. */
+const creditsResponseSchema = z.object({
+  out_of_credits: z.boolean(),
+  remaining_usd: z.number().nullish(),
+  byok: z.boolean().optional(),
+  top_up_url: z.url({ protocol: /^https?$/ }).optional(),
+});
+
+/** Whether the gateway's credits block this key's requests, as the gateway reports at `GET /v1/credits`. */
+export interface MastraGatewayCredits {
+  /** Requests fail until credits are added: none left, and no provider keys of the organization's own (BYOK) to route through. */
+  outOfCredits: boolean;
+  /** Dollars left after outstanding holds; null when unlimited or unknown. */
+  remainingUsd: number | null;
+  /** Some of the key's requests run on the organization's own provider keys, which skip the credit check. */
+  byok: boolean;
+  /** The dashboard's add-credits page for the key's organization; undefined from a gateway that doesn't send it. */
+  topUpUrl?: string;
 }
 
 export class MastraGateway extends MastraModelGateway {
@@ -101,27 +146,13 @@ export class MastraGateway extends MastraModelGateway {
     let models = openrouterConfig?.models ?? [];
     if (isV2) {
       const apiKey = await this.getApiKey();
-      const response = await (this.config?.customFetch ?? fetch)(`${this.getBaseUrl()}/v1/models`, {
-        headers: this.config?.customFetch ? withGatewayAuthHeader(apiKey) : { Authorization: `Bearer ${apiKey}` },
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!response.ok) throw new Error(`Gateway model catalog unavailable (${response.status})`);
-      const body: unknown = await response.json();
-      if (!body || typeof body !== 'object' || !('data' in body) || !Array.isArray(body.data)) {
-        throw new Error('Gateway model catalog has an invalid response');
-      }
-      // The Mastra gateway model uses the OpenAI-compatible chat transport.
-      // Models offered only through another endpoint cannot be selected here.
-      models = body.data
-        .filter(
-          (item): item is { id: string; endpoints: string[] } =>
-            !!item &&
-            typeof item === 'object' &&
-            typeof item.id === 'string' &&
-            Array.isArray(item.endpoints) &&
-            item.endpoints.includes('chat'),
-        )
-        .map(item => item.id);
+      const baseUrl = this.getBaseUrl();
+      // A custom transport (OAuth, proxies) can answer differently for the same URL and key, so it is not shared.
+      models = this.config?.customFetch
+        ? await this.downloadChatModels(baseUrl, apiKey)
+        : await gatewayChatModelCatalogs.get(this.catalogKey(baseUrl, apiKey), () =>
+            this.downloadChatModels(baseUrl, apiKey),
+          );
     }
 
     const providers = {
@@ -138,6 +169,83 @@ export class MastraGateway extends MastraModelGateway {
     };
 
     return providers;
+  }
+
+  /** Download this gateway's model list again on the next call, serving the current one meanwhile. */
+  invalidateModelCatalog(): void {
+    const key = this.sharedCatalogKey();
+    if (key) gatewayChatModelCatalogs.invalidate(key);
+  }
+
+  /**
+   * Changes when a new model list is stored for this gateway's URL and key, and only then, so callers
+   * that derive from {@link fetchProviders} can tell when to rebuild.
+   */
+  modelCatalogVersion(): number {
+    const key = this.sharedCatalogKey();
+    return key ? gatewayChatModelCatalogs.versionOf(key) : 0;
+  }
+
+  /** The shared cache key, or undefined when this gateway has no key or downloads through its own transport. */
+  private sharedCatalogKey(): string | undefined {
+    const apiKey = this.config?.apiKey ?? process.env['MASTRA_GATEWAY_API_KEY'];
+    if (!apiKey || this.config?.customFetch) return undefined;
+    return this.catalogKey(this.getBaseUrl(), apiKey);
+  }
+
+  private catalogKey(baseUrl: string, apiKey: string): string {
+    return `${baseUrl}\n${createHash('sha256').update(apiKey).digest('hex')}`;
+  }
+
+  private async downloadChatModels(baseUrl: string, apiKey: string): Promise<string[]> {
+    const response = await (this.config?.customFetch ?? fetch)(`${baseUrl}/v1/models`, {
+      headers: this.config?.customFetch ? withGatewayAuthHeader(apiKey) : { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new GatewayCatalogError(response.status);
+    const body: unknown = await response.json();
+    if (!body || typeof body !== 'object' || !('data' in body) || !Array.isArray(body.data)) {
+      throw new Error('Gateway model catalog has an invalid response');
+    }
+    // The Mastra gateway model uses the OpenAI-compatible chat transport.
+    // Models offered only through another endpoint cannot be selected here.
+    return body.data
+      .filter(
+        (item): item is { id: string; endpoints: string[] } =>
+          !!item &&
+          typeof item === 'object' &&
+          typeof item.id === 'string' &&
+          Array.isArray(item.endpoints) &&
+          item.endpoints.includes('chat'),
+      )
+      .map(item => item.id);
+  }
+
+  /**
+   * The key's credits, read from the gateway, which decides when they block requests. Undefined without a v2 key,
+   * or when the gateway doesn't answer: callers then show no credits state rather than guess.
+   */
+  async fetchCredits(): Promise<MastraGatewayCredits | undefined> {
+    const apiKey = this.config?.apiKey ?? process.env['MASTRA_GATEWAY_API_KEY'];
+    if (!apiKey || !this.isV2()) return undefined;
+    try {
+      const response = await (this.config?.customFetch ?? fetch)(`${this.getBaseUrl()}/v1/credits`, {
+        headers: this.config?.customFetch ? withGatewayAuthHeader(apiKey) : { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) return undefined;
+      const parsed = creditsResponseSchema.safeParse(await response.json());
+      if (!parsed.success) return undefined;
+      const { out_of_credits, remaining_usd, byok, top_up_url } = parsed.data;
+      return {
+        outOfCredits: out_of_credits,
+        remainingUsd: remaining_usd ?? null,
+        byok: byok ?? false,
+        topUpUrl: top_up_url,
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   async buildUrl(_modelId: string): Promise<string> {

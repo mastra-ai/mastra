@@ -912,6 +912,153 @@ export function createPendingSignalsTest({ storage, peerStorage }: PendingSignal
       });
     });
 
+    describe('queued', () => {
+      async function sendQueued(thread: StorageThreadType, options: { id?: string; createdAt?: Date } = {}) {
+        const message = signalFor(thread, options);
+        expect(await memory.enqueuePendingSignal({ message, queued: true })).toBe('accepted');
+        return message;
+      }
+
+      it('keeps a queued row out of the claims of the run in flight', async () => {
+        const thread = await newThread();
+        const runId = await startRun(thread);
+        const pending = await send(thread);
+        const queued = await sendQueued(thread);
+
+        expect(ids(await claim(thread, runId))).toEqual([pending.id]);
+        expect(ids(await claim(thread, runId))).toEqual([pending.id]);
+        expect(await pendingIds(thread)).toEqual([queued.id]);
+        expect(await visibleIds(thread)).toEqual([]);
+      });
+
+      it("makes a queued row pending when the run in flight closes, for the thread's next run", async () => {
+        const thread = await newThread();
+        const runId = await startRun(thread);
+        const queued = await sendQueued(thread);
+
+        await close(thread, runId);
+
+        const next = await startRun(thread);
+        expect(ids(await claim(thread, next))).toEqual([queued.id]);
+      });
+
+      it('makes a queued row pending when another run replaces a run that never closed', async () => {
+        const thread = await newThread();
+        await startRun(thread);
+        const queued = await sendQueued(thread);
+
+        const next = await startRun(thread);
+
+        expect(ids(await claim(thread, next))).toEqual([queued.id]);
+      });
+
+      it('keeps a queued row queued when the same run is recorded again', async () => {
+        const thread = await newThread();
+        const runId = await startRun(thread);
+        const queued = await sendQueued(thread);
+
+        await startRun(thread, runId);
+
+        expect(ids(await claim(thread, runId))).toEqual([]);
+        expect(await pendingIds(thread)).toEqual([queued.id]);
+      });
+
+      it('leaves a queued row queued when a run that is no longer the signal run closes', async () => {
+        const thread = await newThread();
+        const earlier = await startRun(thread);
+        const current = await startRun(thread);
+        const queued = await sendQueued(thread);
+
+        await close(thread, earlier);
+
+        expect(ids(await claim(thread, current))).toEqual([]);
+        await close(thread, current);
+        const next = await startRun(thread);
+        expect(ids(await claim(thread, next))).toEqual([queued.id]);
+      });
+
+      it('stores a queued send as pending when the thread has no signal run', async () => {
+        const thread = await newThread();
+        const queued = await sendQueued(thread);
+
+        const runId = await startRun(thread);
+
+        expect(ids(await claim(thread, runId))).toEqual([queued.id]);
+      });
+
+      it('keeps a queued run send to the signal run out of its claims until it closes', async () => {
+        const thread = await newThread();
+        const runId = await startRun(thread);
+        const message = signalFor(thread);
+
+        expect(await memory.enqueuePendingSignal({ message, toRunId: runId, queued: true })).toBe('accepted');
+
+        expect(await claim(thread, runId)).toEqual([]);
+        await close(thread, runId);
+        const next = await startRun(thread);
+        expect(ids(await claim(thread, next))).toEqual([message.id]);
+      });
+
+      it('answers run-closed for a queued run send to a run that is not the signal run', async () => {
+        const thread = await newThread();
+        await startRun(thread);
+        const message = signalFor(thread);
+
+        expect(await memory.enqueuePendingSignal({ message, toRunId: newRun(), queued: true })).toBe('run-closed');
+        expect(await pendingIds(thread)).toEqual([]);
+      });
+
+      it('writes nothing for a queued send whose id exists', async () => {
+        const thread = await newThread();
+        const runId = await startRun(thread);
+        const pending = await send(thread);
+
+        await memory.enqueuePendingSignal({ message: signalFor(thread, { id: pending.id }), queued: true });
+
+        expect(ids(await claim(thread, runId))).toEqual([pending.id]);
+      });
+
+      it('keeps pending and queued rows in createdAt order once both are pending', async () => {
+        const thread = await newThread();
+        const runId = await startRun(thread);
+        const base = Date.now() - 10_000;
+        const queuedFirst = await sendQueued(thread, { createdAt: new Date(base) });
+        const pendingSecond = await send(thread, { createdAt: new Date(base + 1) });
+        expect(ids(await claim(thread, runId))).toEqual([pendingSecond.id]);
+
+        await close(thread, runId);
+
+        const next = await startRun(thread);
+        expect(ids(await claim(thread, next))).toEqual([queuedFirst.id, pendingSecond.id]);
+      });
+
+      it('cancels a queued row', async () => {
+        const thread = await newThread();
+        const runId = await startRun(thread);
+        const queued = await sendQueued(thread);
+
+        expect(await memory.cancelPendingSignals({ ...onThread(thread), ids: [queued.id], forRunId: runId })).toEqual([
+          queued.id,
+        ]);
+
+        await close(thread, runId);
+        const next = await startRun(thread);
+        expect(await claim(thread, next)).toEqual([]);
+      });
+
+      it('deletes queued rows with the thread', async () => {
+        const thread = await newThread();
+        await startRun(thread);
+        const queued = await sendQueued(thread);
+
+        await memory.deleteThread({ threadId: thread.id });
+
+        const recreated = await memory.saveThread({ thread });
+        expect(await pendingIds(recreated)).toEqual([]);
+        expect(await hasNoRow(recreated, queued.id)).toBe(true);
+      });
+    });
+
     describe('cancel', () => {
       it('deletes the named pending rows and skips everything else', async () => {
         const thread = await newThread();

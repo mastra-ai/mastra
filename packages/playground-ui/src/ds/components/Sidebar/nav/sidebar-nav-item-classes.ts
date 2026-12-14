@@ -41,8 +41,8 @@ type ItemStyleOptions = NavRowSurfaceOptions & NavItemLayoutOptions;
 const nestedExpandedItemClasses = (level: number) => {
   if (level <= 0) return 'gap-2 py-1 px-3';
   if (level === 1) return `gap-2 py-1 pr-3 pl-8 ${controlHeight.md}`;
-  if (level === 2) return `gap-2 py-1 pr-3 pl-10 ${controlHeight.md}`;
-  return `gap-2 py-1 pr-3 pl-12 ${controlHeight.md}`;
+  if (level === 2) return `gap-2 py-1 pr-3 pl-12 ${controlHeight.md}`;
+  return `gap-2 py-1 pr-3 pl-16 ${controlHeight.md}`;
 };
 
 // A row whose label carries a `description` grows to hold the second line at every depth,

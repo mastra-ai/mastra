@@ -4,14 +4,10 @@ import type {
   CustomProviderModelTestResult,
   SaveCustomProviderBody,
 } from '@mastra/client-js';
-import {
-  refusalCode,
-  saveCheckFailure,
-  useCheckCustomProvider,
-  useSaveCustomProvider,
-} from '@mastra/react/hooks/factory';
+import { refusalCode, saveCheckFailure } from '@mastra/react/hooks/factory';
 import { useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import type { CustomProviderActions } from '../provider-actions';
 import { ConnectionCheckResult, ModelTestResult, OutdatedResult } from './custom-provider-check-result';
 import type { ConnectionOutcome } from './custom-provider-check-result';
 import {
@@ -30,7 +26,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/compon
 import { Combobox } from '@/ds/components/Combobox';
 import type { ComboboxOption } from '@/ds/components/Combobox';
 
-import { DialogBody, DialogFooter } from '@/ds/components/Dialog';
+import { DialogBody, DialogFooter, DialogSection } from '@/ds/components/Dialog';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Field, FieldDescription, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
@@ -44,9 +40,15 @@ export interface CustomProviderFormProps {
   /** Where the provider is saved. Omitted without sign-in, where there is one list. */
   scope?: CustomProviderInfo['scope'];
   requireModels?: boolean;
+  actions: Pick<CustomProviderActions, 'check' | 'save'>;
   onCancel?: () => void;
   onSaved?: (provider: CustomProviderInfo) => void;
+  /** Called as a save starts and settles, so a dialog holding the form can refuse to close mid-save. */
+  onSavingChange?: (saving: boolean) => void;
 }
+
+/** The request in flight: a connection test, a test message, or a save with or without the test. */
+type FormRequest = 'test' | 'testMessage' | 'checkedSave' | 'uncheckedSave';
 
 /** A result and the connection settings it was produced with, so a later edit can mark it out of date. */
 interface Tested<Result> {
@@ -109,13 +111,12 @@ export function CustomProviderForm({
   provider,
   scope,
   requireModels = false,
+  actions,
   onCancel,
   onSaved,
+  onSavingChange,
 }: CustomProviderFormProps) {
-  const connectionCheck = useCheckCustomProvider();
-  const modelCheck = useCheckCustomProvider();
-  const checkedSave = useSaveCustomProvider();
-  const uncheckedSave = useSaveCustomProvider();
+  const [request, setRequest] = useState<FormRequest>();
   const nameInput = useRef<HTMLInputElement>(null);
   const urlInput = useRef<HTMLInputElement>(null);
   const apiKeyInput = useRef<HTMLInputElement>(null);
@@ -143,8 +144,8 @@ export function CustomProviderForm({
   // A reply belongs to the model it came from; picking another one hides it.
   const shownModelTest = modelTest && modelTest.model === testModel ? modelTest : undefined;
   const modelTestOutdated = shownModelTest !== undefined && shownModelTest.signature !== signature;
-  const saving = checkedSave.isPending || uncheckedSave.isPending;
-  const busy = saving || connectionCheck.isPending || modelCheck.isPending;
+  const saving = request === 'checkedSave' || request === 'uncheckedSave';
+  const busy = request !== undefined;
   const offerUncheckedSave = connection?.result.ok === false && connection.result.refusedSave && !connectionOutdated;
   const target = { ...(provider ? { previousId: provider.id } : {}), ...(scope ? { scope } : {}) };
 
@@ -206,13 +207,26 @@ export function CustomProviderForm({
     if (models.ok) setListing({ signature, result: models.models });
   };
 
+  /** Sends one request, marking it in flight until it settles. */
+  const send = async <T,>(kind: FormRequest, write: () => Promise<T>): Promise<T> => {
+    const isSave = kind === 'checkedSave' || kind === 'uncheckedSave';
+    setRequest(kind);
+    if (isSave) onSavingChange?.(true);
+    try {
+      return await write();
+    } finally {
+      setRequest(undefined);
+      if (isSave) onSavingChange?.(false);
+    }
+  };
+
   /** Lists the endpoint's models with the draft settings. The result keeps the settings it was produced with. */
   const test = async () => {
     if (!connectionReady()) return;
     // A retry that is refused or fails must not sit next to the previous result.
     setConnection(undefined);
     try {
-      const response = await connectionCheck.mutateAsync({ ...connectionFields(draft), ...target });
+      const response = await send('test', () => actions.check({ ...connectionFields(draft), ...target }));
       recordListing(response.check.models);
     } catch (caught) {
       showRequestError(caught);
@@ -229,7 +243,9 @@ export function CustomProviderForm({
     setConnection(undefined);
     setModelTest(undefined);
     try {
-      const response = await modelCheck.mutateAsync({ ...connectionFields(draft), ...target, model: testModel });
+      const response = await send('testMessage', () =>
+        actions.check({ ...connectionFields(draft), ...target, model: testModel }),
+      );
       const { models, reply } = response.check;
       recordListing(models);
       if (reply) setModelTest({ signature, model: testModel, result: reply });
@@ -278,7 +294,7 @@ export function CustomProviderForm({
       ...(check ? { check: true } : {}),
     };
     try {
-      const result = await (check ? checkedSave : uncheckedSave).mutateAsync(body);
+      const result = await send(check ? 'checkedSave' : 'uncheckedSave', () => actions.save(body));
       // Worded from the saved row: an edit racing the save can leave a different check on it than was asked for.
       toast.success(
         result.provider.lastCheck?.ok
@@ -330,29 +346,31 @@ export function CustomProviderForm({
         <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
           <CollapsibleTrigger
             render={
-              <Button variant="ghost" size="sm" className="w-full justify-between" iconEnd={<DisclosureChevron />}>
+              <Button variant="ghost" size="sm" align="start" className="w-full" iconEnd={<DisclosureChevron />}>
                 Auth scheme and headers
               </Button>
             }
           />
-          <CollapsibleContent className="flex flex-col gap-4 pt-2">
-            <Field>
-              <FieldLabel>Auth scheme</FieldLabel>
-              <Select<CustomProviderAuthScheme>
-                value={draft.authScheme}
-                onValueChange={authScheme => update({ authScheme })}
-              >
-                <SelectTrigger aria-label="Auth scheme">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="bearer">Bearer token (Authorization header)</SelectItem>
-                  <SelectItem value="x-api-key">x-api-key header</SelectItem>
-                </SelectContent>
-              </Select>
-              <FieldDescription>How the API key is sent.</FieldDescription>
-            </Field>
-            <CustomProviderHeadersEditor headers={draft.headers} onChange={headers => update({ headers })} />
+          <CollapsibleContent gap="field">
+            <div className="flex flex-col gap-4">
+              <Field>
+                <FieldLabel>Auth scheme</FieldLabel>
+                <Select<CustomProviderAuthScheme>
+                  value={draft.authScheme}
+                  onValueChange={authScheme => update({ authScheme })}
+                >
+                  <SelectTrigger aria-label="Auth scheme">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="bearer">Bearer token (Authorization header)</SelectItem>
+                    <SelectItem value="x-api-key">x-api-key header</SelectItem>
+                  </SelectContent>
+                </Select>
+                <FieldDescription>How the API key is sent.</FieldDescription>
+              </Field>
+              <CustomProviderHeadersEditor headers={draft.headers} onChange={headers => update({ headers })} />
+            </div>
           </CollapsibleContent>
         </Collapsible>
         <Field ref={modelsField} invalid={invalid.has('models')}>
@@ -392,7 +410,7 @@ export function CustomProviderForm({
             model={testModel}
             onModelChange={setChosenTestModel}
             onSend={() => void sendTestMessage()}
-            sending={modelCheck.isPending}
+            sending={request === 'testMessage'}
             disabled={busy}
           />
         )}
@@ -403,9 +421,11 @@ export function CustomProviderForm({
         {(modelTestOutdated || connectionOutdated) && <OutdatedResult />}
       </DialogBody>
       {error && (
-        <Txt as="p" variant="caption" className="px-5 pt-2 text-destructive-foreground" role="alert">
-          {error}
-        </Txt>
+        <DialogSection>
+          <Txt as="p" variant="caption" tone="destructive" role="alert">
+            {error}
+          </Txt>
+        </DialogSection>
       )}
       <DialogFooter>
         {onCancel && (
@@ -413,17 +433,13 @@ export function CustomProviderForm({
             Cancel
           </Button>
         )}
-        <Button
-          loading={connectionCheck.isPending}
-          disabled={busy && !connectionCheck.isPending}
-          onClick={() => void test()}
-        >
+        <Button loading={request === 'test'} disabled={busy && request !== 'test'} onClick={() => void test()}>
           Test
         </Button>
         {offerUncheckedSave && (
           <Button
-            loading={uncheckedSave.isPending}
-            disabled={busy && !uncheckedSave.isPending}
+            loading={request === 'uncheckedSave'}
+            disabled={busy && request !== 'uncheckedSave'}
             onClick={() => void save(false)}
           >
             Save anyway
@@ -431,8 +447,8 @@ export function CustomProviderForm({
         )}
         <Button
           variant="primary"
-          loading={checkedSave.isPending}
-          disabled={busy && !checkedSave.isPending}
+          loading={request === 'checkedSave'}
+          disabled={busy && request !== 'checkedSave'}
           onClick={() => void save(true)}
         >
           Test &amp; save

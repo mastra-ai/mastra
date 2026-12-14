@@ -35,7 +35,7 @@ export function BulkTagPicker({
           Tag {selectedCount} items
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-56 p-2" align="end">
+      <PopoverContent className="w-56" padding="menu" align="end">
         <Input
           value={search}
           onChange={e => setSearch(e.target.value)}
@@ -51,7 +51,8 @@ export function BulkTagPicker({
             }
           }}
           placeholder="Search or create tag"
-          className="mb-1 h-7 text-caption"
+          size="sm"
+          className="mb-1"
           autoFocus
         />
         <div className="max-h-40 space-y-0.5 overflow-y-auto">

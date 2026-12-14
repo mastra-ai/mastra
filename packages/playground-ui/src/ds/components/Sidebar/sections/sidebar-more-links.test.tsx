@@ -34,10 +34,12 @@ function SectionsFixture({
   items = sections,
   activeUrl = '/agents',
   visibilityStorageKey = storageKey,
+  customizable = true,
 }: {
   items?: SidebarSection[];
   activeUrl?: string;
   visibilityStorageKey?: string;
+  customizable?: boolean;
 }) {
   return (
     <Sidebar.Provider LinkComponent={TestLink}>
@@ -46,6 +48,7 @@ function SectionsFixture({
           <Sidebar.Sections
             sections={items}
             visibilityStorageKey={visibilityStorageKey}
+            customizable={customizable}
             isActive={link => link.url === activeUrl}
           />
         </Sidebar.Nav>
@@ -239,14 +242,100 @@ describe('Sidebar.Sections', () => {
     expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Customize sidebar']);
   });
 
-  it('gives the last group a More row when no group folds anything, so Customize sidebar stays reachable', () => {
+  it('gives a customizable sidebar a More row in its last group when no group folds anything', () => {
     renderSections([
       { key: 'main', links: [{ name: 'Agents', url: '/agents' }] },
       { key: 'infra', title: 'Infrastructure', links: [{ name: 'Deploys', url: '/deploys' }] },
     ]);
-    const more = screen.getAllByRole('button', { name: 'More' });
-    expect(more).toHaveLength(1);
-    expect(screen.getByRole('region', { name: 'Infrastructure' }).contains(more[0] ?? null)).toBe(true);
+    expect(screen.getAllByRole('button', { name: 'More' })).toHaveLength(1);
+    expect(
+      within(screen.getByRole('region', { name: 'Infrastructure' })).getByRole('button', { name: 'More' }),
+    ).toBeTruthy();
+  });
+
+  it('shows no More row on a sidebar that folds nothing and is not customizable', () => {
+    render(
+      <SectionsFixture
+        customizable={false}
+        items={[
+          { key: 'main', links: [{ name: 'Agents', url: '/agents' }] },
+          { key: 'infra', title: 'Infrastructure', links: [{ name: 'Deploys', url: '/deploys' }] },
+        ]}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+  });
+
+  it('shows no empty More when a non-customizable sidebar shows all its optional links', () => {
+    render(
+      <SectionsFixture
+        customizable={false}
+        items={[
+          {
+            key: 'primitives',
+            links: [{ name: 'Agents', url: '/agents' }],
+            moreLinks: [
+              { name: 'Tools', url: '/tools', defaultVisible: true },
+              { name: 'Workspaces', url: '/workspaces', defaultVisible: true },
+            ],
+          },
+        ]}
+      />,
+    );
+    expect(navigation().getByRole('link', { name: 'Tools' })).toBeTruthy();
+    expect(navigation().getByRole('link', { name: 'Workspaces' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+  });
+
+  describe('when the host leaves customizable unset', () => {
+    function UnsetFixture({ items = sections }: { items?: SidebarSection[] }) {
+      return (
+        <Sidebar.Provider LinkComponent={TestLink}>
+          <Sidebar>
+            <Sidebar.Nav>
+              <Sidebar.Sections sections={items} visibilityStorageKey={storageKey} isActive={() => false} />
+            </Sidebar.Nav>
+          </Sidebar>
+        </Sidebar.Provider>
+      );
+    }
+
+    it('keeps Customize sidebar and the saved layout on a sidebar with optional links', async () => {
+      localStorage.setItem(
+        storageKey,
+        serializeSidebarLayout({ ...emptySidebarLayout, placements: { 'primitives:Tools': 'hidden' } }),
+      );
+      render(<UnsetFixture />);
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
+
+      expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual([
+        'Workspaces',
+        'Customize sidebar',
+      ]);
+    });
+
+    it('shows no More row on a sidebar with no optional links', () => {
+      render(
+        <UnsetFixture
+          items={[
+            { key: 'main', links: [{ name: 'Agents', url: '/agents' }] },
+            { key: 'infra', title: 'Infrastructure', links: [{ name: 'Deploys', url: '/deploys' }] },
+          ]}
+        />,
+      );
+
+      expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+    });
+  });
+
+  it('keeps a sidebar that opts out with customizable={false} at its defaults, with More holding only folded links', async () => {
+    localStorage.setItem(
+      storageKey,
+      serializeSidebarLayout({ ...emptySidebarLayout, placements: { 'primitives:Tools': 'hidden' } }),
+    );
+    render(<SectionsFixture customizable={false} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Tools', 'Workspaces']);
   });
 
   it('keeps a choice when the link URL changes between projects', async () => {

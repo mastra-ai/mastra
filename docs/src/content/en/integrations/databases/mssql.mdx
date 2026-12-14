@@ -17,16 +17,62 @@ npm install @mastra/mssql@latest
 
 ## Usage
 
-```typescript
+Add the SQL Server connection string to `.env`. The login needs permission to create tables in the target schema:
+
+```bash title=".env"
+DATABASE_URL=Server=localhost,1433;Database=mastra;User Id=sa;Password=your-password;Encrypt=true;TrustServerCertificate=true
+```
+
+`MSSQLStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { MSSQLStore } from '@mastra/mssql'
 
-const storage = new MSSQLStore({
-  id: 'mssql-storage',
-  connectionString: process.env.DATABASE_URL,
+export const mastra = new Mastra({
+  storage: new MSSQLStore({
+    id: 'mssql-storage',
+    connectionString: process.env.DATABASE_URL!,
+  }),
 })
 ```
 
-## Parameters
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `DATABASE_URL` and that the login can create tables.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -100,7 +146,7 @@ The storage implementation handles schema creation and updates automatically. It
 - `mastra_evals`: Stores evaluation results and metadata
 - `mastra_threads`: Stores conversation threads
 - `mastra_messages`: Stores individual messages
-- `mastra_traces`: Stores telemetry and tracing data
+- `mastra_ai_spans`: Stores observability spans (tracing data)
 - `mastra_scorers`: Stores scoring and evaluation data
 - `mastra_resources`: Stores resource working memory data
 

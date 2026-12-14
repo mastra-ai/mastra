@@ -26,7 +26,7 @@ import {
   twoTracesPage,
   weatherTraceUsage,
 } from './fixtures/traces-explorer';
-import { StudioFilterBar, StudioHistogram, StudioList, StudioTracesExplorer } from './studio-traces-explorer';
+import { StudioFilterBar, StudioHistogram, StudioTracesExplorer } from './studio-traces-explorer';
 import { useFixedChartSize } from '@/test/chart-size';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
@@ -48,7 +48,7 @@ const FAILED_ONLY: TracesFilters['tokens'] = [{ fieldId: 'status', value: 'error
 
 type AggregateResponder = (request: {
   timeRange: { to: string };
-}) => Response | ReturnType<typeof traceCountsAggregate>;
+}) => Response | Promise<Response> | ReturnType<typeof traceCountsAggregate>;
 
 const setHandlers = ({
   capabilities = traceAggregateCapabilities,
@@ -78,7 +78,7 @@ const setHandlers = ({
       } catch (error) {
         return HttpResponse.json({ error: String(error) }, { status: 400 });
       }
-      const result = aggregate(parsed.data);
+      const result = await aggregate(parsed.data);
       return result instanceof Response ? result : HttpResponse.json(result);
     }),
     http.get(`${TEST_BASE_URL}/api/observability/traces/light`, () => HttpResponse.json(emptyLightTraces)),
@@ -90,7 +90,7 @@ const setHandlers = ({
   );
 };
 
-const METRICS_SUPPORTED = { supported: true, isLoading: false };
+const METRICS_SUPPORTED = { supported: true };
 
 // Plain React state stands in for the host; the button is a host control that narrows the filters.
 function Harness({
@@ -122,12 +122,9 @@ function Harness({
         metricsSupport={METRICS_SUPPORTED}
         features={features}
         rootSource={rootSource}
-      >
-        <StudioFilterBar />
-        <TracesExplorer.Body chart={<StudioHistogram />}>
-          <StudioList />
-        </TracesExplorer.Body>
-      </StudioTracesExplorer>
+        toolbar={<StudioFilterBar />}
+        chart={<StudioHistogram />}
+      />
     </>
   );
 }
@@ -258,6 +255,59 @@ describe('TracesExplorer.Histogram', () => {
 
       expect(lastBody(onAggregate)?.where).toBeDefined();
       expect(lastBody(onAggregate)?.where).toEqual(lastBody(onTraceQuery)?.where);
+    });
+
+    it('keeps the previous counts on screen, marked busy, until the new counts arrive', async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => (release = resolve));
+      setHandlers({
+        aggregate: request => {
+          // Only the narrowed request waits, so the first counts land before the host narrows.
+          if (onAggregate.mock.calls.length > 1) {
+            return held.then(() => HttpResponse.json(traceCountsAggregate(request.timeRange)));
+          }
+          return traceCountsAggregate(request.timeRange);
+        },
+      });
+      await renderExplorer({ initialFilters: { ...DEFAULT_TRACES_FILTERS, ...ONE_WEEK } });
+      const region = () => screen.getByRole('region', { name: 'Traces over time' });
+      await waitFor(() => expect(within(region()).getByText('8 traces, 2 errors')).toBeTruthy());
+
+      fireEvent.click(screen.getByRole('button', { name: 'Only failed traces' }));
+
+      await waitFor(() => expect(region().closest('[aria-busy="true"]')).not.toBeNull());
+      expect(within(region()).getByText('8 traces, 2 errors')).toBeTruthy();
+
+      release();
+      await waitFor(() => expect(region().closest('[aria-busy="true"]')).toBeNull());
+      expect(within(region()).getByText('8 traces, 2 errors')).toBeTruthy();
+    });
+  });
+
+  describe('when the user picks a new window', () => {
+    it("holds the chart's place, without counts on the new window's axis, until its counts arrive", async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => (release = resolve));
+      setHandlers({
+        aggregate: request => {
+          // Only the new window's request waits, so the week's counts land first.
+          if (onAggregate.mock.calls.length > 1) {
+            return held.then(() => HttpResponse.json(traceCountsAggregate(request.timeRange)));
+          }
+          return traceCountsAggregate(request.timeRange);
+        },
+      });
+      await renderExplorer({ initialFilters: { ...DEFAULT_TRACES_FILTERS, ...ONE_WEEK } });
+      const region = () => screen.getByRole('region', { name: 'Traces over time' });
+      await waitFor(() => expect(within(region()).getByText('8 traces, 2 errors')).toBeTruthy());
+
+      await dragAcross(12, 23);
+
+      await waitFor(() => expect(region().getAttribute('aria-busy')).toBe('true'));
+      expect(within(region()).queryByText(/traces, \d+ errors/)).toBeNull();
+
+      release();
+      await waitFor(() => expect(within(region()).getByText(/traces, \d+ errors/)).toBeTruthy());
     });
   });
 

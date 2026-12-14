@@ -334,9 +334,9 @@ A classifier without constructor-configured questions can't be used as a workflo
           },
           {
             name: 'getState',
-            type: '(keys?: string[]) => Promise<z.infer<TState>>',
+            type: '{ (): Promise<z.infer<TState>>; <K extends keyof z.infer<TState>>(keys: readonly K[]): Promise<Pick<z.infer<TState>, K>> }',
             description:
-              "Resolves to the current workflow state, including this step's own `setState` changes. Pass top-level keys to get only those keys. Works on every engine and storage version.",
+              "Resolves to the current workflow state, including this step's own `setState` changes. Pass top-level keys to get a `Pick` of the state containing only those keys. When the step has no state schema, both forms resolve to `Record<string, any>`. Works on every engine and storage version.",
           },
           {
             name: 'setState',

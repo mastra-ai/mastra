@@ -3,7 +3,9 @@ import type { ReactNode } from 'react';
 import type { BoardNavigation } from '..';
 import type { IntakeProvider } from '../board-page/board-source-filters';
 
+import type { ToolCatalogState } from '../tools/tool-catalog';
 import type { CanvasFocus } from './canvas-focus';
+
 import type { SourceOption } from './source-options';
 
 export interface BoardSettingsSkill {
@@ -20,13 +22,6 @@ export interface BoardSettingsSkill {
 export interface BoardSettingsSkills {
   skills: BoardSettingsSkill[];
   canEdit?: boolean;
-}
-
-/** What blocks leaving a board's settings with unsaved edits. */
-export interface BoardSettingsLeaveGuard {
-  blocked: boolean;
-  stay: () => void;
-  leave: () => void;
 }
 
 /**
@@ -53,6 +48,8 @@ export interface BoardSettingsHost {
   skillHref: (skillName: string) => string;
   skillsHref: () => string;
   newSkillHref: () => string;
+  /** Where the project's model packs are made and its model scope is set; unset on a host that has no such page. */
+  modelPacksHref?: () => string;
   navigate: (href: string, options?: { replace?: boolean }) => void;
   /** The page's search params, where the side panel's rule or test lives. */
   searchParams: URLSearchParams;
@@ -66,11 +63,8 @@ export interface BoardSettingsHost {
   skills: BoardSettingsSkills | undefined;
   /** Values `source.repository` takes for the project's items. */
   sourceSuggestions: SourceOption[];
-  /**
-   * Holds navigation away from this board's settings while `changed()` is true. Leaving for routing counts as leaving.
-   * A hook: called once per render of the canvas.
-   */
-  useLeaveGuard: (boardId: string, changed: () => boolean) => BoardSettingsLeaveGuard;
+  /** The session tools a phase can grant. */
+  toolCatalog: ToolCatalogState;
 }
 
 export const BoardSettingsHostContext = createContext<BoardSettingsHost | null>(null);

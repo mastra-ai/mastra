@@ -25,7 +25,6 @@ packages:
   - auth/*
   - observability/*
   - channels/*
-  - explorations/longmemeval
   - e2e-tests/client-js/_test-utils
   - e2e-tests/client-js/zod-v3
   - e2e-tests/client-js/zod-v4
@@ -364,6 +363,12 @@ trustPolicyExclude:
   # flags it because modal stopped attaching provenance after 0.7.2.
   - 'modal@0.11.1'
 overrides:
+  # Dependabot #3570 / GHSA-48c2-rrv3-qjmp (yaml >=1.0.0 <1.10.3, deep-nesting stack overflow). openapi-to-postmanv2
+  # (docs, via docusaurus-plugin-openapi-docs) pins yaml 1.10.2 exactly, even in its latest 6.4.5; 1.10.3 is the same-major fix.
+  'yaml@>=1.0.0 <1.10.3': 1.10.3
+  # Dependabot #3589 / CVE-2026-137199 (cross-spawn >=7.0.0 <7.1.0, Critical). @hey-api/shared pins cross-spawn 7.0.6
+  # exactly (also in its latest release), so a lockfile bump can't reach it; 7.1.2 is the same-major fix.
+  'cross-spawn@>=7.0.0 <7.1.0': 7.1.2
   # Vanta 2026-11-13: hono <4.13.16 advisories; 4.13.18 is the latest 4.x
   hono@<4.13.18: 4.13.18
   # @mastra/server imports @mastra/mcp-apps-components only when an app installs it (an optional peer).
@@ -429,7 +434,7 @@ overrides:
   # uuid <11.1.1 is pinned by transitive parents on old majors (msal-node/google-gax/etc.
   # declare uuid ^8-^10). 11.x keeps the APIs those parents use.
   uuid@<11.1.1: 11.1.1
-  '@babel/core@>=7.0.0 <7.29.6': 8.0.7
+  '@babel/core@>=7.0.0 <7.29.6': 8.1.4
   # Vanta 2026-10-21: AIKIDO-2026-930319 (powershell-utils <0.2.1); open 11.0.4 moves to wsl-utils 1 + powershell-utils ^0.2.1
   open@>=11.0.0 <11.0.4: 11.0.4
   sharp@<0.35.5: 0.35.5
@@ -437,14 +442,10 @@ overrides:
   '@vitest/mocker@>=2.1.0 <4.1.12': 5.1.0
   jose@>=4.14.0 <6.2.12: 6.2.12
   katex@<0.18.2: 0.18.2
-  # Vanta 2026-10-23: CVE-2026-114141/-114143/-114144 (toml <=5.0.0, fixed only in 5.0.1). Sole consumer is
-  # effect 4.0.0-beta (via @opencode-ai/plugin, dev-only in integrations/opencode), which declares ^4.1.1 on every
-  # beta; 5.x keeps the same parse(input) API (new opt-in options only). Floor raised from <4.1.2 -> 4.2.0.
+  # Vanta 2026-10-23: CVE-2026-114141/-114143/-114144 (toml <=5.0.0, fixed only in 5.0.1). Added for effect
+  # 4.0.0-beta, which declared ^4.1.1 on every beta; no current dependency resolves toml. Kept as a floor so a
+  # vulnerable release cannot come back; 5.x keeps the same parse(input) API. Floor raised from <4.1.2 -> 4.2.0.
   toml@<5.0.1: 5.0.1
-  # Vanta 2026-11-11 (Dependabot #3443, effect >=4.0.0-beta.0 <4.0.0-beta.103, fixed in beta.103): @opencode-ai/plugin
-  # pins effect exactly (1.14.48 -> beta.59; even latest 1.19.5 -> beta.83), dev-only in integrations/opencode.
-  # Same 4.0.0-beta prerelease line; parent-scoped so nothing else is affected.
-  '@opencode-ai/plugin>effect': 4.0.0-beta.103
   # Vanta 2026-10-20 (CVE-2026-104844 / GHSA-rj75-hqrm-r3gf, fixed only in 7.1.6): these parents are on their
   # latest releases and still declare postcss-selector-parser 6.x (@tailwindcss/typography 0.5.x pins 6.0.10;
   # cssnano 6 plugins via @docusaurus/bundler 3.10.2). 7.0.0's only breaking change made insertions during

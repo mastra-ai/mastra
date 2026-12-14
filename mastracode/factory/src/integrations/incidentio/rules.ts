@@ -5,7 +5,6 @@ import {
   boardForWorkItem,
   eventBoardId,
   rulePhaseField,
-  withBoardClosure,
   withIntakeTarget,
 } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
@@ -179,7 +178,6 @@ export class IncidentioRules {
             },
             board: boardForWorkItem(relatedItem),
             itemRevision: relatedItem.revision,
-            ...withBoardClosure(this.#boards(input), relatedItem),
             ...rulePhaseField(this.#boards(input), relatedItem),
           }
         : {}),
@@ -190,9 +188,7 @@ export class IncidentioRules {
     const boardEvent = boardEventFor(context);
     if (boardEvent) context.boardEvent = boardEvent;
 
-    const ownedByDeployment = deploymentOwnsEvent(
-      this.options.incidentioRules,
-      boardEventHandlers(this.#boards(input), eventBoardId(context), 'incidentio'),
+    const ownedByDeployment = deploymentOwnsEvent(boardEventHandlers(this.#boards(input), eventBoardId(context), 'incidentio'),
       context.event,
     );
     const rule = selectEventRule(

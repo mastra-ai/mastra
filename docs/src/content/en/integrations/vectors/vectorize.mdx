@@ -7,9 +7,161 @@ packages:
 
 # Cloudflare vector store
 
-The CloudflareVector class provides vector search using [Cloudflare Vectorize](https://developers.cloudflare.com/vectorize/), a vector database service integrated with Cloudflare's edge network.
+`CloudflareVector` stores embeddings in [Cloudflare Vectorize](https://developers.cloudflare.com/vectorize/), Cloudflare's managed vector database, through the Cloudflare REST API. Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/vectorize` package and supports metadata filtering on indexed properties.
 
-## Constructor options
+## Installation
+
+```bash npm2yarn
+npm install @mastra/vectorize@latest
+```
+
+## Usage
+
+### Configure the connection
+
+Copy your Cloudflare account ID from the [Cloudflare dashboard](https://dash.cloudflare.com/) and create an API token with the **Vectorize** edit permission. `CloudflareVector` takes them as constructor options and doesn't read environment variables itself. This guide reads them from `.env`:
+
+```bash title=".env"
+CLOUDFLARE_ACCOUNT_ID=your-account-id
+CLOUDFLARE_API_TOKEN=your-api-token
+```
+
+### Register the vector store
+
+Create the store and register it under `vectors` on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { CloudflareVector } from '@mastra/vectorize'
+
+export const mastra = new Mastra({
+  vectors: {
+    vectorizeVector: new CloudflareVector({
+      id: 'vectorize-vector',
+      accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
+      apiToken: process.env.CLOUDFLARE_API_TOKEN!,
+    }),
+  },
+})
+```
+
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('vectorizeVector')`.
+
+### Store and query vectors
+
+Create an index whose dimension matches your embedding model, upsert vectors with metadata, and query by similarity. Vectorize only filters on metadata properties that have a metadata index, and only for vectors inserted after that index exists, so create metadata indexes before you upsert:
+
+```typescript
+const store = mastra.getVector('vectorizeVector')
+
+await store.createIndex({
+  indexName: 'my-index',
+  dimension: 1536,
+})
+await store.createMetadataIndex('my-index', 'category', 'string')
+
+await store.upsert({
+  indexName: 'my-index',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my-index',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+Vectorize index names can contain only lowercase letters, digits, and `-`. Vectorize applies writes asynchronously, so new vectors can take a few seconds to become queryable.
+
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`. Memory filters recall by `thread_id` or `resource_id`. Create the memory index and metadata indexes for both properties before the agent stores its first message. With a 1536-dimension embedder the index is named `memory-messages`; for other dimensions it's `memory-messages-<dimension>`:
+
+```typescript
+const store = mastra.getVector('vectorizeVector')
+
+await store.createIndex({ indexName: 'memory-messages', dimension: 1536 })
+await store.createMetadataIndex('memory-messages', 'thread_id', 'string')
+await store.createMetadataIndex('memory-messages', 'resource_id', 'string')
+```
+
+Then pass the store to `Memory`:
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/vectorize-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { CloudflareVector } from '@mastra/vectorize'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new CloudflareVector({
+      id: 'vectorize-vector',
+      accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
+      apiToken: process.env.CLOUDFLARE_API_TOKEN!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## Verify the setup
+
+Run a short script that creates a small index, upserts one vector, queries it back, and deletes the index. It uses a three-dimensional vector, so it doesn't need an embedding model:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('vectorizeVector')
+  const indexName = 'verify-setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. If it throws, check `CLOUDFLARE_ACCOUNT_ID` and that `CLOUDFLARE_API_TOKEN` has the Vectorize edit permission. If it prints `Vector not found`, run it again, because Vectorize can take longer than 30 seconds to apply a write.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -322,13 +474,6 @@ try {
   }
 }
 ```
-
-## Environment variables
-
-Required environment variables:
-
-- `CLOUDFLARE_ACCOUNT_ID`: Your Cloudflare account ID
-- `CLOUDFLARE_API_TOKEN`: Your Cloudflare API token with Vectorize permissions
 
 ## Related
 

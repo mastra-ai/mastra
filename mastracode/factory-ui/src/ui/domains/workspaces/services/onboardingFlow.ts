@@ -54,6 +54,8 @@ const modelChoiceSchema = connectionSchema.extend({ modelId: z.string().min(1) }
 const draftModelSchema = connectionSchema.extend({ modelId: z.string() });
 const draftSchema = z.object({
   repository: repositorySchema.optional(),
+  /** Optional custom name for the new Factory; defaults to the repository name when omitted or blank. */
+  name: z.string().max(200).optional(),
   /** Set once the user leaves Work by Continue or Skip. */
   workConfirmed: z.boolean().optional(),
   /**

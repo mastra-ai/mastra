@@ -1,3 +1,7 @@
+import type { MastraServerCache } from '../../cache/base';
+import { InMemoryServerCache } from '../../cache/inmemory';
+import { CachingPubSub } from '../../events/caching-pubsub';
+import type { PubSub } from '../../events/pubsub';
 import { reachesOtherProcesses } from '../../events/reach';
 import type { Mastra } from '../../mastra';
 import type { WorkflowsStorage } from '../../storage/domains/workflows/base';
@@ -6,6 +10,16 @@ const DOCS_URL = 'https://mastra.ai/docs/server/pubsub#evented-workflows-and-age
 
 const warnedHosts = new WeakSet<Mastra>();
 const warnedSignalHosts = new WeakSet<Mastra>();
+const warnedCacheHosts = new WeakSet<Mastra>();
+
+/**
+ * Whether each process keeps its own copy of the run logs `cache` holds while
+ * `pubsub` carries the runs to other processes. Only `InMemoryServerCache` is
+ * known to be process-local; any other cache is assumed to be shared.
+ */
+export function keepsRunLogsInProcess(pubsub: PubSub, cache: MastraServerCache | undefined): boolean {
+  return cache instanceof InMemoryServerCache && reachesOtherProcesses(pubsub);
+}
 
 /**
  * Evented runs spread over several processes need a pubsub that hands a stopped
@@ -70,5 +84,35 @@ export function warnUnsharedAgentSignals(mastra: Mastra, reason: UnsharedAgentSi
     .getLogger()
     ?.warn(
       `Signals sent to running evented agents aren't supported on several processes with this setup: ${missing}. See ${DOCS_URL}`,
+    );
+}
+
+/**
+ * An evented agent's steps append their stream frames to the run's log in the
+ * server cache, which also holds the run's ownership record. With a cache each
+ * process keeps to itself, a step in another process publishes its frames
+ * unnumbered, so `observe(runId, { offset })` can't skip them, and another
+ * process can't observe or stop the run. Logs once per Mastra instance, apart
+ * from {@link warnUnsupportedEventedSetup} so that one does not hide this.
+ *
+ * Called when an evented agent is registered, in every process that can run
+ * its steps, including dedicated workers that never start a run.
+ */
+export function warnProcessLocalServerCache(mastra: Mastra): void {
+  if (warnedCacheHosts.has(mastra) || process.env.MASTRA_DISABLE_EVENTED_SETUP_WARNING === 'true') return;
+  const pubsub = mastra.pubsub;
+  // A configured CachingPubSub keeps the run logs in its own cache, so `cache` on Mastra doesn't apply.
+  const wrapped = pubsub instanceof CachingPubSub;
+  const cache = wrapped ? pubsub.getCache() : mastra.serverCache;
+  if (!keepsRunLogsInProcess(pubsub, cache)) return;
+
+  const problem = wrapped
+    ? `the configured CachingPubSub keeps run logs in an InMemoryServerCache, which only this process reads. Give that CachingPubSub a server cache every process shares`
+    : `the server cache is an InMemoryServerCache, which only this process reads. Set \`cache\` on Mastra to a server cache every process shares`;
+  warnedCacheHosts.add(mastra);
+  mastra
+    .getLogger()
+    ?.warn(
+      `Evented agents aren't supported on several processes with this setup: ${problem}, such as RedisServerCache. See ${DOCS_URL}`,
     );
 }

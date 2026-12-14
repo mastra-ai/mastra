@@ -47,7 +47,7 @@ import type { WorkspaceVersion } from './workspaces';
 export class InMemoryDB {
   readonly threads = new Map<string, StorageThreadType>();
   /**
-   * Message rows. A row under `pendingQueueThreadId(T)` or `takenQueueThreadId(T)` is an agent
+   * Message rows. A row under `pendingQueueThreadId(T)`, `takenQueueThreadId(T)` or `queuedQueueThreadId(T)` is an agent
    * signal queued for thread T, not part of any thread.
    */
   readonly messages = new Map<string, StorageMessageType>();

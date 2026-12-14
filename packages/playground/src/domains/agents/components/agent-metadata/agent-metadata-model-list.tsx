@@ -126,7 +126,7 @@ const AgentMetadataReadOnlyModelList = ({
     )}
     {modelList.map(modelConfig => (
       <div key={modelConfig.id} className="flex items-center gap-2 rounded-lg bg-nested p-2">
-        <Txt as="span" variant="caption" tone="ink" className="min-w-0 flex-1 truncate">
+        <Txt as="span" variant="caption" tone="ink" truncate className="min-w-0 flex-1">
           {modelConfig.model.provider}/{modelConfig.model.modelId}
         </Txt>
         <Txt as="span" variant="meta" tone="muted" className="shrink-0">
@@ -167,7 +167,6 @@ const AgentMetadataModelListItem = ({
             defaultProvider={modelConfig.model.provider}
             defaultModel={modelConfig.model.modelId}
             updateModel={params => updateModelInModelList({ modelConfigId: modelConfig.id, model: params })}
-            autoSave
           />
         </div>
         {isLastEnabled ? (

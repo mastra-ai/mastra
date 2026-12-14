@@ -9,6 +9,7 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { MessageList } from '@mastra/core/agent';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The gateway constructs a module-level AuthStorage at import time, binding its
@@ -21,6 +22,7 @@ const { appDataDir } = vi.hoisted(() => {
   return { appDataDir: dir };
 });
 
+import { createAnthropicCacheProcessor } from '../providers/anthropic-prompt-cache.js';
 import { MastraCodeGateway, reloadAuthStorage } from './mastracode-gateway.js';
 
 mkdirSync(appDataDir, { recursive: true });
@@ -242,11 +244,12 @@ describe('MastraCodeGateway', () => {
     });
   });
 
+  // The agent's cache processor marks the prompt before the gateway route's model sees it, as in the agent loop.
   describe('Anthropic prompt caching through the Mastra gateway', () => {
     afterEach(() => vi.unstubAllGlobals());
 
     async function captureGatewayRequest(
-      anthropicPromptCacheScope?: 'conversation' | 'system',
+      scope: 'conversation' | 'system' | 'no processor' = 'conversation',
       gatewayApiKey = 'msk-gateway-test',
       followUp: any[] = [],
     ) {
@@ -264,7 +267,6 @@ describe('MastraCodeGateway', () => {
         routeThroughMastraGateway: true,
         customProviders: [],
         settingsPath: join(tmpdir(), 'nonexistent-settings.json'),
-        anthropicPromptCacheScope,
       });
       const model = gateway.resolveLanguageModel({
         providerId: 'anthropic',
@@ -272,16 +274,24 @@ describe('MastraCodeGateway', () => {
         apiKey: gatewayApiKey,
         headers: { 'x-thread-id': 'thread-1' },
       });
-      await Promise.resolve(
-        model.doGenerate({
-          prompt: [
-            { role: 'system', content: 'Instructions' },
-            { role: 'system', content: 'Memory' },
-            { role: 'user', content: [{ type: 'text', text: 'hi' }] },
-            ...followUp,
-          ],
-        }),
-      ).catch(() => undefined);
+      let prompt: any[] = [
+        { role: 'system', content: 'Instructions' },
+        { role: 'system', content: 'Memory' },
+        { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+        ...followUp,
+      ];
+      if (scope !== 'no processor') {
+        const marked = await createAnthropicCacheProcessor({ scope })!.processLLMRequest!({
+          prompt,
+          model,
+          apiProviderId: model.provider,
+          messageList: new MessageList(),
+          tools: {},
+          state: {},
+        } as any);
+        prompt = marked?.prompt ?? prompt;
+      }
+      await Promise.resolve(model.doGenerate({ prompt })).catch(() => undefined);
 
       expect(requests).toHaveLength(1);
       return requests[0]!;
@@ -338,7 +348,14 @@ describe('MastraCodeGateway', () => {
       expect(body.messages[2].content.at(-1).cache_control).toBeUndefined();
     });
 
-    it('leaves the prompt alone for a project key, where the gateway manages memory', async () => {
+    it('adds no prompt marks of its own', async () => {
+      const { headers, body } = await captureGatewayRequest('no processor');
+
+      expect(JSON.stringify(body)).not.toContain('cache_control');
+      expect(headers.get('x-gateway-strict-capabilities')).toBe('false');
+    });
+
+    it('drops the processor marks for a project key, where the gateway manages memory', async () => {
       const { headers, body } = await captureGatewayRequest('conversation', 'msk_project_test');
 
       expect(JSON.stringify(body)).not.toContain('cache_control');

@@ -115,15 +115,40 @@ export function getRunAgentScopes(requestContext: { get(key: string): unknown } 
   return [...(scopes as string[])];
 }
 
-/**
- * Re-marks `mastra__scopes` on a context Core rebuilt from its own persisted run state (durable
- * snapshots, durable step input). The mark does not survive JSON, and these scopes already passed
- * resolution when the run started.
- */
-export function restoreRunAgentScopes(requestContext: RequestContext<any>): void {
-  const scopes = requestContext.get(MASTRA_SCOPES_KEY);
-  if (Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string')) {
-    setRunAgentScopes(requestContext, scopes);
+export const CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT = Symbol('captureDurableToolRequestContext');
+
+export interface DurableRunScopeGrant {
+  version: 1;
+  scopes: string[];
+}
+
+/** Only Core's durable state, never a raw request context entry, can restore trust. */
+export function readDurableRunScopeGrant(grant: unknown): string[] {
+  if (!grant || typeof grant !== 'object' || !('version' in grant) || grant.version !== 1) return [];
+  const scopes = 'scopes' in grant ? grant.scopes : undefined;
+  return Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string') ? scopes : [];
+}
+
+export function intersectDurableRunScopeGrants(ceiling: unknown, ...checkpoints: unknown[]): DurableRunScopeGrant {
+  let scopes = readDurableRunScopeGrant(ceiling);
+  for (const checkpoint of checkpoints) {
+    const held = new Set(readDurableRunScopeGrant(checkpoint));
+    scopes = scopes.filter(scope => held.has(scope));
+  }
+  return { version: 1, scopes };
+}
+
+export function narrowDurableRunScopeGrant(grant: unknown, requestContext: RequestContext<any>): DurableRunScopeGrant {
+  const allowed = new Set(readDurableRunScopeGrant(grant));
+  return { version: 1, scopes: getRunAgentScopes(requestContext).filter(scope => allowed.has(scope)) };
+}
+
+export function restoreRunAgentScopes(requestContext: RequestContext<any>, grant: unknown, live = false): void {
+  const scopes = live ? narrowDurableRunScopeGrant(grant, requestContext).scopes : readDurableRunScopeGrant(grant);
+  if (scopes.length) {
+    if (!live || scopes.length !== getRunAgentScopes(requestContext).length) setRunAgentScopes(requestContext, scopes);
+  } else if (requestContext.get(MASTRA_SCOPES_KEY) !== undefined) {
+    requestContext.delete(MASTRA_SCOPES_KEY);
   }
 }
 
@@ -263,6 +288,44 @@ function memoryThreadId(memory: ResolveAgentScopesInput['memory']): string | und
 }
 
 /**
+ * True when `value` contains a lone UTF-16 surrogate: a high surrogate (0xd800–0xdbff) that is
+ * not followed by a low one, or a low surrogate (0xdc00–0xdfff) that does not follow a high one.
+ * Derived-ID encoders such as `encodeURIComponent` throw a `URIError` on either.
+ */
+function hasLoneSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      index++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Rejects a Memory identity that cannot be encoded as a well-formed URI. The message never
+ * interpolates the malformed value, so it stays safe to log and echo back to a client.
+ *
+ * Exported only for `thread-stream-topic` to guard direct runtime identities at the single
+ * thread-key constructor; it is module-internal and is not part of the package's public API.
+ */
+export function assertWellFormedMemoryId(field: 'threadId' | 'resourceId', value: string | undefined): void {
+  if (value === undefined || !hasLoneSurrogate(value)) return;
+  throw new MastraError({
+    id: 'AGENT_MEMORY_ID_INVALID',
+    domain: ErrorDomain.AGENT,
+    category: ErrorCategory.USER,
+    text: `Agent memory ${field} must be well-formed Unicode without lone surrogates.`,
+    // Server handlers map `details.status` to the HTTP status; `field` names the offending option.
+    details: { status: 400, field },
+  });
+}
+
+/**
  * Resolves the scopes an agent run acts with, and the Memory resource/thread they imply.
  *
  * The incoming scopes (the reserved `mastra__scopes` request-context key and the call's `scopes`)
@@ -351,6 +414,13 @@ export function resolveAgentScopes(input: ResolveAgentScopesInput): ResolvedAgen
   } else {
     threadId = threadFromContext || threadFromMemory || input.threadId || snapshot?.threadId;
   }
+
+  // Derived-ID encoders (e.g. `encodeURIComponent` in the thread-stream topic) throw a `URIError`
+  // on a lone surrogate, which surfaces as an HTTP 500. Reject the resolved identity as a client
+  // error instead. This runs after precedence and conflict resolution, so the reported field is
+  // the identity the run would actually use.
+  assertWellFormedMemoryId('resourceId', resourceId);
+  assertWellFormedMemoryId('threadId', threadId);
 
   return { scopes, resourceId: resourceId || undefined, threadId: threadId || undefined };
 }

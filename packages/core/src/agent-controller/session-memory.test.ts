@@ -134,3 +134,43 @@ describe('Session.getMemory', () => {
     expect(llm.getRequests()).toHaveLength(0);
   });
 });
+
+describe('AgentController.resolveSessionMemory', () => {
+  const controllers: AgentController[] = [];
+  afterEach(async () => {
+    for (const controller of controllers.splice(0)) await controller.destroy();
+  });
+
+  /** Builds a controller with the given memory and one default mode. */
+  function makeController(memory: ConstructorParameters<typeof AgentController>[0]['memory']) {
+    const agent = new Agent({ id: 'memory-agent', name: 'memory-agent', instructions: 'Answer.', model: {} as any });
+    const controller = new AgentController({
+      id: 'session-memory-controller',
+      storage: new InMemoryStore(),
+      memory,
+      modes: [{ id: 'default', name: 'Default', default: true, agent }],
+    });
+    controllers.push(controller);
+    return controller;
+  }
+
+  it("hands a dynamic factory the caller's user without changing the caller's context", async () => {
+    const memory = new MockMemory();
+    const seen: RequestContext[] = [];
+    const controller = makeController(({ requestContext }) => {
+      seen.push(requestContext);
+      return memory;
+    });
+    await controller.init();
+    const session = await controller.createSession({ id: 'caller', ownerId: 'owner', resourceId: 'caller-resource' });
+    const requestContext = new RequestContext();
+    requestContext.set('user', { id: 'user-1' });
+    seen.length = 0;
+
+    expect(await controller.resolveSessionMemory(session, requestContext)).toBe(memory);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).not.toBe(requestContext);
+    expect(seen[0]!.get('user')).toEqual({ id: 'user-1' });
+    expect(requestContext.get('controller')).toBeUndefined();
+  });
+});

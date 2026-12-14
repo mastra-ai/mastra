@@ -24,7 +24,7 @@ export function ToolRow({ logo, name, description, enabled, onEnabledChange, onC
           {name}
         </Txt>
         {description ? (
-          <Txt as="span" variant="caption" tone="muted" className="truncate">
+          <Txt as="span" variant="caption" tone="muted" truncate>
             {description}
           </Txt>
         ) : null}

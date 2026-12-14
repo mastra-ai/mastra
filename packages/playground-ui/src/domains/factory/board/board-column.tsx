@@ -3,7 +3,7 @@ import { BoardStageIcon } from './board-icons';
 import type { BoardPhaseKind, BoardStageId } from './board-icons';
 
 import { useBoardDropZone } from './use-board-drop-zone';
-import { Skeleton } from '@/ds/components/Skeleton';
+import { Badge } from '@/ds/components/Badge';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/utils/cn';
 
@@ -12,36 +12,39 @@ function columnWidthClass(collapsed: boolean): string {
   return cn('min-w-0 shrink-0 transition-[width] motion-reduce:transition-none', collapsed ? 'w-14' : 'w-80');
 }
 
-function ColumnTaskBadge({ count, total, label }: { count: number; total: number; label: string }) {
+/** A column's share of the board's cards, as a ring and its count. */
+export function BoardColumnTaskBadge({ count, total, label }: { count: number; total: number; label: string }) {
   const circumference = 2 * Math.PI * 5;
   const ratio = total === 0 ? 0 : Math.min(count / total, 1);
   const dashOffset = circumference * (1 - ratio);
 
   return (
-    <Txt
-      as="span"
-      variant="meta"
-      tone="muted"
+    <Badge
+      size="sm"
+      shape="pill"
+      numeric
       aria-label={`${count} of ${total} visible board tasks in ${label}`}
       title={`${count} of ${total} visible board tasks`}
-      className="flex h-6 min-w-12 shrink-0 items-center justify-center gap-1.5 rounded-full bg-fill px-2 tabular-nums"
+      icon={
+        // Starts at 12 o'clock: the ring is drawn from the right, so it turns a quarter back.
+        <svg viewBox="0 0 14 14" className="-rotate-90" aria-hidden>
+          <circle cx="7" cy="7" r="5" fill="none" strokeWidth="2" className="stroke-border" />
+          <circle
+            cx="7"
+            cy="7"
+            r="5"
+            fill="none"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            className="stroke-foreground transition-[stroke-dashoffset] motion-reduce:transition-none"
+          />
+        </svg>
+      }
     >
-      <svg viewBox="0 0 14 14" className="size-3.5 -rotate-90" aria-hidden>
-        <circle cx="7" cy="7" r="5" fill="none" strokeWidth="2" className="stroke-border" />
-        <circle
-          cx="7"
-          cy="7"
-          r="5"
-          fill="none"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={dashOffset}
-          className="stroke-foreground transition-[stroke-dashoffset] motion-reduce:transition-none"
-        />
-      </svg>
       <span aria-hidden>{count}</span>
-    </Txt>
+    </Badge>
   );
 }
 
@@ -50,8 +53,7 @@ export function BoardColumnHeader({
   stage,
   label,
   taskCount,
-  totalTaskCount,
-  loading,
+  badge,
   collapsed,
   hovered,
   headerAction,
@@ -60,10 +62,9 @@ export function BoardColumnHeader({
   stage: BoardStageId;
   label: string;
   taskCount: number;
-  totalTaskCount: number;
   phaseKind?: BoardPhaseKind;
-  /** While loading, the task badge is hidden so a false "0/0" never flashes. */
-  loading: boolean;
+  /** Beside the label of an open column: `BoardColumnTaskBadge`, or a skeleton while the cards load. */
+  badge?: React.ReactNode;
   collapsed: boolean;
   /** The pointer is over this column, header or cards; reveals `headerAction`. */
   hovered: boolean;
@@ -79,18 +80,16 @@ export function BoardColumnHeader({
         data-collapsed
         className={cn(columnWidthClass(true), 'group/column relative flex min-h-8 items-center justify-center')}
       >
-        <Txt as="span" variant="meta" tone="muted" aria-hidden className="flex h-8 items-center tabular-nums">
+        <Txt as="span" variant="meta" tone="muted" aria-hidden numeric>
           {taskCount}
         </Txt>
         <div className="absolute top-full left-1/2 flex -translate-x-1/2 flex-col items-center gap-2 py-1">
-          <Txt
-            tone="muted"
-            as="h2"
-            variant="label"
-            className="pointer-events-none m-0 whitespace-nowrap [writing-mode:vertical-rl]"
-          >
-            {label}
-          </Txt>
+          {/* The collapsed column reads its name top to bottom; the wrapper turns the line, the Txt keeps its role. */}
+          <div className="pointer-events-none [writing-mode:vertical-rl]">
+            <Txt tone="muted" as="h2" variant="label" wrap="nowrap" className="m-0">
+              {label}
+            </Txt>
+          </div>
           {headerExtras}
           {headerAction}
         </div>
@@ -105,11 +104,10 @@ export function BoardColumnHeader({
     >
       <div className="flex h-8 min-w-0 items-center gap-2">
         <BoardStageIcon stage={stage} kind={phaseKind} />
-        <Txt tone="muted" as="h2" variant="label" className="m-0 truncate">
+        <Txt tone="muted" as="h2" variant="label" truncate className="m-0">
           {label}
         </Txt>
-        {loading && <Skeleton className="h-6 w-12 shrink-0 rounded-full" />}
-        {!loading && totalTaskCount > 0 && <ColumnTaskBadge count={taskCount} total={totalTaskCount} label={label} />}
+        {badge}
       </div>
       {headerExtras && <div className="flex h-8 shrink-0 items-center gap-1">{headerExtras}</div>}
     </div>
@@ -151,7 +149,7 @@ export function BoardColumn({
       {...dropZone.dropZoneProps}
     >
       {!collapsed && <div className="mb-1 h-4 shrink-0">{action}</div>}
-      <div className="flex min-h-16 flex-1 flex-col gap-2.5 pb-2">{collapsed ? null : children}</div>
+      <div className="flex min-h-16 flex-1 flex-col gap-3 pb-2">{collapsed ? null : children}</div>
     </section>
   );
 }

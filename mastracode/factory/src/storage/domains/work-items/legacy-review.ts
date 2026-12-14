@@ -1,7 +1,7 @@
 import type { CollectionCursor, CollectionWhere, FactoryStorageOps } from '@mastra/core/storage';
 
 import type { WorkItemDbRow, WorkItemStageEntry } from './base.js';
-import { FACTORY_BOARD_ITEMS_SCHEMA, WORK_ITEMS_SCHEMA } from './work-item-schema.js';
+import { FACTORY_BOARD_ITEMS_SCHEMA, isOriginSource, WORK_ITEMS_SCHEMA } from './work-item-schema.js';
 
 /**
  * The retired built-in Review board. New projects never get it. A project keeps it while it
@@ -167,7 +167,7 @@ function workStageHistory(history: readonly WorkItemStageEntry[] | null | undefi
 export function readLegacyReviewRow<
   Row extends Pick<WorkItemDbRow, 'board' | 'stages' | 'stage_history' | 'work_item_sources'>,
 >(row: Row, reviewInUse = false): Row {
-  if (!isLegacyReviewPlacement(row.board, row.work_item_sources?.[0]?.source_type)) return row;
+  if (!isLegacyReviewPlacement(row.board, row.work_item_sources?.find(isOriginSource)?.source_type)) return row;
   if (reviewInUse && row.board === LEGACY_REVIEW_BOARD) return row;
   return { ...row, board: 'work', stages: workStages(row.stages), stage_history: workStageHistory(row.stage_history) };
 }

@@ -62,8 +62,8 @@ describe('defineBoard phase fields', () => {
       });
       expect(board.allowsTransition('backlog', 'build')).toBe(true);
       expect(board.allowsTransition('backlog', 'done')).toBe(false);
-      expect(board.roleForPhase('build')).toBe('review');
-      expect(board.phaseForRole('review')).toBe('build');
+      expect(board.contextForPhase('build')).toBe('review');
+      expect(board.phaseForContext('review')).toBe('build');
     }
     expect(current.transitions).toEqual(legacy.transitions);
     expect(legacy.phases.backlog.next).toBe('build');
@@ -82,7 +82,7 @@ describe('defineBoard phase fields', () => {
     expect(copy.phases['pr-review']).toMatchObject({
       kind: 'working',
       runner: { context: 'review' },
-      tools: ['factory_record_review_verdict', 'factory_review_source'],
+      outcomes: workBoard.phases['pr-review'].outcomes,
     });
     expect(copy.phases['pr-review']).toMatchObject({ role: 'review' });
   });
@@ -120,7 +120,7 @@ describe('defineBoard phase fields', () => {
       });
     expect(() => build({ outcomes: [{ key: 'back', label: 'Back', to: 'backlog' }] })).toThrow(
       new BoardDefinitionError(
-        'Phase "build" outcome "back" goes to "backlog", which is not one of its nextPhases (done).',
+        'Phase "build" outcome "back" goes to "backlog", which is neither the phase itself nor one of its nextPhases (done).',
       ),
     );
     expect(() =>
@@ -158,7 +158,7 @@ describe('defineBoard phase fields', () => {
       backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['build'] },
       build: { name: 'Build', kind: 'working' },
     });
-    expect(board.roleForPhase('build')).toBe('work');
+    expect(board.contextForPhase('build')).toBe('work');
     expect(() =>
       release({
         backlog: { name: 'Backlog', kind: 'resting' },
@@ -199,6 +199,44 @@ describe('defineBoard phase fields', () => {
     expect(board.phases.triage.runner?.agentId).toBe('support-agent');
     expect(board.phases.audit.runner?.agentId).toBe('3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f');
     expect(board.phases.build.runner?.agentId).toBe('code-agent');
+  });
+
+  it('lets a phase name the pack or the model its runs route on, and keeps a phase without one unnamed', () => {
+    const pack = { kind: 'pack', packId: '5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11' } as const;
+    const model = { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'high' } as const;
+    const board = release({
+      backlog: { name: 'Backlog', kind: 'resting' },
+      triage: { name: 'Triage', kind: 'working', runner: { model: pack } },
+      review: { name: 'Review', kind: 'working', runner: { model } },
+      build: { name: 'Build', kind: 'working', runner: { skill: 'ship' } },
+    });
+
+    expect(board.phases.triage.runner?.model).toEqual(pack);
+    expect(board.phases.review.runner?.model).toEqual(model);
+    expect(board.phases.build.runner).not.toHaveProperty('model');
+  });
+
+  it('refuses a runner.model no session could run on', () => {
+    for (const model of [
+      { kind: 'pack', packId: 'two words' },
+      { kind: 'pack', packId: 'x'.repeat(65) },
+      { kind: 'model', modelId: 'flash', thinkingLevel: 'low' },
+      { kind: 'model', modelId: 'deepseek/deepseek-flash' },
+      { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'loud' },
+      { kind: 'pack', packId: 'cheap', modelId: 'deepseek/deepseek-flash' },
+      'cheap',
+    ]) {
+      expect(() =>
+        release({
+          backlog: { name: 'Backlog', kind: 'resting' },
+          build: { name: 'Build', kind: 'working', runner: { model } as never },
+        }),
+      ).toThrow(
+        new BoardDefinitionError(
+          `Phase "build" runner.model must be { kind: 'pack', packId } or { kind: 'model', modelId: 'provider/model', thinkingLevel }.`,
+        ),
+      );
+    }
   });
 
   it('keeps working-phase fields off resting and terminal phases', () => {
@@ -276,6 +314,7 @@ describe('defineBoard phase fields', () => {
       },
       done: { name: 'Done', kind: 'terminal' },
     });
+    // With no approved named, nothing is picked for it: the call names its outcome, or the session reports one.
     expect(board.phases.planning.exitTool).toEqual({
       id: 'submit_plan',
       autoApprove: true,
@@ -344,39 +383,30 @@ describe('defineBoard phase fields', () => {
         },
         building: { name: 'Building', kind: 'working', nextPhases: ['backlog'] },
       }),
-    ).toThrow('Phase "planning" exitTool must be a tool name or { id, autoApprove, autoApproveWhen }.');
+    ).toThrow(
+      'Phase "planning" exitTool must be a tool name or { id, autoApprove, autoApproveWhen, approved, refused }.',
+    );
   });
 
-  it('lets a working phase grant Factory tools, and only Factory phase tools', () => {
+  it('lets an outcome keep the card in its own phase, and moves nowhere new for it', () => {
     const board = release({
       backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['check'] },
       check: {
         name: 'Check',
         kind: 'working',
         runner: { context: 'review' },
-        tools: ['factory_record_review_verdict', 'factory_record_review_verdict'],
         nextPhases: ['backlog'],
+        outcomes: [
+          { key: 'approve', label: 'Approved', to: 'check' },
+          { key: 'request-changes', label: 'Changes requested', to: 'backlog' },
+        ],
       },
     });
-    expect(board.phases.check).toMatchObject({ tools: ['factory_record_review_verdict'] });
-
-    expect(() =>
-      release({
-        backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['check'] },
-        check: { name: 'Check', kind: 'working', tools: ['shell' as never], nextPhases: ['backlog'] },
-      }),
-    ).toThrow('shell is not a Factory phase tool');
-    expect(() =>
-      release({
-        backlog: {
-          name: 'Backlog',
-          kind: 'resting',
-          tools: ['factory_review_source'] as never,
-          nextPhases: ['check'],
-        },
-        check: { name: 'Check', kind: 'working', nextPhases: ['backlog'] },
-      }),
-    ).toThrow('cannot declare tools');
+    expect(board.phases.check.outcomes).toEqual([
+      { key: 'approve', label: 'Approved', to: 'check' },
+      { key: 'request-changes', label: 'Changes requested', to: 'backlog' },
+    ]);
+    expect(board.phases.check.nextPhases).toEqual(['backlog']);
   });
 
   it('lets a runner pursue its work as a goal, carried on the run it starts', async () => {

@@ -19,6 +19,10 @@ export interface Conversation {
   steps: Array<{ id: string; endTime: Date; message: AssistantMessage }>;
   /** Tool results as the model was given them, keyed by toolCallId. */
   toolResults: Map<unknown, string>;
+  /** Tool calls whose result came from `toModelOutput`, which a later raw result does not replace. */
+  mappedToolCalls: Set<unknown>;
+  /** MODEL_STEPs whose answer a processor rejected, so their calls are not replayed. */
+  rejectedSteps: Set<string | undefined>;
   /** Usage of the calls that ended so far; absent until one has. */
   counted?: LangSmithUsageMetrics;
   /** Set when the generation ends. It is then counted for whatever its calls were not. */

@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import { useMetricsLayout } from '../../hooks/use-metrics-layout';
+import { metricsLayout } from '../../lib/aggregate-gates';
 import { aggregateCapabilities, olderServerCapabilities, traceAggregateCapabilities } from './fixtures/trace-aggregate';
 import { CAPABILITIES_API, renderInMetrics, serveCapabilities } from './metrics-msw';
 import { server } from '@/test/msw-server';
 
+/** The page's host: it loads the capabilities and picks the layout once they settle. */
 function LayoutProbe() {
-  return <span>{`layout: ${useMetricsLayout()}`}</span>;
+  const capabilities = useObservabilityCapabilities();
+  if (capabilities.isPending) return <span>layout: loading</span>;
+  return <span>{`layout: ${metricsLayout(capabilities.data)}`}</span>;
 }
 
 describe('Metrics page layout', () => {

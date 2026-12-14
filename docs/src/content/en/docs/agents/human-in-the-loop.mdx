@@ -41,6 +41,7 @@ const deleteTool = createTool({
 const agent = new Agent({
   id: 'my-agent',
   name: 'My Agent',
+  instructions: 'You help users manage records.',
   model: '__GATEWAY_OPENAI_MODEL_LUNA__',
   tools: { deleteTool },
 })
@@ -192,6 +193,7 @@ const approvedFingerprints = new Set<string>()
 export const approvalBoundAgent = new Agent({
   id: 'approval-bound-agent',
   name: 'Approval Bound Agent',
+  instructions: 'You help users with refunds and record deletions.',
   model: '__GATEWAY_OPENAI_MODEL__',
   tools: { issueRefundTool, deleteRecordTool },
   hooks: {
@@ -252,6 +254,7 @@ The stream emits a `tool-call-suspended` chunk with a custom payload defined by 
 ```typescript
 const weatherTool = createTool({
   id: 'get-weather',
+  description: 'Gets the current weather for a location',
   inputSchema: z.object({
     location: z.string().optional(),
   }),
@@ -375,6 +378,19 @@ const handleApproval = async () => {
   process.stdout.write('\n')
 }
 ```
+
+:::warning
+
+`requireApproval` gates tool calls the agent makes. It isn't an access control. Direct execution skips it: calling `execute()`, `POST /tools/:toolId/execute`, `POST /agents/:agentId/tools/:toolId/execute`, the Client SDK's `execute()` and `executeTool()`, Studio's tool runner, and the [built-in MCP server](/docs/server/mcp) all run the tool immediately for any caller with the route's permission.
+
+To restrict who can run a sensitive tool, use [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga), and cover both HTTP routes:
+
+- With RBAC, `POST /tools/:toolId/execute` requires `tools:execute` and `POST /agents/:agentId/tools/:toolId/execute` requires `agents:execute`. Denying `tools:execute` alone doesn't block the agent route.
+- With the default FGA mapping, both routes check `tools:execute` on a `tool` resource. The global route uses the `:toolId` path value as the resource ID, and that value can be the tool's `id` or the key it's registered under in `tools`, so cover both names. The agent route uses `agentId:toolId`, where `agentId` can likewise be the agent's `id` or its registration key, so cover both. Because the agent route joins the two names with `:`, a global tool registered as `support:refund` gets the same resource ID as the `refund` tool on the `support` agent, so avoid `:` in agent and tool names. If your provider's [`resolveRouteFGA()`](/docs/auth/fga#route-policy-coverage) returns config for these routes, that config replaces the default mapping.
+
+Use `server.mcp.exclude` to hide it from the built-in MCP server. This doesn't affect the HTTP routes.
+
+:::
 
 ### Approval using `suspend()`
 
@@ -556,7 +572,7 @@ For automatic tool resumption to work:
 | Manual (`resumeStream()`) | Programmatic control, webhooks, button clicks, external triggers |
 | Automatic (`autoResumeSuspendedTools`) | Conversational flows where users provide resume data in natural language |
 
-Both approaches work with the same tool definitions. Automatic resumption triggers only when suspended tools exist in the message history and the user sends a new message on the same thread.
+Both approaches work with the same tool definitions. Automatic resumption triggers only when suspended tools exist in the message history and the user sends a new message on the same thread. A message sent with `sendMessage()` or queued with `queueMessage()` while the tool is suspended starts that turn. A tool waiting for approval keeps both waiting until it's approved or declined.
 
 ## Resuming after a restart
 
@@ -690,6 +706,7 @@ const dataAgent = new Agent({
   id: 'data-agent',
   name: 'Data Agent',
   description: 'Handles database queries and user data retrieval',
+  instructions: 'You look up users in the database.',
   model: '__GATEWAY_OPENAI_MODEL_LUNA__',
   tools: { findUserTool },
 })
@@ -706,32 +723,34 @@ const supervisorAgent = new Agent({
 
 const stream = await supervisorAgent.stream('Find user with ID 12345')
 
-for await (const chunk of stream.fullStream) {
-  // highlight-next-line
-  if (chunk.type === 'tool-call-approval') {
-    console.log('Tool requires approval:', chunk.payload.toolName)
-    console.log('Arguments:', chunk.payload.args)
-
-    // Approve the tool call
-    // highlight-start
-    const resumeStream = await supervisorAgent.approveToolCall({
-      runId: stream.runId,
-      toolCallId: chunk.payload.toolCallId,
-    })
-    //highlight-end
-
-    for await (const resumeChunk of resumeStream.textStream) {
-      process.stdout.write(resumeChunk)
+async function consumeSupervisorStream(currentStream: typeof stream) {
+  for await (const chunk of currentStream.fullStream) {
+    if (chunk.type === 'text-delta') {
+      process.stdout.write(chunk.payload.text)
     }
 
-    // To decline instead, use:
-    const declineStream = await supervisorAgent.declineToolCall({
-      runId: stream.runId,
-      toolCallId: chunk.payload.toolCallId,
-    })
+    // highlight-next-line
+    if (chunk.type === 'tool-call-approval') {
+      console.log('Tool requires approval:', chunk.payload.toolName)
+      console.log('Arguments:', chunk.payload.args)
+
+      // Approve the tool call. To decline instead, call supervisorAgent.declineToolCall() with the same arguments.
+      // highlight-start
+      const resumeStream = await supervisorAgent.approveToolCall({
+        runId: currentStream.runId,
+        toolCallId: chunk.payload.toolCallId,
+      })
+      // highlight-end
+
+      await consumeSupervisorStream(resumeStream)
+    }
   }
 }
+
+await consumeSupervisorStream(stream)
 ```
+
+Read the resumed stream's `fullStream`, not `textStream`. The resumed run can pause again for another approval, and `textStream` only carries text, so a loop over it never sees the next `tool-call-approval` chunk and the run stays suspended.
 
 ### Use `suspend()` in supervisor agents
 
@@ -770,22 +789,37 @@ const conditionalTool = createTool({
 
 ```typescript
 // When using this tool through a subagent in supervisor agents
-for await (const chunk of stream.fullStream) {
-  if (chunk.type === 'tool-call-suspended') {
-    console.log('Tool suspended:', chunk.payload.suspendPayload.message)
+async function consumeSupervisorStream(currentStream: typeof stream) {
+  for await (const chunk of currentStream.fullStream) {
+    if (chunk.type === 'text-delta') {
+      process.stdout.write(chunk.payload.text)
+    }
 
-    // Resume with confirmation
-    const resumeStream = await supervisorAgent.resumeStream(
-      { confirmed: true },
-      { runId: stream.runId },
-    )
+    if (chunk.type === 'tool-call-suspended') {
+      console.log('Tool suspended:', chunk.payload.suspendPayload.message)
 
-    for await (const resumeChunk of resumeStream.textStream) {
-      process.stdout.write(resumeChunk)
+      // Resume with confirmation
+      const resumeStream = await supervisorAgent.resumeStream(
+        { confirmed: true },
+        { runId: currentStream.runId },
+      )
+      await consumeSupervisorStream(resumeStream)
+    }
+
+    if (chunk.type === 'tool-call-approval') {
+      const resumeStream = await supervisorAgent.approveToolCall({
+        runId: currentStream.runId,
+        toolCallId: chunk.payload.toolCallId,
+      })
+      await consumeSupervisorStream(resumeStream)
     }
   }
 }
+
+await consumeSupervisorStream(stream)
 ```
+
+The function calls itself on each resumed stream, so a later suspension or approval in the same run is handled too.
 
 ### Supervisor approval with `generate()`
 

@@ -124,6 +124,58 @@ describe('ChatModelsProvider', () => {
     expect(screen.getByText('openai/gpt-5')).toBeVisible();
   });
 
+  it("shows the single model the session's board phase runs on, not the session's own", async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/factory-1`, () =>
+        HttpResponse.json({ project: { id: 'factory-1', modelScope: 'factory', modelPacks: [] } }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
+        HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/models`, () =>
+        HttpResponse.json({
+          models: [],
+          modelScope: 'factory',
+          modelPacks: [packOf('Opus', 'anthropic/claude-opus-4-1')],
+          defaultModelPackId: 'Opus',
+          modelSelection: { kind: 'model', modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' },
+        }),
+      ),
+    );
+
+    renderWithProviders(
+      <ChatSessionContext.Provider
+        value={{
+          ...draftSession,
+          resourceId: 'session-1',
+          sessionThreadId: 'thread-1',
+          resourceReady: true,
+          kind: 'factory',
+          draftSessionId: undefined,
+        }}
+      >
+        <ChatConnectionContext.Provider
+          value={{
+            status: 'ready',
+            state: {
+              controllerId: AGENT_CONTROLLER_ID,
+              sessionId: 'session-1',
+              resourceId: 'session-1',
+              modeId: 'build',
+              modelId: 'openai/gpt-5',
+            },
+          }}
+        >
+          <ChatModelsProvider>
+            <ActiveModelProbe />
+          </ChatModelsProvider>
+        </ChatConnectionContext.Provider>
+      </ChatSessionContext.Provider>,
+    );
+
+    expect(await screen.findByText('openai/gpt-5-mini')).toBeVisible();
+  });
+
   it("starts a new chat on the personal default pack's first model ahead of the Factory's", async () => {
     server.use(
       http.get(`${TEST_BASE_URL}/web/factory/projects/factory-1`, () =>

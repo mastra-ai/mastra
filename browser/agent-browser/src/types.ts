@@ -6,6 +6,19 @@ import type { BrowserToolName } from './tools/constants';
  */
 export interface AgentBrowserConfigExtensions {
   /**
+   * Extra Chromium launch arguments, passed through when AgentBrowser launches
+   * a local Chromium (`shared` and `thread` scopes).
+   *
+   * Ignored when connecting to an existing browser over `cdpUrl`.
+   * Treat these as trusted application configuration, not model or request input.
+   *
+   * @example
+   * ```ts
+   * new AgentBrowser({ args: ['--lang=en-US'] })
+   * ```
+   */
+  args?: string[];
+  /**
    * Headers passed to chromium.connectOverCDP when using `cdpUrl`.
    * Required for providers like Cloudflare Browser Rendering (Authorization bearer token).
    * Distinct from page `extraHTTPHeaders` / navigation headers.

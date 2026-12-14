@@ -1,4 +1,5 @@
 export {
+  mastraGatewayCreditsQueryOptions,
   providersQueryOptions,
   useCancelProviderOAuth,
   useCompleteProviderOAuth,
@@ -6,6 +7,7 @@ export {
   useMastraGatewayCreditsQuery,
   useOrgKeyAdminQuery,
   usePollProviderOAuth,
+  useProviderCredentialActions,
   useProvidersQuery,
   useRemoveProviderKey,
   useSaveProviderKey,

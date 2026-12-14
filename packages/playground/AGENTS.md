@@ -3,8 +3,9 @@ Scripts: `pnpm --filter ./packages/playground <script>` — `build`, `test`, `te
 
 Required skills: `react-best-practices` for ANY React code; `playground-msw-tests` for any test.
 
-Pages are call sites: call the data hooks exported by playground-ui and pass data plus callbacks
-(`onCreate`, `onEdit`, …) into its compound domain components, which never fetch (see its AGENTS.md).
+Pages are hosts: call data hooks from `@mastra/react/hooks/<domain>` (never from playground-ui) and
+pass data plus callbacks (`onCreate`, `onEdit`, …) into playground-ui's compound domain components,
+which never fetch (rule `structure-domain-components-no-fetch` in `react-best-practices`).
 
 Primary tests: Vitest + MSW + typed @mastra/client-js fixtures, above Playwright. Drive the real
 stack, mock only the network; never `vi.mock` our own hooks, services, or auth gating. TDD: RED → GREEN → REFACTOR.

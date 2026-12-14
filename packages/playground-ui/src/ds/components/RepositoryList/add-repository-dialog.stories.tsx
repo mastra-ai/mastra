@@ -65,7 +65,7 @@ function Demo({ accounts = ACCOUNTS, accountKey: initialAccountKey, ...props }: 
 }
 
 const meta = {
-  title: 'Composite/AddRepositoryDialog',
+  title: 'Design System/Composite/AddRepositoryDialog',
   component: Demo,
   parameters: { layout: 'centered' },
 } satisfies Meta<typeof Demo>;

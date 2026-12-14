@@ -50,6 +50,22 @@
       "enabled": false
     },
     {
+      "description": "npm aliases that name a version line (ai-v5, zod-v3, @ai-sdk/openai-v6, typescript-classic, ...) are pinned to that major on purpose, so tests and compatibility code run against it. Never move them to another major. @vitest/coverage-v8 is a real package name, not an alias.",
+      "matchDepNames": ["/-v\\d+(_\\d+)?$/", "typescript-classic", "e2b>undici8", "!@vitest/coverage-v8"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "@a2a-js/sdk-v0_3 is the 0.3 line of @a2a-js/sdk. Renovate reads 0.3 to 0.4 as a minor update, so the major rule above does not hold it.",
+      "matchDepNames": ["@a2a-js/sdk-v0_3"],
+      "allowedVersions": "<0.4.0"
+    },
+    {
+      "description": "zod-from-json-schema-v3 is the zod-from-json-schema release kept for Zod 3. It is on 0.0.x, where Renovate reads every newer release as a minor or patch update, so the major rule above does not hold it. Keep it at its current version.",
+      "matchDepNames": ["zod-from-json-schema-v3"],
+      "enabled": false
+    },
+    {
       "description": "The zod-v3 aliases and the client-js zod-v3 fixture exist to test real Zod 3. Zod 3.x has no fix for GHSA-mrhx-c7xc-m3w5, so security updates must not move them to Zod 4 (see #28075)",
       "matchDepNames": ["zod-v3", "client-js-e2e-tests-zod-v3>zod"],
       "allowedVersions": "<4"
@@ -118,13 +134,31 @@
       "allowedVersions": "<8"
     },
     {
+      "description": "Overrides hold a transitive dependency on a fixed release line, usually to pick up a security fix (`uuid@<11.1.1`, `brace-expansion@>=1.0.0 <1.1.21`). A major update would move the override off the line it was written for, so never propose one.",
+      "matchDepTypes": ["pnpm-workspace.overrides", "pnpm.overrides", "overrides", "resolutions"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "groupName": "Overrides",
+      "commitMessageTopic": "overrides",
+      "description": "One PR for minor and patch updates to the remaining overrides (plain pins and parent>child pins) in every pnpm-workspace.yaml and package.json, including the standalone e2e and integration-test projects. This rule sits above the package-family groups so that an override a family group also matches (Hono, MCP, Schema, ...) goes in that family PR.",
+      "matchDepTypes": ["pnpm-workspace.overrides", "pnpm.overrides", "overrides", "resolutions"],
+      "matchUpdateTypes": ["minor", "patch"]
+    },
+    {
+      "description": "Overrides keyed by a version range (`uuid@<11.1.1`, `brace-expansion@>=1.0.0 <1.1.21`) are security floors: they lift a transitive dependency out of a vulnerable range. The floor stays correct until a new advisory lands, so a newer release is no reason to change it. Leave them alone; a new advisory gets a new floor by hand.",
+      "matchDepTypes": ["pnpm-workspace.overrides", "pnpm.overrides", "overrides", "resolutions"],
+      "matchDepNames": ["/.@(<=|>=|<|>|=|\\^|~)\\s*\\d/"],
+      "enabled": false
+    },
+    {
       "groupName": "AI provider SDKs",
       "commitMessageTopic": "AI provider SDKs",
       "matchFileNames": ["+(package.json)", "**/package.json", "!./examples/**", "!./docs/**"],
       "matchPackageNames": [
         "@arcadeai/arcadejs",
         "@deepgram/sdk",
-        "@google/genai",
         "@mendable/firecrawl-js",
         "@openrouter/ai-sdk-provider",
         "@openrouter/ai-sdk-provider-v5",
@@ -187,7 +221,6 @@
     },
     {
       "groupName": "Hono",
-      "matchSourceUrls": ["https://github.com/honojs/hono"],
       "matchPackageNames": ["@hono/*", "hono"]
     },
     {
@@ -442,10 +475,17 @@
     {
       "groupName": "MCP",
       "commitMessageTopic": "MCP",
-      "matchFileNames": ["+(package.json)", "**/package.json", "pnpm-workspace.yaml"],
+      "matchFileNames": ["+(package.json)", "**/package.json", "pnpm-workspace.yaml", "**/pnpm-workspace.yaml"],
       "matchPackageNames": ["@modelcontextprotocol/*"],
       "matchUpdateTypes": ["minor", "patch"],
-      "matchDepTypes": ["dependencies", "devDependencies", "pnpm.catalog.default", "pnpm-workspace.overrides"]
+      "matchDepTypes": [
+        "dependencies",
+        "devDependencies",
+        "pnpm.catalog.default",
+        "pnpm-workspace.overrides",
+        "pnpm.overrides",
+        "overrides"
+      ]
     },
     {
       "description": "Disable @opencode-ai/plugin updates. Newer plugin versions pull effect@4.0.0-beta.83, which pnpm rejects as a trust downgrade under trustPolicy: no-downgrade. The plugin is exact-pinned to 1.14.48 (effect@4.0.0-beta.59) until upstream publishes a version that does not trigger ERR_PNPM_TRUST_DOWNGRADE.",
@@ -535,6 +575,82 @@
         "files-sdk",
         "modal",
         "@vercel/sandbox"
+      ],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchDepTypes": ["dependencies", "devDependencies", "pnpm.catalog.default", "pnpm-workspace.overrides"]
+    },
+    {
+      "groupName": "LiveKit",
+      "commitMessageTopic": "LiveKit",
+      "matchFileNames": ["+(package.json)", "**/package.json", "pnpm-workspace.yaml"],
+      "matchPackageNames": ["@livekit/*", "livekit-client", "livekit-server-sdk"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchDepTypes": ["dependencies", "devDependencies", "pnpm.catalog.default", "pnpm-workspace.overrides"]
+    },
+    {
+      "groupName": "Test tooling",
+      "commitMessageTopic": "Test tooling",
+      "matchFileNames": ["+(package.json)", "**/package.json", "pnpm-workspace.yaml"],
+      "matchPackageNames": [
+        "@testing-library/*",
+        "@types/jsdom",
+        "@types/supertest",
+        "fake-indexeddb",
+        "jsdom",
+        "msw",
+        "supertest"
+      ],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchDepTypes": ["dependencies", "devDependencies", "pnpm.catalog.default", "pnpm-workspace.overrides"]
+    },
+    {
+      "groupName": "Server frameworks",
+      "commitMessageTopic": "Server frameworks",
+      "matchFileNames": ["+(package.json)", "**/package.json", "pnpm-workspace.yaml"],
+      "matchPackageNames": [
+        "@elysiajs/*",
+        "@fastify/*",
+        "@koa/*",
+        "@types/koa",
+        "@types/koa-bodyparser",
+        "elysia",
+        "fastify",
+        "fastify-plugin",
+        "fastify-type-provider-zod",
+        "koa",
+        "koa-bodyparser"
+      ],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchDepTypes": ["dependencies", "devDependencies", "pnpm.catalog.default", "pnpm-workspace.overrides"]
+    },
+    {
+      "groupName": "JSON Render",
+      "commitMessageTopic": "JSON Render",
+      "matchFileNames": ["+(package.json)", "**/package.json", "pnpm-workspace.yaml"],
+      "matchPackageNames": ["@json-render/*"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchDepTypes": ["dependencies", "devDependencies", "pnpm.catalog.default", "pnpm-workspace.overrides"]
+    },
+    {
+      "groupName": "Clack",
+      "commitMessageTopic": "Clack",
+      "matchFileNames": ["+(package.json)", "**/package.json", "pnpm-workspace.yaml"],
+      "matchPackageNames": ["@clack/*"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchDepTypes": ["dependencies", "devDependencies", "pnpm.catalog.default", "pnpm-workspace.overrides"]
+    },
+    {
+      "groupName": "React UI libraries",
+      "commitMessageTopic": "React UI libraries",
+      "matchFileNames": ["+(package.json)", "**/package.json", "pnpm-workspace.yaml"],
+      "matchPackageNames": [
+        "@tanstack/*",
+        "@xyflow/react",
+        "react-day-picker",
+        "react-grab",
+        "react-markdown",
+        "react-resizable-panels",
+        "react-router"
       ],
       "matchUpdateTypes": ["minor", "patch"],
       "matchDepTypes": ["dependencies", "devDependencies", "pnpm.catalog.default", "pnpm-workspace.overrides"]

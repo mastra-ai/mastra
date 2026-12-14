@@ -1462,6 +1462,7 @@ describe('Agent signals: drain and lease handoff', () => {
             expect.objectContaining({
               type: 'signal-enqueued',
               runId: ownerRunId,
+              queued: true,
               signal: expect.objectContaining({ id: queued.signal.id }),
             }),
           );

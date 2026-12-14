@@ -9,7 +9,7 @@ packages:
 
 `CachingPubSub` wraps any [`PubSub`](/reference/pubsub/base) implementation and adds event caching and replay. It records published events per topic in a cache, so a subscriber that connects late or reconnects after a disconnect can replay the events it missed before continuing with live events.
 
-Use it to build resumable streams on top of a transport that doesn't keep history, such as [`EventEmitterPubSub`](/reference/pubsub/event-emitter). Transports that already persist events, such as [`RedisStreamsPubSub`](/reference/pubsub/redis-streams), don't need this wrapper.
+Mastra already wraps agent run streams in `CachingPubSub` with the server cache of the `Mastra` instance. Use it yourself to add replay to other topics. Over a transport that reaches other processes, such as [`RedisStreamsPubSub`](/reference/pubsub/redis-streams), pass a cache that every process shares: each process otherwise records only the events it published itself.
 
 `CachingPubSub` is transparent to batching: `subscribe()` forwards `options.batch` to the inner pub/sub, and `supportsNativeBatching` mirrors the inner's value. Wrapping an inner that doesn't support batching results in unbatched delivery even when `options.batch` is passed.
 
@@ -30,7 +30,7 @@ export const mastra = new Mastra({
 })
 ```
 
-The `withCaching` helper returns the same instance and reads better when wrapping inline:
+The `withCaching` helper creates and returns a new `CachingPubSub` that wraps the pub/sub you pass, and reads better when wrapping inline:
 
 ```typescript
 import { withCaching, EventEmitterPubSub } from '@mastra/core/events'

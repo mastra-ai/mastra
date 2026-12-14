@@ -1,4 +1,6 @@
 import type { ToolsInput } from '@mastra/core/agent';
+import { resolveWaitUntil } from '@mastra/core/channels';
+import type { WaitUntilFn } from '@mastra/core/channels';
 import type { Mastra } from '@mastra/core/mastra';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { InMemoryTaskStore } from '@mastra/server/a2a/store';
@@ -169,6 +171,22 @@ function cloneRequest(request: Request): Request {
 }
 
 export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context> {
+  private readonly waitUntil?: WaitUntilFn;
+
+  constructor({
+    waitUntil,
+    ...options
+  }: ConstructorParameters<typeof MastraServerBase<HonoApp, HonoRequest, Context>>[0] & {
+    /**
+     * Platform `waitUntil` for runtimes that do not expose it on the request context (Vercel).
+     * When omitted, it is resolved per request from Cloudflare's execution context or Netlify's context.
+     */
+    waitUntil?: WaitUntilFn;
+  }) {
+    super(options);
+    this.waitUntil = waitUntil;
+  }
+
   createContextMiddleware(): MiddlewareHandler {
     return async (c, next) => {
       // Preserve a pristine clone of the request before user middleware runs.
@@ -685,6 +703,7 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
           registeredTools: c.get('registeredTools'),
           taskStore: c.get('taskStore'),
           abortSignal: c.get('abortSignal'),
+          waitUntil: this.waitUntil ?? resolveWaitUntil(c),
           routePrefix: prefix,
           request: c.req.raw, // Standard Request object with headers/cookies
         };

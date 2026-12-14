@@ -10,6 +10,7 @@ import { IconFileArrowRightOut } from '@/ds/icons/central/IconFileArrowRightOut'
 import { IconFloppyDisk1 } from '@/ds/icons/central/IconFloppyDisk1';
 import { IconGauge } from '@/ds/icons/central/IconGauge';
 import { IconReceiptBill } from '@/ds/icons/central/IconReceiptBill';
+import { Icon } from '@/ds/icons/Icon';
 import { cn } from '@/utils/cn';
 import { formatTimestampPrecise } from '@/utils/date-format';
 
@@ -24,10 +25,14 @@ function isCodeBasedScorer(score?: ClientScoreRowData): boolean {
 function buildDialogTitle(sectionTitle: string, icon: React.ReactNode, score: ClientScoreRowData) {
   return (
     <>
-      <Txt as="span" variant="eyebrow" tone="faint" className="flex items-center gap-1.5 [&>svg]:size-icon-sm">
-        {icon}
-        {sectionTitle}
-      </Txt>
+      <span className="flex items-center gap-1.5">
+        <Icon size="sm" tone="faint">
+          {icon}
+        </Icon>
+        <Txt as="span" variant="eyebrow" tone="faint">
+          {sectionTitle}
+        </Txt>
+      </span>
       <span>
         › Score <b className="text-muted-foreground">#{score.id}</b>
       </span>
@@ -160,7 +165,7 @@ export function ScoreDataPanelView({
                     as="b"
                     variant="body"
                     tone="muted"
-                    className="tabular-nums"
+                    numeric
                   >{`${score.score == null || Number.isNaN(score.score) ? 'n/a' : score.score}`}</Txt>
                 </div>
                 <Txt as="p" variant="body-sm" className="mt-2">

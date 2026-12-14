@@ -69,7 +69,8 @@ export function TimelineTrack({
 
             key={`day-${snapshot.snapshotId}`}
             aria-hidden="true"
-            className="absolute top-7 -translate-x-1/2 tabular-nums"
+            numeric
+            className="absolute top-7 -translate-x-1/2"
             style={{ left: `${positions[index]}%` }}
           >
             {dayLabels[index]}
@@ -116,7 +117,7 @@ export function SnapshotTimeline({
   return (
     <section aria-label="Snapshot timeline" className="space-y-4">
       {snapshots.length > 1 ? (
-        <div className="px-3 py-2.5 sm:px-4">
+        <div className="p-3 sm:px-4">
           <TimelineTrack
             snapshots={snapshots}
             totalCount={totalCount}
@@ -137,7 +138,7 @@ export function SnapshotTimeline({
             {isPlaying ? 'Pause' : 'Play'}
           </Button>
         ) : null}
-        <Txt variant="caption" tone="muted" className="tabular-nums" data-testid="snapshot-summary">
+        <Txt variant="caption" tone="muted" numeric data-testid="snapshot-summary">
           {summary}
         </Txt>
       </div>

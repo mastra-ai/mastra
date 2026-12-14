@@ -38,13 +38,13 @@ export function RunLine({ state, live, onSettled }: { state: LineState; live: bo
           if (event.target === event.currentTarget && !live) onSettled();
         }}
       >
-        <Activity foldable={false} status={status} appearance="inline">
+        <Activity foldable={false} status={status} appearance="inline" prominent>
           <ActivityHeader>
-            <ActivityIcon className="[&_svg]:size-icon-md">
+            <ActivityIcon>
               <AgentIndicator state={pose} />
             </ActivityIcon>
-            <ActivityLabel className="text-subheading">{label}</ActivityLabel>
-            {detail && <ActivityDetail className="text-body-sm">{detail}</ActivityDetail>}
+            <ActivityLabel>{label}</ActivityLabel>
+            {detail && <ActivityDetail>{detail}</ActivityDetail>}
           </ActivityHeader>
         </Activity>
       </div>

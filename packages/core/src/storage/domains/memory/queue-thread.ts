@@ -7,7 +7,7 @@ import { MastraError } from '../../../error';
  *
  * The prefix is reserved without a migration and nothing checks for a collision at `init()`. A
  * thread stored earlier under an id with the prefix is rejected by the entry points, and messages
- * stored under `pendingQueueThreadId(T)` or `takenQueueThreadId(T)` count as T's queue, so
+ * stored under `pendingQueueThreadId(T)`, `takenQueueThreadId(T)` or `queuedQueueThreadId(T)` count as T's queue, so
  * `deleteThread(T)` deletes them. The prefix is namespaced so that no existing id is expected to
  * collide.
  * @experimental
@@ -32,6 +32,17 @@ export function pendingQueueThreadId(threadId: string): string {
  */
 export function takenQueueThreadId(threadId: string): string {
   return TAKEN_QUEUE_THREAD_PREFIX + threadId;
+}
+
+const QUEUED_QUEUE_THREAD_PREFIX = `${QUEUE_THREAD_PREFIX}queued:`;
+
+/**
+ * The thread id that holds the signals sent to `threadId` with `queued`, which wait for the run
+ * in flight to end before they become pending.
+ * @experimental
+ */
+export function queuedQueueThreadId(threadId: string): string {
+  return QUEUED_QUEUE_THREAD_PREFIX + threadId;
 }
 
 /**

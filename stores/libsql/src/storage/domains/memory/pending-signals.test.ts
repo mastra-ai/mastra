@@ -154,6 +154,7 @@ async function signalColumns(url: string, ids: string[]) {
 
 const pendingThreadOf = (thread: { id: string }) => `mastra-queue:pending:${thread.id}`;
 const takenThreadOf = (thread: { id: string }) => `mastra-queue:taken:${thread.id}`;
+const queuedThreadOf = (thread: { id: string }) => `mastra-queue:queued:${thread.id}`;
 
 describe('LibSQL pending signals', () => {
   describe('schema', () => {
@@ -318,11 +319,11 @@ describe('LibSQL pending signals', () => {
         const onMessages = statements.filter(({ sql }) =>
           /^\s*(SELECT|UPDATE|DELETE)[\s\S]*"mastra_messages"/.test(sql),
         );
-        // Pending and taken rows are found through either thread index under their own thread id.
+        // Pending, taken and queued rows are found through either thread index under their own thread id.
         const byThread =
           /SEARCH mastra_messages USING (COVERING )?INDEX idx_messages_thread_(resource_)?created_at \(thread_id=\?/;
-        // Claim: take and read. Close: delete and give back. Cancel: select and delete. List: select.
-        expect(onMessages).toHaveLength(7);
+        // Claim: take and read. Close: delete, give back and release queued. Cancel: select and delete. List: select.
+        expect(onMessages).toHaveLength(8);
         for (const { sql, args } of onMessages) {
           const plan = await client.execute({ sql: `EXPLAIN QUERY PLAN ${sql}`, args: args as never });
           const details = plan.rows.map(row => String(row.detail)).join('\n');
@@ -569,7 +570,7 @@ describe('LibSQL pending signals', () => {
       let sent: { id: string; result: string } | undefined;
       // Sends from another connection right after the statement that deletes the thread's messages.
       const { client } = recordingClient(url, async ({ sql }) => {
-        if (sent || !/^DELETE FROM mastra_messages WHERE thread_id IN \(\?, \?, \?\)$/.test(sql)) return;
+        if (sent || !/^DELETE FROM mastra_messages WHERE thread_id IN \(\?, \?, \?, \?\)$/.test(sql)) return;
         const message = signalFor(thread);
         sent = { id: message.id, result: await peer.memory.enqueuePendingSignal({ message, toRunId: runId }) };
       });
@@ -788,6 +789,37 @@ describe('LibSQL pending signals', () => {
       ).toEqual([claimed.id, pending.id]);
     } finally {
       await second.store.close();
+    }
+  });
+
+  // A process whose store predates queued rows clears the signal run on close without releasing
+  // them, leaving a queued row under a thread with no run.
+  it("releases a queued row left under a thread without a signal run to the next run's claim", async () => {
+    const url = tempDbUrl();
+    const { store, memory } = await openMemory(url);
+    const client = createClient({ url });
+    try {
+      const thread = await newThread(memory);
+      await memory.setSignalRun({ threadId: thread.id, runId: `run-${randomUUID()}` });
+      const queued = signalFor(thread);
+      expect(await memory.enqueuePendingSignal({ message: queued, queued: true })).toBe('accepted');
+      await client.execute({ sql: `UPDATE mastra_threads SET "signalRunId" = NULL WHERE id = ?`, args: [thread.id] });
+      expect(await signalColumns(url, [queued.id])).toEqual({
+        [queued.id]: { threadId: queuedThreadOf(thread), resourceId: null },
+      });
+
+      const runId = `run-${randomUUID()}`;
+      await memory.setSignalRun({ threadId: thread.id, runId });
+
+      expect(await signalColumns(url, [queued.id])).toEqual({
+        [queued.id]: { threadId: pendingThreadOf(thread), resourceId: null },
+      });
+      expect(
+        (await memory.claimPendingSignals({ threadId: thread.id, runId, consumedIds: [] })).map(message => message.id),
+      ).toEqual([queued.id]);
+    } finally {
+      client.close();
+      await store.close();
     }
   });
 });

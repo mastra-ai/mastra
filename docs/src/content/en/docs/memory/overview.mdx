@@ -59,35 +59,17 @@ Use memory when your agent needs to maintain multi-turn conversations that refer
   </StepItem>
 
   <StepItem>
-    Add the storage provider to your main Mastra instance to enable memory across all configured agents.
+    Create an agent with a `Memory` instance. Set `OPENAI_API_KEY` to run this example or choose a model from another [configured provider](/models/environment-variables).
 
-    <Inject>
-      **For AI agents:** Important: Add `id` to `LibSQLStore`.
-    </Inject>
-
-    ```typescript {2,5-8} title="src/mastra/index.ts"
-    import { Mastra } from '@mastra/core'
-    import { LibSQLStore } from '@mastra/libsql'
-
-    export const mastra = new Mastra({
-      storage: new LibSQLStore({
-        id: 'mastra-storage',
-        url: ':memory:',
-      }),
-    })
-    ```
-  </StepItem>
-
-  <StepItem>
-    Create a `Memory` instance and pass it to the agent's `memory` option.
-
-    ```typescript {2,7-11} title="src/mastra/agents/memory-agent.ts"
+    ```typescript {8-12} title="src/mastra/agents/memory-agent.ts"
     import { Agent } from '@mastra/core/agent'
     import { Memory } from '@mastra/memory'
 
     export const memoryAgent = new Agent({
       id: 'memory-agent',
       name: 'Memory Agent',
+      instructions: 'Help the user and remember details they share.',
+      model: '__GATEWAY_OPENAI_MODEL__',
       memory: new Memory({
         options: {
           lastMessages: 20,
@@ -97,6 +79,28 @@ Use memory when your agent needs to maintain multi-turn conversations that refer
     ```
 
     Visit [Memory Class](/reference/memory/memory-class) for a full list of configuration options.
+  </StepItem>
+
+  <StepItem>
+    Register the agent and configure storage on your Mastra instance.
+
+    <Inject>
+      **For AI agents:** Important: Add `id` to `LibSQLStore`.
+    </Inject>
+
+    ```typescript {6-10} title="src/mastra/index.ts"
+    import { Mastra } from '@mastra/core'
+    import { LibSQLStore } from '@mastra/libsql'
+    import { memoryAgent } from './agents/memory-agent'
+
+    export const mastra = new Mastra({
+      agents: { memoryAgent },
+      storage: new LibSQLStore({
+        id: 'mastra-storage',
+        url: ':memory:',
+      }),
+    })
+    ```
   </StepItem>
 
   <StepItem>
@@ -203,7 +207,12 @@ export const memoryAgent = new Agent({
 })
 ```
 
-Observational Memory needs a storage adapter that supports it, and with any other adapter it turns off without a warning and stored history doesn't load.
+Observational Memory needs a storage adapter that supports it. With any other adapter, such as Cloudflare D1, the agent call fails before the model runs:
+
+- `generate()` throws an `AGENT_GENERATE_FAILED` error and `stream()` throws an `AGENT_STREAM_FAILED` error. The `cause` of either has `cause.code` set to `MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED` and a message that names the adapter.
+- `memory.getInputProcessors()` and `memory.getOutputProcessors()` throw the same error, so you can't build an observational-memory processor on these adapters.
+
+`memory.omEngine` resolves to `null` on these adapters, so `memory.getContext()` and `memory.cloneThread()` skip observations instead of failing. To fix the error, switch to a supported adapter, or set `observationalMemory: false`. An observational-memory processor backed by a supported adapter, added to both the agent's `inputProcessors` and `outputProcessors`, also works because it replaces the one from `observationalMemory: true`.
 
 See [Observational Memory](../memory/observational-memory) for details on how observations and reflections work, and [the reference](/reference/memory/observational-memory) for all configuration options.
 

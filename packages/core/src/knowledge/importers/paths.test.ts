@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import { MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH } from '../../storage/domains/knowledge';
-import { Knowledge } from '../index';
+import { Knowledge, createKnowledgeImporterHost } from '../index';
 import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
 import { knowledgeImporterFlushDigest, parseKnowledgeImporterFlushBody } from './host';
@@ -148,6 +148,33 @@ describe('importer item paths', () => {
     const receipt = await run([{ op: 'declare', item: { sourceId: 'p', title: 'P', path: ['p'] } }]);
     expect(receipt.outcome).toBe('failed');
     expect(warn.mock.calls.filter(([message]) => /placed by path/.test(String(message)))).toHaveLength(0);
+  });
+
+  it('keeps the warning marker of a stale run when the start that would end it rolls back', async () => {
+    const { knowledge } = setup();
+    await withoutRekey(knowledge);
+    const warn = vi.spyOn((knowledge as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn');
+    const pathWarnings = () => warn.mock.calls.filter(([message]) => /placed by path/.test(String(message)));
+    const host = createKnowledgeImporterHost(knowledge, {
+      bindings: [{ id: 'b2', importer: 'notes', target: 'docs:acme#notion', settings: {}, credentials: {} }],
+      staleRunAfterMs: 20,
+    });
+    const flushAt = async (runId: string, generation: number, seq: number, sourceId: string) => {
+      const ops: KnowledgeImporterOp[] = [{ op: 'declare', item: { sourceId, title: sourceId, path: [sourceId] } }];
+      return host.flush({ runId, generation, seq, digest: await knowledgeImporterFlushDigest({ ops }), ops });
+    };
+    const started = await host.startRun('b2');
+    if (started.status !== 'started') throw new Error(`not started: ${started.status}`);
+    await flushAt(started.runId, started.generation, 1, 'p1');
+    expect(pathWarnings()).toHaveLength(1);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    // The next start ends the stale run inside its transaction, then fails, so the run stays live.
+    const storage = await knowledge.getStorage();
+    vi.spyOn(Object.getPrototypeOf(storage.importers!), 'startRun').mockRejectedValueOnce(new Error('disk full'));
+    await expect(host.startRun('b2')).rejects.toThrow();
+    expect(await storage.importers!.getRun(started.runId)).toMatchObject({ status: 'running' });
+    await flushAt(started.runId, started.generation, 2, 'p2');
+    expect(pathWarnings()).toHaveLength(1);
   });
 
   it('warns once for a run whose path items span several flushes', async () => {

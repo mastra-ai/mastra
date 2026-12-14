@@ -181,7 +181,7 @@ describe('A phase on an agent the project no longer lists', () => {
     // Tied to the agent, so it is not read as the skill's.
     await waitFor(() => expect(agent).toHaveAccessibleDescription('Not found'));
 
-    await user.click(planning.getByRole('switch', { name: 'Planning: start on its own' }));
+    await user.click(planning.getByRole('switch', { name: 'Planning: start automatically' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));

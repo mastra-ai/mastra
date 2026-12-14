@@ -95,6 +95,8 @@ export interface BuiltinMCPContext {
   abortSignal: AbortSignal;
   /** The `/mcp` request reduced to its `Authorization` header, seen by dispatched routes' auth rules. */
   request?: Request;
+  /** The `/mcp` request's platform `waitUntil`, so agent calls keep their background work alive. */
+  waitUntil?: ServerContext['waitUntil'];
   /** The built-in MCP route, used to check `mcp:execute` with the same RBAC provider. */
   mcpRoute: ServerRoute;
   /** `ui://` URIs of the MCP Apps the server ships. */
@@ -212,6 +214,7 @@ export async function buildBuiltinMCPTools(
     routePrefix: ctx.routePrefix,
     abortSignal: ctx.abortSignal,
     request: ctx.request,
+    waitUntil: ctx.waitUntil,
   };
   const mcpExecuteRoute: ServerRoute = { ...ctx.mcpRoute, requiresPermission: 'mcp:execute' };
 

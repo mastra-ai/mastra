@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render as renderUI, screen, waitFor } from '@testin
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { TraceInFlight } from './compositions/fixture-trace';
 import { FullTracePanel } from './compositions/full-trace-panel';
 import type { FullTracePanelProps } from './compositions/full-trace-panel';
 import { rootSpanFixture } from './fixtures/trace-spans';
@@ -141,13 +142,19 @@ describe('TracePanel, fully composed — persisted widths', () => {
 
   it('lays the columns out at their stored widths while the trace is still loading', async () => {
     localStorage.setItem(storageKey('agent'), JSON.stringify({ side: 700 }));
-    const loading = { ...props('agent'), spans: undefined, isLoading: true, entityType: 'agent' };
-
-    const { rerender } = render(<FullTracePanel {...loading} />);
+    const { rerender } = render(
+      <TraceInFlight inFlight>
+        <FullTracePanel {...props('agent')} entityType="agent" />
+      </TraceInFlight>,
+    );
     await expectSideWidth(700);
     const sidePanel = document.body.querySelector('[data-panel][id="trace-side"]');
 
-    rerender(<FullTracePanel {...props('agent')} />);
+    rerender(
+      <TraceInFlight inFlight={false}>
+        <FullTracePanel {...props('agent')} entityType="agent" />
+      </TraceInFlight>,
+    );
 
     // Same columns once the spans land: no remount, so nothing shifts.
     await expectSideWidth(700);

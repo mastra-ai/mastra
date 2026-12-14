@@ -11,7 +11,7 @@ export function factoryReplyInstructions({ canReply }: { canReply: boolean }): s
   return [
     ...(canReply
       ? [
-          "When you open a pull request, its link is posted to this thread for you, and again when it merges, so don't post the link yourself.",
+          "When you open a pull request yourself, its link is posted to this thread for you, and again when it merges, so don't post that link yourself. A pull request a work item or side session opened is not posted here: link it whenever you mention it, from the URL its report or a tool returned, and look the URL up when you only have its number.",
         ]
       : []),
     'Agent shorthand includes checkpoint counts and RED → GREEN or STOPPED.',

@@ -9,7 +9,7 @@ import { Txt } from '@/ds/components/Txt/Txt';
 import { IconCircleCheck } from '@/ds/icons/central/IconCircleCheck';
 
 const meta: Meta = {
-  title: 'Feedback/Toast',
+  title: 'Design System/Feedback/Toast',
   parameters: { layout: 'centered' },
   decorators: [
     (Story, context) => (

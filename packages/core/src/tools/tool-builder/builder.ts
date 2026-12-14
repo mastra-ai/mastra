@@ -16,6 +16,7 @@ import type { SchemaCompatLayer } from '@mastra/schema-compat';
 import type { JSONSchema7Definition } from 'json-schema';
 import { z } from 'zod/v4';
 import { verifyRunLease } from '../../agent/run-lease-fence';
+import { CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT } from '../../agent/scopes';
 import { MastraFGAPermissions } from '../../auth/ee';
 import type { ActorSignal } from '../../auth/ee';
 import {
@@ -291,6 +292,10 @@ function trackableToolError(mastraError: MastraError, err: unknown, model: strin
     text: `Remote tool failed (${id})`,
     details: { errorMessage: id, model },
   });
+}
+
+function isErrorToolResult(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as { isError?: unknown }).isError === true;
 }
 
 export class CoreToolBuilder extends MastraBase {
@@ -770,6 +775,12 @@ export class CoreToolBuilder extends MastraBase {
               : cleanedArgs;
           }
 
+          const requestContext = mergeRequestContexts(options.requestContext, execOptions.requestContext);
+          (
+            execOptions as MastraToolInvocationOptions & {
+              [CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]?: (context: RequestContext) => void;
+            }
+          )[CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]?.(requestContext);
           // Pass sanitized args as first parameter, context as second
           // Properly structure context based on execution source
           const baseContext = {
@@ -778,7 +789,7 @@ export class CoreToolBuilder extends MastraBase {
             mastra: wrappedMastra,
             memory: options.memory,
             runId: options.runId,
-            requestContext: mergeRequestContexts(options.requestContext, execOptions.requestContext),
+            requestContext,
             actor: execOptions.actor,
             // Workspace for file operations and command execution
             // Execution-time workspace (from prepareStep/processInputStep) takes precedence over build-time workspace
@@ -853,6 +864,7 @@ export class CoreToolBuilder extends MastraBase {
                 suspendPayload,
                 threadId,
                 resourceId,
+                runId: options.runId,
                 outputWriter: execOptions.outputWriter || options.outputWriter,
                 flushMessages: execOptions.flushMessages,
                 ...(execOptions.isBackgroundTask ? { isBackgroundTask: true } : {}),
@@ -975,6 +987,21 @@ export class CoreToolBuilder extends MastraBase {
         } else if (isValidationError(result)) {
           // Mastra tools validate in Tool.execute() and return the error object instead of throwing
           toolSpan?.end({ output: result, ...executionFailureTermination(result), attributes: { success: false } });
+          return result;
+        }
+
+        // Tools (notably MCP tools) report failures as `{ isError: true }` results instead of throwing.
+        // The model still receives the result unchanged; only the span records the failure.
+        if (!suspensionRequested && isErrorToolResult(result)) {
+          // Generic message: the result content can echo arguments and already lives in the span output.
+          const failure = new MastraError({
+            id: 'TOOL_RESULT_ERROR',
+            domain: ErrorDomain.TOOL,
+            category: ErrorCategory.USER,
+            text: `Tool '${options.name}' returned an error result`,
+          });
+          toolSpan?.update({ output: result });
+          toolSpan?.error({ error: failure, ...executionFailureTermination(failure), attributes: { success: false } });
           return result;
         }
 

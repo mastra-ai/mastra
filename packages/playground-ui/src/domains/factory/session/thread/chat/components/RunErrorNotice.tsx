@@ -5,7 +5,6 @@ import { useContext } from 'react';
 import type { ComponentType } from 'react';
 import { ChatSessionContext } from '../context/ChatSessionContext';
 import { ChatThreadMessagesContext } from '../context/ChatThreadMessagesContext';
-import { AddGatewayCreditsAction } from './AddGatewayCreditsAction';
 import { ChangeMemoryModelAction } from './ChangeMemoryModelAction';
 import { ContinueRunAction } from './ContinueRunAction';
 import { NewSessionAction } from './NewSessionAction';
@@ -13,6 +12,7 @@ import { NewSessionAction } from './NewSessionAction';
 import { ProviderReconnectAction } from './ProviderReconnectAction';
 import { RunErrorCredential } from './RunErrorCredential';
 import { ChangeModelAction } from './StatusLine/ModelPicker';
+import { AddGatewayCreditsAction } from '@/domains/llm/gateway-credits';
 import { Button } from '@/ds/components/Button';
 import { CodeBlock } from '@/ds/components/CodeBlock';
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/ds/components/Dialog';
@@ -47,7 +47,6 @@ export function RunErrorNotice({ error, entryId }: { error: MastraErrorPart['err
   return (
     <Notice
       variant="destructive"
-      className="gap-y-2"
       title={title}
       action={
         <>

@@ -35,8 +35,8 @@ const STARTED_BY_THE_PAGE = [
   /^GET \/web\/config\/models\b/,
   // The board's issue and pull request lists: keyed by its repositories and intake settings.
   /^GET \/web\/github\/projects\/[^/]+\/(issues|prs)\b/,
-  // The board's recent activity: keyed by the people the filter options name.
-  /^GET \/web\/factory\/projects\/[^/]+\/audit\b/,
+  // A draft's run starts: read over the activity period its chart resolves.
+  /^GET \/web\/factory\/projects\/[^/]+\/audit\?actions=factory\.run\.started\b/,
 ];
 // Settings sections load their own data once they render; only their code starts early.
 const SETTINGS_SECTION_DATA = [/^GET \/api\/agent-controller\/code\/sessions\/factory-1$/];
@@ -206,7 +206,9 @@ describe('Opening Factory', () => {
       prefetched
         .filter(query => query.getObserversCount() === 0)
         .map(query => query.queryHash)
-        .filter(hash => !(boardHidden && /"phases"|"filter-options"|"decisions"/.test(hash)));
+        .filter(
+          hash => !(boardHidden && /"phases"|"filter-options"|"decisions"|"session-activity"|"audit"/.test(hash)),
+        );
     await waitFor(() => expect(unread(), 'queries started for the page but never read by it').toEqual([]));
     await waitForMutationsIdle(client);
 

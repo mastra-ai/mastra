@@ -429,3 +429,129 @@ describe("another binding's takeover started while a rerun in place reads its ro
     }
   });
 });
+
+/**
+ * A page a person moved out of this binding's target is outside the target's lock: another binding
+ * whose target holds it now can take it over without waiting on this binding's flush. A takeover
+ * that commits after this flush read its nodes and before it read and locked the page must not let
+ * the flush keep the node it read: the page is no longer this binding's.
+ */
+describe("another binding's takeover of a page moved out of the target, while a rerun reads its rows", () => {
+  const schema = `${schemaName}_outside`;
+  afterAll(async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+  });
+
+  async function race(mode: 'batched' | 'op by op') {
+    await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await pool.query(`CREATE SCHEMA "${schema}"`);
+    if (mode === 'op by op') {
+      const own = Object.getOwnPropertyDescriptor(PgKnowledgeImporters.prototype, 'writeNodes')!;
+      Object.defineProperty(PgKnowledgeImporters.prototype, 'writeNodes', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      onTestFinished(() => {
+        Object.defineProperty(PgKnowledgeImporters.prototype, 'writeNodes', own);
+      });
+    }
+    const storage = new PostgresStore({ id: 'importer-read-once-outside', pool, schemaName: schema });
+    const sent: Record<string, KnowledgeImporterOp[]> = { a: [], b: [] };
+    const notes = (id: 'a' | 'b') =>
+      new (class extends KnowledgeImporter({ id: `notes-${id}`, label: 'Notes' }) {
+        async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          for (const op of sent[id]!) if (op.op === 'upsert') await ctx.items.upsert(op.item);
+        }
+      })({ id, target: id === 'a' ? 'docs:acme#notion' : 'docs:acme#elsewhere' });
+    const knowledge = new Knowledge({ scopes: { 'docs:$orgId': {} }, storage, importers: [notes('a'), notes('b')] });
+    const run = (id: 'a' | 'b', ops: KnowledgeImporterOp[]) => {
+      sent[id] = ops;
+      return knowledge.importers!.run(id);
+    };
+    const store = await knowledge.getStorage();
+    const page = async (path: string) => {
+      const [scope] = await store.getScopesByAddress(['docs:acme']);
+      return store.getPageByPath({ scopeId: scope!.id, path: path.split('/'), read: 'all' });
+    };
+    const aOps = [at('a', ['agents']), at('x', ['agents', 'x']), at('y', ['agents', 'y'])];
+    expect(await run('a', aOps)).toMatchObject({ outcome: 'succeeded', counts: { created: 3 } });
+    // b's target exists; a person moves a's x under it, out of a's target.
+    expect(await run('b', [at('w', ['w'])])).toMatchObject({ outcome: 'succeeded', counts: { created: 1 } });
+    const elsewhere = (await page('elsewhere'))!;
+    const x = (await page('notion/agents/x'))!;
+    await store.movePage({
+      id: x.id,
+      expectedVersion: x.version,
+      parentId: elsewhere.id,
+      provenance: { author: 'person' },
+    });
+    // A rerun with x's page outside the target updates it where the person put it.
+    const edited = aOps.map(op =>
+      op.op === 'upsert' && op.item.sourceId === 'x' ? { ...op, item: { ...op.item, body: 'a edited x' } } : op,
+    );
+
+    // b takes x's page over right after a's flush reads its nodes, before a reads the pages.
+    let took: Promise<unknown> | undefined;
+    const takeOver = async () => {
+      took = run('b', [
+        { ...at('x', ['x']), item: { ...at('x', ['x']).item, body: 'b took x' } } as KnowledgeImporterOp,
+      ]);
+      await took;
+    };
+    const getNodes = PgKnowledgeImporters.prototype.getNodes;
+    vi.spyOn(PgKnowledgeImporters.prototype, 'getNodes').mockImplementation(async function (
+      this: PgKnowledgeImporters,
+      bindingId: string,
+      sourceIds: string[],
+    ) {
+      const out = await getNodes.call(this, bindingId, sourceIds);
+      if (!took && bindingId === 'a' && sourceIds.includes('x')) await takeOver();
+      return out;
+    });
+    const getNode = PgKnowledgeImporters.prototype.getNode;
+    vi.spyOn(PgKnowledgeImporters.prototype, 'getNode').mockImplementation(async function (
+      this: PgKnowledgeImporters,
+      bindingId: string,
+      sourceId: string,
+    ) {
+      const out = await getNode.call(this, bindingId, sourceId);
+      if (!took && bindingId === 'a' && sourceId === 'x') await takeOver();
+      return out;
+    });
+    const receipt = await run('a', edited);
+    const taken = await took;
+    vi.restoreAllMocks();
+    const holders = (await Promise.all(['a', 'b'].map(binding => store.importers!.getNode(binding, 'x')))).filter(
+      node => node?.pageId === x.id,
+    );
+    const ax = await store.importers!.getNode('a', 'x');
+    return {
+      receipt,
+      taken,
+      holders: holders.map(node => node!.bindingId),
+      body: (await store.getPage({ id: x.id, read: 'all' }))!.body,
+      aPage: ax ? await store.getPage({ id: ax.pageId, read: 'all' }) : null,
+      under: (await page('notion/agents/x'))?.id ?? null,
+    };
+  }
+
+  it("leaves the taken page to the other binding; batched writes a's item again in its target, op by op refuses it", async () => {
+    for (const mode of ['batched', 'op by op'] as const) {
+      const out = await race(mode);
+      expect(out.taken, mode).toMatchObject({ outcome: 'succeeded', counts: { updated: 1, refused: 0 } });
+      // The page is b's alone, with b's body: a's flush never wrote it on the node it read before b.
+      expect(out.holders, mode).toEqual(['b']);
+      expect(out.body, mode).toBe('b took x');
+      if (mode === 'batched') {
+        expect(out.receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 1, unchanged: 2, refused: 0 } });
+        expect(out.aPage?.body).toBe('a edited x');
+        expect(out.under).toBe(out.aPage?.id);
+      } else {
+        // Op by op finds its node gone under lock and refuses; the next run writes it again.
+        expect(out.receipt).toMatchObject({ outcome: 'succeeded', refused: [{ sourceId: 'x', reason: 'conflict' }] });
+        expect(out.aPage).toBeNull();
+      }
+    }
+  });
+});

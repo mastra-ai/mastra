@@ -24,7 +24,7 @@ const step1 = createStep({
   execute: async ({ inputData, mastra }) => {
     const { message } = inputData
 
-    const testAgent = mastra.getAgent('testAgent')
+    const testAgent = mastra.getAgentById('test-agent')
     const response = await testAgent.generate(
       `Convert this message into bullet points: ${message}`,
       {

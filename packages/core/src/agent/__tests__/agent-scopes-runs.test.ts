@@ -1,5 +1,5 @@
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
@@ -569,6 +569,167 @@ describe('agent scopes on runs', () => {
     const result = resumed.toolResults.find(r => r.payload.toolName === 'approve')?.payload.result as any;
     expect(result?.scopes).toEqual(['org:a', 'team:core']);
   });
+});
+
+describe('well-formed agent memory IDs (#31726)', () => {
+  const loneHigh = String.fromCharCode(0xd83d);
+  const loneLow = String.fromCharCode(0xde00);
+  const astral = '😀';
+
+  function spiedModel(text = 'ok') {
+    const model = textModel(text);
+    return { model, doGenerate: vi.spyOn(model, 'doGenerate'), doStream: vi.spyOn(model, 'doStream') };
+  }
+
+  const malformedRuns: Array<[kind: 'high' | 'low', field: 'threadId' | 'resourceId', method: 'generate' | 'stream']> =
+    [
+      ['high', 'threadId', 'generate'],
+      ['low', 'threadId', 'generate'],
+      ['high', 'resourceId', 'generate'],
+      ['low', 'resourceId', 'generate'],
+      ['high', 'threadId', 'stream'],
+      ['low', 'threadId', 'stream'],
+      ['high', 'resourceId', 'stream'],
+      ['low', 'resourceId', 'stream'],
+    ];
+
+  it.each(malformedRuns)(
+    'rejects a lone %s surrogate in %s on %s before the model runs',
+    async (kind, field, method) => {
+      const surrogate = kind === 'high' ? loneHigh : loneLow;
+      const value = `${field}${surrogate}-x`;
+      const options =
+        field === 'threadId'
+          ? { memory: { thread: value, resource: `u-${astral}` } }
+          : { memory: { resource: value, thread: `t-${astral}` } };
+      const { model, doGenerate, doStream } = spiedModel();
+      const { agent } = setup({ model });
+
+      const error = await (method === 'generate' ? agent.generate('x', options) : agent.stream('x', options)).then(
+        () => undefined,
+        (e: any) => e,
+      );
+
+      expect(error).toBeDefined();
+      expect(error).toMatchObject({
+        id: 'AGENT_MEMORY_ID_INVALID',
+        domain: 'AGENT',
+        category: 'USER',
+        details: { status: 400, field },
+      });
+      expect(error.message).toContain(field);
+      expect(error.message).not.toContain(surrogate);
+      expect(doGenerate).not.toHaveBeenCalled();
+      expect(doStream).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['generate', 'stream'] as const)(
+    'executes a well-formed full-emoji identity on %s and persists it byte-for-byte',
+    async method => {
+      const threadId = `thread-${astral}`;
+      const resourceId = `resource-${astral}`;
+      const { model, doGenerate, doStream } = spiedModel('mock-text');
+      const { agent, memory } = setup({ model });
+
+      if (method === 'generate') {
+        const result = await agent.generate('hello', { memory: { thread: threadId, resource: resourceId } });
+        expect(result.text).toBe('mock-text');
+      } else {
+        const stream = await agent.stream('hello', { memory: { thread: threadId, resource: resourceId } });
+        await stream.consumeStream();
+      }
+
+      expect(method === 'generate' ? doGenerate : doStream).toHaveBeenCalledTimes(1);
+
+      const { thread, messages } = await threadMessages(memory, threadId, resourceId);
+      expect(thread?.id).toBe(threadId);
+      expect(thread?.resourceId).toBe(resourceId);
+      expect(messages.length).toBeGreaterThan(0);
+    },
+  );
+
+  /**
+   * Runs a thread entry point and returns whatever it throws or rejects with. Signals and
+   * messages throw synchronously; `subscribeToThread` returns a rejected promise.
+   */
+  async function captureEntryPointFailure(run: () => unknown): Promise<any> {
+    try {
+      await run();
+    } catch (error) {
+      return error;
+    }
+    throw new Error('expected the entry point to reject');
+  }
+
+  type ThreadEntryPoint = 'sendSignal' | 'queueSignal' | 'sendMessage' | 'subscribeToThread' | 'queueMessage';
+
+  const threadEntryPointMethods: ThreadEntryPoint[] = [
+    'sendSignal',
+    'queueSignal',
+    'sendMessage',
+    'subscribeToThread',
+    'queueMessage',
+  ];
+
+  const threadEntryPointCases: Array<[ThreadEntryPoint, 'threadId' | 'resourceId', 'high' | 'low']> =
+    threadEntryPointMethods.flatMap(method =>
+      (['threadId', 'resourceId'] as const).flatMap(field =>
+        (['high', 'low'] as const).map(
+          kind => [method, field, kind] as [ThreadEntryPoint, 'threadId' | 'resourceId', 'high' | 'low'],
+        ),
+      ),
+    );
+
+  const userMessage = { type: 'user-message', contents: 'x' } as const;
+
+  function invokeThreadEntryPoint(
+    agent: Agent<any, any, any, any>,
+    method: ThreadEntryPoint,
+    target: { resourceId: string; threadId: string },
+  ): unknown {
+    switch (method) {
+      case 'sendSignal':
+        return agent.sendSignal(userMessage, target);
+      case 'queueSignal':
+        return agent.queueSignal(userMessage, target);
+      case 'sendMessage':
+        return agent.sendMessage('x', target);
+      case 'queueMessage':
+        return agent.queueMessage('x', target);
+      case 'subscribeToThread':
+        return agent.subscribeToThread(target);
+    }
+  }
+
+  // No scopes, no ifIdle.streamOptions.scopes, no reserved request-context identity: the
+  // confirmed bypass where the runtime derives the key without reaching resolveAgentScopes.
+  it.each(threadEntryPointCases)(
+    '%s rejects a %s with a lone %s surrogate without scopes and before the model runs',
+    async (method, field, kind) => {
+      const surrogate = kind === 'high' ? loneHigh : loneLow;
+      const malformed = `id${surrogate}-x`;
+      const target =
+        field === 'threadId'
+          ? { resourceId: `u-${astral}`, threadId: malformed }
+          : { resourceId: malformed, threadId: `t-${astral}` };
+      const { model, doGenerate, doStream } = spiedModel();
+      const { agent } = setup({ model, pubsub: new EventEmitterPubSub() });
+
+      const error = await captureEntryPointFailure(() => invokeThreadEntryPoint(agent, method, target));
+
+      expect(error).toMatchObject({
+        id: 'AGENT_MEMORY_ID_INVALID',
+        domain: 'AGENT',
+        category: 'USER',
+        details: { status: 400, field },
+      });
+      expect(error.message).toContain(field);
+      expect(error.message).not.toContain(surrogate);
+      expect(doGenerate).not.toHaveBeenCalled();
+      expect(doStream).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('agent scopes on thread entry points', () => {

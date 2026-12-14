@@ -22,7 +22,7 @@ npm install @mastra/blaxel
 
 Add a `BlaxelSandbox` to a workspace and assign it to an agent:
 
-```typescript
+```typescript title="src/mastra/agents/code-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { BlaxelSandbox } from '@mastra/blaxel'
@@ -31,12 +31,23 @@ const workspace = new Workspace({
   sandbox: new BlaxelSandbox(),
 })
 
-const agent = new Agent({
+export const codeAgent = new Agent({
   id: 'code-agent',
   name: 'Code Agent',
   instructions: 'You are a coding assistant working in this workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { codeAgent } from './agents/code-agent'
+
+export const mastra = new Mastra({
+  agents: { codeAgent },
 })
 ```
 
@@ -54,6 +65,46 @@ const workspace = new Workspace({
   }),
 })
 ```
+
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Add the credentials to `.env`:
+
+```bash title=".env"
+BL_WORKSPACE=your-workspace
+BL_API_KEY=your-api-key
+```
+
+The Blaxel SDK reads `BL_WORKSPACE` and `BL_API_KEY` from the environment.
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('codeAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
 
 ## Constructor parameters
 
@@ -153,13 +204,19 @@ const workspace = new Workspace({
   {
     name: 'status',
     type: 'ProviderStatus',
-    description: "'pending' | 'initializing' | 'running' | 'stopped' | 'error'",
+    description:
+      "'pending' | 'initializing' | 'ready' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
+  },
+  {
+    name: 'blaxel',
+    type: 'SandboxInstance',
+    description:
+      'The underlying Blaxel SandboxInstance for direct access to Blaxel APIs. Throws SandboxNotReadyError if the sandbox has not been started.',
   },
   {
     name: 'instance',
     type: 'SandboxInstance',
-    description:
-      'The underlying Blaxel SandboxInstance for direct access to Blaxel APIs. Throws SandboxNotReadyError if the sandbox has not been started.',
+    description: 'Deprecated. Use `blaxel` instead.',
   },
   {
     name: 'processes',

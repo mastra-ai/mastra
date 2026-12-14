@@ -4,11 +4,11 @@
 import type { Client, Transport } from '@modelcontextprotocol/client';
 import type { McpUiHostCapabilities } from '@modelcontextprotocol/ext-apps';
 import { AppBridge } from '@modelcontextprotocol/ext-apps/app-bridge';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ObservabilityExplorer } from '../apps/observability-explorer/observability-explorer';
 import { serveAndConnect } from './greeting-server';
-import { observabilityExplorerServer } from './observability-explorer-server';
+import { FAILED_TRACE_ERROR, observabilityExplorerServer } from './observability-explorer-server';
 
 // jsdom doesn't lay out, so Studio's virtualized lists would measure a zero-height viewport and draw no rows.
 const restoreViewport: Array<() => void> = [];
@@ -25,6 +25,7 @@ beforeEach(() => {
 const hosts: Awaited<ReturnType<typeof serveAndConnect>>[] = [];
 afterEach(async () => {
   restoreViewport.splice(0).forEach(restore => restore());
+  vi.unstubAllGlobals();
   await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   await Promise.all(hosts.splice(0).map(host => host.close()));
 });
@@ -118,6 +119,157 @@ it('opens a picked trace on the timeline through get_trace', async () => {
   expect(screen.getByRole('button', { name: 'Back to the list' })).toBeTruthy();
 });
 
+/** An observer that sees its targets in view as soon as it observes them: the list's end is always reached. */
+class InViewObserver implements IntersectionObserver {
+  readonly root = null;
+  readonly rootMargin = '';
+  readonly scrollMargin = '';
+  readonly thresholds: ReadonlyArray<number> = [];
+  constructor(private readonly callback: IntersectionObserverCallback) {}
+  observe(target: Element) {
+    const rect = target.getBoundingClientRect();
+    const entry: IntersectionObserverEntry = {
+      isIntersecting: true,
+      target,
+      boundingClientRect: rect,
+      intersectionRect: rect,
+      intersectionRatio: 1,
+      rootBounds: null,
+      time: 0,
+    };
+    this.callback([entry], this);
+  }
+  unobserve() {}
+  disconnect() {}
+  takeRecords() {
+    return [];
+  }
+}
+
+it('keeps the listed traces when a later page fails, and loads it on "Try again"', async () => {
+  vi.stubGlobal('IntersectionObserver', InViewObserver);
+  let failLaterPages = true;
+  const mcp = observabilityExplorerServer({ traceQuery: true, tracePages: { failLaterPages: () => failLaterPages } });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+  expect(await screen.findByText('weather-agent')).toBeTruthy();
+
+  expect((await screen.findByRole('alert', {}, { timeout: 3000 })).textContent).toContain(
+    'Could not load more traces.',
+  );
+  expect(screen.getByText('weather-agent')).toBeTruthy();
+
+  failLaterPages = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+  expect(await screen.findByText('support-agent')).toBeTruthy();
+  expect(screen.getByText('weather-agent')).toBeTruthy();
+});
+
+/** Opens the Threads tab, then the weather run's thread, and waits for its turn's spans. */
+async function openWeatherThread() {
+  fireEvent.click(await screen.findByRole('tab', { name: 'Threads' }));
+  fireEvent.click(await screen.findByText('what is the weather?'));
+  const drawer = await screen.findByRole('dialog', { name: 'Thread thread-weather' });
+  await within(drawer).findByLabelText("View details for span tool: 'get-weather'");
+  return drawer;
+}
+
+it('opens a thread from the Threads tab, and a span of its turn beside it through get_span', async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+
+  const drawer = await openWeatherThread();
+  fireEvent.click(within(drawer).getByLabelText("View details for span tool: 'get-weather'"));
+
+  expect(await within(drawer).findByRole('region', { name: "tool: 'get-weather'" })).toBeTruthy();
+  expect(mcp.calls.at(-1)).toEqual({ tool: 'get_span', args: { traceId: 'trace-1', spanId: 'tool' } });
+});
+
+it('reopens a thread without the span that was open when it closed', async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+  const drawer = await openWeatherThread();
+  fireEvent.click(within(drawer).getByLabelText("View details for span tool: 'get-weather'"));
+  await within(drawer).findByRole('region', { name: "tool: 'get-weather'" });
+
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Thread thread-weather' })).toBeNull());
+  const reopened = await openWeatherThread();
+
+  expect(within(reopened).queryByRole('region', { name: "tool: 'get-weather'" })).toBeNull();
+});
+
+/**
+ * Rests the mouse on an element, as a reader does to open its hover card. Like a real pointer, it enters the
+ * element and each of its ancestors: enter events don't bubble, and the card's trigger may wrap the text.
+ */
+const hover = (element: HTMLElement) => {
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    fireEvent.pointerEnter(node, { pointerType: 'mouse' });
+    fireEvent.mouseEnter(node);
+  }
+  fireEvent.pointerMove(element, { pointerType: 'mouse' });
+  fireEvent.mouseMove(element);
+};
+
+it("shows a failed trace's full error on hover, read through get_span", async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, failedTrace: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+
+  hover(await screen.findByText(FAILED_TRACE_ERROR.preview));
+
+  expect(await screen.findByText(FAILED_TRACE_ERROR.message)).toBeTruthy();
+  expect(mcp.calls).toContainEqual({ tool: 'get_span', args: { traceId: 'trace-2', spanId: 'root' } });
+});
+
+it("draws a model span's tool calls with their results in the thread's Output tab", async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+  const drawer = await openWeatherThread();
+
+  fireEvent.click(within(drawer).getByLabelText("View details for span llm: 'gpt-5'"));
+  const detail = await within(drawer).findByRole('region', { name: "llm: 'gpt-5'" });
+  fireEvent.click(within(detail).getByRole('tab', { name: 'Output' }));
+
+  fireEvent.click(await within(detail).findByRole('button', { name: /get weather/i }));
+
+  expect(await within(detail).findByText(/"forecast": "Sunny"/)).toBeTruthy();
+});
+
+it("lists each turn's feedback on its Feedback tab when the store keeps feedback", async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true, feedback: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+  const drawer = await openWeatherThread();
+
+  fireEvent.click(await within(drawer).findByRole('tab', { name: /Feedback/ }));
+
+  expect(await within(drawer).findByText('Forecast checked on trace-1')).toBeTruthy();
+});
+
+it("shows the thread as loading until its first turns' spans arrive, then the turns", async () => {
+  let release = () => {};
+  const traceHeld = new Promise<void>(resolve => (release = resolve));
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true, traceHeld });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+  fireEvent.click(await screen.findByRole('tab', { name: 'Threads' }));
+  fireEvent.click(await screen.findByText('what is the weather?'));
+  const drawer = await screen.findByRole('dialog', { name: 'Thread thread-weather' });
+  await waitFor(() => expect(mcp.calls.some(call => call.tool === 'get_trace')).toBe(true));
+
+  expect(within(drawer).queryByRole('tab', { name: /Messages/ })).toBeNull();
+
+  release();
+  expect(await within(drawer).findByRole('tab', { name: /Messages/ })).toBeTruthy();
+});
+
+it("offers each turn's Scores tab", async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: true, threads: true });
+  await openList(mcp, 'query_traces', { timeRange: lastHour() });
+  const drawer = await openWeatherThread();
+
+  expect(within(drawer).getByRole('tab', { name: /Scores/ })).toBeTruthy();
+});
+
 // Studio sends list paging as query-string text; the tool only takes integers.
 it('lists traces from a store without trace queries', async () => {
   const mcp = observabilityExplorerServer({ traceQuery: false });
@@ -128,6 +280,14 @@ it('lists traces from a store without trace queries', async () => {
   const list = mcp.calls.find(call => call.tool === 'list_traces');
   expect(typeof list?.args.page).toBe('number');
   expect(typeof list?.args.perPage).toBe('number');
+});
+
+it("lists traces from a server that can't report its store's capabilities", async () => {
+  const mcp = observabilityExplorerServer({ traceQuery: false, withCapabilities: false });
+  await openList(mcp, 'list_traces', {});
+
+  expect(await screen.findByText('weather-agent')).toBeTruthy();
+  expect(mcp.calls.some(call => call.tool === 'list_traces')).toBe(true);
 });
 
 it("opens the model's log query on the Logs tab and keeps its level until cleared", async () => {

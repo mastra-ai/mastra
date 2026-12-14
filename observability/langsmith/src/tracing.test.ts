@@ -907,7 +907,7 @@ describe('TestLangSmithExporter', () => {
       );
 
       // Should end the RunTree
-      expect(mockRunTree.end).toHaveBeenCalledWith({ endTime: span.endTime.getTime() });
+      expect(mockRunTree.end).toHaveBeenCalledWith(undefined, undefined, span.endTime.getTime());
       expect(mockRunTree.patchRun).toHaveBeenCalled();
     });
 
@@ -951,7 +951,7 @@ describe('TestLangSmithExporter', () => {
         }),
       );
 
-      expect(mockRunTree.end).toHaveBeenCalledWith({ endTime: errorSpan.endTime.getTime() });
+      expect(mockRunTree.end).toHaveBeenCalledWith(undefined, undefined, errorSpan.endTime.getTime());
       expect(mockRunTree.patchRun).toHaveBeenCalled();
     });
 
@@ -1028,7 +1028,7 @@ describe('TestLangSmithExporter', () => {
       expect(mockRunTree.postRun).toHaveBeenCalled();
 
       // Should immediately end with same timestamp
-      expect(mockRunTree.end).toHaveBeenCalledWith({ endTime: eventSpan.startTime.getTime() });
+      expect(mockRunTree.end).toHaveBeenCalledWith(undefined, undefined, eventSpan.startTime.getTime());
       expect(mockRunTree.patchRun).toHaveBeenCalled();
     });
 
@@ -1090,7 +1090,7 @@ describe('TestLangSmithExporter', () => {
 
       // Should post and immediately end the child
       expect(mockRunTree.postRun).toHaveBeenCalledTimes(2);
-      expect(mockRunTree.end).toHaveBeenCalledWith({ endTime: childEventSpan.startTime.getTime() });
+      expect(mockRunTree.end).toHaveBeenCalledWith(undefined, undefined, childEventSpan.startTime.getTime());
       expect(mockRunTree.patchRun).toHaveBeenCalled();
     });
 

@@ -2672,6 +2672,46 @@ export function createObservabilityVNextTests(options: CreateObservabilityVNextT
         const fromCanonical = await storage.getStructure({ traceId: 't1' });
         expect(fromAlias).toEqual(fromCanonical);
       });
+
+      // Technical: a guardrail tripwire ends the run without an error, so a trace view that reads
+      // only the light spans showed a blocked run as a success. How the run ended must reach them. (OBS-974)
+      it('shows that a guardrail blocked the run, in the trace structure and the light trace list (OBS-974)', async () => {
+        const blocked = {
+          outcome: 'blocked',
+          stopReason: 'guardrail',
+          stopReasonContext: { processorId: 'prompt-injection-detector' },
+        };
+        await storage.createSpan({
+          span: {
+            traceId: 't-blocked',
+            spanId: 'blocked-root',
+            parentSpanId: null,
+            name: 'agent run',
+            spanType: SpanType.AGENT_RUN,
+            isEvent: false,
+            entityName: 'docs-agent',
+            startedAt: new Date('2026-01-02T12:00:02.000Z'),
+            endedAt: new Date('2026-01-02T12:00:03.000Z'),
+            ...blocked,
+          },
+        });
+        if (flushPendingMerges) await flushPendingMerges(storage);
+
+        const structure = await storage.getStructure({ traceId: 't-blocked' });
+        expect(structure!.spans).toEqual([expect.objectContaining(blocked)]);
+
+        // Trace roots can fill asynchronously (ClickHouse materialized views).
+        const list = await waitFor(
+          () => storage.listTracesLight({}),
+          page => ['t-blocked', 't1'].every(traceId => page.spans.some(span => span.traceId === traceId)),
+        );
+        const byTrace = Object.fromEntries(list.spans.map(span => [span.traceId, span]));
+        expect(byTrace['t-blocked']).toMatchObject(blocked);
+        // A run that recorded no outcome still reads as none, not as a success.
+        expect(byTrace.t1).toBeDefined();
+        expect(byTrace.t1!.outcome ?? null).toBeNull();
+        expect((await storage.getStructure({ traceId: 't1' }))!.spans[0]!.outcome ?? null).toBeNull();
+      });
     });
 
     describe('listTraces', () => {

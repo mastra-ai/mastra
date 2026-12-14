@@ -18,27 +18,6 @@ export function itemAppearsInStage(
   return stage === stages[0]?.id && !stages.some(candidate => item.stages.includes(candidate.id));
 }
 
-export function boardLoadingStages({
-  stages,
-  itemsPending,
-  intakePending,
-  board,
-}: {
-  stages: ReadonlyArray<BoardStage>;
-  itemsPending: boolean;
-  intakePending: boolean;
-  /** The board on show; its initial phase waits on the intake setup. */
-  board?: BoardInfo;
-}): ReadonlySet<BoardStageId> {
-  const loading = new Set<BoardStageId>();
-  if (itemsPending) {
-    for (const stage of stages) loading.add(stage.id);
-  }
-  const rest = board?.initialPhase ?? stages[0]?.id;
-  if (intakePending && rest !== undefined) loading.add(rest);
-  return loading;
-}
-
 export function itemBoard(item: WorkItem): string {
   return boardIdOf(item);
 }

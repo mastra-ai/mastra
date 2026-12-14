@@ -26,9 +26,10 @@ export const scoringEntityTypeSchema = z.enum([
   'WORKFLOW',
   'TRAJECTORY',
   'STEP',
-  // Experiment targets emitted as `targetType.toUpperCase()` (scorer/processor runs).
+  // Experiment targets emitted as `targetType.toUpperCase()` (scorer/processor/agent-controller runs).
   'SCORER',
   'PROCESSOR',
+  'AGENT-CONTROLLER',
   // Externally executed experiment items (targetType: 'external')
   'EXTERNAL',
   ...Object.values(SpanType),

@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 
 import { DropdownMenu } from '../DropdownMenu/dropdown-menu';
+import { Txt } from '../Txt';
 import {
   ThreadList,
   ThreadListEmpty,
@@ -21,7 +22,7 @@ const initialThreads = [
 ];
 
 const meta: Meta<typeof ThreadList> = {
-  title: 'Navigation/ThreadList',
+  title: 'Design System/Navigation/ThreadList',
   component: ThreadList,
   parameters: { layout: 'centered' },
 };
@@ -80,6 +81,30 @@ export const Empty: Story = {
     <div className="h-56 w-80">
       <ThreadList>
         <ThreadListEmpty>Your conversations will appear here.</ThreadListEmpty>
+      </ThreadList>
+    </div>
+  ),
+};
+
+/** `multiline`: an item that stacks a name over its status and time grows with its content. */
+export const Multiline: Story = {
+  render: () => (
+    <div className="h-96 w-80">
+      <ThreadList>
+        <ThreadListItems>
+          {initialThreads.map((thread, index) => (
+            <ThreadListItem key={thread} isActive={index === 0} multiline>
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <Txt as="span" variant="column" tone="ink" truncate>
+                  {thread}
+                </Txt>
+                <Txt as="span" variant="meta" tone="muted">
+                  {index + 2} hours ago
+                </Txt>
+              </span>
+            </ThreadListItem>
+          ))}
+        </ThreadListItems>
       </ThreadList>
     </div>
   ),

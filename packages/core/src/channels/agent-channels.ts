@@ -7,8 +7,10 @@ import type { MastraDBMessage } from '../agent/message-list';
 import type { MastraProviderMetadata } from '../agent/message-list/state/types';
 import { createSignal } from '../agent/signals';
 import type { AgentSignalContents, AgentSignalInput } from '../agent/signals';
+import { InMemoryServerCache } from '../cache/inmemory';
 import { MastraError } from '../error';
 import { getErrorFromUnknown } from '../error/utils';
+import { NoopLeaseProvider, resolveLeaseProvider } from '../events/pubsub';
 import { RegisteredLogger } from '../logger/constants';
 import type { IMastraLogger } from '../logger/logger';
 import type { Mastra } from '../mastra';
@@ -617,7 +619,23 @@ export class AgentChannels {
             'Channels require storage to be configured on the Mastra instance. Configure a storage provider like LibSQLStore.',
           );
         }
-        this.stateAdapter = new MastraStateAdapter(memoryStore, () => this.getOwnerId(), this.logger);
+        const leaseProvider = resolveLeaseProvider(mastra.pubsub);
+        if (leaseProvider === NoopLeaseProvider) {
+          this.log(
+            'warn',
+            'The configured pubsub cannot lease, so message dedup is per process: workers behind a load balancer may reply to the same message twice. Use a pubsub that supports leasing (e.g. @mastra/redis-streams) to share it.',
+          );
+        }
+        // The default InMemoryServerCache is per process and capped, so the
+        // adapter's own maps hold state better than it would.
+        const serverCache = mastra.serverCache;
+        this.stateAdapter = new MastraStateAdapter(
+          memoryStore,
+          () => this.getOwnerId(),
+          this.logger,
+          leaseProvider === NoopLeaseProvider ? undefined : leaseProvider,
+          serverCache instanceof InMemoryServerCache ? undefined : serverCache,
+        );
         this.log('info', 'Using MastraStateAdapter (subscriptions persist across restarts)');
       }
 
@@ -1363,6 +1381,7 @@ export class AgentChannels {
         new ChannelReplyModeProcessor({
           resolveRender: (requestContext, state) => this.resolveRunRender(requestContext, state),
           adapter: platform => this.adapterConfigs[platform],
+          memoryStore: async () => this.getMastra()?.getStorage()?.getStore('memory'),
         }),
       );
     }
@@ -1423,11 +1442,14 @@ export class AgentChannels {
         new ChannelThreadLinkProcessor(requestContext => {
           // `channel` survives the request-context snapshot a replica restores; the
           // render context does not, so read the platform from the entry that does
-          // and a restored run still links the thread it answers in (#31310).
+          // and a restored run still links the thread it answers in (#31310). For
+          // the same reason the text display comes from the adapter config: hidden
+          // text never reaches the thread, so there is nothing to link.
           const platform =
             (requestContext.get('channel') as ChannelContext | undefined)?.platform ??
             (requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY) as ChatChannelRenderContext | undefined)?.platform;
-          return platform ? threadLinkOptions(this.adapterConfigs[platform]?.threadLink) : undefined;
+          const cfg = platform ? this.adapterConfigs[platform] : undefined;
+          return cfg && cfg.textDisplay !== 'hidden' ? threadLinkOptions(cfg.threadLink) : undefined;
         }),
       );
     }
@@ -1440,6 +1462,7 @@ export class AgentChannels {
             const platform = (requestContext.get('channel') as ChannelContext | undefined)?.platform;
             return !!platform && !!this.adapterConfigs[platform]?.replyMode;
           },
+          async () => this.getMastra()?.getStorage()?.getStore('memory'),
         ),
       );
     }
@@ -2474,6 +2497,9 @@ export class AgentChannels {
     if (typeof externalThreadId !== 'string' || externalThreadId.length === 0) return null;
     if (!this.adapters[platform]) return null;
 
+    // `Mastra` starts initialization without awaiting it, so a run that starts right after the
+    // agent is registered (a signal or schedule wake) can get here first.
+    if (platform === 'slack' && !this.chat && this.initPromise) await this.initPromise.catch(() => {});
     const chat = this.chat;
     if (!chat) return null;
 
@@ -2535,11 +2561,11 @@ export class AgentChannels {
     }
     const memoryStore = await mastra.getStorage()?.getStore('memory');
     if (!memoryStore) return;
-    // Re-read so keys other writers set since `thread` was loaded survive.
-    const current = (await memoryStore.getThreadById({ threadId: thread.id }))?.metadata ?? metadata;
-    await memoryStore.patchThread({
+    // Only these two keys: the stores merge them into the latest metadata, so keys other
+    // writers set meanwhile (reply claims, the reply reminder's clock) survive.
+    await memoryStore.updateThreadMetadata({
       id: thread.id,
-      metadata: { ...current, [LAST_SENDER_KEY]: sender, [IS_DM_KEY]: chatThread.isDM },
+      update: () => ({ [LAST_SENDER_KEY]: sender, [IS_DM_KEY]: chatThread.isDM }),
     });
   }
 

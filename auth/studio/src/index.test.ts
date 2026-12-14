@@ -1559,8 +1559,7 @@ describe('MastraAuthStudio org-scoping', () => {
   let fetchSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    fetchSpy = vi.fn();
-    global.fetch = fetchSpy as any;
+    fetchSpy = vi.spyOn(globalThis, 'fetch');
   });
 
   afterEach(() => {

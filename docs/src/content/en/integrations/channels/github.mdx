@@ -6,6 +6,8 @@ packages:
   - "@mastra/connect"
   - "@mastra/github-signals"
   - "@mastra/memory"
+setup_prompt:
+  connect: additive
 ---
 
 import GithubConnectTools from "@site/src/components/connect/generated/github.mdx";
@@ -99,6 +101,13 @@ await githubSignals.subscribeThreadToPR({
 The provider syncs the PR immediately, stores the subscription, and starts polling every five minutes. Set `pollIntervalMs` in the `GithubSignals` constructor to change the interval. If the process restarts, call `startPollingForThread()` for each persisted thread subscription to resume polling.
 
 A thread has one current GitHub Signals subscription. Subscribing it to another PR replaces the existing subscription.
+
+### Verify the subscription
+
+1. Start the Mastra development server with `npm run dev` and open [Studio](http://localhost:4111).
+1. Send `devAgent` a message so it creates a memory thread.
+1. In the same thread, ask the agent to subscribe to a pull request you can access, for example "Subscribe to acme/web-app#42". The agent calls the `github_subscribe_pr` tool.
+1. In `working` mode, the first observation sends a baseline notification. Check that a GitHub notification shows up in the thread. To check ongoing activity, push a commit or post a comment as a user with write access. The next poll, within five minutes by default, sends a notification and the agent responds to it.
 
 ### Subscription modes
 

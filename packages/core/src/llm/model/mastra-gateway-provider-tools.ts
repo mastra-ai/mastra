@@ -1,7 +1,26 @@
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import type { WebSearchProviderToolId } from '../../tools/builtin/web-search';
 
-const OPENROUTER_WEB_SEARCH_TOOL_ID = 'openrouter.web_search';
+export const OPENROUTER_WEB_SEARCH_TOOL_ID = 'openrouter.web_search';
+
+const MASTRA_GATEWAY_CHAT_MODEL = Symbol.for('mastra.gateway.chatModel');
+
+/**
+ * Marks a model whose requests go to the Mastra gateway's chat endpoint. Such a model reports
+ * `openrouter` as its provider, so the mark is how callers know its tools are gateway tools.
+ */
+export function markMastraGatewayChatModel<T extends object>(model: T): T {
+  Object.defineProperty(model, MASTRA_GATEWAY_CHAT_MODEL, { value: true });
+  return model;
+}
+
+export function isMastraGatewayChatModel(model: unknown): boolean {
+  return (
+    typeof model === 'object' &&
+    model !== null &&
+    (model as { [MASTRA_GATEWAY_CHAT_MODEL]?: unknown })[MASTRA_GATEWAY_CHAT_MODEL] === true
+  );
+}
 
 // Keyed by the union so a new webSearchTool provider fails to compile until it is listed here.
 const NATIVE_WEB_SEARCH_TOOL_IDS: Record<WebSearchProviderToolId, true> = {

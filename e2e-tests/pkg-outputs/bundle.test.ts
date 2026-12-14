@@ -8,13 +8,7 @@ import { getPackages, type Package } from '@manypkg/get-packages';
 
 const { packages: allPackages } = await getPackages(resolve(__dirname, '..', '..'));
 
-const globalIgnore = [
-  '@mastra/longmemeval',
-  '@mastra/dane',
-  '@mastra/mcp-docs-server',
-  '@mastra/mcp-registry-registry',
-  'mastra-docs',
-];
+const globalIgnore = ['@mastra/dane', '@mastra/mcp-docs-server', '@mastra/mcp-registry-registry', 'mastra-docs'];
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -38,7 +32,11 @@ describe.for(
     '%s',
     async ([importPath]) => {
       it.skipIf(
-        pkgJson.name === 'mastra' || pkgJson.name.startsWith('@internal/') || pkgJson.name === '@mastra/temporal',
+        pkgJson.name === 'mastra' ||
+          pkgJson.name.startsWith('@internal/') ||
+          pkgJson.name === '@mastra/temporal' ||
+          // Not a module: a CommonJS text bundle without types that the OpenCode desktop app evaluates.
+          (pkgJson.name === '@mastra/opencode' && importPath === './gui-experimental'),
       )('should use .js and .d.ts extensions when using import', async () => {
         if (importPath === './package.json') {
           return;
@@ -66,6 +64,8 @@ describe.for(
           pkgName === '@mastra/server-adapters-test-suite' ||
           pkgName === 'mastra' ||
           pkgName.startsWith('@internal/') ||
+          // ESM only: OpenCode 2 loads plugins as ES modules.
+          pkgName === '@mastra/opencode' ||
           // ESM only: the TUI boot imports @mastra/code-sdk subpaths, which have no require condition.
           (pkgName === 'mastracode' && importPath === './run-tui'),
       )('should use .cjs and .d.ts or .d.cts extensions when using require', async () => {

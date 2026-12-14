@@ -285,14 +285,14 @@ export const testTool = createTool({
 
     await context?.writer?.custom({
       type: 'data-tool-progress',
-      status: 'pending',
+      data: { status: 'pending' },
     })
 
     const response = await fetch()
 
     await context?.writer?.custom({
       type: 'data-tool-progress',
-      status: 'success',
+      data: { status: 'success' },
     })
 
     return {

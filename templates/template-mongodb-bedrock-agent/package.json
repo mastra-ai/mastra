@@ -46,7 +46,7 @@
     "@hono/node-server": "2.1.6",
     "chat": "4.44.0",
     "rimraf": {
-      "glob": "14.0.4"
+      "glob": "14.0.7"
     },
     "readdir-glob": {
       "minimatch": "11.0.9"

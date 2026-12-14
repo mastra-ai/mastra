@@ -64,6 +64,6 @@ Rules:
 
 - This package is primarily **composition** — prefer `playground-ui` for general UI components
 - Integration-specific components (wrapping external SDKs like `@mcp-ui/client`) belong in `src/domains/` here
-- All general-purpose UI components and data-fetching hooks should come from `packages/playground-ui`
+- All general-purpose UI components should come from `packages/playground-ui`; data hooks come from `@mastra/react/hooks/<domain>`, never from `playground-ui` (rule `structure-domain-components-no-fetch` in `react-best-practices`)
 - Pages should be thin wrappers around `playground-ui` components
 - When in doubt about general UI, add functionality to `playground-ui` instead

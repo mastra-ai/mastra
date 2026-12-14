@@ -10,6 +10,7 @@ export {
   MODEL_PACK_NAME_MAX,
   MODEL_PACKS_MAX,
   modelIdSchema,
+  modelRouteModels,
   modelSelectionRequestSchema,
   parseStoredModelSelection,
   resolveModelSelection,
@@ -19,7 +20,9 @@ export type {
   ModelPack,
   ModelPackModel,
   ModelPackSet,
+  ModelRoute,
   ModelSelectionRequest,
+  PhaseModel,
   ResolvedModelSelection,
   StoredModelSelection,
 } from '@internal/factory-contract';

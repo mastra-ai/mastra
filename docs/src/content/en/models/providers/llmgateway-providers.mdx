@@ -7,7 +7,7 @@ description: "Browse LLM Gateway model IDs, capabilities, context windows, and p
 
 # <img src="https://models.dev/logos/llmgateway-providers.svg" alt="LLM Gateway logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />LLM Gateway
 
-Access 514 LLM Gateway models through Mastra's model router. Authentication is handled automatically using the `LLMGATEWAY_API_KEY` environment variable.
+Access 534 LLM Gateway models through Mastra's model router. Authentication is handled automatically using the `LLMGATEWAY_API_KEY` environment variable.
 
 Learn more in the [LLM Gateway documentation](https://llmgateway.io/docs).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -256,7 +256,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": false,
-    "contextWindow": 131072,
+    "contextWindow": 1000000,
     "maxOutput": 32000,
     "inputCost": 0.4,
     "outputCost": 1.2
@@ -478,6 +478,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 3.6
   },
   {
+    "model": "llmgateway-providers/alibaba/qwen4-35b-a3b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 991808,
+    "maxOutput": 131072,
+    "inputCost": 0.06,
+    "outputCost": 0.36
+  },
+  {
     "model": "llmgateway-providers/alibaba/qwen4-max",
     "imageInput": true,
     "audioInput": false,
@@ -668,6 +680,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 2,
     "outputCost": 10
+  },
+  {
+    "model": "llmgateway-providers/atlascloud/grok-4-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 500000,
+    "maxOutput": 500000,
+    "inputCost": 2,
+    "outputCost": 6
   },
   {
     "model": "llmgateway-providers/aws-bedrock/claude-fable-5",
@@ -874,6 +898,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 10
   },
   {
+    "model": "llmgateway-providers/aws-bedrock/ergo-1.0",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 1,
+    "outputCost": 3
+  },
+  {
     "model": "llmgateway-providers/aws-bedrock/grok-4-3",
     "imageInput": true,
     "audioInput": false,
@@ -920,6 +956,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 3,
     "outputCost": 15
+  },
+  {
+    "model": "llmgateway-providers/aws-bedrock/mistral-large-2512",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 262144,
+    "maxOutput": 32768,
+    "inputCost": 0.5,
+    "outputCost": 1.5
   },
   {
     "model": "llmgateway-providers/aws-bedrock/pixtral-large-2502",
@@ -1714,6 +1762,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.13
   },
   {
+    "model": "llmgateway-providers/baidu/ernie-5.5-flash-preview",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1024000,
+    "inputCost": 0.28,
+    "outputCost": 1.13
+  },
+  {
     "model": "llmgateway-providers/baidu/glm-5.1",
     "imageInput": false,
     "audioInput": false,
@@ -1760,6 +1820,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.15,
     "outputCost": 0.5
+  },
+  {
+    "model": "llmgateway-providers/baidu/glm-5.4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.4,
+    "outputCost": 4.4
   },
   {
     "model": "llmgateway-providers/baidu/kimi-k3",
@@ -1865,7 +1937,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.374,
     "outputCost": 1.122
   },
@@ -1889,7 +1961,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.15,
     "outputCost": 0.6
   },
@@ -1901,7 +1973,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 1000000,
+    "maxOutput": 393216,
     "inputCost": 0.15,
     "outputCost": 0.6
   },
@@ -1925,7 +1997,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 131072,
+    "maxOutput": 943717,
     "inputCost": 0.84,
     "outputCost": 2.64
   },
@@ -1937,7 +2009,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 131072,
+    "maxOutput": 943717,
     "inputCost": 0.15,
     "outputCost": 0.5
   },
@@ -2050,6 +2122,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 4.4
   },
   {
+    "model": "llmgateway-providers/cloudflare/inkling-2-small",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 0.3,
+    "outputCost": 1
+  },
+  {
     "model": "llmgateway-providers/consensusprotocol/deepseek-v4-flash",
     "imageInput": false,
     "audioInput": false,
@@ -2057,9 +2141,45 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.1,
     "outputCost": 0.2
+  },
+  {
+    "model": "llmgateway-providers/consensusprotocol/deepseek-v4.1-flash",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.1,
+    "outputCost": 0.3
+  },
+  {
+    "model": "llmgateway-providers/consensusprotocol/deepseek-v4.1-flash-1017",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.1,
+    "outputCost": 0.3
+  },
+  {
+    "model": "llmgateway-providers/consensusprotocol/deepseek-v4.1-flash-latest",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.1,
+    "outputCost": 0.3
   },
   {
     "model": "llmgateway-providers/consensusprotocol/deepseek-v4.1-flash-uncensored",
@@ -2093,9 +2213,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": 0.1,
-    "outputCost": 0.25
+    "maxOutput": 943717,
+    "inputCost": 0.08,
+    "outputCost": 0.2
   },
   {
     "model": "llmgateway-providers/consensusprotocol/gpt-oss-20b",
@@ -2120,6 +2240,42 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.08,
     "outputCost": 0.35
+  },
+  {
+    "model": "llmgateway-providers/consensusprotocol/qwen4-35b-a3b",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.05,
+    "outputCost": 0.3
+  },
+  {
+    "model": "llmgateway-providers/corvex-ai/deepseek-v4.1-flash-1017",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 0.1425,
+    "outputCost": 0.57
+  },
+  {
+    "model": "llmgateway-providers/corvex-ai/deepseek-v4.1-flash-latest",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 0.1425,
+    "outputCost": 0.57
   },
   {
     "model": "llmgateway-providers/deepinfra/deepseek-v3.2",
@@ -2254,18 +2410,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.5
   },
   {
-    "model": "llmgateway-providers/deepinfra/granite-4.2-8b",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 117964,
-    "inputCost": 0.06,
-    "outputCost": 0.25
-  },
-  {
     "model": "llmgateway-providers/deepinfra/hy4",
     "imageInput": true,
     "audioInput": false,
@@ -2290,18 +2434,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.281
   },
   {
-    "model": "llmgateway-providers/deepinfra/hy4-preview",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": 0.834,
-    "outputCost": 2.501
-  },
-  {
     "model": "llmgateway-providers/deepinfra/inkling-2-mini",
     "imageInput": true,
     "audioInput": false,
@@ -2312,6 +2444,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 0.075,
     "outputCost": 0.3
+  },
+  {
+    "model": "llmgateway-providers/deepinfra/inkling-2-small",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 0.3,
+    "outputCost": 1
   },
   {
     "model": "llmgateway-providers/deepinfra/ling-3.0-flash",
@@ -2336,6 +2480,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32768,
     "inputCost": 0.06,
     "outputCost": 0.18
+  },
+  {
+    "model": "llmgateway-providers/deepinfra/ling-3.2-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.3,
+    "outputCost": 0.9
   },
   {
     "model": "llmgateway-providers/deepinfra/mimo-v2.6-flash",
@@ -2387,7 +2543,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "llmgateway-providers/deepinfra/nemotron-3-ultra-550b",
-    "imageInput": true,
+    "imageInput": false,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
@@ -2396,6 +2552,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 262144,
     "inputCost": 0.5,
     "outputCost": 2.2
+  },
+  {
+    "model": "llmgateway-providers/deepinfra/nemotron-3.5-super-vl",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.15,
+    "outputCost": 0.5
   },
   {
     "model": "llmgateway-providers/deepinfra/qwen3-vl-235b-a22b-instruct",
@@ -2477,7 +2645,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.138,
     "outputCost": 0.552
   },
@@ -2489,7 +2657,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 1048576,
+    "maxOutput": 393216,
     "inputCost": 0.138,
     "outputCost": 0.552
   },
@@ -2501,7 +2669,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 131072,
+    "maxOutput": 943717,
     "inputCost": 0.45,
     "outputCost": 1.8
   },
@@ -2513,7 +2681,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 131072,
+    "maxOutput": 943717,
     "inputCost": 0.09,
     "outputCost": 0.315
   },
@@ -2526,8 +2694,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 393216,
-    "inputCost": 0.22,
-    "outputCost": 0.66
+    "inputCost": 0.3,
+    "outputCost": 1.2
   },
   {
     "model": "llmgateway-providers/fireworks/deepseek-v4.1-flash-1017",
@@ -2540,6 +2708,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 393216,
     "inputCost": 0.3,
     "outputCost": 1.2
+  },
+  {
+    "model": "llmgateway-providers/fireworks/deepseek-v4.1-flash-1017-ultrafast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 1.2,
+    "outputCost": 4.8
   },
   {
     "model": "llmgateway-providers/fireworks/deepseek-v4.1-flash-latest",
@@ -2576,6 +2756,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.15,
     "outputCost": 0.5
+  },
+  {
+    "model": "llmgateway-providers/fireworks/hy4-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 524288,
+    "maxOutput": 131072,
+    "inputCost": 0.07,
+    "outputCost": 0.281
+  },
+  {
+    "model": "llmgateway-providers/fireworks/inkling-2-small",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 0.3,
+    "outputCost": 1
   },
   {
     "model": "llmgateway-providers/fireworks/kimi-k3",
@@ -2657,9 +2861,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 384000,
-    "inputCost": 0.1261,
-    "outputCost": 0.2522
+    "maxOutput": 393216,
+    "inputCost": 0.0776,
+    "outputCost": 0.2619
   },
   {
     "model": "llmgateway-providers/flexai/deepseek-v4-flash-0731",
@@ -2669,9 +2873,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 384000,
-    "inputCost": 0.1261,
-    "outputCost": 0.2522
+    "maxOutput": 393216,
+    "inputCost": 0.0776,
+    "outputCost": 0.2619
   },
   {
     "model": "llmgateway-providers/flexai/deepseek-v4.1-flash-1017",
@@ -2681,9 +2885,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 384000,
-    "inputCost": 0.0776,
-    "outputCost": 0.58685
+    "maxOutput": 393216,
+    "inputCost": 0.04365,
+    "outputCost": 0.2619
   },
   {
     "model": "llmgateway-providers/flexai/deepseek-v4.1-flash-latest",
@@ -2693,9 +2897,21 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 1048576,
-    "inputCost": 0.0776,
-    "outputCost": 0.58685
+    "maxOutput": 393216,
+    "inputCost": 0.04365,
+    "outputCost": 0.2619
+  },
+  {
+    "model": "llmgateway-providers/flexai/ergo-1.0",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.8245,
+    "outputCost": 2.5705
   },
   {
     "model": "llmgateway-providers/flexai/gemma-4-26b-a4b-it",
@@ -2706,8 +2922,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 32768,
-    "inputCost": 0.06499,
-    "outputCost": 0.2813
+    "inputCost": 0.0873,
+    "outputCost": 0.2619
   },
   {
     "model": "llmgateway-providers/flexai/glm-5.2",
@@ -2718,8 +2934,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.582,
-    "outputCost": 1.94
+    "inputCost": 0.679,
+    "outputCost": 2.134
   },
   {
     "model": "llmgateway-providers/flexai/glm-5.3-flash",
@@ -2729,8 +2945,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": 0.08536,
+    "maxOutput": 943717,
+    "inputCost": 0.097,
     "outputCost": 0.2425
   },
   {
@@ -2743,7 +2959,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "contextWindow": 131072,
     "maxOutput": 131072,
     "inputCost": 0.0291,
-    "outputCost": 0.1455
+    "outputCost": 0.1649
   },
   {
     "model": "llmgateway-providers/flexai/mimo-v2.6-flash",
@@ -2765,9 +2981,33 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 512000,
-    "inputCost": 0.1455,
-    "outputCost": 0.582
+    "maxOutput": 1048576,
+    "inputCost": 0.13095,
+    "outputCost": 0.5238
+  },
+  {
+    "model": "llmgateway-providers/flexai/qwen3.5-9b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 32768,
+    "inputCost": 0.097,
+    "outputCost": 0.1455
+  },
+  {
+    "model": "llmgateway-providers/flexai/qwen4-35b-a3b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.0388,
+    "outputCost": 0.291
   },
   {
     "model": "llmgateway-providers/google-ai-studio/gemini-3-flash-preview",
@@ -2850,8 +3090,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 2,
-    "outputCost": 10
+    "inputCost": 4,
+    "outputCost": 20
   },
   {
     "model": "llmgateway-providers/google-ai-studio/gemini-4-carbon",
@@ -2862,8 +3102,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 2,
-    "outputCost": 10
+    "inputCost": 4,
+    "outputCost": 20
   },
   {
     "model": "llmgateway-providers/google-ai-studio/gemini-4-hydrogen",
@@ -3006,8 +3246,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 2,
-    "outputCost": 10
+    "inputCost": 4,
+    "outputCost": 20
   },
   {
     "model": "llmgateway-providers/google-vertex/gemini-4-carbon",
@@ -3018,8 +3258,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 2,
-    "outputCost": 10
+    "inputCost": 4,
+    "outputCost": 20
   },
   {
     "model": "llmgateway-providers/google-vertex/gemini-4-hydrogen",
@@ -3102,8 +3342,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 131072,
     "maxOutput": 32766,
-    "inputCost": 0.15,
-    "outputCost": 0.75
+    "inputCost": 0.33,
+    "outputCost": 0.71
   },
   {
     "model": "llmgateway-providers/groq/gpt-oss-20b",
@@ -3114,8 +3354,44 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 131072,
     "maxOutput": 32766,
-    "inputCost": 0.1,
-    "outputCost": 0.5
+    "inputCost": 0.17,
+    "outputCost": 0.36
+  },
+  {
+    "model": "llmgateway-providers/hetzner/glm-5.3",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.74,
+    "outputCost": 2.97
+  },
+  {
+    "model": "llmgateway-providers/hetzner/glm-5.3-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.12,
+    "outputCost": 0.47
+  },
+  {
+    "model": "llmgateway-providers/hetzner/kolibri-1",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 131072,
+    "inputCost": 0.08,
+    "outputCost": 0.33
   },
   {
     "model": "llmgateway-providers/inference.net/deepseek-v4-flash",
@@ -3178,6 +3454,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1
   },
   {
+    "model": "llmgateway-providers/inference.net/ergo-1.0",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.9,
+    "outputCost": 2.7
+  },
+  {
     "model": "llmgateway-providers/inference.net/glm-5.3",
     "imageInput": false,
     "audioInput": false,
@@ -3214,16 +3502,16 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 10
   },
   {
-    "model": "llmgateway-providers/inference.net/llama-3.2-11b-instruct",
-    "imageInput": false,
+    "model": "llmgateway-providers/inference.net/kimi-k3.1-pro-cyber",
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 128000,
-    "maxOutput": 128000,
-    "inputCost": 0.07,
-    "outputCost": 0.33
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 2,
+    "outputCost": 10
   },
   {
     "model": "llmgateway-providers/inference.net/minimax-m3.1-flash",
@@ -3245,7 +3533,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.135,
     "outputCost": 0.54
   },
@@ -3424,10 +3712,10 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 512000,
+    "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.6,
-    "outputCost": 2.4
+    "inputCost": 0.3,
+    "outputCost": 1.2
   },
   {
     "model": "llmgateway-providers/minimax/minimax-m3.1-flash",
@@ -3440,18 +3728,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 524288,
     "inputCost": 0.15,
     "outputCost": 0.6
-  },
-  {
-    "model": "llmgateway-providers/minimax/minimax-text-01",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 131072,
-    "inputCost": 0.2,
-    "outputCost": 1.1
   },
   {
     "model": "llmgateway-providers/mistral/codestral-2508",
@@ -3526,6 +3802,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.5
   },
   {
+    "model": "llmgateway-providers/mistral/glm-5.4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.4,
+    "outputCost": 4.4
+  },
+  {
     "model": "llmgateway-providers/mistral/ministral-14b-2512",
     "imageInput": true,
     "audioInput": false,
@@ -3566,7 +3854,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
-    "toolUsage": false,
+    "toolUsage": true,
     "reasoning": false,
     "contextWindow": 262144,
     "maxOutput": 262144,
@@ -3587,15 +3875,15 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "llmgateway-providers/mistral/mistral-large-latest",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 128000,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 4,
-    "outputCost": 12
+    "inputCost": 0.7,
+    "outputCost": 2.1
   },
   {
     "model": "llmgateway-providers/mistral/mistral-medium-3-5",
@@ -3718,6 +4006,174 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 20
   },
   {
+    "model": "llmgateway-providers/morph/deepseek-v4-flash-0731",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.141953,
+    "outputCost": 0.399625
+  },
+  {
+    "model": "llmgateway-providers/morph/deepseek-v4.1-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.12,
+    "outputCost": 0.8
+  },
+  {
+    "model": "llmgateway-providers/morph/deepseek-v4.1-flash-1017",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.12,
+    "outputCost": 0.8
+  },
+  {
+    "model": "llmgateway-providers/morph/deepseek-v4.1-flash-abliterated",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.3,
+    "outputCost": 1.2
+  },
+  {
+    "model": "llmgateway-providers/morph/deepseek-v4.1-flash-latest",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.12,
+    "outputCost": 0.8
+  },
+  {
+    "model": "llmgateway-providers/morph/ergo-1.0",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1,
+    "outputCost": 3
+  },
+  {
+    "model": "llmgateway-providers/morph/ergo-1.0-abliterated",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 2,
+    "outputCost": 6
+  },
+  {
+    "model": "llmgateway-providers/morph/glm-5.2",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 945000,
+    "maxOutput": 131072,
+    "inputCost": 1.68,
+    "outputCost": 5.28
+  },
+  {
+    "model": "llmgateway-providers/morph/glm-5.3",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 945000,
+    "maxOutput": 943717,
+    "inputCost": 1.68,
+    "outputCost": 5.28
+  },
+  {
+    "model": "llmgateway-providers/morph/glm-5.3-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 945000,
+    "maxOutput": 943717,
+    "inputCost": 0.18,
+    "outputCost": 0.6
+  },
+  {
+    "model": "llmgateway-providers/morph/kimi-k3",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 2.5,
+    "outputCost": 14
+  },
+  {
+    "model": "llmgateway-providers/morph/kimi-k3-fast",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1040384,
+    "inputCost": 6,
+    "outputCost": 22.5
+  },
+  {
+    "model": "llmgateway-providers/morph/kimi-k3.1-pro",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 2.5,
+    "outputCost": 14
+  },
+  {
+    "model": "llmgateway-providers/morph/kimi-k3.1-pro-abliterated",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 5,
+    "outputCost": 28
+  },
+  {
     "model": "llmgateway-providers/novita/deepseek-v4-flash-0731",
     "imageInput": false,
     "audioInput": false,
@@ -3766,18 +4222,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.2
   },
   {
-    "model": "llmgateway-providers/novita/glm-4.5v",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 65536,
-    "maxOutput": 16000,
-    "inputCost": 0.6,
-    "outputCost": 1.8
-  },
-  {
     "model": "llmgateway-providers/novita/glm-4.6",
     "imageInput": false,
     "audioInput": false,
@@ -3788,18 +4232,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.55,
     "outputCost": 2.2
-  },
-  {
-    "model": "llmgateway-providers/novita/glm-4.6v",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 16000,
-    "inputCost": 0.3,
-    "outputCost": 0.9
   },
   {
     "model": "llmgateway-providers/novita/glm-4.7",
@@ -3886,18 +4318,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.58
   },
   {
-    "model": "llmgateway-providers/novita/hy4-preview",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 64000,
-    "inputCost": 0.834,
-    "outputCost": 2.501
-  },
-  {
     "model": "llmgateway-providers/novita/kimi-k2",
     "imageInput": false,
     "audioInput": false,
@@ -3920,18 +4340,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 262144,
     "inputCost": 0.8,
     "outputCost": 3.4
-  },
-  {
-    "model": "llmgateway-providers/novita/kimi-k2.7-code",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
-    "inputCost": 0.95,
-    "outputCost": 4
   },
   {
     "model": "llmgateway-providers/novita/kimi-k3",
@@ -3970,78 +4378,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.9
   },
   {
-    "model": "llmgateway-providers/novita/llama-4-maverick-17b-instruct",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 1048576,
-    "maxOutput": 8192,
-    "inputCost": 0.27,
-    "outputCost": 0.85
-  },
-  {
-    "model": "llmgateway-providers/novita/llama-4-scout-17b-instruct",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 131072,
-    "maxOutput": 131072,
-    "inputCost": 0.18,
-    "outputCost": 0.59
-  },
-  {
-    "model": "llmgateway-providers/novita/minimax-m2.5",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 204800,
-    "maxOutput": 131100,
-    "inputCost": 0.3,
-    "outputCost": 1.2
-  },
-  {
-    "model": "llmgateway-providers/novita/minimax-m2.7",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 204800,
-    "maxOutput": 131100,
-    "inputCost": 0.3,
-    "outputCost": 1.2
-  },
-  {
-    "model": "llmgateway-providers/novita/minimax-m3",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 131072,
-    "inputCost": 0.3,
-    "outputCost": 1.2
-  },
-  {
-    "model": "llmgateway-providers/novita/minimax-m3.1-flash",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 524288,
-    "inputCost": 0.15,
-    "outputCost": 0.6
-  },
-  {
     "model": "llmgateway-providers/novita/qwen3-vl-30b-a3b-instruct",
     "imageInput": true,
     "audioInput": false,
@@ -4052,42 +4388,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32768,
     "inputCost": 0.2,
     "outputCost": 0.7
-  },
-  {
-    "model": "llmgateway-providers/novita/qwen3.5-122b-a10b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 65536,
-    "inputCost": 0.4,
-    "outputCost": 3.2
-  },
-  {
-    "model": "llmgateway-providers/novita/qwen3.6-35b-a3b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 64000,
-    "inputCost": 0.248,
-    "outputCost": 1.485
-  },
-  {
-    "model": "llmgateway-providers/novita/qwen3.7-max",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 65536,
-    "inputCost": 1.25,
-    "outputCost": 3.75
   },
   {
     "model": "llmgateway-providers/novita/qwen3.8-2.4t-a95b",
@@ -4136,18 +4436,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 2,
     "outputCost": 6
-  },
-  {
-    "model": "llmgateway-providers/novita/qwen35-397b-a17b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 64000,
-    "inputCost": 0.6,
-    "outputCost": 3.6
   },
   {
     "model": "llmgateway-providers/novita/step-3.7-flash",
@@ -4232,54 +4520,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 2000,
     "inputCost": 2.5,
     "outputCost": 10
-  },
-  {
-    "model": "llmgateway-providers/openai/gpt-5",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 128000,
-    "inputCost": 1.25,
-    "outputCost": 10
-  },
-  {
-    "model": "llmgateway-providers/openai/gpt-5-mini",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 128000,
-    "inputCost": 0.25,
-    "outputCost": 2
-  },
-  {
-    "model": "llmgateway-providers/openai/gpt-5-nano",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 128000,
-    "inputCost": 0.05,
-    "outputCost": 0.4
-  },
-  {
-    "model": "llmgateway-providers/openai/gpt-5-pro",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 400000,
-    "maxOutput": 272000,
-    "inputCost": 15,
-    "outputCost": 120
   },
   {
     "model": "llmgateway-providers/openai/gpt-5.1",
@@ -4522,6 +4762,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 10
   },
   {
+    "model": "llmgateway-providers/openai/gpt-6.3-astra",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 8,
+    "outputCost": 40
+  },
+  {
     "model": "llmgateway-providers/openai/gpt-live-transcribe",
     "imageInput": false,
     "audioInput": true,
@@ -4544,18 +4796,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": null,
     "inputCost": null,
     "outputCost": null
-  },
-  {
-    "model": "llmgateway-providers/openai/o3",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 100000,
-    "inputCost": 2,
-    "outputCost": 8
   },
   {
     "model": "llmgateway-providers/perplexity/sonar",
@@ -4618,6 +4858,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.6
   },
   {
+    "model": "llmgateway-providers/reka-ai/ergo-1.0",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1,
+    "outputCost": 3
+  },
+  {
     "model": "llmgateway-providers/reka-ai/glm-5.3",
     "imageInput": false,
     "audioInput": false,
@@ -4626,8 +4878,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 262144,
-    "inputCost": 0.45,
-    "outputCost": 1.8
+    "inputCost": 0.5,
+    "outputCost": 2
   },
   {
     "model": "llmgateway-providers/reka-ai/glm-5.3-flash",
@@ -4640,6 +4892,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 262144,
     "inputCost": 0.11,
     "outputCost": 0.3
+  },
+  {
+    "model": "llmgateway-providers/reka-ai/inkling-2-small",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.3,
+    "outputCost": 1
   },
   {
     "model": "llmgateway-providers/reka-ai/kimi-k3.1-pro",
@@ -4745,7 +5009,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.15,
     "outputCost": 0.6
   },
@@ -4757,7 +5021,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 1048576,
+    "maxOutput": 393216,
     "inputCost": 0.15,
     "outputCost": 0.6
   },
@@ -4769,7 +5033,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 1048576,
+    "maxOutput": 393216,
     "inputCost": 0.15,
     "outputCost": 0.6
   },
@@ -4781,7 +5045,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 262144,
-    "maxOutput": 65536,
+    "maxOutput": 32768,
     "inputCost": 0.102,
     "outputCost": 0.297
   },
@@ -4901,7 +5165,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.2,
     "outputCost": 0.8
   },
@@ -4913,7 +5177,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 1048576,
+    "maxOutput": 393216,
     "inputCost": 0.2,
     "outputCost": 0.8
   },
@@ -4925,7 +5189,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.15,
     "outputCost": 0.6
   },
@@ -4937,7 +5201,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1050000,
-    "maxOutput": 384000,
+    "maxOutput": 393216,
     "inputCost": 0.135,
     "outputCost": 0.54
   },
@@ -4949,7 +5213,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1050000,
-    "maxOutput": 1050000,
+    "maxOutput": 393216,
     "inputCost": 0.135,
     "outputCost": 0.54
   },
@@ -5012,6 +5276,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.088,
     "outputCost": 0.25
+  },
+  {
+    "model": "llmgateway-providers/scx-ai-gp/glm-5.4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.4,
+    "outputCost": 4.4
   },
   {
     "model": "llmgateway-providers/scx-ai-gp/kimi-k2.7-code",
@@ -5081,7 +5357,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 262144,
+    "maxOutput": 131072,
     "inputCost": 1.45,
     "outputCost": 4.25
   },
@@ -5105,7 +5381,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 196608,
-    "maxOutput": 196608,
+    "maxOutput": 131100,
     "inputCost": 0.48,
     "outputCost": 1.79
   },
@@ -5120,18 +5396,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 8192,
     "inputCost": 0.36,
     "outputCost": 0.87
-  },
-  {
-    "model": "llmgateway-providers/tencent/deepseek-v4-flash-0731",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 393216,
-    "inputCost": 0.15,
-    "outputCost": 0.6
   },
   {
     "model": "llmgateway-providers/tencent/deepseek-v4-pro",
@@ -5470,18 +5734,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.2
   },
   {
-    "model": "llmgateway-providers/together-ai/deepseek-v4-pro",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 163840,
-    "inputCost": 1.32,
-    "outputCost": 3.96
-  },
-  {
     "model": "llmgateway-providers/together-ai/deepseek-v4.1-flash",
     "imageInput": true,
     "audioInput": false,
@@ -5554,18 +5806,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.5
   },
   {
-    "model": "llmgateway-providers/together-ai/gpt-oss-120b",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 32768,
-    "inputCost": 0.15,
-    "outputCost": 0.6
-  },
-  {
     "model": "llmgateway-providers/together-ai/hy4",
     "imageInput": true,
     "audioInput": false,
@@ -5576,6 +5816,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1000000,
     "inputCost": 0.834,
     "outputCost": 2.501
+  },
+  {
+    "model": "llmgateway-providers/together-ai/inkling-2-small",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 0.3,
+    "outputCost": 1
   },
   {
     "model": "llmgateway-providers/together-ai/kimi-k3",
@@ -5636,6 +5888,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 943718,
     "inputCost": 1.25,
     "outputCost": 4.25
+  },
+  {
+    "model": "llmgateway-providers/together-ai/nemotron-3.5-super-vl",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.15,
+    "outputCost": 0.5
+  },
+  {
+    "model": "llmgateway-providers/together-ai/step-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 943718,
+    "inputCost": 1,
+    "outputCost": 2.7
   },
   {
     "model": "llmgateway-providers/vertex-anthropic/claude-fable-5-1",
@@ -5926,18 +6202,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 6
   },
   {
-    "model": "llmgateway-providers/xai/grok-build-0-1",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 256000,
-    "inputCost": 1,
-    "outputCost": 2
-  },
-  {
     "model": "llmgateway-providers/xiaomi/mimo-v2.6-flash",
     "imageInput": true,
     "audioInput": true,
@@ -6176,6 +6440,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.37,
     "outputCost": 1.25
+  },
+  {
+    "model": "llmgateway-providers/zai/glm-5.4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 1.4,
+    "outputCost": 4.4
   }
 ]}
 />
@@ -6192,6 +6468,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.llmgateway.io/v1",
     id: "llmgateway-providers/alibaba/deepseek-v4-flash-0731",
@@ -6211,10 +6488,11 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "llmgateway-providers/zai/glm-5.3-flashx"
+      ? "llmgateway-providers/zai/glm-5.4"
       : "llmgateway-providers/alibaba/deepseek-v4-flash-0731";
   }
 });

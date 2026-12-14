@@ -6,7 +6,7 @@ import { Txt } from '../components/Txt/Txt';
 import { FoundationPage, FoundationSection, Specimen } from './foundations-layout';
 
 const meta: Meta = {
-  title: 'Foundations/Elevation',
+  title: 'Design System/Foundations/Elevation',
   parameters: {
     layout: 'fullscreen',
     docs: {

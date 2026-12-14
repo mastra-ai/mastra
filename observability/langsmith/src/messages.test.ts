@@ -72,6 +72,8 @@ describe('messagesOfCall', () => {
       calls: [{ stepId: '0', message: messageOfCall({ text: 'Let me check.', toolCalls: [call('a'), call('b')] })! }],
       steps: [],
       toolResults: new Map([['b', 'city not found']]),
+      mappedToolCalls: new Set(),
+      rejectedSteps: new Set<string>(),
     };
     const messages = messagesOfCall(conversation, { startTime: new Date() }) as any[];
 

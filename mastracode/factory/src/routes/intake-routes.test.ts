@@ -28,7 +28,7 @@ import {
 } from '../storage/domains/boards/base.js';
 import { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
-import { asProjectFromBeforeIntakeEvaluator } from '../storage/test-utils.js';
+import { asProjectWithDerivedIntakeOrder } from '../storage/test-utils.js';
 import { BoardRoutes } from './boards.js';
 import { IntakeRouteRoutes } from './intake-routes.js';
 import type { RouteAuth } from './route.js';
@@ -92,14 +92,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
   };
 
   /** One replica: the intake route and board routes over HTTP, with its own board cache. */
-  function replica(
-    domains: Client,
-    orgId: string,
-    options: {
-      auth?: RouteAuth;
-      evaluator?: 'route-list' | 'intake-order';
-    } = {},
-  ) {
+  function replica(domains: Client, orgId: string, options: { auth?: RouteAuth } = {}) {
     const cache = new ProjectBoardCache({
       codeRegistry: createTriageWorkRegistry(),
       storage: domains.boards,
@@ -136,7 +129,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
         workItems: domains.workItems,
         storage: domains.boards,
         boards: cache,
-        ...(options.evaluator ? { intakeEvaluator: options.evaluator } : {}),
       }).routes(),
       ...new BoardRoutes({
         auth,
@@ -160,10 +152,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
   }
 
   /** Pass `seeded` to keep the default routes every project starts with; tests otherwise start with none. */
-  async function setup({
-    seeded = false,
-    evaluator,
-  }: { seeded?: boolean; evaluator?: 'route-list' | 'intake-order' } = {}) {
+  async function setup({ seeded = false }: { seeded?: boolean } = {}) {
     let url = ':memory:';
     if (backend === 'libsql') {
       const dir = mkdtempSync(join(tmpdir(), 'factory-intake-routes-'));
@@ -182,7 +171,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
         await a.boards.deleteIntakeRoute(scope, route.id, { expectedRevision: route.revision });
       }
     }
-    return { a, b, orgId, scope, projectPath, base, replicaA: replica(a, orgId, evaluator ? { evaluator } : {}) };
+    return { a, b, orgId, scope, projectPath, base, replicaA: replica(a, orgId) };
   }
 
   async function list(send: ReturnType<typeof replica>['send'], base: string, user = ADMIN): Promise<Route[]> {
@@ -199,7 +188,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
     // Whatever no other route takes lands on Work's first phase, as it did before routes existed.
     expect(rest.at(-1)).toMatchObject({
       name: CATCH_ALL_INTAKE_ROUTE.name,
-      position: 12,
+      position: 13,
       on: ['work_item.opened'],
       when: null,
       target: { boardKey: 'work', phaseKey: 'intake' },
@@ -221,21 +210,22 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
         target: { phaseKey: 'intake' },
         problems: [],
       },
-      // A pull request's merge, close, push and review request move its card the same way.
+      // A pull request's merge, close, push, review request and opening by the card's session move its card the same way.
       { on: ['pull_request.merged'], target: { phaseKey: 'done' }, problems: [] },
       { on: ['pull_request.closed'], target: { phaseKey: 'canceled' }, problems: [] },
       { on: ['pull_request.closed'], target: { phaseKey: 'intake' }, problems: [] },
       { on: ['pull_request.synchronized'], target: { phaseKey: 'pr-review' }, problems: [] },
       { on: ['pull_request.review_requested'], target: { phaseKey: 'pr-review' }, problems: [] },
+      { on: ['pull_request.opened'], target: { phaseKey: 'pr-review' }, problems: [] },
     ]);
-    expect(events).toHaveLength(8);
+    expect(events).toHaveLength(9);
     // A pull request linked to the card of the issue it closes moves that card by a card-move rule.
     expect(linkedPullRequests).toMatchObject({
       name: LINKED_PULL_REQUEST_ROUTE.name,
-      position: 11,
+      position: 12,
       on: ['pull_request.opened'],
       when: LINKED_PULL_REQUEST_ROUTE.when,
-      target: { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: false },
+      target: { boardKey: 'work', phaseKey: 'pr-review' },
       createdBy: 'factory',
       problems: [],
     });
@@ -254,7 +244,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
       position: 2,
       on: ['pull_request.opened'],
       when: PULL_REQUEST_INTAKE_ROUTE.when,
-      target: { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: false },
+      target: { boardKey: 'work', phaseKey: 'pr-review' },
       createdBy: 'factory',
       problems: [],
     });
@@ -430,7 +420,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
     }
     const route = (await replicaA.send('POST', base, { name: 'Ok', when: DOCS, target: { boardKey: 'work' } })).body
       .intakeRoute as Route;
-    expect(route.target).toEqual({ boardKey: 'work', phaseKey: null, joinClosedIssue: false, moveToBoardKey: null });
+    expect(route.target).toEqual({ boardKey: 'work', phaseKey: null, moveToBoardKey: null });
     const patch = await replicaA.send('PATCH', `${base}/${route.id}`, {
       target: { boardKey: 'work', phaseKey: 'canceled' },
       expectedRevision: 1,
@@ -612,109 +602,131 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
     expect(undone).toMatchObject({ status: 200, body: { intakeRoute: moveOnly } });
   });
 
-  it("keeps a rule stored before rules decided outsiders' pull requests gated through every edit, Undo and restore, until an explicit false clears it", async () => {
+  it("writes the trust gates older rules kept out of sight into their conditions, once, before an outsider's push could start a review", async () => {
     const { a, scope, base, replicaA } = await setup();
-    const id = randomUUID();
-    // As stored before the column existed: NULL, never backfilled, so the old gate holds.
-    await a.storage.ops.insertOne('factory_intake_routes', {
-      id,
-      org_id: scope.orgId,
-      factory_project_id: scope.factoryProjectId,
-      name: 'Pushes go to Review',
+    const where = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId };
+    const stored = (name: string, on: string[], gated: boolean | null, when: unknown = null) => ({
+      id: randomUUID(),
+      ...where,
+      name,
       enabled: true,
-      position: 0,
-      when_condition: null,
+      when_condition: when,
       board_key: 'work',
       phase_key: 'pr-review',
-      on_events: ['pull_request.synchronized'],
+      on_events: on,
       join_closed_issue: false,
+      outsider_pull_requests_gated: gated,
       revision: 1,
       created_by: ADMIN,
       created_at: new Date(),
       updated_by: ADMIN,
       updated_at: new Date(),
     });
-    const gated = { outsiderPullRequestsGated: true };
-    expect(await list(replicaA.send, base)).toEqual([expect.objectContaining({ id, ...gated })]);
+    const labelled = { operator: 'AND', conditions: [{ field: 'item.labels', operator: 'contains', value: 'docs' }] };
+    const label = (value: string) => ({ field: 'item.labels', operator: 'contains', value });
+    const inPhases = {
+      operator: 'AND',
+      conditions: [{ field: 'card.phase', operator: 'in', value: ['intake', 'pr-review'] }],
+    };
+    // Three groups deep already: the gates can't be added under an AND without passing the limit.
+    const deep = {
+      operator: 'OR',
+      conditions: [
+        { operator: 'AND', conditions: [label('a'), { operator: 'OR', conditions: [label('b'), label('c')] }] },
+        label('d'),
+      ],
+    };
+    // As a project from before rules decided outsiders' pull requests stored them: a push rule from
+    // before the gate column (null, so gated), one an admin let outsiders match (false), a review
+    // request rule sharing its events with a merge, and a merge rule no gate ever touched.
+    const rows = [
+      { ...stored('Pushes go to Review', ['pull_request.synchronized'], null), position: 0 },
+      { ...stored('Ungated pushes', ['pull_request.synchronized'], false, labelled), position: 1 },
+      { ...stored('Requests and merges', ['pull_request.review_requested', 'pull_request.merged'], true), position: 2 },
+      { ...stored('Merges', ['pull_request.merged'], null), position: 3 },
+      { ...stored('Pushes in phases', ['pull_request.synchronized'], false, inPhases), position: 4 },
+      { ...stored('Deep pushes', ['pull_request.synchronized'], false, deep), position: 5 },
+      { ...stored('Opened pull requests', ['pull_request.opened'], false), position: 6 },
+    ];
+    for (const row of rows) await a.storage.ops.insertOne('factory_intake_routes', row);
+    await a.storage.ops.updateMany('factory_intake_route_locks', where, { route_migrations: null });
 
-    // Renamed, retargeted, its trigger changed and the change undone, it stays gated: no edit widens it.
-    const renamed = await replicaA.send('PATCH', `${base}/${id}`, {
-      name: 'Pushes are reviewed again',
-      target: { boardKey: 'work', phaseKey: 'done' },
-      expectedRevision: 1,
+    const byName = async () => new Map((await list(replicaA.send, base)).map(route => [route.name, route]));
+    const migrated = await byName();
+    const trustedActor = { field: 'actor.trusted', operator: 'equals', value: true };
+    const ownOrTrusted = {
+      operator: 'OR',
+      conditions: [
+        { field: 'source.kind', operator: 'equals', value: 'pull_request' },
+        { field: 'pullRequest.trusted', operator: 'equals', value: true },
+      ],
+    };
+    const notResting = { field: 'card.phase', operator: 'not_in', value: ['intake'] };
+    // The old gate, the push handler's trusted-actor and resting-card checks, now on the rule.
+    expect(migrated.get('Pushes go to Review')).toMatchObject({
+      when: { operator: 'AND', conditions: [ownOrTrusted, trustedActor, notResting] },
+      revision: 2,
+      updatedBy: 'factory',
     });
-    expect(renamed).toMatchObject({ status: 200, body: { intakeRoute: gated } });
-    const changed = await replicaA.send('PATCH', `${base}/${id}`, {
-      on: ['pull_request.synchronized', 'pull_request.review_requested'],
-      expectedRevision: 2,
+    // An admin had already let outsiders' pull requests match: only the actor and phase checks.
+    expect(migrated.get('Ungated pushes')).toMatchObject({
+      when: { operator: 'AND', conditions: [...labelled.conditions, trustedActor, notResting] },
     });
-    expect(changed).toMatchObject({ status: 200, body: { intakeRoute: gated } });
-    const undone = await replicaA.send('PATCH', `${base}/${id}`, {
-      on: ['pull_request.synchronized'],
-      expectedRevision: 3,
+    // A merge settles a pull request whoever's it is, so each check stays off it.
+    const offMerges = (conditions: unknown[]) => ({
+      operator: 'OR',
+      conditions: [
+        { field: 'event.type', operator: 'not_in', value: ['pull_request.review_requested'] },
+        ...conditions,
+      ],
     });
-    expect(undone).toMatchObject({ status: 200, body: { intakeRoute: gated } });
+    expect(migrated.get('Requests and merges')).toMatchObject({
+      when: { operator: 'AND', conditions: [offMerges(ownOrTrusted.conditions), offMerges([trustedActor])] },
+    });
+    expect(migrated.get('Merges')).toMatchObject({ when: null, revision: 1 });
+    // A rule's own phase list may name a resting phase, so the push still leaves those alone.
+    expect(migrated.get('Pushes in phases')).toMatchObject({
+      when: { operator: 'AND', conditions: [...inPhases.conditions, trustedActor, notResting] },
+    });
+    // An opening moves a card only for a trusted actor; the rule still files new pull requests,
+    // which carry no event.
+    expect(migrated.get('Opened pull requests')).toMatchObject({
+      when: {
+        operator: 'AND',
+        conditions: [
+          {
+            operator: 'OR',
+            conditions: [{ field: 'event.type', operator: 'not_in', value: ['pull_request.opened'] }, trustedActor],
+          },
+        ],
+      },
+    });
+    // One too deep to take the gates is switched off rather than left acting for outsiders.
+    expect(migrated.get('Deep pushes')).toMatchObject({ enabled: false, when: deep, revision: 2 });
 
-    // Deleted and restored as the settings page's Undo sends it, it comes back gated.
-    await replicaA.send('DELETE', `${base}/${id}?expectedRevision=4`);
-    const restored = await replicaA.send('POST', base, {
-      name: 'Pushes go to Review',
-      target: { boardKey: 'work', phaseKey: 'pr-review' },
-      on: ['pull_request.synchronized'],
-      ...gated,
+    // Once: an admin's edit after it stays as they left it.
+    const pushes = migrated.get('Pushes go to Review')!;
+    const widened = await replicaA.send('PATCH', `${base}/${pushes.id}`, {
+      when: null,
+      expectedRevision: pushes.revision,
     });
-    expect(restored).toMatchObject({ status: 201, body: { intakeRoute: gated } });
-    const route = restored.body.intakeRoute as Route;
-
-    // Only saying so lets outside authors match; a new rule never carries the gate at all.
-    expect(
-      await replicaA.send('PATCH', `${base}/${route.id}`, {
-        outsiderPullRequestsGated: true,
-        expectedRevision: route.revision,
-      }),
-    ).toMatchObject({
-      status: 422,
-    });
-    const cleared = await replicaA.send('PATCH', `${base}/${route.id}`, {
-      outsiderPullRequestsGated: false,
-      expectedRevision: route.revision,
-    });
-    expect(cleared.status).toBe(200);
-    expect(
-      (cleared.body.intakeRoute as Route & { outsiderPullRequestsGated?: true }).outsiderPullRequestsGated,
-    ).toBeUndefined();
-    const fresh = await replicaA.send('POST', base, {
-      name: 'New pushes go to Review',
-      target: { boardKey: 'work', phaseKey: 'pr-review' },
-      on: ['pull_request.synchronized'],
-    });
-    expect(fresh.status).toBe(201);
-    expect(
-      (fresh.body.intakeRoute as Route & { outsiderPullRequestsGated?: true }).outsiderPullRequestsGated,
-    ).toBeUndefined();
+    expect(widened.status).toBe(200);
+    expect((await byName()).get('Pushes go to Review')).toMatchObject({ when: null, revision: 3 });
   });
 
-  it('refuses a new route that joins pull requests to their issue, but lets an admin switch off a stored one', async () => {
-    const { a, scope, base, replicaA } = await setup();
+  it('refuses the retired joinClosedIssue target on a new route and on an edit', async () => {
+    const { base, replicaA } = await setup();
     const joins = { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: true };
-    const refused = { status: 422, body: { error: 'join_retired' } };
 
-    expect(await replicaA.send('POST', base, { name: 'Joins', target: joins })).toMatchObject(refused);
+    const created = await replicaA.send('POST', base, { name: 'Joins', target: joins });
+    expect(created).toMatchObject({ status: 422, body: { error: 'invalid_intake_route' } });
     const plain = (await replicaA.send('POST', base, { name: 'Plain', target: { boardKey: 'work' } })).body
       .intakeRoute as Route;
-    expect(
-      await replicaA.send('PATCH', `${base}/${plain.id}`, { target: joins, expectedRevision: plain.revision }),
-    ).toMatchObject(refused);
-
-    // One stored before pull requests linked on their own stays editable as it is.
-    const stored = await a.boards.createIntakeRoute(scope, { name: 'Old join', when: null, target: joins }, 'admin');
-    expect(
-      await replicaA.send('PATCH', `${base}/${stored.id}`, {
-        enabled: false,
-        target: joins,
-        expectedRevision: stored.revision,
-      }),
-    ).toMatchObject({ status: 200, body: { intakeRoute: { enabled: false, target: joins } } });
+    const edited = await replicaA.send('PATCH', `${base}/${plain.id}`, {
+      target: joins,
+      expectedRevision: plain.revision,
+    });
+    expect(edited).toMatchObject({ status: 422, body: { error: 'invalid_intake_route' } });
   });
 
   it('refuses a route that names no event, an unknown or repeated one, activity, or event conditions it cannot test', async () => {
@@ -938,9 +950,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
     expect([forward, ids]).toContainEqual(final);
   });
   describe('under intake order', () => {
-    it('refuses moving a rule to another board only under intake order; the old evaluator still allows it', async () => {
-      for (const evaluator of ['intake-order', 'route-list'] as const) {
-        const { projectPath, base, replicaA } = await setup({ evaluator });
+    it('refuses moving a rule to another board, on a new project and an older one alike', async () => {
+      for (const age of ['new', 'older'] as const) {
+        const { a, scope, projectPath, base, replicaA } = await setup();
+        if (age === 'older') await asProjectWithDerivedIntakeOrder(a.storage, scope);
         expect((await replicaA.send('POST', `${projectPath}/boards`, docsBoard)).status).toBe(201);
         const route = (await replicaA.send('POST', base, { name: 'Docs', when: DOCS, target: WORK })).body
           .intakeRoute as Route;
@@ -948,20 +961,16 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
           target: { boardKey: 'docs' },
           expectedRevision: route.revision,
         });
-        if (evaluator === 'intake-order') {
-          expect(moved).toMatchObject({ status: 422, body: { error: 'intake_route_board_fixed' } });
-          // Its phase on its own board can still change.
-          expect(
-            await replicaA.send('PATCH', `${base}/${route.id}`, { target: TRIAGE, expectedRevision: route.revision }),
-          ).toMatchObject({ status: 200, body: { intakeRoute: { target: TRIAGE } } });
-        } else {
-          expect(moved).toMatchObject({ status: 200, body: { intakeRoute: { target: { boardKey: 'docs' } } } });
-        }
+        expect(moved).toMatchObject({ status: 422, body: { error: 'intake_route_board_fixed' } });
+        // Its phase on its own board can still change.
+        expect(
+          await replicaA.send('PATCH', `${base}/${route.id}`, { target: TRIAGE, expectedRevision: route.revision }),
+        ).toMatchObject({ status: 200, body: { intakeRoute: { target: TRIAGE } } });
       }
     });
 
     it("lists and reorders one board's rules, leaving the other boards' places alone", async () => {
-      const { projectPath, base, replicaA } = await setup({ evaluator: 'intake-order' });
+      const { projectPath, base, replicaA } = await setup();
       expect((await replicaA.send('POST', `${projectPath}/boards`, docsBoard)).status).toBe(201);
       const make = async (name: string, target: unknown) =>
         ((await replicaA.send('POST', base, { name, when: DOCS, target })).body.intakeRoute as Route).id;
@@ -983,10 +992,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
     });
 
     it('reads and sets the intake order, refusing an order that misses a board, with an audit entry', async () => {
-      const { a, orgId, projectPath, replicaA } = await setup({ evaluator: 'intake-order' });
+      const { a, orgId, projectPath, replicaA } = await setup();
       expect((await replicaA.send('POST', `${projectPath}/boards`, docsBoard)).status).toBe(201);
       const read = await replicaA.send('GET', `${projectPath}/intake-order`);
-      expect(read).toMatchObject({ status: 200, body: { evaluator: 'intake-order', canEdit: true } });
+      expect(read).toMatchObject({ status: 200, body: { canEdit: true } });
+      expect(read.body).not.toHaveProperty('evaluator');
       expect(read.body.boards.map((board: { boardKey: string }) => board.boardKey).toSorted()).toEqual([
         'docs',
         'work',
@@ -1010,10 +1020,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
       ]);
     });
 
-    it('routes again by intake order even on a replica still running the old evaluator', async () => {
-      const { a, scope, projectPath, base, replicaA } = await setup({ evaluator: 'route-list' });
+    it('routes again by intake order, and the dispatcher files the item where the response said', async () => {
+      const { a, scope, projectPath, base, replicaA } = await setup();
       expect((await replicaA.send('POST', `${projectPath}/boards`, docsBoard)).status).toBe(201);
-      // The old list sends docs items to Work › Triage; by intake order Docs is asked first and takes them.
+      // Work has a rule for docs items too, but Docs is asked first and takes them.
       await replicaA.send('POST', base, { name: 'Docs to Triage', when: DOCS, target: TRIAGE });
       const docs = (await replicaA.send('POST', base, { name: 'Docs', target: { boardKey: 'docs' } })).body
         .intakeRoute as Route;
@@ -1023,7 +1033,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
       const decided = await a.boards.recordIntakeDecision(scope, {
         idempotencyKey: 'arrival-docs',
         outcome: 'not_routed',
-        evaluator: 'intake-order',
         sourceKey: 'github-issue:10',
         title: 'Docs typo',
         arrival: {
@@ -1043,7 +1052,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
         status: 202,
         body: { boardKey: 'docs', phaseKey: 'inbox', routeId: docs.id },
       });
-      // A worker still on the old evaluator files it by intake order too, where the response said.
+      // The worker files it there too.
       const boards = new ProjectBoardCache({
         codeRegistry: createTriageWorkRegistry(),
         storage: a.boards,
@@ -1059,23 +1068,17 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
         storage: a.workItems,
         boards,
         intakeRoutes: a.boards,
-        intakeEvaluator: 'route-list',
-        ownerId: 'worker-route-list',
+        ownerId: 'worker-route-again',
       }).runOnce(new Date(Date.now() + 1000));
       expect(await a.workItems.list(scope)).toMatchObject([{ title: 'Docs typo', board: 'docs', stages: ['inbox'] }]);
     });
 
-    it('compares the order that is in force, derived or chosen, on every read', async () => {
-      const { a, orgId, scope, projectPath, base } = await setup({ evaluator: 'intake-order' });
+    it('reads the order that is in force, derived or chosen', async () => {
+      const { a, orgId, scope, projectPath, base } = await setup();
       // Only a project from before the setting derives its order from the rule list.
-      await asProjectFromBeforeIntakeEvaluator(a.storage, scope);
-      const { send } = replica(a, orgId, { evaluator: 'intake-order' });
+      await asProjectWithDerivedIntakeOrder(a.storage, scope);
+      const { send } = replica(a, orgId);
       expect((await send('POST', `${projectPath}/boards`, docsBoard)).status).toBe(201);
-      await a.workItems.upsert({
-        ...scope,
-        userId: ADMIN,
-        input: { title: 'Docs typo', board: 'docs', stages: ['inbox'], metadata: { labels: ['docs'] } },
-      });
       const bug = { operator: 'AND', conditions: [{ field: 'item.labels', operator: 'contains', value: 'bug' }] };
       const bugs = (await send('POST', base, { name: 'Bugs', when: bug, target: WORK })).body.intakeRoute as Route;
       const docs = (await send('POST', base, { name: 'Docs', when: DOCS, target: { boardKey: 'docs' } })).body
@@ -1083,44 +1086,22 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
       const all = (await send('POST', base, { name: 'Everything', target: WORK })).body.intakeRoute as Route;
       const read = async () => (await send('GET', `${projectPath}/intake-order`)).body;
 
-      // Work's first rule comes before Docs', so Work is asked first and its catch-all takes the docs card.
-      expect(await read()).toMatchObject({
-        boards: [{ boardKey: 'work' }, { boardKey: 'docs' }],
-        origin: 'derived',
-        comparison: { compared: 1, differing: 1, notRouted: 0 },
-      });
-
-      // A rule write moves the derived order, and the comparison with it.
+      // Work's first rule comes before Docs', so Work is asked first.
+      expect(await read()).toMatchObject({ boards: [{ boardKey: 'work' }, { boardKey: 'docs' }], origin: 'derived' });
+      // A rule write moves the derived order.
       expect((await send('POST', `${base}/reorder`, { ids: [docs.id, bugs.id, all.id] })).status).toBe(200);
-      expect(await read()).toMatchObject({
-        boards: [{ boardKey: 'docs' }, { boardKey: 'work' }],
-        comparison: { differing: 0 },
-      });
+      expect(await read()).toMatchObject({ boards: [{ boardKey: 'docs' }, { boardKey: 'work' }] });
 
-      // The chosen order is what gets compared, and rule writes no longer move it.
+      // A chosen order stays, whatever rule writes come after.
       expect((await send('PUT', `${projectPath}/intake-order`, { boardKeys: ['work', 'docs'] })).status).toBe(200);
-      expect(await read()).toMatchObject({
-        boards: [{ boardKey: 'work' }, { boardKey: 'docs' }],
-        origin: 'explicit',
-        comparison: { compared: 1, differing: 1 },
-      });
-      expect((await send('POST', `${base}/reorder`, { ids: [bugs.id, docs.id, all.id] })).status).toBe(200);
-      expect(await read()).toMatchObject({ boards: [{ boardKey: 'work' }, { boardKey: 'docs' }] });
-
-      // A rule fix after the order is set shows at once: with Work's catch-all off, Docs takes the card again.
-      const current = (await send('GET', `${base}/${all.id}`)).body.intakeRoute as Route;
-      expect(
-        (await send('PATCH', `${base}/${all.id}`, { enabled: false, expectedRevision: current.revision })).status,
-      ).toBe(200);
-      expect(await read()).toMatchObject({
-        boards: [{ boardKey: 'work' }, { boardKey: 'docs' }],
-        origin: 'explicit',
-        comparison: { compared: 1, differing: 0, notRouted: 0 },
-      });
+      expect((await send('POST', `${base}/reorder`, { ids: [docs.id, bugs.id, all.id] })).status).toBe(200);
+      const chosen = await read();
+      expect(chosen).toMatchObject({ boards: [{ boardKey: 'work' }, { boardKey: 'docs' }], origin: 'explicit' });
+      expect(chosen).not.toHaveProperty('comparison');
     });
 
     it('routes again with the closed issue facts the dispatcher tests', async () => {
-      const { a, scope, projectPath, base, replicaA } = await setup({ evaluator: 'intake-order' });
+      const { a, scope, projectPath, base, replicaA } = await setup();
       const issue = (
         await a.workItems.upsert({
           ...scope,
@@ -1137,7 +1118,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
       const decided = await a.boards.recordIntakeDecision(scope, {
         idempotencyKey: 'arrival-pr',
         outcome: 'not_routed',
-        evaluator: 'intake-order',
         sourceKey: 'github-pr:11',
         title: 'Fix bug',
         arrival: {
@@ -1159,7 +1139,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
     });
 
     it('pages the Not routed list oldest first', async () => {
-      const { a, scope, projectPath, replicaA } = await setup({ evaluator: 'intake-order' });
+      const { a, scope, projectPath, replicaA } = await setup();
       for (const [n, day] of [
         [1, 3],
         [2, 1],
@@ -1167,7 +1147,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
       ] as const) {
         await a.boards.recordIntakeDecision(
           scope,
-          { idempotencyKey: `k${n}`, outcome: 'not_routed', evaluator: 'intake-order', title: `item ${n}` },
+          { idempotencyKey: `k${n}`, outcome: 'not_routed', title: `item ${n}` },
           new Date(Date.UTC(2026, 10, day)),
         );
       }
@@ -1186,7 +1166,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
     });
 
     it('lists how often each card-move rule was skipped in the last 30 days, with its newest skip', async () => {
-      const { a, scope, projectPath, replicaA } = await setup({ evaluator: 'intake-order' });
+      const { a, scope, projectPath, replicaA } = await setup();
       const now = Date.now();
       const skip = (
         key: string,
@@ -1200,7 +1180,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
           {
             idempotencyKey: key,
             outcome,
-            evaluator: 'intake-order',
             title: key,
             boardKey: 'work',
             routeId,
@@ -1223,71 +1202,22 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
       });
     });
 
-    it('reports the evaluator a project uses and where it came from: its stamp, none, or a forced one', async () => {
-      const { a, orgId, scope, projectPath, replicaA } = await setup();
-      const read = async (send = replicaA.send) => (await send('GET', `${projectPath}/intake-order`)).body;
-
-      // Created now, so stamped with intake order.
-      expect(await read()).toMatchObject({
-        evaluator: 'intake-order',
-        evaluatorSource: 'project',
-        projectEvaluator: 'intake-order',
-      });
-      // A replica with FACTORY_INTAKE_EVALUATOR set forces its evaluator on every project.
-      const forced = replica(a, orgId, { evaluator: 'route-list' });
-      expect(await read(forced.send)).toMatchObject({
-        evaluator: 'route-list',
-        evaluatorSource: 'env',
-        projectEvaluator: 'intake-order',
-      });
-
-      await asProjectFromBeforeIntakeEvaluator(a.storage, scope);
-      expect(await read()).toMatchObject({
-        evaluator: 'route-list',
-        evaluatorSource: 'legacy',
-        projectEvaluator: null,
-      });
-    });
-
-    it('switches an older project to intake order for an admin, with an audit entry, keeping its order derived', async () => {
-      const { a, orgId, scope, projectPath, base, replicaA } = await setup();
-      await asProjectFromBeforeIntakeEvaluator(a.storage, scope);
-      expect((await replicaA.send('POST', `${projectPath}/boards`, docsBoard)).status).toBe(201);
-      const docs = (await replicaA.send('POST', base, { name: 'Docs', when: DOCS, target: { boardKey: 'docs' } })).body
-        .intakeRoute as Route;
+    it('refuses the retired evaluator setting, and an order without its boards', async () => {
+      const { projectPath, replicaA } = await setup();
       const path = `${projectPath}/intake-order`;
-
-      expect((await replicaA.send('PUT', path, { evaluator: 'intake-order' }, MEMBER)).status).toBe(403);
-      expect((await replicaA.send('PUT', path, {})).status).toBe(422);
-      // Under the route list a rule may still move to another board.
-      expect(
-        (await replicaA.send('PATCH', `${base}/${docs.id}`, { target: WORK, expectedRevision: docs.revision })).status,
-      ).toBe(200);
-
-      const switched = await replicaA.send('PUT', path, { evaluator: 'intake-order' });
-      expect(switched).toMatchObject({
-        status: 200,
-        body: { evaluator: 'intake-order', evaluatorSource: 'project', origin: 'derived' },
+      expect(await replicaA.send('PUT', path, { evaluator: 'intake-order' })).toMatchObject({ status: 422 });
+      expect(await replicaA.send('PUT', path, { evaluator: 'route-list', boardKeys: ['work'] })).toMatchObject({
+        status: 422,
       });
-      // Now the rule belongs to its board.
-      expect(
-        (await replicaA.send('PATCH', `${base}/${docs.id}`, { target: { boardKey: 'docs' }, expectedRevision: 2 }))
-          .body,
-      ).toMatchObject({ error: 'intake_route_board_fixed' });
-      // Asking again changes nothing and records nothing.
-      expect((await replicaA.send('PUT', path, { evaluator: 'intake-order' })).status).toBe(200);
-      const trail = await a.audit.list({ orgId, actions: auditActionsInNamespaces(['intake_order']) });
-      expect(trail.events).toMatchObject([
-        { action: 'factory.intake_order.evaluator_updated', metadata: { before: null, after: 'intake-order' } },
-      ]);
+      expect((await replicaA.send('PUT', path, {})).status).toBe(422);
+      expect((await replicaA.send('PUT', path, { boardKeys: ['work'] })).status).toBe(200);
     });
 
     it('routes a Not routed item again once a rule takes it, and refuses while none does', async () => {
-      const { a, orgId, scope, projectPath, base, replicaA } = await setup({ evaluator: 'intake-order' });
+      const { a, orgId, scope, projectPath, base, replicaA } = await setup();
       const decided = await a.boards.recordIntakeDecision(scope, {
         idempotencyKey: 'arrival-1',
         outcome: 'not_routed',
-        evaluator: 'intake-order',
         reason: "No board's intake rules match it (checked Work).",
         sourceKey: 'github-issue:9',
         title: 'Flaky build',
@@ -1355,7 +1285,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
         storage: a.workItems,
         boards,
         intakeRoutes: a.boards,
-        intakeEvaluator: 'intake-order',
         ownerId: 'worker-route-again',
       });
       await dispatcher.runOnce(new Date(Date.now() + 1000));

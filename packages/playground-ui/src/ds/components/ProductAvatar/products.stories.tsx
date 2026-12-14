@@ -6,7 +6,7 @@ import { ProductAvatar } from './ProductAvatar';
 const products: Product[] = ['studio', 'server', 'observability', 'factory', 'workers', 'persistent-server'];
 
 const meta = {
-  title: 'Elements/Products',
+  title: 'Design System/Elements/Products',
 } satisfies Meta;
 
 export default meta;

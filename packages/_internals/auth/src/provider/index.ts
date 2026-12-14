@@ -722,15 +722,16 @@ export class SimpleAuth<TUser> extends MastraAuthProvider<TUser> {
    */
   readonly isSimpleAuth = true;
 
-  private tokens: TokenToUser<TUser>;
+  // A Map, not the plain `tokens` object, so names like `constructor` or `__proto__` never match inherited properties.
+  private tokens: Map<string, TUser>;
   private headers: string[];
   private users: TUser[];
   private userById: Map<string, TUser>;
 
   constructor(options: SimpleAuthOptions<TUser>) {
     super(options);
-    this.tokens = options.tokens;
-    this.users = Object.values(this.tokens);
+    this.tokens = new Map(Object.entries(options.tokens));
+    this.users = [...this.tokens.values()];
     this.headers = [...DEFAULT_HEADERS].concat(options.headers || []);
     this.userById = new Map(this.users.map(u => [String((u as any)?.id), u]));
   }
@@ -739,7 +740,7 @@ export class SimpleAuth<TUser> extends MastraAuthProvider<TUser> {
     const requestTokens = this.getTokensFromHeaders(token, request);
 
     for (const requestToken of requestTokens) {
-      const tokenToUser = this.tokens[requestToken];
+      const tokenToUser = this.tokens.get(requestToken);
       if (tokenToUser) {
         return tokenToUser;
       }
@@ -759,7 +760,7 @@ export class SimpleAuth<TUser> extends MastraAuthProvider<TUser> {
       const headerValue = request.headers.get(headerName);
       if (headerValue) {
         const token = this.stripBearerPrefix(headerValue);
-        const user = this.tokens[token];
+        const user = this.tokens.get(token);
         if (user) {
           return user;
         }
@@ -776,7 +777,7 @@ export class SimpleAuth<TUser> extends MastraAuthProvider<TUser> {
     for (const cookie of cookies) {
       if (cookie.startsWith('mastra-token=')) {
         const token = cookie.slice('mastra-token='.length);
-        const user = this.tokens[token];
+        const user = this.tokens.get(token);
         if (user) {
           return user;
         }
@@ -800,7 +801,7 @@ export class SimpleAuth<TUser> extends MastraAuthProvider<TUser> {
    */
   async signIn(_email: string, password: string, _request: Request): Promise<CredentialsResult<TUser>> {
     const token = password;
-    const user = this.tokens[token];
+    const user = this.tokens.get(token);
 
     if (!user) {
       throw new Error('Invalid token');
