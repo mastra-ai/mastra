@@ -100,14 +100,14 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
       promptSuggestion: true,
       suggestion: 'The 3-day one',
       // An agent model built with its own client keeps its route, so `'auto'` reuses it.
-      model: openai.chat('gpt-5'),
+      model: openai.chat('gpt-5.4-mini'),
     });
 
     await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalledTimes(1));
     expect(onPromptSuggestion.mock.calls[0]![0].text).toBe('The 3-day one');
     const [sent] = suggestionRequests();
-    expect(sent!.body.model).toBe('gpt-5');
-    expect(sent!.body).toMatchObject({ reasoning_effort: 'minimal' });
+    expect(sent!.body.model).toBe('gpt-5.4-mini');
+    expect(sent!.body).toMatchObject({ reasoning_effort: 'none' });
   });
 
   it('offers nothing when the model sees no likely next message', async () => {
