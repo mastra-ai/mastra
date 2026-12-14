@@ -1116,7 +1116,7 @@ async function applyPageOps(input: KnowledgeImportSinkInput, speculative: boolea
     if (holder?.bindingId !== binding.id || !holder.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)) {
       throw new KnowledgeImportRefusalError('occupied');
     }
-    if ((await storage.listNotes({ pageId: stub.id, read: 'all', limit: 1 })).notes.length > 0) {
+    if (hasPageFacts(stub) || (await storage.listNotes({ pageId: stub.id, read: 'all', limit: 1 })).notes.length > 0) {
       throw new KnowledgeImportRefusalError('occupied');
     }
     if (stub.body && (await keptBodyNotes(page.id)).length > 0) throw new KnowledgeImportRefusalError('occupied');

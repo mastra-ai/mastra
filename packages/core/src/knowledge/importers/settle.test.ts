@@ -132,6 +132,29 @@ describe('importer settle', () => {
     expect(await page('notion/waiting')).toEqual(waiting);
     expect(await page('notion/later')).toBeTruthy();
   });
+  it('refuses to absorb a folder with structured facts when moving an item', async () => {
+    const { knowledge, page, start } = setup();
+    const { flush } = await start();
+    await flush([
+      upsert({ sourceId: 'child', path: ['folder', 'child'] }),
+      upsert({ sourceId: 'item', path: ['old'] }),
+    ]);
+    const folder = (await page('notion/folder'))!;
+    await knowledge.upsertPage({
+      scope: 'docs:acme',
+      path: 'notion/folder',
+      name: folder.name,
+      expected: folder,
+      properties: { retain: true },
+    });
+    const snapshot = () => Promise.all(['notion/folder', 'notion/folder/child', 'notion/old'].map(page));
+    const before = await snapshot();
+    expect(before[0]?.properties).toEqual({ retain: true });
+    expect(before.every(Boolean)).toBe(true);
+    const receipt = await flush([upsert({ sourceId: 'item', path: ['folder'] })]);
+    expect(receipt.refused).toEqual([{ sourceId: 'item', reason: 'occupied' }]);
+    expect(await snapshot()).toEqual(before);
+  });
   it('settles an empty flush after the target was deleted', async () => {
     const { knowledge, page, start } = setup();
     const { flush } = await start();
