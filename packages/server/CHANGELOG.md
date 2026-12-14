@@ -1,5 +1,19 @@
 # @mastra/server
 
+## 1.90.0-alpha.6
+
+### Patch Changes
+
+- Fixed server route types degrading to `any` under `moduleResolution: "NodeNext"`. Route declarations referenced the route context through extensionless inline types such as `import(".")`, which NodeNext cannot resolve. They now point at the exact `.js` file, so handler parameters keep their types. ([#33234](https://github.com/mastra-ai/mastra/pull/33234))
+
+- Fixed voice listener discovery for stored agents so speech recognition can use server transcription when the caller can read the agent. ([#33081](https://github.com/mastra-ai/mastra/pull/33081))
+
+- Updated dependencies [[`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/core@1.90.0-alpha.6
+  - @mastra/schema-compat@1.4.4-alpha.0
+  - @mastra/mcp-apps-components@0.3.2
+  - @mastra/mcp@2.13.1-alpha.0
+
 ## 1.90.0-alpha.5
 
 ### Minor Changes

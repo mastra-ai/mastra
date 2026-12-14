@@ -1,5 +1,20 @@
 # @mastra/core
 
+## 1.90.0-alpha.6
+
+### Patch Changes
+
+- Fixed durable agent thread runs that hit `modelSettings.timeout.totalMs` never finishing. Thread subscribers now receive a `failed` run status, and the next `sendMessage()` starts a new run instead of being delivered into the timed-out one. ([#33224](https://github.com/mastra-ai/mastra/pull/33224))
+
+- Fixed Anthropic hosted tool results being applied to an older pending call when the ids differ, which rewrote signed thinking history and could make the next request fail. ([#33212](https://github.com/mastra-ai/mastra/pull/33212))
+
+- Fixed types degrading to `any` under `moduleResolution: "NodeNext"`. Published declarations imported folders such as `'..'` and used extensionless inline types such as `import("../tools")`, which NodeNext cannot resolve, so types like `Session` from `@mastra/core/auth` and the `Mastra` instance in background tasks silently became `any`. Declarations now point at the exact `.js` file, so NodeNext projects get the same type errors as bundler projects. ([#33234](https://github.com/mastra-ai/mastra/pull/33234))
+
+- Fixed slow restore of long message histories when a durable agent run resumes ([#32481](https://github.com/mastra-ai/mastra/issues/32481)). ([#33214](https://github.com/mastra-ai/mastra/pull/33214))
+
+- Updated dependencies [[`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354)]:
+  - @mastra/schema-compat@1.4.4-alpha.0
+
 ## 1.90.0-alpha.5
 
 ### Minor Changes

@@ -1,5 +1,17 @@
 # @mastra/react
 
+## 1.19.0-alpha.6
+
+### Patch Changes
+
+- Fixed `approveToolCallGenerate`, `declineToolCallGenerate`, `approveNetworkToolCall` and `declineNetworkToolCall` in `useChat` leaving `isRunning` stuck on `true` and keeping the optimistic approved/declined status when the request fails. The chat now stops running, the approval buttons come back, and the error is rethrown so callers can handle it. ([#33216](https://github.com/mastra-ai/mastra/pull/33216))
+
+- Fixed `useSpeechRecognition` to use server transcription for listening-only agents and fall back to browser recognition for speech-only agents. ([#33081](https://github.com/mastra-ai/mastra/pull/33081))
+
+- Updated dependencies [[`b5f7067`](https://github.com/mastra-ai/mastra/commit/b5f7067cba0e200366ed2b7cfaf6e85c65ac9d85), [`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/client-js@1.66.0-alpha.6
+  - @mastra/core@1.90.0-alpha.6
+
 ## 1.19.0-alpha.5
 
 ### Patch Changes

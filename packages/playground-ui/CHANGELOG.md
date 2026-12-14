@@ -1,5 +1,89 @@
 # @mastra/playground-ui
 
+## 75.0.0-alpha.6
+
+### Minor Changes
+
+- Reworked the trace panel layout. The trace's entity, status and stats now sit at the top right of the header, the trace actions sit in a toolbar under it, and scores open in a popover from that toolbar instead of a side column tab. ([#33235](https://github.com/mastra-ai/mastra/pull/33235))
+
+  **Migration**
+
+  - Removed `TracePanel.Summary` and `TracePanel.SummarySkeleton`. Pass `TracePanel.Meta` to the new `meta` slot of `TracePanel.Header`, and use `TracePanel.MetaSkeleton` while loading.
+  - Renamed the `summary` slot of `TracePanel.Frame` to `toolbar`. Fill it with `TracePanel.Toolbar`.
+  - Removed the `scores` side view. Render scores inside `TracePanel.Scores` in the toolbar instead. `TracePanel.ScoreButton` goes in its `action` slot.
+
+  ```tsx
+  // Before
+  <TracePanel.Frame
+    header={<TracePanel.Header title={<TracePanel.TraceId />} actions={<><TracePanel.ScoreButton /><TracePanel.CloseButton /></>} />}
+    summary={<TracePanel.Summary entity={<TracePanel.Entity />} status={<TracePanel.Status />} stats={<TracePanel.Stats />} />}
+    body={<TracePanel.Body side={<TracePanel.Side><TracePanel.SideView value="scores"><MyScores /></TracePanel.SideView></TracePanel.Side>} main={main} />}
+  />
+
+  // After
+  <TracePanel.Frame
+    header={
+      <TracePanel.Header
+        title={<TracePanel.TraceId />}
+        meta={<TracePanel.Meta entity={<TracePanel.Entity />} status={<TracePanel.Status />} stats={<TracePanel.Stats />} />}
+        actions={<TracePanel.CloseButton />}
+      />
+    }
+    toolbar={
+      <TracePanel.Toolbar end={<TracePanel.DownloadButton onDownload={download} />}>
+        <TracePanel.Scores count={total} action={<TracePanel.ScoreButton />}>
+          <MyScores />
+        </TracePanel.Scores>
+      </TracePanel.Toolbar>
+    }
+    body={<TracePanel.Body main={main} />}
+  />
+  ```
+
+- Removed the trace panel's side column. Messages are now a tab of the main column, next to Span tree (the default) and Timeline, and feedback opens in a popover from the toolbar. ([#33235](https://github.com/mastra-ai/mastra/pull/33235))
+
+  **Migration**
+
+  - Removed `TracePanel.Side`, `TracePanel.SideView`, `TracePanel.SideSkeleton` and `useTracePanelSide`, and the `side` slot of `TracePanel.Body`.
+  - Removed `TracePanel.SpansToolbar` and `TracePanel.SpanViewSwitch`. `TracePanel.Main` now takes `search`, `spans`, `messages` and `actions` slots and draws the Span tree / Timeline / Messages tabs itself. The Messages tab only shows when `messages` is set.
+  - Replaced `sideView` / `onSideViewChange` on `TracePanel.Root` with `mainView` / `onMainViewChange` (`'spans' | 'messages'`).
+  - Added `TracePanel.Feedback` for the toolbar. Put the feedback thread inside it; it mounts only while the popover is open.
+  - `TracePanel.OpenFullThreadButton` goes in the new `leading` slot of `TracePanel.Messages`, above the first message.
+  - Replaced the `divided` prop of `DataPanel.Header` with `divider: 'auto' | 'always' | 'none'`. Use `divider="always"` where you passed `divided`.
+
+  ```tsx
+  // Before
+  <TracePanel.Body
+    side={
+      <TracePanel.Side>
+        <TracePanel.SideView value="messages"><TracePanel.Messages /></TracePanel.SideView>
+        <TracePanel.SideView value="feedback"><MyFeedback /></TracePanel.SideView>
+      </TracePanel.Side>
+    }
+    main={<TracePanel.Main toolbar={<TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />} spans={<TracePanel.Spans />} />}
+  />
+
+  // After
+  <TracePanel.Toolbar>
+    <TracePanel.Feedback count={count}>
+      <MyFeedback />
+    </TracePanel.Feedback>
+  </TracePanel.Toolbar>
+
+  <TracePanel.Body
+    main={<TracePanel.Main search={<TracePanel.Search />} spans={<TracePanel.Spans />} messages={<TracePanel.Messages />} />}
+  />
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`b5f7067`](https://github.com/mastra-ai/mastra/commit/b5f7067cba0e200366ed2b7cfaf6e85c65ac9d85), [`b971512`](https://github.com/mastra-ai/mastra/commit/b971512fec449a67df188b6380ec185df85d429c), [`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`7aab83c`](https://github.com/mastra-ai/mastra/commit/7aab83ceda4b67b2a1c47d4d983254671e304a18), [`b5f7067`](https://github.com/mastra-ai/mastra/commit/b5f7067cba0e200366ed2b7cfaf6e85c65ac9d85), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/client-js@1.66.0-alpha.6
+  - @mastra/memory@1.45.0-alpha.6
+  - @mastra/core@1.90.0-alpha.6
+  - @mastra/react@1.19.0-alpha.6
+  - @mastra/ai-sdk@1.12.4-alpha.0
+
 ## 75.0.0-alpha.5
 
 ### Patch Changes
