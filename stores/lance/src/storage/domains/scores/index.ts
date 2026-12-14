@@ -455,7 +455,10 @@ export class StoreScoresLance extends ScoresStorage {
             spanId === undefined ? 'LIST_SCORES_BY_TRACE' : 'LIST_SCORES_BY_SPAN',
             'FAILED',
           ),
-          text: 'Failed to get scores by traceId and spanId in LanceStorage',
+          text:
+            spanId === undefined
+              ? 'Failed to get scores by traceId in LanceStorage'
+              : 'Failed to get scores by traceId and spanId in LanceStorage',
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
           details: { error: error?.message },

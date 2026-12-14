@@ -422,7 +422,10 @@ export class ScoresStorageCloudflare extends ScoresStorage {
           ),
           domain: ErrorDomain.STORAGE,
           category: ErrorCategory.THIRD_PARTY,
-          text: `Failed to get scores by span: traceId=${traceId}, spanId=${spanId}`,
+          text:
+            spanId === undefined
+              ? `Failed to get scores by trace: traceId=${traceId}`
+              : `Failed to get scores by span: traceId=${traceId}, spanId=${spanId}`,
         },
         error,
       );
