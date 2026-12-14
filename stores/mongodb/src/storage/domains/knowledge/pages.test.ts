@@ -7,10 +7,12 @@ import {
   MAX_KNOWLEDGE_MOVE_PAGES,
 } from '@mastra/core/storage';
 import type { KnowledgeReadScope } from '@mastra/core/storage';
+import { Collection } from 'mongodb';
+import type { Document } from 'mongodb';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { resolveMongoDBConfig } from '../../db';
-import { MongoKnowledgePages, MongoKnowledgeResetRequiredError } from './pages';
+import { MONGO_KNOWLEDGE_PAGES_COLLECTIONS, MongoKnowledgePages, MongoKnowledgeResetRequiredError } from './pages';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -443,5 +445,164 @@ describe('MongoKnowledgePages (schema 4)', () => {
     );
     await store.updatePage({ id: page.id, expectedVersion: moved.version, occurredAt: null, provenance: provenance });
     expect((await store.getPage({ id: page.id, read: 'all' }))?.occurredAt).toBeUndefined();
+  });
+});
+
+describe('scope placement ordering', () => {
+  const uri =
+    process.env.MONGODB_URL ||
+    process.env.MONGODB_RS_URL ||
+    'mongodb://mongodb:mongodb@localhost:27018/?authSource=admin&directConnection=true&serverSelectionTimeoutMS=2000';
+  const bounds = async () => ({
+    assertKnowledgePageDescriptionWithinBound: () => {},
+    assertKnowledgeNoteTextWithinBound: () => {},
+  });
+
+  /** The errors the placement retry loop treats as losing a race to a concurrent placement. */
+  function isPlacementConflict(error: unknown): boolean {
+    if (error instanceof KnowledgeConflictError || error instanceof KnowledgePageKeyConflictError) return true;
+    const maybe = error as { code?: number; codeName?: string; hasErrorLabel?: (label: string) => boolean };
+    return (
+      maybe?.code === 11000 ||
+      maybe?.codeName === 'DuplicateKey' ||
+      maybe?.hasErrorLabel?.('TransientTransactionError') === true
+    );
+  }
+
+  /**
+   * A server write conflict: the only outcome that shows the competing write met the held record.
+   * Against the local single-node replica set the driver reports code 112, codeName WriteConflict,
+   * labelled TransientTransactionError.
+   */
+  function isWriteConflict(error: unknown): boolean {
+    const maybe = error as { code?: number; codeName?: string };
+    return maybe?.code === 112 || maybe?.codeName === 'WriteConflict';
+  }
+
+  it('keeps a late link from committing between a null-parent check and its templates', async () => {
+    const tag = Math.random().toString(36).slice(2, 8);
+    const leftConnector = resolveMongoDBConfig({ uri, dbName: 'knowledge_pages_test' });
+    const rightConnector = resolveMongoDBConfig({ uri, dbName: 'knowledge_pages_test' });
+    const leftStore = new MongoKnowledgePages({ connector: leftConnector, bounds });
+    const rightStore = new MongoKnowledgePages({ connector: rightConnector, bounds });
+    const insertOne = Collection.prototype.insertOne;
+    const updateOne = Collection.prototype.updateOne;
+    let insert: { mockRestore(): void } | undefined;
+    let lockWrite: { mockRestore(): void } | undefined;
+    try {
+      // Open both connections first: a second connection that fails to open must not look like the
+      // lock holding it back.
+      await leftStore.getPage({ id: `missing-${tag}`, read: 'all' });
+      await rightStore.getPage({ id: `missing-${tag}`, read: 'all' });
+
+      const placement = {
+        address: `team:race-${tag}`,
+        declaration: 'team:$teamId',
+        name: `Race Team ${tag}`,
+        provenance,
+      };
+      const lockId = `scope-lock:${placement.address}`;
+      const parent = await leftStore.materializeScope({
+        address: `org:race-${tag}`,
+        declaration: 'org:$orgId',
+        name: `Race Org ${tag}`,
+        provenance,
+      });
+      await leftStore.materializeScope(placement);
+
+      let held = false;
+      let lockWritesWhileHeld = 0;
+      let firstLockWrite: Promise<{ ok: true } | { ok: false; error: unknown }> | undefined;
+      let lockWritesAtHoldEnd: number | undefined;
+      let firstWriteWhileHeld: { ok: true } | { ok: false; error: unknown } | undefined;
+      let linkState: 'pending' | 'committed' | 'refused' = 'pending';
+      let linkError: unknown;
+      let stateWhileHeld: typeof linkState = 'pending';
+
+      lockWrite = vi.spyOn(Collection.prototype, 'updateOne').mockImplementation(async function (
+        this: Collection<Document>,
+        selector: Document,
+        update: Document,
+        options?: Document,
+      ) {
+        const write = updateOne.call(this, selector, update, options);
+        if (held && (selector as { _id?: string })._id === lockId) {
+          lockWritesWhileHeld++;
+          // The outcome, not merely settlement: only a server write conflict shows the link's write
+          // reached a transaction that held the record. A client-side failure or a successful
+          // update says nothing about contention.
+          if (lockWritesWhileHeld === 1) {
+            firstLockWrite = write.then(
+              () => ({ ok: true as const }),
+              (error: unknown) => ({ ok: false as const, error }),
+            );
+          }
+        }
+        return write;
+      } as never);
+
+      insert = vi.spyOn(Collection.prototype, 'insertOne').mockImplementation(async function (
+        this: Collection<Document>,
+        doc: Document,
+        options?: Document,
+      ) {
+        if (!held && (doc as { isScope?: boolean }).isScope === false) {
+          held = true;
+          void rightStore.materializeScope({ ...placement, parentId: parent.scope.id }).then(
+            () => (linkState = 'committed'),
+            (error: unknown) => {
+              linkState = 'refused';
+              linkError = error;
+            },
+          );
+          // Hold the checked placement's transaction open until the link's lock write comes back
+          // from the server, or fail the hold if it never does, so a link that only reached the
+          // driver cannot stand in for a link that reached the server.
+          const deadline = Date.now() + 10_000;
+          while (!firstLockWrite && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+          if (firstLockWrite) {
+            firstWriteWhileHeld = await Promise.race([
+              firstLockWrite,
+              new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 5000)),
+            ]);
+          }
+          // Snapshot both while the checked placement's transaction still holds the lock record, so
+          // a link call or commit that lands after the release cannot make this look ordered.
+          stateWhileHeld = linkState;
+          lockWritesAtHoldEnd = lockWritesWhileHeld;
+        }
+        return insertOne.call(this, doc, options);
+      } as never);
+
+      const placed = await leftStore.materializeScope({
+        ...placement,
+        expectedParentId: null,
+        pages: [{ key: 'note', name: 'Note' }],
+      });
+      expect(held).toBe(true);
+      expect(placed.parentConflict).toBeUndefined();
+      expect(stateWhileHeld).not.toBe('committed');
+      expect(lockWritesAtHoldEnd).toBeGreaterThanOrEqual(1);
+      expect(firstWriteWhileHeld).toBeDefined();
+      expect(firstWriteWhileHeld?.ok).toBe(false);
+      if (firstWriteWhileHeld && !firstWriteWhileHeld.ok) expect(isWriteConflict(firstWriteWhileHeld.error)).toBe(true);
+
+      await vi.waitFor(() => expect(linkState).not.toBe('pending'), { timeout: 10_000 });
+      if (linkState === 'refused') expect(isPlacementConflict(linkError)).toBe(true);
+
+      const retried = await rightStore.materializeScope({ ...placement, parentId: parent.scope.id });
+      expect(retried.parentConflict).toBeUndefined();
+      expect(retried.scope.parentId).toBe(parent.scope.id);
+
+      const state = await leftConnector.getCollection(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.state);
+      expect(await state.countDocuments({ _id: lockId })).toBe(0);
+    } finally {
+      insert?.mockRestore();
+      lockWrite?.mockRestore();
+      await leftConnector.close();
+      await rightConnector.close();
+    }
   });
 });
