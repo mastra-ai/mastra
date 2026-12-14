@@ -109,7 +109,11 @@ export function createKnowledgePageAccessTests(createStore: () => KnowledgeStora
       store.listPins({ read: await kb.readScopeFor(principals), audience: ['resource:lab'], count: true, limit: 1 });
     const edge = await kb.publishRoute({ principals, sourceId: page.id, targetId: target!.id });
     expect(await pins()).toMatchObject({ total: 1, pins: [{ pageId: target!.id }] });
+    const captured = await kb.readScopeFor(principals);
     await kb.removeRoute({ id: edge.id, principals });
+    await expect(
+      store.listPins({ read: captured, audience: ['resource:lab'], count: true, limit: 1 }),
+    ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
     expect(await pins()).toMatchObject({ total: 0, pins: [] });
     const read = await kb.readScopeFor(principals);
     const first = await store.findPagesByName({ read: 'all', name: 'Guide', limit: 1 });

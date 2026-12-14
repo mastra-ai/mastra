@@ -248,7 +248,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return !!scope && knowledgeScopeReadable(scope, read);
   }
 
-  #pageReadable(page: KnowledgePage, read: KnowledgeReadScope): boolean {
+  #checkPublications(read: KnowledgeReadScope) {
     if (read !== 'all' && read.scopeDiscovery?.dependencies) {
       if (read.scopeDiscovery.publications && !stillPublished(read.scopeDiscovery.publications, this.#routes))
         throw new KnowledgeConflictError('route publication');
@@ -259,6 +259,10 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
           throw new KnowledgeConflictError('route placement');
       }
     }
+  }
+
+  #pageReadable(page: KnowledgePage, read: KnowledgeReadScope): boolean {
+    this.#checkPublications(read);
     if (read !== 'all' && !page.isScope) {
       if (read.visiblePageIds && !read.visiblePageIds.includes(page.id)) return false;
       if (read.visiblePageIds || (read.plainPagesOnly && this.#containsTypedPages)) {
@@ -690,6 +694,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }
 
   async countChildPages(input: Parameters<Store['countChildPages']>[0]) {
+    // Explorer roots can be routed even when no ordinary child reaches the page predicate.
+    this.#checkPublications(input.read);
     const counts: Record<string, number> = Object.fromEntries(input.parentIds.map(id => [id, 0]));
     for (const page of this.#pages.values()) {
       if (page.parentId === null || !(page.parentId in counts)) continue;

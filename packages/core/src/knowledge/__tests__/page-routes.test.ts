@@ -153,6 +153,31 @@ describe('published discovery routes', () => {
       await expect(call('knowledge_read', { page })).rejects.toThrow(/not found/);
     expect(await list()).not.toContain(a.id);
   });
+  it('rechecks captured publications for explorer roots without ordinary pages', async () => {
+    const { kb } = await fixture();
+    const store = await kb.getStorage();
+    const principals = ['resource:empty', 'docs:empty', 'docs:other'];
+    for (const address of principals)
+      await store.materializeScope({
+        address,
+        declaration: address.startsWith('docs:') ? 'docs:$id' : 'resource:$resourceId',
+        name: address,
+        provenance: { author: 'host' },
+      });
+    const scopes = await store.getScopesByAddress(principals);
+    const [sourceId, targetId, otherId] = principals.map(address => scopes.find(page => page.address === address)!.id);
+    const edge = await kb.publishRoute({ principals, sourceId, targetId });
+    const read = await kb.readScopeFor(principals);
+    const roots = () => listKnowledgeTreeChildren(store, { parentId: null, read });
+    expect((await roots()).pages.map(page => page.id)).toContain(targetId);
+    await kb.removeRoute({ id: edge.id, principals });
+    await expect(roots()).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    await store.routes!.publish({ ...edge, targetId: otherId });
+    await expect(roots()).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    await store.routes!.remove(edge.id);
+    await store.routes!.publish({ ...edge, sourceId: otherId });
+    await expect(roots()).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+  });
   it('keeps unpublished scope roots out of the explorer and refreshes discovery after removal', async () => {
     const { kb, principals, target, a, start, publish } = await fixture();
     const store = await kb.getStorage();
