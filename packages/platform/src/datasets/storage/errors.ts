@@ -1,3 +1,5 @@
+import { SchemaUpdateValidationError, SchemaValidationError } from '@mastra/core/datasets';
+import type { FieldError } from '@mastra/core/datasets';
 import { MastraError } from '@mastra/core/error';
 import type { ErrorCategory, ErrorDomain } from '@mastra/core/error';
 import { DatasetItemIdentityConflictError } from '@mastra/core/storage';
@@ -296,12 +298,17 @@ function storeError(body: Record<string, unknown>, detail: string | undefined): 
       details: isRecord(body.details) ? (body.details as MastraError['details']) : {},
     });
   }
-  // Core's schema errors and plain not-found errors: same name, message and fields.
-  if (body.name === 'SchemaValidationError' || body.name === 'SchemaUpdateValidationError' || body.name === 'Error') {
-    const { name, detail: _detail, ...fields } = body;
-    const error = Object.assign(new Error(detail), fields);
-    error.name = name as string;
-    return error;
+  // Core's schema errors are rebuilt as their own classes so `instanceof` works as with a local store.
+  if (body.name === 'SchemaValidationError' && Array.isArray(body.errors)) {
+    return new SchemaValidationError(body.field as SchemaValidationError['field'], body.errors as FieldError[]);
+  }
+  if (body.name === 'SchemaUpdateValidationError' && Array.isArray(body.failingItems)) {
+    return new SchemaUpdateValidationError(body.failingItems as SchemaUpdateValidationError['failingItems']);
+  }
+  // Plain errors, such as not found: same message and fields.
+  if (body.name === 'Error') {
+    const { name: _name, detail: _detail, ...fields } = body;
+    return Object.assign(new Error(detail), fields);
   }
   return undefined;
 }

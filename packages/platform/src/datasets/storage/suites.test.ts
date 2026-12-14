@@ -1,6 +1,7 @@
 // Core's shared datasets and experiments storage suites, run through the client against the stand-in
 // on two real stores, plus round trips the suites don't cover.
 import { createDatasetFidelityTests, createDatasetsTests, createExperimentsTests } from '@internal/storage-test-utils';
+import { SchemaUpdateValidationError, SchemaValidationError } from '@mastra/core/datasets';
 import { MastraError } from '@mastra/core/error';
 import { MastraCompositeStore } from '@mastra/core/storage';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
@@ -98,12 +99,14 @@ for (const setup of setups) {
 
         const ds = await datasets.createDataset({ name: 'schema', inputSchema: { type: 'string' } });
         const invalid = await datasets.addItem({ datasetId: ds.id, input: 42 }).catch(e => e);
+        expect(invalid).toBeInstanceOf(SchemaValidationError);
         expect(invalid).toMatchObject({ name: 'SchemaValidationError', field: 'input' });
         expect(invalid.errors.length).toBeGreaterThan(0);
 
         await datasets.updateDataset({ id: ds.id, inputSchema: null });
         await datasets.addItem({ datasetId: ds.id, input: 42 });
         const update = await datasets.updateDataset({ id: ds.id, inputSchema: { type: 'string' } }).catch(e => e);
+        expect(update).toBeInstanceOf(SchemaUpdateValidationError);
         expect(update).toMatchObject({ name: 'SchemaUpdateValidationError' });
         expect(update.failingItems).toHaveLength(1);
 
