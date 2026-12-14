@@ -152,3 +152,4 @@ export { createKnowledgeImporterExportDDLTests, createKnowledgeImporterHostTests
 export { createKnowledgeHostedImporterHostTests } from './hosted-host';
 export type { KnowledgeImporterHostFixture } from './importer-host';
 export type { KnowledgeImportersFixture } from './importers';
+export { createKnowledgeTypedPageTests } from './typed-pages';

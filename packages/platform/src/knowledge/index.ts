@@ -138,6 +138,7 @@ function decode<T>(text: string): T {
 }
 
 class RemoteKnowledgeStorage extends KnowledgeStorage {
+  #pageRecordsV1 = false;
   readonly #unsupported = new Set<BatchOperation>();
 
   constructor(
@@ -171,6 +172,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         // This client merges the instance's scope declarations (`getScopeDeclarations`) into its own, so
         // the service leaves its read views as they are rather than widening them for older clients.
         'x-mastra-knowledge-store-declarations': 'merged',
+        'x-mastra-knowledge-page-records': '1',
       },
       body: encode({ input }),
       signal: AbortSignal.timeout(30_000),
@@ -237,7 +239,9 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       }
       throw Object.assign(new Error(message), { status: response.status });
     }
-    return decode<{ result?: unknown }>(text).result;
+    const { result } = decode<{ result?: unknown }>(text);
+    this.#pageRecordsV1 = response.headers.get('x-mastra-knowledge-page-records') === '1';
+    return result;
   }
 
   async #batch(operation: BatchOperation, input: never): Promise<unknown> {
@@ -317,6 +321,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       supportsExplicitReset: false,
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.
       supportsPinKinds: true,
+      pageRecordsV1: this.#pageRecordsV1,
     } as const;
   }
 

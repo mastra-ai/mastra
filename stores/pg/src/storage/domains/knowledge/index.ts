@@ -233,6 +233,7 @@ export class KnowledgePG extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
       supportsExpectedParent: true,
       supportsTransactions: true,
       enforcesTransactionDeadline: true,

@@ -105,6 +105,16 @@ On Dana's run, the agent calls `knowledge_page` to save a page in the `org:acme`
 
 To see the page, run `mastra dev`, open Studio and select **Knowledge**. The `org:acme` scope shows the page the agent wrote.
 
+## Upgrade a store for structured pages
+
+LibSQL, PostgreSQL, MySQL, and MongoDB preserve existing pages when they add storage for page properties. Check `pageRecordsV1` on the Knowledge storage domain before using structured pages. The capability describes the adapter. It doesn't prevent older processes from writing to the same database.
+
+Before enabling protected writes, stop legacy writers and give only the service account access to a new database. Route writes through that service. Keep the old database separate. If you can't rule out other writers, keep protected writes disabled.
+
+For an embedded LibSQL service on POSIX, call `LibSQLStore.openKnowledgeOwner({ id, directory, mode, verifyIsolation })`. Use `create` with a new absolute directory under a trusted parent. Use `reopen` with the same directory after a clean shutdown. The asynchronous `verifyIsolation` callback must consult trusted deployment state and return the dedicated service account's numeric `serviceUid`, whether anyone else has `sharedRawAccess`, and the number of `otherWriters`. Throw if you can't verify isolation. The service must run as a non-root user.
+
+The owner checks the private directory, takes an exclusive lock, and checks the stored format before opening the database. Call `await store.close()` to release the lock. After a crash, verify that the previous process has stopped before removing a stale `owner.lock` directory. When you back up the database, include the `format` file. Restrict filesystem access for the service's entire lifetime because ordinary connections don't honor the lock.
+
 ## Next steps
 
 - [Scopes and access](/docs/knowledge/scopes-and-access): declare scopes, set a run's scopes, and test what it can access.
