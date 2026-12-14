@@ -904,8 +904,10 @@ function searchTool(host: KnowledgePageToolHost) {
           (!until || (!!item.occurredAt && item.occurredAt < until)) &&
           knowledgeSequenceTypeMatches(typeFilter, item.type);
         // Every vector hit is re-read under the run's read scope before it can take a slot.
-        const semantic = await host.semantic
-          .search<SearchHit>(query, max, async candidate => {
+        const semantic = await host.semantic.search<SearchHit>(
+          query,
+          max,
+          async candidate => {
             if (candidate.kind === 'item') {
               if (!sequences) return null;
               const item = await sequences.getItem({
@@ -919,12 +921,9 @@ function searchTool(host: KnowledgePageToolHost) {
             }
             if (itemsOnly) return null;
             return readSemanticPageHit(run.storage, candidate, run.read, scopeIds);
-          })
-          // Keyword results still answer when the embedder or vector store is down.
-          .catch(error => {
-            host.warn?.(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
-            return [] as SearchHit[];
-          });
+          },
+          message => host.warn?.(message),
+        );
         hits = fuse([lexical, semantic.filter(hit => hit.type !== 'item')], max);
         itemList = fuse([itemHits, semantic.filter(hit => hit.type === 'item')], max);
       }

@@ -1,5 +1,6 @@
 import { estimateTokenCount } from 'tokenx';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { KnowledgeConflictError } from '../../storage/domains/knowledge';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import type { MastraEmbeddingModel } from '../../vector';
@@ -52,6 +53,32 @@ describe('Knowledge semantic search', () => {
   afterEach(() => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
   });
+
+  it.each(['tool', 'explorer'])(
+    'does not serve stale keyword hits after interrupted %s authorization',
+    async surface => {
+      await acme()('knowledge_page', {
+        op: 'write',
+        scope: 'org:acme',
+        name: 'Refund policy',
+        body: 'Refunds within 30 days.',
+      });
+      const read = await knowledge.readScopeFor(['org:acme', 'resource:u-acme']);
+      const query = vector.query.bind(vector);
+      const conflict = new KnowledgeConflictError('page placement');
+      vi.spyOn(vector, 'query').mockImplementationOnce(async input => {
+        const results = await query(input);
+        vi.spyOn(store, 'getPage').mockRejectedValueOnce(conflict);
+        return results;
+      });
+      const lookup =
+        surface === 'tool'
+          ? acme()('knowledge_search', { query: 'Refund' })
+          : knowledge.searchPages({ query: 'Refund', read });
+      await expect(lookup).rejects.toBe(conflict);
+      expect(warnings.some(w => w.includes('returning keyword results only'))).toBe(false);
+    },
+  );
 
   it('finds a page by meaning that keyword search misses', async () => {
     await acme()('knowledge_page', {

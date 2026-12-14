@@ -381,7 +381,7 @@ export class Knowledge extends MastraBase {
   /**
    * Host-only page and note search under the caller's trusted read scope.
    * Uses hybrid ranking when vector and embedder are configured, otherwise keyword search.
-   * Semantic failures warn and return keyword results. Defaults to 20 results, at most 100.
+   * Provider failures warn and return keyword results. Defaults to 20 results, at most 100.
    * @experimental
    */
   async searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]> {
@@ -395,12 +395,12 @@ export class Knowledge extends MastraBase {
       searchKnowledgeExplorerPages(store, { ...input, limit: max }),
       !input.query.trim()
         ? Promise.resolve([])
-        : this.#semantic
-            .search(input.query, max, candidate => readSemanticPageHit(store, candidate, input.read, input.scopeIds))
-            .catch(error => {
-              this.logger.warn(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
-              return [];
-            }),
+        : this.#semantic.search(
+            input.query,
+            max,
+            candidate => readSemanticPageHit(store, candidate, input.read, input.scopeIds),
+            message => this.logger.warn(message),
+          ),
     ]);
     return fuse([lexical, semantic], max);
   }
