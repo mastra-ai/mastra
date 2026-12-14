@@ -49,16 +49,11 @@ allowBuilds:
 // Coding agents look for AGENTS.md, but tend to write Mastra code from memory.
 // Point them at the skill or the docs bundled with the installed packages
 // instead of repeating that content here, so it only lives in one place.
-export const AGENTS_MD = `# AGENTS.md
+export const AGENTS_MD = `This is NOT the Mastra you know. Its APIs, conventions, and file structure have changed since your training data, so don't write Mastra code from memory.
+Before writing code, load the \`mastra\` skill if it's available, then read the relevant docs in \`node_modules/@mastra/<package>/dist/docs/\` (start at \`SKILL.md\`). Follow deprecation notices.
 
-This is a [Mastra](https://mastra.ai) project.
-
-Mastra's APIs and the model IDs it supports change often. Don't write Mastra code or pick model IDs from memory: check them first.
-
-1. Read the Mastra skill in this project's skills directory first, e.g. \`.agents/skills/mastra/SKILL.md\` or \`.claude/skills/mastra/SKILL.md\`.
-2. If no Mastra skill is installed, use the docs bundled with the installed packages:
-   - \`node_modules/@mastra/core/dist/docs/\`: start with its \`SKILL.md\`.
-   - \`node_modules/@mastra/<package>/dist/docs/\` for every other \`@mastra/*\` package.
+Register agents, tools, workflows, and scorers in \`src/mastra/index.ts\`.
+Use the \`dev\` and \`build\` scripts in \`package.json\`, not \`mastra dev\` or \`mastra build\` directly.
 `;
 
 /**

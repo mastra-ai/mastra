@@ -346,8 +346,7 @@ describe('AGENTS.md', () => {
 
     const content = await fs.readFile(path.join(projectPath, 'AGENTS.md'), 'utf8');
     expect(content).toBe(AGENTS_MD);
-    expect(content).toContain('.agents/skills/mastra/SKILL.md');
-    expect(content).toContain('node_modules/@mastra/core/dist/docs/');
+    expect(content).toContain('`mastra` skill');
     expect(content).toContain('node_modules/@mastra/<package>/dist/docs/');
   });
 
