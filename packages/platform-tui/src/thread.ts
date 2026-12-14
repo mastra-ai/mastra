@@ -20,16 +20,17 @@ import {
   workingRow,
 } from './mastracode/messages.js';
 import { CHAT_INDENT_STR, getThemeGeneration, theme } from './mastracode/theme.js';
-import type { TraceLink } from './navigation.js';
+import type { MemoryLink, TraceLink } from './navigation.js';
 
 const help =
-  '/help · /info · /trace · /rename Name · /instructions Text · /model provider/model · /approve toolCallId · /decline toolCallId · /stop · /reconnect · /delete agentId';
+  '/help · /info · /trace · /memory · /rename Name · /instructions Text · /model provider/model · /approve toolCallId · /decline toolCallId · /stop · /reconnect · /delete agentId';
 
 export interface ThreadHandlers {
   onDraft: (draft: string) => void;
   onSent: () => void;
   onDeleted: () => void;
   onTrace?: (link: Omit<TraceLink, 'id'>) => void;
+  onMemory?: (link: Omit<MemoryLink, 'id'>) => void;
 }
 
 /**
@@ -218,6 +219,9 @@ export class Thread extends Screen {
           this.#notice = 'This conversation has no runs to trace yet.';
         else if (!handlers.onTrace) this.#notice = 'Traces are not available here.';
         else handlers.onTrace({ threadId, traceId: conversation.traceId, runId: conversation.lastRunId });
+      } else if (text === '/memory') {
+        if (!handlers.onMemory) this.#notice = 'Memory is not available here.';
+        else handlers.onMemory({ agentId: agent.id, agentName: agent.name, threadId, resourceId });
       } else if (text === '/reconnect') {
         this.#connected = false;
         this.#revision++;

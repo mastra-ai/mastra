@@ -9,6 +9,8 @@ import { Memory } from '@mastra/memory';
 import { MastraPlatform } from '@mastra/platform';
 import { Hono } from 'hono';
 import { infrastructureRows, mountInfrastructure } from './test-infrastructure.js';
+import { mountKnowledge } from './test-knowledge.js';
+import { chatMemory, mountMemoryExplorer } from './test-memory.js';
 import { observabilityRows } from './test-observability.js';
 import type { ObservabilityRow } from './test-observability.js';
 
@@ -114,7 +116,8 @@ export async function startTestPlatform({
       name: 'Support',
       instructions: 'Help the user.',
       model: model(false),
-      memory: new Memory({ storage }),
+      // Support observes its conversations, so the workspace can read its observational memory.
+      memory: new Memory({ storage, options: { observationalMemory: { model: model(false) as never } } }),
       tools: {
         lookup: createTool({
           id: 'lookup',
@@ -147,6 +150,7 @@ export async function startTestPlatform({
     }),
   };
   const mastra = new Mastra({ agents, storage, logger: false });
+  await seedTeamThread(storage);
   const app = new Hono();
   const holds = new Map<string, { promise: Promise<void>; resume: () => void }>();
   app.get('/v1/server/projects', c =>
@@ -251,7 +255,20 @@ export async function startTestPlatform({
   const infrastructure = mountInfrastructure(app, resourceRows, 'local-demo');
   app.get(`/v1/server/projects/${secondProjectId}/agents/setup`, c => c.json({ status: 'none' }));
   const prefix = `/v1/server/projects/${projectId}`;
-  app.get(`${prefix}/agents/setup`, c => c.json({ status: 'ready' }));
+  // The project's agents keep their conversations in the `agents` Memory instance.
+  app.get(`${prefix}/agents/setup`, c => c.json({ status: 'ready', memoryInstanceId: 'mem-agents' }));
+  const chat = await chatMemory();
+  const memoryStatus = (id: string) => () =>
+    String(resourceRows[projectId]!.memory.find(row => row.id === id)?.status ?? 'missing');
+  const memory = mountMemoryExplorer(app, {
+    agentsPrefix: prefix,
+    instances: {
+      'mem-chat': { projectId, status: memoryStatus('mem-chat'), storage: chat.storage },
+      'mem-agents': { projectId, status: memoryStatus('mem-agents'), storage },
+      'mem-new': { projectId, status: memoryStatus('mem-new'), storage: chat.storage },
+    },
+  });
+  const knowledge = await mountKnowledge(app, '/kn', 'local-demo');
   // The query service indexes a run under its run ID; remember the run each send started.
   const runsByThread = new Map<string, string>();
   app.use(`${prefix}/agents/:agentId/send-message`, async (c, next) => {
@@ -269,6 +286,8 @@ export async function startTestPlatform({
   // Browser sessions and bucket objects are read through the workspace proxy, which this server also plays.
   // The SDK reads the proxy URL when a project's services are first used, after this is set.
   process.env.MASTRA_WORKSPACE_PROXY_URL = apiUrl;
+  // Knowledge is its own service; the SDK reads its URL from the environment the same way.
+  process.env.MASTRA_KNOWLEDGE_API_URL = `${apiUrl}/kn`;
   const platform = new MastraPlatform({
     accessToken: 'local-demo',
     apiUrl,
@@ -281,6 +300,10 @@ export async function startTestPlatform({
     platform,
     /** The resource stand-ins: their request log, failures, holds and rows. */
     infrastructure,
+    /** The Memory explorer and observational-memory reads: their log, failures and holds. */
+    memory,
+    /** The Knowledge service stand-in: its log, failures and holds. */
+    knowledge,
     release,
     approved: () => approved,
     /** Delays a project's environment list until the returned function is called. */
@@ -346,6 +369,8 @@ export async function startTestPlatform({
     close: async () => {
       release();
       infrastructure.close();
+      memory.close();
+      knowledge.close();
       for (const hold of holds.values()) hold.resume();
       traceHold = undefined;
       resumeTraces();
@@ -353,6 +378,51 @@ export async function startTestPlatform({
       await new Promise<void>(resolve => server.close(() => resolve()));
     },
   };
+}
+
+/**
+ * Another end user's earlier conversation with Support, which Support has already observed. It
+ * lives in the agents' Memory instance beside the conversations the tests start, under its own
+ * resource, so it never appears in `local-user`'s thread list.
+ */
+async function seedTeamThread(storage: InMemoryStore) {
+  const memory = (await storage.getStore('memory'))!;
+  const at = new Date('2026-12-10T09:00:00.000Z');
+  await memory.saveThread({
+    thread: {
+      id: 'thread-team',
+      resourceId: 'team-user',
+      title: 'Refund for order 1182',
+      metadata: {},
+      createdAt: at,
+      updatedAt: at,
+    },
+  });
+  await memory.saveMessages({
+    messages: ['I want a refund for order 1182.', 'Refunds go back to the original card within five days.'].map(
+      (text, i) => ({
+        id: `team-${i + 1}`,
+        threadId: 'thread-team',
+        resourceId: 'team-user',
+        role: i ? ('assistant' as const) : ('user' as const),
+        createdAt: new Date(at.getTime() + i * 1000),
+        content: { format: 2 as const, parts: [{ type: 'text' as const, text }] },
+      }),
+    ),
+  });
+  const record = await memory.initializeObservationalMemory({
+    threadId: 'thread-team',
+    resourceId: 'team-user',
+    scope: 'thread',
+    config: {},
+  });
+  await memory.updateActiveObservations({
+    id: record.id,
+    observations:
+      '- User asked for a refund for order 1182 (token=sk-live-om-secret).\n- Agent explained refunds take five days.',
+    tokenCount: 24,
+    lastObservedAt: new Date(at.getTime() + 2000),
+  });
 }
 
 /** Datasets are written through the SDK, as a project's code would, and stored by the real Mastra server. */

@@ -14,3 +14,11 @@ export type {
 } from './client';
 export { PlatformMemory } from './platform-memory';
 export type { PlatformMemoryOptions } from './platform-memory';
+export { PlatformMemoryInspection } from './inspection';
+export type {
+  ListMemoryMessagesOptions,
+  ListMemoryThreadsOptions,
+  MemoryMessagePage,
+  MemoryPage,
+  MemoryThreadPage,
+} from './inspection';

@@ -125,4 +125,24 @@ export type {
 } from './filesystems/inspection';
 export { PlatformKnowledge } from './knowledge/index';
 export type { PlatformKnowledgeImporterClass, PlatformKnowledgeOptions } from './knowledge/index';
+export { KnowledgeRequestError } from './knowledge/http';
+export { PlatformKnowledgeInspection } from './knowledge/inspection';
+export type {
+  KnowledgeActivityEvent,
+  KnowledgeActivityPage,
+  KnowledgeImportedPage,
+  KnowledgeImporterRunChange,
+  KnowledgeImporterRunChanges,
+  KnowledgeImporterRunView,
+  KnowledgeImporterSchedule,
+  KnowledgeImporterView,
+  KnowledgeNoteView,
+  KnowledgePageContent,
+  KnowledgePageDetail,
+  KnowledgePageSummary,
+  KnowledgePaged,
+  KnowledgeProvenanceView,
+  KnowledgeSearchHit,
+  KnowledgeTreeLevel,
+} from './knowledge/inspection';
 export * from '@mastra/platform-workspace';

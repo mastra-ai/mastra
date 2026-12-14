@@ -1,0 +1,456 @@
+import { errorState, stateView } from '../components/chrome.js';
+import type { ViewState } from '../components/chrome.js';
+import { isKey } from '../components/keys.js';
+import { Screen } from '../components/screen.js';
+import { block, columns, fitLine, paint, rule } from '../components/style.js';
+import type { TextField } from '../components/text-field.js';
+import { formatTime, wrapLines } from '../format.js';
+import { clean, itemList } from './infrastructure.js';
+import type { Item } from './infrastructure.js';
+
+export interface BrowseRow extends Item {
+  /** Breadcrumb name when the row is opened. */
+  name: string;
+  /** What Enter does; returning nothing means the row did its work in place. */
+  open?: () => Level | void;
+  /** Label for Enter in the hints. */
+  openLabel?: string;
+  /** Data shown under the details only after the user asks for it with Enter. */
+  reveal?: (width: number) => string[];
+  /** Extra detail lines, after the label/value pairs. */
+  more?: (width: number) => string[];
+}
+
+/** What one read of a level returns: rows for a list, or lines for a document. */
+export interface Loaded {
+  rows?: BrowseRow[];
+  lines?: (width: number) => string[];
+  /** Cursor of the following page; `null` or absent when this is the last one. */
+  next?: string | null;
+  total?: number;
+  /** A line about this page, such as a truncation or a running import. */
+  note?: string;
+  /** Re-read the level every poll interval while visible. */
+  poll?: boolean;
+}
+
+export interface LevelKey {
+  /** Raw key, such as `i`, or a key ID for `isKey`. */
+  key: string;
+  label: string;
+  /** Opens a level for the selected row, or acts in place. Absent rows only reach keys with `always`. */
+  run: (row: BrowseRow | undefined) => Level | void;
+  /** The key works without a selected row. */
+  always?: boolean;
+  /** Shown only for rows it applies to. */
+  applies?: (row: BrowseRow) => boolean;
+}
+
+/** One step of a drill-down. */
+export interface Level {
+  crumb: string;
+  /** Plural noun for counts, such as `pages`. */
+  noun: string;
+  empty: string;
+  widths?: number[];
+  load: (cursor: string | undefined, signal: AbortSignal) => Promise<Loaded>;
+  keys?: LevelKey[];
+}
+
+interface LevelState {
+  spec: Level;
+  /** Cursor of each page read so far; index is the page number. */
+  cursors: (string | undefined)[];
+  page: number;
+  reloads: number;
+  pending?: string;
+  loaded?: string;
+  data?: Loaded;
+  state?: ViewState;
+  staleReason?: string;
+  loadedAt?: string;
+  selectedId?: string;
+  fallback: number;
+  scroll: number;
+}
+
+function stateOf(spec: Level): LevelState {
+  return { spec, cursors: [undefined], page: 0, reloads: 0, fallback: 0, scroll: 0 };
+}
+
+/**
+ * Shared engine for read-only drill-downs (Knowledge, Memory): a stack of levels, each read a page at
+ * a time with the service's cursor, selection kept by row ID, stale answers ignored, failures kept
+ * beside the last good rows, and reads only while the section is visible.
+ */
+export abstract class BrowseScreen extends Screen {
+  /** How often polling levels re-read while visible; tests shorten it. */
+  static pollInterval = 5000;
+
+  #visible = false;
+  #stack: LevelState[];
+  #revealed?: string;
+  #height = 24;
+  /** A text prompt owned by the section, such as a search. */
+  protected editor?: { label: string; field: TextField; help: string };
+  /** Replaces the body, for example while a link from a conversation is resolved. */
+  protected banner?: ViewState;
+
+  constructor(env: ConstructorParameters<typeof Screen>[0], root: Level) {
+    super(env);
+    this.#stack = [stateOf(root)];
+  }
+
+  set visible(visible: boolean) {
+    if (this.#visible === visible) return;
+    this.#visible = visible;
+    this.changed();
+  }
+
+  get visible(): boolean {
+    return this.#visible;
+  }
+
+  /** The line under the status: what this section reads and what it never does. */
+  protected abstract note(): string;
+
+  protected override onRefresh(): void {
+    if (this.#visible) this.#current().reloads++;
+  }
+
+  #current(): LevelState {
+    return this.#stack.at(-1)!;
+  }
+
+  protected depth(): number {
+    return this.#stack.length;
+  }
+
+  protected push(spec: Level) {
+    this.#stack.push(stateOf(spec));
+    this.#revealed = undefined;
+    this.changed();
+  }
+
+  /** Replaces the stack above the root with these levels. */
+  protected reset(levels: Level[], keep = 1) {
+    this.#stack = [...this.#stack.slice(0, keep), ...levels.map(stateOf)];
+    this.#revealed = undefined;
+    this.changed();
+  }
+
+  /** Replaces the top level, keeping the ones below it. */
+  protected replace(spec: Level) {
+    this.#stack[this.#stack.length - 1] = stateOf(spec);
+    this.#revealed = undefined;
+    this.changed();
+  }
+
+  protected override effects(): void {
+    const current = this.#current();
+    const token = `${current.page}:${current.reloads}`;
+    this.effect('read', [this.#visible, current, token], () => {
+      if (!this.#visible || current.loaded === token) return;
+      const controller = new AbortController();
+      current.pending = token;
+      const kept = current.data;
+      if (!kept) current.state = { kind: 'loading', message: `Loading ${current.spec.noun}…` };
+      current.spec
+        .load(current.cursors[current.page], controller.signal)
+        .then(data => {
+          if (current.pending !== token) return;
+          const empty = data.rows ? !data.rows.length : false;
+          Object.assign(current, {
+            data,
+            pending: undefined,
+            loaded: token,
+            staleReason: undefined,
+            loadedAt: new Date().toISOString(),
+            state: empty
+              ? { kind: 'empty', message: current.page > 0 ? 'This page is empty.' : current.spec.empty }
+              : undefined,
+          });
+          this.changed();
+        })
+        .catch(error => {
+          if (current.pending !== token) return;
+          const failure = errorState(error);
+          Object.assign(current, { pending: undefined, loaded: token });
+          if (kept && !current.state) current.staleReason = failure.message;
+          else current.state = failure;
+          this.changed();
+        });
+      // Leaving the level or the section aborts the read; a late answer is ignored.
+      return () => {
+        if (current.pending === token) current.pending = undefined;
+        controller.abort();
+      };
+    });
+
+    const polling = this.#visible && Boolean(current.data?.poll) && !this.banner;
+    this.effect('poll', [polling, current], () => {
+      if (!polling) return;
+      const timer = setInterval(
+        () => {
+          current.reloads++;
+          this.changed();
+        },
+        (this.constructor as typeof BrowseScreen).pollInterval,
+      );
+      return () => clearInterval(timer);
+    });
+  }
+
+  #rows(): BrowseRow[] {
+    return this.#current().data?.rows ?? [];
+  }
+
+  #cursor(): number {
+    const current = this.#current();
+    const rows = this.#rows();
+    if (!rows.length) return 0;
+    const index = current.selectedId ? rows.findIndex(row => row.id === current.selectedId) : -1;
+    return index >= 0 ? index : Math.min(current.fallback, rows.length - 1);
+  }
+
+  /** The selected row of the top level. */
+  protected selected(): BrowseRow | undefined {
+    return this.#rows()[this.#cursor()];
+  }
+
+  #select(index: number) {
+    const current = this.#current();
+    const rows = this.#rows();
+    if (!rows.length) return;
+    const next = Math.max(0, Math.min(rows.length - 1, index));
+    current.selectedId = rows[next]!.id;
+    current.fallback = next;
+    current.scroll = 0;
+  }
+
+  #page(step: 1 | -1) {
+    const current = this.#current();
+    if (current.pending) return;
+    if (step === 1) {
+      const next = current.data?.next;
+      if (!next) return;
+      current.cursors[current.page + 1] = next;
+      current.cursors.length = current.page + 2;
+      current.page++;
+    } else {
+      if (current.page === 0) return;
+      current.page--;
+    }
+    current.data = undefined;
+    current.selectedId = undefined;
+    current.fallback = 0;
+    current.scroll = 0;
+    this.#revealed = undefined;
+  }
+
+  /** Keys a section handles before the drill-down, such as `/` for search. */
+  protected sectionKey(_data: string): boolean {
+    return false;
+  }
+
+  handleKey(data: string): boolean {
+    if (this.editor) {
+      if (isKey(data, 'escape')) this.editor = undefined;
+      else if (!this.editor.field.handleKey(data)) return !isKey(data, 'tab');
+      this.changed();
+      return true;
+    }
+    const consumed = this.#key(data);
+    if (consumed) this.changed();
+    return consumed;
+  }
+
+  #key(data: string): boolean {
+    const current = this.#current();
+    const row = this.selected();
+    const document = Boolean(current.data?.lines);
+    if (isKey(data, 'escape') || isKey(data, 'left')) {
+      if (this.#revealed) this.#revealed = undefined;
+      else if (this.#stack.length > 1) this.#stack.pop();
+      else return false;
+      return true;
+    }
+    if (this.sectionKey(data)) return true;
+    if (isKey(data, 'up')) {
+      if (document) current.scroll = Math.max(0, current.scroll - 1);
+      else this.#select(this.#cursor() - 1);
+    } else if (isKey(data, 'down')) {
+      if (document) current.scroll++;
+      else this.#select(this.#cursor() + 1);
+    } else if (isKey(data, 'pageUp')) current.scroll = Math.max(0, current.scroll - this.#pageSize());
+    else if (isKey(data, 'pageDown')) current.scroll += this.#pageSize();
+    else if (isKey(data, 'enter')) {
+      if (!row || document) return true;
+      current.scroll = 0;
+      if (row.reveal && !row.open) this.#revealed = this.#revealed === row.id ? undefined : row.id;
+      else {
+        const next = row.open?.();
+        if (next) this.push(next);
+      }
+    } else if (data === 'n') this.#page(1);
+    else if (data === 'p') this.#page(-1);
+    else if (data === 'r') current.reloads++;
+    else {
+      const extra = current.spec.keys?.find(
+        item =>
+          (item.key.length === 1 ? data === item.key : isKey(data, item.key as never)) && this.#applies(item, row),
+      );
+      if (extra) {
+        const next = extra.run(row);
+        if (next) this.push(next);
+        return true;
+      }
+      return isKey(data, 'tab') || isKey(data, 'right') ? false : /^[\x20-\x7e]$/.test(data);
+    }
+    return true;
+  }
+
+  #applies(item: LevelKey, row: BrowseRow | undefined): boolean {
+    if (!row) return Boolean(item.always);
+    return item.applies ? item.applies(row) : true;
+  }
+
+  #pageSize() {
+    return Math.max(1, this.#height - 6);
+  }
+
+  render(width: number, height: number, focused: boolean): string[] {
+    const { theme } = this.env;
+    this.#height = height;
+    const current = this.#current();
+    const data = current.data;
+    const rows = data?.rows ?? [];
+    const cursor = this.#cursor();
+    const row = rows[cursor];
+    const count = data?.rows
+      ? data.total != null
+        ? ` · ${data.total} ${current.spec.noun}`
+        : ` · ${rows.length}${data.next ? '+' : ''} ${current.spec.noun}`
+      : '';
+    const pages = current.page > 0 || data?.next ? ` · page ${current.page + 1}${data?.next ? ', more' : ''}` : '';
+    const updated = current.loadedAt ? ` · updated ${formatTime(current.loadedAt)} UTC` : '';
+    const loading = current.pending && data ? ' · refreshing…' : '';
+    const tail = `${count}${pages}${loading}`;
+    // The trail gives way first to the update time, then to shortening, so counts stay visible.
+    const trail = this.#stack.map(level => clean(level.spec.crumb));
+    const full = trail.join(' › ');
+    const status =
+      full.length + tail.length + updated.length <= width
+        ? `${full}${tail}${updated}`
+        : `${breadcrumbs(trail, width - tail.length)}${tail}`;
+    const header = [
+      fitLine(paint(status, { color: theme.muted }), width),
+      fitLine(paint(this.note(), { color: theme.muted }), width),
+    ];
+    const notes = [
+      ...(current.staleReason
+        ? [fitLine(paint(`● Stale: refresh failed — ${current.staleReason}`, { color: theme.error }), width)]
+        : []),
+      ...(data?.note && !this.banner ? wrapLines(paint(data.note, { color: theme.warning }), width) : []),
+    ];
+    const editor = this.editor
+      ? [
+          rule(width, theme.accent),
+          ` ${paint(`${this.editor.label} › `, { color: theme.accent })}${this.editor.field.render(width - this.editor.label.length - 4, focused, theme)}`,
+          rule(width, theme.accent),
+          fitLine(paint(`${this.editor.help} · Enter search · Esc cancel`, { color: theme.muted }), width),
+        ]
+      : [];
+    const bodyHeight = Math.max(1, height - header.length - notes.length - 2 - editor.length);
+
+    let body: string[];
+    if (this.banner) body = stateView(theme, width, this.banner);
+    else if (current.state && !(data?.rows?.length || data?.lines)) body = stateView(theme, width, current.state);
+    else if (data?.lines) {
+      const lines = data.lines(width);
+      current.scroll = Math.min(current.scroll, Math.max(0, lines.length - bodyHeight));
+      body = lines.slice(current.scroll, current.scroll + bodyHeight).map(line => fitLine(line, width));
+    } else {
+      const listWidth = Math.max(28, Math.min(56, Math.floor(width * 0.45)));
+      const detailWidth = Math.max(1, width - listWidth - 3);
+      body = columns(
+        [
+          {
+            lines: itemList(theme, rows, cursor, current.spec.widths ?? [24, 10, 19], listWidth, bodyHeight),
+            width: listWidth,
+          },
+          { lines: Array.from({ length: bodyHeight }, () => paint(' │ ', { color: theme.borderMuted })), width: 3 },
+          { lines: this.#detail(row, detailWidth, bodyHeight), width: detailWidth },
+        ],
+        bodyHeight,
+      );
+    }
+
+    const document = Boolean(data?.lines);
+    const keys = (current.spec.keys ?? []).filter(item => this.#applies(item, row)).map(item => item.label);
+    const hints = [
+      document ? '↑↓ scroll' : '↑↓ select',
+      !document && row?.open ? (row.openLabel ?? 'Enter open') : '',
+      !document && row?.reveal && !row.open ? (this.#revealed === row.id ? 'Enter hide data' : 'Enter show data') : '',
+      ...keys,
+      data?.next ? 'n next page' : '',
+      current.page > 0 ? 'p previous page' : '',
+      'PgUp/PgDn scroll',
+      'r refresh',
+      this.#revealed || this.#stack.length > 1 ? 'Esc back' : 'Esc navigation',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    return block(
+      [
+        ...header,
+        ...notes,
+        '',
+        ...block(body, bodyHeight),
+        ...editor,
+        fitLine(paint(hints, { color: theme.muted }), width),
+      ],
+      height,
+    );
+  }
+
+  #detail(row: BrowseRow | undefined, width: number, height: number): string[] {
+    const { theme } = this.env;
+    if (!row) return [];
+    const lines: string[] = [];
+    const labelWidth = Math.min(16, Math.max(0, ...row.details.map(([label]) => label.length)) + 1);
+    for (const [label, value] of row.details) {
+      wrapLines(value, Math.max(1, width - labelWidth)).forEach((part, index) => {
+        lines.push(
+          fitLine(
+            paint(index === 0 ? label.padEnd(labelWidth) : ' '.repeat(labelWidth), { color: theme.muted }) +
+              paint(part, { color: label === 'Error' ? theme.error : theme.text }),
+            width,
+          ),
+        );
+      });
+    }
+    if (row.more) lines.push('', ...row.more(width));
+    if (row.reveal && this.#revealed === row.id) lines.push('', ...row.reveal(width));
+    const current = this.#current();
+    current.scroll = Math.min(current.scroll, Math.max(0, lines.length - height));
+    return lines.slice(current.scroll, current.scroll + height).map(line => fitLine(line, width));
+  }
+}
+
+/**
+ * Fits the breadcrumb trail into `room` columns so the counts after it stay visible:
+ * long segments are shortened first, then the oldest segments collapse into `…`.
+ */
+export function breadcrumbs(segments: string[], room: number): string {
+  const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, Math.max(1, max - 1))}…` : text);
+  const join = (parts: string[]) => parts.join(' › ');
+  if (join(segments).length <= room) return join(segments);
+  let parts = segments.map((segment, index) =>
+    index === segments.length - 1 ? short(segment, 32) : short(segment, 16),
+  );
+  while (join(parts).length > room && parts.length > (parts[1] === '…' ? 3 : 2)) {
+    parts = [parts[0]!, '…', ...parts.slice(parts[1] === '…' ? 3 : 2)];
+  }
+  return join(parts);
+}

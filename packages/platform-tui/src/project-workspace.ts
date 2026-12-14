@@ -9,10 +9,12 @@ import { Screen } from './components/screen.js';
 import type { Env, View } from './components/screen.js';
 import { block, columns, fitLine, paint } from './components/style.js';
 import { domains, scopeLabel, scopeNote } from './navigation.js';
-import type { DomainId, TraceLink, WorkspaceScope } from './navigation.js';
+import type { DomainId, MemoryLink, TraceLink, WorkspaceScope } from './navigation.js';
 import { Agents } from './projects.js';
 import { Development } from './screens/development.js';
 import { Infrastructure } from './screens/infrastructure.js';
+import { Knowledge } from './screens/knowledge.js';
+import { Memory } from './screens/memory.js';
 import { Traces } from './screens/traces.js';
 import { Workspace } from './workspace.js';
 
@@ -59,6 +61,9 @@ export class ProjectWorkspace extends Screen {
   #traces?: Traces;
   #infrastructure?: Infrastructure;
   #development?: Development;
+  #knowledge?: Knowledge;
+  #memory?: Memory;
+  #memoryLinks = 0;
   #traceLinks = 0;
 
   constructor(
@@ -116,6 +121,7 @@ export class ProjectWorkspace extends Screen {
     return new Workspace(this.env, this.project, agentId, this.resourceId, {
       onBack: () => this.#openAgent(undefined),
       onTrace: link => this.#openTrace(link),
+      onMemory: link => this.#openMemory(link),
     });
   }
 
@@ -125,6 +131,11 @@ export class ProjectWorkspace extends Screen {
     this.#agentId = agentId;
     this.#agents = this.#agentsView();
     this.changed();
+  }
+
+  #openMemory(link: Omit<MemoryLink, 'id'>) {
+    this.#choose('memory');
+    this.#memory!.link = { ...link, id: ++this.#memoryLinks };
   }
 
   #openTrace(link: Omit<TraceLink, 'id'>) {
@@ -149,6 +160,10 @@ export class ProjectWorkspace extends Screen {
     if (this.#infrastructure) this.#infrastructure.visible = next === 'infrastructure';
     if (next === 'development' && !this.#development) this.#development = new Development(this.env, this.project);
     if (this.#development) this.#development.visible = next === 'development';
+    if (next === 'knowledge' && !this.#knowledge) this.#knowledge = new Knowledge(this.env, this.project);
+    if (this.#knowledge) this.#knowledge.visible = next === 'knowledge';
+    if (next === 'memory' && !this.#memory) this.#memory = new Memory(this.env, this.project);
+    if (this.#memory) this.#memory.visible = next === 'memory';
     this.#overlay = undefined;
     this.#localNotice = '';
     if (focusContent) this.#focus = 'content';
@@ -217,6 +232,8 @@ export class ProjectWorkspace extends Screen {
     if (this.#domain === 'traces') return this.#traces;
     if (this.#domain === 'infrastructure') return this.#infrastructure;
     if (this.#domain === 'development') return this.#development;
+    if (this.#domain === 'knowledge') return this.#knowledge;
+    if (this.#domain === 'memory') return this.#memory;
     return undefined;
   }
 
@@ -279,7 +296,7 @@ export class ProjectWorkspace extends Screen {
       return 'Enter send · Tab threads · Ctrl+N new thread · Ctrl+A agents · Esc navigation · Ctrl+K go to';
     if (this.#domain === 'agents')
       return 'Type to filter · Enter open · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
-    if (this.#domain === 'traces' || this.#domain === 'infrastructure' || this.#domain === 'development')
+    if (['traces', 'infrastructure', 'development', 'knowledge', 'memory'].includes(this.#domain))
       return 'Esc back · Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit';
     return 'Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
   }
@@ -347,6 +364,8 @@ export class ProjectWorkspace extends Screen {
     this.#traces?.dispose();
     this.#infrastructure?.dispose();
     this.#development?.dispose();
+    this.#knowledge?.dispose();
+    this.#memory?.dispose();
     super.dispose();
   }
 }

@@ -13,6 +13,7 @@ import {
 } from '@mastra/core/storage';
 import type { KnowledgePageStore } from '@mastra/core/storage';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
+import { KnowledgeHttp, knowledgeApiUrl } from './http';
 import { handleImporterRun } from './importer-run';
 
 /**
@@ -41,6 +42,8 @@ export interface PlatformKnowledgeOptions extends Omit<
    * Knowledge API URL. Falls back to `MASTRA_KNOWLEDGE_API_URL`, then `https://knowledge-api.mastra.ai`.
    */
   apiUrl?: string;
+  /** Used for every request to the Knowledge service. Defaults to the global `fetch`. */
+  fetch?: typeof fetch;
   /**
    * Importer classes this app offers Platform, e.g. `[HelpSpotImporter]`, so Platform can read their
    * manifests. Pass the classes, not instances: Platform supplies each binding's target, settings and
@@ -125,11 +128,8 @@ function decode<T>(text: string): T {
 }
 
 class RemoteKnowledgeStorage extends KnowledgeStorage {
-  constructor(
-    private readonly endpoint: string,
-    private readonly token: PlatformAccessToken,
-  ) {
-    super({ storageIsolationKey: endpoint });
+  constructor(private readonly http: KnowledgeHttp) {
+    super({ storageIsolationKey: http.endpoint });
     return new Proxy(this, {
       get(target, key) {
         if (typeof key === 'string' && operations.includes(key as (typeof operations)[number])) {
@@ -142,18 +142,15 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   }
 
   private async request(operation: string, input?: unknown): Promise<unknown> {
-    const token = typeof this.token === 'function' ? await this.token() : this.token;
-    const response = await fetch(`${this.endpoint}/operations/${operation}`, {
+    const response = await this.http.send(`/operations/${operation}`, {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${token}`,
         'content-type': 'application/json',
         // This client merges the instance's scope declarations (`getScopeDeclarations`) into its own, so
         // the service leaves its read views as they are rather than widening them for older clients.
         'x-mastra-knowledge-store-declarations': 'merged',
       },
       body: encode({ input }),
-      signal: AbortSignal.timeout(30_000),
     });
     const text = await response.text();
     if (!response.ok) {
@@ -257,8 +254,6 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   }
 }
 
-const DEFAULT_API_URL = 'https://knowledge-api.mastra.ai';
-
 export class PlatformKnowledge extends Knowledge {
   readonly #importerClasses: readonly PlatformKnowledgeImporterClass[];
   readonly #deniedCredentialEnv: readonly string[];
@@ -275,7 +270,7 @@ export class PlatformKnowledge extends Knowledge {
       process.env.MASTRA_PLATFORM_ACCESS_TOKEN ??
       process.env.MASTRA_PLATFORM_SECRET_KEY;
     const instanceId = options.instanceId ?? process.env.MASTRA_KNOWLEDGE_INSTANCE_ID;
-    const apiUrl = options.apiUrl ?? (process.env.MASTRA_KNOWLEDGE_API_URL?.trim() || undefined) ?? DEFAULT_API_URL;
+    const apiUrl = knowledgeApiUrl(options.apiUrl);
     if (!token) {
       throw new Error(
         'PlatformKnowledge requires a Knowledge token or Platform access token, and a Knowledge instance ID',
@@ -288,17 +283,18 @@ export class PlatformKnowledge extends Knowledge {
     }
     const {
       accessToken: _accessToken,
-      projectId: _projectId,
+      projectId,
       instanceId: _instanceId,
       apiUrl: _apiUrl,
+      fetch: fetcher,
       importers = [],
       deniedCredentialEnv = [],
       ...config
     } = options;
-    const endpoint = `${apiUrl.replace(/\/$/, '')}/v1/knowledge/${encodeURIComponent(instanceId)}`;
+    const http = new KnowledgeHttp({ apiUrl, instanceId, token, projectId, fetch: fetcher });
     const storage = new MastraCompositeStore({
       id: `platform-knowledge-${instanceId}`,
-      domains: { knowledge: new RemoteKnowledgeStorage(endpoint, token) },
+      domains: { knowledge: new RemoteKnowledgeStorage(http) },
     });
     super({
       ...config,

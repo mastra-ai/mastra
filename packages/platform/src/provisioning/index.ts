@@ -55,6 +55,8 @@ export class PlatformApi {
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: init?.signal,
+      // Never carry the bearer token somewhere the API didn't answer from.
+      redirect: 'error',
     });
     const text = await response.text();
     let data: unknown = undefined;

@@ -295,6 +295,39 @@ describe('MastraPlatform managed agents', () => {
     expect(JSON.stringify(messages)).toContain(REPLY);
   });
 
+  it("reads the agent's memory configuration and observational memory, and says when it doesn't observe", async () => {
+    platformApi.setup.observe = 'turn';
+    const observing = await platform()
+      .createAgent({ name: 'Observer', instructions: 'Answer billing questions.' })
+      .finally(() => delete platformApi.setup.observe);
+    await observing.generate('Where is my invoice?', { memory: { thread: 'thread-om', resource: 'user-om' } });
+
+    const { config } = await observing.readMemoryConfig();
+    expect(config?.observationalMemory).toMatchObject({ enabled: true });
+    const { record } = await observing.readObservationalMemory({ resourceId: 'user-om', threadId: 'thread-om' });
+    expect(record).toMatchObject({ resourceId: 'user-om', threadId: 'thread-om', scope: 'thread' });
+    // Another end user's thread has no record for this one to read.
+    await expect(
+      observing.readObservationalMemory({ resourceId: 'user-else', threadId: 'thread-om' }),
+    ).rejects.toThrow();
+
+    const plain = await platform().createAgent({ name: 'Plain', instructions: 'Answer billing questions.' });
+    expect((await plain.readMemoryConfig()).config?.observationalMemory).toMatchObject({ enabled: false });
+    await expect(plain.readObservationalMemory({ resourceId: 'user-om', threadId: 'thread-om' })).rejects.toThrow(
+      /not enabled/,
+    );
+  });
+
+  it("reports the Memory instance the project's agents use, once the Platform has one", async () => {
+    await expect(platform().getAgentMemoryInstanceId()).resolves.toBeUndefined();
+    platformApi.setup.memoryInstanceId = 'mem_managed-agents_1';
+    try {
+      await expect(platform().getAgentMemoryInstanceId()).resolves.toBe('mem_managed-agents_1');
+    } finally {
+      delete platformApi.setup.memoryInstanceId;
+    }
+  });
+
   it('generates a reply for an end user named without memory', async () => {
     const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
 

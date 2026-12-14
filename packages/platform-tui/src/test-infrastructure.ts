@@ -250,6 +250,17 @@ export function infrastructureRows(projectId: string, secondProjectId: string): 
           createdAt: at(9),
           updatedAt: at(9),
         },
+        {
+          id: 'mem-agents',
+          projectId,
+          environmentId: null,
+          name: 'agents',
+          status: 'ready',
+          error: null,
+          region: 'us',
+          createdAt: at(0),
+          updatedAt: at(0),
+        },
       ],
       knowledge: [
         {

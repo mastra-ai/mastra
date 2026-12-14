@@ -36,8 +36,13 @@ export function scopeNote(domain: DomainId, scope: WorkspaceScope): string {
         ? `Environment resources from ${environment}; project resources are always shown.`
         : 'Project resources; choose an environment for environment resources.';
     case 'knowledge':
+      return environment
+        ? `Knowledge instances are project-wide; ${environment} does not filter them.`
+        : 'Knowledge instances are project-wide.';
     case 'memory':
-      return 'Hosted instances are project-wide.';
+      return environment
+        ? `Memory instances are listed project-wide with their environment; ${environment} does not filter them.`
+        : 'Memory instances are listed project-wide with their environment.';
     case 'connections':
       return 'Project, personal and agent-owned connections.';
   }
@@ -51,6 +56,15 @@ export interface TraceLink {
   traceId?: string;
   /** The conversation's latest run, looked up exactly when there is no trace ID. */
   runId?: string;
+}
+
+/** A conversation's request to see the memory it is kept in. `id` changes on every request. */
+export interface MemoryLink {
+  id: number;
+  agentId: string;
+  agentName: string;
+  threadId: string;
+  resourceId: string;
 }
 
 /** Tracks unsaved input, so leaving a screen that would discard it asks first. */

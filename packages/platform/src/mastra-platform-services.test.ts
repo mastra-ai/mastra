@@ -151,6 +151,10 @@ function platformServices() {
     }
 
     // —— Knowledge ——
+    if ((m = path.match(/^\/v1\/knowledge\/([^/]+)$/)) && method === 'GET') {
+      if (m[1] !== 'kn_1') return send(404, { error: 'not found' });
+      return send(200, { id: 'kn_1', projectId: PROJECT_ID });
+    }
     if ((m = path.match(/^\/v1\/knowledge\/([^/]+)\/operations\/([^/]+)$/)) && method === 'POST') {
       if (m[1] !== 'kn_1') return send(404, { error: 'not found' });
       if (m[2] === 'listPages') return send(200, { result: { pages: [{ id: 'page_1', title: 'Refunds' }] } });

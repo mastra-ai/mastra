@@ -303,6 +303,19 @@ export class PlatformAgent extends Agent<string> {
     return this.#client.listThreadMessages(threadId, { ...params, agentId: this.id });
   }
 
+  /**
+   * The agent's observational memory for one of the end user's threads: the current record and
+   * its most recent earlier generations. Rejects when the agent's memory doesn't observe.
+   */
+  readObservationalMemory(params: { resourceId: string; threadId?: string; limit?: number }) {
+    return this.#client.getObservationalMemory({ ...params, agentId: this.id });
+  }
+
+  /** The agent's memory configuration, including whether observational memory is on. */
+  readMemoryConfig() {
+    return this.#client.getMemoryConfig({ agentId: this.id });
+  }
+
   // Same overloads as `Agent.stream`, so a managed agent types like any other agent.
   override async stream<OUTPUT extends {}>(
     messages: MessageListInput,

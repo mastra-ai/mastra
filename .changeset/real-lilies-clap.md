@@ -21,3 +21,13 @@ const preview = await files.readPreview({ path: '/logs/app.log' });
 ```
 
 **Paging**: `project.sandboxes.listPage(environmentId, { page })` and `project.browsers.listPage(environmentId, { page })` read one page of sandboxes or browser sessions.
+
+**Knowledge and Memory**: `project.getKnowledgeInspection({ instanceId })` reads a Knowledge instance's page tree, pages with their notes and provenance, search results, activity, and importers with their runs, changes and diffs. `project.inspectMemory(instanceId)` reads a Memory instance's threads and messages a page at a time, and a managed agent reads its own observational memory with `agent.readObservationalMemory()` and `agent.readMemoryConfig()`.
+
+```ts
+const knowledge = project.getKnowledgeInspection({ instanceId: 'kn_123' });
+const hits = await knowledge.search('refund');
+
+const memory = project.inspectMemory('mem_123');
+const { threads, hasMore } = await memory.listThreads({ resourceId: 'user-1' });
+```

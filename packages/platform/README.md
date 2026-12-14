@@ -216,6 +216,49 @@ const preview = await files.readPreview({ path: '/logs/app.log' });
 
 Directory pages hold up to 1,000 entries (100 by default). A preview reads at most `maxBytes`, 64 KiB by default and 256 KiB at most: it asks for a byte range and stops reading at the limit even if the server sends more. A text preview never ends in the middle of a character. Paths are absolute, use `/`, and cannot contain `.` or `..` segments. Both methods accept a `signal` to cancel the read.
 
+### Reading Knowledge and Memory
+
+`project.getKnowledgeInspection({ instanceId })` reads a Knowledge instance the way the Platform's explorer does, without writing: the page tree, a page with its notes and provenance, search, the activity log, and importers with their imported pages, runs, per-page changes and diffs. It checks that the instance belongs to the project before reading anything. Lists are read a page at a time with `cursor` and `limit` and return `nextCursor` (`null` at the end). Dates are ISO strings.
+
+```ts
+const knowledge = project.getKnowledgeInspection({ instanceId: 'kn_123' });
+
+const roots = await knowledge.tree();
+const children = await knowledge.tree({ parentId: roots.pages[0]!.id, limit: 25 });
+const page = await knowledge.page(children.pages[0]!.id);
+// page.page.body, page.notes[].provenance.author, page.notes[].provenance.sourceThreadId
+
+const hits = await knowledge.search('refund', { limit: 20 });
+// hits[]: { type: 'page', page } | { type: 'note', note, page }
+
+const [importer] = await knowledge.listImporters();
+const runs = await knowledge.listRuns(importer!.id, { limit: 20 });
+const changes = await knowledge.runChanges(importer!.id, runs.items[0]!.id, { limit: 100 });
+// changes.changes[], changes.nextCursor (pass back as `after`), changes.done
+const diff = await knowledge.runDiff(importer!.id, runs.items[0]!.id, changes.changes[0]!.address);
+```
+
+Change feeds page with `after` instead of `cursor`; `done` is true once the run has finished and nothing is left. Importers are listed without their settings or credentials. Search is a lexical match over page names, descriptions, bodies and notes. Every method accepts a `signal`; failed reads throw `KnowledgeRequestError` with the HTTP `status`.
+
+`project.inspectMemory(instanceId)` reads a Memory instance's threads and messages through the Platform's read-only explorer, a page at a time:
+
+```ts
+const memory = project.inspectMemory('mem_123');
+const { threads, hasMore } = await memory.listThreads({ resourceId: 'user-1', page: 0, perPage: 20 });
+const { messages } = await memory.listMessages(threads[0]!.id, { order: 'asc', perPage: 50 });
+// messages[]: { id, role, content, parts, type?, metadata?, createdAt }
+```
+
+Pages start at 0 and hold 1 to 200 rows. The instance must be the project's and ready: otherwise the read fails with 404 or 409. `project.getAgentMemoryInstanceId()` returns the instance managed agents store their conversations in, or `undefined` before it exists. A managed agent reads its own observational memory and memory configuration:
+
+```ts
+const agent = await project.getAgent('support');
+const { config } = await agent.readMemoryConfig();
+const { record, history } = await agent.readObservationalMemory({ resourceId: 'user-1', threadId: 'thread_1' });
+```
+
+Platform Memory doesn't keep working memory, so there is nothing to read for it.
+
 ### Gateway
 
 `project.gateway` manages the project's [Mastra Gateway](https://mastra.ai/docs/mastra-platform/gateway/overview) keys and reports their usage. An agent calls Gateway models as `mastra/<model>` with a key in `MASTRA_GATEWAY_API_KEY`.
@@ -319,7 +362,9 @@ Treat CDP and live view URLs as secrets: anyone holding one can drive or watch t
 ### Knowledge transport contract
 
 - `POST {apiUrl}/v1/knowledge/{instanceId}/operations/{operation}` with `Authorization: Bearer {accessToken}` and JSON body `{ input }`; returns `{ result }`.
-- `instanceId` and `apiUrl` come from options or `MASTRA_KNOWLEDGE_INSTANCE_ID` and `MASTRA_KNOWLEDGE_API_URL`; `apiUrl` defaults to `https://knowledge-api.mastra.ai`. The service derives the authorized project from the instance and credential; `projectId` is accepted for compatibility but is not sent.
+- `instanceId` and `apiUrl` come from options or `MASTRA_KNOWLEDGE_INSTANCE_ID` and `MASTRA_KNOWLEDGE_API_URL`; `apiUrl` defaults to `https://knowledge-api.mastra.ai`. The service derives the authorized project from the instance and credential.
+- With a `projectId` (always set by `project.getKnowledge()`), the first request reads `GET {apiUrl}/v1/knowledge/{instanceId}` and refuses the instance unless its `projectId` matches, before any page is read. A credential that can reach two projects can't read one project's instance through the other's handle. A failed check isn't cached: the next request checks again.
+- Every request, including that check, goes through the `fetch` option (a project's configured `fetch` when it comes from `project.getKnowledge()`) and refuses redirects, so the bearer token is never sent to a redirect target.
 - `renameScopeDeclaration` is not forwarded and rejects with `KnowledgeUnsupportedCapabilityError`: its `check` callback cannot be sent to the hosted store.
 - Credential priority: option `accessToken`, `MASTRA_KNOWLEDGE_ACCESS_TOKEN` (a Knowledge-only token, used when set and non-empty), `MASTRA_PLATFORM_ACCESS_TOKEN`, `MASTRA_PLATFORM_SECRET_KEY`.
 - The server checks that the instance belongs to the credential's organization and, for project-bound tokens, its project; it allowlists page-store operations and never accepts a connection string from the caller.

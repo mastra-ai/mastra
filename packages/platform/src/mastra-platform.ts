@@ -12,8 +12,11 @@ import { PlatformDatasets } from './datasets/platform-datasets';
 import { inspectFilesystem } from './filesystems/inspection';
 import type { PlatformFilesystemInspector } from './filesystems/inspection';
 import { PlatformGateway } from './gateway/index';
+import { KnowledgeHttp, knowledgeApiUrl } from './knowledge/http';
 import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
+import { PlatformKnowledgeInspection } from './knowledge/inspection';
+import { PlatformMemoryInspection } from './memory/inspection';
 import { PlatformMemory } from './memory/platform-memory';
 import type { PlatformMemoryOptions } from './memory/platform-memory';
 import { openObservability } from './observability/index';
@@ -396,6 +399,25 @@ export class MastraProject {
     );
   }
 
+  /**
+   * The ID of the Memory instance the project's managed agents keep their conversations in, as
+   * the Platform reports it. `undefined` until the agents' memory is set up.
+   */
+  async getAgentMemoryInstanceId(options: { signal?: AbortSignal } = {}): Promise<string | undefined> {
+    const { memoryInstanceId } = await this.#api.request<{ memoryInstanceId?: string }>(
+      'GET',
+      `${this.#agentsPath}/setup`,
+      undefined,
+      options,
+    );
+    return memoryInstanceId || undefined;
+  }
+
+  /** Read-only access to a hosted Memory instance's threads and messages. */
+  inspectMemory(instanceId: string): PlatformMemoryInspection {
+    return new PlatformMemoryInspection(this.#api, this.projectId, instanceId);
+  }
+
   /** The project's managed agents, keyed by agent ID. */
   listAgents() {
     return this.#services.client.listAgents();
@@ -417,7 +439,28 @@ export class MastraProject {
 
   /** A Platform Knowledge instance. `instanceId` falls back to `MASTRA_KNOWLEDGE_INSTANCE_ID`. */
   getKnowledge(options: ProjectScoped<PlatformKnowledgeOptions> = {}): PlatformKnowledge {
-    return new PlatformKnowledge({ ...options, accessToken: this.#accessToken, projectId: this.projectId });
+    return new PlatformKnowledge({
+      ...options,
+      accessToken: this.#accessToken,
+      projectId: this.projectId,
+      fetch: this.#options.fetch,
+    });
+  }
+
+  /**
+   * Read-only views of one of the project's Knowledge instances: its page tree, pages with their
+   * notes, search, activity, and importers with their runs. Checks that the instance is this
+   * project's before reading anything from it. Makes no request until the first read.
+   */
+  getKnowledgeInspection(options: { instanceId: string; apiUrl?: string }): PlatformKnowledgeInspection {
+    const http = new KnowledgeHttp({
+      apiUrl: knowledgeApiUrl(options.apiUrl),
+      instanceId: options.instanceId,
+      token: this.#accessToken,
+      projectId: this.projectId,
+      fetch: this.#options.fetch,
+    });
+    return new PlatformKnowledgeInspection(options.instanceId, http);
   }
 
   /**

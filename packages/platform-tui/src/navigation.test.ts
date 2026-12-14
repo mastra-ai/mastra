@@ -73,15 +73,15 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).toContain('us region · all environments');
     await press(app, '3', '│ Infrastructure');
     await vi.waitFor(() => expect(frame(app)).toContain('project-wide · 2 environments'));
-    for (const [key, title] of [
-      ['4', 'Knowledge'],
-      ['5', 'Memory'],
-      ['6', 'Connections'],
-    ] as const) {
-      await press(app, key, `│ ${title}`);
-      expect(frame(app)).toContain('Not available yet');
-      expect(frame(app)).toContain('not an empty result');
-    }
+    await press(app, '4', '│ Knowledge');
+    await vi.waitFor(() => expect(frame(app)).toMatch(/knowledge · \d+ instances/));
+    expect(frame(app)).toContain('Knowledge instances are project-wide.');
+    await press(app, '5', '│ Memory');
+    await vi.waitFor(() => expect(frame(app)).toMatch(/memory · \d+ instances/));
+    expect(frame(app)).toContain('Memory instances are listed project-wide with their environment.');
+    await press(app, '6', '│ Connections');
+    expect(frame(app)).toContain('Not available yet');
+    expect(frame(app)).toContain('not an empty result');
     await press(app, '7', '│ Development');
     await vi.waitFor(() => expect(frame(app)).toMatch(/datasets · \d+ datasets/));
     expect(frame(app)).toContain('Datasets and experiments are project-wide.');

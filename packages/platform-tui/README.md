@@ -25,7 +25,7 @@ Use `MASTRA_PLATFORM_API_URL` for a local Platform API. The dev launcher reads e
 
 ## Layout
 
-After you choose a project, a header shows the project and the current scope, a rail on the left lists the workspace sections, and a footer lists the keys that work in the focused pane. The sections are Agents, Traces, Infrastructure, Knowledge, Memory, Connections and Development; open any of them without first choosing an agent. Knowledge, Memory and Connections aren't built yet and say so instead of showing an empty list.
+After you choose a project, a header shows the project and the current scope, a rail on the left lists the workspace sections, and a footer lists the keys that work in the focused pane. The sections are Agents, Traces, Infrastructure, Knowledge, Memory, Connections and Development; open any of them without first choosing an agent. Connections isn't built yet and says so instead of showing an empty list.
 
 The scope is **Project-wide** until you pick an environment with Ctrl+K. Each section states what the environment does: managed agents are project-wide, so an environment doesn't filter them.
 
@@ -53,6 +53,14 @@ Each category loads when you first open it and again on `r`. A category that fai
 
 Development lists the project's datasets, 20 per page. Enter opens a dataset's experiments with their status and passed and failed counts, and Enter again an experiment's results. A result's input, output, ground truth and error stay hidden until you press Enter on it, since they are application data. Experiments still running refresh every few seconds while on screen. Development only reads: it doesn't run experiments or edit datasets. Deploy history and logs are under Infrastructure › Deploys.
 
+## Knowledge
+
+Knowledge lists the project's Knowledge instances. Enter on a ready instance offers its pages, search, importers and activity. Pages are a tree read 25 at a time: Enter opens a page with its path, body and notes, each note showing who wrote it and the conversation it came from; → opens its child pages. `/` searches page names, descriptions, bodies and notes by word, with no model calls, and lists page and note hits with their provenance. Importers show their source, schedule and latest run; Enter opens an importer's runs, a run's changed pages a page at a time, and a page's diff, and `i` lists the pages an importer has imported. Activity lists recent changes, newest first. A running import refreshes every few seconds while on screen. Importer settings and credentials are never shown, and page text has credentials redacted. Knowledge only reads: it doesn't import, edit or delete anything.
+
+## Memory
+
+Memory lists the project's Memory instances, including the one managed agents keep their conversations in. Enter on a ready instance lists its threads, 20 per page; `f` shows only one end user's threads. Enter opens a thread's messages, oldest first, with each message's role, time, text and metadata; reasoning is counted but not shown, and tool calls appear as `[tool: name]`. In a managed agents' thread, `o` reads observational memory: the agents that observe the thread, then an agent's current observations, generation, token counts and earlier generations. `/memory` in a conversation opens the thread it is stored in. Working memory isn't kept by Platform Memory and is shown as unavailable, not empty. Memory only reads.
+
 ## Size
 
 Below 100 columns the rail collapses to section numbers. Below 70×18 the workspace asks you to resize; your place, selection and drafts are kept.
@@ -70,9 +78,11 @@ The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in d
 - On the rail: arrows or `1`–`7` choose a section; Enter or Tab focuses it.
 - Page Up/Page Down: scroll the conversation.
 - Agent picker: `/create Name | Instructions`, `/setup yes`, `/refresh`.
-- Conversation: `/help`, `/info`, `/trace`, `/rename Name`, `/instructions Text`, `/model provider/model`, `/approve toolCallId`, `/decline toolCallId`, `/stop`, `/reconnect`, `/delete agentId`.
+- Conversation: `/help`, `/info`, `/trace`, `/memory`, `/rename Name`, `/instructions Text`, `/model provider/model`, `/approve toolCallId`, `/decline toolCallId`, `/stop`, `/reconnect`, `/delete agentId`.
 - Traces: arrows and Enter open a trace or span; `/` filters, `n`/`p` page, `l` logs, `c` clears filters, `r` refreshes, Escape goes back.
 - Infrastructure: ←/→ category, ↑/↓ select, Enter opens logs, files or recordings, `n`/`p` page, `r` refreshes, Page Up/Page Down scroll the details, Escape closes. In files, ← goes to the parent directory.
+- Knowledge: ↑/↓ select, Enter opens, → child pages, `/` search, `i` imported pages, `n`/`p` page, `r` refreshes, Page Up/Page Down scroll the details, Escape goes back.
+- Memory: ↑/↓ select, Enter opens, `f` filters threads by end user, `o` observational memory, `n`/`p` page, `r` refreshes, Page Up/Page Down scroll the details, Escape goes back.
 - Development: ↑/↓ select, Enter opens experiments, results or a result's data, `n`/`p` page, `r` refreshes, Escape goes back.
 
 Only the focused pane receives typing, so shortcuts never end up in a draft. Unsent drafts are kept per thread while you move between sections. Leaving the agent, switching projects or quitting with an unsent draft asks you to press the shortcut again; Escape keeps you where you are.
@@ -88,4 +98,4 @@ pnpm --filter @mastra/platform-tui lint
 pnpm --filter @mastra/platform-tui build
 ```
 
-Tests drive the real app through pi-tui's renderer into a headless terminal (`@xterm/headless`), using the SDK against a real HTTP server, covering infrastructure (every category, environment scope, paging, isolated and stale failures, polling only while visible, late answers after a switch, bounded file previews, redaction and terminal escapes, and no writes or credential reads), datasets and experiments, traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, recovering and approving or declining pending tools, and the Mastra Code thread rendering of messages, tool results and tool failures, live and restored from storage.
+Tests drive the real app through pi-tui's renderer into a headless terminal (`@xterm/headless`), using the SDK against a real HTTP server, covering infrastructure (every category, environment scope, paging, isolated and stale failures, polling only while visible, late answers after a switch, bounded file previews, redaction and terminal escapes, and no writes or credential reads), Knowledge (page tree and notes with provenance, search, importer runs, changes and diffs, paging, polling cleanup and late answers), Memory (threads and messages a page at a time, end-user filtering, hidden reasoning, following a conversation into its thread, observational memory, denied and stale reads), datasets and experiments, traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, recovering and approving or declining pending tools, and the Mastra Code thread rendering of messages, tool results and tool failures, live and restored from storage.

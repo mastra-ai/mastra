@@ -121,7 +121,7 @@ describe('Infrastructure', () => {
     await press(app, '\r', 'Recordings');
     await see(app, () => expect(frame(app)).toContain('rec-live · rrweb · recording'));
 
-    await category(app, 'Memory', '2 memory instances');
+    await category(app, 'Memory', '3 memory instances');
     await press(app, keys.down, /ID\s+mem-new/);
     expect(frame(app)).toMatch(/Scope\s+environment staging/);
     await category(app, 'Knowledge', '2 knowledge instances');
@@ -163,7 +163,7 @@ describe('Infrastructure', () => {
 
     await category(app, 'Memory', 'Access denied');
     infrastructure.fail(projectId, 'memory', undefined);
-    await press(app, 'r', '2 memory instances');
+    await press(app, 'r', '3 memory instances');
 
     infrastructure.fail(projectId, 'memory', 503);
     await press(app, 'r', 'Stale: refresh failed');
@@ -186,7 +186,7 @@ describe('Infrastructure', () => {
 
   it.each(['older rows', 'a failure'] as const)('ignores a superseded read that answers late with %s', async late => {
     const { app, infrastructure } = await openInfrastructure();
-    await category(app, 'Memory', '2 memory instances');
+    await category(app, 'Memory', '3 memory instances');
     const reads = () => infrastructure.requests().filter(request => request.endsWith('/memory')).length;
 
     const releaseFirst = infrastructure.hold('memory');
@@ -200,14 +200,14 @@ describe('Infrastructure', () => {
     const memory = infrastructure.resources[projectId]!.memory;
     memory.push({ ...memory[0]!, id: 'mem-late', name: 'late-chat' });
     releaseSecond();
-    await see(app, () => expect(frame(app)).toContain('3 memory instances'));
+    await see(app, () => expect(frame(app)).toContain('4 memory instances'));
     const answered = app.frames.length;
     if (late === 'a failure') infrastructure.fail(projectId, 'memory', 503);
     else memory.pop();
     releaseFirst();
     await new Promise(resolve => setTimeout(resolve, 150));
     expect(since(app, answered)).not.toContain('Stale');
-    expect(since(app, answered)).not.toContain('2 memory instances');
+    expect(since(app, answered)).not.toContain('3 memory instances');
     expect(frame(app)).toContain('late-chat');
   });
 

@@ -8,6 +8,7 @@ import {
 } from '@mastra/core/storage';
 import type { KnowledgeStorage } from '@mastra/core/storage';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { MastraProject } from '../mastra-platform';
 import { PlatformKnowledge } from './index';
 
 const servers: ReturnType<typeof createServer>[] = [];
@@ -27,6 +28,8 @@ it('uses the project-scoped operation route with bearer auth', async () => {
       body,
     });
     res.setHeader('content-type', 'application/json');
+    // The instance description the project check reads, then the operation's answer.
+    if (req.method === 'GET') return res.end(JSON.stringify({ id: 'instance two', projectId: 'project/one' }));
     res.end(JSON.stringify({ result: { pages: [] } }));
   });
   servers.push(server);
@@ -42,6 +45,7 @@ it('uses the project-scoped operation route with bearer auth', async () => {
   const store = await knowledge.getStorage();
   expect(await store.listPages({ read: 'all' })).toEqual({ pages: [] });
   expect(requests).toEqual([
+    { url: '/v1/knowledge/instance%20two', authorization: 'Bearer token', declarations: undefined, body: '' },
     {
       url: '/v1/knowledge/instance%20two/operations/listPages',
       authorization: 'Bearer token',
@@ -332,4 +336,154 @@ it('registers two default PlatformKnowledge instances side by side when their in
   expect(() => mastra.addKnowledge(new PlatformKnowledge({ ...options, instanceId: 'kn_a' }))).toThrow(
     expect.objectContaining({ id: 'MASTRA_ADD_KNOWLEDGE_DUPLICATE_KEY' }),
   );
+});
+
+/**
+ * A stand-in for the Knowledge service holding two instances in two projects. The one credential can
+ * read both, the way a user who belongs to both projects can, so the service alone won't stop a
+ * project's handle from reading the other project's instance.
+ */
+async function twoProjectService() {
+  const owners: Record<string, string> = { kn_a: 'proj_a', kn_b: 'proj_b' };
+  const requests: string[] = [];
+  const server = createServer(async (req, res) => {
+    for await (const _chunk of req);
+    requests.push(`${req.method} ${req.url}`);
+    res.setHeader('content-type', 'application/json');
+    if (req.headers.authorization !== 'Bearer shared') {
+      res.statusCode = 401;
+      return res.end(JSON.stringify({ error: 'unauthorized' }));
+    }
+    const [, , , instanceId, , operation] = req.url!.split('/');
+    const owner = owners[instanceId!];
+    if (!owner) {
+      res.statusCode = 404;
+      return res.end(JSON.stringify({ error: 'not found' }));
+    }
+    if (req.method === 'GET') return res.end(JSON.stringify({ id: instanceId, projectId: owner }));
+    res.end(JSON.stringify({ result: { pages: [{ id: `${instanceId}_page`, operation }] } }));
+  });
+  servers.push(server);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP port');
+  return { apiUrl: `http://127.0.0.1:${address.port}`, requests };
+}
+
+it("refuses another project's instance before reading any of its content", async () => {
+  const service = await twoProjectService();
+  const projectA = new MastraProject({ accessToken: 'shared', projectId: 'proj_a', apiUrl: 'http://127.0.0.1:1' });
+
+  const foreign = await projectA.getKnowledge({ instanceId: 'kn_b', apiUrl: service.apiUrl }).getStorage();
+  await expect(foreign.listPages({ read: 'all' })).rejects.toThrow('kn_b does not belong to project proj_a');
+  await expect(foreign.searchPages({ query: 'refund', read: 'all' })).rejects.toThrow(/does not belong/);
+  expect(service.requests.filter(request => request.includes('/operations/'))).toEqual([]);
+
+  const own = await projectA.getKnowledge({ instanceId: 'kn_a', apiUrl: service.apiUrl }).getStorage();
+  expect(await own.listPages({ read: 'all' })).toEqual({ pages: [{ id: 'kn_a_page', operation: 'listPages' }] });
+  await own.listPages({ read: 'all' });
+  // The instance is checked once per handle, then each operation goes straight to the service.
+  expect(service.requests.filter(request => request.includes('kn_a'))).toEqual([
+    'GET /v1/knowledge/kn_a',
+    'POST /v1/knowledge/kn_a/operations/listPages',
+    'POST /v1/knowledge/kn_a/operations/listPages',
+  ]);
+});
+
+it('checks the instance again after a failed check instead of reading unchecked', async () => {
+  let describes = 0;
+  const operations: string[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (init?.method === 'GET') {
+      describes += 1;
+      return describes === 1
+        ? new Response('{"error":"unavailable"}', { status: 503 })
+        : new Response(JSON.stringify({ id: 'kn_a', projectId: 'proj_a' }));
+    }
+    operations.push(url);
+    return new Response(JSON.stringify({ result: { pages: [] } }));
+  };
+  const store = await new PlatformKnowledge({
+    apiUrl: 'http://knowledge.test',
+    instanceId: 'kn_a',
+    projectId: 'proj_a',
+    accessToken: 'shared',
+    fetch: fetcher,
+  }).getStorage();
+
+  await expect(store.listPages({ read: 'all' })).rejects.toThrow(
+    'Checking Knowledge instance kn_a failed (503): unavailable',
+  );
+  expect(operations).toEqual([]);
+  expect(await store.listPages({ read: 'all' })).toEqual({ pages: [] });
+  expect(describes).toBe(2);
+  expect(operations).toEqual(['http://knowledge.test/v1/knowledge/kn_a/operations/listPages']);
+});
+
+it("sends every Knowledge request through the project's configured fetch", async () => {
+  const service = await twoProjectService();
+  const realFetch = globalThis.fetch;
+  const globalFetch = vi.spyOn(globalThis, 'fetch');
+  onTestFinished(() => globalFetch.mockRestore());
+  const seen: string[] = [];
+  const recorder: typeof fetch = (input, init) => {
+    seen.push(`${init?.method} ${new URL(String(input)).pathname}`);
+    return realFetch(input, init);
+  };
+  const project = new MastraProject({
+    accessToken: 'shared',
+    projectId: 'proj_a',
+    apiUrl: 'http://127.0.0.1:1',
+    fetch: recorder,
+  });
+  const store = await project.getKnowledge({ instanceId: 'kn_a', apiUrl: service.apiUrl }).getStorage();
+  await store.listPages({ read: 'all' });
+  await store.searchPages({ query: 'refund', read: 'all' });
+  await store.getScopeDeclarations().catch(() => undefined);
+
+  expect(seen).toEqual([
+    'GET /v1/knowledge/kn_a',
+    'POST /v1/knowledge/kn_a/operations/listPages',
+    'POST /v1/knowledge/kn_a/operations/searchPages',
+    'POST /v1/knowledge/kn_a/operations/getScopeDeclarations',
+  ]);
+  // Nothing went around the configured fetch: the global one was never called, and the service saw
+  // exactly the requests the recorder did.
+  expect(globalFetch).not.toHaveBeenCalled();
+  expect(service.requests).toEqual(seen);
+});
+
+it.each(['describe', 'operation'] as const)('does not follow a redirect on the %s request', async step => {
+  const elsewhere: string[] = [];
+  const target = createServer((req, res) => {
+    elsewhere.push(`${req.method} ${req.url} ${req.headers.authorization ?? ''}`);
+    res.end('{}');
+  });
+  servers.push(target);
+  await new Promise<void>(resolve => target.listen(0, '127.0.0.1', resolve));
+  const targetAddress = target.address();
+  if (!targetAddress || typeof targetAddress === 'string') throw new Error('Expected a TCP port');
+  const server = createServer((req, res) => {
+    const redirect = step === 'describe' ? req.method === 'GET' : req.method === 'POST';
+    if (redirect) {
+      res.writeHead(307, { location: `http://127.0.0.1:${targetAddress.port}/v1/knowledge/kn_b${req.url}` });
+      return res.end();
+    }
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ id: 'kn_a', projectId: 'proj_a' }));
+  });
+  servers.push(server);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP port');
+
+  const store = await new PlatformKnowledge({
+    apiUrl: `http://127.0.0.1:${address.port}`,
+    instanceId: 'kn_a',
+    projectId: 'proj_a',
+    accessToken: 'shared',
+  }).getStorage();
+  await expect(store.listPages({ read: 'all' })).rejects.toThrow();
+  expect(elsewhere).toEqual([]);
 });

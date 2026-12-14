@@ -7,7 +7,7 @@ import { Screen } from './components/screen.js';
 import type { Env } from './components/screen.js';
 import { block, columns, fitLine, paint } from './components/style.js';
 import { describeError, safeText } from './conversation.js';
-import type { TraceLink } from './navigation.js';
+import type { MemoryLink, TraceLink } from './navigation.js';
 import { Thread } from './thread.js';
 
 type Threads = Awaited<ReturnType<PlatformAgent['listThreads']>>['threads'];
@@ -15,6 +15,7 @@ type Threads = Awaited<ReturnType<PlatformAgent['listThreads']>>['threads'];
 export interface WorkspaceHandlers {
   onBack: () => void;
   onTrace?: (link: Omit<TraceLink, 'id'>) => void;
+  onMemory?: (link: Omit<MemoryLink, 'id'>) => void;
 }
 
 /**
@@ -105,6 +106,7 @@ export class Workspace extends Screen {
         },
         onDeleted: () => this.handlers.onBack(),
         onTrace: this.handlers.onTrace,
+        onMemory: this.handlers.onMemory,
       });
       this.#thread = thread;
       return () => thread.dispose();
