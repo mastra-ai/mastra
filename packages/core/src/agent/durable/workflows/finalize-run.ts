@@ -578,7 +578,8 @@ export async function runDurableFinishSideEffects({
 
   // Prompt suggestion — mirrors the non-durable `#executeOnFinish`: only after a run that ended
   // normally, fire-and-forget so it never holds FINISH. The slot is set only when the call passed
-  // `promptSuggestion: true`; cross-process engines lose it and skip the suggestion.
+  // `promptSuggestion: true`; cross-process engines lose it and skip the suggestion. Durable runs
+  // carry no `serverless.waitUntil` (see durable-parity.test-d.ts), so there is none to hand it to.
   const startPromptSuggestion = registryEntry?.startPromptSuggestion;
   const finishReason = outputResult?.finishReason;
   if (
