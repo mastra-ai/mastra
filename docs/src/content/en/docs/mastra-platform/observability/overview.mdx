@@ -4,6 +4,7 @@ description: "Collect, import, and query hosted traces, logs, metrics, scores, a
 packages:
   - "@mastra/core"
   - "@mastra/observability"
+  - "@mastra/platform"
   - "mastra"
 ---
 
@@ -98,6 +99,42 @@ export const mastra = new Mastra({
 ```
 
 See [Mastra storage exporter](/docs/observability/integrations/exporters/mastra-storage) for storage requirements and configuration.
+
+### View hosted data in local Studio
+
+To see the project's data in `mastra dev` Studio without storing observability locally, add the middleware from `@mastra/platform`. It answers Studio's observability requests from the project, the way deployed apps read them:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { MastraPlatformExporter, Observability } from '@mastra/observability'
+import { MastraProject } from '@mastra/platform'
+
+const project = new MastraProject()
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-service',
+        exporters: [new MastraPlatformExporter()],
+      },
+    },
+  }),
+  server: {
+    middleware: [project.getObservabilityMiddleware()],
+  },
+})
+```
+
+`MastraProject` reads `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID` like the exporter. The middleware sends requests to `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, or the US endpoint when it's unset, so set that variable for a project in another region.
+
+Studio shows data from the app's environment by default: `development` under `mastra dev`, or the `environment` you set on `Mastra`. Studio shows a trace once the exporter sends its batch, up to five seconds after the run. Deleting traces isn't supported.
+
+:::warning
+
+The middleware only runs under `mastra dev`. Server middleware runs before your server's authentication, so in a deployed app it would give every caller access with your project's token. Outside `mastra dev` it logs a warning and Studio reads your app's own storage.
+
+:::
 
 ## View observability data
 

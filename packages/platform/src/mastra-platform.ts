@@ -1,5 +1,7 @@
 import { MastraClient } from '@mastra/client-js';
 import { ConnectClient } from '@mastra/connect';
+import type { Mastra } from '@mastra/core/mastra';
+import type { MiddlewareHandler } from '@mastra/core/server';
 import type { DatasetsStorage, ExperimentsStorage, MastraStorage } from '@mastra/core/storage';
 import { PlatformClient, PlatformFilesystem, PlatformSandbox } from '@mastra/platform-workspace';
 import type { PlatformFilesystemOptions, PlatformSandboxOptions } from '@mastra/platform-workspace';
@@ -15,6 +17,7 @@ import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
 import { PlatformMemory } from './memory/platform-memory';
 import type { PlatformMemoryOptions } from './memory/platform-memory';
+import { forwardObservabilityRequest, observabilityUrl } from './observability/proxy';
 import {
   MastraPlatformError,
   PlatformApi,
@@ -407,6 +410,62 @@ export class MastraProject {
    */
   getExperimentsStorage(): ExperimentsStorage {
     return new ExperimentsPlatform(this.#storageDomainOptions());
+  }
+
+  /**
+   * Server middleware that answers `mastra dev` Studio's observability requests (traces, scores,
+   * metrics, logs and feedback) from this project on Mastra Platform, the way deployed apps already
+   * read them. Send observability with `MastraPlatformExporter`; no local observability storage is
+   * needed.
+   *
+   * Requests go to `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, or `https://observability.mastra.ai`, with
+   * this project's access token, and default to the app's environment (`Mastra({ environment })`,
+   * `'development'` under `mastra dev`). Trace deletes are refused.
+   *
+   * It only runs under `mastra dev`: server middleware runs before `server.auth`, so in any other
+   * server it would hand this project's token to every caller. Elsewhere it logs a warning once and
+   * leaves requests to the app's own handlers.
+   *
+   * @example
+   * ```ts
+   * const project = new MastraProject();
+   * export const mastra = new Mastra({
+   *   observability: new Observability({
+   *     configs: { default: { serviceName: 'mastra', exporters: [new MastraPlatformExporter()] } },
+   *   }),
+   *   server: { middleware: [project.getObservabilityMiddleware()] },
+   * });
+   * ```
+   */
+  getObservabilityMiddleware(): { path: string; handler: MiddlewareHandler } {
+    let warned = false;
+    return {
+      path: '*',
+      handler: async (c, next) => {
+        const mastra = c.get('mastra') as Mastra | undefined;
+        if (process.env.MASTRA_DEV !== 'true') {
+          if (!warned) {
+            warned = true;
+            mastra
+              ?.getLogger()
+              ?.warn(
+                "MastraProject.getObservabilityMiddleware() only runs under `mastra dev`: it would bypass server auth. Observability requests use the app's own storage.",
+              );
+          }
+          return next();
+        }
+        const response = await forwardObservabilityRequest(c.req.raw, {
+          url: observabilityUrl(),
+          accessToken: this.#accessToken,
+          projectId: this.projectId,
+          organizationId: this.#organizationId,
+          environment: mastra?.getEnvironment(),
+          apiPrefix: mastra?.getServer()?.apiPrefix ?? '/api',
+          fetch: this.#options.fetch,
+        });
+        return response ?? next();
+      },
+    };
   }
 
   #storageDomainOptions() {
