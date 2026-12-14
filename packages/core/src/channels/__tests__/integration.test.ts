@@ -606,7 +606,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
    */
   async function setup(
     options: {
-      toolApprovers?: 'anyone';
+      toolApprovers?: 'requester' | 'anyone';
       resolveResourceId?: boolean | 'throws-for-bob' | 'refuses-bob';
       twin?: boolean;
       toolDisplay?: 'hidden';
@@ -927,8 +927,8 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     }
   }, 20_000);
 
-  it('ignores a click from another user', async () => {
-    const t = await setup();
+  it("ignores a click from another user when toolApprovers is 'requester'", async () => {
+    const t = await setup({ toolApprovers: 'requester' });
     try {
       const first = await t.cardMessage('next');
       await t.click('stop', first, bob);
@@ -940,20 +940,27 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
     }
   }, 20_000);
 
-  it("takes another user's click when toolApprovers is 'anyone'", async () => {
-    const t = await setup({ toolApprovers: 'anyone' });
-    try {
-      const first = await t.cardMessage('next');
-      await t.click('stop', first, bob);
-      await vi.waitFor(() => expect(JSON.stringify(t.adapter.postMessage.mock.calls)).toContain('All done'), {
-        timeout: 5000,
-      });
-      expect(t.seen[1]).toEqual({ action: 'stop', actor: 'U2', actorResourceId: 'slack:U2' });
-      expect(JSON.stringify(t.llm.getRequests().at(-1)?.body)).toContain('stopped');
-    } finally {
-      await t.cleanup();
-    }
-  }, 20_000);
+  it.each([
+    ['by default', undefined],
+    ["with toolApprovers 'anyone'", 'anyone' as const],
+  ])(
+    "takes another user's click %s",
+    async (_, toolApprovers) => {
+      const t = await setup({ toolApprovers });
+      try {
+        const first = await t.cardMessage('next');
+        await t.click('stop', first, bob);
+        await vi.waitFor(() => expect(JSON.stringify(t.adapter.postMessage.mock.calls)).toContain('All done'), {
+          timeout: 5000,
+        });
+        expect(t.seen[1]).toEqual({ action: 'stop', actor: 'U2', actorResourceId: 'slack:U2' });
+        expect(JSON.stringify(t.llm.getRequests().at(-1)?.body)).toContain('stopped');
+      } finally {
+        await t.cleanup();
+      }
+    },
+    20_000,
+  );
 
   it('ignores a second click on the card while the first is being answered', async () => {
     const t = await setup();
@@ -1595,7 +1602,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
   }, 20_000);
 
   it('finds a re-suspended call in history after a restart, and still checks who clicks', async () => {
-    const t = await setup();
+    const t = await setup({ toolApprovers: 'requester' });
     try {
       const first = await t.cardMessage('next');
       await t.click('next', first);
@@ -1667,7 +1674,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
       author: bob,
       metadata: { dateSent: new Date(Date.now() - 60_000), edited: false },
     };
-    const t = await setup({ history: [earlier] });
+    const t = await setup({ history: [earlier], toolApprovers: 'requester' });
     try {
       const first = await t.cardMessage('next');
       await t.restart();
@@ -1684,7 +1691,7 @@ describe.each(['plain', 'durable', 'evented'] as const)('%s paused tool cards', 
   }, 20_000);
 
   it('finds the paused call in history after a restart, and still checks who clicks', async () => {
-    const t = await setup();
+    const t = await setup({ toolApprovers: 'requester' });
     try {
       const first = await t.cardMessage('next');
       await t.restart();
