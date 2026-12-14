@@ -1,5 +1,3 @@
-import { createContext, useContext, useEffect, useRef } from 'react';
-
 export const domains = [
   { id: 'agents', label: 'Agents' },
   { id: 'traces', label: 'Traces' },
@@ -54,38 +52,6 @@ export interface TraceLink {
   runId?: string;
 }
 
-export type KeyKind = 'escape' | 'tab';
-type KeyHandler = () => boolean;
-
-/**
- * Escape and Tab go through one router so a single handler decides what they mean: the active
- * screen gets the first chance, and the workspace backtracks only when nothing consumed the key.
- */
-export class KeyRouter {
-  #handlers: { kind: KeyKind; handler: { current: KeyHandler } }[] = [];
-
-  register(kind: KeyKind, handler: { current: KeyHandler }): () => void {
-    const entry = { kind, handler };
-    this.#handlers.push(entry);
-    return () => {
-      this.#handlers = this.#handlers.filter(item => item !== entry);
-    };
-  }
-
-  dispatch(kind: KeyKind): boolean {
-    return this.#handlers.some(entry => entry.kind === kind && entry.handler.current());
-  }
-}
-
-export const KeyRouterContext = createContext<KeyRouter | undefined>(undefined);
-
-export function useKeyHandler(kind: KeyKind, handler: KeyHandler, active: boolean): void {
-  const router = useContext(KeyRouterContext);
-  const latest = useRef(handler);
-  latest.current = handler;
-  useEffect(() => (active && router ? router.register(kind, latest) : undefined), [router, kind, active]);
-}
-
 /** Tracks unsaved input, so leaving a screen that would discard it asks first. */
 export class DirtyRegistry {
   #dirty = new Map<string, string>();
@@ -101,24 +67,9 @@ export class DirtyRegistry {
   }
 }
 
-export const DirtyContext = createContext<DirtyRegistry | undefined>(undefined);
-
-export function useDirty(id: string, description: string | undefined): void {
-  const registry = useContext(DirtyContext);
-  useEffect(() => {
-    registry?.set(id, description);
-  }, [registry, id, description]);
-  useEffect(() => () => registry?.set(id, undefined), [registry, id]);
-}
-
-/** Incremented by Ctrl+R; screens reload when it changes. */
-export const RefreshContext = createContext(0);
-
 export interface Shell {
   /** Runs `run`, unless that would discard unsaved input; then the same key must be pressed again. */
   guard: (key: string, action: string, run: () => void) => void;
   /** A guarded action is waiting for confirmation; Escape cancels it. */
-  confirming: boolean;
+  readonly confirming: boolean;
 }
-
-export const ShellContext = createContext<Shell>({ guard: (_key, _action, run) => run(), confirming: false });

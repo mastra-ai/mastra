@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.node.json",
-  "compilerOptions": { "jsx": "react-jsx", "lib": ["ES2023", "DOM"] },
+  "compilerOptions": { "lib": ["ES2023", "DOM"] },
   "include": ["src", "tsdown.config.ts", "vitest.config.ts"]
 }

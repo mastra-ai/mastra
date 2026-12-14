@@ -1,8 +1,8 @@
 import { stripVTControlCharacters } from 'node:util';
-import { cleanup, render } from 'ink-testing-library';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, startTestPlatform } from './test-server.js';
-import { PlatformApp } from './index.js';
+import { renderApp } from './test-terminal.js';
+import type { TestApp } from './test-terminal.js';
 
 const keys = {
   escape: '\x1b',
@@ -16,14 +16,17 @@ const keys = {
   ctrlQ: '\x11',
 };
 
+const apps: TestApp[] = [];
+const track = (app: TestApp) => (apps.push(app), app);
+
 let server: Awaited<ReturnType<typeof startTestPlatform>> | undefined;
 afterEach(async () => {
-  cleanup();
+  for (const app of apps.splice(0)) app.unmount();
   await server?.close();
   server = undefined;
 });
 
-type App = ReturnType<typeof render>;
+type App = TestApp;
 
 const frame = (app: App) => stripVTControlCharacters(app.lastFrame() ?? '');
 
@@ -39,7 +42,7 @@ async function gone(app: App, text: string) {
 async function openProject(options: { hold?: string } = {}) {
   server = await startTestPlatform();
   const resume = options.hold ? server.holdEnvironments(options.hold) : undefined;
-  const app = render(<PlatformApp platform={server.platform} resourceId={resourceId} />);
+  const app = track(renderApp({ platform: server.platform, resourceId }));
   await press(app, '', 'Local project');
   await press(app, '\r', 'Managed agents');
   await vi.waitFor(() => expect(frame(app)).toContain('Support'));
@@ -58,9 +61,7 @@ async function jump(app: App, query: string, expected: string | RegExp) {
 }
 
 function resize(app: App, columns: number, rows: number) {
-  Object.defineProperty(app.stdout, 'columns', { configurable: true, get: () => columns });
-  Object.defineProperty(app.stdout, 'rows', { configurable: true, get: () => rows });
-  app.stdout.emit('resize');
+  app.resize(columns, rows);
 }
 
 describe('Project workspace navigation', () => {
@@ -133,6 +134,8 @@ describe('Project workspace navigation', () => {
     await gone(app, 'half-written');
     expect(frame(app)).not.toContain('Threads');
     expect(frame(app)).toContain('Support');
+    // The list is kept between agents but opens afresh: the earlier filter is gone.
+    expect(frame(app)).toContain('Filter, or /help');
   });
 
   it('cycles chat → threads → rail with Tab and backtracks with Escape in order', async () => {
@@ -221,7 +224,7 @@ describe('Project workspace navigation', () => {
   it('switches between the dark and light palettes', async () => {
     const { app } = await openProject();
     // The brand mark is drawn in the theme accent: Mastra Code mint in dark mode, brand green in light.
-    const accent = () => app.lastFrame()?.match(/((?:\x1b\[[0-9;]+m)+)mastra/)?.[1];
+    const accent = () => app.colorOf('mastra');
     const dark = accent();
     expect(dark).toBeDefined();
     await jump(app, 'light theme', 'Managed agents');

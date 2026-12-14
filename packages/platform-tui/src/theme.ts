@@ -1,5 +1,3 @@
-import { createContext, useContext } from 'react';
-
 export type ThemeName = 'dark' | 'light';
 
 export interface Theme {
@@ -60,9 +58,3 @@ export const themes: Record<ThemeName, Theme> = {
     selectedBackground: '#e0e0e0',
   },
 };
-
-export const ThemeContext = createContext<Theme>(themes.dark);
-
-export function useTheme(): Theme {
-  return useContext(ThemeContext);
-}

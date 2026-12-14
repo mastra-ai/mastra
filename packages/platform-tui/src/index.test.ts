@@ -1,18 +1,21 @@
 import { stripVTControlCharacters } from 'node:util';
-import { cleanup, render } from 'ink-testing-library';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, startTestPlatform } from './test-server.js';
-import { PlatformApp } from './index.js';
+import { renderApp } from './test-terminal.js';
+import type { TestApp } from './test-terminal.js';
+
+const apps: TestApp[] = [];
+const track = (app: TestApp) => (apps.push(app), app);
 
 let server: Awaited<ReturnType<typeof startTestPlatform>> | undefined;
 afterEach(async () => {
-  cleanup();
+  for (const app of apps.splice(0)) app.unmount();
   await server?.close();
 });
 
 async function openAgent(name: string) {
   server = await startTestPlatform();
-  const app = render(<PlatformApp platform={server.platform} resourceId={resourceId} />);
+  const app = track(renderApp({ platform: server.platform, resourceId }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Local project'));
   app.stdin.write('\r');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Support'));
@@ -23,7 +26,7 @@ async function openAgent(name: string) {
   return app;
 }
 
-async function submit(app: ReturnType<typeof render>, text: string) {
+async function submit(app: TestApp, text: string) {
   app.stdin.write(text);
   await vi.waitFor(() => expect(app.lastFrame()).toContain(text));
   app.stdin.write('\r');

@@ -1,0 +1,102 @@
+import { composer, stateView } from './components/chrome.js';
+import type { ViewState } from './components/chrome.js';
+import { isKey } from './components/keys.js';
+import { block, fitLine, paint } from './components/style.js';
+import { TextField } from './components/text-field.js';
+import { safeText } from './conversation.js';
+import type { Theme } from './theme.js';
+
+export interface Choice {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+/** A filterable list with a command line: typing filters, `/word` runs a command. */
+export class Picker {
+  items: Choice[] = [];
+  notice: string;
+  /** Shown instead of the list while loading, or when the list is empty, refused or failed. */
+  state?: ViewState;
+  #cursor = 0;
+  readonly #field: TextField;
+
+  constructor(
+    private readonly title: string,
+    notice: string,
+    handlers: { onSelect: (choice: Choice) => void; onCommand: (value: string) => void },
+  ) {
+    this.notice = notice;
+    this.#field = new TextField({
+      placeholder: 'Filter, or /help',
+      onChange: () => (this.#cursor = 0),
+      onSubmit: value => {
+        if (value.startsWith('/')) {
+          this.#field.value = '';
+          handlers.onCommand(value);
+        } else {
+          const match = this.#matches()[this.#selected()];
+          if (match) handlers.onSelect(match);
+        }
+      },
+    });
+  }
+
+  /** Starts over with an empty filter, as when the list is opened afresh. */
+  clear(): void {
+    this.#field.value = '';
+    this.#cursor = 0;
+  }
+
+  #matches(): Choice[] {
+    const query = this.#field.value;
+    if (query.startsWith('/')) return this.items;
+    return this.items.filter(item => `${item.name} ${item.id}`.toLowerCase().includes(query.toLowerCase()));
+  }
+
+  #selected(): number {
+    return Math.min(this.#cursor, Math.max(0, this.#matches().length - 1));
+  }
+
+  handleKey(data: string): boolean {
+    const matches = this.#matches();
+    if (isKey(data, 'down')) return ((this.#cursor = Math.min(this.#selected() + 1, matches.length - 1)), true);
+    if (isKey(data, 'up')) return ((this.#cursor = Math.max(0, this.#selected() - 1)), true);
+    return this.#field.handleKey(data);
+  }
+
+  render(theme: Theme, width: number, height: number, active: boolean): string[] {
+    const matches = this.#matches();
+    const selected = this.#selected();
+    const listHeight = Math.max(1, height - 7);
+    const visibleCount = Math.max(1, Math.floor(listHeight / 2));
+    const start = Math.max(0, selected - visibleCount + 1);
+    const body: string[] = [];
+    if (this.state && !(this.state.kind === 'loading' && this.items.length > 0))
+      body.push(...stateView(theme, width, this.state));
+    if (this.items.length > 0)
+      matches.slice(start, start + visibleCount).forEach((item, index) => {
+        const isSelected = start + index === selected;
+        body.push(
+          paint(fitLine(`${isSelected ? '▸ ' : '  '}${safeText(item.name)}`, width, isSelected && active), {
+            color: isSelected ? theme.accent : theme.text,
+            background: isSelected && active ? theme.selectedBackground : undefined,
+            bold: isSelected,
+          }),
+          paint(fitLine(`  ${safeText(item.description || item.id)}`, width), { color: theme.muted }),
+        );
+      });
+    if (this.items.length > 0 && matches.length === 0)
+      body.push(paint(fitLine(`No matches for “${safeText(this.#field.value)}”.`, width), { color: theme.muted }));
+    return [
+      paint(fitLine(this.title, width), { color: theme.text, bold: true }),
+      paint(fitLine(safeText(this.notice), width), { color: theme.muted }),
+      '',
+      ...block(body, listHeight),
+      ...composer(theme, width, active, this.#field.render(width - 4, active, theme)),
+      paint(fitLine(`↑↓ select · Enter open · ${matches.length} of ${this.items.length}`, width), {
+        color: theme.muted,
+      }),
+    ];
+  }
+}

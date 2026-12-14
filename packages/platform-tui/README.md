@@ -1,6 +1,6 @@
 # @mastra/platform-tui
 
-An Ink-based, full-screen workspace for Mastra Platform managed agents. All remote operations use `@mastra/platform`; the UI has no direct HTTP client. Billing is excluded.
+A full-screen workspace, rendered with pi-tui (the renderer Mastra Code uses), for Mastra Platform managed agents. All remote operations use `@mastra/platform`; the UI has no direct HTTP client. Billing is excluded.
 
 ## Try locally
 
@@ -72,4 +72,4 @@ pnpm --filter @mastra/platform-tui lint
 pnpm --filter @mastra/platform-tui build
 ```
 
-Tests drive the rendered Ink app through the SDK and a real HTTP server, covering traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, and recovering and approving or declining pending tools.
+Tests drive the real app through pi-tui's renderer into a headless terminal (`@xterm/headless`), using the SDK against a real HTTP server, covering traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, and recovering and approving or declining pending tools.

@@ -1,8 +1,8 @@
 import { stripVTControlCharacters } from 'node:util';
-import { cleanup, render } from 'ink-testing-library';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PlatformApp } from '../index.js';
 import { projectId, reply, resourceId, secondProjectId, startTestPlatform } from '../test-server.js';
+import { renderApp } from '../test-terminal.js';
+import type { TestApp } from '../test-terminal.js';
 
 const keys = {
   escape: '\x1b',
@@ -13,14 +13,17 @@ const keys = {
   ctrlP: '\x10',
 };
 
+const apps: TestApp[] = [];
+const track = (app: TestApp) => (apps.push(app), app);
+
 let server: Awaited<ReturnType<typeof startTestPlatform>> | undefined;
 afterEach(async () => {
-  cleanup();
+  for (const app of apps.splice(0)) app.unmount();
   await server?.close();
   server = undefined;
 });
 
-type App = ReturnType<typeof render>;
+type App = TestApp;
 
 const frame = (app: App) => stripVTControlCharacters(app.lastFrame() ?? '');
 /** The frame with layout removed, so text wrapped across lines and panes can be matched. */
@@ -54,7 +57,7 @@ async function jump(app: App, query: string, expected: string | RegExp) {
 
 async function openProject(options: Parameters<typeof startTestPlatform>[0] = {}) {
   server = await startTestPlatform(options);
-  const app = render(<PlatformApp platform={server.platform} resourceId={resourceId} />);
+  const app = track(renderApp({ platform: server.platform, resourceId }));
   await press(app, '', 'Local project');
   await press(app, '\r', 'Managed agents');
   await vi.waitFor(() => expect(frame(app)).toContain('Support'));
