@@ -1863,16 +1863,21 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           structuredOutput?.schema && !structuredOutput.model
             ? { ...structuredOutput, schema: wrapSchemaWithNullTransform(structuredOutput.schema as any) as any }
             : undefined;
+        const primary = models[0];
+        const primaryConvertsNulls =
+          !!primary &&
+          needsNullToUndefined(primary.model, mergeProviderOptions(providerOptions, primary.providerOptions));
         const convertsNulls = (
           answering: MastraLanguageModel,
           answeringOptions: SharedProviderOptions | undefined,
           answeringOutput: StructuredOutputOptions<OUTPUT> | undefined,
         ) =>
-          // The primary keeps the provider-name check agents have always applied to it; any other
-          // model goes by whether its request is actually sent as strict json_schema.
-          answering === models[0]?.model
+          // The primary keeps the provider-name check agents have always applied to it. Any other model
+          // converts when that check does, as it did for the whole run before, or when its own request
+          // is actually sent as strict json_schema.
+          answering === primary?.model
             ? needsNullToUndefined(answering, answeringOptions)
-            : sendsStrictJsonSchema(answeringOutput, answering, answeringOptions);
+            : primaryConvertsNulls || sendsStrictJsonSchema(answeringOutput, answering, answeringOptions);
         const currentStep: {
           messageId: string;
           model: MastraLanguageModel;
