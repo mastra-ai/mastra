@@ -8,7 +8,9 @@
  *
  * Fenced code blocks that use router or Mastra Gateway tokens also get a
  * `models=<family>:<slot>[,...]` metastring annotation. The client-side model
- * picker reads it to swap model IDs without re-parsing the code.
+ * picker reads it to swap model IDs without re-parsing the code. Add
+ * `no-model-switch` to a fence's metastring when its model string isn't passed
+ * to Mastra's model router, so the picker can't rewrite it to a Gateway ID.
  */
 
 import { visit } from 'unist-util-visit'
@@ -30,7 +32,14 @@ function replaceTokens(value: string): string {
   return value.replace(TOKEN_RE, match => MODEL_TOKENS[match] ?? match)
 }
 
+const OPT_OUT_RE = /(^|\s)no-model-switch(?=\s|$)/
+
 function annotateCodeNode(node: { meta?: string | null }, tokens: string[]) {
+  if (node.meta && OPT_OUT_RE.test(node.meta)) {
+    node.meta = node.meta.replace(OPT_OUT_RE, '').trim() || null
+    return
+  }
+
   const entries = new Set<string>()
 
   for (const token of tokens) {

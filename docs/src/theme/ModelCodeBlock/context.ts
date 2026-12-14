@@ -1,12 +1,9 @@
 import { createContext, useContext, useEffect, useSyncExternalStore } from 'react'
 import type { ModelChoice } from '@site/src/plugins/remark-model-tokens/models'
 
-export type ModelMode = 'gateway' | 'provider'
+import type { ModelMode } from './transform'
 
-export type ModelEntry = {
-  family: 'router' | 'mastraGateway'
-  slot: string
-}
+export type { ModelMode } from './transform'
 
 export type ModelBlockContextValue = {
   mode: ModelMode | null

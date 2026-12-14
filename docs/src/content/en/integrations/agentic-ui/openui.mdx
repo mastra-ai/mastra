@@ -101,7 +101,7 @@ Embed Mastra in your Next.js API route and connect an OpenUI `<AgentInterface />
 
     Wrap a Mastra `Agent` in `MastraAgent`. Inject the generated system prompt so the agent knows how to use the OpenUI component library:
 
-    ```typescript title="src/app/api/chat/route.ts"
+    ```typescript no-model-switch title="src/app/api/chat/route.ts"
     import { MastraAgent } from '@ag-ui/mastra'
     import { Agent } from '@mastra/core/agent'
     import { readFileSync } from 'fs'

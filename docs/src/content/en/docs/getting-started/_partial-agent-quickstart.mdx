@@ -63,7 +63,7 @@ For a new project, recommend Mastra Gateway. One API key works across providers,
 
 1. Create a Gateway API key and add prepaid credit in the Mastra dashboard. Without credit, requests return `402 insufficient_credit`.
 1. Set `MASTRA_GATEWAY_API_KEY` in `.env`.
-1. Prefix the model with `mastra/`, for example `__MASTRA_GATEWAY_OPENAI_MODEL__`. Use an ID from this page or the [model catalog](/models); don't invent one.
+1. Prefix the model with `mastra/`, for example `__MASTRA_GATEWAY_OPENAI_MODEL__`. Use an ID from this page or the [model catalog](/models). Don't invent one.
 
 If the user chooses a provider key instead, define the model in `provider/model` format. Mastra automatically looks for the provider's environment variable: OpenAI `OPENAI_API_KEY`, Anthropic `ANTHROPIC_API_KEY`, Google `GOOGLE_API_KEY`. For example, any `openai/<model>` requires `OPENAI_API_KEY`. Go to [https://mastra.ai/models/environment-variables](/models/environment-variables) for a full list of supported providers and their environment variable names. Use a provider key when the user needs provider-only features, works offline, or already pays the provider directly.
 

@@ -28,7 +28,7 @@ npm install @mastra/stagehand
 
 Create a browser instance and assign it to an agent:
 
-```typescript title="src/mastra/agents/stagehand-agent.ts"
+```typescript no-model-switch title="src/mastra/agents/stagehand-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { StagehandBrowser } from '@mastra/stagehand'
 
@@ -130,7 +130,7 @@ When the agent uses the `stagehand_screenshot` tool, it captures a PNG image of 
 
 Use screenshots when you need to visually inspect the page, for example, evaluating images, layout, or colors. For text or structured data, use `stagehand_extract` or `stagehand_observe` instead.
 
-```typescript
+```typescript no-model-switch
 const browser = new StagehandBrowser({
   headless: false,
   model: '__ROUTER_OPENAI_MODEL__',
@@ -139,7 +139,7 @@ const browser = new StagehandBrowser({
 
 To disable the screenshot tool for models that don't support vision, use `excludeTools`:
 
-```typescript
+```typescript no-model-switch
 const browser = new StagehandBrowser({
   headless: false,
   model: '__ROUTER_OPENAI_MODEL__',
@@ -151,7 +151,7 @@ const browser = new StagehandBrowser({
 
 Stagehand has native Browserbase integration for cloud browser infrastructure:
 
-```typescript
+```typescript no-model-switch
 const browser = new StagehandBrowser({
   env: 'BROWSERBASE',
   apiKey: process.env.BROWSERBASE_API_KEY,
@@ -166,7 +166,7 @@ See [StagehandBrowser reference](/reference/browser/stagehand-browser) for all c
 
 Stagehand can opt into Beta browser recording tools:
 
-```typescript
+```typescript no-model-switch
 const browser = new StagehandBrowser({
   headless: false,
   model: '__ROUTER_OPENAI_MODEL__',

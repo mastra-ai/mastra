@@ -6,7 +6,7 @@ export default function ProviderIcon({ provider, size = 16 }: { provider: ModelP
 
   return (
     <img
-      src={info.icon.src}
+      src={info.icon}
       alt=""
       aria-hidden="true"
       width={size}

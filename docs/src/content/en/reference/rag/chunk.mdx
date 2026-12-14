@@ -163,14 +163,14 @@ const chunks = await doc.chunk({
 const chunks = await doc.chunk({
   strategy: 'semantic-markdown',
   joinThreshold: 500, // Semantic Markdown-specific option
-  modelName: '__AI_SDK_OPENAI_MODEL__', // Semantic Markdown-specific option
+  modelName: 'gpt-4o', // Semantic Markdown-specific option
 })
 
 // Token strategy example
 const chunks = await doc.chunk({
   strategy: 'token',
   encodingName: 'gpt2', // Token-specific option
-  modelName: '__AI_SDK_OPENAI_MODEL__', // Token-specific option
+  modelName: 'gpt-4o', // Token-specific option
   maxSize: 1000, // general option
 })
 ```

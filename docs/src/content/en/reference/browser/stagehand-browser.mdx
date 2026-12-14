@@ -13,7 +13,7 @@ Use `StagehandBrowser` when you want AI to interpret and execute browser actions
 
 ## Usage example
 
-```typescript title="src/mastra/agents/index.ts"
+```typescript no-model-switch title="src/mastra/agents/index.ts"
 import { Agent } from '@mastra/core/agent'
 import { StagehandBrowser } from '@mastra/stagehand'
 
@@ -369,7 +369,7 @@ Close the browser and clean up resources.
 
 Run Stagehand in the cloud using Browserbase:
 
-```typescript
+```typescript no-model-switch
 const browser = new StagehandBrowser({
   env: 'BROWSERBASE',
   apiKey: process.env.BROWSERBASE_API_KEY,
@@ -382,7 +382,7 @@ const browser = new StagehandBrowser({
 
 Configure the AI model for Stagehand operations:
 
-```typescript
+```typescript no-model-switch
 // String format: "provider/model"
 const browser = new StagehandBrowser({
   model: '__ROUTER_OPENAI_MODEL__',

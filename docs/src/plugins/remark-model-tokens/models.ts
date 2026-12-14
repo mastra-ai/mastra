@@ -35,8 +35,6 @@ export type ModelProvider =
 
 export type ModelKind = 'chat' | 'embedding'
 
-type ProviderIcon = { type: 'remote'; src: string } | { type: 'local'; src: string }
-
 type ModelSlot = {
   /** ID accepted by the Mastra model router with the provider's own key. */
   router?: string
@@ -51,51 +49,51 @@ type ModelSlot = {
   curated?: boolean
 }
 
-type ModelProviderInfo = { label: string; icon: ProviderIcon; darkInvert?: boolean }
+type ModelProviderInfo = { label: string; icon: string; darkInvert?: boolean }
 
 export const MODEL_PROVIDERS: Record<ModelProvider, ModelProviderInfo> = {
   openai: {
     label: 'OpenAI',
-    icon: { type: 'remote', src: 'https://svgl.app/library/openai.svg' },
+    icon: '/img/model-providers/openai.svg',
     darkInvert: true,
   },
   anthropic: {
     label: 'Anthropic',
-    icon: { type: 'remote', src: 'https://cdn.simpleicons.org/anthropic?viewbox=auto&size=28' },
+    icon: '/img/model-providers/anthropic.svg',
     darkInvert: true,
   },
   google: {
     label: 'Google',
-    icon: { type: 'remote', src: 'https://cdn.simpleicons.org/googlegemini?viewbox=auto&size=28' },
+    icon: '/img/model-providers/google.svg',
   },
   alibaba: {
     label: 'Alibaba',
-    icon: { type: 'remote', src: 'https://cdn.simpleicons.org/alibabacloud?viewbox=auto&size=28' },
+    icon: '/img/model-providers/alibaba.svg',
   },
   deepseek: {
     label: 'DeepSeek',
-    icon: { type: 'remote', src: 'https://cdn.simpleicons.org/deepseek?viewbox=auto&size=28' },
+    icon: '/img/model-providers/deepseek.svg',
   },
   xai: {
     label: 'xAI',
-    icon: { type: 'remote', src: 'https://svgl.app/library/xai_light.svg' },
+    icon: '/img/model-providers/xai.svg',
     darkInvert: true,
   },
   zai: {
     label: 'Z.ai',
-    icon: { type: 'remote', src: 'https://unpkg.com/@lobehub/icons-static-svg/icons/zai.svg' },
+    icon: '/img/model-providers/zai.svg',
     darkInvert: true,
   },
   moonshot: {
     label: 'Moonshot',
-    icon: { type: 'remote', src: 'https://cdn.simpleicons.org/moonshotai?viewbox=auto&size=28' },
+    icon: '/img/model-providers/moonshot.svg',
     darkInvert: true,
   },
   minimax: {
     label: 'MiniMax',
-    icon: { type: 'remote', src: 'https://cdn.simpleicons.org/minimax?viewbox=auto&size=28' },
+    icon: '/img/model-providers/minimax.svg',
   },
-  mastra: { label: 'Mastra Gateway', icon: { type: 'local', src: '/img/integrations/mastra.svg' }, darkInvert: true },
+  mastra: { label: 'Mastra Gateway', icon: '/img/integrations/mastra.svg', darkInvert: true },
 }
 
 const SLOTS: Record<string, ModelSlot> = {
@@ -193,21 +191,7 @@ type CuratedChatModel = {
  */
 const CURATED_CHAT_MODELS: CuratedChatModel[] = [
   // OpenAI — current 6.x generation only
-  { slot: 'OPENAI_MODEL_SOL_FAST', provider: 'openai', label: 'GPT-6.2 Sol Fast', router: 'openai/gpt-6.2-sol-fast' },
-  { slot: 'OPENAI_MODEL_SOL_PRO', provider: 'openai', label: 'GPT-6.2 Sol Pro', router: 'openai/gpt-6.2-sol-pro' },
   { slot: 'OPENAI_MODEL_ASTRA', provider: 'openai', label: 'GPT-6.2 Astra', router: 'openai/gpt-6.2-astra' },
-  {
-    slot: 'OPENAI_MODEL_ASTRA_FAST',
-    provider: 'openai',
-    label: 'GPT-6.2 Astra Fast',
-    router: 'openai/gpt-6.2-astra-fast',
-  },
-  {
-    slot: 'OPENAI_MODEL_ASTRA_PRO',
-    provider: 'openai',
-    label: 'GPT-6.2 Astra Pro',
-    router: 'openai/gpt-6.2-astra-pro',
-  },
 
   // Anthropic
   {
@@ -220,12 +204,6 @@ const CURATED_CHAT_MODELS: CuratedChatModel[] = [
 
   // Google
   { slot: 'GOOGLE_MODEL_4_NEON', provider: 'google', label: 'Gemini 4 Neon', router: 'google/gemini-4-neon' },
-  {
-    slot: 'GOOGLE_MODEL_4_NEON_FAST',
-    provider: 'google',
-    label: 'Gemini 4 Neon Fast',
-    router: 'google/gemini-4-neon-fast',
-  },
   { slot: 'GOOGLE_MODEL_4_CARBON', provider: 'google', label: 'Gemini 4 Carbon', router: 'google/gemini-4-carbon' },
   {
     slot: 'GOOGLE_MODEL_4_HYDROGEN',
@@ -279,12 +257,6 @@ const CURATED_CHAT_MODELS: CuratedChatModel[] = [
 
   // DeepSeek
   {
-    slot: 'DEEPSEEK_MODEL_V41_FLASH',
-    provider: 'deepseek',
-    label: 'DeepSeek V4.1 Flash',
-    router: 'deepseek/deepseek-v4.1-flash',
-  },
-  {
     slot: 'DEEPSEEK_MODEL_V4_PRO',
     provider: 'deepseek',
     label: 'DeepSeek V4 Pro',
@@ -317,26 +289,22 @@ const CURATED_CHAT_MODELS: CuratedChatModel[] = [
     slot: 'ZAI_MODEL_GLM_54',
     provider: 'zai',
     label: 'GLM-5.4',
-    router: 'z-ai/glm-5.4',
+    router: 'zai/glm-5.4',
     gatewayApi: 'zai/glm-5.4',
   },
   {
     slot: 'ZAI_MODEL_GLM_53',
     provider: 'zai',
     label: 'GLM-5.3',
-    router: 'z-ai/glm-5.3',
-  },
-  {
-    slot: 'ZAI_MODEL_GLM_53_PRIME',
-    provider: 'zai',
-    label: 'GLM-5.3 Prime',
-    router: 'z-ai/glm-5.3-prime',
+    router: 'zai/glm-5.3',
+    gatewayApi: 'z-ai/glm-5.3',
   },
   {
     slot: 'ZAI_MODEL_GLM_53_FLASH',
     provider: 'zai',
     label: 'GLM-5.3 Flash',
-    router: 'z-ai/glm-5.3-flash',
+    router: 'zai/glm-5.3-flash',
+    gatewayApi: 'z-ai/glm-5.3-flash',
   },
 
   // Moonshot / Kimi
@@ -345,12 +313,6 @@ const CURATED_CHAT_MODELS: CuratedChatModel[] = [
     provider: 'moonshot',
     label: 'Kimi K3',
     router: 'moonshotai/kimi-k3',
-  },
-  {
-    slot: 'MOONSHOT_MODEL_KIMI_K3_FAST',
-    provider: 'moonshot',
-    label: 'Kimi K3 Fast',
-    router: 'moonshotai/kimi-k3-fast',
   },
   {
     slot: 'MOONSHOT_MODEL_KIMI_K31_PRO',
@@ -370,19 +332,22 @@ const CURATED_CHAT_MODELS: CuratedChatModel[] = [
     slot: 'MINIMAX_MODEL_M4',
     provider: 'minimax',
     label: 'MiniMax M4',
-    router: 'minimax/minimax-m4',
+    router: 'minimax/MiniMax-M4',
+    gatewayApi: 'minimax/minimax-m4',
   },
   {
     slot: 'MINIMAX_MODEL_M3',
     provider: 'minimax',
     label: 'MiniMax M3',
-    router: 'minimax/minimax-m3',
+    router: 'minimax/MiniMax-M3',
+    gatewayApi: 'minimax/minimax-m3',
   },
   {
     slot: 'MINIMAX_MODEL_M31_FLASH',
     provider: 'minimax',
     label: 'MiniMax M3.1 Flash',
-    router: 'minimax/minimax-m3.1-flash',
+    router: 'minimax/MiniMax-M3.1-Flash',
+    gatewayApi: 'minimax/minimax-m3.1-flash',
   },
 ]
 for (const model of CURATED_CHAT_MODELS) {

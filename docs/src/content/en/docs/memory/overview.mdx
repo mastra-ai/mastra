@@ -59,7 +59,7 @@ Use memory when your agent needs to maintain multi-turn conversations that refer
   </StepItem>
 
   <StepItem>
-    Create an agent with a `Memory` instance. Set `OPENAI_API_KEY` to run this example or choose a model from another [configured provider](/models/environment-variables).
+    Create an agent with a `Memory` instance. Set `MASTRA_GATEWAY_API_KEY` when the model ID starts with `mastra/` ([Mastra Gateway](/docs/mastra-platform/gateway/overview)), or the provider's key, such as `OPENAI_API_KEY` for an `openai/` model. See [model providers](/models/environment-variables) for each provider's environment variable.
 
     ```typescript {8-12} title="src/mastra/agents/memory-agent.ts"
     import { Agent } from '@mastra/core/agent'
