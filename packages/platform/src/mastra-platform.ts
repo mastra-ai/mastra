@@ -193,7 +193,8 @@ export class MastraProject {
                 redirect: request.redirect === 'manual' ? 'manual' : 'error',
               });
               if (response.status < 400) return response;
-              const text = await response.text();
+              const bytes = response.body === null ? null : await response.arrayBuffer();
+              const text = bytes ? new TextDecoder().decode(bytes) : '';
               let decoded = text;
               try {
                 decoded = JSON.stringify(JSON.parse(text));
@@ -205,8 +206,8 @@ export class MastraProject {
               response.headers.forEach((field, name) => {
                 if (field.includes(value)) headers.set(name, redact(field));
               });
-              const body = decoded.includes(value) || text.includes(value) ? redact(decoded) : text;
-              if (body !== text) {
+              const body = decoded.includes(value) || text.includes(value) ? redact(decoded) : bytes;
+              if (typeof body === 'string') {
                 headers.delete('content-length');
                 headers.delete('content-encoding');
               }

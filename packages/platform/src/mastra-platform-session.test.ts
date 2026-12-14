@@ -127,6 +127,22 @@ it('removes echoed session tokens from rotated Connect error responses', async (
   expect(rotation).toBe(2);
 });
 
+it('preserves binary fetchRaw errors when only a header needs redaction', async () => {
+  const bytes = Uint8Array.of(0xff, 0xfe, 0, 0x80);
+  const project = new MastraPlatform({
+    sessionToken: async () => 'private-example',
+    fetch: async () =>
+      new Response(bytes, {
+        status: 429,
+        headers: { 'Content-Length': '4', 'Content-Type': 'application/octet-stream', 'X-Echo': 'private-example' },
+      }),
+  }).getProject('billing');
+  const response = await project.connect.fetchRaw('GET', '/v1/server/github-app/authorize');
+  expect(response.headers.get('x-echo')).toBe('[REDACTED]');
+  expect(response.headers.get('content-length')).toBe('4');
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+});
+
 it('preserves native abort errors after session dispatch without exposing the bearer', async () => {
   const project = new MastraPlatform({
     sessionToken: async () => 'private-example',
