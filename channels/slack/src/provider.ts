@@ -902,7 +902,8 @@ export class SlackProvider implements ChannelProvider {
    * clobber options preserved from an existing `AgentChannels`.
    */
   #forwardedChannelOptions() {
-    const { handlers, inlineMedia, inlineLinks, state, threadContext, tools, chatOptions } = this.#channelConfig;
+    const { handlers, inlineMedia, inlineLinks, state, threadContext, tools, chatOptions, resolveResourceId } =
+      this.#channelConfig;
     const candidate = {
       handlers,
       inlineMedia,
@@ -911,6 +912,7 @@ export class SlackProvider implements ChannelProvider {
       threadContext,
       tools,
       chatOptions,
+      resolveResourceId,
     };
     return Object.fromEntries(Object.entries(candidate).filter(([, value]) => value !== undefined));
   }

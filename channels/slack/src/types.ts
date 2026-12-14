@@ -201,6 +201,9 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
   /** Additional options passed directly to the Chat SDK. */
   chatOptions?: ChannelConfig['chatOptions'];
 
+  /** Pick who owns a new Slack thread's memory. See `ChannelConfig.resolveResourceId`. */
+  resolveResourceId?: ChannelConfig['resolveResourceId'];
+
   // ---------------------------------------------------------------------------
   // Slack-specific
   // ---------------------------------------------------------------------------
