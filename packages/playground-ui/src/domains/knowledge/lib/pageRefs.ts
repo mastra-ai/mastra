@@ -140,9 +140,7 @@ const INLINE_CODE = /(`+)[\s\S]*?\1/g;
 /** The `[[…]]` links in a markdown body, outside code, split into their parts. */
 export function bodyLinks(body: string): ReturnType<typeof knowledgeLinkParts>[] {
   const prose = body.replace(FENCED_CODE, '').replace(INLINE_CODE, '');
-  return [...prose.matchAll(WIKILINK)]
-    .map(match => knowledgeLinkParts(match[1] ?? ''))
-    .filter(link => link.ref || link.whole);
+  return [...prose.matchAll(WIKILINK)].map(match => knowledgeLinkParts(match[1] ?? '')).filter(link => link.ref);
 }
 
 /** The refs of the `[[…]]`s in a markdown body: a `[[ref|label]]` names `ref`, and `\|` is a literal `|`. */
@@ -152,10 +150,7 @@ export function bodyLinkRefs(body: string): string[] {
     .filter(Boolean);
 }
 
-/**
- * Where a `[[…]]` link goes: the page (or sequence item) its whole text names, else the one its ref before the
- * label names. `label` is set only when the link has one, so a link to a page whose key holds `|` shows that page.
- */
+/** Where a `[[…]]` link goes: the page (or sequence item) its ref before the label names. */
 export function resolveKnowledgeBodyLink(
   index: KnowledgePageRefIndex,
   link: ReturnType<typeof knowledgeLinkParts>,
@@ -165,9 +160,6 @@ export function resolveKnowledgeBodyLink(
     if (page) return { page };
     return resolveKnowledgeItemRef(index, ref);
   };
-  // The whole text answers only as a page: read as an item ref, the label would become part of the item id.
-  const whole = link.whole ? index.resolve(link.whole) : undefined;
-  if (link.whole && whole) return { ref: link.whole, page: whole };
   return { ref: link.ref, label: link.label, ...at(link.ref) };
 }
 

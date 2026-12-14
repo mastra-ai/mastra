@@ -24,7 +24,6 @@ import { parseRecordSegments } from '../lib/recordText';
 import {
   KNOWLEDGE_LABEL_PROPERTY,
   KNOWLEDGE_REF_PROPERTY,
-  KNOWLEDGE_WHOLE_REF_PROPERTY,
   remarkKeepLineBreaks,
   remarkKnowledgeLinks,
 } from '../lib/remarkKnowledgeLinks';
@@ -120,7 +119,6 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   const rawRef = node?.properties[KNOWLEDGE_REF_PROPERTY];
   if (typeof rawRef !== 'string' || !links) return <span {...props} />;
   const rawLabel = node?.properties[KNOWLEDGE_LABEL_PROPERTY];
-  const rawWhole = node?.properties[KNOWLEDGE_WHOLE_REF_PROPERTY];
   const {
     ref,
     label,
@@ -129,7 +127,6 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   } = resolveKnowledgeBodyLink(links.index, {
     ref: rawRef,
     label: typeof rawLabel === 'string' ? rawLabel : undefined,
-    whole: typeof rawWhole === 'string' ? rawWhole : undefined,
   });
   return target ? (
     <KnowledgeTooltip label={ref}>

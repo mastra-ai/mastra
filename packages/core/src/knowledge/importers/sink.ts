@@ -824,7 +824,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const page = node ? await storage.getPage({ id: node.pageId, read: 'all' }) : null;
     const path = live(page) ? await keyPath(page) : null;
     if (!path) return null;
-    const target = `[[${ref(path.keys)}]]`;
+    // A key saved with "|" before it was refused is escaped, so the link doesn't read it as a label.
+    const target = `[[${ref(path.keys).replace(/\|/g, '\\|')}]]`;
     const line = `- ${link.rel ? `${link.rel}: ` : ''}${target}`;
     return line.includes('\n') ? null : { line, ref: target };
   };
@@ -1162,9 +1163,6 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       }
       const holder = await importers.getNodeByPage(fresh.id);
       renamed = fields.name !== fresh.name;
-      if (renamed && knowledgePageLabelSeparatorProblem('name', fields.name)) {
-        throw new KnowledgeImportRefusalError('invalid');
-      }
       if (holder?.bindingId === binding.id) {
         // Another of this binding's items: two sources never share a page. A path or key item
         // reaches this; an item with neither is keyed by its own sourceId, which no other node has.
@@ -1206,11 +1204,9 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       });
       change = 'updated';
     } else if (!existing) {
-      // A key taken from sourceId or the path, and the title, are checked only for a new page or a
-      // rename: a page saved before keeps its key and name.
-      if (knowledgePageLabelSeparatorProblem('key', key) || knowledgePageLabelSeparatorProblem('name', fields.name)) {
-        throw new KnowledgeImportRefusalError('invalid');
-      }
+      // A key taken from sourceId or the path is checked only for a new page: one saved before keeps
+      // it. A title may hold "|"; links to the page go by key.
+      if (knowledgePageLabelSeparatorProblem('key', key)) throw new KnowledgeImportRefusalError('invalid');
       const { occurredAt: time, ...created } = fields;
       page = await storage.createPage({
         parentId: destination.page.id,
@@ -1275,9 +1271,6 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         !timeChanges(fields.occurredAt, page);
       if (!same) {
         renamed = fields.name !== page.name;
-        if (renamed && knowledgePageLabelSeparatorProblem('name', fields.name)) {
-          throw new KnowledgeImportRefusalError('invalid');
-        }
         if (renamed) formerName = page.name;
         page = await storage.updatePage({
           id: page.id,

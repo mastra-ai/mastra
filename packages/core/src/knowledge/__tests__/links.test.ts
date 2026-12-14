@@ -74,7 +74,7 @@ describe('Knowledge page link index', () => {
     expect((await (await store()).getPage({ id: hub.id, read: 'all' }))?.body).toContain('|saved-views|details]]');
   });
 
-  it('links an existing page whose key holds "|" by its whole ref or an escaped "\\|"', async () => {
+  it('links an existing page whose key holds "|" only through an escaped "\\|"', async () => {
     const { knowledge, write, out, store } = setup();
     const plain = await write('A', 'Plain.', { key: 'a' });
     const scope = (await (await store()).getScopesByAddress(['org:acme']))[0]!;
@@ -86,7 +86,8 @@ describe('Knowledge page link index', () => {
     const whole = await write('Whole', 'See [[org:acme#a|b]].');
     const escaped = await write('Escaped', 'See [[org:acme#a\\|b]].');
     const labeled = await write('Labeled', 'See [[org:acme#a|details]].');
-    expect(await out(whole.id)).toEqual([piped.id]);
+    // An unescaped "|" starts the label, even though a page answers to the whole text.
+    expect(await out(whole.id)).toEqual([plain.id]);
     expect(await out(escaped.id)).toEqual([piped.id]);
     expect(await out(labeled.id)).toEqual([plain.id]);
 
@@ -94,16 +95,16 @@ describe('Knowledge page link index', () => {
       scope: 'org:acme',
       path: 'host',
       name: 'Host',
-      body: '[[org:acme#a|b]]',
+      body: '[[org:acme#a|b]] [[org:acme#a\\|b]]',
     });
-    expect(await out(host.page.id)).toEqual([piped.id]);
+    expect(await out(host.page.id)).toEqual([plain.id, piped.id].sort());
     // A bare key is rewritten to its full ref, with the key's "|" escaped so the ref stays whole.
     const bare = await write('Bare', 'See [[a\\|b]].');
     expect((await (await store()).getPage({ id: bare.id, read: 'all' }))?.body).toBe('See [[org:acme#a\\|b]].');
     expect(await out(bare.id)).toEqual([piped.id]);
   });
 
-  it('reports a link to an existing page whose key holds "|" as resolved', async () => {
+  it('reports an escaped link to an existing page whose key holds "|" as resolved', async () => {
     const { call, write, store } = setup();
     await write('Seed', 'Makes the scope.');
     const scope = (await (await store()).getScopesByAddress(['org:acme']))[0]!;
@@ -114,9 +115,16 @@ describe('Knowledge page link index', () => {
       op: 'write',
       scope: 'org:acme',
       name: 'Hub',
-      body: '[[org:acme#a|b]]',
+      body: '[[org:acme#a\\|b]]',
     });
     expect(result.unresolvedLinks).toBeUndefined();
+    const labeled = await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Labeled',
+      body: '[[org:acme#a|b]]',
+    });
+    expect(labeled.unresolvedLinks).toEqual([{ ref: 'org:acme#a' }]);
     const missing = await call('knowledge_page', {
       op: 'write',
       scope: 'org:acme',
@@ -126,7 +134,7 @@ describe('Knowledge page link index', () => {
     expect(missing.unresolvedLinks).toEqual([{ ref: 'org:acme#c' }]);
   });
 
-  it('moves a labeled link to a page whose key holds "|" when that page appears', async () => {
+  it('keeps a labeled link on its ref when a page whose key holds "|" appears', async () => {
     const { write, out, store } = setup();
     const plain = await write('A', 'Plain.', { key: 'a' });
     const hub = await write('Hub', 'See [[org:acme#a|b]].');
@@ -140,8 +148,8 @@ describe('Knowledge page link index', () => {
     const piped = await created('a|b');
     const other = await created('c|d');
     await refreshKnowledgeLinksTo(await store(), [piped, other]);
-    expect(await out(hub.id)).toEqual([piped.id]);
-    expect(await out(unresolved.id)).toEqual([other.id]);
+    expect(await out(hub.id)).toEqual([plain.id]);
+    expect(await out(unresolved.id)).toEqual([]);
   });
 
   it('refuses a "|" key or new name before touching the store', async () => {

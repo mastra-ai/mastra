@@ -24,15 +24,14 @@ const INLINE_CODE = /(`+)[\s\S]*?\1/g;
 const LIST_PAGE = 100;
 
 /**
- * The page refs a `[[…]]` link's inner text can name, most specific first. `\|` is a literal `|`. With
- * an unescaped `|`, the whole text (a page saved with `|` in its key or name) comes first, then the text
- * before the `|`, the rest being the label. A ref holding `|` is written back with each `|` escaped.
+ * The page ref a `[[…]]` link's inner text names, or none for a blank one. `\|` is a literal `|`; the
+ * first unescaped `|` ends the ref and starts the label, so a page whose key or name holds `|` is linked
+ * with each `|` escaped. A ref holding `|` is written back that way.
  */
 export function knowledgeLinkTargets(inner: string): string[] {
   const separator = inner.search(/(?<!\\)\|/);
-  const unescape = (text: string) => text.replace(/\\\|/g, '|').trim();
-  const refs = separator < 0 ? [unescape(inner)] : [unescape(inner), unescape(inner.slice(0, separator))];
-  return [...new Set(refs.filter(Boolean))];
+  const ref = (separator < 0 ? inner : inner.slice(0, separator)).replace(/\\\|/g, '|').trim();
+  return ref ? [ref] : [];
 }
 
 /** A link's label: the text after its first unescaped `|`, as written, or '' when it has none. */
@@ -461,40 +460,6 @@ async function linkSources(
 }
 
 /**
- * The pages whose body links may have read a ref of `affected` holding `|` as a label link: while no
- * page answered to `a|b`, `[[a|b]]` was indexed under `a`, resolved or not, so they are found by the
- * text before the `|`. Adds those refs to `refs`, so timeline items left unresolved by them are found too.
- */
-async function splitRefSources(storage: KnowledgeStorage, affected: KnowledgePage[], refs: Set<string>) {
-  const split = new Set<string>();
-  for (const key of refs) {
-    const before = knowledgeLinkTargets(key)[1];
-    if (before) split.add(knowledgeLinkRefKey(before));
-  }
-  if (!split.size) return [];
-  const own = new Set(affected.map(page => page.id));
-  const targets = new Set<string>();
-  const resolver = new BodyLinkResolver(storage);
-  for (const key of split) {
-    refs.add(key);
-    const ids = key.includes('#')
-      ? [...(await resolver.resolve([key], '')).values()]
-      : (await storage.findPagesByName({ name: key, read: 'all', limit: MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES })).map(
-          page => page.id,
-        );
-    for (const id of ids) if (id && !own.has(id)) targets.add(id);
-  }
-  const ids = new Set(await storage.listPageBodyLinkSources({ refs: [...split], toPageIds: [] }));
-  if (targets.size) {
-    const linked = storage.listPageBodyLinkSourcesByRef
-      ? await storage.listPageBodyLinkSourcesByRef({ refs: [...split], toPageIds: [...targets] })
-      : await storage.listPageBodyLinkSources({ toPageIds: [...targets] });
-    for (const id of linked) ids.add(id);
-  }
-  return [...ids];
-}
-
-/**
  * Re-resolves the pages whose body links one of `pages` or names a ref one of them answers to now,
  * after they were created, renamed, moved, merged or deleted, in page id order up to `maxSources`
  * (default {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES}), in chunks of that many. With
@@ -533,7 +498,6 @@ export async function refreshKnowledgeLinksTo(
     for (const namesake of found.slice(0, MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES)) namesakes.add(namesake.id);
   }
   const found = await linkSources(storage, { refs, affected, names, namesakes }, maxSources);
-  for (const id of await splitRefSources(storage, affected, refs)) found.ids.push(id);
   const sources = [...new Set(found.ids)].sort();
   const crowdedError = () =>
     new KnowledgeLinkRefreshIncompleteError(
@@ -770,11 +734,8 @@ export async function resolveKnowledgeBodyKeyRefs(
     new BodyLinkResolver(storage).resolve(targetRefs, input.scopeId),
   ]);
   const agreed = (ref: string) => !!resolved.get(ref) && resolved.get(ref) === indexed.get(ref);
-  // The ref each link names: its whole text when a page answers to it, else the text before its label.
-  const refOf = (inner: string) => {
-    const targets = knowledgeLinkTargets(inner);
-    return targets.find(agreed) ?? targets.at(-1)!;
-  };
+  // The ref each link names: the text before its label.
+  const refOf = (inner: string) => knowledgeLinkTargets(inner)[0]!;
   const refs = [...new Set(links.map(match => refOf(match[1]!)))].slice(0, MAX_KNOWLEDGE_PAGE_BODY_LINKS);
   let missing = refs.filter(ref => !agreed(ref));
   if (!missing.length) return { body: input.body, rewritten: [], unresolved: [] };
@@ -903,9 +864,7 @@ export async function resolveKnowledgeBodyKeyRefs(
     const ref = refOf(match[1]!);
     const to = target.get(ref);
     if (!to) continue;
-    // A link whose whole text is the ref keeps no label; its "|"s are part of the ref.
-    const label = knowledgeLinkTargets(match[1]!)[0] === ref ? '' : linkLabel(match[1]!);
-    body += `${input.body.slice(at, match.index)}[[${to.replace(/\|/g, '\\|')}${label}]]`;
+    body += `${input.body.slice(at, match.index)}[[${to.replace(/\|/g, '\\|')}${linkLabel(match[1]!)}]]`;
     at = match.index! + match[0].length;
   }
   return { body: body + input.body.slice(at), rewritten, unresolved };
@@ -999,7 +958,6 @@ export async function repairKnowledgeLinks(
   const found = affected.length
     ? await linkSources(storage, { refs, affected, names, namesakes }, Math.max(0, limit))
     : { ids: [], read: new Map<string, KnowledgePage>() };
-  if (affected.length) for (const id of await splitRefSources(storage, affected, refs)) found.ids.push(id);
   // Synced pages are written from the row the flush left, as the sync would; the linking pages
   // up to the limit are re-read (unless finding them read them). A source that is gone keeps no links.
   const unread = [...new Set(found.ids)].filter(id => !synced.has(id)).sort();
