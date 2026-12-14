@@ -7,12 +7,14 @@ import { execa } from 'execa';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  AGENTS_MD,
   cleanupOwnedStagingDirectory,
   createOwnedStagingDirectory,
   EMPTY_GITIGNORE,
   EMPTY_TSCONFIG,
   PNPM_WORKSPACE,
   publishStagedProject,
+  writeAgentsMd,
   writeEmptyScaffold,
   writePreviewRegistryConfig,
 } from './utils';
@@ -333,6 +335,39 @@ describe('owned staging publication', () => {
 
     expect(await fs.readFile(path.join(targetPath, 'sentinel.txt'), 'utf8')).toBe('preserve me');
     await expect(fs.stat(staging.rootPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+describe('AGENTS.md', () => {
+  it('writes AGENTS.md pointing coding agents at the Mastra skill and the bundled package docs', async () => {
+    const projectPath = await createInvocationDirectory();
+
+    await expect(writeAgentsMd(projectPath)).resolves.toBe(true);
+
+    const content = await fs.readFile(path.join(projectPath, 'AGENTS.md'), 'utf8');
+    expect(content).toBe(AGENTS_MD);
+    expect(content).toContain('.agents/skills/mastra/SKILL.md');
+    expect(content).toContain('node_modules/@mastra/core/dist/docs/');
+    expect(content).toContain('node_modules/@mastra/<package>/dist/docs/');
+  });
+
+  it('keeps an AGENTS.md the template already has', async () => {
+    const projectPath = await createInvocationDirectory();
+    await fs.writeFile(path.join(projectPath, 'AGENTS.md'), '# Template instructions\n', 'utf8');
+
+    await expect(writeAgentsMd(projectPath)).resolves.toBe(false);
+
+    expect(await fs.readFile(path.join(projectPath, 'AGENTS.md'), 'utf8')).toBe('# Template instructions\n');
+  });
+
+  it.skipIf(process.platform === 'win32')('never writes through an AGENTS.md symlink', async () => {
+    const projectPath = await createInvocationDirectory();
+    const outsidePath = path.join(await createInvocationDirectory(), 'outside.md');
+    await fs.symlink(outsidePath, path.join(projectPath, 'AGENTS.md'));
+
+    await expect(writeAgentsMd(projectPath)).resolves.toBe(false);
+
+    await expect(fs.stat(outsidePath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
 

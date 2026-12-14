@@ -46,6 +46,35 @@ allowBuilds:
   utf-8-validate: true
 `;
 
+// Coding agents look for AGENTS.md, but tend to write Mastra code from memory.
+// Point them at the skill or the docs bundled with the installed packages
+// instead of repeating that content here, so it only lives in one place.
+export const AGENTS_MD = `# AGENTS.md
+
+This is a [Mastra](https://mastra.ai) project.
+
+Mastra's APIs and the model IDs it supports change often. Don't write Mastra code or pick model IDs from memory: check them first.
+
+1. Read the Mastra skill in this project's skills directory first, e.g. \`.agents/skills/mastra/SKILL.md\` or \`.claude/skills/mastra/SKILL.md\`.
+2. If no Mastra skill is installed, use the docs bundled with the installed packages:
+   - \`node_modules/@mastra/core/dist/docs/\`: start with its \`SKILL.md\`.
+   - \`node_modules/@mastra/<package>/dist/docs/\` for every other \`@mastra/*\` package.
+`;
+
+/**
+ * Writes AGENTS.md into the project root. A template's own AGENTS.md (or a
+ * symlink in its place) is never overwritten.
+ */
+export async function writeAgentsMd(projectPath: string): Promise<boolean> {
+  try {
+    await fs.writeFile(path.join(projectPath, 'AGENTS.md'), AGENTS_MD, { encoding: 'utf8', flag: 'wx' });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
+  }
+}
+
 const PREVIEW_REGISTRY_PREFIX = 'https://us-central1-npm.pkg.dev/mastra-cloud/';
 
 export function getConfiguredRegistry(env: NodeJS.ProcessEnv = process.env): string | undefined {
