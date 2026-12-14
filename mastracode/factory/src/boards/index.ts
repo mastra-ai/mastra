@@ -17,8 +17,8 @@ export {
   UNTRUSTED_PULL_REQUESTS_KEY,
   workingPullRequest,
 } from '@internal/factory-contract';
-export type { BoardPhaseKind, FactoryPhaseTool } from '@internal/factory-contract';
-export { FACTORY_PHASE_TOOLS } from '@internal/factory-contract';
+export type { BoardPhaseKind, FactoryCatalogTool, FactoryToolGroup } from '@internal/factory-contract';
+export { FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
 export type { BoardAgent } from './board-agents.js';
 export { cardRuleFacts } from './card-facts.js';
 export type {

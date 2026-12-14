@@ -1,5 +1,48 @@
 # @mastra/redis-streams
 
+## 0.11.0-alpha.1
+
+### Patch Changes
+
+- Fixed an evented workflow step that crashes its worker being retried forever. When a worker died mid-step, the next worker to pick the message up saw it as a first attempt again, so the retry limit never ran out. Each takeover now counts as a delivery attempt, so the run fails after its retries are used. ([#33017](https://github.com/mastra-ai/mastra/pull/33017))
+
+- Updated dependencies [[`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/core@1.90.0-alpha.4
+
+## 0.11.0-alpha.0
+
+### Minor Changes
+
+- Upgraded the `redis` client to version 6. This fixes replies being matched to the wrong command after the connection to Redis was reset: subscribing failed with `reply is not iterable`, a publish was reported as failed after Redis had stored it, and an event could be delivered on the wrong topic. ([#32909](https://github.com/mastra-ai/mastra/pull/32909))
+
+  **Breaking:** the client the pubsub creates from `url`, `redisOptions` or `cluster` now connects with protocol version 3 (RESP3). Set `RESP: 2` for a Redis-compatible server or proxy that rejects the `HELLO 3` handshake:
+
+  ```ts
+  new RedisStreamsPubSub({ url: process.env.REDIS_URL, redisOptions: { RESP: 2 } });
+  ```
+
+  **Breaking:** a `client` you pass must now come from `redis` 6. It keeps its own options, and `redis` 6 adds a 5 second `commandOptions.timeout` that rejects commands still queued while the client reconnects. `publish` retries them. `subscribe` and the lease methods reject, and an acknowledgement is dropped. Create your client without the timeout to keep those commands queued, as the clients the pubsub creates do:
+
+  ```ts
+  import { RedisStreamsPubSub } from '@mastra/redis-streams';
+  import { createClient } from 'redis'; // "redis": "^6.4.0"
+
+  new RedisStreamsPubSub({
+    client: createClient({ url: process.env.REDIS_URL, commandOptions: { timeout: undefined } }),
+  });
+  ```
+
+  On the clients the pubsub creates, TCP keep-alive probes now start after 30 seconds of idle time (was 5), and `maintNotifications` is `auto`.
+
+### Patch Changes
+
+- Fixed evented durable agents streaming duplicate output after a worker takeover. A worker that was paused mid-step, and whose step was taken over by another worker, no longer publishes its stale output to the run stream when it resumes, even after the run finished. Readers observing past the run's finish no longer see stray text from the superseded worker. ([#32898](https://github.com/mastra-ai/mastra/pull/32898))
+
+  To support this, the renew (`extend`) callback that Redis Streams and Valkey Streams pass to subscribers now resolves to `false` once another consumer has reclaimed the event.
+
+- Updated dependencies [[`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`284926d`](https://github.com/mastra-ai/mastra/commit/284926d9dc600f0fffbf0f2f419fa9f6822c1911), [`73f7a65`](https://github.com/mastra-ai/mastra/commit/73f7a65043848a50298f55a0405648cc8985ac84), [`cebd085`](https://github.com/mastra-ai/mastra/commit/cebd0853c05b7c2d450f72660336795d700d3682), [`17e4a4a`](https://github.com/mastra-ai/mastra/commit/17e4a4a5aaef5eb19d28e376693baf9cfd2d7f59), [`aa5aa68`](https://github.com/mastra-ai/mastra/commit/aa5aa68c48f75f9dfef983bc0f731168511548be), [`bb7db14`](https://github.com/mastra-ai/mastra/commit/bb7db1443e884479d2a500770f33817216338715), [`863d020`](https://github.com/mastra-ai/mastra/commit/863d020ab23456d692bb27f219b390a3df05105a), [`0258a84`](https://github.com/mastra-ai/mastra/commit/0258a84c9caf11eb5ec484ab66eff546439b3799), [`e68f1e4`](https://github.com/mastra-ai/mastra/commit/e68f1e4fded15b0f66038a38e75f2ce81d31993b), [`8790526`](https://github.com/mastra-ai/mastra/commit/8790526bbe5abb86215f3b10a78072859919ea6b), [`ca8ed55`](https://github.com/mastra-ai/mastra/commit/ca8ed55d505e93ca6196a149b6073c7836672d17), [`73f7a65`](https://github.com/mastra-ai/mastra/commit/73f7a65043848a50298f55a0405648cc8985ac84), [`9fd6cb2`](https://github.com/mastra-ai/mastra/commit/9fd6cb280edbac7804e203b0bc41c11918e598cd), [`326e7f2`](https://github.com/mastra-ai/mastra/commit/326e7f2a251be730e1de67def2ee07519b8cd6c4), [`d26d0ef`](https://github.com/mastra-ai/mastra/commit/d26d0efa440007b89516fe17d716cd2ddeb654b8), [`753fa72`](https://github.com/mastra-ai/mastra/commit/753fa728a7ae8fe2f066d87bd57eb37a6e942862), [`c7ed506`](https://github.com/mastra-ai/mastra/commit/c7ed50626e261d542fb0b75a3d4cce03c46f5fbf), [`2bd4222`](https://github.com/mastra-ai/mastra/commit/2bd4222279081408137efb219c5495934ab1aad6), [`436ce1f`](https://github.com/mastra-ai/mastra/commit/436ce1fab4f03bdec6884ac8b46d3219ac84a1f0), [`720f226`](https://github.com/mastra-ai/mastra/commit/720f2266a6a15a18896bd17d44e4591cb4e334f8), [`195eb99`](https://github.com/mastra-ai/mastra/commit/195eb99712c03b57a315024dc7fc9f3f993e7273)]:
+  - @mastra/core@1.90.0-alpha.0
+
 ## 0.10.0
 
 ### Minor Changes

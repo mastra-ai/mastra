@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { workItemBranch } from '@internal/factory-contract';
+import { FACTORY_SESSION_TOOLS, workItemBranch } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { RequestContext } from '@mastra/core/request-context';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -525,8 +525,22 @@ describe('createSourceControlTools', () => {
         },
       });
       const run = () => (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
-      return { setup, run, asked };
+      const handOff = () =>
+        (tools.source_control_hand_off_change_request!.execute as any)({
+          title: 'Ship it',
+          summary: 'Done.',
+          headSha: 'a'.repeat(40),
+        });
+      return { setup, run, handOff, asked, tools };
     };
+
+    it('asks about the hand-off itself when the hand-off opens the change request', async () => {
+      const { setup, handOff, asked } = await granted('Make does not grant it.');
+      setup.versionControl.listPullRequests = vi.fn(async () => ({ pullRequests: [], nextCursor: null })) as never;
+      await expect(handOff()).rejects.toThrow('Make does not grant it.');
+      expect(asked).toEqual([expect.objectContaining({ tool: 'source_control_hand_off_change_request' })]);
+      expect(setup.createPullRequest).not.toHaveBeenCalled();
+    });
 
     it("refuses to open a change request from a phase that doesn't grant it", async () => {
       const { setup, run, asked } = await granted('Building does not grant source_control_create_change_request.');
@@ -839,6 +853,18 @@ describe('createSourceControlTools', () => {
     const review = await build('gitlab', mrBranch);
     expect(review).toHaveProperty('source_control_refresh_change_request_checkout');
     expect(review).toHaveProperty('source_control_push_branch');
+  });
+
+  it('offers exactly the source control tools the tool catalog lists', async () => {
+    const setup = await fixture('gitlab');
+    setup.storage.sessionsRows[0]!.branch = 'factory/gitlab-mr-17-abc123';
+    const tools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
+      audit: setup.audit,
+    });
+    const listed = FACTORY_SESSION_TOOLS.filter(tool => tool.group === 'source_control').map(tool => tool.id);
+    expect(Object.keys(tools).sort()).toEqual([...listed].sort());
   });
 
   it('refreshes a bound GitLab merge-request checkout to the provider-reported head', async () => {
@@ -1545,6 +1571,157 @@ describe('createSourceControlTools', () => {
 
 // Each test spawns dozens of Git processes, which can exceed the default 5s
 // timeout while the rest of the suite saturates the CPU.
+describe('source_control_hand_off_change_request', () => {
+  const HEAD = 'a'.repeat(40);
+  const openPr = (
+    id: string,
+    headBranch = 'factory/issue-1',
+    headRepositoryExternalId: string | null = 'project-1',
+  ) => ({
+    id,
+    url: `https://gitlab.com/acme/repo/-/merge_requests/${id}`,
+    state: 'open' as const,
+    merged: false,
+    headBranch,
+    headSha: HEAD,
+    ...(headRepositoryExternalId ? { headRepositoryExternalId } : {}),
+  });
+
+  async function handOff(listed: ReturnType<typeof openPr>[] = []) {
+    const setup = await fixture();
+    // The provider opens it at the head the build pushed.
+    setup.createPullRequest.mockImplementation(async () => openPr('17') as any);
+    const listPullRequests = vi.fn(async () => ({ pullRequests: listed, nextCursor: null }));
+    const createComment = vi.fn(async (input: { pullRequestId: string }) => ({
+      id: 'note-1',
+      url: `https://gitlab.com/acme/repo/-/merge_requests/${input.pullRequestId}#note_1`,
+    }));
+    // The change request the create call opened is open from the session branch.
+    const getPullRequest = vi.fn(async ({ pullRequestId }: { pullRequestId: string }) => openPr(pullRequestId));
+    const tools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [
+        {
+          id: 'gitlab',
+          storage: setup.storage,
+          versionControl: { ...setup.versionControl, listPullRequests, createComment, getPullRequest },
+        },
+      ],
+      audit: setup.audit,
+    });
+    const call = (input: Record<string, unknown>) =>
+      (tools.source_control_hand_off_change_request!.execute as any)({
+        title: 'Ship it',
+        summary: 'Fixed the null check the review found; unit tests pass.',
+        headSha: HEAD,
+        ...input,
+      });
+    return { ...setup, createComment, listPullRequests, getPullRequest, call };
+  }
+
+  it('opens the change request when none is open from the session branch', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('9', 'someone/else')]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
+    expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('comments what changed on the change request it opened before, instead of opening another', async () => {
+    const { call, createPullRequest, createComment } = await handOff();
+    await call({});
+
+    await expect(call({})).resolves.toMatchObject({
+      handedOff: 'commented',
+      changeRequestId: '17',
+      commentUrl: 'https://gitlab.com/acme/repo/-/merge_requests/17#note_1',
+    });
+    expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pullRequestId: '17',
+        body: `Updated at ${HEAD}.\n\nFixed the null check the review found; unit tests pass.`,
+      }),
+    );
+  });
+
+  it('finds an open change request from the session branch another session opened', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('9', 'someone/else'), openPr('21')]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'commented', changeRequestId: '21' });
+    expect(createPullRequest).not.toHaveBeenCalled();
+    expect(createComment).toHaveBeenCalledWith(expect.objectContaining({ pullRequestId: '21' }));
+  });
+
+  it('records the change request it found, so the session links it from then on', async () => {
+    const { call, storage, listPullRequests } = await handOff([openPr('21')]);
+
+    await call({});
+    const rows = await storage.sessionRepositories.listBySession({ sessionId: 'session-1' });
+    expect(rows).toEqual([expect.objectContaining({ projectRepositoryId: 'repo-link-1', changeRequestId: '21' })]);
+    await call({});
+    expect(listPullRequests).toHaveBeenCalledOnce();
+  });
+
+  it('checks the head of the change request it found as it is now, not as the list showed it', async () => {
+    const { call, getPullRequest, createComment } = await handOff([openPr('21')]);
+    const moved = 'b'.repeat(40);
+    getPullRequest.mockResolvedValue({ ...openPr('21'), headSha: moved });
+
+    await expect(call({})).rejects.toThrow(`The change request is at ${moved}, not ${HEAD}.`);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('comments nothing when the change request is not at the head the build pushed', async () => {
+    const { call, createComment } = await handOff([openPr('21')]);
+
+    await expect(call({ headSha: 'f'.repeat(40) })).rejects.toThrow(
+      `The change request is at ${HEAD}, not ${'f'.repeat(40)}. Push your work, then hand it off again.`,
+    );
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('opens its own change request when the open one from that branch name comes from a fork', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('21', 'factory/issue-1', 'fork-1')]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
+    expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('counts a change request listed on two pages once', async () => {
+    const { call, listPullRequests, createComment } = await handOff();
+    listPullRequests
+      .mockResolvedValueOnce({ pullRequests: [openPr('21')], nextCursor: '2' as never })
+      .mockResolvedValueOnce({ pullRequests: [openPr('21')], nextCursor: null });
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'commented', changeRequestId: '21' });
+    expect(createComment).toHaveBeenCalledOnce();
+  });
+
+  it('opens its own change request when the provider names no source repository for a same-branch one', async () => {
+    const { call, createComment } = await handOff([openPr('21', 'factory/issue-1', null)]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('opens or comments nothing when two open change requests come from the session branch', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('21'), openPr('22')]);
+
+    await expect(call({})).rejects.toThrow('2 open change requests come from factory/issue-1');
+    expect(createPullRequest).not.toHaveBeenCalled();
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('needs the pushed head, so a hand-off always names the commit it hands over', async () => {
+    const { call, createPullRequest } = await handOff();
+
+    await expect(call({ headSha: undefined })).resolves.toMatchObject({ error: true });
+    expect(createPullRequest).not.toHaveBeenCalled();
+  });
+});
+
 describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%s)', { timeout: 10_000 }, provider => {
   const roots: string[] = [];
   const templates = new Map<string, { root: string; base: string }>();

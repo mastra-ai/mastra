@@ -59,13 +59,14 @@ For OAuth-protected servers, use `authenticate()` to complete the browser-based 
 
 Pass tools from the configured servers to an agent:
 
-```typescript {2,13} title="src/mastra/agents/assistant.ts"
+```typescript {2,14} title="src/mastra/agents/assistant.ts"
 import { Agent } from '@mastra/core/agent'
 import { mcpClient } from '../mcp/client'
 
 export const assistant = new Agent({
   id: 'assistant',
   name: 'Assistant',
+  description: 'Answers questions using tools from connected MCP servers',
   instructions: `
     Use the available MCP tools to answer questions.
     Include the source of any information you retrieve.
@@ -232,8 +233,8 @@ Create an `MCPServer` to expose Mastra primitives to external MCP clients:
 ```typescript title="src/mastra/mcp/server.ts"
 import { MCPServer } from '@mastra/mcp'
 import { assistant } from '../agents/assistant'
-import { weatherTool } from '../tools/weather'
-import { weatherWorkflow } from '../workflows/weather'
+import { weatherTool } from '../tools/weather-tool'
+import { weatherWorkflow } from '../workflows/weather-workflow'
 
 export const mcpServer = new MCPServer({
   id: 'my-mcp-server',
@@ -244,6 +245,8 @@ export const mcpServer = new MCPServer({
   workflows: { weatherWorkflow },
 })
 ```
+
+Each agent becomes a tool named `ask_<key>` and each workflow becomes `run_<key>`. The tool description the client sees includes their `description`, so every agent and workflow you pass must set a non-empty `description`, or the `MCPServer` constructor throws. The weather workflow from the project scaffold has no `description`, so add one to its `createWorkflow()` call before passing it.
 
 Register the server on the main `Mastra` instance:
 

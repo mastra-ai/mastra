@@ -9,6 +9,7 @@ import KnowledgePage from '..';
 import {
   emptyKnowledgeGraph,
   knowledgeGraph,
+  knowledgeGraphWithDenials,
   knowledgeGraphWithGrants,
   knowledgeGraphWithTimeline,
   knowledgeTreeLevelWithTimeline,
@@ -235,6 +236,20 @@ describe('Knowledge page', () => {
         .getAllByTestId('knowledge-page-node')
         .find(node => node.dataset.pageType === 'placeholder');
       expect(placeholder?.textContent).toContain('acme admin');
+    });
+  });
+
+  describe('when the server sends none rules', () => {
+    it('draws a no-access line from a placeholder for the denied principals', async () => {
+      withInstance(knowledgeGraphWithDenials);
+      const { container } = renderPage('/knowledge?view=graph');
+      await screen.findAllByTestId('knowledge-page-node');
+      await waitFor(() => expect(container.querySelector('[data-testid="knowledge-denial-edge"]')).not.toBeNull());
+      const denial = container.querySelector<SVGPathElement>('[data-testid="knowledge-denial-edge"]');
+      expect(denial?.closest('.react-flow__edge')?.getAttribute('data-id')).toBe(
+        'denial:unplaced:client:acme:$clientId->scope-acme',
+      );
+      expect(screen.getByTestId('knowledge-legend-denial')).toBeTruthy();
     });
   });
 

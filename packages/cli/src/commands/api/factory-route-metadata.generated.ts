@@ -2464,10 +2464,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "array",
                         "items": {
-                          "type": "string",
-                          "enum": [
-                            "source_control_create_change_request"
-                          ]
+                          "$ref": "#/$defs/__schema8"
                         }
                       },
                       {
@@ -2762,6 +2759,11 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "additionalProperties": false
             }
           ]
+        },
+        "__schema8": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
         }
       }
     }
@@ -6591,10 +6593,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 {
                   "type": "array",
                   "items": {
-                    "type": "string",
-                    "enum": [
-                      "source_control_create_change_request"
-                    ]
+                    "$ref": "#/$defs/__schema9"
                   }
                 },
                 {
@@ -6812,6 +6811,11 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "additionalProperties": false
             }
           ]
+        },
+        "__schema9": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
         }
       }
     },
@@ -7009,10 +7013,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "array",
                         "items": {
-                          "type": "string",
-                          "enum": [
-                            "source_control_create_change_request"
-                          ]
+                          "$ref": "#/$defs/__schema8"
                         }
                       },
                       {
@@ -7307,6 +7308,11 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "additionalProperties": false
             }
           ]
+        },
+        "__schema8": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
         }
       }
     }
@@ -9181,10 +9187,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 {
                   "type": "array",
                   "items": {
-                    "type": "string",
-                    "enum": [
-                      "source_control_create_change_request"
-                    ]
+                    "$ref": "#/$defs/__schema13"
                   }
                 },
                 {
@@ -9402,6 +9405,11 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "additionalProperties": false
             }
           ]
+        },
+        "__schema13": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
         }
       }
     },
@@ -9599,10 +9607,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "array",
                         "items": {
-                          "type": "string",
-                          "enum": [
-                            "source_control_create_change_request"
-                          ]
+                          "$ref": "#/$defs/__schema8"
                         }
                       },
                       {
@@ -9897,6 +9902,11 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "additionalProperties": false
             }
           ]
+        },
+        "__schema8": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
         }
       }
     }
@@ -10129,10 +10139,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       {
                         "type": "array",
                         "items": {
-                          "type": "string",
-                          "enum": [
-                            "source_control_create_change_request"
-                          ]
+                          "$ref": "#/$defs/__schema8"
                         }
                       },
                       {
@@ -10427,6 +10434,11 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "additionalProperties": false
             }
           ]
+        },
+        "__schema8": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
         }
       }
     }

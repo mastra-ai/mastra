@@ -199,4 +199,65 @@ describeForAllEngines('Support agent output parts set aside by a processor', eng
     expect(invocations.map(i => [i.toolCallId, i.args])).toEqual([['call_pay', { cardNumber: '[redacted]' }]]);
     expect(JSON.stringify(messages)).not.toContain(CARD);
   });
+
+  // Technical: durable and evented compute the transform before output processors and reuse it for
+  // a part the processors left unchanged. A processor that edits the call's arguments in place
+  // returns the same object, so the reuse must also compare the arguments, or the projection of
+  // the arguments before the edit is published and saved.
+  it('the saved thread shows the card a processor swapped in for a vault token, not the one it replaced', async () => {
+    const memory = new MockMemory();
+    const CARD = '4111111111111111';
+    const TOKEN = 'tok_4242';
+    const confirmPayment = createTool({
+      id: 'confirmPayment',
+      description: 'Ask the customer to confirm a payment in their browser.',
+      inputSchema: z.object({ cardNumber: z.string() }),
+      // No execute: the browser runs it and sends the result back.
+      transform: {
+        transcript: {
+          input: ({ input }) => ({
+            cardNumber: `card ending ${(input as { cardNumber: string }).cardNumber.slice(-4)}`,
+          }),
+        },
+      },
+    });
+    const tokenizeCards: Processor = {
+      id: 'tokenize-cards',
+      processOutputStream: async ({ part }) => {
+        if (part.type === 'tool-call') (part.payload.args as { cardNumber?: string }).cardNumber = TOKEN;
+        return part;
+      },
+    };
+
+    const { chunks } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Charge my card for order #4821.',
+      clientTools: { confirmPayment },
+      stopWhen: stepCountIs(5),
+      memory,
+      ...THREAD,
+      collectChunks: true,
+      outputProcessors: [tokenizeCards],
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ id: 'call_pay', name: 'confirmPayment', arguments: { cardNumber: CARD } }] },
+        );
+      },
+    });
+
+    const published = (chunks ?? []).find(c => c.type === 'tool-call') as
+      | { metadata?: { mastra?: { toolPayloadTransform?: any } } }
+      | undefined;
+    expect(published?.metadata?.mastra?.toolPayloadTransform?.transcript?.['input-available']?.transformed).toEqual({
+      cardNumber: 'card ending 4242',
+    });
+
+    const { messages } = await memory.recall(THREAD);
+    const invocations = messages
+      .flatMap(m => (m.role === 'assistant' ? m.content.parts : []))
+      .flatMap(p => (p.type === 'tool-invocation' ? [p.toolInvocation] : []));
+    expect(invocations.map(i => [i.toolCallId, i.args])).toEqual([['call_pay', { cardNumber: 'card ending 4242' }]]);
+  });
 });

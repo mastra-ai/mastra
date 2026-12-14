@@ -44,6 +44,7 @@ export {
   ATTACH_TIMEOUT_MS,
   CommandsApiProcessManager,
   CommandsApiProcessHandle,
+  SANDBOX_TIMEOUT_GRACE_MS,
   type CommandsApi,
   type CommandsApiHandle,
   type CommandsApiOperation,

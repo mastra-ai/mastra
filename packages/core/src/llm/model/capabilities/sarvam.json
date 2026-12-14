@@ -19,7 +19,7 @@
     "sarvam-105b-conversations"
   ],
   "reasoning": {
-    "gemma4": [
+    "deepseekv4.1-flash-1017": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -34,7 +34,7 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "deepseekv4.1-flash-1017": [
+    "gemma4": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]

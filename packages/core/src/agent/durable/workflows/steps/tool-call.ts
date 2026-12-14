@@ -100,6 +100,7 @@ import {
   isExecutionFenceError,
   runFencedToClaim,
 } from '../../execution-fence';
+import type { ExecutionOwnershipGuard } from '../../execution-ownership-guard';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../../memory-fga';
 import {
   clearResumeInFlight,
@@ -308,6 +309,61 @@ function runStopOf(
 }
 
 type DurableToolDeadlineTimeout = { timeoutType: 'total'; timeoutMs: number };
+
+/**
+ * What stops a tool step waiting for a rebuild another step started: its workflow run or its agent run
+ * stopping, or the loss of its claim. The rebuild itself goes on for the steps still waiting.
+ */
+function rebuildStopSignal(
+  workflowSignal: AbortSignal | undefined,
+  runSignal: AbortSignal | undefined,
+  ownership: ExecutionOwnershipGuard | undefined,
+): AbortSignal | undefined {
+  const signals = [workflowSignal, runSignal].filter((signal): signal is AbortSignal => signal !== undefined);
+  const stopped = signals.length > 0 ? AbortSignal.any(signals) : undefined;
+  return ownership ? ownership.composeSignal(stopped) : stopped;
+}
+
+/** Resolves once `work` settles or `signal` aborts, whichever is first. `work` must not reject. */
+async function untilSettledOrAborted(work: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return work;
+  if (signal.aborted) return;
+  let onAbort!: () => void;
+  const aborted = new Promise<void>(resolve => {
+    onAbort = resolve;
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * Make this process hear the run's abort requests, as every step does before it runs the tool. A failed
+ * subscription is retried by the next step, as there. Unlike that call, this one also arms a placeholder
+ * or a missing entry: on a server new to the run that is all the entry is while the step waits.
+ */
+async function listenForRunAbort(
+  pubsub: PubSub,
+  runId: string,
+  mastra: Mastra | undefined,
+  requestContext: RequestContext,
+  logger: { warn?: (...args: any[]) => void } | undefined,
+): Promise<void> {
+  const entry = getRunRegistryEntry(runId, mastra);
+  // A signal with no controller behind it is wired to its owner; arming would replace it.
+  if (entry?.abortSignal && !entry.abortController) return;
+  try {
+    await ensureRemoteAbortListener(pubsub, runId, mastra, readRunDeadline(requestContext));
+  } catch (error) {
+    logger?.warn?.('Failed to subscribe to cross-process abort requests', {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
 
 /**
  * Flush messages to memory before suspending.
@@ -847,6 +903,29 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // resumed the run. Rebuild them for this segment's caller before resolving the approved call,
       // so nothing built for the earlier caller runs (COR-1660). A failed rebuild fails the step.
       const stepSegment = getStepSegment(runId, requestContext);
+      /**
+       * What stops this step while it waits for a rebuild, possibly one another step started: its workflow
+       * run or agent run stopping, or the loss of its claim. On a server new to the run the agent run's abort
+       * listener would only be armed after the rebuild, so it is armed here first.
+       */
+      const rebuildStopSignalForStep = async () => {
+        // Subscribing arms the run's abort signal at once, but the subscription can take seconds to be
+        // confirmed (a missing membership acknowledgement), so the step waits for it only until it stops.
+        const listening = pubsub
+          ? listenForRunAbort(pubsub, runId, mastra as Mastra | undefined, requestContext, logger)
+          : undefined;
+        const runSignal = getRunRegistryEntry(runId, mastra as Mastra | undefined)?.abortSignal;
+        const stopSignal = rebuildStopSignal(params.abortSignal, runSignal, ownership);
+        if (listening) await untilSettledOrAborted(listening, stopSignal);
+        return stopSignal;
+      };
+      /** The result of a step whose run stopped, or whose claim was lost, while it waited for a rebuild. */
+      const stoppedWhileRebuilding = (stopSignal: AbortSignal | undefined) => ({
+        ...typedInput,
+        result: TOOL_ABORT_NOTICE,
+        aborted: true as const,
+        ...runStopOf(stopSignal, getRunRegistryEntry(runId, mastra as Mastra | undefined)?.abortSignal),
+      });
       if (
         registryEntry &&
         mastra &&
@@ -854,15 +933,31 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         registryEntry.toolsSegment !== undefined &&
         registryEntry.toolsSegment !== stepSegment
       ) {
-        await rebuildToolsForSegment(mastra as Mastra, registryEntry, {
-          runId,
-          agentId: initData.agentId,
-          agentVersionId: initData.agentVersionId,
-          state: state as any,
-          options: agentOptions,
-          requestContext: restoreRequestContext(initData.requestContextEntries, requestContext, undefined, scopeGrant),
-        });
-        registryEntry.toolsSegment = stepSegment;
+        const stopSignal = await rebuildStopSignalForStep();
+        if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
+        try {
+          // Labels the entry with this segment when it installs the tools.
+          await rebuildToolsForSegment(mastra as Mastra, registryEntry, {
+            runId,
+            agentId: initData.agentId,
+            agentVersionId: initData.agentVersionId,
+            state: state as any,
+            options: agentOptions,
+            requestContext: restoreRequestContext(
+              initData.requestContextEntries,
+              requestContext,
+              undefined,
+              scopeGrant,
+            ),
+            restoreTrace: { caller: 'tool-step', toolCallId, parent: () => processorAgentSpan },
+            stepSegment,
+            scopeGrant,
+            abortSignal: stopSignal,
+          });
+        } catch (error) {
+          if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
+          throw error;
+        }
       }
 
       let tool = registryEntry?.tools?.[toolName];
@@ -915,26 +1010,42 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       const needsProcessorPipeline =
         !leavesOutputToCaller && (!registryEntry?.outputProcessors || !registryEntry.processorStates);
       if (((!tool && !hasAuthoritativeToolSnapshot) || needsSaveQueueForFlush || needsProcessorPipeline) && mastra) {
-        const rebuilt = await rebuildRunToolsFromMastra({
-          mastra: mastra as Mastra,
-          runId,
-          agentId: initData.agentId,
-          agentVersionId: initData.agentVersionId,
-          state: { ...state, scopeGrant } as any,
-          options: agentOptions,
-          requestContextEntries: initData.requestContextEntries,
-          requestContext,
-          rehydrateProcessors: !leavesOutputToCaller,
-          logger,
-        });
+        const stopSignal = await rebuildStopSignalForStep();
+        if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
+        let rebuilt: Awaited<ReturnType<typeof rebuildRunToolsFromMastra>>;
+        try {
+          // Labels the entry with this segment when it installs the tools, so a later segment's step
+          // rebuilds them for its own caller.
+          rebuilt = await rebuildRunToolsFromMastra({
+            mastra: mastra as Mastra,
+            runId,
+            agentId: initData.agentId,
+            agentVersionId: initData.agentVersionId,
+            state: { ...state, scopeGrant } as any,
+            options: agentOptions,
+            requestContextEntries: initData.requestContextEntries,
+            requestContext,
+            rehydrateProcessors: !leavesOutputToCaller,
+            logger,
+            restoreTrace: {
+              caller: 'tool-step',
+              toolCallId,
+              reason:
+                !tool && !hasAuthoritativeToolSnapshot
+                  ? 'tool-missing'
+                  : needsSaveQueueForFlush
+                    ? 'save-queue-missing'
+                    : 'processors-missing',
+              parent: () => processorAgentSpan,
+            },
+            abortSignal: stopSignal,
+          });
+        } catch (error) {
+          if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
+          throw error;
+        }
         if (rebuilt) {
           registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-          // These tools were built for this segment's caller, so a later step from another segment
-          // must rebuild them rather than reuse them.
-          if (registryEntry && stepSegment !== undefined) registryEntry.toolsSegment = stepSegment;
-          // Keep the context of an already-resolved tool when only its dependencies were rebuilt.
-          // Otherwise later steps need the rebuilt tools' context to read the delegation bail flag.
-          if (registryEntry && !tool) registryEntry.toolsRequestContext = rebuilt.requestContext;
           rebuiltTools = rebuilt.tools;
           rebuiltWorkspace = rebuilt.workspace;
           rebuiltMemory = rebuilt.memory;
@@ -1384,7 +1495,9 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           // The delegate's own tool call that paused. Resume stays keyed on `toolCallId`.
           ...(opts.delegatedToolCallId ? { delegatedToolCallId: opts.delegatedToolCallId } : {}),
           ...(opts.delegatedToolName ? { delegatedToolName: opts.delegatedToolName } : {}),
-          ...(opts.type === 'suspension' ? { suspendPayload: opts.suspendPayload } : {}),
+          ...(opts.type === 'suspension' || opts.suspendPayload !== undefined
+            ? { suspendPayload: opts.suspendPayload }
+            : {}),
           ...(opts.resumeSchema ? { resumeSchema: opts.resumeSchema } : {}),
         };
 
@@ -2037,6 +2150,37 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // task can suspend after the run settled and released its claim, so with
       // ownership in storage it passes the post-settlement check instead of the
       // strict one (#30182).
+      /**
+       * A suspend payload that travels with an approval, as clients see it (`display`) and as the
+       * transcript stores it: each through the run's or this tool's `suspend` transform, when one
+       * is set. The approval chunk's own transform only covers the args.
+       */
+      const approvalSuspendPayload = async (
+        suspendPayload: unknown,
+      ): Promise<{ display?: unknown; transcript?: unknown }> => {
+        if (suspendPayload === undefined) return {};
+        const { metadata } = await applyToolPayloadTransformToChunk(
+          {
+            type: 'tool-call-suspended' as const,
+            payload: { toolCallId, toolName, args, suspendPayload },
+            metadata: undefined as Record<string, any> | undefined,
+          },
+          {
+            policy: toolPayloadTransform,
+            // A recovered call can run a tool found in the Mastra-wide registry, which `toolsForTransform` lacks.
+            toolTransform: (tool as { transform?: any })?.transform,
+            tools: toolsForTransform,
+            logger: logger as any,
+          },
+        );
+        const display = getTransformedToolPayload(metadata, 'display', 'suspend');
+        const transcript = getTransformedToolPayload(metadata, 'transcript', 'suspend');
+        return {
+          display: hasTransformedToolPayload(display) ? display.transformed : suspendPayload,
+          transcript: hasTransformedToolPayload(transcript) ? transcript.transformed : suspendPayload,
+        };
+      };
+
       const suspendToolCall = async (
         suspendPayload: any,
         suspendOptions: SuspendOptions | undefined,
@@ -2078,9 +2222,16 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           // Tool is requesting approval during execution
           await stopGoalActivity({ agentId: initData.agentId, runId });
 
+          // What the tool passed along with its approval request, as a suspension carries its payload.
+          // Not for a delegated pause: there the payload is the wrapper's copy of the sub-agent's
+          // approval, whose args would be stored without their transcript transform.
+          const approvalPayload = fromDelegate ? {} : await approvalSuspendPayload(suspendPayload);
+
           // Add approval metadata to message before persisting
           addToolMetadata({
             type: 'approval',
+            // Stored too, so a client can read it after a reload.
+            suspendPayload: approvalPayload.transcript,
             resumeSchema: approvalResumeSchema,
             delegatedRunId,
             delegatedToolCallId,
@@ -2100,6 +2251,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   toolCallId,
                   toolName: approvalToolName,
                   args: approvalArgs,
+                  ...(approvalPayload.display !== undefined ? { suspendPayload: approvalPayload.display } : {}),
                   ...(delegatedToolCallId ? { delegatedToolCallId } : {}),
                   ...(delegatedToolName ? { delegatedToolName } : {}),
                   resumeSchema: approvalResumeSchema,
@@ -2122,6 +2274,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 toolCallId,
                 toolName: approvalToolName,
                 args: approvalArgs,
+                ...(approvalPayload.display !== undefined ? { suspendPayload: approvalPayload.display } : {}),
                 type: 'approval',
                 resumeSchema: approvalResumeSchema,
               }),

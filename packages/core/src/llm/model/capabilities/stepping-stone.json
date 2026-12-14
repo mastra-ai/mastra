@@ -34,34 +34,19 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "google/gemma-4-31B-it": [
+    "NVIDIA/NVIDIA-Nemotron-3-Super-120B-A12B": [
       {
-        "type": "toggle"
-      }
-    ],
-    "apertus-ai/Apertus-v1.5-8B": [
+        "type": "effort",
+        "values": ["none", "low", "medium"]
+      },
       {
-        "type": "toggle"
+        "type": "budget_tokens"
       }
     ],
     "openai/gpt-oss-120b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
-      }
-    ],
-    "zai-org/GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "Qwen/Qwen3.5-35B-A3B-FP8": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
       }
     ],
     "Qwen/Qwen3.8-27B": [
@@ -76,13 +61,28 @@
         "type": "budget_tokens"
       }
     ],
-    "NVIDIA/NVIDIA-Nemotron-3-Super-120B-A12B": [
+    "Qwen/Qwen3.5-35B-A3B-FP8": [
       {
-        "type": "effort",
-        "values": ["none", "low", "medium"]
+        "type": "toggle"
       },
       {
         "type": "budget_tokens"
+      }
+    ],
+    "apertus-ai/Apertus-v1.5-8B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "google/gemma-4-31B-it": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "zai-org/GLM-5.3-Flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

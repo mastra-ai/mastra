@@ -5,15 +5,30 @@ import { INTAKE_ROUTE_RULE_FIELDS, ROUTE_EVENTS } from '../boards/board-events.j
 import { MODEL_THINKING_LEVELS } from '../model-packs.js';
 import { cardRuleGroupSchema, ruleGroupSchema } from '../rules/rule-group.js';
 
-/**
- * Tools a board can restrict to some phases: once a phase grants one in its `tools`, a session may
- * call it only from a card in a phase that grants it. A board that grants it in no phase leaves it
- * to every phase, as every other tool is.
- */
-export const FACTORY_PHASE_TOOLS = ['source_control_create_change_request'] as const;
 /** The tool that opens a pull or merge request. */
-export const CREATE_CHANGE_REQUEST_TOOL = 'source_control_create_change_request' satisfies FactoryPhaseTool;
-export type FactoryPhaseTool = (typeof FACTORY_PHASE_TOOLS)[number];
+export const CREATE_CHANGE_REQUEST_TOOL = 'source_control_create_change_request';
+
+/**
+ * Opens the session branch's change request, or comments on the open one with what changed: Work's Building
+ * phase ends with it, so a build that answers review feedback hands off the same way as the first.
+ */
+export const HAND_OFF_CHANGE_REQUEST_TOOL = 'source_control_hand_off_change_request';
+
+/** The longest tool id: model providers refuse tool names past 64 characters. */
+export const MAX_TOOL_ID_LENGTH = 64;
+
+/**
+ * The session tools a phase grants, by id. Once a phase of a board grants a tool, a session may
+ * call it only from a card in a phase that grants it; a tool no phase grants stays open to every phase.
+ */
+export const phaseToolsSchema = z
+  .array(
+    z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]+$/, 'A tool id uses letters, digits, `_` and `-`.')
+      .max(MAX_TOOL_ID_LENGTH, `A tool id is at most ${MAX_TOOL_ID_LENGTH} characters.`),
+  )
+  .refine(tools => new Set(tools).size === tools.length, 'A phase grants each tool once.');
 
 const thinkingLevelSchema = z.enum(MODEL_THINKING_LEVELS);
 
@@ -62,7 +77,7 @@ export const storedPhaseInputSchema = z
     autoStart: z.boolean().optional(),
     autoStartWhen: cardRuleGroupSchema.nullish(),
     exitTool: storedExitToolSchema.nullish(),
-    tools: z.array(z.enum(FACTORY_PHASE_TOOLS)).nullish(),
+    tools: phaseToolsSchema.nullish(),
     outcomes: z.array(z.object({ key: z.string(), label: z.string(), to: z.string() }).strict()).nullish(),
   })
   .strict();
@@ -150,7 +165,7 @@ export const boardCatalogResponseSchema = z.object({
               refused: z.string().optional(),
             })
             .optional(),
-          /** The restricted tools (`FACTORY_PHASE_TOOLS`) the phase grants the session working the card there. */
+          /** The session tools, by id, the phase grants the session working the card there. */
           tools: z.array(z.string()).optional(),
           /** The outcomes the phase's session may report; one per next phase when the board lists none. */
           outcomes: z.array(z.object({ key: z.string(), label: z.string(), to: z.string() })).optional(),

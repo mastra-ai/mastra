@@ -641,6 +641,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   #finishCallbackSent = false;
   #emitter = new EventEmitter();
   #bufferedSteps: LLMStepResult<OUTPUT>[] = [];
+  /** Run-lifetime; not cleared by `#truncateRunBuffers()`. */
+  #modelStepFinished = false;
   #bufferedReasoningDetails: Record<string, LLMStepResult<OUTPUT>['reasoning'][number]> = {};
   /**
    * Per-step counterpart of `#bufferedReasoningDetails`. Reset on `step-finish`
@@ -1541,6 +1543,12 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 },
                 providerMetadata: providerMetadata ?? chunk.payload.providerMetadata,
               };
+
+              // Record the finished step before the callback so a throwing callback
+              // can't hide that the model already acted.
+              if (stepResult.finishReason !== 'error' && stepResult.finishReason !== 'retry') {
+                self.#modelStepFinished = true;
+              }
 
               await options?.onStepFinish?.({
                 ...(self.#model.modelId && self.#model.provider && self.#model.version ? { model: self.#model } : {}),
@@ -2981,6 +2989,13 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   /** @internal */
   _getImmediateProviderMetadata() {
     return this.#stepProviderMetadata;
+  }
+  /**
+   * @internal Whether any model step finished without failing or being retried
+   * during this run. Unlike the step buffer, goal-evaluation truncation keeps it.
+   */
+  _hasFinishedModelStep(): boolean {
+    return this.#modelStepFinished;
   }
   /** @internal  */
   _getBaseStream() {

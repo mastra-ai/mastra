@@ -79,6 +79,17 @@ describe('FeedbackThread', () => {
     expect(document.querySelector('[data-slot="comment-item-avatar"]')).toBeNull();
   });
 
+  it.each([
+    { feedbackType: 'thumbs', value: -1, comment: 'Wrong answer', body: '\u{1F44E} · Wrong answer' },
+    { feedbackType: 'rating', value: 4, comment: 'Almost right', body: '4 · Almost right' },
+    // Mastra Code sends a comment's text as both its value and its comment.
+    { feedbackType: 'comment', value: 'Nice', comment: 'Nice', body: 'Nice' },
+  ])('shows a $feedbackType with its value and comment', ({ body, ...feedback }) => {
+    render(<Thread feedbackData={listFeedbackResponse([{ ...comment, ...feedback }])} onSubmit={vi.fn()} />);
+
+    expect(screen.getByText(body)).toBeTruthy();
+  });
+
   it('renders the author avatar and name when the feedback has an author', () => {
     render(
       <Thread

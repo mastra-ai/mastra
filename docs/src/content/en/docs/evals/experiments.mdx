@@ -602,25 +602,48 @@ By default each `runExperimentItem` call executes the item once. Pass `maxRetrie
 
 ### Ingest external results
 
-If your workers execute and score items themselves, create the experiment without a target:
+If your workers execute and score items themselves, they usually identify cases by their own IDs (for example scenario IDs). Store those as each item's `externalId` and map them to Mastra item IDs:
 
-```typescript title="src/mastra/experiments/ingestion.ts"
-const { experimentId } = await dataset.createExperiment({
-  id: 'temporal-wf-run-42',
-  name: 'external-eval',
-})
-```
+1. Sync the cases with [`addItems()`](/reference/datasets/addItems) and build the ID map from what it returns. An item whose `externalId` already exists with the same payload resolves to the existing item, so syncing on every run is safe:
 
-Submit one result per item with [`submitExperimentResult()`](/reference/datasets/submitExperimentResult). Submissions are upserts keyed by `(experimentId, itemId, attempt)`. A retried worker converges on a single row instead of duplicating results:
+   ```typescript title="src/mastra/experiments/ingestion.ts"
+   const items = await dataset.addItems({
+     items: scenarios.map(scenario => ({
+       externalId: scenario.id,
+       input: scenario.input,
+       groundTruth: scenario.expected,
+     })),
+   })
+   const itemIds = new Map(items.map(item => [item.externalId, item.id]))
 
-```typescript
-await dataset.submitExperimentResult({
-  experimentId,
-  itemId: 'item-1',
-  output: { translation: 'Hola' },
-  scores: [{ scorerId: 'accuracy', score: 0.92, reason: 'Faithful translation' }],
-})
-```
+   const { experimentId } = await dataset.createExperiment({
+     id: 'temporal-wf-run-42',
+     name: 'external-eval',
+   })
+   ```
+
+   Creating the experiment without a target is what lets you submit results yourself.
+
+1. Submit one result per item with [`submitExperimentResult()`](/reference/datasets/submitExperimentResult), passing the Mastra `itemId`. Submissions are upserts keyed by `(experimentId, itemId, attempt)`. A retried worker converges on a single row instead of duplicating results:
+
+   ```typescript
+   const { scoreFailures } = await dataset.submitExperimentResult({
+     experimentId,
+     itemId: itemIds.get(scenario.id)!,
+     output: { translation: 'Hola' },
+     scores: [{ scorerId: 'accuracy', score: 0.92, reason: 'Faithful translation' }],
+   })
+   ```
+
+1. Check `scoreFailures`. The result row is saved before its scores, and any score that couldn't be saved is listed with the reason instead of failing the call. Resubmit the result to retry those scores, or report them. Score IDs are derived from the experiment, item, attempt, and scorer. When you resubmit, stores that keep supplied score IDs (in-memory, PostgreSQL, LibSQL, MongoDB, MySQL, and Spanner) replace the earlier score. Other stores may keep a duplicate:
+
+   ```typescript
+   if (scoreFailures.length > 0) {
+     console.warn(`Scores not saved for ${scenario.id}`, scoreFailures)
+   }
+   ```
+
+1. Finalize the experiment, as described in [Finalize](#finalize).
 
 `input` and `groundTruth` default to the dataset item's values at the experiment's pinned dataset version. Inline `scores` are persisted to the scores store under the experiment, so they show up in comparisons alongside native scorer runs. Experiments created with a target reject `submitExperimentResult` so two writers can't race on the same rows.
 
@@ -645,6 +668,7 @@ Caller-driven calls are designed to be retried aggressively (for example by a Te
 
 - **Create is idempotent on `id`.** Calling `createExperiment` again with the same caller-supplied `id` returns the existing experiment. Reusing an `id` that belongs to another dataset or an experiment with a different target fails with `EXPERIMENT_ID_CONFLICT` (HTTP `409`).
 - **Results upsert on `(experimentId, itemId, attempt)`.** Re-submitting the same key updates the existing row, and the last write wins for all mutable fields. A retried worker never creates duplicates.
+- **Score failures are reported.** Scores that fail to save come back in `scoreFailures` while the row stays saved. Score IDs are deterministic. Resubmitting replaces the earlier score on stores that keep supplied score IDs (in-memory, PostgreSQL, LibSQL, MongoDB, MySQL, and Spanner), and other stores may keep a duplicate.
 - **`attempt` separates deliberate trials from retries.** Retries of the same run should reuse the same `attempt` (default `0`) so they converge. To record repeated trials of an item as separate rows, submit with `attempt: 0`, `attempt: 1`, and so on.
 - **The dataset version is pinned at creation.** Submissions are validated against the items visible at that version, so editing or deleting items afterward doesn't affect an in-flight experiment. Submitting an `itemId` that isn't visible at the pinned version fails with `404`.
 - **Finalize is idempotent and terminal.** Finalizing an already-completed experiment returns the stored record without recomputing. After finalization, further submissions are rejected with `EXPERIMENT_ALREADY_FINALIZED` (HTTP `409`).

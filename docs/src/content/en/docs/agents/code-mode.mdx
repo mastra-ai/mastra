@@ -15,6 +15,12 @@ Instead of calling tools one turn at a time, the model writes a tailored functio
 
 [`createCodeMode()`](/reference/tools/create-code-mode) returns this tool with the default `id` of `execute_typescript`. The `id` is configurable, so an agent can have several code mode tools at once, each scoped to a different set of tools (see [Scoping tools across multiple code tools](#scoping-tools-across-multiple-code-tools)).
 
+:::note[Resumable code mode in beta]
+
+[Code mode on psychoscript](/docs/agents/code-mode-psychoscript) is a second code mode, in beta. It interprets programs on psychoscript, with no sandbox to set up, and saves their state. Tools that need approval or call `suspend()` work inside a program, and a program resumes after a restart.
+
+:::
+
 ## When to use code mode
 
 Use code mode when an agent touches multiple tools to answer a user query or perform a complex computation:
@@ -221,13 +227,9 @@ Where a build step can strip the types, send the program already stripped. To ca
 
 See [Choosing a transport](/reference/tools/quickjs-transport#choosing-a-transport) for a side-by-side comparison.
 
-## Resumable programs
-
-`createCodeMode()` doesn't checkpoint programs. For programs that resume after a restart, or that call tools needing approval or `suspend()`, use `@mastra/psychoscript`. It's a separate package that runs the program on the psychoscript interpreter and checkpoints it. See [Code Mode on psychoscript](/docs/agents/psychoscript-code-mode).
-
 ## Related
 
-- [Code Mode on psychoscript](/docs/agents/psychoscript-code-mode)
+- [Code Mode on psychoscript](/docs/agents/code-mode-psychoscript)
 - [createCodeMode() reference](/reference/tools/create-code-mode)
 - [IsolatedVmCodeModeTransport reference](/reference/tools/isolated-vm-transport)
 - [QuickJsCodeModeTransport reference](/reference/tools/quickjs-transport)

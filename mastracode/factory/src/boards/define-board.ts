@@ -1,6 +1,5 @@
 import {
   cardRuleGroupSchema,
-  FACTORY_PHASE_TOOLS,
   evaluateRuleGroup,
   FACTORY_GITHUB_EVENTS,
   FACTORY_GITLAB_EVENTS,
@@ -9,9 +8,9 @@ import {
   FACTORY_LINEAR_EVENTS,
   IDENTIFIER_RE,
   phaseModelSchema,
+  phaseToolsSchema,
 } from '@internal/factory-contract';
 import type {
-  FactoryPhaseTool,
   PhaseModel,
   BoardPhaseKind,
   FactoryGithubEventName,
@@ -206,10 +205,10 @@ type WorkingPhaseFields = {
   /** A bare tool name is shorthand for `{ id }`, with nothing approved on a person's behalf. */
   readonly exitTool?: string | BoardPhaseExitTool;
   /**
-   * Restricted tools ({@link FACTORY_PHASE_TOOLS}) a session may call while the card is in this
-   * phase. A session working a card in a phase that does not grant one is refused it.
+   * Session tools, by id, this phase grants. Once a phase of the board grants a tool, a session may
+   * call it only for a card in a phase that grants it; a tool no phase grants stays open to every phase.
    */
-  readonly tools?: readonly FactoryPhaseTool[];
+  readonly tools?: readonly string[];
 };
 
 type NonWorkingPhaseFields = {
@@ -259,7 +258,7 @@ export type BoardPhase<PhaseId extends string> =
         approved?: string;
         refused?: string;
       }>;
-      readonly tools?: readonly FactoryPhaseTool[];
+      readonly tools?: readonly string[];
       /** The outcomes the phase declares; {@link phaseOutcomes} gives the defaults when unset. */
       readonly outcomes?: readonly BoardPhaseOutcome[];
     })
@@ -342,18 +341,32 @@ const EXIT_TOOL_KEYS: ReadonlySet<string> = new Set(['id', 'autoApprove', 'autoA
 const WORKING_ONLY_FIELDS = ['runner', 'autoStart', 'autoStartWhen', 'exitTool', 'tools'] as const;
 const MOVE_TOOLS = ['factory_transition_work_item', 'factory_report_outcome'];
 
-function resolvePhaseTools(label: string, value: unknown): readonly FactoryPhaseTool[] | undefined {
+/** The review tools phases granted before reviews ended with outcomes; no session has them now. */
+export const RETIRED_PHASE_TOOLS: ReadonlySet<string> = new Set([
+  'factory_record_review_verdict',
+  'factory_review_source',
+]);
+
+/** Tools that move a card or end its phase: granting one would leave every other phase unable to move cards. */
+const UNGRANTABLE_TOOLS: ReadonlySet<string> = new Set([...MOVE_TOOLS, 'factory_self_review']);
+
+function resolvePhaseTools(label: string, value: unknown): readonly string[] | undefined {
   if (value === undefined) return undefined;
-  if (!Array.isArray(value)) throw new BoardDefinitionError(`${label} tools must be a list of tool names.`);
-  for (const tool of value) {
-    if (!(FACTORY_PHASE_TOOLS as readonly unknown[]).includes(tool)) {
-      throw new BoardDefinitionError(
-        `${label} tools: ${String(tool)} is not a tool a phase grants; it grants ${FACTORY_PHASE_TOOLS.join(', ')}.`,
-      );
-    }
+  const retired = Array.isArray(value) ? value.find(tool => RETIRED_PHASE_TOOLS.has(tool)) : undefined;
+  if (retired)
+    throw new BoardDefinitionError(`${label} tools: ${retired} is not a tool a phase grants; it was retired.`);
+  const moving = Array.isArray(value) ? value.find(tool => UNGRANTABLE_TOOLS.has(tool)) : undefined;
+  if (moving)
+    throw new BoardDefinitionError(
+      `${label} tools: ${moving} moves cards, so every phase keeps it; set it as the phase's exitTool to end the phase with it.`,
+    );
+  const parsed = phaseToolsSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new BoardDefinitionError(
+      `${label} tools: ${parsed.error.issues.map(issue => issue.message).join(' ')} Pass a list of tool ids.`,
+    );
   }
-  const tools = [...new Set(value as FactoryPhaseTool[])];
-  return tools.length ? Object.freeze(tools) : undefined;
+  return parsed.data.length ? Object.freeze([...parsed.data]) : undefined;
 }
 
 /** `name`, falling back to the deprecated `title`; both may be set only to the same text. */

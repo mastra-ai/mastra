@@ -86,6 +86,7 @@ const WRITES: Record<string, Describe> = {
     return { kind: 'page', op: 'move', pageId: id, scopeId, fromScopeId };
   },
   deletePage: page('delete'),
+  retireScope: page('delete'),
   mergePages: (result, input: { sourceId: string }, fromScopeId) => {
     const { id, scopeId } = result as KnowledgePage;
     return { kind: 'page', op: 'merge', pageId: id, scopeId, sourceId: input.sourceId, fromScopeId };

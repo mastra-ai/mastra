@@ -9,7 +9,7 @@ import type { UseQueryResult } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 
 import { factoryWebKeys, useWorkspaceChanges, useWorkspaceTree, useWorkspaceTrees } from '@mastra/react/hooks/factory';
-import { WakeSandbox } from './WakeSandbox';
+import { WorkspaceUnavailable } from './WorkspaceUnavailable';
 import { changeMarks, NO_CHANGE_MARKS } from './files/change-marks';
 import type { ChangeMarks } from './files/change-marks';
 import { BrowserEntryContent } from './files/BrowserEntryContent';
@@ -125,7 +125,7 @@ export function WorkspaceFileBrowser({
   } else if (root.error) {
     content = <TreeMessage tone="error">{root.error.message}</TreeMessage>;
   } else if (root.data && !root.data.available) {
-    content = <WakeSandbox workspacePath={workspacePath} reason={root.data.reason} />;
+    content = <WorkspaceUnavailable workspacePath={workspacePath} reason={root.data.reason} />;
   } else if (entries.length === 0) {
     content = <TreeMessage>No files</TreeMessage>;
   }

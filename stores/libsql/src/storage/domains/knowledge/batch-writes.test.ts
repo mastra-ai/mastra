@@ -122,8 +122,9 @@ describe('KnowledgeLibSQL batch writes', () => {
   it('applies 5 or 20 pages of creates, updates, notes and links in the same few statements', async () => {
     const five = await statementsFor(() => store.applyPageWrites({ writes: batch(5, 'five') }));
     const twenty = await statementsFor(() => store.applyPageWrites({ writes: batch(20, 'twenty') }));
-    // Parent paths, insert, update, notes, stamps, mentions, link delete, link insert, activity.
-    expect(five).toBe(9);
+    // Parent paths, insert, update, notes, stamps, mentions, link delete, link insert, the check that
+    // no page is under a sequence, activity.
+    expect(five).toBe(10);
     expect(twenty).toBe(five);
     const deepest = await store.getPageByPath({
       scopeId,
@@ -168,9 +169,9 @@ describe('KnowledgeLibSQL batch writes', () => {
       edit(d, 2),
       move(d, 3, 3),
     ];
-    // 9 as above, three statements per move (paths, row, subtree), a second update round, and one
+    // 10 as above, three statements per move (paths, row, subtree), a second update round, and one
     // updatedBy fix-up for the pages edited then moved (LibSQL runs moves before updates).
-    expect(await statementsFor(() => store.applyPageWrites({ writes: mixed }))).toBe(9 + 4 * 3 + 1 + 1);
+    expect(await statementsFor(() => store.applyPageWrites({ writes: mixed }))).toBe(10 + 4 * 3 + 1 + 1);
     expect(await store.getPage({ id: a, read: 'all' })).toMatchObject({ version: 4, updatedBy: { author: 'editor' } });
     expect(await store.getPage({ id: d, read: 'all' })).toMatchObject({ version: 4, updatedBy: { author: 'mover' } });
   });

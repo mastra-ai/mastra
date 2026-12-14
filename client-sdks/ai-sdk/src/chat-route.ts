@@ -27,7 +27,10 @@ import type {
   V5UIMessageStream,
   V6UIMessage,
   V6UIMessageStream,
+  V7CheckedMessages,
+  V7StreamMessage,
   V7UIMessage,
+  V7UIMessageInput,
   V7UIMessageStream,
   WithTraceId,
 } from './public-types';
@@ -323,12 +326,15 @@ type ChatStreamHandlerOptionsV6<UI_MESSAGE extends V6UIMessage = V6UIMessage, OU
   messageMetadata?: WithTraceId<UIMessageStreamOptionsV6<UI_MESSAGE>['messageMetadata']>;
 };
 
-type ChatStreamHandlerOptionsV7<UI_MESSAGE extends V7UIMessage = V7UIMessage, OUTPUT = undefined> = Omit<
-  ChatStreamHandlerOptions<UI_MESSAGE, OUTPUT>,
-  'version' | 'messageMetadata'
+type ChatStreamHandlerOptionsV7<UI_MESSAGE extends V7UIMessageInput, OUTPUT> = Omit<
+  ChatStreamHandlerOptions<V7StreamMessage<UI_MESSAGE>, OUTPUT>,
+  'version' | 'params' | 'messageMetadata'
 > & {
   version: 'v7';
-  messageMetadata?: WithTraceId<UIMessageStreamOptionsV7<UI_MESSAGE>['messageMetadata']>;
+  params: Omit<ChatStreamHandlerParams<V7StreamMessage<UI_MESSAGE>, OUTPUT>, 'messages'> & {
+    messages: UI_MESSAGE[];
+  };
+  messageMetadata?: WithTraceId<UIMessageStreamOptionsV7<V7StreamMessage<UI_MESSAGE>>['messageMetadata']>;
 };
 
 /** Resolves the configured agent, including Editor-stored overrides and explicit version selectors. */
@@ -539,6 +545,9 @@ export function handleChatStream<UI_MESSAGE extends V6UIMessage = V6UIMessage, O
 export function handleChatStream<UI_MESSAGE extends V7UIMessage = V7UIMessage, OUTPUT = undefined>(
   options: ChatStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT>,
 ): Promise<V7UIMessageStream<UI_MESSAGE>>;
+export function handleChatStream<UI_MESSAGE extends V7UIMessageInput = V7UIMessage, OUTPUT = undefined>(
+  options: ChatStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT> & { params: { messages: V7CheckedMessages<UI_MESSAGE> } },
+): Promise<V7UIMessageStream<V7StreamMessage<UI_MESSAGE>>>;
 export async function handleChatStream<OUTPUT = undefined>({
   mastra,
   agentId,

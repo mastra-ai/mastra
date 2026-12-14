@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 
+import { SANDBOX_TIMEOUT_GRACE_MS } from '@internal/workspace';
+
 import { supportsNetworking } from '@mastra/core/workspace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { E2BExecLease, E2BExecOptions, E2BExecResult, E2BExecRunner } from './e2b-exec.js';
+import type { E2BCommandsFactory, E2BExecLease } from './e2b-exec.js';
 import { PlatformFactorySandbox } from './factory-sandbox.js';
 import { commandInCwd, PlatformSandbox } from './sandbox.js';
 import { serializeSandboxTemplate, Template } from './template.js';
@@ -41,41 +43,82 @@ function e2bLeaseResponse() {
   });
 }
 
+interface ExecOptions {
+  command: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutMs?: number;
+}
+
+interface ExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+type ExecRunner = (lease: E2BExecLease, options: ExecOptions) => Promise<ExecResult>;
+
 /**
- * Build an E2B exec runner that completes every command with the given exit
- * code and output, so tests can exercise `executeCommand` without a real VM.
- * Calls are captured so tests can assert on the lease and options each run used.
+ * A commands API that completes each command with the runner's result, so
+ * tests can exercise `executeCommand` without a real VM. The runner sees the
+ * lease and options each command ran with.
  */
+function execCommands(runner: ExecRunner): E2BCommandsFactory {
+  let nextPid = 100;
+  return lease => ({
+    async run(command, opts) {
+      const env = opts.envs && Object.keys(opts.envs).length > 0 ? opts.envs : undefined;
+      const result = runner(lease, {
+        command,
+        ...(opts.cwd !== undefined && { cwd: opts.cwd }),
+        ...(env && { env }),
+        ...(opts.timeoutMs !== undefined && { timeoutMs: opts.timeoutMs }),
+      });
+      let exitCode: number | undefined;
+      return {
+        pid: nextPid++,
+        get exitCode() {
+          return exitCode;
+        },
+        async wait() {
+          const r = await result;
+          if (r.stdout) opts.onStdout?.(r.stdout);
+          if (r.stderr) opts.onStderr?.(r.stderr);
+          exitCode = r.exitCode;
+          if (r.exitCode !== 0) throw Object.assign(new Error(`exit status ${r.exitCode}`), { exitCode: r.exitCode });
+          return { exitCode: 0 };
+        },
+      };
+    },
+    list: async () => [],
+    connect: async pid => {
+      throw new Error(`process ${pid} not found`);
+    },
+    kill: async () => false,
+    sendStdin: async () => {},
+  });
+}
+
+/** {@link execCommands} completing every command with the given exit code and output, capturing each call. */
 function fakeExecRunner(script: { exitCode: number; stdout?: string; stderr?: string }): {
-  runner: E2BExecRunner;
+  runner: E2BCommandsFactory;
   calls: ExecCall[];
 } {
   const calls: ExecCall[] = [];
-  const runner: E2BExecRunner = async (lease, options) => {
+  const runner = execCommands(async (lease, options) => {
     calls.push({ lease, options });
     return execResult(script);
-  };
+  });
   return { runner, calls };
 }
 
 interface ExecCall {
   lease: E2BExecLease;
-  options: E2BExecOptions;
+  options: ExecOptions;
 }
 
-function execResult(script: { exitCode: number; stdout?: string; stderr?: string }): E2BExecResult {
-  return {
-    exitCode: script.exitCode,
-    stdout: script.stdout ?? '',
-    stderr: script.stderr ?? '',
-    truncated: false,
-    timedOut: false,
-  };
-}
-
-/** A run that ended without an exit code and did not time out — a transport failure. */
-function transportFailure(closeReason = 'socket hang up'): E2BExecResult {
-  return { exitCode: null, stdout: '', stderr: '', truncated: false, timedOut: false, closeReason };
+function execResult(script: { exitCode: number; stdout?: string; stderr?: string }): ExecResult {
+  return { exitCode: script.exitCode, stdout: script.stdout ?? '', stderr: script.stderr ?? '' };
 }
 
 describe('PlatformSandbox', () => {
@@ -96,7 +139,7 @@ describe('PlatformSandbox', () => {
       projectId: 'proj_123',
       environmentId: 'env_123',
       fetch: fetchMock,
-      e2bExecRunner: runner,
+      e2bCommandsFactory: runner,
     });
 
     await sandbox._start();
@@ -156,7 +199,7 @@ describe('PlatformSandbox', () => {
       projectId: 'proj_123',
       environmentId: 'env_123',
       fetch: fetchMock,
-      e2bExecRunner: runner,
+      e2bCommandsFactory: runner,
     });
     await sandbox._start();
 
@@ -388,26 +431,20 @@ describe('PlatformSandbox', () => {
       .fn()
       .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
       .mockResolvedValueOnce(e2bLeaseResponse());
-    const e2bExecRunner = vi.fn().mockResolvedValue({
-      exitCode: 0,
-      stdout: 'ok',
-      stderr: '',
-      truncated: false,
-      timedOut: false,
-    });
+    const exec = vi.fn<ExecRunner>(async () => execResult({ exitCode: 0, stdout: 'ok' }));
     const sandbox = new PlatformSandbox({
       accessToken: 'sk_test',
       projectId: 'proj_123',
       environmentId: 'env_123',
       workingDirectory: '/srv/app',
       fetch: fetchMock,
-      e2bExecRunner,
+      e2bCommandsFactory: execCommands(exec),
     });
 
     await sandbox._start();
     await sandbox.executeCommand('pwd');
 
-    expect(e2bExecRunner).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cwd: '/srv/app' }));
+    expect(exec).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cwd: '/srv/app' }));
     expect(sandbox.workingDirectory).toBe('/srv/app');
   });
 
@@ -417,26 +454,20 @@ describe('PlatformSandbox', () => {
       .fn()
       .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
       .mockResolvedValueOnce(e2bLeaseResponse());
-    const e2bExecRunner = vi.fn().mockResolvedValue({
-      exitCode: 0,
-      stdout: 'ok',
-      stderr: '',
-      truncated: false,
-      timedOut: false,
-    });
+    const exec = vi.fn<ExecRunner>(async () => execResult({ exitCode: 0, stdout: 'ok' }));
     const sandbox = new PlatformSandbox({
       accessToken: 'sk_test',
       projectId: 'proj_123',
       environmentId: 'env_123',
       workingDirectory: '/srv/app',
       fetch: fetchMock,
-      e2bExecRunner,
+      e2bCommandsFactory: execCommands(exec),
     });
 
     await sandbox._start();
     await sandbox.executeCommand('pwd', [], { cwd: '/workspace' });
 
-    expect(e2bExecRunner).toHaveBeenCalledWith(
+    expect(exec).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ command: commandInCwd('pwd', '/workspace', '/srv/app'), cwd: '/srv/app' }),
     );
@@ -448,25 +479,19 @@ describe('PlatformSandbox', () => {
       .fn()
       .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
       .mockResolvedValueOnce(e2bLeaseResponse());
-    const e2bExecRunner = vi.fn().mockResolvedValue({
-      exitCode: 0,
-      stdout: 'ok',
-      stderr: '',
-      truncated: false,
-      timedOut: false,
-    });
+    const exec = vi.fn<ExecRunner>(async () => execResult({ exitCode: 0, stdout: 'ok' }));
     const sandbox = new PlatformSandbox({
       accessToken: 'sk_test',
       projectId: 'proj_123',
       environmentId: 'env_123',
       fetch: fetchMock,
-      e2bExecRunner,
+      e2bCommandsFactory: execCommands(exec),
     });
 
     await sandbox._start();
     await sandbox.executeCommand('pwd');
 
-    const [, execOptions] = e2bExecRunner.mock.calls.at(-1)!;
+    const [, execOptions] = exec.mock.calls.at(-1)!;
     expect(execOptions).not.toHaveProperty('cwd');
     expect(sandbox.workingDirectory).toBeUndefined();
   });
@@ -657,7 +682,7 @@ describe('PlatformSandbox', () => {
       projectId: 'proj_123',
       sandboxId: 'sbx_existing',
       fetch: fetchMock,
-      e2bExecRunner: runner,
+      e2bCommandsFactory: runner,
     });
 
     await sandbox._start();
@@ -715,7 +740,7 @@ describe('PlatformSandbox', () => {
       projectId: 'proj_123',
       sandboxId: 'sbx_stale',
       fetch: fetchMock,
-      e2bExecRunner: runner,
+      e2bCommandsFactory: runner,
     });
 
     await sandbox._start();
@@ -751,7 +776,7 @@ describe('PlatformSandbox', () => {
       environmentId: 'env_123',
       sandboxId: 'stale-hint',
       fetch: fetchMock,
-      e2bExecRunner: runner,
+      e2bCommandsFactory: runner,
     });
 
     const before = await sandbox.getInfo();
@@ -818,7 +843,7 @@ describe('PlatformSandbox', () => {
       projectId: 'proj_123',
       sandboxId: 'sbx_stale',
       fetch: fetchMock,
-      e2bExecRunner: runner,
+      e2bCommandsFactory: runner,
     });
 
     await sandbox._start();
@@ -939,7 +964,7 @@ describe('PlatformSandbox', () => {
         projectId: 'proj_123',
         environmentId: 'env_123',
         fetch: fetchMock,
-        e2bExecRunner: runner,
+        e2bCommandsFactory: runner,
         // The context's 'required' must win over a host default that allows a replacement.
         reattach: 'best-effort',
       }).create(
@@ -1085,7 +1110,7 @@ describe('PlatformSandbox', () => {
       projectId: 'proj_123',
       environmentId: 'env_123',
       fetch: fetchMock,
-      e2bExecRunner: runner,
+      e2bCommandsFactory: runner,
     });
 
     await sandbox._start();
@@ -1164,7 +1189,7 @@ describe('PlatformSandbox', () => {
       projectId: 'proj_123',
       environmentId: 'env_123',
       fetch: fetchMock,
-      e2bExecRunner: runner,
+      e2bCommandsFactory: runner,
     });
 
     await sandbox._start();
@@ -1172,11 +1197,12 @@ describe('PlatformSandbox', () => {
 
     // Would have been `timedOut: true, exitCode: 124` if the 0 got converted
     // to a "default short timeout" — the whole point of the original bug.
-    expect(result).toMatchObject({ exitCode: 0, timedOut: false });
+    expect(result).toMatchObject({ exitCode: 0 });
+    expect(result.timedOut).toBeFalsy();
     expect(calls[0]!.options).toHaveProperty('timeoutMs', 0);
   });
 
-  it('forwards a positive timeout to the exec runner as its deadline', async () => {
+  it('gives the stream a deadline a little past a positive timeout, as a backstop', async () => {
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
     const fetchMock = vi
       .fn()
@@ -1189,13 +1215,13 @@ describe('PlatformSandbox', () => {
       projectId: 'proj_123',
       environmentId: 'env_123',
       fetch: fetchMock,
-      e2bExecRunner: runner,
+      e2bCommandsFactory: runner,
     });
 
     await sandbox._start();
     await sandbox.executeCommand('sleep', ['1'], { timeout: 5_000 });
 
-    expect(calls[0]!.options).toHaveProperty('timeoutMs', 5_000);
+    expect(calls[0]!.options).toHaveProperty('timeoutMs', 5_000 + SANDBOX_TIMEOUT_GRACE_MS);
   });
 
   describe('exec lease', () => {
@@ -1212,7 +1238,7 @@ describe('PlatformSandbox', () => {
         projectId: 'proj_123',
         environmentId: 'env_123',
         fetch: fetchMock,
-        e2bExecRunner: runner,
+        e2bCommandsFactory: runner,
       });
 
       await sandbox._start();
@@ -1242,7 +1268,7 @@ describe('PlatformSandbox', () => {
         projectId: 'proj_123',
         environmentId: 'env_123',
         fetch: fetchMock,
-        e2bExecRunner: runner,
+        e2bCommandsFactory: runner,
       });
 
       await sandbox._start();
@@ -1272,7 +1298,7 @@ describe('PlatformSandbox', () => {
         projectId: 'proj_123',
         environmentId: 'env_123',
         fetch: fetchMock,
-        e2bExecRunner: runner,
+        e2bCommandsFactory: runner,
       });
 
       await sandbox._start();
@@ -1298,7 +1324,7 @@ describe('PlatformSandbox', () => {
         projectId: 'proj_123',
         environmentId: 'env_123',
         fetch: fetchMock,
-        e2bExecRunner: runner,
+        e2bCommandsFactory: runner,
       });
 
       await sandbox._start();
@@ -1329,7 +1355,7 @@ describe('PlatformSandbox', () => {
         projectId: 'proj_123',
         environmentId: 'env_123',
         fetch: fetchMock,
-        e2bExecRunner: runner,
+        e2bCommandsFactory: runner,
       });
 
       await sandbox._start();
@@ -1369,248 +1395,6 @@ describe('PlatformSandbox', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
-    it('recovers from a single transient transport failure by minting a fresh lease and retrying', async () => {
-      // The first run ends without an exit code (transport hiccup). The
-      // client must drop the cached lease, mint a fresh one, and retry on
-      // the same sandbox — one bad millisecond must NOT cost the session.
-      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
-        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.first' }))
-        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.second' }));
-      const runner = vi.fn<E2BExecRunner>(async lease =>
-        lease.jwt === 'jwt.first' ? transportFailure() : execResult({ exitCode: 0, stdout: 'ok' }),
-      );
-
-      const sandbox = new PlatformSandbox({
-        accessToken: 'sk_test',
-        projectId: 'proj_123',
-        environmentId: 'env_123',
-        fetch: fetchMock,
-        e2bExecRunner: runner,
-      });
-
-      await sandbox._start();
-      const result = await sandbox.executeCommand('echo one');
-
-      expect(result).toMatchObject({ success: true, exitCode: 0, stdout: 'ok' });
-      // Fetch sequence: provision, first lease, second lease. No /exec call.
-      expect(fetchMock).toHaveBeenCalledTimes(3);
-      expect(String(fetchMock.mock.calls[1]![0])).toBe(
-        'https://proxy.test/v1/e2b/projects/proj_123/sandbox/sbx_1/exec-lease',
-      );
-      expect(String(fetchMock.mock.calls[2]![0])).toBe(
-        'https://proxy.test/v1/e2b/projects/proj_123/sandbox/sbx_1/exec-lease',
-      );
-      // Two attempts: the failed one and the successful retry, each with a
-      // distinct token proving the cached lease was dropped between them.
-      expect(runner.mock.calls.map(([lease]) => lease.jwt)).toEqual(['jwt.first', 'jwt.second']);
-    });
-
-    it('throws SandboxDestroyedError when a transport failure is followed by 410 on the retry mint', async () => {
-      // The destroyed-mid-exec scenario: the cached lease's run ends with no
-      // exit code (looks like a transport failure), then the retry mint
-      // returns 410 (sandbox is actually gone). The error must be
-      // SandboxDestroyedError, not SandboxExecTransportError — the caller's
-      // recovery strategy is completely different (reprovision, not retry).
-      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
-        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.first' }))
-        .mockResolvedValueOnce(json({ error: { message: 'Gone', type: 'gone' } }, { status: 410 }));
-      const runner = vi.fn<E2BExecRunner>(async () => transportFailure());
-
-      const sandbox = new PlatformSandbox({
-        accessToken: 'sk_test',
-        projectId: 'proj_123',
-        environmentId: 'env_123',
-        fetch: fetchMock,
-        e2bExecRunner: runner,
-      });
-
-      await sandbox._start();
-      const { SandboxDestroyedError } = await import('./sandbox.js');
-      await expect(sandbox.executeCommand('echo one')).rejects.toBeInstanceOf(SandboxDestroyedError);
-      // provision + first lease (used for the failed run) + retry mint (410).
-      expect(fetchMock).toHaveBeenCalledTimes(3);
-      // Only one run was made — the retry mint 410'd before a second one.
-      expect(runner).toHaveBeenCalledTimes(1);
-      // Sandbox id cleared — same invariant as the initial-410 case.
-      expect((sandbox as unknown as { _sandboxId: unknown })._sandboxId).toBeUndefined();
-    });
-
-    it('throws SandboxExecTransportError when both attempts fail against a live sandbox', async () => {
-      // Persistent transport failure with a still-alive sandbox at the
-      // control plane (mint keeps succeeding): a loud, typed error the
-      // platform team can act on instead of a silent fallback.
-      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
-        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.first' }))
-        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.second' }));
-      const runner = vi.fn<E2BExecRunner>(async () => transportFailure('connection reset'));
-
-      const sandbox = new PlatformSandbox({
-        accessToken: 'sk_test',
-        projectId: 'proj_123',
-        environmentId: 'env_123',
-        fetch: fetchMock,
-        e2bExecRunner: runner,
-      });
-
-      await sandbox._start();
-      const { SandboxExecTransportError } = await import('./sandbox.js');
-      const promise = sandbox.executeCommand('echo one');
-      await expect(promise).rejects.toBeInstanceOf(SandboxExecTransportError);
-      const error = (await promise.catch(e => e)) as InstanceType<typeof SandboxExecTransportError>;
-      expect(error).toMatchObject({
-        sandboxId: 'sbx_1',
-        command: 'echo one',
-        attempts: 2,
-        closeReason: 'connection reset',
-        wsEndpoint: 'https://49983-e2b-sbx-test.e2b.app',
-      });
-      expect(error.message).toContain('(connection reset)');
-      // provision + two mints. No /exec request.
-      expect(fetchMock).toHaveBeenCalledTimes(3);
-      expect(runner).toHaveBeenCalledTimes(2);
-      for (const call of fetchMock.mock.calls) {
-        expect(String(call[0])).not.toMatch(/\/exec$/);
-      }
-
-      // The lease from the failed second attempt must be evicted so a caller
-      // that catches the transport error and re-runs the command doesn't
-      // waste its first attempt on the same implicated token.
-      expect((sandbox as unknown as { _lease: unknown })._lease).toBeNull();
-    });
-
-    it('coalesces concurrent execs during a transient transport failure into a single retry mint', async () => {
-      // Under a normal agent burst (parallel find_files / view / etc), the
-      // second-attempt lease mint must be shared by all in-flight execs
-      // rather than fanning out into N mints.
-      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-      // Delay the retry-mint response so all 10 execs pile into _ensureLease
-      // simultaneously and share it.
-      let releaseRetryMint!: () => void;
-      const retryMintPromise = new Promise<Response>(resolve => {
-        releaseRetryMint = () => resolve(leaseResponse({ jwt: 'jwt.retry' }));
-      });
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
-        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.first' }))
-        .mockImplementationOnce(() => retryMintPromise);
-      const runner: E2BExecRunner = async lease =>
-        lease.jwt === 'jwt.first' ? transportFailure() : execResult({ exitCode: 0, stdout: 'ok' });
-
-      const sandbox = new PlatformSandbox({
-        accessToken: 'sk_test',
-        projectId: 'proj_123',
-        environmentId: 'env_123',
-        fetch: fetchMock,
-        e2bExecRunner: runner,
-      });
-
-      await sandbox._start();
-      // Fire 10 execs; all should share the retry mint after their first
-      // (cached-lease) run fails.
-      const results = Promise.all(Array.from({ length: 10 }, (_, i) => sandbox.executeCommand(`echo ${i}`)));
-      // Let them all pile into _ensureLease after their first-attempt
-      // failure, then release the shared retry mint.
-      await new Promise(r => setTimeout(r, 0));
-      releaseRetryMint();
-      const finished = await results;
-
-      for (const result of finished) {
-        expect(result).toMatchObject({ success: true, exitCode: 0 });
-      }
-      // provision + first (cached) mint + exactly one retry mint (shared).
-      expect(fetchMock).toHaveBeenCalledTimes(3);
-    });
-
-    it('does not reuse a failed lease after a transport-failure retry succeeds', async () => {
-      // After the retry mint replaces the failed lease, the next exec must
-      // use the new lease's token — reusing the failed one would re-run the
-      // whole retry dance and defeat the point of the retry.
-      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
-        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.first' }))
-        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.second' }));
-      const runner = vi.fn<E2BExecRunner>(async lease =>
-        lease.jwt === 'jwt.first' ? transportFailure() : execResult({ exitCode: 0, stdout: 'ok' }),
-      );
-
-      const sandbox = new PlatformSandbox({
-        accessToken: 'sk_test',
-        projectId: 'proj_123',
-        environmentId: 'env_123',
-        fetch: fetchMock,
-        e2bExecRunner: runner,
-      });
-
-      await sandbox._start();
-      await sandbox.executeCommand('echo first');
-      await sandbox.executeCommand('echo second');
-
-      // provision + first mint + retry mint. Second exec must reuse the
-      // (now cached) jwt.second lease, not mint again and not run on jwt.first.
-      expect(fetchMock).toHaveBeenCalledTimes(3);
-      expect(runner.mock.calls.map(([lease]) => lease.jwt)).toEqual(['jwt.first', 'jwt.second', 'jwt.second']);
-    });
-
-    it('does not evict a concurrently-cached fresh lease when an older attempt fails late', async () => {
-      // Race scenario: exec A runs with lease-1, retries and caches lease-2,
-      // and meanwhile a concurrent exec has cached a fresh lease. When A's
-      // second attempt fails late, A must clear only the lease it failed on;
-      // it must not blow away the fresh one. Without the identity guard on
-      // `_lease` eviction, A would null the cache and force the next exec
-      // into an avoidable extra `/exec-lease` mint.
-      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
-        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.first' }))
-        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.second' }));
-      // Hold every run open so the test body drives the race deterministically.
-      const pending: Array<(result: E2BExecResult) => void> = [];
-      const runner: E2BExecRunner = () => new Promise(resolve => pending.push(resolve));
-
-      const sandbox = new PlatformSandbox({
-        accessToken: 'sk_test',
-        projectId: 'proj_123',
-        environmentId: 'env_123',
-        fetch: fetchMock,
-        e2bExecRunner: runner,
-      });
-
-      await sandbox._start();
-
-      // Kick off exec A. It mints lease-1 and starts its first run.
-      const execA = sandbox.executeCommand('echo A').catch(err => err);
-      await vi.waitFor(() => expect(pending).toHaveLength(1));
-      // A's first run fails. It now mints lease-2 for its retry attempt.
-      pending[0]!(transportFailure());
-      await vi.waitFor(() => expect(pending).toHaveLength(2));
-      const lease2 = (sandbox as unknown as { _lease: { jwt: string } | null })._lease;
-      expect(lease2?.jwt).toBe('jwt.second');
-
-      // A concurrent exec caches a fresh lease before A's retry fails.
-      const freshLease = { jwt: 'jwt.fresh', expiresAtMs: Date.now() + 60_000 } as const;
-      (sandbox as unknown as { _lease: unknown })._lease = freshLease;
-      pending[1]!(transportFailure());
-      const err = await execA;
-      const { SandboxExecTransportError } = await import('./sandbox.js');
-      expect(err).toBeInstanceOf(SandboxExecTransportError);
-      // The fresh lease must survive A's eviction, because it is not the
-      // lease A failed on. Without the identity guard, this would be null.
-      expect((sandbox as unknown as { _lease: unknown })._lease).toBe(freshLease);
-    });
-
     it('coalesces concurrent lease mints on a cold cache into a single POST /exec-lease', async () => {
       vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
       // Delay the lease response so both execs hit `_ensureLease` before it resolves.
@@ -1629,7 +1413,7 @@ describe('PlatformSandbox', () => {
         projectId: 'proj_123',
         environmentId: 'env_123',
         fetch: fetchMock,
-        e2bExecRunner: runner,
+        e2bCommandsFactory: runner,
       });
 
       await sandbox._start();
@@ -1764,7 +1548,7 @@ describe('PlatformSandbox', () => {
         projectId: 'proj_123',
         environmentId: 'env_123',
         fetch: fetchMock,
-        e2bExecRunner: runner,
+        e2bCommandsFactory: runner,
       });
 
       const child = template.clone({ sandboxId: 'sbx_existing' });
