@@ -1,7 +1,7 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
-import { VAULT_TOKEN_HEADER } from '@internal/auth/vault';
+import { contentLengthExceeds, VAULT_TOKEN_HEADER } from '@internal/auth/vault';
 import type { Vault } from '@internal/auth/vault';
 import { registerApiRoute } from '../../server';
 import type { ApiRoute } from '../../server/types';
@@ -63,6 +63,9 @@ export function vaultProxyRoutes(options: VaultProxyRouteOptions = {}): ApiRoute
 
         const method = c.req.method;
         const hasBody = method !== 'GET' && method !== 'HEAD';
+        if (hasBody && contentLengthExceeds(headers.get('content-length'), vault.maxBodyBytes)) {
+          return Response.json({ error: 'Request body too large' }, { status: 413 });
+        }
         return vault.fetch({
           token: headers.get(VAULT_TOKEN_HEADER),
           request: new Request(target, {
