@@ -124,9 +124,8 @@ describe('ModelPicker', () => {
   it('lists a `latest` alias only while it is the picked model', () => {
     const alias = { provider: 'mastra', model: '~anthropic/claude-opus-latest' };
     const list = openPicker([gateway], { value: alias }, { trigger: /Claude Opus Latest/ });
-    fireEvent.click(within(list).getByRole('option', { name: /^Show all/ }));
 
-    expect(optionNames(list)).toContain('Claude Opus Latest');
+    expect(within(list).getByRole('option', { name: 'Claude Opus Latest' }).getAttribute('aria-current')).toBe('true');
     cleanup();
 
     const unpicked = openPicker([gateway]);
