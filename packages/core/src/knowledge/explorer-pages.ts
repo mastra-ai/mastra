@@ -558,11 +558,12 @@ export async function readKnowledgePageGraph(
 export const DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT = 20;
 
 /** Pages (name, synopsis, body) and notes matching `query` that `read` allows, optionally within scopes. */
-export function searchKnowledgeExplorerPages(
+export async function searchKnowledgeExplorerPages(
   store: KnowledgePageStore,
   input: { query: string; read: KnowledgeReadScope; scopeIds?: string[]; limit?: number },
 ): Promise<KnowledgePageSearchHit[]> {
-  return store.searchPages({ ...input, limit: input.limit ?? DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT });
+  const hits = await store.searchPages({ ...input, limit: input.limit ?? DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT });
+  return hits.map(hit => ({ ...hit, page: scopedPage(hit.page, input.read) }));
 }
 
 export const DEFAULT_KNOWLEDGE_PAGE_ACTIVITY_LIMIT = 25;
@@ -584,6 +585,19 @@ export interface KnowledgeGraphScopeGrant {
   /** The granted scope's page id. */
   target: string;
   role: KnowledgeRole;
+}
+
+// Scoped graph rows omit parent IDs. Resolve rules against the original readable scopes in this graph.
+async function graphScopes(store: KnowledgePageStore, pages: readonly KnowledgePage[], read: KnowledgeReadScope) {
+  const scopes = pages.filter(page => page.isScope);
+  if (read === 'all') return new Map(scopes.map(page => [page.id, page]));
+  const result = new Map<string, KnowledgePage>();
+  for (let start = 0; start < scopes.length; start += MAX_KNOWLEDGE_PAGE_LIST_LIMIT) {
+    const ids = scopes.slice(start, start + MAX_KNOWLEDGE_PAGE_LIST_LIMIT).map(page => page.id);
+    for (const row of await store.getPages({ ids, read }))
+      if (row.isScope && !row.deletedAt && !row.mergedInto) result.set(row.id, row);
+  }
+  return result;
 }
 
 function scopeParentAddress(page: KnowledgePage, byId: ReadonlyMap<string, KnowledgePage>): string | null | undefined {
@@ -612,11 +626,13 @@ export async function readKnowledgeScopeGrants(
   },
 ): Promise<KnowledgeGraphScopeGrant[]> {
   const { pages, read } = input;
-  const byId = new Map(pages.map(page => [page.id, page]));
+  const byId = await graphScopes(store, pages, read);
   const wanted: Array<{ principal: string; target: string; role: KnowledgeRole }> = [];
   for (const page of pages) {
     if (!page.isScope || !page.address || page.deletedAt || page.mergedInto) continue;
-    const parentAddress = scopeParentAddress(page, byId);
+    const scope = byId.get(page.id);
+    if (!scope || scope.address !== page.address) continue;
+    const parentAddress = scopeParentAddress(scope, byId);
     for (const grant of input.grantsFor({ address: page.address, parentAddress })) {
       if (grant.principal !== page.address) wanted.push({ ...grant, target: page.id });
     }
@@ -674,11 +690,13 @@ export async function readKnowledgeScopeDenials(
   },
 ): Promise<KnowledgeGraphScopeDenial[]> {
   const { pages, read } = input;
-  const byId = new Map(pages.map(page => [page.id, page]));
+  const byId = await graphScopes(store, pages, read);
   const wanted: KnowledgeGraphScopeDenial[] = [];
   for (const page of pages) {
     if (!page.isScope || !page.address || page.deletedAt || page.mergedInto) continue;
-    const parentAddress = scopeParentAddress(page, byId);
+    const scope = byId.get(page.id);
+    if (!scope || scope.address !== page.address) continue;
+    const parentAddress = scopeParentAddress(scope, byId);
     for (const denial of input.denialsFor({ address: page.address, parentAddress })) {
       wanted.push({ ...denial, target: page.id });
     }
@@ -772,7 +790,7 @@ export async function readKnowledgePageLinks(
       ...(await store.getPages({ ids: others.slice(start, start + MAX_KNOWLEDGE_PAGE_LIST_LIMIT), read: input.read })),
     );
   }
-  return { edges, pages, truncated };
+  return { edges, pages: pages.map(page => scopedPage(page, input.read)), truncated };
 }
 
 /** Links in and out of some items on one timeline, with the pages at their other ends so a UI can name and place them. */
@@ -815,5 +833,5 @@ export async function readKnowledgeItemLinks(
       ...(await store.getPages({ ids: others.slice(start, start + MAX_KNOWLEDGE_PAGE_LIST_LIMIT), read: input.read })),
     );
   }
-  return { items, pages };
+  return { items, pages: pages.map(page => scopedPage(page, input.read)) };
 }
