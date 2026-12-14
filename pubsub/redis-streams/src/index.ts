@@ -437,8 +437,10 @@ export interface RedisStreamsPubSubConfig {
   // type than `any` for the version does both.
   /**
    * A pre-configured, UNCONNECTED `redis` client (standalone or cluster) to
-   * use as the shared writer. Each subscription's blocking reader is created
-   * from it with `client.duplicate()`, so the client's options are reused but
+   * use as the shared writer. Blocking readers are created from it with
+   * `client.duplicate()`: one per fan-out topic, shared by every subscriber
+   * to that topic on this instance and closed when the last one unsubscribes,
+   * plus one per grouped subscription. The client's options are reused but
    * every connection is distinct. The pubsub owns the client's lifecycle
    * (connects on first use, quits on `close()`), so do not share it with the
    * rest of your app. Mutually exclusive with `url`/`redisOptions`/`cluster`.
@@ -784,8 +786,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
    *
    * Logged at warn so operators can see connection churn, throttled to one line
    * per 30s per client: node-redis re-emits `'error'` roughly every 500ms while
-   * a server is unreachable, and with one reader client per subscription an
-   * outage would otherwise flood the logs with thousands of identical lines.
+   * a server is unreachable, and with one reader client per fan-out topic and
+   * per grouped subscription an outage would otherwise flood the logs with
+   * thousands of identical lines.
    */
   #attachErrorLogger(client: RedisClientType, role: 'write' | 'read', extra: Record<string, unknown> = {}): void {
     let lastWarnAt = 0;
