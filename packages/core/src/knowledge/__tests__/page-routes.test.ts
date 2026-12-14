@@ -79,6 +79,20 @@ describe('published discovery routes', () => {
     expect(await view()).toMatchObject({ page: { id: a.id }, ancestors: [], related: [] });
     expect(JSON.stringify(await call('knowledge_list', {}))).not.toContain(a.id);
   });
+  it('keeps legacy and explicitly published home scopes in explorer breadcrumbs', async () => {
+    const { kb, principals, start, a, publish } = await fixture();
+    const store = await kb.getStorage();
+    const check = async (page: typeof a) => {
+      const view = await readKnowledgePage(store, { pageId: page.id, read: await kb.readScopeFor(principals) });
+      expect(view).toMatchObject({
+        page: { parentId: page.scopeId },
+        ancestors: [{ id: page.scopeId, parentId: null }],
+      });
+    };
+    await check(start);
+    await publish(start.id, a.scopeId);
+    await check(a);
+  });
   it('returns only stable refs and no unpublished parent for a nested route or exact ID', async () => {
     const { kb, principals, start, child, call, publish } = await fixture();
     const store = await kb.getStorage();

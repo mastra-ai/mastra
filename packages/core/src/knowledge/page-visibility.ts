@@ -86,13 +86,15 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
     const batch = await storage.listPages({ read, cursor, limit: MAX_KNOWLEDGE_PAGE_LIST_LIMIT });
     for (const page of batch.pages) {
       if (!(await run.canReadPage(page))) continue;
-      if (
-        runtime.hasRoutes() &&
-        runtime.requiresRoute((await run.scopeOf(page)).address!) &&
-        !reached(run, entries, page)
-      ) {
-        direct.push(page.id);
-        continue;
+      if (runtime.hasRoutes()) {
+        const home = await run.scopeOf(page);
+        if (!runtime.requiresRoute(home.address!) || entries.has(home.id)) {
+          // listPages omits scope rows; retain discoverable roots for breadcrumbs.
+          ids.add(home.id);
+        } else if (!reached(run, entries, page)) {
+          direct.push(page.id);
+          continue;
+        }
       }
       ids.add(page.id);
     }
