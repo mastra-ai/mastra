@@ -147,5 +147,9 @@ export function createKnowledgePageAccessTests(createStore: () => KnowledgeStora
     expect(pins).not.toMatch(/private|AAA|quartz child/);
     expect(await store.getPage({ id: child.id, read })).toBeNull();
     expect(await store.getPage({ id: child.id, read: 'all' })).toMatchObject({ id: child.id });
+    await kb.movePage({ scope, path: 'zzz', parent: 'aaa' });
+    await expect(store.getPage({ id: visible.id, read })).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    await expect(store.listPages({ read, limit: 1 })).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    expect(await store.getPage({ id: visible.id, read: await current.readScopeFor([scope]) })).toBeNull();
   });
 }

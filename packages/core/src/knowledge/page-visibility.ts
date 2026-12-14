@@ -84,11 +84,19 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
   const entries = await publishedEntries(run);
   const ids = new Set<string>();
   const direct: string[] = [];
+  const edges: Record<string, { parentId: string; scopeId: string }> = Object.create(null);
   let cursor: string | undefined;
   do {
     const batch = await storage.listPages({ read, cursor, limit: MAX_KNOWLEDGE_PAGE_LIST_LIMIT });
     for (const page of batch.pages) {
       if (!(await run.canReadPage(page))) continue;
+      for (const row of [page, ...(run.authorizedParents.get(page) ?? [])]) {
+        if (row.isScope || !row.parentId) continue;
+        const prior = edges[row.id];
+        if (prior && (prior.parentId !== row.parentId || prior.scopeId !== row.scopeId))
+          throw new KnowledgeConflictError('page placement');
+        edges[row.id] = { parentId: row.parentId, scopeId: row.scopeId };
+      }
       if (runtime.hasRoutes()) {
         const home = await run.scopeOf(page);
         if (!runtime.requiresRoute(home.address!) || entries.has(home.id)) {
@@ -104,6 +112,7 @@ export async function projectKnowledgePages(run: KnowledgeRun) {
     cursor = batch.nextCursor;
   } while (cursor);
   read.visiblePageIds = [...ids];
+  read.projectionEdges = edges;
   if (runtime.hasRoutes()) {
     const { declarations, concrete } = runtime.compiled;
     const rules = [...declarations, ...concrete] as const;

@@ -39,6 +39,17 @@ async function fixture() {
 }
 
 describe('published discovery routes', () => {
+  it('drops a moved descendant from an outstanding listing but preserves exact reads', async () => {
+    const { kb, principals, start, a, target, child, publish, call } = await fixture();
+    const store = await kb.getStorage();
+    await publish(start.id, a.id);
+    const read = await kb.readScopeFor(principals);
+    const list = async () => (await store.listPages({ read, limit: 20 })).pages.map(page => page.id);
+    expect(await list()).toContain(child.id);
+    await kb.movePage({ scope: target, path: 'A/child', parent: 'B', expected: child, allowVisibilityChange: true });
+    expect(await list()).not.toContain(child.id);
+    await expect(call('knowledge_read', { page: child.id })).resolves.toMatchObject({ page: { id: child.id } });
+  });
   it('removes a stored scope listing pin when its route is withdrawn', async () => {
     const { kb, home, principals, publish, start, a } = await fixture();
     const store = await kb.getStorage();

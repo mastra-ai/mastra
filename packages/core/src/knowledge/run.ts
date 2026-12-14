@@ -140,7 +140,7 @@ export class KnowledgeRun {
   entries?: Map<string, KnowledgePage>;
   readonly authorizedParents = new WeakMap<KnowledgePage, KnowledgePage[]>();
   get directRead() {
-    const { visiblePageIds, plainPagesOnly, ...scope } = this.read;
+    const { visiblePageIds, projectionEdges, plainPagesOnly, ...scope } = this.read;
     return scope;
   }
   /** Throws unless the run holds at least `min` on `scope`. */

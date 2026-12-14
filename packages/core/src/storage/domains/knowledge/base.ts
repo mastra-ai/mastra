@@ -250,6 +250,24 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return this.#storageIsolationKey;
   }
 
+  /** Check placement after the read so a narrowing move during the query also invalidates its result. */
+  protected async checkedProjection<T>(read: KnowledgeReadScope | undefined, result: Promise<T>): Promise<T> {
+    const value = await result;
+    if (!read || read === 'all' || !read.projectionEdges) return value;
+    const ids = Object.keys(read.projectionEdges);
+    if (!ids.length) return value;
+    const pages = await this.getPages({ ids, read: 'all' });
+    if (
+      pages.length !== ids.length ||
+      pages.some(page => {
+        const edge = read.projectionEdges?.[page.id];
+        return !edge || page.deletedAt || page.parentId !== edge.parentId || page.scopeId !== edge.scopeId;
+      })
+    )
+      throw new KnowledgeConflictError('page placement');
+    return value;
+  }
+
   /** @internal Install the live plain-tree fast path when no typed page exists. */
   usePlainPageFilter?(read: Exclude<KnowledgeReadScope, 'all'>): boolean;
 

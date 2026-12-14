@@ -257,9 +257,10 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
             depth > MAX_KNOWLEDGE_PAGE_DEPTH ||
             current.deletedAt ||
             !current.parentId ||
-            (read.visiblePageIds
-              ? !read.visiblePageIds.includes(current.id) && !read.scopeDiscovery?.direct.includes(current.id)
-              : current.type)
+            (read.projectionEdges
+              ? read.projectionEdges[current.id]?.parentId !== current.parentId ||
+                read.projectionEdges[current.id]?.scopeId !== current.scopeId
+              : read.plainPagesOnly && current.type)
           )
             return false;
           current = this.#pages.get(current.parentId);
