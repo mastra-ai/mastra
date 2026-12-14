@@ -417,8 +417,14 @@ export class Conversation {
       if (!sender.trim() || !content.trim()) throw new Error('Sender and content are required');
       callbacks.signal?.throwIfAborted();
       const start = this.#messages.length;
-      await this.#append('human', sender, content);
       const handles = Array.from(content.matchAll(/(?:^|\s)@([a-z][a-z0-9_-]*)/gi), m => m[1]!.toLowerCase());
+      if (!handles.length) {
+        // Unaddressed messages continue with the last agent who spoke, else the first non-observer.
+        const last = this.#messages.findLast(m => m.role === 'agent' && this.#agents.has(m.sender))?.sender;
+        const fallback = last ?? this.members.find(m => this.participation(m) !== 'observe');
+        if (fallback) handles.push(fallback);
+      }
+      await this.#append('human', sender, content);
       await this.#run([...new Set(handles)], { remaining: maxTurns, ...callbacks });
       return this.#messages.slice(start);
     });

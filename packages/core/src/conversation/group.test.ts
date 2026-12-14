@@ -1,10 +1,27 @@
+import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { expect, it } from 'vitest';
 import { Agent } from '../agent';
 import { Mastra } from '../mastra';
 import { InMemoryStore } from '../storage/mock';
 
 it('restores a group without mixing its conversations or exposing it to another resource', async () => {
-  const writer = new Agent({ id: 'writer', name: 'Writer', instructions: 'Write', model: 'openai/gpt-4.1-mini' });
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: new MockLanguageModelV2({
+      doStream: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        stream: convertArrayToReadableStream([
+          { type: 'text-start', id: 'x' },
+          { type: 'text-delta', id: 'x', delta: 'ok' },
+          { type: 'text-end', id: 'x' },
+          { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+        ]),
+      }),
+    }),
+  });
   const mastra = new Mastra({ agents: { writer }, storage: new InMemoryStore({ id: 'groups' }) });
   const scope = { resourceId: 'one' };
   const group = await mastra.groups.create({

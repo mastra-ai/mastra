@@ -125,7 +125,18 @@ it('does not route mentions to removed agents after reloading a branch', async (
     id: 'scout',
     name: 'Scout',
     instructions: 'Research',
-    model: 'mastra/openai/gpt-4.1-mini',
+    model: new MockLanguageModelV2({
+      doStream: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        stream: convertArrayToReadableStream([
+          { type: 'text-start', id: 'x' },
+          { type: 'text-delta', id: 'x', delta: 'ok' },
+          { type: 'text-end', id: 'x' },
+          { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+        ]),
+      }),
+    }),
   });
   const options = { storage: new InMemoryStore(), resourceId: 'team', agents: { scout } };
   const room = await Conversation.create(options);
@@ -136,4 +147,31 @@ it('does not route mentions to removed agents after reloading a branch', async (
   expect(restored.members).toEqual([]);
   expect(await restored.send({ sender: 'abhi', content: '@scout hello' })).toHaveLength(1);
   expect((await Conversation.load({ ...options, id: room.id })).members).toEqual(['scout']);
+});
+
+it('answers unaddressed messages with the last agent who spoke, else the first non-observer', async () => {
+  const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+  const say = (text: string) =>
+    new MockLanguageModelV2({
+      doStream: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        stream: convertArrayToReadableStream([
+          { type: 'text-start', id: 'x' },
+          { type: 'text-delta', id: 'x', delta: text },
+          { type: 'text-end', id: 'x' },
+          finish,
+        ]),
+      }),
+    });
+  const writer = new Agent({ id: 'writer', name: 'Writer', instructions: 'Write', model: say('writer here') });
+  const scout = new Agent({ id: 'scout', name: 'Scout', instructions: 'Scout', model: say('scout here') });
+  const room = await Conversation.create({
+    storage: new InMemoryStore(),
+    resourceId: 'team',
+    agents: { writer, scout },
+  });
+  expect((await room.send({ sender: 'abhi', content: 'yo' })).map(m => m.sender)).toEqual(['abhi', 'writer']);
+  await room.send({ sender: 'abhi', content: '@scout hi' });
+  expect((await room.send({ sender: 'abhi', content: 'and?' })).map(m => m.sender)).toEqual(['abhi', 'scout']);
 });
