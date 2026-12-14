@@ -14,7 +14,16 @@ import { compact, hoistRepeated, object, str, toJSONSchema } from '../schema';
 
 const PUBLISH_DESCRIPTION = 'Publish the change so call_agent uses it right away. Defaults to true.';
 
-function bodySchema(schema: unknown, omit: string[]) {
+// Shrinking the stored-agent body schemas takes ~150ms each, and the catalogue is rebuilt on every MCP request.
+const bodySchemas = new Map<unknown, JSONSchema7>();
+
+function bodySchema(schema: unknown, omit: string[]): JSONSchema7 {
+  let json = bodySchemas.get(schema);
+  if (!json) bodySchemas.set(schema, (json = buildBodySchema(schema, omit)));
+  return structuredClone(json);
+}
+
+function buildBodySchema(schema: unknown, omit: string[]) {
   const json = toJSONSchema(schema) ?? { type: 'object' };
   const properties = { ...(json.properties as Record<string, any>) };
   for (const key of omit) delete properties[key];

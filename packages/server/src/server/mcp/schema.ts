@@ -9,9 +9,20 @@ export const object = (properties: Record<string, JSONSchema7>, required: string
 });
 export const str = (description: string): JSONSchema7 => ({ type: 'string', description });
 
+// The built-in MCP catalogue is rebuilt on every request, and converting a large schema (e.g. a stored agent body)
+// takes ~150ms, so conversions are cached per schema object. Callers get a copy, since they reshape the result.
+const converted = new WeakMap<object, JSONSchema7 | undefined>();
+
 /** MCP tool schemas default to JSON Schema 2020-12 (e.g. tuples are `prefixItems`, not array-valued `items`). */
 export function toJSONSchema(schema: unknown): JSONSchema7 | undefined {
   if (!schema) return undefined;
+  if (typeof schema !== 'object' && typeof schema !== 'function') return convert(schema);
+  if (!converted.has(schema)) converted.set(schema, convert(schema));
+  const json = converted.get(schema);
+  return json && structuredClone(json);
+}
+
+function convert(schema: unknown): JSONSchema7 | undefined {
   try {
     const { $schema: _dialect, ...json } = standardSchemaToJSONSchema(toStandardSchema(schema as any), {
       io: 'input',
