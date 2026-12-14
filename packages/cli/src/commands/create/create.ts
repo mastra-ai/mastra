@@ -565,7 +565,7 @@ export const create = async (args: CreateOptions): Promise<void> => {
     );
   }
 
-  postCreate({ projectName, packageManager });
+  postCreate({ projectName, packageManager, skillPath: postSetup.skillPath });
 };
 
 async function setUpGateway({
@@ -699,8 +699,20 @@ async function finishGatewaySetup({
 interface PostCreateSetupResult {
   skillsAgents: AgentResult[0][];
   skillsOutcome: 'installed' | 'failed' | 'opted_out';
+  /** Path of the installed Mastra SKILL.md, relative to the project root. */
+  skillPath?: string;
   gitOutcome: 'initialized' | 'failed' | 'opted_out' | 'parent_worktree' | 'target_worktree';
   hasFailure: boolean;
+}
+
+// `skills add` puts its main copy in .agents/skills and links agent folders to it.
+// When Claude Code is the only agent, the copy lands in .claude/skills instead.
+const MASTRA_SKILL_DIRECTORIES = ['.agents/skills/mastra', '.claude/skills/mastra'];
+
+function findInstalledSkillPath(projectPath: string): string | undefined {
+  return MASTRA_SKILL_DIRECTORIES.map(directory => `${directory}/SKILL.md`).find(skillPath =>
+    fsSync.existsSync(path.join(projectPath, skillPath)),
+  );
 }
 
 async function runPostCreateSetup({
@@ -749,6 +761,7 @@ async function runPostCreateSetup({
   return {
     skillsAgents: skillsAgents.map(([executable, _]) => executable),
     skillsOutcome,
+    skillPath: skillsOutcome === 'installed' ? findInstalledSkillPath(projectPath) : undefined,
     gitOutcome,
     hasFailure: skillsOutcome === 'failed' || gitOutcome === 'failed',
   };
@@ -785,12 +798,23 @@ function formatPostCreateSetup(result: PostCreateSetupResult): string {
   return `${skillsSummary} ${gitSummaries[result.gitOutcome]}`;
 }
 
-const postCreate = ({ projectName, packageManager }: { projectName: string; packageManager: string }) => {
+const postCreate = ({
+  projectName,
+  packageManager,
+  skillPath,
+}: {
+  projectName: string;
+  packageManager: string;
+  skillPath?: string;
+}) => {
+  const skillHint = skillPath
+    ? `\n\n   ${color.green('Coding agents:')} read ${color.cyan(`${projectName}/${skillPath}`)} before writing Mastra code.`
+    : '';
   p.outro(`
    ${color.green('To start your project:')}
 
     ${color.cyan('cd')} ${projectName}
-    ${color.cyan(`${packageManager} run dev`)}
+    ${color.cyan(`${packageManager} run dev`)}${skillHint}
   `);
 };
 
