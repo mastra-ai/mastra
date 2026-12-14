@@ -7,7 +7,7 @@ description: "Browse MiniMax (minimax.cn) model IDs, capabilities, context windo
 
 # <img src="https://models.dev/logos/minimax-cn.svg" alt="MiniMax (minimax.cn) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />MiniMax (minimax.cn)
 
-Access 9 MiniMax (minimax.cn) models through Mastra's model router. Authentication is handled automatically using the `MINIMAX_API_KEY` environment variable.
+Access 11 MiniMax (minimax.cn) models through Mastra's model router. Authentication is handled automatically using the `MINIMAX_API_KEY` environment variable.
 
 Learn more in the [MiniMax (minimax.cn) documentation](https://platform.minimax.cn/docs/guides/quickstart-preparation).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "minimax-cn/MiniMax-M2"
+  model: "minimax-cn/DeepSeek-Flash"
 });
 
 // Generate a response
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "minimax-cn/DeepSeek-Flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 393216,
+    "inputCost": 0.1498,
+    "outputCost": 0.5993
+  },
   {
     "model": "minimax-cn/MiniMax-M3",
     "imageInput": true,
@@ -73,13 +85,25 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "minimax-cn/MiniMax-M4",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 262144,
     "inputCost": 0.7491,
     "outputCost": 2.9963
+  },
+  {
+    "model": "minimax-cn/MiniMax-M4-Highspeed",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 262144,
+    "inputCost": 1.4981,
+    "outputCost": 5.9925
   }
 ]}
 />
@@ -99,7 +123,7 @@ const agent = new Agent({
   instructions: "You are a helpful assistant",
   model: {
     url: "https://api.minimax.cn/anthropic/v1",
-    id: "minimax-cn/MiniMax-M2",
+    id: "minimax-cn/DeepSeek-Flash",
     apiKey: process.env.MINIMAX_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -120,8 +144,8 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "minimax-cn/MiniMax-M4"
-      : "minimax-cn/MiniMax-M2";
+      ? "minimax-cn/MiniMax-M4-Highspeed"
+      : "minimax-cn/DeepSeek-Flash";
   }
 });
 ```

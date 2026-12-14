@@ -164,10 +164,10 @@ describe('ComposerModelSwitcher', () => {
       return screen.findByRole('button', { name: 'Model: Claude Sonnet 4.5', description: "Can't run" });
     };
 
-    it('says which key to set under the chat, and the guide shows the .env line', async () => {
+    it('says the key is missing under the chat, and the guide shows the .env line', async () => {
       await renderAnthropic();
       const notice = await screen.findByRole('status');
-      expect(notice.textContent).toContain('Set ANTHROPIC_API_KEY to use Anthropic');
+      expect(notice.textContent).toContain('No API key');
 
       fireEvent.click(within(notice).getByRole('button', { name: 'How to set it up?' }));
 
@@ -181,18 +181,17 @@ describe('ComposerModelSwitcher', () => {
       expect(within(guide).getByRole('button', { name: 'Set it up' })).toBeTruthy();
     });
 
-    it('lists the Mastra Gateway first, recommended, and its guide stops at the key', async () => {
+    it('lists the Mastra Gateway first among providers, and its guide stops at the key', async () => {
       fireEvent.click(await renderAnthropic());
-      const list = await screen.findByRole('listbox');
-      // It opens filtered to the picked model's provider; "All" heads each provider's group.
-      fireEvent.click(screen.getByRole('button', { name: 'All' }));
-      expect(within(list).getByText('Recommended')).toBeTruthy();
-      const pills = within(screen.getByRole('group', { name: 'Filter by provider' })).getAllByRole('button');
-      expect(pills[1]?.getAttribute('aria-label')).toMatch(/^Mastra Gateway/);
+      const picker = await screen.findByRole('dialog');
+      // It opens on the picked model's provider; the menu under the list switches it.
+      fireEvent.click(within(picker).getByRole('button', { name: /^Provider/ }));
+      const providers = await screen.findAllByRole('menuitem');
+      expect(providers[0]?.textContent).toMatch(/^Mastra Gateway/);
 
-      fireEvent.click(pills[1]);
-      const notice = within(screen.getByRole('dialog')).getAllByRole('status')[0];
-      expect(notice.textContent).toContain('Set MASTRA_GATEWAY_API_KEY to use the Gateway');
+      fireEvent.click(providers[0]);
+      const notice = within(picker).getByRole('status');
+      expect(notice.textContent).toContain('No API key');
       fireEvent.click(within(notice).getByRole('button', { name: 'How to set it up?' }));
 
       const guide = await screen.findByRole('dialog', { name: 'Set up Mastra Gateway' });
@@ -236,13 +235,13 @@ describe('ComposerModelSwitcher', () => {
       expect(within(guide).queryByText('ANTHROPIC_API_KEY=')).toBeNull();
     });
 
-    it('on Mastra Platform without a project to link to, the notice and the guide both stay on .env', async () => {
+    it('on Mastra Platform without a project to link to, the guide stays on .env', async () => {
       window.MASTRA_CLOUD_API_ENDPOINT = 'https://cloud.mastra.ai';
       mockProviderRequests(Promise.resolve(), missingKeyProviders);
       renderSwitcher({ provider: 'mastra', model: 'openai/gpt-5-mini' });
 
       const notice = await screen.findByRole('status');
-      expect(notice.textContent).toContain('Set MASTRA_GATEWAY_API_KEY to use the Gateway');
+      expect(notice.textContent).toContain('No API key');
       fireEvent.click(within(notice).getByRole('button', { name: 'How to set it up?' }));
 
       const guide = await screen.findByRole('dialog', { name: 'Set up Mastra Gateway' });
@@ -271,12 +270,12 @@ describe('ComposerModelSwitcher', () => {
       return screen.findByRole('dialog');
     };
 
-    it("warns in the picker that the Gateway has no credits left, linking to the gateway's add-credits page for the key's organization", async () => {
+    it("warns in the picker that the Mastra Gateway has no credits left, linking to the gateway's add-credits page for the key's organization", async () => {
       mockProviderRequests(Promise.resolve(), gatewayOutOfCreditsProviders);
 
       const picker = await openPicker();
 
-      expect(await within(picker).findByText('No Gateway credits left')).toBeTruthy();
+      expect(await within(picker).findByText('No credits left')).toBeTruthy();
       expect(within(picker).getByRole('link', { name: 'Add credits' }).getAttribute('href')).toBe(
         'https://projects.mastra.ai/add-credits/org_1',
       );
@@ -288,7 +287,7 @@ describe('ComposerModelSwitcher', () => {
       const picker = await openPicker();
 
       await within(picker).findByRole('listbox');
-      expect(within(picker).queryByText('No Gateway credits left')).toBeNull();
+      expect(within(picker).queryByText('No credits left')).toBeNull();
     });
   });
 });

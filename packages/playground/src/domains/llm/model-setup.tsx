@@ -1,5 +1,4 @@
 import type { Provider } from '@mastra/client-js';
-import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { gatewayCreditsPickerNotice } from '@mastra/playground-ui/domains/llm';
 import type { GatewayCredits, ModelPickerNotice, ModelPickerProvider } from '@mastra/playground-ui/domains/llm';
 import { useSyncExternalStore } from 'react';
@@ -40,7 +39,7 @@ export function platformUrls(orgId?: string, projectId?: string) {
 
 /**
  * Whether Studio runs on Mastra Platform with its organization and project known, so the guide can link to the
- * project's settings. The notices and the guide both follow this, so they never disagree.
+ * project's settings.
  */
 export function useOnMastraPlatform() {
   const { isMastraPlatform, mastraOrganizationId, mastraPlatformProjectId } = useMastraPlatform();
@@ -87,32 +86,18 @@ const envVarOf = (provider?: Pick<Provider, 'envVar'>) =>
 export function providerNotice(
   provider: Pick<ModelPickerProvider, 'id' | 'name' | 'connected'>,
   registry: Provider[],
-  onPlatform: boolean,
 ): ModelPickerNotice | undefined {
   if (provider.connected !== false) {
     return provider.id === GATEWAY_PROVIDER_ID ? gatewayCreditsPickerNotice(gatewayCredits(registry)) : undefined;
   }
   if (provider.id === GATEWAY_PROVIDER_ID) {
-    return {
-      message: onPlatform ? (
-        'Turn on the deploy key to use the Gateway'
-      ) : (
-        <>
-          Set <InlineCode>{GATEWAY_ENV}</InlineCode> to use the Gateway
-        </>
-      ),
-      action: <ModelSetupLink guide={{ kind: 'gateway' }} />,
-    };
+    return { message: 'No API key', action: <ModelSetupLink guide={{ kind: 'gateway' }} /> };
   }
   const registered = registry.find(entry => entry.id === provider.id);
   const envVar = envVarOf(registered);
   if (!envVar) return undefined;
   return {
-    message: (
-      <>
-        Set <InlineCode>{envVar}</InlineCode> to use {provider.name}
-      </>
-    ),
+    message: 'No API key',
     action: (
       <ModelSetupLink
         guide={{
@@ -127,19 +112,11 @@ export function providerNotice(
   };
 }
 
-/** The picker's providers with their notices, and the Mastra Gateway first, recommended. */
-export function withModelSetup(
-  providers: ModelPickerProvider[],
-  registry: Provider[],
-  onPlatform: boolean,
-): ModelPickerProvider[] {
-  const withNotices = providers.map(provider => {
-    const notice = providerNotice(provider, registry, onPlatform);
+/** The picker's providers with their notices, the Mastra Gateway named in full. */
+export function withModelSetup(providers: ModelPickerProvider[], registry: Provider[]): ModelPickerProvider[] {
+  return providers.map(provider => {
+    const notice = providerNotice(provider, registry);
     if (provider.id !== GATEWAY_PROVIDER_ID) return notice ? { ...provider, notice } : provider;
-    return { ...provider, name: 'Mastra Gateway', recommended: true, notice };
+    return { ...provider, name: 'Mastra Gateway', notice };
   });
-  return [
-    ...withNotices.filter(provider => provider.id === GATEWAY_PROVIDER_ID),
-    ...withNotices.filter(provider => provider.id !== GATEWAY_PROVIDER_ID),
-  ];
 }
