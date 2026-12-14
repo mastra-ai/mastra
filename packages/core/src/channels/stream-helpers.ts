@@ -211,7 +211,7 @@ export function extractErrorMessage(error: unknown): unknown {
  * call this after closing/flushing their active session so the error lands
  * after the streamed text. Honors a caller-supplied `formatError` to allow
  * adapters to customize the rendering; falls back to a plain `❌ Error: ...`
- * prefix otherwise.
+ * prefix otherwise. A `formatError` that returns `null` posts nothing.
  */
 export async function postStreamError(args: {
   chunk: Extract<AgentChunkType<any>, { type: 'error' }>;
@@ -246,6 +246,7 @@ export async function postStreamError(args: {
   const postable = formatError
     ? formatError(rawError instanceof Error ? rawError : new Error(display, { cause: rawError }))
     : `❌ Error: ${display}`;
+  if (postable === null) return;
   try {
     await chatThread.post(postable as Parameters<Thread['post']>[0]);
   } catch (postErr) {

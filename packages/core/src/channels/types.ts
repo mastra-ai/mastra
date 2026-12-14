@@ -63,11 +63,12 @@ export interface ChannelAdapterBaseConfig {
    * Override how errors are rendered in the chat.
    * Return a user-friendly message instead of exposing the raw error.
    * `context.requestContext` is the failed run's request context, so a host can
-   * link the message back to whatever the run belongs to.
+   * link the message back to whatever the run belongs to. Return `null` to post
+   * nothing, e.g. when the thread already shows the same error.
    *
    * @default `"❌ Error: <error.message>"`
    */
-  formatError?: (error: Error, context: ChannelErrorContext) => PostableMessage;
+  formatError?: (error: Error, context: ChannelErrorContext) => PostableMessage | null;
 
   /**
    * Dialect for the agent's final reply text.

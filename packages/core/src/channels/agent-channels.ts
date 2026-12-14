@@ -1212,7 +1212,7 @@ export class AgentChannels {
                   const errorMessage = adapterConfig?.formatError
                     ? adapterConfig.formatError(error, { requestContext: handlerContext.requestContext })
                     : `❌ Error: ${error.message}`;
-                  await thread.post(errorMessage);
+                  if (errorMessage !== null) await thread.post(errorMessage);
                 }
               } catch (err) {
                 this.log('warn', 'Failed to post error message for action', { ...actionEventContext, error: err });
@@ -1754,7 +1754,7 @@ export class AgentChannels {
       const errorMessage = adapterConfig?.formatError
         ? adapterConfig.formatError(error, { requestContext })
         : `❌ Error: ${error.message}`;
-      await chatThread.post(errorMessage);
+      if (errorMessage !== null) await chatThread.post(errorMessage);
     } catch (postErr) {
       this.log('warn', 'Failed to post error message to thread', {
         platform: chatThread.adapter.name,

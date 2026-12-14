@@ -303,4 +303,17 @@ describe('postStreamError', () => {
 
     expect(post).toHaveBeenCalledWith(JSON.stringify(frame));
   });
+
+  it('posts nothing when the formatter returns null, as for an error the thread already shows', async () => {
+    const post = vi.fn(async () => undefined);
+
+    await postStreamError({
+      chunk: { type: 'error', runId: 'r', from: ChunkFrom.AGENT, payload: { error: new Error('out of credits') } },
+      chatThread: { post },
+      platform: 'slack',
+      formatError: () => null,
+    });
+
+    expect(post).not.toHaveBeenCalled();
+  });
 });
