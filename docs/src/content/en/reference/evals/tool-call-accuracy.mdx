@@ -354,7 +354,7 @@ The LLM-based scorer provides:
 ```typescript oxfmt:false
 // Basic configuration
 const basicLLMScorer = createLLMScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   availableTools: [
     createTool({ id: 'tool1', description: 'Description 1' }),
     createTool({ id: 'tool2', description: 'Description 2' })
@@ -363,7 +363,7 @@ const basicLLMScorer = createLLMScorer({
 
 // With different model
 const customModelScorer = createLLMScorer({
-  model: '__GATEWAY_OPENAI_MODEL_BASE__', // More powerful model for complex evaluations
+  model: '__ROUTER_OPENAI_MODEL__', // More powerful model for complex evaluations
   availableTools: [...]
 });
 ```
@@ -397,7 +397,7 @@ import { createTool } from '@mastra/core/tools'
 import { createToolCallAccuracyScorerLLM } from '@mastra/evals/scorers/prebuilt'
 
 const llmScorer = createToolCallAccuracyScorerLLM({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   availableTools: [
     createTool({
       id: 'weather-tool',
@@ -531,7 +531,7 @@ const codeScorer = createCodeScorer({
 })
 
 const llmScorer = createLLMScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   availableTools: [
     createTool({ id: 'weather-tool', description: 'Get weather information' }),
     createTool({ id: 'search-tool', description: 'Search the web' }),

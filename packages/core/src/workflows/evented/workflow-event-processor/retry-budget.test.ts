@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { createStep, createWorkflow } from '..';
+import { InMemoryServerCache } from '../../../cache/inmemory';
+import { CachingPubSub } from '../../../events/caching-pubsub';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
@@ -53,7 +55,7 @@ class AlwaysThrowsProcessor extends WorkflowEventProcessor {
 }
 
 describe('WorkflowEventProcessor retry budget (Sig D)', () => {
-  it('caps retries at MAX_DELIVERY_ATTEMPTS and publishes workflow.fail (event with id)', async () => {
+  it('caps retries at the default budget and publishes workflow.fail (event with id)', async () => {
     const pubsub = new EventEmitterPubSub();
     const mastra = new Mastra({
       logger: false,
@@ -463,6 +465,98 @@ describe('WorkflowEventProcessor retry budget (Sig D)', () => {
     // Counter should be 1 again, NOT 3 — i.e. retry:true, not terminal.
     expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
 
+    await mastra.shutdown();
+  });
+});
+
+class CappedPubSub extends EventEmitterPubSub {
+  constructor(private readonly cap: number | undefined) {
+    super();
+  }
+  override get maxDeliveryAttempts(): number | undefined {
+    return this.cap;
+  }
+}
+
+describe("WorkflowEventProcessor retry budget follows the transport's maxDeliveryAttempts", () => {
+  async function deliveriesUntilTerminal(cap: number | undefined) {
+    const pubsub = new CappedPubSub(cap);
+    const mastra = new Mastra({
+      logger: false,
+      storage: new MockStore(),
+      workflows: { wf: makeWorkflow('wf') } as any,
+      pubsub,
+    });
+    const failEvents: Event[] = [];
+    await pubsub.subscribe('workflows', async event => {
+      if (event.type === 'workflow.fail') failEvents.push(event);
+    });
+
+    const processor = new AlwaysThrowsProcessor({ mastra });
+    const event = makeStartEvent('wf', `run-cap-${String(cap)}`, `event-cap-${String(cap)}`);
+    const results = [];
+    for (let i = 0; i < 10; i++) {
+      const result = await processor.handle(event);
+      results.push(result);
+      if (!('retry' in result) || !result.retry) break;
+    }
+    await pubsub.flush();
+    await mastra.shutdown();
+    return { results, failEvents, dispatchCalls: processor.dispatchCalls };
+  }
+
+  it.each([
+    [5, 5],
+    [1, 1],
+    [2, 2],
+    [2.7, 2],
+  ])('fails the run on delivery %s of a transport capped at that value', async (cap, expected) => {
+    const { results, failEvents, dispatchCalls } = await deliveriesUntilTerminal(cap);
+    expect(results).toHaveLength(expected);
+    expect(results.slice(0, -1).every(r => r.ok === false && 'retry' in r && r.retry)).toBe(true);
+    expect(results.at(-1)).toEqual({ ok: false, retry: false });
+    expect(dispatchCalls).toBe(expected);
+    expect(failEvents).toHaveLength(1);
+  });
+
+  it.each([undefined, Infinity, 0, NaN, -1])('falls back to 3 deliveries when the transport reports %s', async cap => {
+    const { results, failEvents } = await deliveriesUntilTerminal(cap);
+    expect(results).toHaveLength(3);
+    expect(results.at(-1)).toEqual({ ok: false, retry: false });
+    expect(failEvents).toHaveLength(1);
+  });
+
+  it('reads the cap through a CachingPubSub wrapper', async () => {
+    const inner = new CappedPubSub(5);
+    const mastra = new Mastra({
+      logger: false,
+      storage: new MockStore(),
+      workflows: { wf: makeWorkflow('wf') } as any,
+      pubsub: new CachingPubSub(inner, new InMemoryServerCache()),
+    });
+    const processor = new AlwaysThrowsProcessor({ mastra });
+    const event = makeStartEvent('wf', 'run-cap-wrapped', 'event-cap-wrapped');
+    for (let i = 0; i < 4; i++) {
+      expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
+    }
+    expect(await processor.handle(event)).toEqual({ ok: false, retry: false });
+    await mastra.shutdown();
+  });
+
+  it('keeps dispatching a delivery another consumer counted when it is still under the cap', async () => {
+    const pubsub = new CappedPubSub(5);
+    const mastra = new Mastra({
+      logger: false,
+      storage: new MockStore(),
+      workflows: { wf: makeWorkflow('wf') } as any,
+      pubsub,
+    });
+    const processor = new AlwaysThrowsProcessor({ mastra });
+    const event = { ...makeStartEvent('wf', 'run-cap-other', 'event-cap-other'), deliveryAttempt: 4 };
+
+    expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
+    expect(processor.dispatchCalls).toBe(1);
+    expect(await processor.handle({ ...event, deliveryAttempt: 5 })).toEqual({ ok: false, retry: false });
     await mastra.shutdown();
   });
 });

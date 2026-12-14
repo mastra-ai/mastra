@@ -100,7 +100,7 @@ export const memoryAgent = new Agent({
   id: 'memory-agent',
   name: 'Memory Agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     vector: new OracleVector({
       id: 'oracle-vector',
@@ -108,7 +108,7 @@ export const memoryAgent = new Agent({
       password: process.env.ORACLE_DATABASE_PASSWORD!,
       connectString: process.env.ORACLE_DATABASE_CONNECT_STRING!,
     }),
-    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    embedder: new ModelRouterEmbeddingModel('__ROUTER_OPENAI_EMBEDDING_MODEL__'),
     options: {
       semanticRecall: true,
     },
@@ -140,7 +140,7 @@ export const oracleAgent = new Agent({
   id: 'oracle-agent',
   name: 'Oracle Agent',
   instructions: 'You are an assistant with OracleDB-backed memory and semantic recall.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     storage,
     vector,
@@ -587,7 +587,7 @@ const vectorQueryTool = createVectorQueryTool({
 export const ragAgent = new Agent({
   id: 'oracle-rag-agent',
   name: 'Oracle RAG Agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: `
 Use the retrieval tool when you need source context.
 Available metadata fields: resource_id, thread_id, source, category, tags.

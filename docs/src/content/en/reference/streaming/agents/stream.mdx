@@ -1179,7 +1179,7 @@ await agent.stream('message for agent', {
       sentiment: z.enum(['positive', 'negative', 'neutral']),
       confidence: z.number(),
     }),
-    model: '__GATEWAY_OPENAI_MODEL__',
+    model: '__ROUTER_OPENAI_MODEL__',
     errorStrategy: 'warn',
   },
   // Output processors for streaming response validation

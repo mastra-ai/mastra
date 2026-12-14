@@ -2,7 +2,7 @@ import { isSameDay } from 'date-fns';
 import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
-import { BoardStageIcon, stageColorClass } from '../board/board-icons';
+import { PhaseIcon, phasePaint } from '../board/board-icons';
 import { movesGraph } from './moves-graph-model';
 import type { MovesGraphEntry, MovesGraphLabels, MovesGraphPhase } from './moves-graph-model';
 import { MovesGraphTooltip } from './moves-graph-tooltip';
@@ -10,6 +10,7 @@ import { elapsedLabel } from './session-layout';
 import { Hypnogram, HypnogramAxis, HypnogramLaneLabels, HypnogramPlot } from '@/ds/components/Hypnogram';
 import type { HypnogramSegment } from '@/ds/components/Hypnogram';
 import { Txt } from '@/ds/components/Txt';
+import { iconTones } from '@/ds/icons/icon-tones';
 import { cn } from '@/lib/utils';
 import { formatClock, formatDate } from '@/utils/date-format';
 
@@ -48,7 +49,7 @@ export function MovesGraph({
   const { lanes, stays, ticks, timeAt } = movesGraph(history, phases, now);
   const describe = (stage: string) => {
     const phase = phases.find(candidate => candidate.id === stage);
-    return { name: phase?.name ?? stage, kind: phase?.kind };
+    return { name: phase?.name ?? stage, kind: phase?.kind, icon: phase?.icon };
   };
   const points = stays.map((stay, index) => {
     const current = !stay.entry.exitedAt;
@@ -84,17 +85,21 @@ export function MovesGraph({
     setStepped(to);
   };
 
-  const segments: HypnogramSegment[] = points.map(point => ({
-    id: String(point.index),
-    lane: point.entry.stage,
-    start: point.start,
-    end: point.start + point.width,
-    className: stageColorClass(point.entry.stage, point.kind),
-    fill: point.working ? 'solid' : 'hatched',
-    shape: point.ended ? 'point' : 'bar',
-    marker: point.current && !point.ended ? (point.working ? 'pulse' : 'open') : undefined,
-    broken: point.folded,
-  }));
+  const segments: HypnogramSegment[] = points.map(point => {
+    const paint = phasePaint(point);
+    return {
+      id: String(point.index),
+      lane: point.entry.stage,
+      start: point.start,
+      end: point.start + point.width,
+      className: iconTones[paint.tone],
+      style: paint.style,
+      fill: point.working ? 'solid' : 'hatched',
+      shape: point.ended ? 'point' : 'bar',
+      marker: point.current && !point.ended ? (point.working ? 'pulse' : 'open') : undefined,
+      broken: point.folded,
+    };
+  });
 
   return (
     <div className="flex flex-col gap-1">
@@ -106,7 +111,7 @@ export function MovesGraph({
       >
         <HypnogramLaneLabels>
           {({ id }) => {
-            const { name, kind } = describe(id);
+            const { name, kind, icon } = describe(id);
             return (
               <span
                 className={cn(
@@ -114,7 +119,7 @@ export function MovesGraph({
                   shown && shown.entry.stage !== id && 'opacity-60',
                 )}
               >
-                <BoardStageIcon stage={id} kind={kind} decorative />
+                <PhaseIcon kind={kind} icon={icon} decorative />
                 <Txt as="span" variant="caption" tone="muted" truncate className="max-w-24">
                   {name}
                 </Txt>
@@ -147,8 +152,8 @@ export function MovesGraph({
             return (
               <MovesGraphTooltip
                 clock={clock}
-                stage={point.entry.stage}
                 kind={point.kind}
+                icon={point.icon}
                 name={point.name}
                 lasted={point.lasted}
                 status={point.status}

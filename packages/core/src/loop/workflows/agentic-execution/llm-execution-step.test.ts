@@ -727,7 +727,7 @@ describe('createLLMExecutionStep gateway provider tools', () => {
           model: {
             specificationVersion: 'v2' as const,
             provider: 'mock-provider',
-            modelId: MODEL_TOKENS.__GATEWAY_OPENAI_MODEL_BASE__,
+            modelId: MODEL_TOKENS.__ROUTER_OPENAI_MODEL__,
             supportedUrls: {},
             doGenerate: vi.fn(),
             doStream: vi.fn(async () => ({

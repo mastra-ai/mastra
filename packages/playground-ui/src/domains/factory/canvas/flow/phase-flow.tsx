@@ -54,7 +54,6 @@ export interface PhaseFlowModel {
 }
 
 interface PhaseFlowProps {
-  boardId: string;
   model: PhaseFlowModel;
   totals: ReadonlyMap<string, number>;
   /** The phase whose panel is open: its "+ Rule" stays shown. */
@@ -117,7 +116,6 @@ function rowLink(previous: FlowPhase | undefined, linked: boolean): RowLink {
  * it follows.
  */
 export function PhaseFlow({
-  boardId,
   model,
   totals,
   selectedPhase,
@@ -202,7 +200,6 @@ export function PhaseFlow({
                   <div data-inlet-card="" className="relative">
                     {(previous || linked) && <Port className={cn(CARD_PORT, '-top-1.25', !previous && 'sm:hidden')} />}
                     <PhaseNode
-                      boardId={boardId}
                       phase={phase}
                       phases={phases}
                       next={row.next}
@@ -259,7 +256,6 @@ export function PhaseFlow({
                   <div className="flex gap-4">
                     <span className={cn(RULES_SIDE, 'max-sm:hidden')} />
                     <NewPhaseCard
-                      boardId={boardId}
                       takenKeys={phases.map(candidate => candidate.key)}
                       linked={next !== undefined}
                       keyFromName={edit.keyFromName}

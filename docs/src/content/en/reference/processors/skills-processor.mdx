@@ -137,7 +137,7 @@ const agent = new Agent({
   id: 'skill-agent',
   name: 'skill-agent',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   workspace,
   inputProcessors: [new SkillsProcessor({ injectCatalog: false })],
 })

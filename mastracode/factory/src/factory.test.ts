@@ -46,6 +46,7 @@ import type { VersionControl } from './capabilities/version-control.js';
 import { MastraFactory } from './factory.js';
 import type { FactoryIntegration, IntegrationContext } from './integrations/base.js';
 import type * as platformGithubModule from './integrations/platform/github/integration.js';
+import { postedRunErrorReset } from './integrations/posted-run-error.js';
 import { migrateFactoryStorage } from './migrations/index.js';
 import type * as migrationsModule from './migrations/index.js';
 import { FACTORY_MIGRATIONS } from './migrations/registry.js';
@@ -683,9 +684,10 @@ describe('MastraFactory.prepare', () => {
     const input = await inputProcessors({ requestContext: new RequestContext() });
     expect(input.slice(0, 3)).toEqual([first, second, expect.any(FactoryEnvironmentStateProcessor)]);
     const output = config.outputProcessors as unknown[];
-    expect(output).toHaveLength(2);
+    expect(output).toHaveLength(3);
     expect(output[0]).toBe(out);
     expect(output[1]).toBeInstanceOf(FactoryReplyCredentialProcessor);
+    expect(output[2]).toBe(postedRunErrorReset);
   });
 
   it('still loads the saved memory settings when work items are unavailable', async () => {

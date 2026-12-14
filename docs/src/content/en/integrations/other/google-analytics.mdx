@@ -40,7 +40,7 @@ export const googleAnalyticsAgent = new Agent({
   name: 'Google Analytics agent',
   instructions:
     'You help people run standard, pivot, realtime, and batch reports, read report metadata, and manage properties, data streams, and conversion events in Google Analytics.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['google-analytics'] }),
 })
 ```
