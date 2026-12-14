@@ -163,15 +163,15 @@ export class ScoresInMemory extends ScoresStorage {
   }
 
   async listScoresBySpan(input: ListScoresBySpanInput): Promise<ListScoresResponse> {
-    return this.listTraceScores(input);
+    return this.listScoresByTraceAndSpan(input);
   }
 
   async listScoresByTrace(input: ListScoresByTraceInput): Promise<ListScoresResponse> {
-    return this.listTraceScores(input);
+    return this.listScoresByTraceAndSpan(input);
   }
 
   /** A trace's scores, or one span's when `spanId` is given: newest first, a page at a time. */
-  private listTraceScores({
+  private listScoresByTraceAndSpan({
     traceId,
     spanId,
     pagination,
