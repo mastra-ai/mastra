@@ -84,6 +84,8 @@ const LIVE_KEY_COLUMN = `VARCHAR(768) ${BIN} AS (IF(deletedAt IS NULL AND \`key\
 
 const MISSING_PAGE_INDEX = `SELECT 1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'mastra_knowledge_pages' AND index_name = ?)`;
 
+export const pageRecordProbe = `SELECT 1 FROM ${T.pages} WHERE pageRecord IS NOT NULL LIMIT 1`;
+
 /** Upgrades for Knowledge databases created by an earlier alpha build; `needed` returns a row when `apply` must run. */
 export const KNOWLEDGE_PAGE_UPGRADES: ReadonlyArray<{ needed: string; args: string[]; apply: string[] }> = [
   {
@@ -118,6 +120,11 @@ export const KNOWLEDGE_PAGE_UPGRADES: ReadonlyArray<{ needed: string; args: stri
     needed: `SELECT 1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'mastra_knowledge_pages' AND column_name = 'pageRecord')`,
     args: [],
     apply: ['ALTER TABLE `mastra_knowledge_pages` ADD COLUMN pageRecord LONGTEXT NULL'],
+  },
+  {
+    needed: MISSING_PAGE_INDEX,
+    args: ['idx_kpages_record'],
+    apply: ['ALTER TABLE `mastra_knowledge_pages` ADD KEY idx_kpages_record (pageRecord(1))'],
   },
   {
     needed: MISSING_PAGE_INDEX,
@@ -175,6 +182,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     UNIQUE KEY idx_kpages_live_key (liveKey),
     KEY idx_kpages_scope (scopeId),
     KEY idx_kpages_parent (parentId, position, id),
+    KEY idx_kpages_record (pageRecord(1)),
     KEY idx_kpages_path (path(255)),
     KEY idx_kpages_declaration_parent (declaration, parentId),
     KEY idx_kpages_canonical (canonicalName(255))
@@ -764,9 +772,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   // Pages
 
   async hasPageRecords() {
-    return (
-      (await this.#query(this.#read, `SELECT 1 FROM ${T.pages} WHERE pageRecord IS NOT NULL LIMIT 1`, [])).length > 0
-    );
+    return (await this.#query(this.#read, pageRecordProbe, [])).length > 0;
   }
 
   async getPage(input: { id: string; read: KnowledgeReadScope }): Promise<KnowledgePage | null> {

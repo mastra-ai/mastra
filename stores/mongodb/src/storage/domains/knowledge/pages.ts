@@ -64,6 +64,8 @@ const DEFAULT_LIST_LIMIT = 50;
 const MONGO_DUPLICATE_KEY = 11000;
 const DEFAULT_LINK_LIMIT = 1_000;
 
+export const pageRecordProbe = { pageRecord: { $exists: true } };
+
 export const MONGO_KNOWLEDGE_PAGES_COLLECTIONS = {
   pages: 'mastra_knowledge_pages',
   notes: 'mastra_knowledge_notes',
@@ -308,6 +310,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     await Promise.all([
       routes.createIndex({ id: 1 }, { unique: true }),
       pages.createIndex({ id: 1 }, { unique: true }),
+      pages.createIndex({ isScope: 1 }, { name: 'idx_kpages_record', partialFilterExpression: pageRecordProbe }),
       pages.createIndex({ address: 1 }, { unique: true, partialFilterExpression: { isScope: true } }),
       pages.createIndex(
         { activeKey: 1 },
@@ -825,7 +828,9 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   // Pages ----------------------------------------------------------------------------------------
 
   async hasPageRecords() {
-    return !!(await (await this.#c('pages')).findOne({ pageRecord: { $exists: true } }, { projection: { _id: 1 } }));
+    return !!(await (
+      await this.#c('pages')
+    ).findOne(pageRecordProbe, { hint: 'idx_kpages_record', projection: { _id: 1 } }));
   }
 
   async getPage(input: { id: string; read: KnowledgeReadScope }): Promise<KnowledgePage | null> {

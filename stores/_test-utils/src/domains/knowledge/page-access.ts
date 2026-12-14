@@ -4,7 +4,28 @@ import type { KnowledgeStorage } from '@mastra/core/storage';
 import { noopObserve } from '@mastra/core/tools';
 import { expect, it } from 'vitest';
 
-export function createKnowledgePageAccessTests(createStore: () => KnowledgeStorage | Promise<KnowledgeStorage>) {
+export function createKnowledgePageAccessTests(
+  createStore: () => KnowledgeStorage | Promise<KnowledgeStorage>,
+  explain: () => Promise<string>,
+) {
+  it('avoids a plain row scan when checking for page records', async () => {
+    const store = await createStore();
+    await store.init();
+    await store.dangerouslyClearAll();
+    const storage = new MastraCompositeStore({ id: 'plans', domains: { knowledge: store } });
+    const kb = new Knowledge({ storage, scopes: knowledgeMemoryScopes() });
+    const plans = [];
+    let n = 0;
+    for (const size of [64, 256]) {
+      while (n < size) {
+        const path = `plain-${++n}`;
+        await kb.upsertPage({ scope: 'resource:other', path, name: path, body: 'x'.repeat(1500) });
+      }
+      plans.push(await explain());
+    }
+    for (const plan of plans) expect.soft(plan).toContain('idx_kpages_record');
+  });
+
   it('invalidates a plain read when the first page record is created', async () => {
     const store = await createStore();
     await store.init();

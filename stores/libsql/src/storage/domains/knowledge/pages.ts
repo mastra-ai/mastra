@@ -92,6 +92,8 @@ export const KNOWLEDGE_PAGE_TABLES = {
 
 const T = KNOWLEDGE_PAGE_TABLES;
 
+export const pageRecordProbe = `SELECT 1 FROM "${T.pages}" WHERE pageRecord IS NOT NULL LIMIT 1`;
+
 function pinsTableDDL(name: string): string {
   return `CREATE TABLE IF NOT EXISTS "${name}" (
     id TEXT PRIMARY KEY,
@@ -150,6 +152,7 @@ export async function upgradeKnowledgePageTimes(tx: PageExecutor): Promise<void>
   const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.pages}')`);
   if (!columns.rows.some(row => String(row.name) === 'pageRecord'))
     await tx.execute(`ALTER TABLE "${T.pages}" ADD COLUMN pageRecord TEXT`);
+  await tx.execute(`CREATE INDEX IF NOT EXISTS idx_kpages_record ON "${T.pages}" (id) WHERE pageRecord IS NOT NULL`);
   if (!columns.rows.some(row => String(row.name) === 'occurredAt')) {
     await tx.execute(`ALTER TABLE "${T.pages}" ADD COLUMN occurredAt TEXT`);
   }
@@ -943,9 +946,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   // Pages
 
   async hasPageRecords() {
-    return (
-      (await this.#query(this.#read, `SELECT 1 FROM "${T.pages}" WHERE pageRecord IS NOT NULL LIMIT 1`, [])).length > 0
-    );
+    return (await this.#query(this.#read, pageRecordProbe, [])).length > 0;
   }
 
   async getPage(input: { id: string; read: KnowledgeReadScope }): Promise<KnowledgePage | null> {

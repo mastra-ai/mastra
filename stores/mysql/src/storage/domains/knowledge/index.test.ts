@@ -10,6 +10,7 @@ import { createPool } from 'mysql2/promise';
 import { afterAll, expect, vi } from 'vitest';
 
 import { StoreOperationsMySQL } from '../operations';
+import { pageRecordProbe } from './pages';
 import { KnowledgeMySQL } from '.';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -27,11 +28,14 @@ const operations = new StoreOperationsMySQL({ pool, database });
 const createStore = () => new KnowledgeMySQL({ pool, operations });
 afterAll(() => pool.end());
 
-createKnowledgePageAccessTests(async () => {
-  const store = createStore();
-  await store.dangerouslyReset();
-  return store;
-});
+createKnowledgePageAccessTests(
+  async () => {
+    const store = createStore();
+    await store.dangerouslyReset();
+    return store;
+  },
+  async () => JSON.stringify((await pool.query(`EXPLAIN ANALYZE ${pageRecordProbe}`))[0]),
+);
 createKnowledgeTypedPageTests(async () => {
   const store = createStore();
   await store.dangerouslyReset();

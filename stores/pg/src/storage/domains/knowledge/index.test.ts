@@ -30,7 +30,7 @@ import { PoolAdapter } from '../../client';
 import type { DbClient } from '../../db';
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
-
+import { pageRecordProbe } from './pages';
 import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from '.';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -290,7 +290,14 @@ beforeAll(async () => {
   await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_contract_test');
 });
 
-createKnowledgePageAccessTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
+createKnowledgePageAccessTests(
+  () => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }),
+  async () => {
+    const table = 'knowledge_contract_test.mastra_knowledge_pages';
+    await pool.query(`ANALYZE ${table}`);
+    return JSON.stringify((await pool.query(`EXPLAIN ANALYZE ${pageRecordProbe(table)}`)).rows);
+  },
+);
 createKnowledgeTypedPageTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHostWriteTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));

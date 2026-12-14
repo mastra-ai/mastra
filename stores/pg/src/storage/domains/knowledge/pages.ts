@@ -62,6 +62,8 @@ import type { DbClient, TxClient } from '../../client';
 
 const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 
+export const pageRecordProbe = (table: string) => `SELECT 1 FROM ${table} WHERE "pageRecord" IS NOT NULL LIMIT 1`;
+
 /** Core's bound checks, loaded lazily by the adapter so an old core fails with a clear message. */
 export interface PgKnowledgePagesBounds {
   assertKnowledgePageDescriptionWithinBound(description: string | undefined): void;
@@ -192,6 +194,7 @@ export function pgKnowledgePagesDDL(schemaName?: string): string[] {
     `ALTER TABLE ${q(t.pins)} ADD COLUMN IF NOT EXISTS "kind" text NOT NULL DEFAULT 'page'`,
     // Page times arrived after schema 4 shipped: additive, idempotent; older pages have none.
     `ALTER TABLE ${q(t.pages)} ADD COLUMN IF NOT EXISTS "pageRecord" text`,
+    index('idx_kpages_record', t.pages, '"id"', '"pageRecord" IS NOT NULL'),
     `ALTER TABLE ${q(t.pages)} ADD COLUMN IF NOT EXISTS "occurredAt" timestamptz`,
     `ALTER TABLE ${q(t.pins)} ADD COLUMN IF NOT EXISTS "depth" integer`,
     `ALTER TABLE ${q(t.pins)} DROP CONSTRAINT IF EXISTS "${t.pins}_pageId_key"`,
@@ -1188,10 +1191,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async hasPageRecords() {
-    return (
-      (await this.#rows(this.#client, `SELECT 1 FROM ${this.#pages} WHERE "pageRecord" IS NOT NULL LIMIT 1`, []))
-        .length > 0
-    );
+    return (await this.#rows(this.#client, pageRecordProbe(this.#pages), [])).length > 0;
   }
 
   async getPage(input: { id: string; read: KnowledgeReadScope }): Promise<KnowledgePage | null> {

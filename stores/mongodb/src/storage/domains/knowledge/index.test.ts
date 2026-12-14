@@ -8,6 +8,7 @@ import {
 import { MongoClient } from 'mongodb';
 import { afterAll, vi } from 'vitest';
 
+import { pageRecordProbe } from './pages';
 import { KnowledgeMongoDB } from '.';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -17,7 +18,21 @@ const uri =
   process.env.MONGODB_RS_URL ||
   'mongodb://mongodb:mongodb@localhost:27018/?authSource=admin&directConnection=true&serverSelectionTimeoutMS=2000';
 
-createKnowledgePageAccessTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
+createKnowledgePageAccessTests(
+  () => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }),
+  async () =>
+    JSON.stringify(
+      (
+        await client
+          .db('knowledge_contract_test')
+          .collection('mastra_knowledge_pages')
+          .find(pageRecordProbe)
+          .hint('idx_kpages_record')
+          .limit(1)
+          .explain('executionStats')
+      ).executionStats,
+    ),
+);
 createKnowledgeTypedPageTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
 createKnowledgeKeepApartTests(() => new KnowledgeMongoDB({ uri, dbName: 'knowledge_contract_test' }));
