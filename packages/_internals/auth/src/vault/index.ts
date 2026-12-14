@@ -9,7 +9,7 @@ export type {
   VaultSandboxBinding,
   VaultSandboxConfig,
 } from './sandbox';
-export { Vault, VAULT_TOKEN_HEADER, DEFAULT_VAULT_MAX_BODY_BYTES } from './vault';
+export { Vault, VAULT_TOKEN_HEADER, DEFAULT_VAULT_MAX_BODY_BYTES, contentLengthExceeds } from './vault';
 export type { VaultOptions } from './vault';
 export { InMemoryVaultStore, hostMatches } from './in-memory-store';
 export { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';

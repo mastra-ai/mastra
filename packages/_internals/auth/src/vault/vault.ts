@@ -30,18 +30,49 @@ const REFRESH_MARGIN_MS = 60_000;
 /** Largest request body the proxy will buffer or forward. Larger bodies return HTTP 413. */
 export const DEFAULT_VAULT_MAX_BODY_BYTES = 1_048_576;
 
-function declaredBodyLength(request: Request): number | undefined {
-  const raw = request.headers.get('content-length');
-  if (raw == null || raw === '') return undefined;
-  if (!/^\d+$/.test(raw)) return Number.POSITIVE_INFINITY;
-  const value = Number(raw);
-  return Number.isSafeInteger(value) ? value : Number.POSITIVE_INFINITY;
+/** Shared by `Vault.fetch` and the proxy route. Invalid lengths count as over the limit; a missing header does not. */
+export function contentLengthExceeds(header: string | null, maxBytes: number): boolean {
+  if (header == null || header === '') return false;
+  if (!/^\d+$/.test(header)) return true;
+  const value = Number(header);
+  return !Number.isSafeInteger(value) || value > maxBytes;
+}
+
+function isBodyTooLarge(error: unknown): boolean {
+  return error instanceof Error && (error.message === 'body_too_large' || isBodyTooLarge(error.cause));
+}
+
+function capStream(stream: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
+  const reader = stream.getReader();
+  let total = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          return;
+        }
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          controller.error(new Error('body_too_large'));
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
 }
 
 /** Read at most `maxBytes`. Throws before allocating when `Content-Length` already exceeds the cap. */
 async function readCappedBody(request: Request, maxBytes: number): Promise<ArrayBuffer> {
-  const declared = declaredBodyLength(request);
-  if (declared != null && declared > maxBytes) {
+  if (contentLengthExceeds(request.headers.get('content-length'), maxBytes)) {
     throw new Error('body_too_large');
   }
   const reader = request.body!.getReader();
@@ -81,7 +112,10 @@ export interface VaultOptions {
   allowInsecureHttp?: boolean;
   onAudit?: (record: VaultAuditRecord) => void;
   fetch?: typeof fetch;
-  /** Max request body accepted by `fetch`. Defaults to 1 MiB. Larger bodies return HTTP 413. */
+  /**
+   * Max request body accepted by `fetch` and the proxy route. Defaults to 1 MiB.
+   * Declared or counted bodies over the limit return HTTP 413 before they are forwarded.
+   */
   maxBodyBytes?: number;
   /** Token payload field carrying the session id. Defaults to `sid`; set it to keep an existing issuer's tokens valid. */
   tokenClaim?: string;
@@ -125,6 +159,11 @@ export class Vault extends MastraBase {
     if (this.#sources.size !== opts.sources?.length && opts.sources)
       throw new Error('Duplicate Vault credential source id');
     this.#fetch = opts.fetch ?? globalThis.fetch;
+  }
+
+  /** Body limit used by `fetch` and `vaultProxyRoutes`. */
+  get maxBodyBytes(): number {
+    return this.#opts.maxBodyBytes ?? DEFAULT_VAULT_MAX_BODY_BYTES;
   }
 
   /** Store a session and return the token to hand to the run or sandbox. */
@@ -267,10 +306,9 @@ export class Vault extends MastraBase {
         ...extra,
       });
 
-    const maxBodyBytes = this.#opts.maxBodyBytes ?? DEFAULT_VAULT_MAX_BODY_BYTES;
+    const maxBodyBytes = this.maxBodyBytes;
     // Read the header only. Touching `request.body` starts the stream.
-    const declaredLength = declaredBodyLength(request);
-    if (declaredLength != null && declaredLength > maxBodyBytes) {
+    if (contentLengthExceeds(request.headers.get('content-length'), maxBodyBytes)) {
       await audit(413, {});
       return Response.json({ error: 'Request body too large' }, { status: 413 });
     }
@@ -281,22 +319,21 @@ export class Vault extends MastraBase {
       return Response.json({ error: `vault: ${decision.rejection}` }, { status: decision.status });
     }
 
-    // Source grants may replay the body once after a 401. Everything else streams, so a static
-    // grant never buffers the request.
+    // Source grants buffer so a 401 can replay once. Static grants stream when Content-Length is
+    // already within the cap, and still abort if the stream exceeds it. An undeclared length is
+    // counted before forward so it cannot bypass the cap.
+    const declaredLength = request.headers.get('content-length');
+    const canStream = decision.grant.credential.type !== 'source' && declaredLength != null && declaredLength !== '';
     let body: ArrayBuffer | ReadableStream<Uint8Array> | undefined;
     if (request.body) {
-      if (decision.grant.credential.type === 'source') {
-        try {
-          body = await readCappedBody(request, maxBodyBytes);
-        } catch (error) {
-          if (error instanceof Error && error.message === 'body_too_large') {
-            await audit(413, { sessionId: decision.session.sessionId, grantId: decision.grant.id });
-            return Response.json({ error: 'Request body too large' }, { status: 413 });
-          }
-          throw error;
+      try {
+        body = canStream ? capStream(request.body, maxBodyBytes) : await readCappedBody(request, maxBodyBytes);
+      } catch (error) {
+        if (isBodyTooLarge(error)) {
+          await audit(413, { sessionId: decision.session.sessionId, grantId: decision.grant.id });
+          return Response.json({ error: 'Request body too large' }, { status: 413 });
         }
-      } else {
-        body = request.body;
+        throw error;
       }
     }
     const send = (headers: Record<string, string>) => {
@@ -332,6 +369,10 @@ export class Vault extends MastraBase {
       try {
         response = await send(approved.headers);
       } catch (error) {
+        if (isBodyTooLarge(error)) {
+          await audit(413, fields);
+          return Response.json({ error: 'Request body too large' }, { status: 413 });
+        }
         await audit(502, fields);
         throw error;
       }
