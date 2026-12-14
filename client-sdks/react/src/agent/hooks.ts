@@ -1,6 +1,7 @@
 import { v4 as uuid } from '@lukeed/uuid';
 import { MastraClient } from '@mastra/client-js';
 import type { SendAgentSignalParams } from '@mastra/client-js';
+import type { PromptSuggestion } from '@mastra/core/agent';
 import type { AIV5Type, MastraDBMessage, MastraToolInvocationPart } from '@mastra/core/agent/message-list';
 import { AIV5Adapter } from '@mastra/core/agent/message-list';
 import type { CoreUserMessage } from '@mastra/core/llm';
@@ -25,6 +26,7 @@ import {
 } from './extract-tasks';
 import { extractRunIdFromMessages } from './extractRunIdFromMessages';
 import { mergeHistoryIntoConversation, mergeReconnectHistory } from './merge-history';
+import { readPushedPromptSuggestion, shownPromptSuggestion } from './prompt-suggestion';
 import { convertSignalDataToBase64String } from './signal-data';
 import type { ClientToolsInput, ClientToolsResolver, ModelSettings } from './types';
 import { createUserMessage } from './user-message';
@@ -232,6 +234,8 @@ export interface MastraChatProps {
    * so a host can name the thread before it exists.
    */
   newThread?: boolean;
+  /** The suggestion saved on the thread (`thread.metadata.mastra.promptSuggestion`), shown on load. */
+  initialPromptSuggestion?: PromptSuggestion;
 }
 
 interface SharedArgs {
@@ -438,6 +442,7 @@ export const useChat = ({
   streamPath,
   withInitialHistory,
   newThread,
+  initialPromptSuggestion,
 }: MastraChatProps) => {
   const threadSignalsDisabled = enableThreadSignals === false;
   const _currentRunId = useRef<string | undefined>(undefined);
@@ -485,6 +490,11 @@ export const useChat = ({
 
   const baseClient = useMastraClient();
   const [isRunning, setIsRunning] = useState(false);
+  // The latest word on a thread's suggestion: one pushed on its subscription, or none once a run started.
+  // Until then the thread shows the suggestion it was loaded with.
+  const [threadSuggestion, setThreadSuggestion] = useState<
+    { threadId: string | undefined; suggestion: PromptSuggestion | undefined } | undefined
+  >(undefined);
   const [subscriptionHistory, setSubscriptionHistory] = useState<
     { key: string; messages: MastraDBMessage[] } | undefined
   >(undefined);
@@ -851,6 +861,12 @@ export const useChat = ({
                 // History arrives on every reopen, so only live chunks prove the
                 // stream is healthy; otherwise accept-then-close never backs off.
                 if (chunk.type !== 'thread-history') _threadReconnectAttemptsRef.current = 0;
+                if (chunk.type === 'data-prompt-suggestion' && isDataChunk(chunk)) {
+                  const pushed = readPushedPromptSuggestion(chunk.data);
+                  if (pushed?.threadId === threadId) setThreadSuggestion({ threadId, suggestion: pushed });
+                  return;
+                }
+                if (chunk.type === 'start') setThreadSuggestion({ threadId, suggestion: undefined });
                 if (chunk.type === 'thread-history') {
                   // The run that was streaming when the connection dropped.
                   const interruptedRunId =
@@ -1961,6 +1977,18 @@ export const useChat = ({
     sendMessage,
     queueMessage,
     isRunning,
+    /**
+     * The user's likely next message, while it still follows the last message and no run is going. The server
+     * decides which runs make one; it arrives on the thread subscription, so it needs `enableThreadSignals`.
+     */
+    promptSuggestion: shownPromptSuggestion({
+      suggestion:
+        threadSuggestion && threadSuggestion.threadId === threadId
+          ? threadSuggestion.suggestion
+          : initialPromptSuggestion,
+      lastMessageId: messages.at(-1)?.id,
+      isRunning,
+    }),
     activeRunId: isRunning || isAwaitingToolApproval ? _currentRunId.current : undefined,
     isAwaitingToolApproval,
     messages,

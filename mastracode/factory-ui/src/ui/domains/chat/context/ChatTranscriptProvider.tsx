@@ -15,6 +15,9 @@ import type {
   SessionStateSnapshot,
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/runtime';
 import type { TranscriptState } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import { ChatPromptSuggestionContext } from '@mastra/playground-ui/domains/chat/context/chat-context';
+import { shownPromptSuggestion } from '@mastra/react/chat';
+import type { PromptSuggestion } from '@mastra/react/chat';
 import { SessionFavicon } from '../components/SessionFavicon';
 import { ChatConnectionProvider } from './ChatConnectionProvider';
 import { ChatRuntimeContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatRuntimeContext';
@@ -81,6 +84,7 @@ export function ChatTranscriptProvider({
           transcriptApi={transcriptApi}
           reset={reset}
           loadMore={loadMore}
+          promptSuggestion={runtime.promptSuggestion}
         >
           {children}
         </ChatTranscriptValueProvider>
@@ -130,6 +134,7 @@ function ChatTranscriptValueProvider({
   transcriptApi,
   reset,
   loadMore,
+  promptSuggestion,
 }: {
   children: ReactNode;
   threadId?: string;
@@ -137,6 +142,7 @@ function ChatTranscriptValueProvider({
   transcriptApi: ReturnType<typeof useAgentControllerTranscript>;
   reset: ChatTranscriptApi['reset'];
   loadMore: LoadMoreHistory;
+  promptSuggestion?: PromptSuggestion;
 }) {
   const connection = useChatConnection();
   const { sessionError, sandboxPreparing } = useChatSessionContext();
@@ -181,10 +187,19 @@ function ChatTranscriptValueProvider({
     loadMore,
   };
 
+  const lastMessage = effectiveTranscript.entries.findLast(entry => entry.kind === 'message');
+  const shownSuggestion = shownPromptSuggestion({
+    suggestion: promptSuggestion,
+    lastMessageId: lastMessage?.message.id,
+    isRunning: busy,
+  });
+
   return (
     <ChatTranscriptContext.Provider value={transcriptValue}>
-      <SessionFavicon state={phase} />
-      {children}
+      <ChatPromptSuggestionContext.Provider value={shownSuggestion}>
+        <SessionFavicon state={phase} />
+        {children}
+      </ChatPromptSuggestionContext.Provider>
     </ChatTranscriptContext.Provider>
   );
 }
