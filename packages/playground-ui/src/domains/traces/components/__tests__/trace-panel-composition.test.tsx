@@ -1079,7 +1079,9 @@ describe('TracePanel, fully composed — feedback popover', () => {
   });
 
   it('loads the feedback only once the reader opens the popover, for the trace', async () => {
-    const feedbackSlot = vi.fn(({ traceId }: { traceId: string }) => <div>feedback for {traceId}</div>);
+    const feedbackSlot = vi.fn<NonNullable<FullTracePanelProps['feedbackSlot']>>(({ traceId }) => (
+      <div>feedback for {traceId}</div>
+    ));
     render(<FullTracePanel {...baseProps} feedbackSlot={feedbackSlot} />);
 
     expect(screen.queryByText('feedback for trace-1')).toBeNull();
@@ -1114,7 +1116,7 @@ describe('TracePanel, fully composed — scores popover', () => {
   });
 
   it('loads the scores only once the reader opens the popover, for the trace and its root span', async () => {
-    const scoresSlot = vi.fn(({ traceId, rootSpanId }: { traceId: string; rootSpanId: string | undefined }) => (
+    const scoresSlot = vi.fn<NonNullable<FullTracePanelProps['scoresSlot']>>(({ traceId, rootSpanId }) => (
       <div>
         scores for {traceId}/{rootSpanId}
       </div>

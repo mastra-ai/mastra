@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { OpenTraceFeedback } from '../open-trace-feedback';
 import { TraceSpanPanel } from '../trace-span-panel';
 import type { TraceSpanPanelProps } from '../trace-span-panel';
+import { emptyRootSpanScores } from './fixtures/root-span-scores';
 import { queryPageFromList } from './fixtures/thread-traces';
 import { panelScorers } from './fixtures/trace-panel';
 import {
@@ -78,7 +79,7 @@ const installHandlers = ({ threadTraceCount = 2 }: { threadTraceCount?: number }
     }),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(panelTraceSpans)),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
-      HttpResponse.json({ scores: [], pagination: { total: 0, page: 0, perPage: 10, hasMore: false } }),
+      HttpResponse.json(emptyRootSpanScores),
     ),
     http.get(`${TEST_BASE_URL}/api/observability/feedback`, () =>
       HttpResponse.json({ feedback: [], pagination: { page: 0, perPage: 10, total: 0, hasMore: false } }),
@@ -146,7 +147,7 @@ describe('TraceSpanPanel', () => {
       installHandlers();
       server.use(
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
-          HttpResponse.json({ scores: [], pagination: { total: 0, page: 0, perPage: 10, hasMore: false } }),
+          HttpResponse.json(emptyRootSpanScores),
         ),
       );
       const requests = recordRequests();
