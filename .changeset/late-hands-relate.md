@@ -2,4 +2,4 @@
 'mastra': patch
 ---
 
-The `mastra` CLI now requires `@mastra/core` 1.90.0 or later, because `@mastra/platform`, which it uses, needs it.
+Raised the `@mastra/core` peer dependency to `>=1.90.0`, which `project.datasets.storage` in `@mastra/platform` requires.
