@@ -42,6 +42,12 @@ export function createKnowledgePageAccessTests(createStore: () => KnowledgeStora
       await store.materializeScope({ address, declaration: 'docs:$id', name: 'Guide', provenance: { author: 'host' } });
     }
     const read = await kb.readScopeFor(principals);
+    const first = await store.findPagesByName({ read: 'all', name: 'Guide', limit: 1 });
+    expect(first[0]?.isScope).toBe(true);
+    if (store.findPagesByNames) {
+      const batch = await store.findPagesByNames({ read, names: ['Guide'], limit: 1 });
+      expect(batch.Guide?.map(match => match.id)).toEqual([page.id]);
+    }
     const found = await store.findPagesByName({ read, name: 'Guide', limit: 1 });
     expect(found.map(match => match.id)).toEqual([page.id]);
     const scoped = await store.findPagesByName({ read, name: 'Guide', scopeId: page.scopeId, limit: 1 });

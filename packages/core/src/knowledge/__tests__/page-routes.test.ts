@@ -79,6 +79,21 @@ describe('published discovery routes', () => {
     expect(await view()).toMatchObject({ page: { id: a.id }, ancestors: [], related: [] });
     expect(JSON.stringify(await call('knowledge_list', {}))).not.toContain(a.id);
   });
+  it('returns only stable refs and no unpublished parent for a nested route or exact ID', async () => {
+    const { kb, principals, start, child, call, publish } = await fixture();
+    const store = await kb.getStorage();
+    const edge = await publish(start.id, child.id);
+    const check = async () => {
+      const view = await readKnowledgePage(store, { pageId: child.id, read: await kb.readScopeFor(principals) });
+      expect(view).toMatchObject({ page: { id: child.id, parentId: null }, ancestors: [], related: [] });
+      const result = await call('knowledge_read', { page: child.id });
+      expect(result).toMatchObject({ page: { ref: child.id } });
+      expect(JSON.stringify(result)).not.toContain('docs:lab');
+    };
+    await check();
+    await kb.removeRoute({ id: edge.id, principals });
+    await check();
+  });
   it('deduplicates cycles, follows visible descendants and preserves independent paths across restart', async () => {
     const { kb, open, principals, a, b, child, start, alt, call, list, publish } = await fixture();
     await publish(child.id, b.id);

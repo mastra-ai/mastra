@@ -221,7 +221,11 @@ async function withChildCounts(
 }
 
 function scopedPage<T extends KnowledgePage>(page: T, read: KnowledgeReadScope): T {
-  return read !== 'all' && page.isScope ? { ...page, parentId: null } : page;
+  if (read === 'all') return page;
+  if (page.isScope || (page.parentId && read.scopeDiscovery && !read.visiblePageIds?.includes(page.parentId))) {
+    return { ...page, parentId: null };
+  }
+  return page;
 }
 
 /** Scoped breadcrumbs start at the home scope; administrators can see the whole tree. */

@@ -1,4 +1,4 @@
-import { MAX_KNOWLEDGE_PAGE_DEPTH } from '../storage/domains/knowledge';
+import { MAX_KNOWLEDGE_PAGE_DEPTH, scopePublished } from '../storage/domains/knowledge';
 import type { KnowledgePage, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
 
 export interface KnowledgePageRefs {
@@ -37,7 +37,8 @@ export async function knowledgePageRefs(
     if (found.length === 0) break;
     for (const page of found) known.set(page.id, page);
   }
-  for (const page of known.values()) if (page.isScope && page.address) scopes.set(page.id, page.address);
+  for (const page of known.values())
+    if (page.isScope && page.address && scopePublished(page, read)) scopes.set(page.id, page.address);
   for (const page of pages) {
     const path: string[] = [];
     let current: KnowledgePage | undefined = page;
@@ -45,7 +46,7 @@ export async function knowledgePageRefs(
       path.unshift(current.key);
       current = current.parentId ? known.get(current.parentId) : undefined;
     }
-    const address = current?.isScope ? current.address : undefined;
+    const address = current?.isScope ? scopes.get(current.id) : undefined;
     refs.set(page.id, address ? (path.length > 0 ? `${address}#${path.join('/')}` : address) : page.id);
   }
   return { refs, scopes };
