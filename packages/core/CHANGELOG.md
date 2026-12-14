@@ -1,5 +1,34 @@
 # @mastra/core
 
+## 1.90.0-alpha.8
+
+### Patch Changes
+
+- Fixed agents running queued tool calls after a run was aborted. Once the abort signal fires, tools that have not started yet no longer run, ask for approval or start background tasks; they return the tool abort notice instead. Background tools the agent was waiting on now also return the abort notice when the run is aborted, instead of an empty result. Fixes [#31160](https://github.com/mastra-ai/mastra/issues/31160). ([#33221](https://github.com/mastra-ai/mastra/pull/33221))
+
+- Removed the date window for agent-written sequence items so historical and future events can keep their actual dates. ([#32929](https://github.com/mastra-ai/mastra/pull/32929))
+
+- Exported `validateDatasetItemPayloadSerialization` from `@mastra/core/storage`, so custom datasets storage can reject payloads that wouldn't survive storage before sending them. ([#33314](https://github.com/mastra-ai/mastra/pull/33314))
+
+- Clarified the `knowledge_list` and `knowledge_pin` tool descriptions. `knowledge_list` now explains that an entry's `children` count includes readable child pages and child scopes. Entries past the last listed level are not in the result: list again from the entry's ref, or raise `depth`. This is separate from `more`, which means the result stopped early. `knowledge_pin` now explains that each turn a run gets the pins for the scopes it holds on that turn, and no option picks pins for one turn or call. ([#32873](https://github.com/mastra-ai/mastra/pull/32873))
+
+- Support `[[ref|label]]` Knowledge links: resolve and index the ref while displaying the label. Preserve labels when correcting page references. ([#32929](https://github.com/mastra-ai/mastra/pull/32929))
+
+  A link whose whole text names an existing page still goes to that page, so links to pages saved with `|` in their key or name keep working. Write `\|` for a literal `|` in a ref; corrected refs escape it. New page keys and names can no longer contain `|`, including imported pages keyed by their source ID or path; a page that already has `|` in its name can still be edited without renaming it. Studio chat, tool cards and page views follow the same rule.
+
+- Improved missing Knowledge page errors with guidance to check the reference and held scopes, without distinguishing missing pages from unreadable pages. Errors recommend `knowledge_read` only when read tools are enabled. ([#32895](https://github.com/mastra-ai/mastra/pull/32895))
+
+- Errors from tools and MCP servers no longer blame the caller by default. A tool that throws used to be wrapped in a `TOOL_EXECUTION_FAILED` error with category `USER` every time, so traces and error dashboards showed a timeout or a crash as a caller mistake. Now the wrapper keeps the category of a `MastraError` the tool threw (for example `THIRD_PARTY`), and uses `UNKNOWN` for any other error. A tool that returns an `{ isError: true }` result (such as a remote MCP tool) is recorded as `TOOL_RESULT_ERROR` with category `UNKNOWN` instead of `USER`. `MCPServer` does the same for failed tool results and task attempts, and reports a failure to handle an HTTP request as `SYSTEM`. ([#33310](https://github.com/mastra-ai/mastra/pull/33310))
+
+  When an MCP tool call is rejected because its arguments (or its resume data) don't match the tool's schema, the request span now records an `MCP_SERVER_TOOL_INVALID_INPUT` error with category `USER` and the paths of the invalid fields, for plain tools, agents and workflows, whether or not the call runs as a task. A tool whose own output fails its output schema is recorded as `MCP_SERVER_TOOL_INVALID_OUTPUT` with category `SYSTEM`. Before, the span only showed a generic failure with the error text.
+
+- Fixed file attachments in AI SDK v4 message conversion, used by `generateLegacy()`, `streamLegacy()`, `MessageList.get.all.core()`, `convertMessages(...).to('AIV4.Core')` and `MessageList.serializeForSpan()` ([#33148](https://github.com/mastra-ai/mastra/issues/33148)): ([#33293](https://github.com/mastra-ai/mastra/pull/33293))
+
+  - Files with `gs:`, `s3:` or app-defined URLs no longer throw `Unsupported URL protocol`. The URL is passed to the model unchanged, as `generate()` and `stream()` already do.
+  - Each file is sent to the model once instead of twice.
+
+- Knowledge sequence activity now records the author supplied to `knowledge.createTools({ author })` for appends, edits and removals. The agent still owns the item and remains the default author. ([#33228](https://github.com/mastra-ai/mastra/pull/33228))
+
 ## 1.90.0-alpha.7
 
 ### Minor Changes

@@ -1,5 +1,20 @@
 # mastra
 
+## 1.43.1-alpha.9
+
+### Patch Changes
+
+- Factory setup now lets you pick one or more repositories in the Codebase step instead of just one. Your picks stay selected while you search, refresh or manage access. The factory name defaults to the account the repositories share, and creating the factory links every repository you picked. ([#33312](https://github.com/mastra-ai/mastra/pull/33312))
+
+- Raised the `@mastra/core` peer dependency to `>=1.90.0`, which `project.getDatasetsStorage()` and `project.getExperimentsStorage()` in `@mastra/platform` require. ([#33314](https://github.com/mastra-ai/mastra/pull/33314))
+
+- Fixed the score drawer in Studio opening empty for a score picked on the second or later page of a trace's **Scores** popover or of a thread turn's Scores view. The drawer now loads the picked score by ID instead of looking it up on the first page. ([#33238](https://github.com/mastra-ai/mastra/pull/33238))
+
+- Updated dependencies [[`3e8793c`](https://github.com/mastra-ai/mastra/commit/3e8793c95ea4c9a4938732bde9247ff98cf5fddd), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c), [`134c9e8`](https://github.com/mastra-ai/mastra/commit/134c9e89c81ead194be5ed0e81c4f8c488dc3ce5), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`a5dbc7d`](https://github.com/mastra-ai/mastra/commit/a5dbc7d1068583370aa36dfabdbddf7ef93426de), [`be033b1`](https://github.com/mastra-ai/mastra/commit/be033b155fdd73daef0a7d7745a77443744af699), [`9c6d7f3`](https://github.com/mastra-ai/mastra/commit/9c6d7f33312ffe8b69a2bd42133a5b23bcb066fa), [`fe42ae2`](https://github.com/mastra-ai/mastra/commit/fe42ae285d037a9e41e5744a78fc823121ba1e7e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c)]:
+  - @mastra/core@1.90.0-alpha.8
+  - @mastra/platform@0.5.0-alpha.9
+  - @mastra/deployer@1.90.0-alpha.8
+
 ## 1.43.1-alpha.8
 
 ### Patch Changes
