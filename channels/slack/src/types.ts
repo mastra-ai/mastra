@@ -201,6 +201,24 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
   /** Additional options passed directly to the Chat SDK. */
   chatOptions?: ChannelConfig['chatOptions'];
 
+  /**
+   * Resolve the memory `resourceId` before a new Slack thread is created.
+   * Same signature as {@link ChannelConfig.resolveResourceId}. Omitted, the owner
+   * stays `slack:<Slack user id>`. Use this to map that user onto your app's user id.
+   * Values a channel handler writes onto the request context before the default
+   * handler runs are visible here. Existing threads keep their stored owner.
+   */
+  resolveResourceId?: ChannelConfig['resolveResourceId'];
+
+  /**
+   * Resolve the Mastra thread id before a new Slack thread is created.
+   * Same signature as {@link ChannelConfig.resolveThreadId}. Runs after
+   * `resolveResourceId`, so the resolved owner is on the context. The returned id
+   * must be unique in the memory store; a collision falls back to a generated id.
+   * Existing threads keep their stored id.
+   */
+  resolveThreadId?: ChannelConfig['resolveThreadId'];
+
   // ---------------------------------------------------------------------------
   // Slack-specific
   // ---------------------------------------------------------------------------
