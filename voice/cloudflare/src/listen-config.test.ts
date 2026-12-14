@@ -87,10 +87,7 @@ describe('CloudflareVoice.listen constructor configuration (#33074)', () => {
     });
 
     await rest.listen(audio(), { model: '@cf/openai/whisper', account_id: 'acct-call' });
-    expect(aiRun).toHaveBeenCalledWith(
-      '@cf/openai/whisper',
-      expect.objectContaining({ account_id: 'acct-call' }),
-    );
+    expect(aiRun).toHaveBeenCalledWith('@cf/openai/whisper', expect.objectContaining({ account_id: 'acct-call' }));
   });
 
   it('keeps the published defaults when the constructor omits model and account id', async () => {
