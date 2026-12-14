@@ -361,10 +361,26 @@ export function defineStateAccessors<T extends object>(
   return params as T & { getState: (keys?: readonly string[]) => Promise<Record<string, any>> };
 }
 
+const DELETED_STATE_KEY = '__mastraDeletedStateKey';
+
+function isDeletedStateKey(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as Record<string, unknown>)[DELETED_STATE_KEY] === true;
+}
+
+/**
+ * JSON drops `undefined`, so a change set that crosses storage or a broker marks each deleted key
+ * with a placeholder instead. `applyStateDelta` deletes keys marked either way.
+ */
+export function toPortableStateDelta(delta: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(delta).map(([key, value]) => [key, value === undefined ? { [DELETED_STATE_KEY]: true } : value]),
+  );
+}
+
 /** Applies a storage v2 `setState` change set to `state`: a key set to `undefined` is deleted. */
 export function applyStateDelta(state: Record<string, any>, delta: Record<string, unknown>): void {
   for (const [key, value] of Object.entries(delta)) {
-    if (value === undefined) delete state[key];
+    if (value === undefined || isDeletedStateKey(value)) delete state[key];
     else state[key] = value;
   }
 }
