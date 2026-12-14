@@ -321,7 +321,7 @@ importers:
         version: 7.8.6
       tinyexec:
         specifier: ^1.3.1
-        version: 1.3.1
+        version: 1.5.1
       tsx:
         specifier: 'catalog:'
         version: 4.23.15
@@ -542,7 +542,7 @@ importers:
         version: 0.4.1(bufferutil@4.1.0)(kysely@0.29.8)
       better-auth:
         specifier: ^1.7.22
-        version: 1.7.25(@opentelemetry/api@1.10.0)(drizzle-orm@1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.0)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.24.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7))(mongodb@7.9.1(@aws-sdk/credential-providers@3.1161.0)(@mongodb-js/zstd@7.0.0)(socks@2.8.10))(mysql2@3.24.6(@types/node@22.19.15))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@1.9.15)(vitest@5.1.0)
+        version: 1.7.25(@opentelemetry/api@1.10.0)(drizzle-orm@1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.26.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7))(mongodb@7.9.1(@aws-sdk/credential-providers@3.1161.0)(@mongodb-js/zstd@7.0.0)(socks@2.8.10))(mysql2@3.26.6(@types/node@22.19.15))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@1.9.15)(vitest@5.1.0)
       hono:
         specifier: 4.13.23
         version: 4.13.23
@@ -728,7 +728,7 @@ importers:
     devDependencies:
       '@hono/node-server':
         specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.23)
+        version: 2.1.11(hono@4.13.23)
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -2048,7 +2048,7 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.23)
+        version: 2.1.11(hono@4.13.23)
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../../../packages/_vendored/ai_v5
@@ -2345,7 +2345,7 @@ importers:
         version: link:../../packages/_types-builder
       '@opencode/sdk':
         specifier: 2.5.1
-        version: 2.5.1(1e57a141071e9283ba2e39e9f7b57c93)
+        version: 2.5.1(8de713efe52d2e4f0f6df1ca2dcfbcaf)
       '@opencode/theme':
         specifier: 2.5.1
         version: 2.5.1(typescript@7.0.2)(web-tree-sitter@0.25.10)
@@ -2685,7 +2685,7 @@ importers:
         version: 1.1.1
       tinyexec:
         specifier: ^1.3.1
-        version: 1.3.1
+        version: 1.5.1
     devDependencies:
       '@internal/lint':
         specifier: workspace:*
@@ -5061,7 +5061,7 @@ importers:
         version: 5.61.2(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
       tinyexec:
         specifier: ^1.3.1
-        version: 1.3.1
+        version: 1.5.1
       tsdown:
         specifier: 0.23.1
         version: 0.23.1(oxc-resolver@11.21.2)(tsx@4.23.15)(typescript@7.0.2)
@@ -5082,7 +5082,7 @@ importers:
         version: 8.0.7(@babel/core@8.1.4)
       '@hono/node-ws':
         specifier: ^1.3.1
-        version: 1.3.1(@hono/node-server@2.1.7(hono@4.13.23))(bufferutil@4.1.0)(hono@4.13.23)
+        version: 1.3.1(@hono/node-server@2.1.11(hono@4.13.23))(bufferutil@4.1.0)(hono@4.13.23)
       '@mastra/schema-compat':
         specifier: workspace:*
         version: link:../schema-compat
@@ -5161,7 +5161,7 @@ importers:
     devDependencies:
       '@hono/node-server':
         specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.23)
+        version: 2.1.11(hono@4.13.23)
       '@hono/swagger-ui':
         specifier: ^0.5.3
         version: 0.5.3(hono@4.13.23)
@@ -5255,7 +5255,7 @@ importers:
         version: 1.47.0(vitest@5.1.0)
       '@hono/node-server':
         specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.23)
+        version: 2.1.11(hono@4.13.23)
       '@internal/ai-sdk-v4':
         specifier: workspace:*
         version: link:../_vendored/ai_v4
@@ -5683,7 +5683,7 @@ importers:
     devDependencies:
       '@hono/node-server':
         specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.23)
+        version: 2.1.11(hono@4.13.23)
       '@internal/lint':
         specifier: workspace:*
         version: link:../_config
@@ -5729,7 +5729,7 @@ importers:
     devDependencies:
       '@hono/node-server':
         specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.23)
+        version: 2.1.11(hono@4.13.23)
       '@internal/lint':
         specifier: workspace:*
         version: link:../_config
@@ -5869,7 +5869,7 @@ importers:
     devDependencies:
       '@hono/node-server':
         specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.23)
+        version: 2.1.11(hono@4.13.23)
       '@internal/ai-sdk-v5':
         specifier: workspace:*
         version: link:../_vendored/ai_v5
@@ -6991,7 +6991,7 @@ importers:
     dependencies:
       '@fastify/busboy':
         specifier: ^3.2.4
-        version: 3.2.4
+        version: 3.2.7
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7079,7 +7079,7 @@ importers:
     dependencies:
       '@fastify/busboy':
         specifier: ^3.2.4
-        version: 3.2.4
+        version: 3.2.7
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7152,7 +7152,7 @@ importers:
     dependencies:
       '@hono/node-ws':
         specifier: ^1.3.1
-        version: 1.3.1(@hono/node-server@2.1.7(hono@4.13.23))(bufferutil@4.1.0)(hono@4.13.23)
+        version: 1.3.1(@hono/node-server@2.1.11(hono@4.13.23))(bufferutil@4.1.0)(hono@4.13.23)
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7171,7 +7171,7 @@ importers:
         version: 1.47.0(vitest@5.1.0)
       '@hono/node-server':
         specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.23)
+        version: 2.1.11(hono@4.13.23)
       '@hono/swagger-ui':
         specifier: ^0.5.3
         version: 0.5.3(hono@4.13.23)
@@ -7240,7 +7240,7 @@ importers:
     dependencies:
       '@fastify/busboy':
         specifier: ^3.2.4
-        version: 3.2.4
+        version: 3.2.7
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7316,7 +7316,7 @@ importers:
     dependencies:
       '@fastify/busboy':
         specifier: ^3.2.4
-        version: 3.2.4
+        version: 3.2.7
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7426,7 +7426,7 @@ importers:
     devDependencies:
       '@hono/node-server':
         specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.23)
+        version: 2.1.11(hono@4.13.23)
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -7514,7 +7514,7 @@ importers:
     devDependencies:
       '@hono/node-server':
         specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.23)
+        version: 2.1.11(hono@4.13.23)
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -8288,7 +8288,7 @@ importers:
     dependencies:
       mssql:
         specifier: ^12.7.14
-        version: 12.8.0(supports-color@10.2.2)
+        version: 12.8.4(supports-color@10.2.2)
     devDependencies:
       '@internal/core':
         specifier: workspace:*
@@ -8334,7 +8334,7 @@ importers:
     dependencies:
       mysql2:
         specifier: ^3.24.6
-        version: 3.24.6(@types/node@22.19.15)
+        version: 3.26.6(@types/node@22.19.15)
     devDependencies:
       '@internal/core':
         specifier: workspace:*
@@ -8819,7 +8819,7 @@ importers:
         version: link:../redis
       '@upstash/redis':
         specifier: ^1.39.0
-        version: 1.41.0
+        version: 1.41.1
       '@upstash/vector':
         specifier: ^1.2.3
         version: 1.2.3
@@ -9778,7 +9778,7 @@ importers:
         version: 1.47.0(vitest@5.1.0)
       '@hono/node-server':
         specifier: ^2.1.3
-        version: 2.1.7(hono@4.13.23)
+        version: 2.1.11(hono@4.13.23)
       '@internal/core':
         specifier: workspace:*
         version: link:../../packages/_internal-core
@@ -11959,8 +11959,12 @@ packages:
     resolution: {integrity: sha512-lwdLb1B9Q5nEhPLVIKe78XH5wFMN15fCiDkY7ylPDSWZuWcD93G3jpJajrKhO3CQld8SLKz0sHiOi24mxdvtsg==}
     engines: {node: '>=0.8.0'}
 
-  '@azure/msal-node@7.1.2':
-    resolution: {integrity: sha512-52hKQLGpEQzwNufIXG1SPVU+wQ3RIe7Rp2+g+VdAmZojCAZ6yCdGEffzQEQ6RnBZGBEs40nl14rWBmfJpCoHsg==}
+  '@azure/msal-common@16.18.0':
+    resolution: {integrity: sha512-s8KSGftv9kpQDD4RpOPTdsyK3SjSIKdCNDfAjeWOQAKi/EkNZ0Bk9ePZS+rUdYXXSSuQH5n992+zOZFP60W+uw==}
+    engines: {node: '>=0.8.0'}
+
+  '@azure/msal-node@7.2.4':
+    resolution: {integrity: sha512-zJxXVdSuWgog5ZVKGfS/OqZqKGkNu/N55xHlyGYvwJzjgWJWqCg0zy9meOCa7CFG1npTGdX4bvtNS/zZ7tQdzg==}
     engines: {node: '>=20'}
 
   '@azure/search-documents@12.2.0':
@@ -14992,8 +14996,8 @@ packages:
   '@fastify/busboy@3.2.2':
     resolution: {integrity: sha512-yXSS27qPExaXeuLvMRMXOLtpipzfQYNjG3FkunDWKGfMYjKuhFXko9CVzqxm8jcF+lmtS9Fd89QNdh9XDjnbNg==}
 
-  '@fastify/busboy@3.2.4':
-    resolution: {integrity: sha512-lQS8xcXT54rdJb+wlG/Q7SMSdtkZEpLPHooSDUZyyZm9LJD7X1kONPhVoPaHq+dsPtWUGGLIz9gBNhs9qKbylw==}
+  '@fastify/busboy@3.2.7':
+    resolution: {integrity: sha512-IVR+ecpSAJX1VOn0VsDccT8dIqgekrpzxgDrZxdZoz+DCYh3OyYyaBS52zsz+qu6ruPeMrFo2fjZoMvp8SLYnQ==}
 
   '@fastify/cors@11.4.3':
     resolution: {integrity: sha512-6NNFNR1i9t1oG1WlQftwc2ugElFm4cG75ylYyGNiKKiyxlVGueneup9MQ9Nd3eI4lT6kVOJaxV1Jqa727/E4jg==}
@@ -15320,12 +15324,6 @@ packages:
 
   '@hono/node-server@2.1.11':
     resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
-    engines: {node: '>=20'}
-    peerDependencies:
-      hono: 4.13.23
-
-  '@hono/node-server@2.1.7':
-    resolution: {integrity: sha512-Wr0E6S+v2Bw9FkpGNP5BQ5QbJvclUa06UVehd65WFZe6XeJwbrKQQ5wPDevc0IC+QyzbO7v3Llh5uo45IZcSnA==}
     engines: {node: '>=20'}
     peerDependencies:
       hono: 4.13.23
@@ -15907,9 +15905,6 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.9':
     resolution: {integrity: sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==}
-
-  '@js-joda/core@6.3.2':
-    resolution: {integrity: sha512-BVsYu84Gut8YTNR1v5/PnifmqXv4SVcfA/hVIM/mXADZfIocip/DfNppBtv+4am5hGH1XuH6FSoU8OHkBvZMeA==}
 
   '@js-sdsl/ordered-map@4.4.2':
     resolution: {integrity: sha512-iUKgm52T8HOE/makSxjqoWhe95ZJA1/G1sYsGev2JDKUSS14KAgg1LHb+Ba+IPow0xflbnSkOsZcO08C7w1gYw==}
@@ -16670,23 +16665,40 @@ packages:
     engines: {node: '>=20.9.0'}
     hasBin: true
 
-  '@microsoft/signalr@10.0.11':
-    resolution: {integrity: sha512-FulOJ2EEtKvLQcswe/U7v8pzyXyk7Jua5xgWJPPwyQU/2Z9ORvKcVjyO75VvLsem+CJ1ORRexJ+7Bz1FCei2aw==}
+  '@microsoft/signalr@11.0.0':
+    resolution: {integrity: sha512-NNYwAOYFaVH8HRt3YWUFJYETZ66G8P3K/g3Ch/6Od+Rrdpe/Uafe8iZp81UI7TIM7qRzjDe5DKUAuwsnt391zg==}
 
   '@microsoft/teams.api@2.2.0':
     resolution: {integrity: sha512-fzHAz4IDFdMs6MsBIVlBdRRFFAN2uehAJ3kMs1zkpod0Iy+3WxndrQTrnElyMg3Opt0xA3JaCPnbxc0A9yxV/Q==}
     engines: {node: '>=22.12.0'}
 
-  '@microsoft/teams.apps@2.2.0':
-    resolution: {integrity: sha512-XmIpj/qYyCL/XUe9PeOmwR1nSsUpALD+0N5BajKkazGd0ug28wRkba+96qT4UkhhIbDBOGZ5PkOdjXJ3FAUYYA==}
+  '@microsoft/teams.api@2.3.0':
+    resolution: {integrity: sha512-uUR76N+oqvK7j0BbxLQh2DlKvhiQZhEeTzYgehU8krwVMjidv8ksMy1coOZpSQNzFpWhkLKPdSzE4imoMWZvtw==}
     engines: {node: '>=22.12.0'}
+
+  '@microsoft/teams.apps@2.3.0':
+    resolution: {integrity: sha512-ZygsBgN5ylR8WZaF8JX4Rx8l/iM7lNOBBOa596S+cRn/j8J+myNeOd6va3u+jjNeoCbb5cg6uhVRo5AI7P+jLg==}
+    engines: {node: '>=22.12.0'}
+    peerDependencies:
+      node-forge: ^1.4.4
+    peerDependenciesMeta:
+      node-forge:
+        optional: true
 
   '@microsoft/teams.cards@2.2.0':
     resolution: {integrity: sha512-kYiqHEJFP/3+Hiiikv9n0sQetCxecw4/xtr3dt/BRlZC24SEDrM1spauFQQvqZrEsqIavKdZWdIZUokLnvQsSw==}
     engines: {node: '>=22.12.0'}
 
+  '@microsoft/teams.cards@2.3.0':
+    resolution: {integrity: sha512-t+At4w8dDOtYDYRWHIXzvHWq5IQuFj6Koik9Y/fze0hdqapwdAaN4RKllpsCnFrpdITb0hpMk+pMFDM1f0/nTg==}
+    engines: {node: '>=22.12.0'}
+
   '@microsoft/teams.common@2.2.0':
     resolution: {integrity: sha512-kuprVXivgHAx00YnwnCg/mk6/ZL2RcVjHrn4jopt1LvjVh689boX2VafOLvMJnzP0t5EabCfkgukEhiGIUasWA==}
+    engines: {node: '>=22.12.0'}
+
+  '@microsoft/teams.common@2.3.0':
+    resolution: {integrity: sha512-mSVPyKtsyaY0g5Otzptvq350pqzGwyUpxhvYByu8iqrRf1x8j/4vGCHXymtCffLeZ4ubrw6k4pKfj35go01EZQ==}
     engines: {node: '>=22.12.0'}
 
   '@microsoft/teams.graph-endpoints@2.2.0':
@@ -16695,6 +16707,10 @@ packages:
 
   '@microsoft/teams.graph@2.2.0':
     resolution: {integrity: sha512-ktR7V2e9tg5MxtXtOo40N1EvrIGEW6RNln7V5MWDKt+Ba3mJkANV8Yex4sI58p/QSaHExt3KEtk9/TgbEEEafg==}
+    engines: {node: '>=22.12.0'}
+
+  '@microsoft/teams.graph@2.3.0':
+    resolution: {integrity: sha512-BFB5Sr7ZqpkjJZtPvldoRDIKNw18yqcP1T2PP/qkHGcgO/C8EgrKHfYPhr7bZdc2umVm3sw5UnE0gQ4Xoh0DWg==}
     engines: {node: '>=22.12.0'}
 
   '@microsoft/tsdoc-config@0.18.3':
@@ -22679,8 +22695,8 @@ packages:
   '@upsetjs/venn.js@2.0.0':
     resolution: {integrity: sha512-WbBhLrooyePuQ1VZxrJjtLvTc4NVfpOyKx0sKqioq9bX1C1m7Jgykkn8gLrtwumBioXIqam8DLxp88Adbue6Hw==}
 
-  '@upstash/redis@1.41.0':
-    resolution: {integrity: sha512-TIu9C1B0ToXQLXt2M1LQuGZ6nkMjOZPIdJyU0GGWKZToa/MvJF8x2IRDOPMIAw2BLGXGhi1aZr5AnhlXu4YLXg==}
+  '@upstash/redis@1.41.1':
+    resolution: {integrity: sha512-HT5ixMRbylOM058GETYbh1DKV0Q5qL5bRf7YpOzpp3VR2YZNoYqsWznPvFWNFQEBTPcGANWoCDvA1+M2f6ub4w==}
 
   '@upstash/vector@1.2.3':
     resolution: {integrity: sha512-yXsWKeuHNYyH72BcSZd3bV5ZD5MybAoTvKxkMaeV2UzuGfNzbHBVh5eO+ysTWTFAf8I9XcOueF4tZfAGjCa4Iw==}
@@ -24063,14 +24079,14 @@ packages:
     resolution: {integrity: sha512-z0M+byMThzQmD9NILRniCUXYsYpjwnlO8N5uCFaCqIOpqRsJCrQL9NK3JsD67CN5a08nF5oIL2bD6loTdHOuKw==}
     engines: {node: '>= 5.10.0'}
 
-  brace-expansion@1.1.21:
-    resolution: {integrity: sha512-9zeA+KLZNNzglF2TPKRQEDyx6Yby7daAkuy8MiPzpXPsYDWi/DRM8jmwUDxokQjYqBpv5DgPiwD4h4ZZSy1Ujw==}
+  brace-expansion@1.1.22:
+    resolution: {integrity: sha512-CKLDTuSsN0+r1ThM0WkzzBI7dnPI6xEGfa/JnVYIK9JNBA1N1NyPwXVHor//NKD/y3sDxp764sZdLhFK7pH8XQ==}
 
-  brace-expansion@2.1.7:
-    resolution: {integrity: sha512-uZbew1NqdmPDTMJ8ah1y+b+9QEJrfkXFk3RcTQw3X0jW/xRUvFKsg1CfQdSYGdTbXZWExtU3J3ccxtnfw1Fi0g==}
+  brace-expansion@2.1.8:
+    resolution: {integrity: sha512-BnlDzDYQoplTsZSvPi86CNzmbcb07X8ufR8fk1zivaiEJlXJkiq1MQyDCVmlWcsWbj6aWXqHnrwwevbrm/Saig==}
 
-  brace-expansion@5.0.12:
-    resolution: {integrity: sha512-YovQ3rzhaLMIrDjNDMkNS01tea93qhEhG5xy8f6+R0l+dw3Ki+5sCoIoI942iuLZTHWogWktgwVDhU09iNEimQ==}
+  brace-expansion@5.1.4:
+    resolution: {integrity: sha512-67xbBmHsLUybwUsV3GakzDq/IcaE7bdwqj3BVasf47RkxthHS8jWUTDVydoODGiIUJbsgqDlII9SAIA83YlfHQ==}
     engines: {node: 20 || >=22}
 
   braces@3.0.3:
@@ -25876,8 +25892,8 @@ packages:
   es-module-lexer@3.0.4:
     resolution: {integrity: sha512-BldNY5mwkVu+cQ5Ymn3e6hB9Sx8XHx4ZevWbiUyZbfKxJxYO27Hf0wfzkxIaD5CAJMaGl3YspKELj0ff/7nCMA==}
 
-  es-toolkit@1.52.0:
-    resolution: {integrity: sha512-XTNEJQh1tY1ZJVcf6ayP/2n4ZPyaHlW2FWs7xvw5ddPuhUVjLD3olQVQS7kf58JbAB48iL0uL/jerTrjtV3lDA==}
+  es-toolkit@1.54.0:
+    resolution: {integrity: sha512-FJGi3boRWj37yPXkjLxSJnz0NZoDrBZbmWFz1EBu4bi57oeiOubUrucPwm4TEF4z5G4RIfD28utqMrXa/evTNQ==}
 
   es6-error@4.1.1:
     resolution: {integrity: sha512-Um/+FxMr9CISWh0bi5Zv0iOD+4cFh5qLeks1qhAopKVAJw3drgKbKySikp7wGhDL0HPeaja0P5ULZrxLkniUVg==}
@@ -26516,8 +26532,8 @@ packages:
     resolution: {integrity: sha512-G6NsmEW15s0Uw9XnCg+33H3ViYRyiM0hMrMhhqQOR8NFc5GhYrI+6I3u7OTw7b91J2g8rtvMBZJDbcGb2YUniw==}
     engines: {node: '>= 18'}
 
-  form-data@4.0.6:
-    resolution: {integrity: sha512-vKatAh4SlVfgbv+YtmhiRjhEMJsYpsG1Y2rMQtR+SVSbytsSD1YGzDIcrAJmdFec88u/+VoGmxnl+80gL1tRCQ==}
+  form-data@4.0.7:
+    resolution: {integrity: sha512-ih1mhUKO67ZUiadFzRnVmvt++G5h/Cvz2+NBUrxB9ll8z89J3sTnvxRWFXPNttCUE0+XYUnWm8zrBx2xJ89J5g==}
     engines: {node: '>= 6'}
 
   format@0.2.2:
@@ -28796,8 +28812,8 @@ packages:
     resolution: {integrity: sha512-NotsCoUCIUkojWCzQff4ttdCfIPoA1UGZsyQbi7KmqkNRfKCrvga8JJi2PknHymHOuor0cJSn/ylj52Cbt2IrQ==}
     engines: {node: '>=18'}
 
-  mssql@12.8.0:
-    resolution: {integrity: sha512-ykINnAFFlKbMhHADMllX80bvHjcY0Fik1Cc+OJ7Wc/l5ddxW7Sb76Aj9fK6ASO/UqrEKN6YB9yVp+zonAi3INg==}
+  mssql@12.8.4:
+    resolution: {integrity: sha512-Y4U0X6RJ73pfuWqRRoYkuRfe6hSexVFvTtRWIQKrWgtC1JnHZEiAzYqEmg3/vB4zv4wsO+1IqOHJ22yCiISuCQ==}
     engines: {node: '>=18.19.0'}
     hasBin: true
 
@@ -28840,18 +28856,14 @@ packages:
     resolution: {integrity: sha512-dkEJPVvun4FryqBmZ5KhDo0K9iDXAwn08tMLDinNdRBNPcYEDiWYysLcc6k3mjTMlbP9KyylvRpd4wFtwrT9rw==}
     engines: {node: ^20.17.0 || >=22.9.0}
 
-  mysql2@3.24.6:
-    resolution: {integrity: sha512-enu73KhbAua2L3dIxjc6qg6ZJ7H3pt1BImZASWNWY5xSsmJ1ZuUPULTDGXgmJbI61vb+nJAG19IZclIq19UidQ==}
+  mysql2@3.26.6:
+    resolution: {integrity: sha512-Yspjv8EiJ/L5e7F4I/bOGyMBr46WMRlEwouEBQPmZmGoYVwbAPLcgJC8ebULQ9kmTguLoB9YwKWGCTfJeDPg7g==}
     engines: {node: '>= 8.0'}
     peerDependencies:
       '@types/node': 22.19.15
 
   mz@2.7.0:
     resolution: {integrity: sha512-z81GNO7nnYMEhrGh9LeymoE4+Yr0Wn5McHIZMK5cfQCl+NDX08sCZgUc9/6MHni9IWuFLm1Z3HTCXu2z9fN62Q==}
-
-  named-placeholders@1.1.6:
-    resolution: {integrity: sha512-Tz09sEL2EEuv5fFowm419c1+a/jSMiBjI9gHxVLrVdbUkkNUUfjsVYs9pVZu5oCon/kmRh9TfLEObFtkVxmY0w==}
-    engines: {node: '>=8.0.0'}
 
   nan@2.30.0:
     resolution: {integrity: sha512-P5mokDkSvCGBz6mZDD/2l+w9QoICRXdCyZ9ONGmTePr40oihJg3Kpn0YU3twKd6PJnwSlLBWNQeOT6yWEV2c4A==}
@@ -30529,6 +30541,10 @@ packages:
     resolution: {integrity: sha512-VYdnB5S7/0IeXzBacUtwNAaM6d7Y/PgYnNC7bJCI6meqA/OgnsQbZMtVW8Dt2D1PHgbHGtYmhSoEIgvt7xZ2ZA==}
     engines: {node: '>=0.6'}
 
+  qs@6.17.1:
+    resolution: {integrity: sha512-jd3COkaKVgGUW+ZHyEHCG9bH7RoaaiWuMgzsIBjUMVjLAaWGWpoUAVwljVvBHxRu/2qEHnadLGZrkutYUBPQJA==}
+    engines: {node: '>=0.6'}
+
   quansync@0.2.11:
     resolution: {integrity: sha512-AifT7QEbW9Nri4tAwR5M/uzpBuqfZf+zwaEM/QkzEjj7NBuFD2rBuy0K3dE+8wltbezDV7JMA0WfnCPYRSYbXA==}
 
@@ -31795,8 +31811,8 @@ packages:
   sqids@0.3.0:
     resolution: {integrity: sha512-lOQK1ucVg+W6n3FhRwwSeUijxe93b51Bfz5PMRMihVf1iVkl82ePQG7V5vwrhzB11v0NtsR25PSZRGiSomJaJw==}
 
-  sql-escaper@1.5.2:
-    resolution: {integrity: sha512-6CKD38c31SENivxOADeMNLdukOnUxUcflKtzVWzace7Riv1v7cAEym5Cx9Q7gYZ3ezIJI7ZpqecQq8cqNeSSFg==}
+  sql-escaper@1.10.5:
+    resolution: {integrity: sha512-DotNgN3M23/3vqZnryYwphKRx5gzKLgc/9jVQ73ZaD3JkgTvqLJh2dc+pXH//EbLbvORU9ibedWFbKUN389EFg==}
     engines: {bun: '>=1.0.0', deno: '>=2.0.0', node: '>=12.0.0'}
 
   sql.js@1.15.2:
@@ -32113,8 +32129,8 @@ packages:
     peerDependencies:
       react: ^16.11.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
 
-  systeminformation@5.33.16:
-    resolution: {integrity: sha512-R+Lh69IJXfJj6bfyH1In5cIR9FTr4hBS39YvlZHZjsK1p9cuELPq7hplZZIb56ZESMMb+DzdKqqE6Iomi01Mvg==}
+  systeminformation@5.33.34:
+    resolution: {integrity: sha512-BZiyKcaViToXdvv29HerUu0KMaT1oCv4Z4pX93W6ev3SRDvLEVYnVWVH7FIEb720lypG6fes7jElG1Wyfyk8QA==}
     engines: {node: '>=10.0.0'}
     os: [darwin, linux, win32, freebsd, openbsd, netbsd, sunos, android]
     hasBin: true
@@ -32158,8 +32174,8 @@ packages:
     resolution: {integrity: sha512-3RTvqKZcK/17jnJ8rMKFXbyNogywTs1z0gVPPwFsJGX46rkmUHOdIaSQ/aVO1rS7nH+soiXiWk7rvUXxndm8Dg==}
     engines: {node: '>=8.0.0'}
 
-  tedious@20.3.8:
-    resolution: {integrity: sha512-ZrJiwyGn340Sa0V0g37Xqj5bvmJ1riYwvEtg7zdm/lpw70f2ZNIQ2fvHmntU5fEOorWDa48Jo1oKYAuUP+rh7Q==}
+  tedious@20.4.4:
+    resolution: {integrity: sha512-aD5Uno/tUEp5Dqj3Ikc7nZEiHR4qv421pCz7ZdcME9Orc2Yh8hLFnbIApBJO7BGPxTyNDBGVUCJpcsk2ot6srg==}
     engines: {node: '>=22'}
 
   teeny-request@10.1.4:
@@ -32290,8 +32306,8 @@ packages:
     resolution: {integrity: sha512-Al01C2JIBnO2CXCAPbpAl6sUiOZHeThGtHYNTa51JRw9PyWOCdr+9Ong05R4qg/Sk3+H645E8ov1h2c58ityNw==}
     engines: {node: '>=20.0.0'}
 
-  tinyexec@1.3.1:
-    resolution: {integrity: sha512-GCvB3aoys96IuDFBMcTB46JOR6mdMtAToqwiW8JlWhsoh1mhHi/xn9ss/Dg7N555GiJyEt2qzoG/NHCwM6h1EA==}
+  tinyexec@1.5.1:
+    resolution: {integrity: sha512-ncVVchJeBcLMSNzA59tp8kx2Z6KYoQxMexzwWxBAA5NctPBN2iJxAlfRAgIGAnnTCevY3MPO0MA2aPE070LYfw==}
     engines: {node: '>=18'}
 
   tinyglobby@0.2.17:
@@ -33365,8 +33381,8 @@ packages:
     resolution: {integrity: sha512-ZL2+3c7kMBdIRCMz6l8jQMHyGVxj+UL+xVk74Ombiciboca8rHa15L86B19E5oh1pL9Ii/uj54gtsIrZGMo6zA==}
     engines: {node: '>=0.8.0'}
 
-  websocket-driver@0.8.2:
-    resolution: {integrity: sha512-ibgpDbtuNYeh1AAm5iJvtGDMKMFGytmQ5wT7Ti6idUI/qbuITYxkyrHVEYNpl58VBbjvlGz3eNFKStiuZGuLNg==}
+  websocket-driver@0.8.3:
+    resolution: {integrity: sha512-p8+UX0d2H+gKfbaHOhr201sNQ/+vmkCULSGqRJp5pOxzOG8KKGnbuzqDuhoPqnKNC/vgM1c0COdMKSTjasDNpA==}
     engines: {node: '>=0.10.0'}
 
   websocket-extensions@0.3.0:
@@ -34323,7 +34339,7 @@ snapshots:
   '@antfu/install-pkg@2.1.0':
     dependencies:
       package-manager-detector: 1.9.0
-      tinyexec: 1.3.1
+      tinyexec: 1.5.1
 
   '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.317':
     optional: true
@@ -35098,7 +35114,7 @@ snapshots:
       '@azure/core-util': 1.14.0(supports-color@10.2.2)
       '@azure/logger': 1.4.0(supports-color@10.2.2)
       '@azure/msal-browser': 5.27.0
-      '@azure/msal-node': 7.1.2
+      '@azure/msal-node': 7.2.4
       open: 11.0.4
       tslib: 2.9.1
     transitivePeerDependencies:
@@ -35146,9 +35162,11 @@ snapshots:
 
   '@azure/msal-common@16.15.0': {}
 
-  '@azure/msal-node@7.1.2':
+  '@azure/msal-common@16.18.0': {}
+
+  '@azure/msal-node@7.2.4':
     dependencies:
-      '@azure/msal-common': 16.15.0
+      '@azure/msal-common': 16.18.0
       jsonwebtoken: 9.0.3
 
   '@azure/search-documents@12.2.0(supports-color@10.2.2)':
@@ -36481,12 +36499,12 @@ snapshots:
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
 
-  '@better-auth/drizzle-adapter@1.7.25(@better-auth/core@1.7.25(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.12)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(drizzle-orm@1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.0)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.24.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7))':
+  '@better-auth/drizzle-adapter@1.7.25(@better-auth/core@1.7.25(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.12)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(drizzle-orm@1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.26.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7))':
     dependencies:
       '@better-auth/core': 1.7.25(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.12)(kysely@0.29.8)(nanostores@1.5.5)
       '@better-auth/utils': 0.5.1
     optionalDependencies:
-      drizzle-orm: 1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.0)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.24.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7)
+      drizzle-orm: 1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.26.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7)
 
   '@better-auth/kysely-adapter@1.7.25(@better-auth/core@1.7.25(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.12)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(kysely@0.29.8)':
     dependencies:
@@ -36532,7 +36550,7 @@ snapshots:
       axios: 1.22.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
       dockerfile-ast: 0.7.1
       dotenv: 17.4.2
-      form-data: 4.0.6
+      form-data: 4.0.7
       jwt-decode: 4.0.0
       smol-toml: 1.9.0
       uuid: 11.1.1
@@ -36858,7 +36876,7 @@ snapshots:
     dependencies:
       '@chat-adapter/shared': 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@microsoft/teams.api': 2.2.0(supports-color@10.2.2)
-      '@microsoft/teams.apps': 2.2.0(bufferutil@4.1.0)(encoding@0.1.14)(supports-color@10.2.2)
+      '@microsoft/teams.apps': 2.3.0(bufferutil@4.1.0)(encoding@0.1.14)(supports-color@10.2.2)
       '@microsoft/teams.cards': 2.2.0
       '@microsoft/teams.graph': 2.2.0(supports-color@10.2.2)
       '@microsoft/teams.graph-endpoints': 2.2.0
@@ -36868,6 +36886,7 @@ snapshots:
       - bufferutil
       - debug
       - encoding
+      - node-forge
       - supports-color
       - utf-8-validate
       - workflow
@@ -37540,7 +37559,7 @@ snapshots:
       combined-stream: 1.0.8
       extend: 3.0.2
       forever-agent: 0.6.1
-      form-data: 4.0.6
+      form-data: 4.0.7
       http-signature: 1.4.0
       is-typedarray: 1.0.0
       isstream: 0.1.2
@@ -37644,7 +37663,7 @@ snapshots:
       axios: 1.22.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
       busboy: 1.6.0
       expand-tilde: 2.0.2
-      form-data: 4.0.6
+      form-data: 4.0.7
       isomorphic-ws: 5.0.0(ws@8.23.0(bufferutil@4.1.0))
       pathe: 2.0.3
       shell-quote: 1.12.0
@@ -39479,7 +39498,7 @@ snapshots:
 
   '@fastify/busboy@3.2.2': {}
 
-  '@fastify/busboy@3.2.4': {}
+  '@fastify/busboy@3.2.7': {}
 
   '@fastify/cors@11.4.3':
     dependencies:
@@ -39967,13 +39986,9 @@ snapshots:
     dependencies:
       hono: 4.13.23
 
-  '@hono/node-server@2.1.7(hono@4.13.23)':
+  '@hono/node-ws@1.3.1(@hono/node-server@2.1.11(hono@4.13.23))(bufferutil@4.1.0)(hono@4.13.23)':
     dependencies:
-      hono: 4.13.23
-
-  '@hono/node-ws@1.3.1(@hono/node-server@2.1.7(hono@4.13.23))(bufferutil@4.1.0)(hono@4.13.23)':
-    dependencies:
-      '@hono/node-server': 2.1.7(hono@4.13.23)
+      '@hono/node-server': 2.1.11(hono@4.13.23)
       hono: 4.13.23
       ws: 8.23.0(bufferutil@4.1.0)
     transitivePeerDependencies:
@@ -40426,8 +40441,6 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@js-joda/core@6.3.2': {}
-
   '@js-sdsl/ordered-map@4.4.2': {}
 
   '@jsdevtools/ono@7.1.3': {}
@@ -40872,7 +40885,7 @@ snapshots:
       '@types/pidusage': 2.0.5
       commander: 12.1.0
       fluent-ffmpeg: 2.1.3
-      form-data: 4.0.6
+      form-data: 4.0.7
       heap-js: 2.7.1
       json-schema: 0.4.0
       jsonrepair: 3.15.0
@@ -41311,7 +41324,7 @@ snapshots:
     transitivePeerDependencies:
       - '@types/node'
 
-  '@microsoft/signalr@10.0.11(bufferutil@4.1.0)(encoding@0.1.14)':
+  '@microsoft/signalr@11.0.0(bufferutil@4.1.0)(encoding@0.1.14)':
     dependencies:
       abort-controller: 3.0.0
       eventsource: 2.0.2
@@ -41334,13 +41347,24 @@ snapshots:
       - debug
       - supports-color
 
-  '@microsoft/teams.apps@2.2.0(bufferutil@4.1.0)(encoding@0.1.14)(supports-color@10.2.2)':
+  '@microsoft/teams.api@2.3.0(supports-color@10.2.2)':
     dependencies:
-      '@azure/msal-node': 7.1.2
-      '@microsoft/signalr': 10.0.11(bufferutil@4.1.0)(encoding@0.1.14)
-      '@microsoft/teams.api': 2.2.0(supports-color@10.2.2)
-      '@microsoft/teams.common': 2.2.0(supports-color@10.2.2)
-      '@microsoft/teams.graph': 2.2.0(supports-color@10.2.2)
+      '@microsoft/teams.cards': 2.3.0
+      '@microsoft/teams.common': 2.3.0(supports-color@10.2.2)
+      '@opentelemetry/api': 1.10.0
+      jwt-decode: 4.0.0
+      qs: 6.17.1
+    transitivePeerDependencies:
+      - debug
+      - supports-color
+
+  '@microsoft/teams.apps@2.3.0(bufferutil@4.1.0)(encoding@0.1.14)(supports-color@10.2.2)':
+    dependencies:
+      '@azure/msal-node': 7.2.4
+      '@microsoft/signalr': 11.0.0(bufferutil@4.1.0)(encoding@0.1.14)
+      '@microsoft/teams.api': 2.3.0(supports-color@10.2.2)
+      '@microsoft/teams.common': 2.3.0(supports-color@10.2.2)
+      '@microsoft/teams.graph': 2.3.0(supports-color@10.2.2)
       '@opentelemetry/api': 1.10.0
       axios: 1.22.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
       cors: 2.8.6
@@ -41357,7 +41381,16 @@ snapshots:
 
   '@microsoft/teams.cards@2.2.0': {}
 
+  '@microsoft/teams.cards@2.3.0': {}
+
   '@microsoft/teams.common@2.2.0(supports-color@10.2.2)':
+    dependencies:
+      axios: 1.22.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
+    transitivePeerDependencies:
+      - debug
+      - supports-color
+
+  '@microsoft/teams.common@2.3.0(supports-color@10.2.2)':
     dependencies:
       axios: 1.22.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
     transitivePeerDependencies:
@@ -41370,6 +41403,14 @@ snapshots:
     dependencies:
       '@microsoft/teams.common': 2.2.0(supports-color@10.2.2)
       qs: 6.16.2
+    transitivePeerDependencies:
+      - debug
+      - supports-color
+
+  '@microsoft/teams.graph@2.3.0(supports-color@10.2.2)':
+    dependencies:
+      '@microsoft/teams.common': 2.3.0(supports-color@10.2.2)
+      qs: 6.17.1
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -42319,7 +42360,7 @@ snapshots:
       effect: 4.1.0
       psychoscript: 0.16.0(effect@4.1.0)
 
-  '@opencode/core@2.5.1(725c762fb1bd333c54f3436e5cccb180)':
+  '@opencode/core@2.5.1(c182d4cb0704d1e5c95c02b68e114ea4)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
       '@effect/platform-node': 4.1.0(bufferutil@4.1.0)(effect@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
@@ -42344,7 +42385,7 @@ snapshots:
       '@standard-schema/spec': 1.1.0
       bun-pty: 0.4.11
       diff: 8.0.4
-      drizzle-orm: 1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.0)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.24.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7)
+      drizzle-orm: 1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.26.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7)
       effect: 4.1.0
       fuzzysort: 3.1.0
       gitlab-ai-provider: 6.25.1(@ai-sdk/provider-utils@4.0.67(zod@4.6.7))(@ai-sdk/provider@3.0.19)(@aws-sdk/credential-provider-node@3.972.92)(@smithy/signature-v4@5.7.5)(bufferutil@4.1.0)(graphql@16.14.2)(supports-color@10.2.2)(ws@8.23.0(bufferutil@4.1.0))
@@ -42511,13 +42552,13 @@ snapshots:
       '@standard-schema/spec': 1.1.0
       effect: 4.1.0
 
-  '@opencode/sdk@2.5.1(1e57a141071e9283ba2e39e9f7b57c93)':
+  '@opencode/sdk@2.5.1(8de713efe52d2e4f0f6df1ca2dcfbcaf)':
     dependencies:
       '@opencode/client': 2.5.1(effect@4.1.0)(solid-js@1.9.15)
-      '@opencode/core': 2.5.1(725c762fb1bd333c54f3436e5cccb180)
+      '@opencode/core': 2.5.1(c182d4cb0704d1e5c95c02b68e114ea4)
       '@opencode/plugin': 2.5.1(@opencode/theme@2.5.1(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.13(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.13(solid-js@1.9.15)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.15)(supports-color@10.2.2)(vite-plugin-solid@2.11.17(@testing-library/jest-dom@6.10.0(@testing-library/dom@10.4.2))(solid-js@1.9.15)(supports-color@10.2.2)(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
       '@opencode/schema': 2.5.1
-      '@opencode/server': 2.5.1(1e57a141071e9283ba2e39e9f7b57c93)
+      '@opencode/server': 2.5.1(8de713efe52d2e4f0f6df1ca2dcfbcaf)
       '@opencode/util': 2.5.1(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
       effect: 4.1.0
     transitivePeerDependencies:
@@ -42587,14 +42628,14 @@ snapshots:
       - web-tree-sitter
       - ws
 
-  '@opencode/server@2.5.1(1e57a141071e9283ba2e39e9f7b57c93)':
+  '@opencode/server@2.5.1(8de713efe52d2e4f0f6df1ca2dcfbcaf)':
     dependencies:
       '@effect/platform-node': 4.1.0(bufferutil@4.1.0)(effect@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
       '@effect/platform-node-shared': 4.1.0(bufferutil@4.1.0)(effect@4.1.0)
-      '@opencode/core': 2.5.1(725c762fb1bd333c54f3436e5cccb180)
+      '@opencode/core': 2.5.1(c182d4cb0704d1e5c95c02b68e114ea4)
       '@opencode/protocol': 2.5.1
       '@opencode/schema': 2.5.1
-      '@opencode/simulation': 2.5.1(a5323da2e8a2314c834f97c4cc5ccbc4)
+      '@opencode/simulation': 2.5.1(a22a66f32c7dd68f68cfee28035f0b4b)
       '@opencode/util': 2.5.1(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
       effect: 4.1.0
     transitivePeerDependencies:
@@ -42664,10 +42705,10 @@ snapshots:
       - web-tree-sitter
       - ws
 
-  '@opencode/simulation@2.5.1(a5323da2e8a2314c834f97c4cc5ccbc4)':
+  '@opencode/simulation@2.5.1(a22a66f32c7dd68f68cfee28035f0b4b)':
     dependencies:
       '@opencode/ai': 2.5.1(supports-color@10.2.2)
-      '@opencode/core': 2.5.1(725c762fb1bd333c54f3436e5cccb180)
+      '@opencode/core': 2.5.1(c182d4cb0704d1e5c95c02b68e114ea4)
       '@opencode/plugin': 2.5.1(@opencode/theme@2.5.1(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/core@0.9.13(typescript@7.0.2)(web-tree-sitter@0.25.10))(@opentui/solid@0.9.13(solid-js@1.9.15)(supports-color@10.2.2)(typescript@7.0.2)(web-tree-sitter@0.25.10))(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(solid-js@1.9.15)(supports-color@10.2.2)(vite-plugin-solid@2.11.17(@testing-library/jest-dom@6.10.0(@testing-library/dom@10.4.2))(solid-js@1.9.15)(supports-color@10.2.2)(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)))(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
       '@opencode/protocol': 2.5.1
       '@opencode/util': 2.5.1(bufferutil@4.1.0)(redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))(supports-color@10.2.2)
@@ -43346,7 +43387,7 @@ snapshots:
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/instrumentation': 0.300.0(@opentelemetry/api@1.10.0)(supports-color@10.2.2)
-      systeminformation: 5.33.16
+      systeminformation: 5.33.34
     transitivePeerDependencies:
       - supports-color
 
@@ -45251,7 +45292,7 @@ snapshots:
       package-manager-detector: 1.9.0
       picocolors: 1.1.1
       prompts: 2.4.2
-      tinyexec: 1.3.1
+      tinyexec: 1.5.1
 
   '@redis/bloom@6.4.0(@redis/client@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))':
     dependencies:
@@ -45973,7 +46014,7 @@ snapshots:
       '@types/retry': 0.12.0
       axios: 1.22.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
       eventemitter3: 5.0.4
-      form-data: 4.0.6
+      form-data: 4.0.7
       is-electron: 2.2.2
       is-stream: 2.0.1
       p-queue: 6.6.2
@@ -47497,14 +47538,14 @@ snapshots:
     dependencies:
       '@types/node': 22.19.15
       tarn: 3.1.2
-      tedious: 20.3.8(supports-color@10.2.2)
+      tedious: 20.4.4(supports-color@10.2.2)
     transitivePeerDependencies:
       - supports-color
 
   '@types/node-fetch@2.6.13':
     dependencies:
       '@types/node': 22.19.15
-      form-data: 4.0.6
+      form-data: 4.0.7
 
   '@types/node@22.19.15':
     dependencies:
@@ -47647,7 +47688,7 @@ snapshots:
       '@types/cookiejar': 2.1.5
       '@types/methods': 1.1.4
       '@types/node': 22.19.15
-      form-data: 4.0.6
+      form-data: 4.0.7
 
   '@types/supertest@6.0.3':
     dependencies:
@@ -47879,7 +47920,7 @@ snapshots:
       d3-selection: 3.0.1
       d3-transition: 3.0.2(d3-selection@3.0.1)
 
-  '@upstash/redis@1.41.0':
+  '@upstash/redis@1.41.1':
     dependencies:
       uncrypto: 0.1.3
 
@@ -48978,7 +49019,7 @@ snapshots:
   axios@1.22.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2):
     dependencies:
       follow-redirects: 1.16.2(debug@4.4.3(supports-color@10.2.2))
-      form-data: 4.0.6
+      form-data: 4.0.7
       https-proxy-agent: 5.0.1(supports-color@10.2.2)
     transitivePeerDependencies:
       - debug
@@ -49121,10 +49162,10 @@ snapshots:
       caseless: 0.12.0
       is-stream: 2.0.1
 
-  better-auth@1.7.25(@opentelemetry/api@1.10.0)(drizzle-orm@1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.0)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.24.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7))(mongodb@7.9.1(@aws-sdk/credential-providers@3.1161.0)(@mongodb-js/zstd@7.0.0)(socks@2.8.10))(mysql2@3.24.6(@types/node@22.19.15))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@1.9.15)(vitest@5.1.0):
+  better-auth@1.7.25(@opentelemetry/api@1.10.0)(drizzle-orm@1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.26.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7))(mongodb@7.9.1(@aws-sdk/credential-providers@3.1161.0)(@mongodb-js/zstd@7.0.0)(socks@2.8.10))(mysql2@3.26.6(@types/node@22.19.15))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@1.9.15)(vitest@5.1.0):
     dependencies:
       '@better-auth/core': 1.7.25(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.12)(kysely@0.29.8)(nanostores@1.5.5)
-      '@better-auth/drizzle-adapter': 1.7.25(@better-auth/core@1.7.25(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.12)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(drizzle-orm@1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.0)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.24.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7))
+      '@better-auth/drizzle-adapter': 1.7.25(@better-auth/core@1.7.25(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.12)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(drizzle-orm@1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.26.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7))
       '@better-auth/kysely-adapter': 1.7.25(@better-auth/core@1.7.25(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.12)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(kysely@0.29.8)
       '@better-auth/memory-adapter': 1.7.25(@better-auth/core@1.7.25(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.12)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)
       '@better-auth/mongo-adapter': 1.7.25(@better-auth/core@1.7.25(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.12)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(mongodb@7.9.1(@aws-sdk/credential-providers@3.1161.0)(@mongodb-js/zstd@7.0.0)(socks@2.8.10))
@@ -49141,9 +49182,9 @@ snapshots:
       nanostores: 1.5.5
       zod: 4.6.7
     optionalDependencies:
-      drizzle-orm: 1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.0)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.24.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7)
+      drizzle-orm: 1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.26.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7)
       mongodb: 7.9.1(@aws-sdk/credential-providers@3.1161.0)(@mongodb-js/zstd@7.0.0)(socks@2.8.10)
-      mysql2: 3.24.6(@types/node@22.19.15)
+      mysql2: 3.26.6(@types/node@22.19.15)
       pg: 8.23.1
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
@@ -49268,16 +49309,16 @@ snapshots:
     dependencies:
       big-integer: 1.6.52
 
-  brace-expansion@1.1.21:
+  brace-expansion@1.1.22:
     dependencies:
       balanced-match: 1.0.2
       concat-map: 0.0.1
 
-  brace-expansion@2.1.7:
+  brace-expansion@2.1.8:
     dependencies:
       balanced-match: 1.0.2
 
-  brace-expansion@5.0.12:
+  brace-expansion@5.1.4:
     dependencies:
       balanced-match: 4.0.4
 
@@ -50981,7 +51022,7 @@ snapshots:
 
   dotenv@18.0.9: {}
 
-  drizzle-orm@1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.0)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.24.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7):
+  drizzle-orm@1.0.0-rc.5-169397b(@cloudflare/workers-types@5.20261203.1)(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@libsql/client@0.18.0(bufferutil@4.1.0))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@tursodatabase/database-common@0.7.2)(@types/mssql@9.1.11(supports-color@10.2.2))(@types/pg@8.23.1)(@upstash/redis@1.41.1)(arktype@2.2.9)(effect@4.1.0)(mysql2@3.26.6(@types/node@22.19.15))(pg@8.23.1)(sql.js@1.15.2)(valibot@1.5.0(typescript@7.0.2))(zod@4.6.7):
     optionalDependencies:
       '@cloudflare/workers-types': 5.20261203.1
       '@effect/sql-sqlite-bun': 4.1.0(effect@4.1.0)
@@ -50992,10 +51033,10 @@ snapshots:
       '@tursodatabase/database-common': 0.7.2
       '@types/mssql': 9.1.11(supports-color@10.2.2)
       '@types/pg': 8.23.1
-      '@upstash/redis': 1.41.0
+      '@upstash/redis': 1.41.1
       arktype: 2.2.9
       effect: 4.1.0
-      mysql2: 3.24.6(@types/node@22.19.15)
+      mysql2: 3.26.6(@types/node@22.19.15)
       pg: 8.23.1
       sql.js: 1.15.2
       valibot: 1.5.0(typescript@7.0.2)
@@ -51066,7 +51107,7 @@ snapshots:
     dependencies:
       command-exists: 1.2.9
       execa: 5.1.1
-      form-data: 4.0.6
+      form-data: 4.0.7
       form-data-encoder: 4.1.0
       formdata-node: 6.0.3
       node-fetch: 2.7.0(encoding@0.1.14)
@@ -51172,7 +51213,7 @@ snapshots:
 
   es-module-lexer@3.0.4: {}
 
-  es-toolkit@1.52.0: {}
+  es-toolkit@1.54.0: {}
 
   es6-error@4.1.1: {}
 
@@ -51738,7 +51779,7 @@ snapshots:
 
   faye-websocket@0.11.4:
     dependencies:
-      websocket-driver: 0.8.2
+      websocket-driver: 0.8.3
 
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
@@ -52008,7 +52049,7 @@ snapshots:
 
   form-data-encoder@4.1.0: {}
 
-  form-data@4.0.6:
+  form-data@4.0.7:
     dependencies:
       asynckit: 0.4.0
       combined-stream: 1.0.8
@@ -53755,7 +53796,7 @@ snapshots:
       listr2: 9.0.5
       picomatch: 4.0.7
       string-argv: 0.3.2
-      tinyexec: 1.3.1
+      tinyexec: 1.5.1
       yaml: 2.9.1
 
   liquid-json@0.3.1: {}
@@ -54288,7 +54329,7 @@ snapshots:
       dagre-d3-es: 7.0.14
       dayjs: 1.11.23
       dompurify: 3.5.1
-      es-toolkit: 1.52.0
+      es-toolkit: 1.54.0
       fastdom: 1.0.12
       katex: 0.18.2
       khroma: 2.1.0
@@ -54696,15 +54737,15 @@ snapshots:
   minimatch@11.0.12:
     dependencies:
       '@isaacs/nonrecursive-glob-match': 1.1.0
-      brace-expansion: 5.0.12
+      brace-expansion: 5.1.4
 
   minimatch@3.1.5:
     dependencies:
-      brace-expansion: 1.1.21
+      brace-expansion: 1.1.22
 
   minimatch@5.1.8:
     dependencies:
-      brace-expansion: 2.1.7
+      brace-expansion: 2.1.8
 
   minimist@1.2.8: {}
 
@@ -54849,13 +54890,13 @@ snapshots:
 
   ms@3.0.0-canary.202508261828: {}
 
-  mssql@12.8.0(supports-color@10.2.2):
+  mssql@12.8.4(supports-color@10.2.2):
     dependencies:
       '@tediousjs/connection-string': 1.1.3
       commander: 11.1.0
       debug: 4.4.3(supports-color@10.2.2)
       tarn: 3.1.2
-      tedious: 20.3.8(supports-color@10.2.2)
+      tedious: 20.4.4(supports-color@10.2.2)
     transitivePeerDependencies:
       - supports-color
 
@@ -54962,7 +55003,7 @@ snapshots:
 
   mute-stream@3.0.0: {}
 
-  mysql2@3.24.6(@types/node@22.19.15):
+  mysql2@3.26.6(@types/node@22.19.15):
     dependencies:
       '@types/node': 22.19.15
       aws-ssl-profiles: 1.1.2
@@ -54970,18 +55011,13 @@ snapshots:
       iconv-lite: 0.7.3
       long: 5.3.2
       lru.min: 1.1.5
-      named-placeholders: 1.1.6
-      sql-escaper: 1.5.2
+      sql-escaper: 1.10.5
 
   mz@2.7.0:
     dependencies:
       any-promise: 1.3.0
       object-assign: '@socketregistry/object-assign@1.0.5'
       thenify-all: 1.6.0
-
-  named-placeholders@1.1.6:
-    dependencies:
-      lru.min: 1.1.5
 
   nan@2.30.0:
     optional: true
@@ -57064,6 +57100,11 @@ snapshots:
       es-define-property: '@socketregistry/es-define-property@1.0.7'
       side-channel: '@socketregistry/side-channel@1.0.10'
 
+  qs@6.17.1:
+    dependencies:
+      es-define-property: '@socketregistry/es-define-property@1.0.7'
+      side-channel: '@socketregistry/side-channel@1.0.10'
+
   quansync@0.2.11: {}
 
   quansync@1.0.0: {}
@@ -57421,7 +57462,7 @@ snapshots:
       '@reduxjs/toolkit': 2.13.0(react-redux@9.3.1(@types/react@19.3.0)(react@19.3.1)(redux@5.0.1))(react@19.3.1)
       clsx: 2.1.1
       decimal.js-light: 2.5.1
-      es-toolkit: 1.52.0
+      es-toolkit: 1.54.0
       eventemitter3: 5.0.4
       immer: 11.1.9
       react: 19.3.1
@@ -58819,7 +58860,7 @@ snapshots:
 
   sqids@0.3.0: {}
 
-  sql-escaper@1.5.2: {}
+  sql-escaper@1.10.5: {}
 
   sql.js@1.15.2: {}
 
@@ -59126,7 +59167,7 @@ snapshots:
       cookiejar: 2.1.4
       debug: 4.4.3(supports-color@10.2.2)
       fast-safe-stringify: 2.1.1
-      form-data: 4.0.6
+      form-data: 4.0.7
       formidable: 3.5.4
       methods: 1.1.2
       mime: 2.6.0
@@ -59215,7 +59256,7 @@ snapshots:
       react: 19.3.1
       use-sync-external-store: 1.7.0(react@19.3.1)
 
-  systeminformation@5.33.16: {}
+  systeminformation@5.33.34: {}
 
   table-layout@4.1.1:
     dependencies:
@@ -59275,12 +59316,11 @@ snapshots:
 
   tarn@3.1.2: {}
 
-  tedious@20.3.8(supports-color@10.2.2):
+  tedious@20.4.4(supports-color@10.2.2):
     dependencies:
       '@azure/core-auth': 1.11.0(supports-color@10.2.2)
       '@azure/identity': 4.14.1(supports-color@10.2.2)
       '@azure/keyvault-keys': 4.10.2(supports-color@10.2.2)
-      '@js-joda/core': 6.3.2
       '@types/node': 22.19.15
       bl: 6.1.6
       iconv-lite: 0.7.3
@@ -59403,7 +59443,7 @@ snapshots:
 
   tinybench@6.2.3: {}
 
-  tinyexec@1.3.1: {}
+  tinyexec@1.5.1: {}
 
   tinyglobby@0.2.17:
     dependencies:
@@ -59561,7 +59601,7 @@ snapshots:
       rolldown: 1.2.19
       rolldown-plugin-dts: 0.27.14(oxc-resolver@11.21.2)(rolldown@1.2.19)(typescript@7.0.2)
       semver: 7.8.6
-      tinyexec: 1.3.1
+      tinyexec: 1.5.1
       tinyglobby: 0.2.17
       tree-kill: 1.2.2
       unconfig-core: 7.5.0
@@ -59585,7 +59625,7 @@ snapshots:
       picomatch: 4.0.7
       rolldown: 1.2.19
       rolldown-plugin-dts: 0.28.8(oxc-resolver@11.21.2)(rolldown@1.2.19)(typescript@6.0.3)
-      tinyexec: 1.3.1
+      tinyexec: 1.5.1
       tinyglobby: 0.2.17
       tree-kill: 1.2.2
       unconfig-core: 7.5.0
@@ -59611,7 +59651,7 @@ snapshots:
       picomatch: 4.0.7
       rolldown: 1.2.19
       rolldown-plugin-dts: 0.28.8(oxc-resolver@11.21.2)(rolldown@1.2.19)(typescript@7.0.2)
-      tinyexec: 1.3.1
+      tinyexec: 1.5.1
       tinyglobby: 0.2.17
       tree-kill: 1.2.2
       unconfig-core: 7.5.0
@@ -60308,7 +60348,7 @@ snapshots:
       picomatch: 4.0.7
       std-env: 4.3.0
       tinybench: 6.2.3
-      tinyexec: 1.3.1
+      tinyexec: 1.5.1
       tinyglobby: 0.2.17
       vite: 8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
       why-is-node-running: 3.2.1
@@ -60333,7 +60373,7 @@ snapshots:
       picomatch: 4.0.7
       std-env: 4.3.0
       tinybench: 6.2.3
-      tinyexec: 1.3.1
+      tinyexec: 1.5.1
       tinyglobby: 0.2.17
       vite: 8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
       why-is-node-running: 3.2.1
@@ -60358,7 +60398,7 @@ snapshots:
       picomatch: 4.0.7
       std-env: 4.3.0
       tinybench: 6.2.3
-      tinyexec: 1.3.1
+      tinyexec: 1.5.1
       tinyglobby: 0.2.17
       vite: 8.3.8(@types/node@22.19.15)(esbuild@0.25.12)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
       why-is-node-running: 3.2.1
@@ -60383,7 +60423,7 @@ snapshots:
       picomatch: 4.0.7
       std-env: 4.3.0
       tinybench: 6.2.3
-      tinyexec: 1.3.1
+      tinyexec: 1.5.1
       tinyglobby: 0.2.17
       vite: 8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
       why-is-node-running: 3.2.1
@@ -60408,7 +60448,7 @@ snapshots:
       picomatch: 4.0.7
       std-env: 4.3.0
       tinybench: 6.2.3
-      tinyexec: 1.3.1
+      tinyexec: 1.5.1
       tinyglobby: 0.2.17
       vite: 8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
       why-is-node-running: 3.2.1
@@ -60751,7 +60791,7 @@ snapshots:
       safe-buffer: '@socketregistry/safe-buffer@1.0.9'
       websocket-extensions: 0.3.0
 
-  websocket-driver@0.8.2:
+  websocket-driver@0.8.3:
     dependencies:
       http-parser-js: 0.5.10
       safe-buffer: '@socketregistry/safe-buffer@1.0.9'
