@@ -36,6 +36,16 @@ describe('agent auth discovery metadata', () => {
 
     expect(metadata?.response_types_supported).toEqual([]);
     expect(metadata?.grant_types_supported).toEqual(['urn:ietf:params:oauth:grant-type:jwt-bearer']);
+    metadata?.grant_types_supported?.push('authorization_code');
+
+    const next = buildAuthorizationServerMetadata({
+      ...options,
+      authorizationServerMetadata: {
+        issuer: 'https://auth.example.com/tenant',
+        tokenEndpoint: 'https://auth.example.com/tenant/token',
+      },
+    });
+    expect(next?.grant_types_supported).toEqual(['urn:ietf:params:oauth:grant-type:jwt-bearer']);
   });
 
   it('publishes an explicit grant list unchanged', () => {

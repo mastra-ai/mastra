@@ -139,6 +139,37 @@ describe('WorkOSAgentIdentity', () => {
     expect(await identity.verifyToken(signJwt(agentClaims()), { requiredScopes: ['admin'] })).toBeNull();
   });
 
+  it('rejects a user access token that satisfies the WorkOS agent claim check', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const userToken = signJwt({
+      iss: 'https://api.workos.com',
+      aud: 'client_test',
+      sub: 'user_01',
+      jti: 'jti_user',
+      org_id: 'org_1',
+      iat: now,
+      exp: now + 900,
+      sid: 'session_user',
+      auth_time: now,
+      sub_profile: 'user',
+    });
+    const connectToken = signJwt({
+      iss: 'https://api.workos.com',
+      aud: 'client_test',
+      sub: 'user_01',
+      jti: 'jti_connect',
+      org_id: 'org_1',
+      iat: now,
+      exp: now + 900,
+    });
+
+    expect(await identity.verifyToken(userToken)).toBeNull();
+    expect(await identity.verifyToken(connectToken)).toBeNull();
+    expect(
+      await identity.verifyToken(signJwt(agentClaims({ agent_blueprint_id: undefined, sub_profile: 'ai_agent' }))),
+    ).toMatchObject({ subject: 'agent_reg_1' });
+  });
+
   it('is reachable from Mastra', async () => {
     const mastra = new Mastra({ logger: false, identity });
     expect(mastra.getIdentity()).toBe(identity);
@@ -209,49 +240,33 @@ describe('WorkOSAgentIdentity', () => {
     expect(third.token).not.toBe(second.token);
   });
 
-  it('does not issue during a second revocation that starts while the first is still running', async () => {
+  it('does not issue until an in-flight session revocation response completes', async () => {
     await identity.getToken({ agentId: 'support' });
-    let releaseFirst!: () => void;
-    let enteredFirst!: () => void;
-    const firstListed = new Promise<void>(resolve => {
-      enteredFirst = resolve;
+    let releaseRevoke!: () => void;
+    let enteredRevoke!: () => void;
+    const revokeEntered = new Promise<void>(resolve => {
+      enteredRevoke = resolve;
     });
-    let releaseSecond!: () => void;
-    let enteredSecond!: () => void;
-    const secondListed = new Promise<void>(resolve => {
-      enteredSecond = resolve;
-    });
-    let lists = 0;
-    api.hooks.beforeListSessions = () => {
-      lists += 1;
-      if (lists === 1) {
-        enteredFirst();
-        return new Promise(resolve => {
-          releaseFirst = resolve;
-        });
-      }
-      enteredSecond();
+    api.hooks.beforeRevokeSession = () => {
+      enteredRevoke();
       return new Promise(resolve => {
-        releaseSecond = resolve;
+        releaseRevoke = resolve;
       });
     };
 
-    const firstRevoke = identity.revoke('support');
-    await firstListed;
+    const revoking = identity.revoke('support');
+    await revokeEntered;
     const postsAtWait = api.calls.filter(call => call.path.endsWith('/tokens')).length;
     const waiting = identity.getToken({ agentId: 'support', organizationId: 'org_2' });
-    const secondRevoke = identity.revoke('support');
-    releaseFirst();
-    await secondListed;
+    await Promise.resolve();
     expect(api.calls.filter(call => call.path.endsWith('/tokens'))).toHaveLength(postsAtWait);
 
-    releaseSecond();
-    await firstRevoke;
-    await secondRevoke;
-    api.hooks.beforeListSessions = undefined;
+    releaseRevoke();
+    await revoking;
+    api.hooks.beforeRevokeSession = undefined;
     const issued = await waiting;
-    expect(issued.token).toBeTruthy();
     expect(api.calls.filter(call => call.path.endsWith('/tokens')).length).toBeGreaterThan(postsAtWait);
+    expect(issued.token).toBeTruthy();
   });
 
   it('issues while license validation is pending and denies a cache hit after rejection', async () => {

@@ -139,7 +139,7 @@ export function buildAuthorizationServerMetadata(options: AgentAuthDiscoveryOpti
     }),
     // Always present, including when empty. `compact` would drop an empty array.
     response_types_supported: as.responseTypesSupported ?? [],
-    grant_types_supported: as.grantTypesSupported ?? TOKEN_ONLY_GRANT_TYPES,
+    grant_types_supported: as.grantTypesSupported ?? [...TOKEN_ONLY_GRANT_TYPES],
   };
 }
 

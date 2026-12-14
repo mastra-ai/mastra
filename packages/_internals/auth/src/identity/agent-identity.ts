@@ -45,6 +45,12 @@ export abstract class AgentIdentity extends MastraBase {
   /** Verify an inbound agent token. Returns null when the token is invalid. */
   abstract verifyToken(token: string, options?: AgentTokenVerifyOptions): Promise<VerifiedAgent | null>;
 
-  /** Revoke an agent's identity and any outstanding tokens. */
+  /**
+   * Revoke an agent. The guarantees are provider-specific.
+   * The identity record may be kept, and an access token already issued may stay valid until it expires.
+   * Cache and in-flight coordination are process-local. A provider may also scan sessions shared by
+   * blueprint id and end another process's active sessions returned by that scan. The scan misses
+   * sessions created after it.
+   */
   revoke?(agentId: string): Promise<void>;
 }

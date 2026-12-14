@@ -36,7 +36,8 @@ export interface WorkOSAgentIdentityOptions {
    * A deployment with more than one process must pass these ids. First use in one process
    * creates a blueprint named `mastra:<agentId>`. A successful create in one process isn't
    * merged with a successful create in another. WorkOS returns 409 when the name is already in
-   * use, and this process then uses that blueprint.
+   * use. This process then looks up that blueprint and uses it when the lookup finds it. If the
+   * lookup doesn't find it, the call throws the 409 error.
    */
   blueprints?: Record<string, string>;
   /** Permission ceiling for blueprints created by Mastra. */
@@ -102,7 +103,8 @@ export class WorkOSAgentIdentity extends AgentIdentity {
   /**
    * Same process: concurrent first use shares one create.
    * Across processes: pass `blueprints` with an id created ahead of time. WorkOS returns 409 when
-   * the name is already in use, and this process then uses that blueprint. A successful create in one
+   * the name is already in use. This process then looks up that blueprint and uses it when the lookup
+   * finds it. If the lookup doesn't find it, the call throws the 409 error. A successful create in one
    * process isn't merged with a successful create in another, so a replicated deployment that omits
    * `blueprints` can register more than one blueprint.
    */
@@ -282,7 +284,14 @@ export class WorkOSAgentIdentity extends AgentIdentity {
       : (claims.scope?.split(' ').filter(Boolean) ?? []);
     if (options.requiredScopes?.some(scope => !scopes.includes(scope))) return null;
 
-    const blueprintId = typeof raw.agent_blueprint_id === 'string' ? raw.agent_blueprint_id : undefined;
+    // WorkOS signs user and agent tokens with the same key. The SDK accepts any token that has
+    // iss, aud, sub, jti, org_id, exp, and iat, and a Connect user token can carry those claims.
+    // Accept only an agent credential: `sub_profile` ai_agent, or an `agent_blueprint_id`.
+    const blueprintId =
+      typeof raw.agent_blueprint_id === 'string' && raw.agent_blueprint_id.length > 0
+        ? raw.agent_blueprint_id
+        : undefined;
+    if (raw.sub_profile !== 'ai_agent' && !blueprintId) return null;
     return {
       subject: claims.registrationId,
       blueprintId,
@@ -302,11 +311,10 @@ export class WorkOSAgentIdentity extends AgentIdentity {
   }
 
   /**
-   * Ends this process's active sessions for the agent and drops its cached token.
-   * A request already in flight cannot refill that cache. Its session is revoked before this returns.
-   * A request that arrives during revoke waits until the session scan finishes.
-   * Another process can still create a session after this returns. Call revoke there too, or treat
-   * access-token expiry as the cross-process bound. WorkOS checks JWTs locally, so an already issued
+   * Drops this process's cached token and waits for issuance already in flight here. Both are process-local.
+   * The session scan lists active sessions for the shared blueprint, so it can end a session another
+   * replica created. It misses a session created after the scan. A request that arrives during revoke
+   * waits until that scan's revocation responses finish. WorkOS checks JWTs locally, so an already issued
    * token stays acceptable until it expires unless verification sets `checkForRevoked`.
    */
   async revoke(agentId: string): Promise<void> {

@@ -46,10 +46,12 @@ interface Session {
 export function fakeWorkOSApi() {
   const blueprints: Blueprint[] = [];
   const sessions: Session[] = [];
-  const calls: { method: string; path: string; body?: any }[] = [];
+  const calls: { seq: number; method: string; path: string; body?: any }[] = [];
   const hooks: {
     beforeCreateBlueprint?: () => Promise<void>;
     beforeMint?: () => Promise<void>;
+    beforeListSessions?: () => Promise<void>;
+    beforeRevokeSession?: () => Promise<void>;
     /** Next blueprint create returns 409 after inserting the blueprint, so a retry can find it. */
     conflictNextCreate?: boolean;
   } = {};
@@ -81,7 +83,7 @@ export function fakeWorkOSApi() {
     const url = new URL(input instanceof Request ? input.url : input.toString());
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-    calls.push({ method, path: url.pathname, body });
+    calls.push({ seq: calls.length + 1, method, path: url.pathname, body });
 
     if (url.pathname === `/sso/jwks/${CLIENT_ID}`) return json({ keys: [jwk] });
     if (url.pathname === '/agents/blueprints' && method === 'GET') {
@@ -132,6 +134,7 @@ export function fakeWorkOSApi() {
     }
     const revoke = url.pathname.match(/^\/agents\/sessions\/([^/]+)\/revoke$/);
     if (revoke && method === 'POST') {
+      if (hooks.beforeRevokeSession) await hooks.beforeRevokeSession();
       const session = sessions.find(item => item.id === decodeURIComponent(revoke[1]!));
       if (!session) return json({ message: 'not found' }, 404);
       session.status = 'revoked';
