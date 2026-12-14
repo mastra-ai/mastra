@@ -66,6 +66,7 @@ import type {
 import type { MastraToolInvocation, MastraToolInvocationPart } from './state/types';
 import type { AIV5Type, AIV5ResponseMessage, AIV6Type, MessageInput, MessageListInput } from './types';
 import { dropCrossProviderExecutedParts, pruneOpenAICompactionHistory } from './utils/provider-compat';
+import { repairStoredToolModelOutput } from './utils/repair-stored-tool-model-output';
 import { preserveResponseItemIdsOnMerge } from './utils/response-item-metadata';
 import { stampPart, stampToolPartUpdate } from './utils/stamp-part';
 import {
@@ -1384,10 +1385,18 @@ export class MessageList {
                 // internal `mastra.modelOutput` marker stays on the part: input
                 // processors read it to tell a toModelOutput-mapped result apart
                 // from a raw fallback (see ToolCallFilter).
-                modelMsg.content[i] = {
-                  ...part,
-                  output: storedModelOutputs.get(part.toolCallId) as any,
-                };
+                //
+                // Only a valid tool-result output is substituted. Threads stored
+                // before core 1.81.0 can hold an untagged `{ error }` from a hook
+                // block; that becomes error-text, and any other untagged object
+                // keeps the raw-result output so the request stays valid (#33027).
+                const repaired = repairStoredToolModelOutput(storedModelOutputs.get(part.toolCallId));
+                if (repaired !== undefined) {
+                  modelMsg.content[i] = {
+                    ...part,
+                    output: repaired as any,
+                  };
+                }
               }
             }
           }
