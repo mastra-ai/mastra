@@ -35,4 +35,77 @@ describe('host belongsTo placement', () => {
       }
     },
   );
+
+  it("places a template child write by walking up to its scope, then to that scope's bound parent", async () => {
+    const storage = new LibSQLStore({ id: 'host-placement-child', url: ':memory:' });
+    try {
+      const knowledge = new Knowledge({
+        storage,
+        scopes: {
+          'org:$orgId': { access: [{ principal: 'self', role: 'owner' }] },
+          'docs:$orgId': {
+            belongsTo: 'org:$orgId',
+            access: [{ principal: 'org:$orgId', role: 'viewer' }],
+            children: [{ name: 'internal' }],
+          },
+        },
+      });
+      await knowledge.upsertPage({ scope: 'docs:acme/internal', path: 'guide', name: 'Guide' });
+      const store = await knowledge.getStorage();
+      const scopes = await store.getScopesByAddress(['docs:acme/internal', 'docs:acme', 'org:acme']);
+      const byAddress = new Map(scopes.map(scope => [scope.address, scope]));
+      expect(byAddress.get('org:acme')).toBeDefined();
+      expect(byAddress.get('docs:acme')?.parentId).toBe(byAddress.get('org:acme')!.id);
+      expect(byAddress.get('docs:acme/internal')?.parentId).toBe(byAddress.get('docs:acme')!.id);
+    } finally {
+      await storage.close();
+    }
+  });
+
+  it('writes to a scope whose none rule names its bound parent, and still places it there', async () => {
+    const storage = new LibSQLStore({ id: 'host-placement-none', url: ':memory:' });
+    try {
+      const knowledge = new Knowledge({
+        storage,
+        scopes: {
+          'org:$orgId': { access: [{ principal: 'self', role: 'owner' }] },
+          'private:$orgId': {
+            belongsTo: 'org:$orgId',
+            access: [
+              { principal: 'self', role: 'owner' },
+              { principal: 'org:$orgId', role: 'none' },
+            ],
+          },
+        },
+      });
+      const result = await knowledge.upsertPage({ scope: 'private:acme', path: 'guide', name: 'Guide' });
+      expect(result.status).toBe('created');
+      const store = await knowledge.getStorage();
+      const scopes = await store.getScopesByAddress(['private:acme', 'org:acme']);
+      const parent = scopes.find(scope => scope.address === 'org:acme');
+      expect(parent).toBeDefined();
+      expect(scopes.find(scope => scope.address === 'private:acme')?.parentId).toBe(parent!.id);
+    } finally {
+      await storage.close();
+    }
+  });
+
+  it('leaves a scope unplaced when its belongsTo parent needs a parameter the address lacks', async () => {
+    const storage = new LibSQLStore({ id: 'host-placement-unbound', url: ':memory:' });
+    try {
+      const knowledge = new Knowledge({
+        storage,
+        scopes: {
+          'org:$orgId': { access: [{ principal: 'self', role: 'owner' }] },
+          'team:$teamId': { belongsTo: 'org:$orgId', access: [{ principal: 'self', role: 'owner' }] },
+        },
+      });
+      await knowledge.upsertPage({ scope: 'team:eng', path: 'guide', name: 'Guide' });
+      const store = await knowledge.getStorage();
+      const [team] = await store.getScopesByAddress(['team:eng']);
+      expect(team?.parentId ?? null).toBeNull();
+    } finally {
+      await storage.close();
+    }
+  });
 });

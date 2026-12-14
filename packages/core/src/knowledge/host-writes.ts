@@ -280,7 +280,8 @@ async function upsertAt(
 }
 
 // Hosts have no run principals. Infer only parents fully bound by the written address;
-// a parent with missing parameters must still wait for a run to disambiguate it.
+// a parent with missing parameters must still wait for a run to disambiguate it. These place the
+// scope only: the trusted host's write is never checked against `none` rules.
 function hostPlacementPrincipals(runtime: KnowledgeScopeRuntime, address: string): string[] {
   const principals = new Set<string>();
   let current: string | null = address;
@@ -305,11 +306,9 @@ export async function upsertKnowledgePage(
   const keys = splitPath(input.path);
   const provenance: KnowledgeProvenance = { author: input.author ?? 'host' };
   if (input.expected) return updateExpectedPage(host, input, keys, input.expected, provenance);
-  const scope = await host.runtime.materializeScope(
-    input.scope,
-    hostPlacementPrincipals(host.runtime, input.scope),
-    provenance,
-  );
+  const scope = await host.runtime.materializeScope(input.scope, [], provenance, {
+    placeUnder: hostPlacementPrincipals(host.runtime, input.scope),
+  });
   const storage = await host.getStorage();
   let parentId = scope.id;
   for (let depth = 1; depth < keys.length; depth++) {
@@ -535,7 +534,9 @@ export async function moveKnowledgePage(
   const destination =
     toAddress === input.scope
       ? scope
-      : await host.runtime.materializeScope(toAddress, hostPlacementPrincipals(host.runtime, toAddress), provenance);
+      : await host.runtime.materializeScope(toAddress, [], provenance, {
+          placeUnder: hostPlacementPrincipals(host.runtime, toAddress),
+        });
   const parent = parentKeys.length
     ? await storage.getPageByPath({ scopeId: destination.id, path: parentKeys, read: 'all' })
     : destination;
@@ -639,7 +640,11 @@ async function stampScopeIds(host: KnowledgeHostWriter, stamps: string[], proven
   const ids: string[] = [];
   for (const address of new Set(stamps))
     ids.push(
-      (await host.runtime.materializeScope(address, hostPlacementPrincipals(host.runtime, address), provenance)).id,
+      (
+        await host.runtime.materializeScope(address, [], provenance, {
+          placeUnder: hostPlacementPrincipals(host.runtime, address),
+        })
+      ).id,
     );
   return ids;
 }
