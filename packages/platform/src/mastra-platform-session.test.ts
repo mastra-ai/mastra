@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { MastraPlatform } from './mastra-platform';
+import { KnowledgeNotFoundError } from '@mastra/core/storage';
 
 it('inherits fresh session credentials for discovery and delegated Memory', async () => {
   const requests: Request[] = [];
@@ -208,6 +209,23 @@ it('honors a supplied Knowledge API URL in session mode', async () => {
     const knowledge = platform.getProject('billing').getKnowledge({ instanceId: 'kb', apiUrl: 'https://kb.example/' });
     await (await knowledge.getStorage())!.getScopeDeclarations();
     expect(urls[0]).toMatch(/^https:\/\/kb\.example\/projects\/billing\//);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('redacts JSON-escaped echoes without changing the Knowledge error type', async () => {
+  const secret = 'Knowledge"NotFoundError';
+  const body = JSON.stringify({ name: 'KnowledgeNotFoundError', detail: `missing for ${secret}` });
+  expect(body).not.toContain(secret);
+  vi.stubGlobal('fetch', async () => new Response(body, { status: 404 }));
+  try {
+    const project = new MastraPlatform({ sessionToken: async () => secret }).getProject('billing');
+    const error = await (await project.getKnowledge({ instanceId: 'kb' }).getStorage())!
+      .getScopeDeclarations()
+      .catch(e => e);
+    expect(error).toBeInstanceOf(KnowledgeNotFoundError);
+    expect(error.message).toBe('missing for [REDACTED]');
   } finally {
     vi.unstubAllGlobals();
   }

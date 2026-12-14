@@ -177,8 +177,9 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     });
     const raw = await response.text();
     if (!response.ok) {
-      // Error responses can echo the bearer; keep it out of thrown errors.
-      const text = token ? raw.replaceAll(token, '[REDACTED]') : raw;
+      // Error responses can echo the bearer; classify the original body, then redact what errors expose.
+      const redact = (value: string) => (token ? value.replaceAll(token, '[REDACTED]') : value);
+      const text = redact(raw);
       let body: {
         name?: string;
         detail?: string;
@@ -190,15 +191,14 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         pages?: unknown;
       } = {};
       try {
-        const parsed: unknown = JSON.parse(text);
+        const parsed: unknown = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') body = parsed;
       } catch {
         // Gateways can return non-JSON error pages.
       }
+      const detail = body.detail || body.error?.message || body.title;
       const message =
-        body.detail ||
-        body.error?.message ||
-        body.title ||
+        (typeof detail === 'string' && detail ? redact(detail) : undefined) ||
         (text
           ? `Knowledge request failed (${response.status}): ${text}`
           : `Knowledge request failed (${response.status})`);
@@ -214,8 +214,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         throw error;
       }
       if (name === 'KnowledgePageKeyConflictError') {
-        const key = typeof body.key === 'string' ? body.key : '';
-        const parentId = typeof body.parentId === 'string' ? body.parentId : '';
+        const key = typeof body.key === 'string' ? redact(body.key) : '';
+        const parentId = typeof body.parentId === 'string' ? redact(body.parentId) : '';
         const error = new KnowledgePageKeyConflictError(key, parentId);
         error.message = message;
         throw error;
@@ -231,7 +231,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         throw Object.assign(error, { status: response.status });
       }
       if (name === 'KnowledgeMoveTooLargeError') {
-        const pageId = typeof body.pageId === 'string' ? body.pageId : '';
+        const pageId = typeof body.pageId === 'string' ? redact(body.pageId) : '';
         const pages = typeof body.pages === 'number' ? body.pages : 0;
         const error = new KnowledgeMoveTooLargeError(pageId, pages);
         error.message = message;
