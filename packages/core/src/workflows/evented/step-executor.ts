@@ -85,7 +85,7 @@ export class StepExecutor extends MastraBase {
    * workers publish unnumbered (live-only). Mastra warns about that setup when
    * the evented agent is registered (`warnProcessLocalServerCache`).
    */
-  #getStepPubsub(): PubSub {
+  getStepPubsub(): PubSub {
     if (this.#stepPubsub) return this.#stepPubsub;
     const inner = this.mastra!.pubsub;
     const cache = this.mastra?.serverCache;
@@ -412,7 +412,7 @@ export class StepExecutor extends MastraBase {
                   abort: () => {
                     abortController?.abort();
                   },
-                  [PUBSUB_SYMBOL]: this.#getStepPubsub(),
+                  [PUBSUB_SYMBOL]: this.getStepPubsub(),
                   [STREAM_FORMAT_SYMBOL]: params.format,
                   engine: {},
                   abortSignal: abortController?.signal,
@@ -701,7 +701,7 @@ export class StepExecutor extends MastraBase {
             abort: () => {
               abortController?.abort();
             },
-            [PUBSUB_SYMBOL]: this.#getStepPubsub(),
+            [PUBSUB_SYMBOL]: this.getStepPubsub(),
             [STREAM_FORMAT_SYMBOL]: undefined, // TODO
             engine: {},
             abortSignal: abortController?.signal,
@@ -793,7 +793,7 @@ export class StepExecutor extends MastraBase {
                 },
                 outputWriter,
               ),
-              [PUBSUB_SYMBOL]: this.#getStepPubsub(),
+              [PUBSUB_SYMBOL]: this.getStepPubsub(),
               [STREAM_FORMAT_SYMBOL]: undefined, // TODO
               engine: {},
               abortSignal: abortController?.signal,
@@ -888,7 +888,7 @@ export class StepExecutor extends MastraBase {
                 },
                 outputWriter,
               ),
-              [PUBSUB_SYMBOL]: this.#getStepPubsub(),
+              [PUBSUB_SYMBOL]: this.getStepPubsub(),
               [STREAM_FORMAT_SYMBOL]: undefined, // TODO
               engine: {},
               abortSignal: abortController?.signal,

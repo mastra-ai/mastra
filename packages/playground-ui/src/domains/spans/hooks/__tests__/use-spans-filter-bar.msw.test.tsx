@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import { useSpanFilterSuggestions } from '@mastra/react/hooks/traces';
 import { act, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -22,6 +24,13 @@ import {
 import { server } from '@/test/msw-server';
 import { renderHookWithProviders, TEST_BASE_URL } from '@/test/render';
 
+/** The host's fields: the store's capabilities and the bar's suggestions, loaded through the Mastra client. */
+function useHostSpanFields() {
+  const { data: capabilities } = useObservabilityCapabilities();
+  const suggestions = useSpanFilterSuggestions({ timeRange: spanTimeRange });
+  return useSpansFilterBarFields({ capabilities, suggestions });
+}
+
 const setDiscoveryHandlers = (capabilities: GetObservabilityCapabilitiesResponse) =>
   server.use(
     http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(capabilities)),
@@ -30,7 +39,7 @@ const setDiscoveryHandlers = (capabilities: GetObservabilityCapabilitiesResponse
   );
 
 const renderFields = async () => {
-  const result = renderHookWithProviders(() => useSpansFilterBarFields({ timeRange: spanTimeRange }));
+  const result = renderHookWithProviders(() => useHostSpanFields());
   await waitFor(() => expect(result.queryClient.isFetching()).toBe(0));
   return result;
 };

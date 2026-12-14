@@ -1,4 +1,4 @@
-import type { AgentControllerCommandAck, PlanResume } from '@mastra/client-js';
+import type { AgentControllerCommandAck } from '@mastra/client-js';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
@@ -89,7 +89,8 @@ export function useRespondAgentControllerSuspensionMutation(args: AgentControlle
       resumeData,
     }: {
       toolCallId: string;
-      resumeData: string | string[] | PlanResume;
+      /** Passed to the server as is: a string for ask_user, a plan decision, or any JSON value a tool's resume schema accepts. */
+      resumeData: unknown;
       /** The caller handles a reply to an ended prompt itself, so don't report it. */
       quietWhenEnded?: boolean;
     }) => requireAgentControllerSession(session).respondToToolSuspension(toolCallId, resumeData).then(requireAccepted),

@@ -106,7 +106,7 @@ export function PickMultiPanel({ field, tokens, onChange }: PickMultiPanelProps)
 
       {field.isLoading ? (
         <div className={cn(menuEmptyClass, 'm-1')}>
-          <Spinner size="sm" className="size-3 text-muted-foreground" />
+          <Spinner size="sm" tone="muted" className="size-3" />
           Loading options…
         </div>
       ) : filteredOptions.length === 0 ? (

@@ -1,6 +1,6 @@
 ---
 title: "Upstash | Database"
-description: "Use Upstash Redis as serverless Mastra storage with REST credentials, namespaced keys, durable persistence, and deployment-friendly connections."
+description: "Use Upstash Redis as serverless Mastra storage with REST credentials, table-scoped keys, durable persistence, and deployment-friendly connections."
 packages:
   - "@mastra/memory"
   - "@mastra/upstash"
@@ -30,78 +30,27 @@ npm install @mastra/upstash@latest
 
 ## Usage
 
-```typescript
-import { UpstashStore } from '@mastra/upstash'
+Copy the REST URL and token from your Upstash Redis database into `.env`:
 
-const storage = new UpstashStore({
-  id: 'upstash-storage',
-  url: process.env.UPSTASH_URL,
-  token: process.env.UPSTASH_TOKEN,
-})
+```bash title=".env"
+UPSTASH_REDIS_REST_URL=https://your-db.upstash.io
+UPSTASH_REDIS_REST_TOKEN=your-token
 ```
 
-## Parameters
+`UpstashStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
 
-<PropertiesTable
-  content={[
-  {
-    name: 'url',
-    type: 'string',
-    description: 'Upstash Redis URL',
-    isOptional: false,
-  },
-  {
-    name: 'token',
-    type: 'string',
-    description: 'Upstash Redis authentication token',
-    isOptional: false,
-  },
-  {
-    name: 'prefix',
-    type: 'string',
-    description: 'Key prefix for all stored items',
-    isOptional: true,
-    defaultValue: 'mastra:',
-  },
-]}
-/>
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { UpstashStore } from '@mastra/upstash'
 
-## Additional notes
-
-### Key structure
-
-The Upstash storage implementation uses a key-value structure:
-
-- Thread keys: `{prefix}thread:{threadId}`
-- Message keys: `{prefix}message:{messageId}`
-- Metadata keys: `{prefix}metadata:{entityId}`
-
-### Serverless benefits
-
-Upstash storage is particularly well-suited for serverless deployments:
-
-- No connection management needed
-- Pay-per-request pricing
-- Global replication options
-- Edge-compatible
-
-### Data persistence
-
-Upstash provides:
-
-- Automatic data persistence
-- Point-in-time recovery
-- Cross-region replication options
-
-### Performance considerations
-
-For optimal performance:
-
-- Use appropriate key prefixes to organize data
-- Monitor Redis memory usage
-- Consider data expiration policies if needed
-
-## Usage example
+export const mastra = new Mastra({
+  storage: new UpstashStore({
+    id: 'upstash-storage',
+    url: process.env.UPSTASH_REDIS_REST_URL!,
+    token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+  }),
+})
+```
 
 ### Adding memory to an agent
 
@@ -133,7 +82,7 @@ export const upstashAgent = new Agent({
 
 ### Using the agent
 
-Use `memoryOptions` to scope recall for this request. Set `lastMessages: 5` to limit recency-based recall, and use `semanticRecall` to fetch the `topK: 3` most relevant messages, including `messageRange: 2` neighboring messages for context around each match.
+Use `memory.options` to scope recall on the follow-up request. `messageHistory: { maxTokens: 8000 }` keeps the recalled history within an 8,000-token budget. Semantic recall also needs a vector store and an embedder on `Memory`. See [Upstash Vector](/integrations/vectors/upstash) to add them.
 
 ```typescript title="src/test-upstash-agent.ts"
 import 'dotenv/config'
@@ -158,12 +107,8 @@ const stream = await agent.stream("What's my name?", {
   memory: {
     thread: threadId,
     resource: resourceId,
-  },
-  memoryOptions: {
-    lastMessages: 5,
-    semanticRecall: {
-      topK: 3,
-      messageRange: 2,
+    options: {
+      messageHistory: { maxTokens: 8000 },
     },
   },
 })
@@ -172,3 +117,91 @@ for await (const chunk of stream.textStream) {
   process.stdout.write(chunk)
 }
 ```
+
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`.
+
+## Constructor parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'url',
+    type: 'string',
+    description: 'Upstash Redis URL',
+    isOptional: false,
+  },
+  {
+    name: 'token',
+    type: 'string',
+    description: 'Upstash Redis authentication token',
+    isOptional: false,
+  },
+]}
+/>
+
+## Additional notes
+
+### Key structure
+
+The Upstash storage implementation uses a key-value structure. Each key starts with the table name followed by the record's key fields:
+
+- Thread keys: `mastra_threads:id:{threadId}`
+- Message keys: `mastra_messages:threadId:{threadId}:id:{messageId}`
+
+### Serverless benefits
+
+Upstash storage is particularly well-suited for serverless deployments:
+
+- No connection management needed
+- Pay-per-request pricing
+- Global replication options
+- Edge-compatible
+
+### Data persistence
+
+Upstash provides:
+
+- Automatic data persistence
+- Point-in-time recovery
+- Cross-region replication options
+
+### Performance considerations
+
+For optimal performance:
+
+- Use a separate Redis database for each application that must not share data. Keys have no configurable prefix, so two applications in the same database can read and write the same records
+- Monitor Redis memory usage
+- Consider data expiration policies if needed

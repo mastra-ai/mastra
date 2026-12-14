@@ -9,33 +9,110 @@ packages:
 
 The Deepgram voice implementation in Mastra provides text-to-speech (TTS) and speech-to-text (STT) capabilities using Deepgram's API. It supports multiple voice models and languages, with configurable options for both speech synthesis and transcription.
 
-## Usage example
+## Installation
 
-```typescript
+```bash npm2yarn
+npm install @mastra/voice-deepgram@latest
+```
+
+## Usage
+
+### Configure the API key
+
+`DeepgramVoice` reads `DEEPGRAM_API_KEY` when you don't pass `speechModel.apiKey` or `listeningModel.apiKey`. The constructor throws when no key is available.
+
+```bash title=".env"
+DEEPGRAM_API_KEY=your-deepgram-api-key
+```
+
+### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { DeepgramVoice } from '@mastra/voice-deepgram'
 
-// Initialize with default configuration (uses DEEPGRAM_API_KEY environment variable)
-const voice = new DeepgramVoice()
-
-// Initialize with custom configuration
-const voice = new DeepgramVoice({
-  speechModel: {
-    name: 'aura',
-    apiKey: 'your-api-key',
-  },
-  listeningModel: {
-    name: 'nova-2',
-    apiKey: 'your-api-key',
-  },
-  speaker: 'asteria-en',
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new DeepgramVoice(),
 })
-
-// Text-to-Speech
-const audioStream = await voice.speak('Hello, world!')
-
-// Speech-to-Text
-const transcript = await voice.listen(audioStream)
 ```
+
+To choose models or a default voice, pass them to the constructor, for example `new DeepgramVoice({ speechModel: { name: 'aura' }, listeningModel: { name: 'nova-2' }, speaker: 'asteria-en' })`.
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### Speak agent replies
+
+Get the agent's voice with `getVoice()`, generate a reply, and convert it to audio with `speak()`, which returns a readable audio stream. This example saves the audio to a file:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.mp3'))
+```
+
+### Transcribe audio
+
+`DeepgramVoice.listen()` returns an object with `transcript`, `words`, and the raw Deepgram response, not a plain string. Call it on a `DeepgramVoice` instance to read those fields:
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { DeepgramVoice } from '@mastra/voice-deepgram'
+import { mastra } from './mastra'
+
+const voice = new DeepgramVoice()
+const { transcript } = await voice.listen(createReadStream('./recording.mp3'))
+
+const response = await mastra.getAgent('voiceAgent').generate(transcript)
+console.log(response.text)
+```
+
+## Verify the setup
+
+Run a short script that converts a sentence to speech through the agent's voice and counts the audio bytes that come back:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works: received <n> bytes of audio`. If it throws, check `DEEPGRAM_API_KEY`.
 
 ## Constructor parameters
 
@@ -67,12 +144,6 @@ const transcript = await voice.listen(audioStream)
             name: 'properties',
             type: 'Record<string, any>',
             description: 'Additional properties to pass to the Deepgram API',
-            isOptional: true,
-          },
-          {
-            name: 'language',
-            type: 'string',
-            description: 'Language code for the model',
             isOptional: true,
           },
         ],
@@ -186,7 +257,7 @@ Converts speech to text using the configured listening model.
 ]}
 />
 
-Returns: `Promise<string>`
+Returns: `Promise<object>` with `transcript` (the transcribed text), `words` (word-level results from Deepgram), and `raw` (the full Deepgram response). When you pass `diarize: true` to `listen()` and Deepgram returns word-level results, the object also includes `speakerSegments`, a list of `{ word, speaker, start, end }` entries. When Deepgram returns no transcript alternative, `listen()` returns an empty `transcript` and `words` without `speakerSegments`, even with `diarize` set. Setting `diarize` only in `listeningModel.properties` enables diarization at Deepgram but doesn't add `speakerSegments`.
 
 ### `getSpeakers()`
 

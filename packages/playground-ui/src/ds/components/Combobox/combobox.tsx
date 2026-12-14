@@ -231,8 +231,9 @@ function getControlProps({
 
 type ControlProps = ReturnType<typeof getControlProps>;
 
+// An icon-only value is a glyph on both ends, so both take the Button recipe's glyph-side inset.
 function triggerClassName({ iconOnlyValue, className }: { iconOnlyValue: boolean; className?: string }) {
-  return cn(iconOnlyValue && 'w-auto px-2.5', className);
+  return cn(iconOnlyValue && 'w-auto px-[calc(var(--control-px)-2px-var(--control-border,0px))]', className);
 }
 
 /** An option row's content: start slot, label over description, end slot. */

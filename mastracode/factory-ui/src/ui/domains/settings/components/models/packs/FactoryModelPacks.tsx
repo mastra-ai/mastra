@@ -11,26 +11,28 @@ import {
 import { SharedCredentialNotice } from '../../SharedCredentialNotice';
 import { ModelPackList } from './ModelPackList';
 
-function packWriteFailureMessage(error: Error | null): string | undefined {
-  if (!error) return undefined;
-  if ('status' in error && error.status === 403) return 'Only organization admins can change Factory model packs';
-  return error.message;
+/** A refused write, worded for the pack list: a 403 means the viewer is not an organization admin. */
+function packWriteFailure(error: unknown): unknown {
+  if (error instanceof Error && 'status' in error && error.status === 403) {
+    return new Error('Only organization admins can change Factory model packs');
+  }
+  return error;
 }
 
 export function FactoryModelPacks({ factoryId }: { factoryId: string }) {
   const projectQuery = useFactoryProjectQuery(factoryId);
   const isAdminQuery = useOrgKeyAdminQuery();
   const catalogQuery = useScopeModelCatalogQuery('org');
-  const savePacks = useSetFactoryModelPacksMutation(factoryId);
+  const { mutateAsync: savePacks } = useSetFactoryModelPacksMutation(factoryId);
 
-  if (projectQuery.error) {
-    return (
+  // A failed refresh keeps the cached packs and any edit open in them; the routing section reports it once.
+  if (!projectQuery.data) {
+    return projectQuery.error ? (
       <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
         {projectQuery.error.message}
       </Txt>
-    );
+    ) : null;
   }
-  if (!projectQuery.data) return null;
 
   const packSet: ModelPackSet = {
     modelPacks: projectQuery.data.modelPacks ?? [],
@@ -45,9 +47,11 @@ export function FactoryModelPacks({ factoryId }: { factoryId: string }) {
         models={catalogQuery.data?.models}
         startModelId={catalogQuery.data?.fallbackModelId}
         readOnly={isAdminQuery.data === false}
-        saving={savePacks.isPending}
-        error={packWriteFailureMessage(savePacks.error)}
-        onSave={next => savePacks.mutateAsync(next)}
+        onSave={next =>
+          savePacks(next).catch((error: unknown) => {
+            throw packWriteFailure(error);
+          })
+        }
       />
       <SharedCredentialNotice modelId={defaultModelPack(packSet)?.models[0]?.modelId} />
     </div>

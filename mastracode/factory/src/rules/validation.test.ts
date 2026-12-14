@@ -497,6 +497,14 @@ describe('Factory rule validation', () => {
     ).toThrow(/resume must be a boolean/i);
   });
 
+  it('keeps the afterRun flag on a transition and rejects a non-boolean one', () => {
+    const transition = { type: 'transition', idempotencyKey: 'move-1', board: 'work', stage: 'execute' };
+    expect(validateFactoryRuleDecision({ ...transition, afterRun: true })).toMatchObject({ afterRun: true });
+    expect(() => validateFactoryRuleDecision({ ...transition, afterRun: 'yes' })).toThrow(
+      /afterRun must be a boolean/i,
+    );
+  });
+
   it('rejects resume on a prompt invokeSkill decision', () => {
     expect(() =>
       validateFactoryRuleDecision({

@@ -20,10 +20,11 @@ import { ObservabilityHistogramUpdating } from '@/domains/observability/componen
 
 /**
  * The spans page as a compound component that never fetches and takes no loading or error flag. The host
- * loads the store's capabilities, the spans (`useSpansListSource` with `useSpansListRequest(…).query`),
- * the filter fields (`useSpansFilterBarFields`), the counts (`useSpansHistogramQuery`) and the columns
- * picker's support (`useColumnsMenuSupport`), and renders each part's skeleton or error until its
- * records arrive.
+ * loads, through the hooks of `@mastra/react/hooks/traces`, the store's capabilities, the spans
+ * (`useSpansListSource` with `useSpansListRequest(…).query`), the filter suggestions (`useSpanFilterSuggestions`,
+ * turned into fields by `useSpansFilterBarFields`), the counts (`useSpansHistogram` with
+ * `useSpansHistogramRequest(…)`) and the columns picker's support (`useTraceColumnsSupport`), and renders each
+ * part's skeleton or error until its records arrive.
  *
  * @example
  * <SpansExplorer capabilities={capabilities} filters={filters} columns={columns} onColumnsChange={setColumns}
@@ -48,7 +49,7 @@ import { ObservabilityHistogramUpdating } from '@/domains/observability/componen
  *
  * // The chart calls its own data hook and picks its state.
  * function SpansHistogram() {
- *   const { data, isLoading, isUpdating, error } = useSpansHistogramQuery({ timeRange, where });
+ *   const { data, isLoading, isUpdating, error } = useSpansHistogram(useSpansHistogramRequest({ timeRange, where }));
  *   if (isLoading) return <SpansExplorer.HistogramSkeleton />;
  *   if (error) return <SpansExplorer.HistogramError />;
  *   if (isUpdating) return <SpansExplorer.HistogramUpdating><SpansExplorer.Histogram data={data} /></SpansExplorer.HistogramUpdating>;
@@ -82,6 +83,7 @@ export type {
   SpansExplorerBodyProps,
   SpansExplorerFilterBarProps,
   SpansExplorerHistogramProps,
+  SpansExplorerListErrorProps,
 } from './spans-explorer-parts';
 export type { SpansExplorerListProps } from './spans-explorer-list';
 export type { SpansExplorerListRowsProps } from './spans-explorer-list-rows';

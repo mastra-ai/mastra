@@ -12,32 +12,59 @@ Stores files in Amazon S3 or S3-compatible storage services like Cloudflare R2, 
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/s3
+npm install @mastra/s3@latest
 ```
 
 ## Usage
 
-Add an `S3Filesystem` to a workspace and assign it to an agent:
+Add the bucket name, region, and an access key with read and write access to the bucket to `.env`:
 
-```typescript
-import { Agent } from '@mastra/core/agent'
+```bash title=".env"
+S3_BUCKET=my-bucket
+AWS_REGION=us-east-1
+AWS_ACCESS_KEY_ID=your-access-key-id
+AWS_SECRET_ACCESS_KEY=your-secret-access-key
+```
+
+`S3Filesystem` reads only the options you pass, so read the variables in the constructor. Create the workspace in its own file so agents and scripts can share it:
+
+```typescript title="src/mastra/workspace.ts"
 import { Workspace } from '@mastra/core/workspace'
 import { S3Filesystem } from '@mastra/s3'
 
-const workspace = new Workspace({
+export const workspace = new Workspace({
   filesystem: new S3Filesystem({
-    bucket: 'my-bucket',
-    region: 'us-east-1',
+    bucket: process.env.S3_BUCKET!,
+    region: process.env.AWS_REGION!,
     accessKeyId: process.env.AWS_ACCESS_KEY_ID,
     secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
   }),
 })
+```
 
-const agent = new Agent({
+Assign the workspace to an agent:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
   id: 'file-agent',
-  name: 'file-agent',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
 })
 ```
 
@@ -143,6 +170,29 @@ const filesystem = new S3Filesystem({
 
 Tigris uses virtual-hosted-style addressing, so `forcePathStyle` must be set to `false` (the default is `true` when a custom endpoint is provided). Create credentials from the [Tigris Dashboard](https://console.tigris.dev/). Access keys are prefixed `tid_` and secrets `tsec_`.
 
+## Verify the setup
+
+Run a short script that writes a file through the workspace, reads it back, and deletes it:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+The script prints `Filesystem works`. If it throws, check the bucket name, region, and that the access key can read, write, and delete objects in the bucket.
+
 ## Constructor parameters
 
 <PropertiesTable
@@ -233,7 +283,8 @@ Tigris uses virtual-hosted-style addressing, so `forcePathStyle` must be set to 
   {
     name: 'readOnly',
     type: 'boolean',
-    description: 'When true, all write operations are blocked',
+    description:
+      'When true, workspace write tools are disabled and sandbox mounts are read-only. Direct calls such as `writeFile()` on the filesystem are not blocked.',
     isOptional: true,
     defaultValue: 'false',
   },

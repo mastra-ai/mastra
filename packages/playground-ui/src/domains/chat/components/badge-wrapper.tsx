@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { useChatRunning } from '../context/chat-context';
 import {
@@ -49,9 +49,13 @@ export const BadgeWrapper = ({
   // A badge already on screen when the thread loaded was not just called.
   const [arrivedLive] = useState(() => isRunning);
 
-  useEffect(() => {
+  // Follow a change of `initialCollapsed` while rendering, not in an effect: a mount effect would
+  // run after a click that landed right after the badge appeared, and close it again.
+  const [appliedInitialCollapsed, setAppliedInitialCollapsed] = useState(initialCollapsed);
+  if (appliedInitialCollapsed !== initialCollapsed) {
+    setAppliedInitialCollapsed(initialCollapsed);
     setOpen(!initialCollapsed);
-  }, [initialCollapsed]);
+  }
 
   const header = headerOverride ?? (
     <ActivityHeadline icon={icon} label={title} detail={detail} description={description} badges={badges} />
@@ -66,12 +70,13 @@ export const BadgeWrapper = ({
       foldable={collapsible && hasBody}
       onOpenChange={setOpen}
       status={status}
-      className={cn(arrivedLive && 'fade-in-0 slide-in-from-bottom-1 motion-safe:animate-in')}
+      appear={arrivedLive}
       data-testid={dataTestId}
     >
-      <div className="flex w-full min-w-0 items-center">
+      {/* The extras sit beside the trigger, outside its header's inset, so the row keeps a little room of its own. */}
+      <div className={cn('flex w-full min-w-0 items-center', extraInfo && 'pr-1')}>
         <ActivityTrigger className="min-w-0 flex-1">{header}</ActivityTrigger>
-        {extraInfo && <ActivityTrailing className="gap-1 pr-1">{extraInfo}</ActivityTrailing>}
+        {extraInfo && <ActivityTrailing>{extraInfo}</ActivityTrailing>}
       </div>
       {hasBody && <ActivityContent>{children}</ActivityContent>}
     </Activity>

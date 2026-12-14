@@ -19,7 +19,7 @@ npm install @mastra/modal
 
 Add a `ModalSandbox` to a workspace and assign it to an agent:
 
-```typescript
+```typescript title="src/mastra/agents/dev-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { ModalSandbox } from '@mastra/modal'
@@ -32,12 +32,56 @@ const workspace = new Workspace({
   }),
 })
 
-const agent = new Agent({
+export const devAgent = new Agent({
   id: 'dev-agent',
+  name: 'Dev Agent',
+  instructions: 'You are a coding assistant working in this workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
   workspace,
 })
 ```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { devAgent } from './agents/dev-agent'
+
+export const mastra = new Mastra({
+  agents: { devAgent },
+})
+```
+
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('devAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
 
 ## Authentication
 

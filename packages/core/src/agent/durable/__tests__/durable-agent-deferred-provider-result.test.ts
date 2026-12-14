@@ -375,14 +375,14 @@ describe('DurableAgent deferred provider-executed tool results (#14282)', () => 
     expect(part.toolInvocation?.result).toBe('[redacted output-available on transcript]');
     expect(JSON.stringify(recalled.messages)).not.toContain('DEFERRED-SECRET-SOURCE');
 
-    // Single application: the patch-block transform is reused by the
-    // client-emission path, so the deferred result is transformed exactly
-    // once per target (no double-transform).
+    // Two applications per target: once before the stored invocation is patched, and once more
+    // after the output processors (memory adds some), from what they emitted. A processor can
+    // rebuild or edit a tool part, so the second pass keeps its redaction current (#32907).
     const deferredOutputCalls = transformCalls.filter(
       c => c.toolCallId === PROVIDER_CALL_ID && c.phase === 'output-available',
     );
-    expect(deferredOutputCalls.filter(c => c.target === 'transcript')).toHaveLength(1);
-    expect(deferredOutputCalls.filter(c => c.target === 'display')).toHaveLength(1);
+    expect(deferredOutputCalls.filter(c => c.target === 'transcript')).toHaveLength(2);
+    expect(deferredOutputCalls.filter(c => c.target === 'display')).toHaveLength(2);
 
     result.cleanup();
   });

@@ -33,6 +33,7 @@ function renderSidebar({ reorderable = true }: { reorderable?: boolean } = {}) {
             sections={sections}
             visibilityStorageKey={storageKey}
             isActive={() => false}
+            customizable
             reorderable={reorderable}
           />
         </Sidebar.Nav>

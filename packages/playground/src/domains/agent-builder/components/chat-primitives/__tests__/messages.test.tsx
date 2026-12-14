@@ -167,7 +167,7 @@ describe('MessageRow dynamic-tool rendering', () => {
     });
 
     expect(container.textContent).toContain(prompt);
-    expect(container.querySelector('.justify-end')).not.toBeNull();
+    expect(container.querySelector('[data-slot="message"][data-from="user"]')).not.toBeNull();
   });
 
   // An unrecognized signal type (not state/notification/reactive) produces no
@@ -209,7 +209,7 @@ describe('MessageRow dynamic-tool rendering', () => {
     expect(container.textContent).toContain('reactive signal body');
   });
 
-  it('renders user text through the shared MarkdownRenderer in a right-aligned bubble', () => {
+  it('renders user text through the shared MarkdownRenderer in a user message', () => {
     const { container } = renderMessage({
       id: 'user-md-1',
       role: 'user',
@@ -220,7 +220,7 @@ describe('MessageRow dynamic-tool rendering', () => {
       },
     } as unknown as MastraDBMessage);
 
-    expect(container.querySelector('.justify-end')).not.toBeNull();
+    expect(container.querySelector('[data-slot="message"][data-from="user"]')).not.toBeNull();
     expect(container.querySelector('strong')?.textContent).toBe('world');
   });
 

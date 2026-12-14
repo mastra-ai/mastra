@@ -23,6 +23,15 @@ export const controlHeight: Record<ControlSize, string> = {
   lg: 'h-control-lg',
 };
 
+// The same rung as a floor, for a wrapper that also grows (`flex-1`) to fill a row. In a column the
+// grow's zero basis replaces `height`, and the wrapper would shrink to its content (the 2px-shorter
+// control inside it); the floor holds it on the rung in both directions.
+export const controlMinHeight: Record<ControlSize, string> = {
+  sm: 'min-h-control-sm',
+  md: 'min-h-control-md',
+  lg: 'min-h-control-lg',
+};
+
 // Controls centre their label with flex, not with the line box, so `text-box-trim`
 // is inert here: it trims line boxes in a block container, and a control's label is
 // an anonymous flex item. Measured centring error is at most 0.6px, so the em box

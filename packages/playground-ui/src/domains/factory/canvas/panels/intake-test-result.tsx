@@ -8,6 +8,7 @@ import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
 import { IconCircleDashed } from '@/ds/icons/central/IconCircleDashed';
 import { IconPencil } from '@/ds/icons/central/IconPencil';
 import { GithubIcon } from '@/ds/icons/GithubIcon';
+import { Icon } from '@/ds/icons/Icon';
 import type { LinkComponent } from '@/ds/types/link-component';
 import { cn } from '@/utils/cn';
 
@@ -51,12 +52,16 @@ export function IntakeTestResult({
     <>
       <header className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
-          <Txt as="p" variant="body-sm" tone="muted" className="flex min-w-0 items-center gap-2">
+          <p className="flex min-w-0 items-center gap-1.5">
             {item.url?.startsWith('https://github.com/') && (
-              <GithubIcon className="size-icon-sm shrink-0" aria-hidden />
+              <Icon size="sm" tone="muted" className="shrink-0" aria-hidden>
+                <GithubIcon />
+              </Icon>
             )}
-            <span className="truncate">{item.url ? itemSource(item.url) : KIND_LABEL[item.kind]}</span>
-          </Txt>
+            <Txt as="span" variant="body-sm" tone="muted" truncate>
+              {item.url ? itemSource(item.url) : KIND_LABEL[item.kind]}
+            </Txt>
+          </p>
           {close}
         </div>
         <Txt as="h2" variant="card-title-strong">
@@ -76,7 +81,7 @@ export function IntakeTestResult({
       </header>
 
       {placement ? (
-        <div className="flex items-center gap-2.5 rounded-2xl bg-fill px-4 py-3">
+        <div className="flex items-center gap-1.5 rounded-2xl bg-fill px-4 py-3">
           <IconCircleDashed className="size-icon-sm shrink-0" aria-hidden />
           <Txt as="p" variant="body-sm" tone="ink">
             Goes to {placement.place}
@@ -84,12 +89,6 @@ export function IntakeTestResult({
         </div>
       ) : (
         <Notice variant="warning">{`Not routed. ${result.reason ?? ''}`}</Notice>
-      )}
-      {result.legacyEvaluator && (
-        <Notice variant="info">
-          This project still files new issues and pull requests with the old route list, so filing may differ from this
-          answer until it switches to intake order.
-        </Notice>
       )}
       {result.note && (
         <Txt as="p" variant="caption" tone="muted">
@@ -114,7 +113,7 @@ export function IntakeTestResult({
               <ul aria-label="Card moves" className="flex flex-col gap-2">
                 {card.moves.map(move => (
                   <li key={move.key} className="flex flex-col gap-1">
-                    <div className="flex flex-col rounded-2xl bg-fill px-3 py-2.5">
+                    <div className="flex flex-col rounded-2xl bg-fill p-3">
                       <Txt as="span" variant="body-sm" tone="ink">
                         {move.event}
                       </Txt>

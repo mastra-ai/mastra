@@ -10,33 +10,32 @@ import {
 import type { FilterBarField, FilterBarItem } from '@mastra/playground-ui/components/FilterBar';
 import type { PropertyFilterToken } from '@mastra/playground-ui/components/PropertyFilter';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import {
-  AgentRunsCard,
-  BreakdownCard,
-  DistinctIdsCard,
-  LatencyCard,
-  MetricsGrid,
-  ScoresCard,
-  TokenUsageCard,
-  TraceVolumeCard,
-  UsageCard,
-} from '@mastra/playground-ui/domains/metrics/components';
+import { MetricsGrid } from '@mastra/playground-ui/domains/metrics/components/metrics-grid/metrics-grid';
 import { MetricsTimeRangeChip } from '@mastra/playground-ui/domains/metrics/components/metrics-time-range-chip';
 import { buildLogsDrilldownUrl, buildTracesDrilldownUrl } from '@mastra/playground-ui/domains/metrics/drilldown';
 import type { DrilldownScope } from '@mastra/playground-ui/domains/metrics/drilldown';
 import { MetricsProvider, useMetrics } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics';
 import type { DatePreset, DateRange } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics';
 import { useMetricsFilters } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics-filters';
-import { useMetricsLayout } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics-layout';
+import { metricsLayout, traceRetentionMinDate } from '@mastra/playground-ui/domains/metrics/lib/aggregate-gates';
 import {
   METRICS_FILTER_BAR_OPERATORS,
   createMetricsFilterBarFields,
   filterBarItemsToMetricsTokens,
   metricsTokensToFilterBarItems,
 } from '@mastra/playground-ui/domains/metrics/metrics-filters';
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import { useAgentRunsKpiMetrics } from '@mastra/react/hooks/metrics';
 import { useEntityNames, useEnvironments, useServiceNames, useTags } from '@mastra/react/hooks/traces';
 import { useState } from 'react';
+import { AgentRuns } from './metrics/agent-runs';
+import { Breakdown } from './metrics/breakdown';
+import { DistinctIds } from './metrics/distinct-ids';
+import { Latency } from './metrics/latency';
+import { Scores } from './metrics/scores';
+import { TokenUsage } from './metrics/token-usage';
+import { TraceVolume } from './metrics/trace-volume';
+import { Usage } from './metrics/usage';
 
 /** Where a dashboard drilldown goes: the Studio URL's search params, which the traces and logs tabs read. */
 export type Drilldown = { to: 'traces' | 'logs'; params: URLSearchParams };
@@ -54,6 +53,8 @@ const isTimeRangeItem = (item: FilterBarItem) => item.fieldId === FILTER_BAR_TIM
 
 function MetricsFilterBar({ fields }: { fields: FilterBarField[] }) {
   const { filterTokens, setFilterTokens } = useMetrics();
+  // Custom ranges can't start before the trace store's retention.
+  const minDate = traceRetentionMinDate(useObservabilityCapabilities().data);
   const value = [FILTER_BAR_TIME_RANGE_ITEM, ...metricsTokensToFilterBarItems(filterTokens)];
   return (
     <FilterBar
@@ -68,7 +69,9 @@ function MetricsFilterBar({ fields }: { fields: FilterBarField[] }) {
       className="min-w-64 flex-1"
     >
       <FilterBar.Chips
-        renderChip={item => (isTimeRangeItem(item) ? <MetricsTimeRangeChip /> : <FilterBar.Chip item={item} />)}
+        renderChip={item =>
+          isTimeRangeItem(item) ? <MetricsTimeRangeChip minDate={minDate} /> : <FilterBar.Chip item={item} />
+        }
       />
     </FilterBar>
   );
@@ -76,7 +79,8 @@ function MetricsFilterBar({ fields }: { fields: FilterBarField[] }) {
 
 function MetricsCards({ onDrilldown, logs }: MetricsProps) {
   const { datePreset, customRange, dimensionalFilter } = useMetrics();
-  const layout = useMetricsLayout();
+  // While the capabilities load, or when they fail, the tab keeps the cards from before trace and span aggregates.
+  const { data: capabilities } = useObservabilityCapabilities();
   const base = { preset: datePreset, customRange, dashboardFilter: dimensionalFilter };
   const search = (url: string) => new URL(url, 'https://mcp-app.mastra.invalid').searchParams;
   const openTraces = (scope: DrilldownScope = {}) =>
@@ -89,23 +93,23 @@ function MetricsCards({ onDrilldown, logs }: MetricsProps) {
   const agent = EntityType.AGENT;
 
   const agentRuns = (
-    <AgentRunsCard
+    <AgentRuns
       onTimeRangeClick={range => openTraces({ rootEntityType: agent, window: range })}
       onViewErrors={openLogs && (() => openLogs({ rootEntityType: agent, status: 'error' }))}
       onFailureTimeRangeClick={range => openTraces({ rootEntityType: agent, status: 'error', window: range })}
     />
   );
   const latency = (
-    <LatencyCard
+    <Latency
       onViewTraces={rootEntityType => openTraces({ rootEntityType })}
       onTimeRangeClick={range => openTraces({ window: range })}
     />
   );
   const tokenUsage = (
-    <TokenUsageCard onViewTraces={() => openTraces()} onTimeRangeClick={range => openTraces({ window: range })} />
+    <TokenUsage onViewTraces={() => openTraces()} onTimeRangeClick={range => openTraces({ window: range })} />
   );
 
-  if (layout === 'unified') {
+  if (capabilities && metricsLayout(capabilities) === 'unified') {
     return (
       <div className="grid content-start gap-4 pb-6">
         <MetricsGrid columns={2}>
@@ -113,10 +117,10 @@ function MetricsCards({ onDrilldown, logs }: MetricsProps) {
           <MetricsGrid.Item>{agentRuns}</MetricsGrid.Item>
           <MetricsGrid.Item>{latency}</MetricsGrid.Item>
           <MetricsGrid.Item>
-            <DistinctIdsCard onTimeRangeClick={openTraces} />
+            <DistinctIds capabilities={capabilities} onTimeRangeClick={openTraces} />
           </MetricsGrid.Item>
         </MetricsGrid>
-        <BreakdownCard onRowClick={openTraces} />
+        <Breakdown capabilities={capabilities} onRowClick={openTraces} />
       </div>
     );
   }
@@ -129,14 +133,14 @@ function MetricsCards({ onDrilldown, logs }: MetricsProps) {
       </MetricsGrid>
       <MetricsGrid columns={2}>
         <MetricsGrid.Item>
-          <TraceVolumeCard
+          <TraceVolume
             onViewTraces={rootEntityType => openTraces({ rootEntityType })}
             onViewErrors={openLogs && (rootEntityType => openLogs({ rootEntityType, status: 'error' }))}
             onEntityClick={(rootEntityType, entityName) => openTraces({ rootEntityType, entityName })}
           />
         </MetricsGrid.Item>
         <MetricsGrid.Item>
-          <UsageCard
+          <Usage
             onViewTraces={() => openTraces()}
             onAgentClick={entityName => openTraces({ rootEntityType: agent, entityName })}
             onModelClick={model => openTraces({ model })}
@@ -144,7 +148,7 @@ function MetricsCards({ onDrilldown, logs }: MetricsProps) {
           />
         </MetricsGrid.Item>
       </MetricsGrid>
-      <ScoresCard />
+      <Scores />
     </div>
   );
 }

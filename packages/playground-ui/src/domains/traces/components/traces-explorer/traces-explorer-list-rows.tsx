@@ -5,7 +5,7 @@ import { useTracesSelection } from './traces-explorer-context';
 import type { TracesExplorerUsage } from './traces-explorer-data';
 
 export type TracesExplorerListRowsProps = {
-  /** Token and estimated-cost totals by trace id, for the usage columns (Studio: `useTracesUsageQuery`). */
+  /** Token and estimated-cost totals by trace id, for the usage columns (`useTraceUsage(…).data` from `@mastra/react/hooks/traces`). */
   usage?: TracesExplorerUsage;
   /** The full error of a failed row, in its hover card (e.g. a host part that loads the span). */
   errorDetails?: (row: TracesListErrorRow) => ReactNode;

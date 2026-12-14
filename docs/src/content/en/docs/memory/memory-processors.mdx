@@ -82,7 +82,7 @@ Retrieves semantically relevant messages based on the current input and creates 
 
 ```typescript
 memory: new Memory({
-  semanticRecall: { enabled: true },
+  options: { semanticRecall: true },
   vector: myVectorStore,
   embedder: myEmbedder,
 })
@@ -111,6 +111,7 @@ import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 import { openai } from '@ai-sdk/openai'
 
 const agent = new Agent({
+  id: 'semantic-agent',
   name: 'semantic-agent',
   instructions: 'You are a helpful assistant with semantic memory',
   model: '__GATEWAY_OPENAI_MODEL__',
@@ -124,7 +125,7 @@ const agent = new Agent({
       apiKey: process.env.PINECONE_API_KEY!,
     }),
     embedder: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
-    semanticRecall: { enabled: true }, // SemanticRecall processor automatically added
+    options: { semanticRecall: true }, // SemanticRecall processor automatically added
   }),
 })
 ```
@@ -137,7 +138,7 @@ Manages working memory state across conversations.
 
 ```typescript
 memory: new Memory({
-  workingMemory: { enabled: true },
+  options: { workingMemory: { enabled: true } },
 })
 ```
 
@@ -161,6 +162,7 @@ import { LibSQLStore } from '@mastra/libsql'
 import { openai } from '@ai-sdk/openai'
 
 const agent = new Agent({
+  id: 'working-memory-agent',
   name: 'working-memory-agent',
   instructions: 'You are an assistant with working memory',
   model: '__GATEWAY_OPENAI_MODEL__',
@@ -169,7 +171,7 @@ const agent = new Agent({
       id: 'memory-store',
       url: 'file:memory.db',
     }),
-    workingMemory: { enabled: true }, // WorkingMemory processor automatically added
+    options: { workingMemory: { enabled: true } }, // WorkingMemory processor automatically added
   }),
 })
 ```
@@ -186,18 +188,21 @@ import { TokenLimiter } from '@mastra/core/processors'
 import { LibSQLStore } from '@mastra/libsql'
 import { openai } from '@ai-sdk/openai'
 
+const storage = new LibSQLStore({ id: 'memory-store', url: 'file:memory.db' })
+
 // Custom MessageHistory with different configuration
 const customMessageHistory = new MessageHistory({
-  storage: new LibSQLStore({ id: 'memory-store', url: 'file:memory.db' }),
+  storage: (await storage.getStore('memory'))!,
   lastMessages: 20,
 })
 
 const agent = new Agent({
+  id: 'custom-memory-agent',
   name: 'custom-memory-agent',
   instructions: 'You are a helpful assistant',
   model: '__GATEWAY_OPENAI_MODEL__',
   memory: new Memory({
-    storage: new LibSQLStore({ id: 'memory-store', url: 'file:memory.db' }),
+    storage,
     options: {
       lastMessages: 10, // This would normally add MessageHistory(10)
     },

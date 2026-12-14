@@ -13,6 +13,7 @@ import {
 } from '@mastra/core/storage';
 import { DsqlDB, resolveDsqlConfig } from '../../db';
 import type { DsqlDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { getTableName, getSchemaName } from '../utils';
 
 /**
@@ -85,13 +86,13 @@ export class ScoresDSQL extends ScoresStorage {
    */
   getDefaultIndexDefinitions(): CreateIndexOptions[] {
     const schemaPrefix = this.#schema !== 'public' ? `${this.#schema}_` : '';
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}mastra_scores_trace_id_span_id_created_at_idx`,
         table: TABLE_SCORERS,
         columns: ['traceId', 'spanId', 'createdAt'],
       },
-    ];
+    ]);
   }
 
   /**

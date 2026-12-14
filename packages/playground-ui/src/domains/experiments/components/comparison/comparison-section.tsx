@@ -6,10 +6,9 @@ import { Card } from '@/ds/components/Card';
 import { CollapsibleBox, useCollapsibleBox } from '@/ds/components/CollapsibleBox';
 import { DataPanel } from '@/ds/components/DataPanel';
 import { IconMinimize45 } from '@/ds/icons/central/IconMinimize45';
-import { cn } from '@/utils/cn';
 
 /** Spacing between the sections of a comparison cell, shared by every cell so rows line up. */
-export const sectionStackClass = 'grid content-start gap-5';
+export const sectionStackClass = 'grid content-start gap-6';
 
 export interface ComparisonSectionProps {
   title: string;
@@ -63,7 +62,7 @@ export function ComparisonSection({
   return (
     <section className="grid min-w-0 gap-2">
       <div className="flex h-7 items-center justify-between gap-2">
-        <DataPanel.SectionHeading className={cn(tone === 'negative' && 'text-destructive-foreground')}>
+        <DataPanel.SectionHeading tone={tone === 'negative' ? 'destructive' : 'muted'}>
           {title}
         </DataPanel.SectionHeading>
         <div className="ml-auto flex items-center gap-1">{actions}</div>
@@ -76,7 +75,9 @@ export function ComparisonSection({
             {content}
           </div>
         ) : (
-          <Card className="min-w-0 overflow-hidden">{content}</Card>
+          <Card clip className="min-w-0">
+            {content}
+          </Card>
         )}
         {collapsible && box.isExpanded && box.isClipped && (
           <div className="flex justify-center pt-1">

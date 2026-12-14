@@ -1,10 +1,11 @@
 import { SpansExplorer } from '@mastra/playground-ui/domains/spans/components/spans-explorer';
-import { useSpansHistogramQuery } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
-import type { UseSpansHistogramQueryArgs } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-query';
+import { useSpansHistogramRequest } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-request';
+import type { UseSpansHistogramRequestArgs } from '@mastra/playground-ui/domains/spans/hooks/use-spans-histogram-request';
+import { useSpansHistogram } from '@mastra/react/hooks/traces';
 
 /** The spans histogram with the store's counts: its skeleton while they load, its error when they failed. */
-export function SpansHistogram({ timeRange, where }: UseSpansHistogramQueryArgs) {
-  const { data, isLoading, isUpdating, error } = useSpansHistogramQuery({ timeRange, where });
+export function SpansHistogram({ timeRange, where }: UseSpansHistogramRequestArgs) {
+  const { data, isLoading, isUpdating, error } = useSpansHistogram(useSpansHistogramRequest({ timeRange, where }));
   if (isLoading) return <SpansExplorer.HistogramSkeleton />;
   if (error) return <SpansExplorer.HistogramError />;
   // The store can't count this window: no chart.

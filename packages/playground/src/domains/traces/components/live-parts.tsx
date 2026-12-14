@@ -5,9 +5,10 @@ import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thr
 import type { ThreadTraceTurnMessagesProps } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { TracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
 import type { TracePanelMessagesProps } from '@mastra/playground-ui/domains/traces/components/trace-panel';
-import { useLiveToolCalls } from '@mastra/playground-ui/domains/traces/hooks/use-live-tool-calls';
+import type { TraceToolCallsProps } from '@mastra/playground-ui/domains/traces/components/trace-tool-calls';
 import { useTools } from '@mastra/react/hooks/tools';
 import { useTraceSpans } from '@mastra/react/hooks/traces';
+import { useLiveToolCalls } from '../hooks/use-live-tool-calls';
 
 /*
  * Studio's parts for the detail panels' slots: each loads, through the Mastra client, the data its view
@@ -15,12 +16,12 @@ import { useTraceSpans } from '@mastra/react/hooks/traces';
  */
 
 /** The turn's messages, with the chat's live tool cards and the agent's MCP app tools. */
-export function LiveTraceMessages(props: TracePanelMessagesProps) {
+export function LiveTraceMessages(props: Omit<TracePanelMessagesProps, keyof TraceToolCallsProps>) {
   return <TracePanel.Messages {...props} {...useLiveToolCalls()} />;
 }
 
 /** A thread turn's messages, with the chat's live tool cards and the agent's MCP app tools. */
-export function LiveTurnMessages(props: ThreadTraceTurnMessagesProps) {
+export function LiveTurnMessages(props: Omit<ThreadTraceTurnMessagesProps, keyof TraceToolCallsProps>) {
   return <ThreadTrace.TurnMessages {...props} {...useLiveToolCalls()} />;
 }
 

@@ -88,7 +88,7 @@ export function SpanDataPanelRoot({
             : tab && (
                 <>
                   <Tabs<SpanTab> defaultTab={tab.props.value} value={tab.props.value} onValueChange={changeTab}>
-                    <DataPanel.Header className="flex-nowrap border-b border-surface-rim">
+                    <DataPanel.Header wrap={false} divided>
                       <div className="min-w-0 flex-1">
                         <TabList variant="pill-ghost" size="sm">
                           {tabs.map(item => (
@@ -135,13 +135,20 @@ export function SpanDataPanelSkeleton() {
 export interface SpanDataPanelErrorProps {
   /** The error the host's span request failed with. */
   error: unknown;
+  /** Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
 }
 
 /** Stands in for the tabs when the span record failed to load: pass it as the root's `fallback`. */
-export function SpanDataPanelError({ error }: SpanDataPanelErrorProps) {
+export function SpanDataPanelError({ error, sessionExpired }: SpanDataPanelErrorProps) {
   return (
     <div className="flex min-h-32 items-center justify-center p-4">
-      <TracesErrorContent error={error} resource="span" errorTitle="Failed to load span" />
+      <TracesErrorContent
+        error={error}
+        resource="span"
+        errorTitle="Failed to load span"
+        sessionExpired={sessionExpired}
+      />
     </div>
   );
 }

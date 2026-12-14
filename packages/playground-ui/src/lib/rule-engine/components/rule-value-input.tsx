@@ -1,3 +1,4 @@
+import { Select as BaseSelect } from '@base-ui/react/select';
 import * as React from 'react';
 
 import type { RuleValueInputProps } from './types';
@@ -55,15 +56,6 @@ const valueToString = (value: unknown): string => {
   return String(value);
 };
 
-/**
- * Converts a boolean value to a string for the select
- */
-const booleanToString = (value: unknown): string => {
-  if (value === true) return 'true';
-  if (value === false) return 'false';
-  return '';
-};
-
 type BaseInputProps = {
   value: unknown;
   onChange: (value: unknown) => void;
@@ -71,29 +63,74 @@ type BaseInputProps = {
   className?: string;
 };
 
-const BooleanValueInput: React.FC<BaseInputProps> = ({ value, onChange, className }) => {
-  const handleChange = (newValue: string | null) => {
-    onChange(newValue === 'true');
-  };
+type Option = string | number | boolean | null;
 
-  return (
-    <Select value={booleanToString(value)} onValueChange={handleChange}>
-      <SelectTrigger size="sm" aria-label="Value" className={cn('w-fit', className)}>
-        <SelectValue placeholder="Select value" />
+function isOption(value: unknown): value is Option {
+  return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
+
+function FixedValueInput({
+  value,
+  onChange,
+  className,
+  options,
+  multiple,
+}: BaseInputProps & {
+  options: Option[];
+  multiple: boolean;
+}) {
+  const byKey = new Map(options.map(option => [JSON.stringify(option), option]));
+  const selected = (Array.isArray(value) ? value : [value])
+    .filter(isOption)
+    .filter(option => multiple || option !== '' || options.includes(option))
+    .map(option => {
+      const key = JSON.stringify(option);
+      if (!byKey.has(key)) byKey.set(key, option);
+      return key;
+    });
+  const items = [...byKey].map(([key, option]) => ({
+    value: key,
+    label: `${typeof option === 'string' && byKey.has(String(option)) ? key : String(option)}${selected.includes(key) && !options.includes(option) ? ' (unavailable)' : ''}`,
+  }));
+  const contents = (
+    <>
+      <SelectTrigger size="sm" aria-label={multiple ? 'Values' : 'Value'} className={cn('w-48 max-w-full', className)}>
+        <SelectValue placeholder={multiple ? 'Select values' : 'Select value'} />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value="true">true</SelectItem>
-        <SelectItem value="false">false</SelectItem>
+        {items.map(item => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
       </SelectContent>
+    </>
+  );
+  if (multiple) {
+    return (
+      <BaseSelect.Root<string, true>
+        multiple
+        value={selected}
+        items={items}
+        onValueChange={keys => onChange(keys.map(key => byKey.get(key)))}
+      >
+        {contents}
+      </BaseSelect.Root>
+    );
+  }
+  return (
+    <Select
+      value={selected[0] ?? null}
+      items={items}
+      onValueChange={key => onChange(key === null ? undefined : byKey.get(key))}
+    >
+      {contents}
     </Select>
   );
-};
+}
 
-// Every fraction digit is kept, so the field shows the number the rule compares against. Grouping stays on, so a
-// pasted "1,000" reads as a thousand instead of stopping at the comma.
 const NUMBER_FORMAT: Intl.NumberFormatOptions = { maximumFractionDigits: 20 };
 
-/** The number a value's text reads as, so a number saved as a string (the field's type changed later) still shows. */
 const toNumber = (text: string): number | null => {
   if (text.trim() === '') return null;
   const num = Number(text);
@@ -159,8 +196,8 @@ const ArrayValueInput: React.FC<BaseInputProps> = ({ value, onChange, placeholde
 /**
  * Input component for entering rule values
  * Supports different modes based on the operator and field type:
- * - "in" and "not_in": Comma-separated values (parsed as array)
- * - Boolean fields: Select dropdown with true/false
+ * - Enum and boolean fields: Single or multiple selection, depending on the operator
+ * - Open-ended "in" and "not_in": Comma-separated values (parsed as array)
  * - Number fields: Number input
  * - Other: Text input
  */
@@ -169,19 +206,27 @@ export const RuleValueInput: React.FC<RuleValueInputProps> = ({
   onChange,
   operator,
   fieldType,
+  options,
   placeholder,
   className,
 }) => {
   const isArrayOperator = operator === 'in' || operator === 'not_in';
 
-  // Array operators always use text input for comma-separated values
-  if (isArrayOperator) {
-    return <ArrayValueInput value={value} onChange={onChange} placeholder={placeholder} className={className} />;
+  const fixedOptions = options?.filter(isOption) ?? (fieldType === 'boolean' ? [true, false] : []);
+  if (fixedOptions.length > 0 && (isArrayOperator || operator === 'equals' || operator === 'not_equals')) {
+    return (
+      <FixedValueInput
+        value={value}
+        onChange={onChange}
+        className={className}
+        options={fixedOptions}
+        multiple={isArrayOperator}
+      />
+    );
   }
 
-  // Boolean fields use Select dropdown
-  if (fieldType === 'boolean') {
-    return <BooleanValueInput value={value} onChange={onChange} placeholder={placeholder} className={className} />;
+  if (isArrayOperator) {
+    return <ArrayValueInput value={value} onChange={onChange} placeholder={placeholder} className={className} />;
   }
 
   // Number fields use number input

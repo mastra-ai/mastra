@@ -307,16 +307,26 @@ describe('Board card with a proposed run', () => {
     expect(transitions).toEqual([]);
   });
 
-  it('leads with the suggested run on a card that would otherwise look idle', async () => {
+  it('keeps approval available when the current phase also has an interrupted run', async () => {
     const { settled, transitions } = stubBoardEndpoints({ withLiveSession: true });
+    let runStateReads = 0;
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () => {
+        runStateReads++;
+        return HttpResponse.json({ runState: { state: 'needs_attention', phase: 'planning', attempts: 1, probes: 0 } });
+      }),
+    );
     const user = userEvent.setup();
-    renderWorkBoard();
+    const { client } = renderWorkBoard();
 
     const card = await screen.findByRole('article', { name: 'Fix login bug' });
     const release = await within(card).findByRole('button', { name: 'Start suggested run: Plan' });
     expect(within(card).queryByText(/^Suggested:/)).toBeNull();
     expect(release).toHaveAttribute('data-variant', 'primary');
     expect(within(card).getByText('Session')).toBeInTheDocument();
+    await waitFor(() => expect(runStateReads).toBeGreaterThan(0));
+    await waitForMutationsIdle(client);
+    expect(within(card).queryByRole('button', { name: 'Retry interrupted run' })).not.toBeInTheDocument();
 
     await user.click(release);
 

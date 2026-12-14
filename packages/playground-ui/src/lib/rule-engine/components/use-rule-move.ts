@@ -77,8 +77,9 @@ function createGhost(row: HTMLElement) {
   copy.removeAttribute('data-moving');
   const ghost = document.createElement('div');
   ghost.inert = true;
-  ghost.className = cn(overlaySurfaceStyle, 'pointer-events-none fixed z-100 rounded-xl px-3.5 py-2 opacity-90');
-  Object.assign(ghost.style, { left: `${rect.left - 14}px`, top: `${rect.top - 8}px`, width: `${rect.width + 28}px` });
+  ghost.className = cn(overlaySurfaceStyle, 'pointer-events-none fixed z-100 rounded-xl px-3 py-2 opacity-90');
+  // Out by the ghost's padding (px-3, py-2), so the copy sits exactly over the row.
+  Object.assign(ghost.style, { left: `${rect.left - 12}px`, top: `${rect.top - 8}px`, width: `${rect.width + 24}px` });
   ghost.append(copy);
   document.body.append(ghost);
   return ghost;

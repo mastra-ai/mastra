@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { useDefaultModelQuery } from '@mastra/react/hooks/factory';
 import { useAgentControllerSettings } from '../../../../hooks/useAgentControllerSettings';
 import { useUpdateAgentControllerSettingsMutation } from '../../../../hooks/useUpdateAgentControllerSettingsMutation';
+import { useChatModelScope } from '../hooks/useChatModelScope';
 import { useEffectiveThinkingLevel } from '../hooks/useEffectiveThinkingLevel';
 import { AGENT_CONTROLLER_ID } from '../services/constants';
 import { ChatThinkingContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatThinkingContext';
@@ -12,7 +13,6 @@ import type {
   ChatThinkingApi,
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatThinkingContext';
 import { useChatModels } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModels';
-import { useChatModelScope } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModelScope';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 
 /** One provider for a draft and its thread, so a Start keeps the thinking control mounted. */

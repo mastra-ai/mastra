@@ -14,15 +14,18 @@ export const askUserAdvancedPromptsScenario: McE2eScenario = {
 
     terminal.submit('Exercise advanced ask_user prompts in the TUI.');
     await runtime.waitForScreenText(/Write a two-line e2e answer\?/i, terminal);
-    await runtime.waitForScreenText(/Shift\+Enter\/\\\+Enter for new line/i, terminal);
+    // Free text is typed into the input itself, with the question above it.
+    await runtime.waitForScreenText(/Type your answer below · Esc to skip/i, terminal);
     runtime.printScreen('multiline prompt visible', terminal);
 
-    terminal.write('First ask_user e2e line\\');
+    // An indented first line and a trailing newline: the answer reaches the tool exactly as typed (checked in
+    // verifyAimockRequests); the card shows its first line.
+    terminal.write('  First ask_user e2e line\\');
     terminal.write('\r');
-    terminal.write('Second ask_user e2e line');
+    terminal.write('Second ask_user e2e line\\');
     terminal.write('\r');
-    await runtime.waitForScreenText(/First ask_user e2e line/i, terminal);
-    await runtime.waitForScreenText(/Second ask_user e2e line/i, terminal);
+    terminal.write('\r');
+    await runtime.waitForScreenText(/✓ +First ask_user e2e line/i, terminal);
     runtime.printScreen('after multiline answer', terminal);
 
     await runtime.waitForScreenText(/Choose a deployment target or provide a custom one\?/i, terminal);
@@ -30,10 +33,12 @@ export const askUserAdvancedPromptsScenario: McE2eScenario = {
     terminal.write('\x1b[B');
     terminal.write('\x1b[B');
     terminal.write('\r');
-    await runtime.waitForScreenText(/Enter to submit · Shift\+Enter\/\\\+Enter for new line · Esc to skip/i, terminal);
-    terminal.write('Preview channel');
+    await runtime.waitForScreenText(/Type your answer below · Esc to skip/i, terminal);
+    // An answer that looks like a slash command: the input shows suggestions, but Enter submits `/m` as typed.
+    terminal.write('/m');
+    await runtime.waitForScreenText(/Switch model pack/i, terminal);
     terminal.write('\r');
-    await runtime.waitForScreenText(/Preview channel/i, terminal);
+    await runtime.waitForScreenText(/✓ +\/m\b/, terminal);
     runtime.printScreen('after custom response answer', terminal);
 
     await runtime.waitForScreenText(/Which release tasks should run\?/i, terminal);
@@ -52,5 +57,30 @@ export const askUserAdvancedPromptsScenario: McE2eScenario = {
 
     terminal.keyCtrlC();
     runtime.printScreen('after Ctrl-C', terminal);
+  },
+  verifyAimockRequests(requests) {
+    // Tool results are sent as JSON strings ({"content":"User answered: …"}), so read them back before matching.
+    const answer = '  First ask_user e2e line\nSecond ask_user e2e line\n';
+    const toolResults = requests.flatMap(request =>
+      ((request as { body?: { messages?: Array<{ role?: string; content?: unknown }> } }).body?.messages ?? [])
+        .filter(message => message.role === 'tool' && typeof message.content === 'string')
+        .map(message => {
+          try {
+            return String((JSON.parse(message.content as string) as { content?: unknown }).content ?? '');
+          } catch {
+            return String(message.content);
+          }
+        }),
+    );
+    if (!toolResults.includes('User answered: /m')) {
+      throw new Error(
+        `Expected the typed custom answer to reach the tool as typed (/m):\n${JSON.stringify(toolResults)}`,
+      );
+    }
+    if (!toolResults.includes(`User answered: ${answer}`)) {
+      throw new Error(
+        `Expected the multiline ask_user answer to reach the tool with its indentation and trailing newline:\n${JSON.stringify(toolResults)}`,
+      );
+    }
   },
 };

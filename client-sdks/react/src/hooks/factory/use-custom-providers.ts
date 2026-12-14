@@ -2,12 +2,14 @@ import type {
   CheckCustomProviderBody,
   CustomProviderCheckFailure,
   CustomProviderInfo,
+  FactoryWeb,
   SaveCustomProviderBody,
 } from '@mastra/client-js';
-import type { QueryClient } from '@tanstack/react-query';
-import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { QueryClient, UseQueryOptions } from '@tanstack/react-query';
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { useFactoryWeb } from './context';
+import { providersQueryOptions } from './use-factory-web';
 import { factoryWebKeys } from './web-keys';
 
 /** A custom endpoint's models join the catalog, so a write refreshes the provider list and the models too. */
@@ -23,33 +25,33 @@ function invalidateAfterWrite(queryClient: QueryClient) {
  * OpenAI-compatible providers the caller can reach: their own and their organization's, each tagged with
  * its `scope`. The API key is write-only; the server only ever reports `hasApiKey`.
  */
-export function useCustomProvidersQuery() {
-  const web = useFactoryWeb();
-  return useQuery<CustomProviderInfo[]>({
+export function customProvidersQueryOptions(
+  web: FactoryWeb,
+): UseQueryOptions<
+  CustomProviderInfo[],
+  Error,
+  CustomProviderInfo[],
+  ReturnType<typeof factoryWebKeys.customProviders>
+> {
+  return queryOptions({
     queryKey: factoryWebKeys.customProviders(),
-    queryFn: async ({ signal }) => (await web.customProviders({ signal })).providers,
+    // No abort signal: route loaders prefetch this read, and the page reuses the request.
+    queryFn: async () => (await web.customProviders()).providers,
   });
 }
 
-const SAVE_CUSTOM_PROVIDER_KEY = ['save-custom-provider'] as const;
+export function useCustomProvidersQuery() {
+  return useQuery(customProvidersQueryOptions(useFactoryWeb()));
+}
 
 /** Saves a custom provider, or refuses with the failure when `check` is set and the connection test fails. */
 export function useSaveCustomProvider() {
   const web = useFactoryWeb();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: SAVE_CUSTOM_PROVIDER_KEY,
     mutationFn: (body: SaveCustomProviderBody) => web.saveCustomProvider(body),
     onSuccess: () => invalidateAfterWrite(queryClient),
   });
-}
-
-/**
- * Whether a custom provider save is in flight. A dialog holding the form reads this to refuse closing until the
- * save settles, so a save never lands after its dialog is gone.
- */
-export function useCustomProviderSavePending(): boolean {
-  return useIsMutating({ mutationKey: SAVE_CUSTOM_PROVIDER_KEY }) > 0;
 }
 
 /** The parsed body of a failed request, from any client error that carries one. */
@@ -125,4 +127,37 @@ export function useRemoveCustomProvider() {
     mutationFn: ({ id, scope }: RemoveCustomProviderArgs) => web.removeCustomProvider(id, scope),
     onSuccess: () => invalidateAfterWrite(queryClient),
   });
+}
+
+/** The custom endpoint writes, each a promise that rejects when the server refuses it. */
+export interface CustomProviderActions {
+  save: (body: SaveCustomProviderBody) => Promise<Awaited<ReturnType<FactoryWeb['saveCustomProvider']>>>;
+  check: (body: CheckCustomProviderBody) => Promise<Awaited<ReturnType<FactoryWeb['checkCustomProvider']>>>;
+  remove: (args: RemoveCustomProviderArgs) => Promise<Awaited<ReturnType<FactoryWeb['removeCustomProvider']>>>;
+}
+
+/** The custom endpoint writes as promise actions, for the custom endpoint rows, form and dialog. */
+export function useCustomProviderActions(): CustomProviderActions {
+  const { mutateAsync: save } = useSaveCustomProvider();
+  const { mutateAsync: check } = useCheckCustomProvider();
+  const { mutateAsync: remove } = useRemoveCustomProvider();
+  return { save, check, remove };
+}
+
+/** How long prefetched provider settings stay fresh: every credential write invalidates them anyway. */
+const PROVIDER_SETTINGS_STALE_TIME = 30_000;
+
+/**
+ * Starts the provider settings' reads in the host's `queryClient`: the providers and the custom endpoints, both at
+ * once. Resolves when both settled; a failed read is left for the page to show.
+ */
+export function prefetchProviderSettings(
+  queryClient: QueryClient,
+  web: FactoryWeb,
+  { staleTime = PROVIDER_SETTINGS_STALE_TIME }: { staleTime?: number } = {},
+): Promise<void> {
+  return Promise.all([
+    queryClient.prefetchQuery({ ...providersQueryOptions(web), staleTime }),
+    queryClient.prefetchQuery({ ...customProvidersQueryOptions(web), staleTime }),
+  ]).then(() => undefined);
 }

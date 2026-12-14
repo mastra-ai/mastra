@@ -1059,6 +1059,44 @@ export class PgDB extends MastraBase {
     }
   }
 
+  /**
+   * Insert the record unless a row with the same `conflictColumns` values exists, and report
+   * whether it was written. The columns need a unique key or primary key; without one Postgres
+   * rejects the statement with `42P10`, which reaches the caller as the `MastraError` cause.
+   */
+  async insertIfAbsent({
+    tableName,
+    record,
+    conflictColumns,
+  }: {
+    tableName: TABLE_NAMES;
+    record: Record<string, any>;
+    conflictColumns: string[];
+  }): Promise<boolean> {
+    try {
+      const { columns, values } = await this.normalizeForInsert(tableName, record);
+      const fullTableName = getTableName({ indexName: tableName, schemaName: getSchemaName(this.schemaName) });
+      const columnList = columns.map(column => `"${column}"`).join(', ');
+      const placeholders = values.map((_, index) => `$${index + 1}`).join(', ');
+      const conflictList = conflictColumns.map(column => `"${parseSqlIdentifier(column, 'column name')}"`).join(', ');
+      const inserted = await this.client.oneOrNone(
+        `INSERT INTO ${fullTableName} (${columnList}) VALUES (${placeholders}) ON CONFLICT (${conflictList}) DO NOTHING RETURNING 1 AS inserted`,
+        values,
+      );
+      return inserted !== null;
+    } catch (error) {
+      throw new MastraError(
+        {
+          id: createStorageErrorId('PG', 'INSERT_IF_ABSENT', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          details: { tableName },
+        },
+        error,
+      );
+    }
+  }
+
   async clearTable({ tableName }: { tableName: TABLE_NAMES }): Promise<void> {
     try {
       const schemaName = getSchemaName(this.schemaName);
@@ -1890,7 +1928,12 @@ export class PgDB extends MastraBase {
     this.logger.info(`Created index ${indexName} in ${Date.now() - startedAt}ms`);
   }
 
-  async dropIndex(indexName: string): Promise<void> {
+  /**
+   * Drops an index if it exists. With `lockTimeoutMs`, gives up instead of
+   * queueing behind open transactions on the table (the DROP needs an ACCESS
+   * EXCLUSIVE lock, and a queued one also blocks every later reader).
+   */
+  async dropIndex(indexName: string, options: { lockTimeoutMs?: number } = {}): Promise<void> {
     try {
       const schemaName = this.schemaName || 'public';
       const snapshot = this.schemaSnapshot;
@@ -1911,7 +1954,15 @@ export class PgDB extends MastraBase {
 
       const quotedIndexName = `"${parseSqlIdentifier(indexName, 'index name')}"`;
       const sql = `DROP INDEX IF EXISTS ${getSchemaName(this.schemaName)}.${quotedIndexName}`;
-      await this.client.none(sql);
+      const { lockTimeoutMs } = options;
+      if (lockTimeoutMs === undefined) {
+        await this.client.none(sql);
+      } else {
+        await this.client.tx(async tx => {
+          await tx.none(`SET LOCAL lock_timeout = ${Math.max(1, Math.floor(lockTimeoutMs))}`);
+          await tx.none(sql);
+        });
+      }
       snapshot?.indexes.delete(indexName);
     } catch (error) {
       throw new MastraError(

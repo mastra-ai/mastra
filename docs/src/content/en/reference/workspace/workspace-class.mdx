@@ -28,6 +28,8 @@ const workspace = new Workspace({
   bm25: true,
   autoIndexPaths: ['docs'],
 })
+
+await workspace.init()
 ```
 
 ## Constructor parameters
@@ -101,7 +103,7 @@ const workspace = new Workspace({
     name: 'autoIndexPaths',
     type: 'string[]',
     description:
-      "Paths or glob patterns to auto-index on init(). Supports glob patterns like '**/*.md' for selective indexing.",
+      "Paths or glob patterns such as '**/*.md' to index when you await `workspace.init()`. See [auto-indexing](/docs/sandbox/search#auto-indexing).",
     isOptional: true,
   },
   {
@@ -727,6 +729,37 @@ workspace.clearSandboxCache()
 
 **Returns:** `void`
 
+## Use workspace tools without an agent
+
+Call `await createWorkspaceTools(workspace)` to get the tools that the workspace configuration enables. The returned object uses workspace tool IDs as keys by default. A configured `name` becomes the key for that tool.
+
+For tools whose configuration depends on the request, pass `createWorkspaceTools(workspace, { workspace, requestContext })`. If a filesystem or sandbox resolver needs that context, also pass it to `execute(input, { requestContext })`.
+
+The agent runtime enforces `requireApproval`. When you invoke `execute()` directly, enforce any required approvals in your application before calling the tool.
+
+This example runs `node -p "process.cwd()"` in a local sandbox and prints the sandbox's working directory. The command works on macOS, Linux, and Windows.
+
+```typescript
+import {
+  createWorkspaceTools,
+  LocalSandbox,
+  Workspace,
+  WORKSPACE_TOOLS,
+} from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  sandbox: new LocalSandbox({ workingDirectory: './workspace' }),
+})
+
+const tools = await createWorkspaceTools(workspace)
+const result = await tools[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND].execute({
+  command: 'node -p "process.cwd()"',
+})
+console.log(result)
+
+await workspace.destroy()
+```
+
 ## Agent tools
 
 A workspace provides tools to agents based on what's configured.
@@ -765,7 +798,7 @@ The `read_file` tool accepts `mediaTypes` and `maxMediaBytes` options to control
     name: 'maxMediaBytes',
     type: 'number',
     description:
-      'Maximum file size (in bytes) to inline as a media part. Files larger than this fall back to metadata-only output rather than being fully base64-encoded into context and persisted in storage on rehydration.',
+      'Maximum file size (in bytes) to inline as a media part. Files larger than this fall back to metadata-only output rather than being fully base64-encoded into context and persisted in storage on rehydration. Images also fall back above 7,500,000 bytes, which is 10 MB once base64-encoded and the most Anthropic accepts per image, whatever this is set to.',
     isOptional: true,
     defaultValue: '10 * 1024 * 1024 (10 MiB)',
   },
@@ -795,6 +828,7 @@ Added when a sandbox is configured:
 | `mastra_workspace_execute_command` | Execute a shell command. Returns stdout, stderr, and exit code. When the sandbox has a process manager, accepts `background: true` to spawn a long-running process and return a PID. |
 | `mastra_workspace_get_process_output` | Get stdout, stderr, and status of a background process by PID. Accepts `tail` to limit output lines and `waitSeconds` (1 to 300) to wait for the exit. When the wait runs out first, returns the output so far and says the process is still running. Only available when the sandbox has a process manager. |
 | `mastra_workspace_kill_process` | Kill a background process by PID. Returns the last 50 lines of output. Only available when the sandbox has a process manager. |
+| `mastra_workspace_restart_sandbox` | Reboot a sandbox that stopped answering, keeping its files. With `recreate: true`, replace it with a fresh one instead. Only available when the sandbox implements `restart()`. See [Recover a sandbox that stopped responding](/docs/sandbox/overview#recover-a-sandbox-that-stopped-responding). |
 
 With a static sandbox, capability checks (`executeCommand`, `processes`) decide which tool variants are exposed. With a [runtime-defined sandbox](/docs/sandbox/overview#sandboxes-per-user-or-thread), all sandbox tools are registered and the runtime throws a clear error if the resolved sandbox doesn't implement a requested capability.
 

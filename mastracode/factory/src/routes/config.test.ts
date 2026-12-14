@@ -45,6 +45,7 @@ function makeAuthStorage(opts: { loggedIn?: string[]; storedKeys?: string[] }): 
     get: (provider: string) => (loggedIn.has(provider) ? { type: 'oauth', refresh: 'r', access: 'a' } : undefined),
     isLoggedIn: (provider: string) => loggedIn.has(provider),
     hasStoredApiKey: (provider: string) => storedKeys.has(provider),
+    listAccounts: () => [],
   } as unknown as AuthStorage;
 }
 
@@ -183,6 +184,29 @@ describe('listProviders', () => {
     });
 
     expect(list[0]?.source).toBe('none');
+  });
+
+  it('lists each Claude subscription signed in on this machine, in the order calls move through them', async () => {
+    const dir = await fs.mkdtemp(join(tmpdir(), 'factory-local-accounts-'));
+    try {
+      const auth = new AuthStorage(join(dir, 'auth.json'));
+      const expires = Date.now() + 3_600_000;
+      await auth.addAccount('anthropic', { access: 'a-work', refresh: 'r-work', expires }, { label: 'work' });
+      await auth.addAccount('anthropic', { access: 'a-home', refresh: 'r-home', expires }, { label: 'home' });
+
+      const [anthropic] = await listProviders({
+        controller: makeAgentController([{ provider: 'anthropic', hasApiKey: false }]),
+        authStorage: auth,
+      });
+
+      expect(anthropic?.accounts).toEqual([
+        { id: expect.any(String), label: 'work' },
+        { id: expect.any(String), label: 'home' },
+      ]);
+      expect(JSON.stringify(anthropic)).not.toContain('a-work');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('advertises web OAuth capability for supported providers only', async () => {
@@ -584,6 +608,83 @@ describe('provider key routes with a tenant', () => {
     expect(await seed.credentials.getCredential({ orgId: 'org1' }, 'anthropic')).toBeDefined();
   });
 
+  describe('with several Claude subscriptions', () => {
+    const expires = Date.now() + 3_600_000;
+    const listedAccounts = async (user: typeof userA) =>
+      (await (await buildApp(user).request('/web/config/providers')).json()).providers.find(
+        (p: { provider: string }) => p.provider === 'anthropic',
+      )?.accounts;
+
+    beforeEach(async () => {
+      const mine = { orgId: 'org1', userId: 'user-a' };
+      await seed.credentials.addAccount(
+        mine,
+        'anthropic',
+        { type: 'oauth', access: 'a-work', refresh: 'r-work', expires, email: 'work@example.com' },
+        { label: 'work@example.com' },
+      );
+      await seed.credentials.addAccount(mine, 'anthropic', {
+        type: 'oauth',
+        access: 'a-home',
+        refresh: 'r-home',
+        expires,
+      });
+      await seed.credentials.addAccount(
+        { orgId: 'org1' },
+        'anthropic',
+        { type: 'oauth', access: 'a-team', refresh: 'r-team', expires, email: 'lead@example.com' },
+        { label: 'Team' },
+      );
+    });
+
+    it("lists the caller's subscriptions, then the org's, without their tokens", async () => {
+      const accounts = await listedAccounts(userA);
+
+      expect(accounts).toEqual([
+        { id: expect.any(String), scope: 'user', label: 'work@example.com', owner: 'work@example.com' },
+        { id: expect.any(String), scope: 'user' },
+        { id: expect.any(String), scope: 'org', label: 'Team', owner: 'lead@example.com' },
+      ]);
+      expect(JSON.stringify(accounts)).not.toMatch(/a-work|r-work/);
+    });
+
+    it('reads the keys and the subscriptions in one read, so they come from the same write', async () => {
+      const keysOnly = vi.spyOn(seed.credentials, 'listCredentials');
+      const combined = vi.spyOn(seed.credentials, 'listCredentialsWithAccounts');
+
+      await listedAccounts(userA);
+
+      expect(keysOnly).not.toHaveBeenCalled();
+      expect(combined).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows another member only the org's subscription, by the name an admin gave it", async () => {
+      isOrganizationAdmin.mockResolvedValue(false);
+
+      expect(await listedAccounts(userB)).toEqual([{ id: expect.any(String), scope: 'org', label: 'Team' }]);
+    });
+
+    it("answers a write with the org subscription's owner for an admin, and without it for a member", async () => {
+      const writtenAccounts = async (user: typeof userA) =>
+        (await (await putKey(buildApp(user), { key: 'sk-mine' })).json()).provider.accounts;
+
+      expect(await writtenAccounts(userA)).toEqual([
+        { id: expect.any(String), scope: 'org', label: 'Team', owner: 'lead@example.com' },
+      ]);
+
+      isOrganizationAdmin.mockResolvedValue(false);
+      expect(await writtenAccounts(userB)).toEqual([{ id: expect.any(String), scope: 'org', label: 'Team' }]);
+    });
+
+    it('still saves a personal key when the admin check fails, and hides the org owner', async () => {
+      isOrganizationAdmin.mockRejectedValue(new Error('identity provider unavailable'));
+      const res = await putKey(buildApp(userA), { key: 'sk-mine' });
+
+      expect(res.status).toBe(200);
+      expect((await res.json()).provider.accounts).toEqual([{ id: expect.any(String), scope: 'org', label: 'Team' }]);
+    });
+  });
+
   it("GET /web/config/providers reflects the caller's own view", async () => {
     await putKey(buildApp(userA), { key: 'sk-mine' });
 
@@ -620,6 +721,33 @@ describe('provider key routes with a tenant', () => {
 
     it('shows as expired instead of signed in', async () => {
       expect(await listedAnthropic()).toMatchObject({ userCredential: 'oauth', userCredentialExpired: true });
+    });
+
+    it('still shows as expired in the answer to a write in another scope', async () => {
+      const res = await putKey(buildApp(userA), { key: 'sk-shared', scope: 'org' });
+
+      expect((await res.json()).provider).toMatchObject({ userCredentialExpired: true });
+    });
+
+    it('marks the subscription that must be signed in again', async () => {
+      expect((await listedAnthropic()).accounts).toEqual([{ id: expect.any(String), scope: 'user', expired: true }]);
+    });
+
+    it('does not show as expired while another subscription still serves requests', async () => {
+      await seed.credentials.addAccount(tenant, 'anthropic', {
+        type: 'oauth',
+        access: 'a-second',
+        refresh: 'r-second',
+        expires: Date.now() + 3_600_000,
+      });
+
+      const listed = await listedAnthropic();
+
+      expect(listed).not.toHaveProperty('userCredentialExpired');
+      expect(listed.accounts).toEqual([
+        { id: expect.any(String), scope: 'user', expired: true },
+        { id: expect.any(String), scope: 'user' },
+      ]);
     });
 
     it('stops showing as expired once the user signs in again', async () => {
@@ -791,6 +919,7 @@ describe('Mastra Gateway routes with a tenant', () => {
         controller,
         modelCredentials: seed.credentials,
         memorySettings: seed.memorySettings,
+        factoryProjects: seed.projects,
       }).routes(),
     );
     return app;
@@ -951,7 +1080,7 @@ describe('Mastra Gateway routes with a tenant', () => {
     expect(await seed.credentials.getCredential({ orgId: 'org1' }, 'mastra-gateway')).toBeUndefined();
   });
 
-  it('reports the remaining gateway credits and where to add more', async () => {
+  it('reads the balance from Mastra billing when the gateway cannot answer for the key (v1)', async () => {
     const platform = fakePlatform({
       'GET /billing/customer': () =>
         Response.json({
@@ -967,8 +1096,156 @@ describe('Mastra Gateway routes with a tenant', () => {
     expect(await res.json()).toEqual({
       remaining: 0,
       unlimited: false,
+      outOfCredits: true,
       canAddCredits: true,
       addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1',
+    });
+  });
+
+  describe('with a v2 gateway key, the gateway answers for it', () => {
+    const emptyBalance = {
+      'GET /billing/customer': () =>
+        Response.json({
+          customer: { balances: { gateway_credits: { featureId: 'gateway_credits', granted: 5, usage: 5 } } },
+        }),
+    };
+    function gatewayAnswers(body: unknown) {
+      const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(body));
+      vi.stubGlobal('fetch', fetch);
+      return fetch;
+    }
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    it("is not out of credits at $0 when the key routes through the organization's own provider keys", async () => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-factory',
+      });
+      const fetch = gatewayAnswers({
+        object: 'credits',
+        remaining_usd: 0,
+        byok: true,
+        out_of_credits: false,
+        top_up_url: 'https://projects.mastra.ai/add-credits/org_gateway',
+      });
+      const platform = fakePlatform(emptyBalance);
+
+      const res = await buildApp(platform).request('/web/config/providers/mastra/credits');
+
+      expect(await res.json()).toEqual({
+        remaining: 0,
+        unlimited: false,
+        outOfCredits: false,
+        canAddCredits: true,
+        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org_gateway',
+      });
+      expect(platform.requests.map(request => request.path)).not.toContain('/billing/customer');
+      expect(fetch.mock.calls[0]?.[0]).toMatch(/\/v1\/credits$/);
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-factory' });
+    });
+
+    it("leaves a v2 key's credits unknown, not out of credits from billing, when the gateway doesn't answer", async () => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-factory',
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('unavailable', { status: 503 })),
+      );
+      const platform = fakePlatform(emptyBalance);
+
+      const res = await buildApp(platform).request('/web/config/providers/mastra/credits');
+
+      const credits = await res.json();
+      expect(credits).toMatchObject({ outOfCredits: false });
+      expect(credits).not.toHaveProperty('remaining');
+      expect(platform.requests.map(request => request.path)).not.toContain('/billing/customer');
+    });
+
+    it("reads the caller's own key before the organization's", async () => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-org',
+      });
+      await seed.credentials.setCredential({ orgId: 'org1', userId: 'user-a' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-mine',
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true });
+
+      const res = await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
+
+      expect(await res.json()).toMatchObject({ outOfCredits: true });
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-mine' });
+    });
+
+    it("reads the organization's key before the server's, as its runs use it", async () => {
+      serverGatewayKey.mockReturnValue('msk-gateway-server');
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-org',
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true });
+
+      await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
+
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-org' });
+    });
+
+    it("leaves credits unknown for runs on the server's key, never reading its balance or the organization's billing", async () => {
+      serverGatewayKey.mockReturnValue('msk-gateway-server');
+      const fetch = gatewayAnswers({
+        object: 'credits',
+        remaining_usd: 40,
+        byok: false,
+        out_of_credits: false,
+        top_up_url: 'https://projects.mastra.ai/add-credits/org_deploy',
+      });
+
+      const platform = fakePlatform(emptyBalance);
+
+      const res = await buildApp(platform).request('/web/config/providers/mastra/credits');
+
+      expect(fetch).not.toHaveBeenCalled();
+      expect(platform.requests.map(request => request.path)).not.toContain('/billing/customer');
+      const credits = await res.json();
+      expect(credits).toMatchObject({
+        outOfCredits: false,
+        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1',
+      });
+      expect(credits).not.toHaveProperty('remaining');
+    });
+
+    it.each([
+      ['factory', 'msk-gateway-org'],
+      ['hybrid', 'msk-gateway-org'],
+      ['user', 'msk-gateway-mine'],
+    ] as const)("reads the key a %s-scoped Factory's runs use", async (modelScope, key) => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-org',
+      });
+      await seed.credentials.setCredential({ orgId: 'org1', userId: 'user-a' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-mine',
+      });
+      const project = await seed.projects.create({
+        orgId: 'org1',
+        userId: 'user-a',
+        input: { name: 'Factory', modelScope },
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true });
+
+      const res = await buildApp(fakePlatform(emptyBalance)).request(
+        `/web/config/providers/mastra/credits?factoryId=${project.id}`,
+      );
+
+      expect(res.status).toBe(200);
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: `Bearer ${key}` });
     });
   });
 
@@ -2015,13 +2292,13 @@ describe('OM routes with a tenant', () => {
     expect((await res.json()).config).toMatchObject({
       observer: {
         model: 'auto',
-        effectiveModelId: 'deepseek/deepseek-v4-flash',
+        effectiveModelId: 'deepseek/deepseek-flash',
         effectiveModelSource: 'live-session',
         providerStatus: 'available',
       },
       reflector: {
         model: 'auto',
-        effectiveModelId: 'deepseek/deepseek-v4-flash',
+        effectiveModelId: 'deepseek/deepseek-flash',
         effectiveModelSource: 'live-session',
       },
     });
@@ -2037,7 +2314,7 @@ describe('OM routes with a tenant', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).config.observer).toMatchObject({
-      effectiveModelId: 'mastra/deepseek/deepseek-v4-flash',
+      effectiveModelId: 'mastra/deepseek/deepseek-flash',
       providerStatus: 'available',
     });
   });
@@ -2049,7 +2326,7 @@ describe('OM routes with a tenant', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).config.observer).toMatchObject({
-      effectiveModelId: 'mastra/deepseek/deepseek-v4-flash',
+      effectiveModelId: 'mastra/deepseek/deepseek-flash',
       providerStatus: 'available',
     });
   });
@@ -2060,7 +2337,7 @@ describe('OM routes with a tenant', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).config.observer).toMatchObject({
-      effectiveModelId: 'mastra/deepseek/deepseek-v4-flash',
+      effectiveModelId: 'mastra/deepseek/deepseek-flash',
       providerStatus: 'unavailable',
     });
   });

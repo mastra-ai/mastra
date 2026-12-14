@@ -1,3 +1,4 @@
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   SpanDataPanelError,
   SpanDataPanelNotFound,
@@ -20,6 +21,6 @@ export function SpanPanelState({
 }) {
   const { isLoading, error } = useMcpSpan(app, traceId, spanId, deliveryId);
   if (isLoading) return <SpanDataPanelSkeleton />;
-  if (error) return <SpanDataPanelError error={error} />;
+  if (error) return <SpanDataPanelError sessionExpired={<SessionExpired />} error={error} />;
   return <SpanDataPanelNotFound />;
 }

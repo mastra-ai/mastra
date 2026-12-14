@@ -32,8 +32,11 @@ const execFileAsync = promisify(execFile)
 /** Used when the live spec can't be fetched. */
 const SNAPSHOT_PATH = path.join(DOCS_ROOT, 'scripts/gateway-api/openapi.snapshot.json')
 
-/** Operations that don't belong in the API reference. */
-const EXCLUDED_OPERATIONS = new Set(['getOpenApi', 'getHealth', 'getReadiness'])
+/**
+ * Operations that don't belong in the API reference. `createPrediction` serves custom models, which are
+ * only enabled for some organizations behind the `gateway-open-weights` flag; document it when they launch.
+ */
+const EXCLUDED_OPERATIONS = new Set(['getOpenApi', 'getHealth', 'getReadiness', 'createPrediction'])
 
 /** Generator inputs besides the spec that change what the pages contain. */
 const FINGERPRINT_INPUTS = [

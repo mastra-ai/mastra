@@ -1,18 +1,18 @@
 // @vitest-environment jsdom
 import type { ClientScoreRowData, GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import type { TraceQueryTrace } from '@mastra/core/storage';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { forwardRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TRACE_COLUMN_CATALOGS } from '../../../trace-list-columns';
 import type { TraceColumnPreferences } from '../../../trace-list-columns';
+import { renderRecordedToolCall } from '../../__tests__/recorded-tool-call';
 import type { FeedbackOptions } from '../../feedback-options';
 import { SpanDataPanel } from '../../span-data-panel';
 import type { TraceNavigation } from '../../trace-navigation';
 import { TracePanel, useTracePanel } from '../../trace-panel';
 import type { TracePanelSpan } from '../../trace-panel';
-import type { TracesListViewTrace } from '../../traces-list/traces-list-types';
-import { toTracesListViewTraces } from '../../traces-list-view-adapter';
 import { TracesPageSkeleton } from '../../traces-page-skeleton';
 import { TracesExplorer, useTracesConfig, useTracesExplorerPanel, useTracesSelection } from '../index';
 import type {
@@ -56,7 +56,7 @@ const APP_SUGGESTIONS: TracesExplorerFilterSuggestions = {
 type AppData = {
   capabilities?: GetObservabilityCapabilitiesResponse;
   list: {
-    rows?: TracesListViewTrace[];
+    traces?: TraceQueryTrace[];
     error?: Error;
     hasNextPage: boolean;
     onLoadMore: () => void;
@@ -76,7 +76,7 @@ type AppData = {
 const appData = (overrides: Partial<AppData> = {}): AppData => ({
   capabilities: traceAggregateCapabilities,
   list: {
-    rows: toTracesListViewTraces(travelTracesPage.traces),
+    traces: travelTracesPage.traces,
     hasNextPage: false,
     onLoadMore: vi.fn(),
     onRetry: vi.fn(),
@@ -166,7 +166,7 @@ function AppTracesPage({
         setColumns(next);
       }}
       capabilities={data.capabilities}
-      rows={data.list.rows}
+      traces={data.list.traces}
       discovery={data.discovery}
       metricsSupport={METRICS}
       features={FEATURES}
@@ -189,7 +189,7 @@ function AppTracesPage({
             )
           }
         >
-          {data.list.rows ? (
+          {data.list.traces ? (
             <TracesExplorer.List>
               <TracesExplorer.ListHeader />
               <TracesExplorer.ListEmpty />
@@ -249,7 +249,7 @@ function AppTracePanel({ openTrace, options }: { openTrace: AppData['openTrace']
                 }
               >
                 <TracePanel.SideView value="messages">
-                  <TracePanel.Messages spans={openTrace.fullTraceSpans} />
+                  <TracePanel.Messages renderToolCall={renderRecordedToolCall} spans={openTrace.fullTraceSpans} />
                 </TracePanel.SideView>
                 {selection.traceId && options.renderFeedback && (
                   <TracePanel.SideView value="feedback">
@@ -273,7 +273,7 @@ function AppTracePanel({ openTrace, options }: { openTrace: AppData['openTrace']
                   <SpanDataPanel.Input />
                 </SpanDataPanel.Tab>
                 <SpanDataPanel.Tab value="output">
-                  <SpanDataPanel.Output traceSpans={openTrace.fullTraceSpans} />
+                  <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} traceSpans={openTrace.fullTraceSpans} />
                 </SpanDataPanel.Tab>
                 {options.renderSpanFeedback && selection.traceId && selection.spanId && (
                   <SpanDataPanel.Tab value="feedback">
@@ -563,7 +563,7 @@ describe('The traces page in an app other than Studio', () => {
       const data = appData();
       render(
         <AppTracesPage
-          data={{ ...data, list: { ...data.list, rows: [], error: new Error('The app could not list traces') } }}
+          data={{ ...data, list: { ...data.list, traces: [], error: new Error('The app could not list traces') } }}
         />,
       );
 
@@ -576,7 +576,7 @@ describe('The traces page in an app other than Studio', () => {
   describe('when the app is still loading the first page', () => {
     it('holds the list behind its skeleton', () => {
       const data = appData();
-      render(<AppTracesPage data={{ ...data, list: { ...data.list, rows: undefined } }} />);
+      render(<AppTracesPage data={{ ...data, list: { ...data.list, traces: undefined } }} />);
 
       expect(screen.getByRole('status', { name: 'Loading traces' })).toBeTruthy();
       expect(screen.queryByText('No traces for the last 7 days')).toBeNull();
@@ -584,14 +584,14 @@ describe('The traces page in an app other than Studio', () => {
 
     it('holds the time range until the first page lands', () => {
       const data = appData();
-      render(<AppTracesPage data={{ ...data, list: { ...data.list, rows: undefined } }} />);
+      render(<AppTracesPage data={{ ...data, list: { ...data.list, traces: undefined } }} />);
 
       expect(screen.getByRole('button', { name: 'Last 7 days' }).hasAttribute('disabled')).toBe(true);
     });
 
     it('keeps the Start header sortable above the skeleton rows', () => {
       const data = appData();
-      render(<AppTracesPage data={{ ...data, list: { ...data.list, rows: undefined } }} />);
+      render(<AppTracesPage data={{ ...data, list: { ...data.list, traces: undefined } }} />);
 
       const status = screen.getByRole('status', { name: 'Loading traces' });
       expect(within(status).getByRole('button', { name: /^Start, sorted/ })).toBeTruthy();

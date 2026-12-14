@@ -225,6 +225,94 @@ describe('Knowledge read routes', () => {
     });
   });
 
+  describe('none rules and exclusive scopes', () => {
+    const declarations = {
+      'org:$orgId': {},
+      'audience:$orgId:public': { displayLabel: '$orgId public' },
+      'agent:$agentId': {},
+      'team:$orgId:$teamId': {
+        access: [
+          { principal: 'org:$orgId', role: 'viewer' as const },
+          { principal: 'audience:$orgId:public', role: 'none' as const },
+          { principal: 'agent:$agentId', role: 'none' as const },
+        ],
+      },
+      'client:$orgId:$clientId': { access: [{ principal: 'self', role: 'editor' as const }], exclusive: true as const },
+    };
+
+    function signedIn(mastra: Mastra, principals: string[]) {
+      (mastra as any).getServer = () => ({ auth: { authenticateToken: async () => ({ id: 'u1' }) } });
+      const requestContext = new RequestContext();
+      requestContext.set('user', { id: 'u1' });
+      requestContext.set(MASTRA_KNOWLEDGE_PRINCIPALS_KEY, principals);
+      return requestContext;
+    }
+
+    it('sends the owner every declared none rule on the graph, wildcards included', async () => {
+      const { mastra, support, eng } = await setup(declarations);
+      const graph = await call(GET_KNOWLEDGE_GRAPH_ROUTE, { mastra, knowledgeKey: 'main' });
+      expect(graph.denials).toEqual(
+        expect.arrayContaining([
+          {
+            principal: 'audience:acme:public',
+            principalLabel: 'acme public',
+            target: support.id,
+            declaredOn: 'team:$orgId:$teamId',
+          },
+          { principal: 'agent:$agentId', target: eng.id, declaredOn: 'team:$orgId:$teamId' },
+        ]),
+      );
+      expect(graph.denials).toHaveLength(4);
+      // Grants stay the declared ones; the none rules ride alongside, not instead.
+      expect(graph.grants).toContainEqual(expect.objectContaining({ principal: 'org:acme', target: support.id }));
+    });
+
+    it('sends a signed-in caller only none rules from principal scopes it can read', async () => {
+      const { mastra } = await setup(declarations);
+      const graph = await call(GET_KNOWLEDGE_GRAPH_ROUTE, {
+        mastra,
+        requestContext: signedIn(mastra, ['org:acme']),
+        knowledgeKey: 'main',
+      });
+      expect(graph.denials).toBeUndefined();
+    });
+
+    it('hides a team from a caller holding the denied audience, with the same 404 as a missing page', async () => {
+      const { mastra, refunds } = await setup(declarations);
+      const allowed = await call(GET_KNOWLEDGE_PAGE_ROUTE, {
+        mastra,
+        requestContext: signedIn(mastra, ['org:acme']),
+        knowledgeKey: 'main',
+        pageId: refunds.id,
+      });
+      expect(allowed.page.id).toBe(refunds.id);
+      const requestContext = signedIn(mastra, ['org:acme', 'audience:acme:public']);
+      for (const pageId of [refunds.id, 'missing']) {
+        await expect(
+          call(GET_KNOWLEDGE_PAGE_ROUTE, { mastra, requestContext, knowledgeKey: 'main', pageId }),
+        ).rejects.toMatchObject({ status: 404 });
+      }
+    });
+
+    it('answers 403 when the caller holds two keys of one exclusive scope', async () => {
+      const { mastra } = await setup(declarations);
+      await expect(
+        call(GET_KNOWLEDGE_TREE_ROUTE, {
+          mastra,
+          requestContext: signedIn(mastra, ['client:acme:a']),
+          knowledgeKey: 'main',
+        }),
+      ).resolves.toBeDefined();
+      await expect(
+        call(GET_KNOWLEDGE_TREE_ROUTE, {
+          mastra,
+          requestContext: signedIn(mastra, ['client:acme:a', 'client:acme:b']),
+          knowledgeKey: 'main',
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+    });
+  });
+
   describe('page links', () => {
     /** Refunds links out to Roadmap in its body, and a new page links in; the UI has loaded none of them. */
     async function linked() {
@@ -365,6 +453,16 @@ describe('Knowledge read routes', () => {
     expect(names((await call(GET_KNOWLEDGE_TREE_ROUTE, { mastra, knowledgeKey: 'main', cursor: '' })).pages)).toEqual([
       'Acme',
     ]);
+  });
+
+  it('400s a search word over 128 characters', async () => {
+    const { mastra } = await setup();
+    await expect(
+      call(SEARCH_KNOWLEDGE_ROUTE, { mastra, knowledgeKey: 'main', q: `roadmap ${'x'.repeat(129)}` }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Knowledge search words can be at most 128 characters; one word has 129',
+    });
   });
 
   it('400s a cursor the store cannot decode', async () => {
@@ -555,6 +653,50 @@ describe('Knowledge read routes with app auth', () => {
 
     const search = await call(SEARCH_KNOWLEDGE_ROUTE, { mastra, requestContext, knowledgeKey: 'main', q: 'roadmap' });
     expect(search.results.map((hit: { page: { name: string } }) => hit.page.name)).not.toContain('Roadmap');
+  });
+
+  it("lists only the note stamp scopes the caller's principals can read", async () => {
+    const { mastra, support, eng, refunds } = await setupWithAuth();
+    const store = await (mastra.listKnowledge().main as any).getStorage();
+    const stampScopeIds = [support.id, eng.id];
+    const own = await store.addNote({
+      pageId: refunds.id,
+      text: 'Refunds close at 5pm',
+      stampScopeIds,
+      mentions: [],
+      provenance,
+    });
+    const macros = await store.createPage({ parentId: support.id, name: 'Macros', provenance });
+    const mentioning = await store.addNote({
+      pageId: macros.id,
+      text: 'See [[Refunds]]',
+      stampScopeIds,
+      mentions: [refunds.id],
+      provenance,
+    });
+
+    const read = (principals: unknown) =>
+      call(GET_KNOWLEDGE_PAGE_ROUTE, {
+        mastra,
+        requestContext: asCaller(principals),
+        knowledgeKey: 'main',
+        pageId: refunds.id,
+      });
+    const stampsOf = (notes: Array<{ id: string; stampScopeIds: string[] }>, id: string) =>
+      notes.find(note => note.id === id)?.stampScopeIds;
+    const page = await read(['team:acme:support']);
+    expect(stampsOf(page.notes, own.id)).toEqual([support.id]);
+    expect(stampsOf(page.mentionedBy, mentioning.id)).toEqual([support.id]);
+    const everything = await read('all');
+    expect(stampsOf(everything.notes, own.id)).toEqual(stampScopeIds);
+    expect(stampsOf(everything.mentionedBy, mentioning.id)).toEqual(stampScopeIds);
+
+    const search = (principals: unknown) =>
+      call(SEARCH_KNOWLEDGE_ROUTE, { mastra, requestContext: asCaller(principals), knowledgeKey: 'main', q: '5pm' });
+    const searchStamps = (results: Array<{ type: string; note?: { id: string; stampScopeIds: string[] } }>) =>
+      results.find(hit => hit.type === 'note' && hit.note?.id === own.id)?.note?.stampScopeIds;
+    expect(searchStamps((await search(['team:acme:support'])).results)).toEqual([support.id]);
+    expect(searchStamps((await search('all')).results)).toEqual(stampScopeIds);
   });
 
   it('404s a page outside what the caller can read', async () => {

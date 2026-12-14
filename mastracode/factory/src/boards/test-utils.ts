@@ -7,7 +7,7 @@ import { boardRegistryOf, createBoardRegistry } from './registry.js';
 import type { BoardRegistry, InstalledBoard } from './registry.js';
 import { boardDefinitionOf, compileStoredBoard } from './stored-board.js';
 import type { BoardTransitionPolicy } from './transition-policy.js';
-import { workSeedWithSelfReview } from './work-migrations.js';
+import { workSeedWithSelfReview, withReviewOutcomes } from './work-migrations.js';
 import { workSeedWithTriage } from './work-seeds.js';
 import { workBoard } from './work.js';
 
@@ -27,10 +27,16 @@ export function createPolicyTestRegistry(transitionPolicy: BoardTransitionPolicy
 }
 
 /**
- * Work as projects stored it while Work still had its `review` self-review phase. Work's seed
- * dropped that phase, but a project's stored row keeps it, and other boards may declare one.
+ * Work as projects stored it while Work still had its `review` self-review phase, as it loads once
+ * its reviews end with outcomes. Work's seed dropped that phase, but a project's stored row keeps
+ * it, and other boards may declare one.
  */
-export const selfReviewWorkBoard: InstalledBoard = compileStoredBoard(workSeedWithSelfReview(), workBoard);
+export const selfReviewWorkBoard: InstalledBoard = compileStoredBoard(migratedSelfReviewSeed(), workBoard);
+
+function migratedSelfReviewSeed() {
+  const seed = workSeedWithSelfReview();
+  return { ...seed, phases: withReviewOutcomes(seed.phases) ?? seed.phases };
+}
 
 /**
  * `boards` with every working phase starting on its own for every card: what the
@@ -73,7 +79,6 @@ export function createLifecycleTestRegistry(
     id: 'work',
     title: 'Work lifecycle fixture',
     initialPhase: 'intake',
-    sourceClosed: workBoard.sourceClosed,
     phases: Object.fromEntries(
       Object.entries(selfReviewWorkBoard.phases).map(([stage, phase]) => {
         return [
@@ -98,7 +103,6 @@ export function createToolRuleTestRegistry(tools: BoardDefinition<string, string
     initialPhase: 'intake',
     phases: workBoard.phases,
     transitionPolicy: workBoard.transitionPolicy,
-    sourceClosed: workBoard.sourceClosed,
     tools: { ...tools },
   });
   return new Map<string, BoardDefinition<string, string>>([[board.id, board]]);

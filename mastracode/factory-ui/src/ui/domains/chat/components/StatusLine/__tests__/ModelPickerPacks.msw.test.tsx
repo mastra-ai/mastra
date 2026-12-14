@@ -19,6 +19,8 @@ import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/sessio
 import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import { ChatThinkingProvider } from '../../../context/ChatThinkingProvider';
 import { AGENT_CONTROLLER_ID } from '../../../services/constants';
+import { modelFallbackEvent, modelFallbackStream } from './model-fallback-stream';
+import { ChatTranscriptProvider } from '../../../context/ChatTranscriptProvider';
 import { ModelPicker } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/StatusLine/ModelPicker';
 
 if (typeof globalThis.Element !== 'undefined' && !Element.prototype.scrollIntoView) {
@@ -68,7 +70,15 @@ function resolvedSelection(selection: ModelSelectionRequest): ResolvedModelSelec
   return { kind: 'pack', packId: selection.kind === 'pack' ? selection.packId : build.id };
 }
 
-function renderPicker({ modelId, modelSelection }: { modelId: string; modelSelection: ResolvedModelSelection }) {
+function renderPicker({
+  modelId,
+  modelSelection,
+  stream,
+}: {
+  modelId: string;
+  modelSelection: ResolvedModelSelection;
+  stream?: ReturnType<typeof modelFallbackStream>;
+}) {
   const requests: SessionModelRequest[] = [];
   let catalogReads = 0;
   let thinkingLevel: string | undefined;
@@ -111,35 +121,111 @@ function renderPicker({ modelId, modelSelection }: { modelId: string; modelSelec
       }),
     ),
   );
+  if (stream) {
+    server.use(
+      stream.handler,
+      http.post(`${API}/sessions`, () => HttpResponse.json({ sessionId: 'session-1', threadId: 'session-1' })),
+      http.put(`${API}/sessions/:resourceId/state`, () => HttpResponse.json({ ok: true })),
+    );
+  }
+  const picker = (
+    <ChatModelsProvider>
+      <ChatThinkingProvider>
+        <ModelPicker />
+        <Toaster position="bottom-right" />
+      </ChatThinkingProvider>
+    </ChatModelsProvider>
+  );
   const rendered = renderWithProviders(
     <MemoryRouter>
       <RouterSessionHost>
         <ChatSessionContext.Provider value={session}>
-          <ChatConnectionContext.Provider
-            value={{
-              status: 'ready',
-              state: {
-                controllerId: AGENT_CONTROLLER_ID,
-                sessionId: 'session-1',
-                resourceId: 'user-1',
-                modeId: 'build',
-                modelId,
-              },
-            }}
-          >
-            <ChatModelsProvider>
-              <ChatThinkingProvider>
-                <ModelPicker />
-                <Toaster position="bottom-right" />
-              </ChatThinkingProvider>
-            </ChatModelsProvider>
-          </ChatConnectionContext.Provider>
+          {stream ? (
+            <ChatTranscriptProvider threadId="session-1">{picker}</ChatTranscriptProvider>
+          ) : (
+            <ChatConnectionContext.Provider
+              value={{
+                status: 'ready',
+                state: {
+                  controllerId: AGENT_CONTROLLER_ID,
+                  sessionId: 'session-1',
+                  resourceId: 'user-1',
+                  modeId: 'build',
+                  modelId,
+                },
+              }}
+            >
+              {picker}
+            </ChatConnectionContext.Provider>
+          )}
         </ChatSessionContext.Provider>
       </RouterSessionHost>
     </MemoryRouter>,
   );
   return { ...rendered, catalog, requests, catalogReads: () => catalogReads };
 }
+
+it('keeps the pack selected and shows the serving model until the next run starts', async () => {
+  const user = userEvent.setup();
+  const stream = modelFallbackStream(API);
+  const { requests } = renderPicker({
+    modelId: 'anthropic/claude-sonnet-4-6',
+    modelSelection: { kind: 'pack', packId: 'build' },
+    stream,
+  });
+  const trigger = await screen.findByRole('button', { name: 'Session model' });
+  expect(trigger).toHaveTextContent('Claude Sonnet 4.6');
+  const primaryMark = trigger.querySelector('svg path')?.getAttribute('d');
+  expect(primaryMark).toBeTruthy();
+  await stream.emit({ type: 'agent_start' });
+  await stream.emit(modelFallbackEvent('anthropic/claude-sonnet-4-6', 'openai/gpt-5'));
+
+  const notice = 'Fallback: Claude Sonnet 4.6 unavailable';
+  const icon = await within(trigger).findByLabelText(notice);
+  expect(trigger).toHaveTextContent('Build');
+  expect(trigger).toHaveTextContent('GPT-5');
+  expect(trigger).not.toHaveTextContent(/Claude Sonnet|Fallback/);
+  expect(trigger.querySelector('svg path')?.getAttribute('d')).not.toBe(primaryMark);
+  expect(screen.queryByLabelText('Loading model')).not.toBeInTheDocument();
+  await user.hover(icon);
+  expect(await screen.findByRole('tooltip')).toHaveTextContent(notice);
+  await user.unhover(icon);
+  const packs = await openPacks(user);
+  expect(within(packs).getByRole('button', { name: 'Build' })).toHaveAttribute('aria-pressed', 'true');
+  await user.keyboard('{Escape}');
+  await stream.emit({ type: 'agent_end' });
+  await stream.emit({ type: 'agent_start' });
+  await waitFor(() => expect(trigger).toHaveTextContent('Claude Sonnet 4.6'));
+  expect(within(trigger).queryByLabelText(notice)).not.toBeInTheDocument();
+  expect(requests).toEqual([]);
+});
+
+it('does not revive a previous run’s fallback when reselecting its pack', async () => {
+  const user = userEvent.setup();
+  const stream = modelFallbackStream(API);
+  const { client } = renderPicker({
+    modelId: 'anthropic/claude-sonnet-4-6',
+    modelSelection: { kind: 'pack', packId: build.id },
+    stream,
+  });
+  const trigger = await screen.findByRole('button', { name: 'Session model' });
+  await stream.emit({ type: 'agent_start' });
+  await stream.emit(modelFallbackEvent('anthropic/claude-sonnet-4-6', 'openai/gpt-5'));
+  const notice = 'Fallback: Claude Sonnet 4.6 unavailable';
+  await within(trigger).findByLabelText(notice);
+  await stream.emit({ type: 'agent_end' });
+
+  const packs = await openPacks(user);
+  await user.click(within(packs).getByRole('button', { name: 'Quick' }));
+  await waitForMutationsIdle(client);
+  expect(trigger).toHaveTextContent('Quick');
+  await user.click(within(await openPacks(user)).getByRole('button', { name: 'Build' }));
+  await waitForMutationsIdle(client);
+
+  expect(trigger).toHaveTextContent('Build');
+  expect(trigger).toHaveTextContent('Claude Sonnet 4.6');
+  expect(within(trigger).queryByLabelText(notice)).not.toBeInTheDocument();
+});
 
 async function openPacks(user: UserEvent) {
   const trigger = await screen.findByLabelText('Session model');

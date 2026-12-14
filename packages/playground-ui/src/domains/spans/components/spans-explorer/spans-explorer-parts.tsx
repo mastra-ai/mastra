@@ -1,3 +1,4 @@
+import type { SpansHistogram } from '@mastra/react/hooks/traces';
 import type { ReactNode } from 'react';
 import { ColumnsMenu } from '../../../traces/components/columns-menu';
 import type { ColumnsMenuSupport } from '../../../traces/components/columns-menu';
@@ -8,7 +9,6 @@ import { TracesListLoadMore } from '../../../traces/components/traces-list/trace
 import type { TracesListLoadMoreProps } from '../../../traces/components/traces-list/traces-list-load-more';
 import { TracesListLoadingMore } from '../../../traces/components/traces-list/traces-list-loading-more';
 import { TracesListSkeleton } from '../../../traces/components/traces-list/traces-list-skeleton';
-import type { SpansHistogramQuery } from '../../hooks/use-spans-histogram-query';
 import { SpansFilterBar } from '../spans-filter-bar';
 import type { SpansFilterBarProps } from '../spans-filter-bar';
 import { useSpansExplorer } from './spans-explorer-context';
@@ -91,8 +91,8 @@ export function SpansExplorerColumnsMenu({ support }: { support: ColumnsMenuSupp
 }
 
 export type SpansExplorerHistogramProps = {
-  /** Span and error counts over the window (Studio: `useSpansHistogramQuery(…).data`). */
-  data: NonNullable<SpansHistogramQuery['data']>;
+  /** Span and error counts over the window (`useSpansHistogram(…).data` from `@mastra/react/hooks/traces`). */
+  data: NonNullable<SpansHistogram['data']>;
 };
 
 /** Span and error counts over the list's window. Dragging across bars narrows the list to their time span. */
@@ -135,9 +135,23 @@ export function SpansExplorerListSkeleton() {
   );
 }
 
+export interface SpansExplorerListErrorProps {
+  /** The error the host's list request failed with. */
+  error: unknown;
+  /** Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
+}
+
 /** The list failed to load: pass it as `SpansExplorer.Body`'s `fallback`. */
-export function SpansExplorerListError({ error }: { error: unknown }) {
-  return <TracesErrorContent error={error} resource="spans" errorTitle="Failed to load spans" />;
+export function SpansExplorerListError({ error, sessionExpired }: SpansExplorerListErrorProps) {
+  return (
+    <TracesErrorContent
+      error={error}
+      resource="spans"
+      errorTitle="Failed to load spans"
+      sessionExpired={sessionExpired}
+    />
+  );
 }
 
 /** The end of the list while the host has another page: asks for it once scrolled into view. */

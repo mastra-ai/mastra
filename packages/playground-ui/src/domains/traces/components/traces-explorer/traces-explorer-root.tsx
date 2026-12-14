@@ -1,10 +1,10 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import type { TraceQueryTrace } from '@mastra/core/storage';
 import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { TRACE_COLUMN_CATALOGS } from '../../trace-list-columns';
 import type { TraceColumnPreferences } from '../../trace-list-columns';
 import type { FeedbackOptions } from '../feedback-options';
-import type { TracesListViewTrace } from '../traces-list/traces-list-types';
 import { DEFAULT_TRACES_FILTERS } from './traces-explorer-actions';
 import type { TracesExplorerState, TracesFilters, TracesSelection, TracesSort } from './traces-explorer-actions';
 import { TracesColumnsProvider } from './traces-explorer-columns-provider';
@@ -41,12 +41,17 @@ export type TracesExplorerRootProps = {
    */
   capabilities: GetObservabilityCapabilitiesResponse;
   /**
-   * The listed traces, loaded by the host for these filters and this sort (Studio: `useTracesListQuery`).
-   * `undefined` until its first page arrives: the host then fills the list's place with
-   * `TracesExplorer.ListSkeleton`, and the body holds back its empty state.
+   * The listed traces, loaded by the host for these filters and this sort (`useTracesListSource` from
+   * `@mastra/react/hooks/traces` with `useTracesListRequest(…)`; pass its `data`). `undefined` until its first
+   * page arrives: the host then fills the list's place with `TracesExplorer.ListSkeleton`, and the body holds
+   * back its empty state.
    */
-  rows?: TracesListViewTrace[];
-  /** The metadata fields observed in the window, for the filter bar and the columns menu (Studio: `useTracesDiscoveryQuery`). */
+  traces?: TraceQueryTrace[];
+  /**
+   * The metadata fields observed in the window, for the filter bar and the columns menu
+   * (`useTraceMetadataFilterFields` from `@mastra/react/hooks/traces` with `useTracesDiscoveryRequest(…)`).
+   * Ignored when the store can't discover fields.
+   */
   discovery?: TracesExplorerDiscovery;
   /** Pins the explorer to one entity: its fields stay in the filters but never surface as chips. */
   scope?: TracesExplorerScope;
@@ -71,7 +76,7 @@ const NO_FIELD_IDS: ReadonlySet<string> = new Set();
 
 /**
  * The explorer's state, from the host: what it can do (config), its filters, its selection, its columns and
- * its listed rows, each in its own provider. Every change goes back to the host whole, through `onChange`,
+ * its listed traces, each in its own provider. Every change goes back to the host whole, through `onChange`,
  * `onSortChange` and `onColumnsChange`.
  */
 export function TracesExplorerRoot({
@@ -83,7 +88,7 @@ export function TracesExplorerRoot({
   columns,
   onColumnsChange,
   capabilities,
-  rows,
+  traces,
   discovery = NO_TRACES_DISCOVERY,
   scope,
   metricsSupport,
@@ -112,7 +117,7 @@ export function TracesExplorerRoot({
       rootSource={rootSource}
       feedbackOptions={feedbackOptions}
       metricsSupport={metricsSupport}
-      discovery={discovery}
+      discovery={support.withDiscovery ? discovery : NO_TRACES_DISCOVERY}
     >
       <TracesFiltersProvider
         filters={filters}
@@ -127,7 +132,7 @@ export function TracesExplorerRoot({
             setPreferences={setColumns}
             defaults={TRACE_COLUMN_CATALOGS.traces.defaults}
           >
-            <TracesListProvider rows={rows} sort={sort} onSortChange={setSort}>
+            <TracesListProvider traces={traces} sort={sort} onSortChange={setSort}>
               {children}
             </TracesListProvider>
           </TracesColumnsProvider>

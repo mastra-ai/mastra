@@ -1,14 +1,14 @@
-import { TraceScoresTab } from '@mastra/playground-ui/domains/scores/components/trace-scores-tab';
 import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { getTraceRootSpan } from '@mastra/playground-ui/domains/traces/components/trace-thread-context';
-import { useThreadTraceSpans } from '@mastra/playground-ui/domains/traces/hooks/use-thread-trace-spans';
 import { useFeedbackAvailable } from '@mastra/react/hooks/capabilities';
+import { useThreadTraceSpans } from '@mastra/react/hooks/traces';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { ThreadSpanDetail } from './thread-span-detail';
 import type { ThreadTurnsProps } from './thread-turns';
 import { TurnFeedback } from './turn-feedback';
 import { TurnMessages } from './turn-messages';
+import { TurnScores } from './turn-scores';
 import { TurnSpans } from './turn-spans';
 
 export type LoadedTurnsProps = Pick<ThreadTurnsProps, 'selectedSpan' | 'onSelectedSpanChange'> & {
@@ -17,9 +17,6 @@ export type LoadedTurnsProps = Pick<ThreadTurnsProps, 'selectedSpan' | 'onSelect
   /** Above the turns: `ThreadTrace.OlderTurnsError` when the last older page failed. */
   olderTurns?: ReactNode;
 };
-
-/** Scores open in Studio, which this app can't route to. */
-const ignoreScore = () => {};
 
 /** The thread's turns: each turn's slots and the open span's detail load what they draw. */
 export function LoadedTurns({
@@ -56,16 +53,7 @@ export function LoadedTurns({
             label={`Turn ${index + 1}`}
             messages={<TurnMessages traceId={turn.traceId} />}
             feedback={withFeedback && <TurnFeedback key={turn.traceId} traceId={turn.traceId} />}
-            scores={
-              rootSpanId && (
-                <TraceScoresTab
-                  key={turn.traceId}
-                  traceId={turn.traceId}
-                  spanId={rootSpanId}
-                  onScoreSelect={ignoreScore}
-                />
-              )
-            }
+            scores={rootSpanId && <TurnScores key={turn.traceId} traceId={turn.traceId} spanId={rootSpanId} />}
             spans={<TurnSpans traceId={turn.traceId} />}
           />
         );

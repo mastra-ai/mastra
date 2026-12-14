@@ -12,11 +12,37 @@ The Redis storage implementation provides a high-performance storage solution us
 
 ## Installation
 
-```bash
-npm install @mastra/redis
+```bash npm2yarn
+npm install @mastra/redis@latest
 ```
 
+With `connectionString` or `host`, `RedisStore` connects with protocol version 3 (RESP3), which needs Redis 6 or later. For an older server, or a proxy that rejects the `HELLO 3` handshake, [pass a client](#using-pre-configured-client) created with `RESP: 2`.
+
+The client `RedisStore` creates has no command timeout, so a storage call made while the client reconnects waits for the connection.
+
 ## Usage
+
+Add the Redis connection string to `.env`:
+
+```bash title=".env"
+REDIS_URL=redis://localhost:6379
+```
+
+`RedisStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { RedisStore } from '@mastra/redis'
+
+export const mastra = new Mastra({
+  storage: new RedisStore({
+    id: 'redis-storage',
+    connectionString: process.env.REDIS_URL!,
+  }),
+})
+```
+
+Mastra calls `init()` on a registered store before it uses it. If you use the store directly without Mastra, call `await storage.init()` first.
 
 ### Using connection string
 
@@ -49,7 +75,7 @@ await storage.init()
 
 ### Using pre-configured client
 
-For advanced configurations such as Sentinel, you can pass a pre-configured Redis client:
+For advanced configurations such as Sentinel, you can pass a pre-configured Redis client. Create it with `redis` 6, the version `@mastra/redis` depends on. The client keeps its own options, and the `redis` default rejects a command that waits more than 5 seconds to be sent. Set `commandOptions: { timeout: undefined }` if storage calls must wait for a reconnect:
 
 ```typescript
 import { RedisStore } from '@mastra/redis'
@@ -71,7 +97,105 @@ const storage = new RedisStore({
 })
 ```
 
-## Parameters
+### Adding memory to an agent
+
+```typescript title="src/mastra/agents/redis-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { RedisStore } from '@mastra/redis'
+
+export const redisAgent = new Agent({
+  id: 'redis-agent',
+  name: 'Redis Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new RedisStore({
+      id: 'redis-agent-storage',
+      connectionString: process.env.REDIS_URL!,
+    }),
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  }),
+})
+```
+
+### Using the agent
+
+Use `memory.options` to scope recall on the follow-up request. `messageHistory: { maxTokens: 8000 }` keeps the recalled history within an 8,000-token budget.
+
+```typescript title="src/test-redis-agent.ts"
+import 'dotenv/config'
+
+import { mastra } from './mastra'
+
+const threadId = '123'
+const resourceId = 'user-456'
+
+const agent = mastra.getAgent('redisAgent')
+
+const message = await agent.stream('My name is Mastra', {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+})
+
+await message.textStream.pipeTo(new WritableStream())
+
+const stream = await agent.stream("What's my name?", {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  },
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `REDIS_URL` and that the Redis server is reachable.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -190,102 +314,4 @@ When shutting down your application, close the Redis connection:
 
 ```typescript
 await storage.close()
-```
-
-## Usage example
-
-### Adding memory to an agent
-
-```typescript title="src/mastra/agents/redis-agent.ts"
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { RedisStore } from '@mastra/redis'
-
-export const redisAgent = new Agent({
-  id: 'redis-agent',
-  name: 'Redis Agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new RedisStore({
-      id: 'redis-agent-storage',
-      connectionString: process.env.REDIS_URL!,
-    }),
-    options: {
-      lastMessages: 10,
-    },
-  }),
-})
-```
-
-### Using the agent
-
-```typescript title="src/test-redis-agent.ts"
-import 'dotenv/config'
-
-import { mastra } from './mastra'
-
-const threadId = '123'
-const resourceId = 'user-456'
-
-const agent = mastra.getAgent('redisAgent')
-
-const message = await agent.stream('My name is Mastra', {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-})
-
-await message.textStream.pipeTo(new WritableStream())
-
-const stream = await agent.stream("What's my name?", {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-  memoryOptions: {
-    lastMessages: 5,
-  },
-})
-
-for await (const chunk of stream.textStream) {
-  process.stdout.write(chunk)
-}
-```
-
-### Using with Mastra instance
-
-```typescript
-import { Mastra } from '@mastra/core'
-import { RedisStore } from '@mastra/redis'
-
-const storage = new RedisStore({
-  id: 'mastra-storage',
-  host: 'localhost',
-  port: 6379,
-})
-
-const mastra = new Mastra({
-  storage, // init() called automatically
-})
-```
-
-If using storage directly without Mastra, call `init()` explicitly:
-
-```typescript
-import { RedisStore } from '@mastra/redis'
-
-const storage = new RedisStore({
-  id: 'redis-storage',
-  host: 'localhost',
-  port: 6379,
-})
-
-await storage.init()
-
-// Access domain-specific stores via getStore()
-const memoryStore = await storage.getStore('memory')
-const thread = await memoryStore?.getThreadById({ threadId: '...' })
 ```

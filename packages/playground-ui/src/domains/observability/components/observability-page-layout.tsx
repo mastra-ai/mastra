@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { useSavedViewsSource } from '../saved-views/saved-views-source';
+import { useSavedViewsSettings } from '../saved-views/saved-views-settings';
 import { ObservabilityHeaderSlotContext } from './observability-header-slot';
 import { PageLayout } from '@/ds/components/PageLayout';
 
@@ -23,8 +23,8 @@ export type ObservabilityPageLayoutProps = {
  */
 export function ObservabilityPageLayout({ breadcrumbs, viewSwitch, children }: ObservabilityPageLayoutProps) {
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
-  // Saved views portal into the end of this row, so it exists whenever the host stores them.
-  const savedViews = useSavedViewsSource();
+  // Saved views portal into the end of this row, so it exists whenever the host turns them on.
+  const savedViews = useSavedViewsSettings();
 
   return (
     <PageLayout

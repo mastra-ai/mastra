@@ -16,6 +16,7 @@ import { getBuiltInExtractedValues, mergeExtractedValues, mergeExtractionFailure
 import { extractStructuredValues } from './extraction-runner';
 import type { Extractor } from './extractor';
 import { resolveExtractors, withoutRequiredSections } from './extractor';
+import { geminiThinkingDefaultsProcessors } from './gemini-thinking-defaults';
 import { withOmInternalThreadId } from './internal-request-context';
 import type { ModelByInputTokens } from './model-by-input-tokens';
 import type { ObserverAttachmentFilter } from './observer-agent';
@@ -201,6 +202,10 @@ export class ObserverRunner {
         extractors,
       ),
       model: agentModel,
+      inputProcessors: [
+        ...geminiThinkingDefaultsProcessors(this.observationConfig.providerOptions, 'observation'),
+        ...(this.observationConfig.inputProcessors ?? []),
+      ],
       ...(memory ? { memory } : {}),
       ...(this.mastra ? { mastra: this.mastra } : {}),
     });
@@ -248,10 +253,37 @@ export class ObserverRunner {
     const raw = this.observationConfig.observeAttachments;
     if (raw !== 'auto') return raw;
 
-    const routerId = this.extractModelRouterId(model, requestContext);
-    if (!routerId) return true; // can't determine — default to forwarding
-    const supports = modelSupportsAttachments(routerId);
-    return supports ?? true;
+    // A fallback list can hand the observation to any of its models, so all of them must take attachments.
+    // A model that can't be identified counts as taking them.
+    return this.candidateRouterIds(model, requestContext).every(
+      routerId => !routerId || (modelSupportsAttachments(routerId) ?? true),
+    );
+  }
+
+  /** The router ID of each model an observation can run on: one, or one per entry of a fallback list. */
+  private candidateRouterIds(
+    model: ConcreteObservationModel,
+    requestContext?: RequestContext,
+  ): Array<string | undefined> {
+    if (Array.isArray(model)) {
+      // A disabled entry never runs, so it has no say.
+      return model
+        .filter(entry => entry.enabled !== false)
+        .flatMap(entry => this.candidateRouterIds(entry.model, requestContext));
+    }
+    if (typeof model !== 'function') return [this.extractModelRouterId(model)];
+    if (!requestContext) return [undefined];
+    try {
+      const resolved = model({ requestContext });
+      if (resolved instanceof Promise) {
+        // Can't await in a sync check. Only its id is wanted here, so a rejection must not go unhandled.
+        resolved.catch(() => undefined);
+        return [undefined];
+      }
+      return this.candidateRouterIds(resolved, requestContext);
+    } catch {
+      return [undefined];
+    }
   }
 
   private async withAbortCheck<T>(fn: () => Promise<T>, abortSignal?: AbortSignal): Promise<T> {
@@ -346,7 +378,7 @@ export class ObserverRunner {
           includeThreadTitle: this.observationConfig.threadTitle,
           extractors: activeExtractors,
         },
-        { attachmentFilter, timeZone: options?.timeZone },
+        { attachmentFilter, timeZone: options?.timeZone, includeReasoning: this.observationConfig.observeReasoning },
       ),
     ];
 
@@ -703,7 +735,11 @@ export class ObserverRunner {
         wasTruncated,
         this.observationConfig.threadTitle,
         batchExtractors,
-        { attachmentFilter: multiThreadAttachmentFilter, timeZone },
+        {
+          attachmentFilter: multiThreadAttachmentFilter,
+          timeZone,
+          includeReasoning: this.observationConfig.observeReasoning,
+        },
       ),
     ];
 

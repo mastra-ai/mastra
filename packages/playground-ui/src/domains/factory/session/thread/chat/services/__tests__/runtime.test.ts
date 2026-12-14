@@ -40,6 +40,40 @@ function omStatus({
   };
 }
 
+it('tracks both live fallback event shapes and resets the target with the run or thread', () => {
+  const primary = { entryId: 'anthropic/claude-sonnet-4-6', label: 'Claude Sonnet 4.6' };
+  const fallback = { entryId: 'openai/gpt-5', label: 'GPT-5' };
+  const part = {
+    type: 'data-mastracode-model-fallback',
+    data: { from: primary, to: fallback, reason: 'pool-exhausted', at: 1000 },
+  } as const;
+  let state = initialChatRuntime;
+  const emit = (event: AgentControllerEvent) => {
+    state = runtimeReducer(state, { type: 'event', event });
+  };
+  const append = (data: object) => {
+    emit({ type: 'message_update', id: 'm', event: { type: 'part', index: 2, part: { ...part, data } } });
+  };
+  emit({
+    type: 'message_start',
+    message: {
+      id: 'm',
+      role: 'assistant',
+      createdAt: new Date(),
+      content: { format: 2, parts: [part, { type: 'text', text: '' }] },
+    },
+  });
+  expect(state.fallbackModelId).toBe(fallback.entryId);
+  append({ to: { entryId: 'invalid' } });
+  expect(state.fallbackModelId).toBe(fallback.entryId);
+  append({ ...part.data, from: fallback, to: primary });
+  expect(state.fallbackModelId).toBe(primary.entryId);
+  emit({ type: 'agent_start' });
+  expect(state.fallbackModelId).toBeUndefined();
+  append(part.data);
+  expect(runtimeReducer(state, { type: 'reset', threadId: 'next' }).fallbackModelId).toBeUndefined();
+});
+
 describe('chat runtime status', () => {
   afterEach(() => vi.useRealTimers());
 

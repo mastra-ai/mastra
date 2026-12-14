@@ -3,9 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MastraDBMessage } from '../agent/message-list';
 import { MessageList } from '../agent/message-list';
 import { createSignal } from '../agent/signals';
+import { countOpenStateSignalBatches } from '../agent/state-signals';
 import { TripWire } from '../agent/trip-wire';
 import type { IMastraLogger } from '../logger';
+import { MockMemory } from '../memory/mock';
+import type { StorageThreadType } from '../memory/types';
 import { RequestContext } from '../request-context';
+import { InMemoryStore } from '../storage';
 import type { ChunkType } from '../stream';
 import { ChunkFrom } from '../stream/types';
 import { createStep, createWorkflow } from '../workflows';
@@ -36,6 +40,32 @@ const mockLogger: IMastraLogger = {
   listLogs: vi.fn(() => []),
   listLogsByRunId: vi.fn(() => []),
 } as any;
+
+/**
+ * A memory without storage that keeps its threads behind its own API, as `PlatformMemory` does:
+ * `storage` throws as `MastraMemory.storage` does without storage.
+ */
+class ThreadApiMemory extends MockMemory {
+  readonly #threads = new InMemoryStore();
+
+  override get storage(): InMemoryStore {
+    throw new Error('Memory requires a storage provider to function.');
+  }
+
+  protected override async getMemoryStore() {
+    return (await this.#threads.getStore('memory'))!;
+  }
+
+  // Its own thread methods, as an API client has; they make updateThreadMetadata take the default
+  // read and whole-thread save, as PlatformMemory does.
+  override async getThreadById({ threadId }: { threadId: string }) {
+    return (await this.getMemoryStore()).getThreadById({ threadId });
+  }
+
+  override async saveThread({ thread }: { thread: StorageThreadType }) {
+    return (await this.getMemoryStore()).saveThread({ thread });
+  }
+}
 
 describe('ProcessorRunner', () => {
   let messageList: MessageList;
@@ -2727,6 +2757,33 @@ describe('ProcessorRunner', () => {
   });
 
   describe('processor state signals', () => {
+    // applyStateSignal updates only thread metadata, so the mock merges its patch into the thread getThreadById returns.
+    const withThreadUpdate = <T extends { getThreadById: (args: { threadId: string }) => Promise<any> }>(
+      memory: T,
+      onWrite?: (thread: any) => void,
+    ) => {
+      const writtenThreads: any[] = [];
+      const updateThreadMetadata = vi.fn(
+        async ({
+          threadId,
+          update,
+        }: {
+          threadId: string;
+          update: (thread: any) => Record<string, unknown> | undefined;
+        }) => {
+          const latest = await memory.getThreadById({ threadId });
+          if (!latest) return null;
+          const patch = update(latest);
+          if (!patch) return latest;
+          const written = { ...latest, metadata: { ...latest.metadata, ...patch } };
+          writtenThreads.push(written);
+          onWrite?.(written);
+          return written;
+        },
+      );
+      return Object.assign(memory, { updateThreadMetadata, writtenThreads });
+    };
+
     const createStateSignal = ({
       id,
       stateId = 'state-processor',
@@ -2767,8 +2824,7 @@ describe('ProcessorRunner', () => {
         },
         resourceId: 'resource-1',
       });
-      const savedThreads: unknown[] = [];
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => ({
           id: 'thread-1',
           resourceId: 'resource-1',
@@ -2776,11 +2832,8 @@ describe('ProcessorRunner', () => {
           updatedAt: new Date(),
           metadata: {},
         })),
-        saveThread: vi.fn(async ({ thread }) => {
-          savedThreads.push(thread);
-          return thread;
-        }),
-      };
+        saveThread: vi.fn(async ({ thread }) => thread),
+      });
       const chunks: unknown[] = [];
 
       runner = new ProcessorRunner({
@@ -2838,8 +2891,9 @@ describe('ProcessorRunner', () => {
           data: expect.objectContaining({ type: 'state', contents: 'state for resource-1/thread-1 (0)' }),
         }),
       ]);
-      expect(memory.saveThread).toHaveBeenCalledTimes(1);
-      expect(savedThreads[0]).toEqual(
+      expect(memory.updateThreadMetadata).toHaveBeenCalledTimes(1);
+      expect(memory.saveThread).not.toHaveBeenCalled();
+      expect(memory.writtenThreads[0]).toEqual(
         expect.objectContaining({
           metadata: expect.objectContaining({
             mastra: expect.objectContaining({
@@ -2869,7 +2923,7 @@ describe('ProcessorRunner', () => {
         },
         resourceId: 'resource-1',
       });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => ({
           id: 'thread-1',
           resourceId: 'resource-1',
@@ -2878,7 +2932,7 @@ describe('ProcessorRunner', () => {
           metadata: {},
         })),
         saveThread: vi.fn(async ({ thread }) => thread),
-      };
+      });
       const computeStateSignal = vi.fn(() => ({
         cacheKey: 'workflow-state-cache-key',
         contents: 'workflow state',
@@ -2943,7 +2997,7 @@ describe('ProcessorRunner', () => {
         }),
       );
       expect(chunks).toHaveLength(1);
-      expect(memory.saveThread).toHaveBeenCalledTimes(1);
+      expect(memory.updateThreadMetadata).toHaveBeenCalledTimes(1);
     });
 
     it('forwards the abort signal to output-stream workflow processors', async () => {
@@ -3114,11 +3168,11 @@ describe('ProcessorRunner', () => {
         },
       };
       requestContext.set('MastraMemory', { thread, resourceId: 'resource-1' });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => thread),
         saveThread: vi.fn(async ({ thread }) => thread),
         storage: { getStore: vi.fn(async () => null) },
-      };
+      });
       messageList.addSignal(
         createStateSignal({
           id: 'existing-delta',
@@ -3156,7 +3210,7 @@ describe('ProcessorRunner', () => {
 
       expect(messageList.get.all.db()).toHaveLength(2);
       expect(writer.custom).toHaveBeenCalledTimes(1);
-      expect(memory.saveThread).toHaveBeenCalledTimes(1);
+      expect(memory.updateThreadMetadata).toHaveBeenCalledTimes(1);
       expect(writer.custom).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -3191,11 +3245,11 @@ describe('ProcessorRunner', () => {
         },
       };
       requestContext.set('MastraMemory', { thread, resourceId: 'resource-1' });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => thread),
         saveThread: vi.fn(async ({ thread }) => thread),
         storage: { getStore: vi.fn(async () => null) },
-      };
+      });
       const writer = { custom: vi.fn(async () => undefined) };
 
       runner = new ProcessorRunner({
@@ -3221,7 +3275,7 @@ describe('ProcessorRunner', () => {
 
       expect(messageList.get.all.db()).toHaveLength(1);
       expect(writer.custom).toHaveBeenCalledTimes(1);
-      expect(memory.saveThread).toHaveBeenCalledTimes(1);
+      expect(memory.updateThreadMetadata).toHaveBeenCalledTimes(1);
       expect(writer.custom).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -3515,8 +3569,7 @@ describe('ProcessorRunner', () => {
         },
         resourceId: 'resource-1',
       });
-      const savedThreads: unknown[] = [];
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => ({
           id: 'thread-1',
           resourceId: 'resource-1',
@@ -3524,11 +3577,8 @@ describe('ProcessorRunner', () => {
           updatedAt: new Date(),
           metadata: {},
         })),
-        saveThread: vi.fn(async ({ thread }) => {
-          savedThreads.push(thread);
-          return thread;
-        }),
-      };
+        saveThread: vi.fn(async ({ thread }) => thread),
+      });
 
       runner = new ProcessorRunner({
         inputProcessors: [
@@ -3570,7 +3620,7 @@ describe('ProcessorRunner', () => {
           }),
         }),
       );
-      expect(savedThreads[0]).toEqual(
+      expect(memory.writtenThreads[0]).toEqual(
         expect.objectContaining({
           metadata: expect.objectContaining({
             mastra: expect.objectContaining({
@@ -3647,10 +3697,10 @@ describe('ProcessorRunner', () => {
         metadata: {},
       };
       requestContext.set('MastraMemory', { thread, resourceId: 'resource-1' });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => thread),
         saveThread: vi.fn(async ({ thread: t }) => t),
-      };
+      });
 
       runner = new ProcessorRunner({
         inputProcessors: [
@@ -3678,7 +3728,7 @@ describe('ProcessorRunner', () => {
 
       const signalMessage = messageList.get.all.db().at(-1);
       expect(signalMessage?.content.metadata?.signal?.metadata?.state?.id).toBe('custom-state-id');
-      const savedThread = memory.saveThread.mock.calls[0]?.[0]?.thread;
+      const savedThread = memory.writtenThreads[0];
       expect(savedThread.metadata.mastra.stateSignals['custom-state-id']).toBeDefined();
       expect(savedThread.metadata.mastra.stateSignals['default-id']).toBeUndefined();
     });
@@ -3694,10 +3744,10 @@ describe('ProcessorRunner', () => {
         metadata: {},
       };
       requestContext.set('MastraMemory', { thread, resourceId: 'resource-1' });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => thread),
         saveThread: vi.fn(async ({ thread: t }) => t),
-      };
+      });
 
       runner = new ProcessorRunner({
         inputProcessors: [
@@ -3744,13 +3794,15 @@ describe('ProcessorRunner', () => {
         resourceId: 'resource-1',
       });
       let latestThread: any = thread;
-      const memory = {
-        getThreadById: vi.fn(async () => latestThread),
-        saveThread: vi.fn(async ({ thread: t }: { thread: any }) => {
-          latestThread = t;
-          return t;
-        }),
-      };
+      const memory = withThreadUpdate(
+        {
+          getThreadById: vi.fn(async () => latestThread),
+          saveThread: vi.fn(async ({ thread: t }: { thread: any }) => t),
+        },
+        written => {
+          latestThread = written;
+        },
+      );
 
       const computeCalls: Array<{ trackingVersion: number | undefined }> = [];
       const r = new ProcessorRunner({
@@ -3783,14 +3835,1141 @@ describe('ProcessorRunner', () => {
       });
 
       expect(computeCalls).toHaveLength(1);
-      expect(memory.saveThread).toHaveBeenCalledTimes(2);
-      const firstTracking =
-        memory.saveThread.mock.calls[0]?.[0]?.thread?.metadata?.mastra?.stateSignals?.['state-processor'];
-      const secondTracking =
-        memory.saveThread.mock.calls[1]?.[0]?.thread?.metadata?.mastra?.stateSignals?.['state-processor'];
+      expect(memory.updateThreadMetadata).toHaveBeenCalledTimes(2);
+      const firstTracking = memory.writtenThreads[0]?.metadata?.mastra?.stateSignals?.['state-processor'];
+      const secondTracking = memory.writtenThreads[1]?.metadata?.mastra?.stateSignals?.['state-processor'];
       expect(firstTracking?.version).toBe(1);
       expect(secondTracking?.version).toBe(2);
       expect(secondTracking?.lastSignalId).not.toBe(firstTracking?.lastSignalId);
+    });
+
+    // Agents always hand the runner one combined processor workflow, so only a direct runner reaches
+    // the batch through plain processors and through sendStateSignal from processInputStep.
+    it('batches plain state processors and processInputStep signals into one thread read and one write', async () => {
+      const ml = new MessageList({ threadId: 'thread-1' });
+      const storage = new InMemoryStore();
+      const memory = new MockMemory({ storage });
+      const store = (await storage.getStore('memory'))!;
+      await memory.saveThread({
+        thread: {
+          id: 'thread-1',
+          resourceId: 'resource-1',
+          title: 'Thread',
+          metadata: {},
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+
+      // Observed on the store: spies on the memory's own thread methods would themselves select the
+      // read-and-save path, since the effective methods are no longer MockMemory's.
+      const reads = vi.spyOn(store, 'getThreadById');
+      const saves = vi.spyOn(store, 'saveThread');
+      const metadataUpdates = vi.spyOn(store, 'updateThreadMetadata');
+
+      const lanes = ['knowledge', 'environment', 'sessions', 'phase'];
+      const sent: unknown[] = [];
+      const r = new ProcessorRunner({
+        inputProcessors: [
+          ...lanes.map(id => ({
+            id,
+            computeStateSignal: () => ({ cacheKey: `${id}:v1`, contents: `${id} state` }),
+          })),
+          {
+            id: 'work-item',
+            processInputStep: async ({ sendStateSignal }) => {
+              sent.push(await sendStateSignal!({ cacheKey: 'work-item:v1', contents: 'work item' }));
+              sent.push(await sendStateSignal!({ cacheKey: 'work-item:v1', contents: 'work item' }));
+            },
+          },
+        ],
+        outputProcessors: [],
+        logger: mockLogger,
+        agentName: 'test-agent',
+      });
+
+      await r.runProcessInputStep({
+        messageList: ml,
+        stepNumber: 0,
+        steps: [],
+        model: {} as any,
+        tools: {},
+        retryCount: 0,
+        requestContext,
+        memory,
+        threadId: 'thread-1',
+        resourceId: 'resource-1',
+      });
+
+      // One read shared by the step, one inside the storage's own update.
+      expect(reads).toHaveBeenCalledTimes(2);
+      expect(metadataUpdates).toHaveBeenCalledTimes(1);
+      expect(saves).not.toHaveBeenCalled();
+      expect(sent[1]).toMatchObject({ skipped: true, reason: 'unchanged' });
+      const stored = (await store.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any;
+      expect(Object.keys(stored?.stateSignals ?? {}).sort()).toEqual([...lanes, 'work-item'].sort());
+    });
+
+    // A processor can keep sendStateSignal and call it from background work (a timer, a promise it
+    // did not await) while the step is still writing its tracking.
+    it.each(['in its storage', 'behind its own API'] as const)(
+      'a state signal sent while the step is still writing its tracking keeps that tracking (threads %s)',
+      async threadHome => {
+        const deferred = <T = void>() => {
+          let resolve!: (value: T) => void;
+          const promise = new Promise<T>(r => (resolve = r));
+          return { promise, resolve };
+        };
+        const stepWriteStarted = deferred();
+        const releaseStepWrite = deferred();
+        const stepWriteDone = deferred();
+        const order: string[] = [];
+        let stepWriteSeen = false;
+        let stepWriting = false;
+        let insideStepWrite = false;
+        // Holds the step's tracking write open until the test lets it land.
+        const holdStepWrite = async <T>(write: () => Promise<T>) => {
+          stepWriteSeen = true;
+          stepWriteStarted.resolve();
+          await releaseStepWrite.promise;
+          insideStepWrite = true;
+          const written = await write();
+          insideStepWrite = false;
+          order.push('step write landed');
+          stepWriteDone.resolve();
+          return written;
+        };
+
+        const storage = new InMemoryStore();
+        const store = (await storage.getStore('memory'))!;
+        const memory = threadHome === 'in its storage' ? new MockMemory({ storage }) : new ThreadApiMemory();
+        await memory.saveThread({
+          thread: {
+            id: 'thread-1',
+            resourceId: 'resource-1',
+            title: 'Thread',
+            metadata: {},
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        });
+        const updateThreadMetadata = store.updateThreadMetadata.bind(store);
+        vi.spyOn(store, 'updateThreadMetadata').mockImplementation(args =>
+          stepWriteSeen ? updateThreadMetadata(args) : holdStepWrite(() => updateThreadMetadata(args)),
+        );
+        // MockMemory's thread methods are observed on its store: spies on the memory itself would
+        // make it take the read-and-save path. ThreadApiMemory takes that path anyway.
+        const threadMethods: any = threadHome === 'in its storage' ? store : memory;
+        const saveThread = threadMethods.saveThread.bind(threadMethods);
+        vi.spyOn(threadMethods, 'saveThread').mockImplementation(async (args: any) => {
+          if (!stepWriteSeen && threadHome === 'behind its own API') return holdStepWrite(() => saveThread(args));
+          // A whole-thread save made during the step's write lands after it, as a slower write would.
+          if (stepWriting) await stepWriteDone.promise;
+          return saveThread(args);
+        });
+        const getThreadById = threadMethods.getThreadById.bind(threadMethods);
+        vi.spyOn(threadMethods, 'getThreadById').mockImplementation((args: any) => {
+          // The storage update reads the row itself; only reads outside the step's write count.
+          if (stepWriting && !insideStepWrite) order.push('late read');
+          return getThreadById(args);
+        });
+
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+        const lanes = ['knowledge', 'environment', 'sessions', 'phase'];
+        let keptSend: ((signal: { cacheKey: string; contents: string }) => Promise<unknown>) | undefined;
+        const r = new ProcessorRunner({
+          inputProcessors: [
+            ...lanes.map(id => ({
+              id,
+              computeStateSignal: () => ({ cacheKey: `${id}:v1`, contents: `${id} state` }),
+            })),
+            {
+              id: 'progress',
+              computeStateSignal: ({ sendStateSignal }) => {
+                keptSend = sendStateSignal;
+                return { cacheKey: 'progress:A', contents: 'progress A' };
+              },
+            },
+          ],
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+        const messageList = new MessageList({ threadId: 'thread-1' });
+        const publishedProgress = (cacheKey: string) =>
+          messageList.get.all
+            .db()
+            .map(message => (message.content.metadata?.signal as any)?.metadata?.state)
+            .filter(state => state?.id === 'progress' && state.cacheKey === cacheKey);
+
+        const step = r.runProcessInputStep({
+          messageList,
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+
+        let late: Promise<unknown> | undefined;
+        try {
+          // A step that fails before its write reports its own error instead of hanging here.
+          await Promise.race([
+            stepWriteStarted.promise,
+            step.then(() => {
+              throw new Error('the step finished without writing its tracking');
+            }),
+          ]);
+          stepWriting = true;
+          late = keptSend!({ cacheKey: 'progress:B', contents: 'progress B' });
+          // Gives a late send that does not wait for the step's write the chance to publish or read
+          // first; the assertions below are what tell the two apart.
+          await new Promise(resolve => setImmediate(resolve));
+          // Nothing of the late send is published while the step's tracking is still being written.
+          expect(publishedProgress('progress:B')).toEqual([]);
+        } finally {
+          releaseStepWrite.resolve();
+        }
+        await Promise.all([step, late]);
+
+        // The late send reads the thread only once the step's tracking is stored, and versions from it.
+        expect(order[0]).toBe('step write landed');
+        expect(order).toContain('late read');
+        expect(publishedProgress('progress:B')).toEqual([expect.objectContaining({ version: 2 })]);
+        const stored = (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any;
+        expect(Object.keys(stored?.stateSignals ?? {}).sort()).toEqual([...lanes, 'progress'].sort());
+        expect(stored.stateSignals.progress).toMatchObject({ currentCacheKey: 'progress:B', version: 2 });
+      },
+    );
+
+    /**
+     * One runner over two batched steps on one thread. In step 0 the lanes store `v1` and `progress`
+     * stores `A` and keeps its sendStateSignal; in step 1 the lanes store `v2` and `progress` stores `B`.
+     */
+    async function runTwoBatchedSteps(threadHome: 'in its storage' | 'behind its own API') {
+      const storage = new InMemoryStore();
+      const store = (await storage.getStore('memory'))!;
+      const memory = threadHome === 'in its storage' ? new MockMemory({ storage }) : new ThreadApiMemory();
+      await memory.saveThread({
+        thread: {
+          id: 'thread-1',
+          resourceId: 'resource-1',
+          title: 'Thread',
+          metadata: {},
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+      const lanes = ['knowledge', 'environment', 'sessions', 'phase'];
+      let keptSend: ((signal: { cacheKey: string; contents: string }) => Promise<any>) | undefined;
+      const r = new ProcessorRunner({
+        inputProcessors: [
+          ...lanes.map(id => ({
+            id,
+            computeStateSignal: ({ stepNumber }: { stepNumber: number }) => ({
+              cacheKey: `${id}:v${stepNumber + 1}`,
+              contents: `${id} state ${stepNumber + 1}`,
+            }),
+          })),
+          {
+            id: 'progress',
+            computeStateSignal: ({ stepNumber, sendStateSignal }) => {
+              if (stepNumber === 0) keptSend = sendStateSignal;
+              const value = stepNumber === 0 ? 'A' : 'B';
+              return { cacheKey: `progress:${value}`, contents: `progress ${value}` };
+            },
+          },
+        ],
+        outputProcessors: [],
+        logger: mockLogger,
+        agentName: 'test-agent',
+      });
+      // One list for the run, as the loop keeps it: step 0's signals stay in the window.
+      const messageList = new MessageList({ threadId: 'thread-1' });
+      for (const stepNumber of [0, 1]) {
+        await r.runProcessInputStep({
+          messageList,
+          stepNumber,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+      }
+      const stateSignals = async () =>
+        ((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any)?.stateSignals ?? {};
+      return { memory, store, lanes, keptSend: keptSend!, stateSignals };
+    }
+
+    // A sender kept from step 0 fires while step 1 is open and has not written its tracking yet.
+    // Both are about the same state id, so the later publication must be the one stored.
+    // An open batch that is never removed would be kept for the life of the process.
+    it.each(['ends normally', 'trips a tripwire', 'throws', 'fails to write its tracking'] as const)(
+      'no state signal batch stays open after a step that %s',
+      async exit => {
+        const storage = new InMemoryStore();
+        const store = (await storage.getStore('memory'))!;
+        const memory = new MockMemory({ storage });
+        const createdAt = new Date();
+        await memory.saveThread({
+          thread: {
+            id: 'thread-1',
+            resourceId: 'resource-1',
+            title: 'Thread',
+            metadata: {},
+            createdAt,
+            updatedAt: createdAt,
+          },
+        });
+        if (exit === 'fails to write its tracking') {
+          vi.spyOn(store, 'updateThreadMetadata').mockRejectedValue(new Error('thread store unavailable'));
+        }
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+        const lanes = ['knowledge', 'environment', 'sessions', 'phase'];
+        const r = new ProcessorRunner({
+          inputProcessors: lanes.map((id, index) => ({
+            id,
+            computeStateSignal: ({ abort }: { abort: (reason?: string) => never }) => {
+              if (index === 2 && exit === 'trips a tripwire') abort('Blocked by policy');
+              if (index === 2 && exit === 'throws') throw new Error('sessions backend unavailable');
+              return { cacheKey: `${id}:v1`, contents: `${id} state` };
+            },
+          })),
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+
+        const step = r.runProcessInputStep({
+          messageList: new MessageList({ threadId: 'thread-1' }),
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+        if (exit === 'ends normally') await step;
+        else await expect(step).rejects.toThrow();
+
+        expect(countOpenStateSignalBatches(memory)).toBe(0);
+      },
+    );
+
+    it('a state signal whose stream write fails reports its error and does not block the next one', async () => {
+      const memory = new MockMemory({ storage: new InMemoryStore() });
+      const createdAt = new Date();
+      await memory.saveThread({
+        thread: {
+          id: 'thread-1',
+          resourceId: 'resource-1',
+          title: 'Thread',
+          metadata: {},
+          createdAt,
+          updatedAt: createdAt,
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+      let failure: unknown;
+      const r = new ProcessorRunner({
+        inputProcessors: [
+          ...['knowledge', 'environment', 'sessions'].map(id => ({
+            id,
+            computeStateSignal: () => ({ cacheKey: `${id}:v1`, contents: `${id} state` }),
+          })),
+          {
+            id: 'progress',
+            computeStateSignal: async ({ sendStateSignal }) => {
+              failure = await sendStateSignal!({ cacheKey: 'progress:broken', contents: 'broken' }).catch(
+                error => error,
+              );
+              await sendStateSignal!({ cacheKey: 'progress:ok', contents: 'ok' });
+              return undefined;
+            },
+          },
+        ],
+        outputProcessors: [],
+        logger: mockLogger,
+        agentName: 'test-agent',
+      });
+
+      await r.runProcessInputStep({
+        messageList: new MessageList({ threadId: 'thread-1' }),
+        stepNumber: 0,
+        steps: [],
+        model: {} as any,
+        tools: {},
+        retryCount: 0,
+        requestContext,
+        memory,
+        threadId: 'thread-1',
+        resourceId: 'resource-1',
+        writer: {
+          custom: async chunk => {
+            if (JSON.stringify(chunk).includes('broken')) throw new Error('stream closed');
+          },
+        },
+      });
+
+      expect(String(failure)).toContain('stream closed');
+      const stored = ((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any)?.stateSignals;
+      expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:ok' });
+    });
+
+    // Two memories that use the same thread id each keep their own open step.
+    it('a kept sender joins the open step of its own memory while another memory has a step on the same thread id', async () => {
+      const createdAt = new Date();
+      const thread = {
+        id: 'thread-1',
+        resourceId: 'resource-1',
+        title: 'Thread',
+        metadata: {},
+        createdAt,
+        updatedAt: createdAt,
+      };
+      const requestContext = new RequestContext();
+      requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+      const lanes = ['knowledge', 'environment', 'sessions'];
+      const makeRunner = (...extra: Processor[]) =>
+        new ProcessorRunner({
+          inputProcessors: [
+            ...lanes.map(id => ({
+              id,
+              computeStateSignal: ({ stepNumber }: { stepNumber: number }) => ({
+                cacheKey: `${id}:v${stepNumber + 1}`,
+                contents: `${id} state ${stepNumber + 1}`,
+              }),
+            })),
+            ...extra,
+          ],
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+      const runStep = (runner: ProcessorRunner, memory: MockMemory, messageList: MessageList, stepNumber: number) =>
+        runner.runProcessInputStep({
+          messageList,
+          stepNumber,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+
+      const other = new MockMemory({ storage: new InMemoryStore() });
+      // Copies: the in-memory store keeps the saved object, and the two memories must not share it.
+      await other.saveThread({ thread: { ...thread } });
+      const otherRunner = makeRunner({
+        id: 'progress',
+        computeStateSignal: () => ({ cacheKey: 'progress:Z', contents: 'other memory' }),
+      });
+
+      const memory = new MockMemory({ storage: new InMemoryStore() });
+      await memory.saveThread({ thread: { ...thread } });
+      let keptSend: ((signal: { cacheKey: string; contents: string }) => Promise<any>) | undefined;
+      let lateSent: any;
+      const runner = makeRunner(
+        {
+          id: 'progress',
+          computeStateSignal: ({ stepNumber, sendStateSignal }) => {
+            if (stepNumber === 0) keptSend = sendStateSignal;
+            const value = stepNumber === 0 ? 'A' : 'B';
+            return { cacheKey: `progress:${value}`, contents: `progress ${value}` };
+          },
+        },
+        {
+          id: 'after-progress',
+          computeStateSignal: async ({ stepNumber }) => {
+            if (stepNumber !== 1) return undefined;
+            // The other memory runs a whole step on the same thread id while this step is open.
+            await runStep(otherRunner, other, new MessageList({ threadId: 'thread-1' }), 0);
+            lateSent = await keptSend!({ cacheKey: 'progress:C', contents: 'progress C' });
+            return undefined;
+          },
+        },
+      );
+      const messageList = new MessageList({ threadId: 'thread-1' });
+      await runStep(runner, memory, messageList, 0);
+      await runStep(runner, memory, messageList, 1);
+
+      const storedOf = async (m: MockMemory) =>
+        ((await m.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any)?.stateSignals;
+      // The kept sender joined its own memory's open step: after B, and written with it.
+      expect((await storedOf(memory)).progress).toMatchObject({
+        currentCacheKey: 'progress:C',
+        version: 3,
+        lastSnapshotSignalId: lateSent.id,
+      });
+      expect((await storedOf(other)).progress).toMatchObject({ currentCacheKey: 'progress:Z', version: 1 });
+    });
+
+    describe.each(['in its storage', 'behind its own API'] as const)(
+      'a sendStateSignal kept from an earlier step while the next step is open (threads %s)',
+      threadHome => {
+        async function runOverlap(order: 'after the step publishes' | 'before the step publishes') {
+          const memory =
+            threadHome === 'in its storage' ? new MockMemory({ storage: new InMemoryStore() }) : new ThreadApiMemory();
+          const createdAt = new Date();
+          await memory.saveThread({
+            thread: {
+              id: 'thread-1',
+              resourceId: 'resource-1',
+              title: 'Thread',
+              metadata: {},
+              createdAt,
+              updatedAt: createdAt,
+            },
+          });
+          const requestContext = new RequestContext();
+          requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+          const lanes = ['knowledge', 'environment', 'sessions'];
+          let keptSend: ((signal: { cacheKey: string; contents: string }) => Promise<any>) | undefined;
+          let lateSent: any;
+          const sendLate = async (stepNumber: number) => {
+            if (stepNumber === 1) lateSent = await keptSend!({ cacheKey: 'progress:C', contents: 'progress C' });
+          };
+          const r = new ProcessorRunner({
+            inputProcessors: [
+              ...lanes.map(id => ({
+                id,
+                computeStateSignal: ({ stepNumber }: { stepNumber: number }) => ({
+                  cacheKey: `${id}:v${stepNumber + 1}`,
+                  contents: `${id} state ${stepNumber + 1}`,
+                }),
+              })),
+              {
+                id: 'before-progress',
+                computeStateSignal: async ({ stepNumber }: { stepNumber: number }) => {
+                  if (order === 'before the step publishes') await sendLate(stepNumber);
+                  return undefined;
+                },
+              },
+              {
+                id: 'progress',
+                computeStateSignal: ({ stepNumber, sendStateSignal }) => {
+                  if (stepNumber === 0) keptSend = sendStateSignal;
+                  const value = stepNumber === 0 ? 'A' : 'B';
+                  return { cacheKey: `progress:${value}`, contents: `progress ${value}` };
+                },
+              },
+              {
+                id: 'after-progress',
+                computeStateSignal: async ({ stepNumber }: { stepNumber: number }) => {
+                  if (order === 'after the step publishes') await sendLate(stepNumber);
+                  return undefined;
+                },
+              },
+            ],
+            outputProcessors: [],
+            logger: mockLogger,
+            agentName: 'test-agent',
+          });
+          const messageList = new MessageList({ threadId: 'thread-1' });
+          for (const stepNumber of [0, 1]) {
+            await r.runProcessInputStep({
+              messageList,
+              stepNumber,
+              steps: [],
+              model: {} as any,
+              tools: {},
+              retryCount: 0,
+              requestContext,
+              memory,
+              threadId: 'thread-1',
+              resourceId: 'resource-1',
+            });
+          }
+          const stored = ((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any)
+            ?.stateSignals;
+          return { stored, lanes, lateSent };
+        }
+
+        it('stores the kept sender value when it publishes after the step did', async () => {
+          const { stored, lanes, lateSent } = await runOverlap('after the step publishes');
+
+          expect(stored.progress).toMatchObject({
+            currentCacheKey: 'progress:C',
+            version: 3,
+            lastSnapshotSignalId: lateSent.id,
+          });
+          for (const id of lanes) expect(stored[id]).toMatchObject({ currentCacheKey: `${id}:v2`, version: 2 });
+        });
+
+        // Two runs on one thread: step Y read its thread before step X wrote. A sender kept from X must
+        // not version from Y's older read, so it takes the late path instead of joining Y.
+        it('does not join a step of another run that read the thread before its own step wrote', async () => {
+          const deferred = () => {
+            let resolve!: () => void;
+            const promise = new Promise<void>(r => (resolve = r));
+            return { promise, resolve };
+          };
+          const xWaiting = deferred();
+          const releaseX = deferred();
+          const yWaiting = deferred();
+          const releaseY = deferred();
+          const memory =
+            threadHome === 'in its storage' ? new MockMemory({ storage: new InMemoryStore() }) : new ThreadApiMemory();
+          const createdAt = new Date();
+          await memory.saveThread({
+            thread: {
+              id: 'thread-1',
+              resourceId: 'resource-1',
+              title: 'Thread',
+              metadata: {},
+              createdAt,
+              updatedAt: createdAt,
+            },
+          });
+          const requestContext = new RequestContext();
+          requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+          const lanes = ['knowledge', 'environment', 'sessions'];
+          const lane = (run: string) => (id: string) => ({
+            id,
+            computeStateSignal: () => ({ cacheKey: `${id}:${run}`, contents: `${id} state ${run}` }),
+          });
+          const waitAt = (reached: { resolve: () => void }, release: { promise: Promise<void> }) => ({
+            id: 'wait',
+            computeStateSignal: async () => {
+              reached.resolve();
+              await release.promise;
+              return undefined;
+            },
+          });
+          let keptSend: ((signal: { cacheKey: string; contents: string }) => Promise<any>) | undefined;
+          const runnerX = new ProcessorRunner({
+            inputProcessors: [
+              ...lanes.map(lane('x')),
+              {
+                id: 'progress',
+                computeStateSignal: ({ sendStateSignal }) => {
+                  keptSend = sendStateSignal;
+                  return { cacheKey: 'progress:A', contents: 'progress A' };
+                },
+              },
+              waitAt(xWaiting, releaseX),
+            ],
+            outputProcessors: [],
+            logger: mockLogger,
+            agentName: 'test-agent',
+          });
+          const runnerY = new ProcessorRunner({
+            inputProcessors: [...lanes.map(lane('y')), waitAt(yWaiting, releaseY)],
+            outputProcessors: [],
+            logger: mockLogger,
+            agentName: 'test-agent',
+          });
+          const runStep = (runner: ProcessorRunner) =>
+            runner.runProcessInputStep({
+              messageList: new MessageList({ threadId: 'thread-1' }),
+              stepNumber: 0,
+              steps: [],
+              model: {} as any,
+              tools: {},
+              retryCount: 0,
+              requestContext,
+              memory,
+              threadId: 'thread-1',
+              resourceId: 'resource-1',
+            });
+
+          const stepX = runStep(runnerX);
+          await xWaiting.promise;
+          // Y starts while X is open and reads the thread before X has written anything.
+          const stepY = runStep(runnerY);
+          await yWaiting.promise;
+          releaseX.resolve();
+          await stepX;
+          const lateSent = await keptSend!({ cacheKey: 'progress:C', contents: 'progress C' });
+          releaseY.resolve();
+          await stepY;
+
+          // Versioned from what X stored (A at 1), not from Y's older read.
+          expect(lateSent.metadata.state).toMatchObject({ cacheKey: 'progress:C', version: 2 });
+          const stored = ((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any)
+            ?.stateSignals;
+          expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:C', version: 2 });
+          for (const id of lanes) expect(stored[id]).toMatchObject({ currentCacheKey: `${id}:y` });
+        });
+
+        it('stores the step value when the kept sender published before it', async () => {
+          const { stored, lateSent } = await runOverlap('before the step publishes');
+
+          expect(lateSent.metadata.state).toMatchObject({ cacheKey: 'progress:C', version: 2 });
+          expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:B', version: 3 });
+        });
+
+        // Two publications for one state id overlap: the kept sender fires while the step's own
+        // signal is still being written to the stream.
+        it('versions a send that arrives while the step is still streaming its own signal after it', async () => {
+          const deferred = () => {
+            let resolve!: () => void;
+            const promise = new Promise<void>(r => (resolve = r));
+            return { promise, resolve };
+          };
+          const streamingB = deferred();
+          const releaseB = deferred();
+          const memory =
+            threadHome === 'in its storage' ? new MockMemory({ storage: new InMemoryStore() }) : new ThreadApiMemory();
+          const createdAt = new Date();
+          await memory.saveThread({
+            thread: {
+              id: 'thread-1',
+              resourceId: 'resource-1',
+              title: 'Thread',
+              metadata: {},
+              createdAt,
+              updatedAt: createdAt,
+            },
+          });
+          const requestContext = new RequestContext();
+          requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+          let keptSend: ((signal: { cacheKey: string; contents: string }) => Promise<any>) | undefined;
+          const r = new ProcessorRunner({
+            inputProcessors: [
+              ...['knowledge', 'environment', 'sessions'].map(id => ({
+                id,
+                computeStateSignal: () => ({ cacheKey: `${id}:v1`, contents: `${id} state` }),
+              })),
+              {
+                id: 'progress',
+                computeStateSignal: ({ stepNumber, sendStateSignal }) => {
+                  if (stepNumber === 0) keptSend = sendStateSignal;
+                  const value = stepNumber === 0 ? 'A' : 'B';
+                  return { cacheKey: `progress:${value}`, contents: `progress ${value}` };
+                },
+              },
+            ],
+            outputProcessors: [],
+            logger: mockLogger,
+            agentName: 'test-agent',
+          });
+          const messageList = new MessageList({ threadId: 'thread-1' });
+          const runStep = (stepNumber: number) =>
+            r.runProcessInputStep({
+              messageList,
+              stepNumber,
+              steps: [],
+              model: {} as any,
+              tools: {},
+              retryCount: 0,
+              requestContext,
+              memory,
+              threadId: 'thread-1',
+              resourceId: 'resource-1',
+              writer: {
+                custom: async chunk => {
+                  if (JSON.stringify(chunk).includes('progress B')) {
+                    streamingB.resolve();
+                    await releaseB.promise;
+                  }
+                },
+              },
+            });
+          await runStep(0);
+
+          const step = runStep(1);
+          let late: Promise<any> | undefined;
+          try {
+            await Promise.race([
+              streamingB.promise,
+              step.then(() => {
+                throw new Error('the step finished without streaming progress B');
+              }),
+            ]);
+            late = keptSend!({ cacheKey: 'progress:C', contents: 'progress C' });
+            await new Promise(resolve => setImmediate(resolve));
+          } finally {
+            releaseB.resolve();
+          }
+          const [, lateSent] = await Promise.all([step, late]);
+
+          const versions = messageList.get.all
+            .db()
+            .map(message => (message.content.metadata?.signal as any)?.metadata?.state)
+            .filter(state => state?.id === 'progress')
+            .map(state => [state.cacheKey, state.version]);
+          expect(versions).toEqual([
+            ['progress:A', 1],
+            ['progress:B', 2],
+            ['progress:C', 3],
+          ]);
+          const stored = ((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra as any)
+            ?.stateSignals;
+          expect(stored.progress).toMatchObject({
+            currentCacheKey: 'progress:C',
+            version: 3,
+            lastSnapshotSignalId: lateSent.id,
+          });
+        });
+      },
+    );
+
+    describe.each(['in its storage', 'behind its own API'] as const)(
+      'a sendStateSignal kept from an earlier step (threads %s)',
+      threadHome => {
+        it('keeps the newer tracking of the next step and versions from it', async () => {
+          const { lanes, keptSend, stateSignals } = await runTwoBatchedSteps(threadHome);
+          const before = await stateSignals();
+          expect(before.progress).toMatchObject({ currentCacheKey: 'progress:B', version: 2 });
+
+          const sent = await keptSend({ cacheKey: 'progress:C', contents: 'progress C' });
+
+          const after = await stateSignals();
+          for (const id of lanes) {
+            expect(after[id]).toMatchObject({ currentCacheKey: `${id}:v2`, version: 2 });
+          }
+          expect(after.progress).toMatchObject({
+            currentCacheKey: 'progress:C',
+            version: 3,
+            lastSnapshotSignalId: sent.id,
+          });
+        });
+
+        it('sends the earlier step value again when the next step replaced it', async () => {
+          const { keptSend, stateSignals } = await runTwoBatchedSteps(threadHome);
+
+          const sent = await keptSend({ cacheKey: 'progress:A', contents: 'progress A' });
+
+          expect(sent).not.toMatchObject({ skipped: true });
+          expect((await stateSignals()).progress).toMatchObject({ currentCacheKey: 'progress:A', version: 3 });
+        });
+
+        it('rejects with the storage error when the late write fails', async () => {
+          const { memory, store, keptSend } = await runTwoBatchedSteps(threadHome);
+          const storeDown = new Error('thread store unavailable');
+          vi.spyOn(store, 'updateThreadMetadata').mockRejectedValue(storeDown);
+          vi.spyOn(memory, 'saveThread').mockRejectedValue(storeDown);
+
+          await expect(keptSend({ cacheKey: 'progress:C', contents: 'progress C' })).rejects.toThrow(
+            'thread store unavailable',
+          );
+        });
+
+        // A failed save leaves the sender's copy unchanged, so sending again saves again.
+        it('saves again when the same signal is resent after a failed save', async () => {
+          const { memory, store, lanes, keptSend, stateSignals } = await runTwoBatchedSteps(threadHome);
+          // The memory with storage is observed on its store: a spy on the memory itself would change its path.
+          if (threadHome === 'in its storage') {
+            vi.spyOn(store, 'updateThreadMetadata').mockRejectedValueOnce(new Error('thread store unavailable'));
+          } else {
+            vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('thread store unavailable'));
+          }
+          const signal = { cacheKey: 'progress:C', contents: 'progress C' };
+
+          await expect(keptSend(signal)).rejects.toThrow('thread store unavailable');
+          const retried = await keptSend(signal);
+
+          expect(retried).not.toMatchObject({ skipped: true });
+          const stored = await stateSignals();
+          expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:C' });
+          expect(Object.keys(stored).sort()).toEqual([...lanes, 'progress'].sort());
+        });
+
+        // Saving the step's copy would bring back a thread someone deleted.
+        it('leaves a thread deleted after the step deleted', async () => {
+          const { memory, keptSend } = await runTwoBatchedSteps(threadHome);
+          await memory.deleteThread('thread-1');
+
+          await keptSend({ cacheKey: 'progress:C', contents: 'progress C' });
+
+          expect(await memory.getThreadById({ threadId: 'thread-1' })).toBeNull();
+        });
+      },
+    );
+
+    // The unbatched send path reads the thread on every call; the batch must not keep an empty read.
+    it.each(['in its storage', 'behind its own API'] as const)(
+      'a thread created during the step after an empty read gets the tracking (threads %s)',
+      async threadHome => {
+        const memory =
+          threadHome === 'in its storage' ? new MockMemory({ storage: new InMemoryStore() }) : new ThreadApiMemory();
+        // No thread in the request context either, so the first read finds nothing.
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { resourceId: 'resource-1' });
+        const lanes = ['knowledge', 'environment', 'sessions', 'phase'];
+        let earlySend: unknown;
+        const r = new ProcessorRunner({
+          inputProcessors: [
+            {
+              id: 'thread-creator',
+              processInputStep: async ({ sendStateSignal }) => {
+                earlySend = await sendStateSignal!({ cacheKey: 'early', contents: 'early' }).catch(error => error);
+                const createdAt = new Date();
+                await memory.saveThread({
+                  thread: {
+                    id: 'thread-1',
+                    resourceId: 'resource-1',
+                    title: 'Thread',
+                    metadata: {},
+                    createdAt,
+                    updatedAt: createdAt,
+                  },
+                });
+              },
+            },
+            ...lanes.map(id => ({
+              id,
+              computeStateSignal: () => ({ cacheKey: `${id}:v1`, contents: `${id} state` }),
+            })),
+          ],
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+
+        await r.runProcessInputStep({
+          messageList: new MessageList({ threadId: 'thread-1' }),
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+
+        expect(String(earlySend)).toContain('could not load thread thread-1');
+        const thread = await memory.getThreadById({ threadId: 'thread-1' });
+        expect(Object.keys((thread?.metadata?.mastra as any)?.stateSignals ?? {}).sort()).toEqual([...lanes].sort());
+      },
+    );
+
+    it.each(['in its storage', 'behind its own API'] as const)(
+      'a thread moved to another resource during the step keeps its new owner and gets the tracking (threads %s)',
+      async threadHome => {
+        const storage = new InMemoryStore();
+        const memory = threadHome === 'in its storage' ? new MockMemory({ storage }) : new ThreadApiMemory();
+        const createdAt = new Date();
+        await memory.saveThread({
+          thread: {
+            id: 'thread-1',
+            resourceId: 'resource-1',
+            title: 'Thread',
+            metadata: {},
+            createdAt,
+            updatedAt: createdAt,
+          },
+        });
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+        const lanes = ['knowledge', 'environment', 'sessions', 'phase', 'work-item'];
+        const r = new ProcessorRunner({
+          inputProcessors: lanes.map((id, index) => ({
+            id,
+            computeStateSignal: async () => {
+              // Another client moves the thread to another resource after the step read it.
+              if (index === 1) {
+                const current = (await memory.getThreadById({ threadId: 'thread-1' }))!;
+                await memory.saveThread({ thread: { ...current, resourceId: 'resource-2' } });
+              }
+              return { cacheKey: `${id}:v1`, contents: `${id} state` };
+            },
+          })),
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+
+        await r.runProcessInputStep({
+          messageList: new MessageList({ threadId: 'thread-1' }),
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+
+        const thread = await memory.getThreadById({ threadId: 'thread-1' });
+        expect(thread?.resourceId).toBe('resource-2');
+        expect(Object.keys((thread?.metadata?.mastra as any)?.stateSignals ?? {}).sort()).toEqual([...lanes].sort());
+      },
+    );
+
+    it.each(['in its storage', 'behind its own API'] as const)(
+      'a thread deleted during the step stays deleted (threads %s)',
+      async threadHome => {
+        const storage = new InMemoryStore();
+        const memory = threadHome === 'in its storage' ? new MockMemory({ storage }) : new ThreadApiMemory();
+        await memory.saveThread({
+          thread: {
+            id: 'thread-1',
+            resourceId: 'resource-1',
+            title: 'Thread',
+            metadata: {},
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        });
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+        const lanes = ['knowledge', 'environment', 'sessions', 'phase', 'work-item'];
+        const r = new ProcessorRunner({
+          inputProcessors: lanes.map((id, index) => ({
+            id,
+            computeStateSignal: async () => {
+              // Another client deletes the thread after the step read it.
+              if (index === 1) await memory.deleteThread('thread-1');
+              return { cacheKey: `${id}:v1`, contents: `${id} state` };
+            },
+          })),
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+
+        await r.runProcessInputStep({
+          messageList: new MessageList({ threadId: 'thread-1' }),
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+        });
+
+        // Saving the step's copy would bring back a thread someone deleted.
+        expect(await memory.getThreadById({ threadId: 'thread-1' })).toBeNull();
+      },
+    );
+
+    describe('a thread deleted during the step', () => {
+      const runStep = async ({
+        memory,
+        processor,
+        contextThread,
+      }: {
+        memory: MockMemory;
+        processor: Processor;
+        contextThread: Record<string, unknown>;
+      }) => {
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { thread: contextThread, resourceId: 'resource-1' });
+        const r = new ProcessorRunner({
+          inputProcessors: [processor],
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+        await r.runProcessInputStep({
+          messageList: new MessageList({ threadId: contextThread.id as string, resourceId: 'resource-1' }),
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: contextThread.id as string,
+          resourceId: 'resource-1',
+        });
+      };
+
+      const storedMemory = async () => {
+        const storage = new InMemoryStore();
+        const memory = new MockMemory({ storage });
+        await memory.saveThread({
+          thread: {
+            id: 'thread-1',
+            resourceId: 'resource-1',
+            title: 'Thread',
+            metadata: {},
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        });
+        return { memory, store: (await storage.getStore('memory'))! };
+      };
+
+      it('stays deleted when computeStateSignal returns a signal after the delete', async () => {
+        const { memory, store } = await storedMemory();
+        await runStep({
+          memory,
+          contextThread: { id: 'thread-1' },
+          processor: {
+            id: 'phase',
+            computeStateSignal: async () => {
+              await memory.deleteThread('thread-1');
+              return { cacheKey: 'phase:v1', contents: 'phase' };
+            },
+          },
+        });
+
+        expect(await store.getThreadById({ threadId: 'thread-1' })).toBeNull();
+      });
+
+      it('stays deleted when computeStateSignal sends a state signal after the delete', async () => {
+        const { memory, store } = await storedMemory();
+        await runStep({
+          memory,
+          contextThread: { id: 'thread-1' },
+          processor: {
+            id: 'phase',
+            computeStateSignal: async ({ sendStateSignal }) => {
+              await memory.deleteThread('thread-1');
+              await sendStateSignal!({ cacheKey: 'phase:v1', contents: 'phase' });
+              return undefined;
+            },
+          },
+        });
+
+        expect(await store.getThreadById({ threadId: 'thread-1' })).toBeNull();
+      });
+
+      // The request context still holds a full copy of a thread someone deleted before the step read
+      // it: the copy does not show the thread was never stored, so nothing is written.
+      it('stays deleted when deleted before the first read and the request context holds a copy', async () => {
+        const { memory, store } = await storedMemory();
+        const copy = await store.getThreadById({ threadId: 'thread-1' });
+        await memory.deleteThread('thread-1');
+        await runStep({
+          memory,
+          contextThread: copy!,
+          processor: {
+            id: 'phase',
+            processInputStep: async ({ sendStateSignal }) => {
+              await sendStateSignal!({ cacheKey: 'phase:v1', contents: 'phase' });
+            },
+          },
+        });
+        await runStep({
+          memory,
+          contextThread: copy!,
+          processor: { id: 'phase-2', computeStateSignal: () => ({ cacheKey: 'phase-2:v1', contents: 'phase 2' }) },
+        });
+
+        expect(await store.getThreadById({ threadId: 'thread-1' })).toBeNull();
+      });
     });
   });
 

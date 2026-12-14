@@ -5,7 +5,7 @@ import { TraceColumnsMenu, TraceColumnsMenuSkeleton } from '../trace-columns-men
 
 export type ColumnsMenuScope = TraceColumnScope;
 
-/** What the store lets the picker offer (Studio: `useColumnsMenuSupport`). */
+/** What the store lets the picker offer (`useTraceColumnsSupport(…).data` from `@mastra/react/hooks/traces`). */
 export type ColumnsMenuSupport = {
   /** The scope's query API is on, so metadata columns can be added. */
   withQuery: boolean;

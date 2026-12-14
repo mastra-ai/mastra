@@ -59,6 +59,13 @@ then interact with elements using their refs (e.g., @e5).`,
     defaultValue: '30000',
   },
   {
+    name: 'args',
+    type: 'string[]',
+    description:
+      'Additional Chromium launch arguments, applied when AgentBrowser launches a local browser in shared or thread scope. Ignored when connecting over cdpUrl. These are trusted application configuration, not model or request input.',
+    isOptional: true,
+  },
+  {
     name: 'cdpUrl',
     type: 'string | (() => string | Promise<string>)',
     description: 'CDP WebSocket URL for connecting to an existing browser. Useful for cloud browser providers.',

@@ -3,6 +3,7 @@ import type {
   FactoryDecisionAction,
   FactoryDecisionPage,
   FactoryDecisionStatus,
+  FactoryDecisionSummary,
   RunQueueResponse,
 } from '@mastra/client-js';
 import type {
@@ -20,6 +21,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
+import { useMemo } from 'react';
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
 
@@ -29,7 +31,8 @@ export function factoryDecisionStatusQueryOptions(
 ): UseQueryOptions<FactoryDecisionPage, Error, FactoryDecisionPage, ReturnType<typeof factoryKeys.decisions>> {
   return queryOptions({
     queryKey: factoryKeys.decisions(factory?.factoryProjectId, statuses.join(',')),
-    queryFn: factory ? ({ signal }) => factory.decisions({ statuses, limit: 50 }, { signal }) : skipToken,
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory ? () => factory.decisions({ statuses, limit: 50 }) : skipToken,
     staleTime: 1_000,
   });
 }
@@ -44,7 +47,8 @@ export function runQueueQueryOptions(
 ): UseQueryOptions<RunQueueResponse, Error, RunQueueResponse, ReturnType<typeof factoryKeys.runQueue>> {
   return queryOptions({
     queryKey: factoryKeys.runQueue(factory?.factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.runQueue({ signal }) : skipToken,
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory ? () => factory.runQueue() : skipToken,
     staleTime: 1_000,
   });
 }
@@ -88,8 +92,8 @@ export function factoryDecisionHistoryQueryOptions(
     // The key names the filter the pages were read under, so two filters never share pages.
     queryKey: factoryKeys.decisions(factory?.factoryProjectId, `${statusKey}:${statuses?.join(',') ?? 'all'}`),
     queryFn: factory
-      ? ({ pageParam, signal }: { pageParam: DecisionCursor; signal: AbortSignal }) =>
-          factory.decisions({ statuses, before: pageParam, limit: 25 }, { signal })
+      ? // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+        ({ pageParam }: { pageParam: DecisionCursor }) => factory.decisions({ statuses, before: pageParam, limit: 25 })
       : skipToken,
     initialPageParam: FIRST_DECISION_PAGE,
     getNextPageParam: (lastPage: FactoryDecisionPage) => lastPage.nextCursor,
@@ -103,4 +107,66 @@ export function useFactoryDecisionHistory(
   statuses: FactoryDecisionStatus[] | undefined,
 ): UseInfiniteQueryResult<InfiniteData<FactoryDecisionPage, DecisionCursor>> {
   return useInfiniteQuery(factoryDecisionHistoryQueryOptions(useFactory(factoryProjectId), statusKey, statuses));
+}
+
+/** The decisions a board shows on its cards: proposed, in flight, or failed. */
+const BOARD_DECISION_STATUSES: FactoryDecisionStatus[] = ['pending', 'proposed', 'leased', 'retry', 'failed'];
+
+/** The read behind the board's decisions, also used to load them ahead of a page. */
+export function boardDecisionsQueryOptions(factory: Factory | undefined) {
+  return factoryDecisionStatusQueryOptions(factory, BOARD_DECISION_STATUSES);
+}
+
+/** What a board knows of each card's decisions: the run proposed on it, and the effect in flight or failed behind it. */
+export interface ItemDecisions {
+  proposalByItem: ReadonlyMap<string, FactoryDecisionSummary>;
+  effectByItem: ReadonlyMap<string, FactoryDecisionSummary>;
+}
+
+const NO_ITEM_DECISIONS: ItemDecisions = { proposalByItem: new Map(), effectByItem: new Map() };
+
+/** Per card: the run proposed on it, and the effect already in flight or failed behind it. */
+export function itemDecisions(page: FactoryDecisionPage | undefined): ItemDecisions {
+  if (!page) return NO_ITEM_DECISIONS;
+  const proposalByItem = new Map<string, FactoryDecisionSummary>();
+  const effectByItem = new Map<string, FactoryDecisionSummary>();
+  for (const decision of page.decisions) {
+    if (!decision.workItemId) continue;
+    const bucket = decision.status === 'proposed' ? proposalByItem : effectByItem;
+    if (!bucket.has(decision.workItemId)) bucket.set(decision.workItemId, decision);
+  }
+  return { proposalByItem, effectByItem };
+}
+
+/** The board's decisions, read once for every card on it. */
+export function useBoardDecisionsQuery(factoryProjectId: string | undefined) {
+  return useQuery(boardDecisionsQueryOptions(useFactory(factoryProjectId)));
+}
+
+/** Per card: the run proposed on it, and the effect already in flight or failed behind it. */
+export function useItemDecisions(factoryProjectId: string | undefined) {
+  const status = useBoardDecisionsQuery(factoryProjectId);
+  const byItem = useMemo(() => itemDecisions(status.data), [status.data]);
+  // Refused or never answered, the decisions say nothing of what is queued on a card now.
+  return { ...byItem, isPending: status.isPending, isCurrent: status.isSuccess };
+}
+
+/** The board's decisions with the actions a person takes on them. */
+export function useBoardDecisions(factoryProjectId: string) {
+  const { proposalByItem, effectByItem, isCurrent } = useItemDecisions(factoryProjectId);
+  const approve = useFactoryDecisionAction(factoryProjectId, 'approve');
+  const dismiss = useFactoryDecisionAction(factoryProjectId, 'dismiss');
+  const retry = useFactoryDecisionAction(factoryProjectId, 'retry');
+
+  return {
+    proposalByItem,
+    effectByItem,
+    isCurrent,
+    approvingId: approve.isPending ? approve.variables : undefined,
+    approve: (decisionId: string) => approve.mutate(decisionId),
+    dismiss: (decisionId: string) => dismiss.mutate(decisionId),
+    retryingId: retry.isPending ? retry.variables : undefined,
+    retry: (decisionId: string) => retry.mutate(decisionId),
+    error: [approve, dismiss, retry].find(mutation => mutation.isError)?.error,
+  };
 }

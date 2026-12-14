@@ -1,4 +1,3 @@
-import { KpiCard } from '../../../metrics/components/kpi-card';
 import { alertAction } from '../../lib/alert-actions';
 import { FORMATTERS } from '../../lib/format';
 import type { DashboardResult } from '../../lib/requests';
@@ -7,6 +6,8 @@ import type { ResolvedView, WidgetKindProps } from '../../widget-kind';
 import { kpiFigures } from './options';
 import type { KpisOptions } from './options';
 import { Card } from '@/ds/components/Card';
+import { KpiCard, KpiCardChange } from '@/ds/components/KpiCard';
+import type { KpiCardProps } from '@/ds/components/KpiCard';
 import { MetricsCard } from '@/ds/components/MetricsCard';
 import { MetricsCardGroup } from '@/ds/components/MetricsCardGroup';
 import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
@@ -48,11 +49,16 @@ export function KpisWidget({
   return (
     <div className="group/metrics-card relative">
       {figures}
-      <Card className="pointer-events-none absolute -top-4 left-3 z-10 flex items-center gap-0.5 p-0.5 opacity-0 transition-opacity duration-fast group-hover/metrics-card:pointer-events-auto group-hover/metrics-card:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-data-popup-open:pointer-events-auto has-data-popup-open:opacity-100 motion-reduce:transition-none pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
-        {dragHandle && <MetricsCard.DragHandle {...dragHandle} className="my-0" />}
-        {alertButton}
-        {actions}
-      </Card>
+      {/* Hover reveal: the wrapper fades the floating card in and lets it take the pointer only while shown. */}
+      <div className="pointer-events-none absolute -top-4 left-3 z-10 opacity-0 transition-opacity duration-fast group-hover/metrics-card:pointer-events-auto group-hover/metrics-card:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-data-popup-open:pointer-events-auto has-data-popup-open:opacity-100 motion-reduce:transition-none pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
+        <Card>
+          <div className="flex items-center gap-0.5 p-0.5">
+            {dragHandle && <MetricsCard.DragHandle {...dragHandle} className="my-0" />}
+            {alertButton}
+            {actions}
+          </div>
+        </Card>
+      </div>
     </div>
   );
 }
@@ -77,23 +83,40 @@ function KpisView({
           .filter((r): r is DashboardResult => r !== undefined);
         const figures = kpiFigures(item.value, answers);
         const format = FORMATTERS[item.format].value;
+        const Icon = item.icon && ICONS[item.icon];
+        const changePct = change(figures.change);
         return (
-          <KpiCard
+          <KpiItem
             key={i}
+            used={used}
             label={item.label}
-            icon={item.icon && ICONS[item.icon]}
+            icon={Icon && <Icon />}
             value={figures.value === undefined ? '—' : format(figures.value)}
-            change={change(figures.change)}
-            lowerIsBetter={item.lowerIsBetter}
-            detail={item.detail}
-            previous={figures.previous === undefined ? undefined : format(figures.previous)}
-            comparison={comparisonLabel}
-            isLoading={used.some(r => r.isLoading)}
-            isUpdating={used.some(r => r.isRefetching)}
-            isError={used.some(r => r.isError)}
+            change={
+              changePct !== undefined && (
+                <KpiCardChange
+                  changePct={changePct}
+                  lowerIsBetter={item.lowerIsBetter}
+                  previous={figures.previous === undefined ? undefined : format(figures.previous)}
+                  comparison={comparisonLabel}
+                />
+              )
+            }
           />
         );
       })}
     </MetricsCardGroup>
+  );
+}
+
+/** One figure, in the state of the answers it reads (`used`). */
+function KpiItem({ used, ...card }: KpiCardProps & { used: DashboardResult[] }) {
+  return (
+    <KpiCard
+      {...card}
+      error={used.some(r => r.isError)}
+      isLoading={used.some(r => r.isLoading)}
+      updating={used.some(r => r.isRefetching)}
+    />
   );
 }

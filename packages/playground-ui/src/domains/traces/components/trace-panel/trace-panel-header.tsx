@@ -112,7 +112,7 @@ export function TracePanelOpenPageButton() {
 }
 
 export interface TracePanelDownloadButtonProps {
-  /** Loads and saves the trace; the host decides how (Studio: `useDownloadTraceJson`). The button waits for it to settle. */
+  /** Loads and saves the trace; the host decides how (Studio: its `useDownloadTraceJson`). The button waits for it to settle. */
   onDownload: (traceId: string) => Promise<unknown>;
 }
 
@@ -291,7 +291,7 @@ export function TracePanelSummarySkeleton() {
     <DataPanel.Header>
       <div role="status" aria-label="Loading trace summary" className="flex w-full items-center gap-2">
         <Skeleton className="h-3 w-32" />
-        <Skeleton className="h-5 w-16 rounded-full" />
+        <Skeleton shape="pill" className="h-5 w-16" />
         <Skeleton className="ml-auto h-3 w-48" />
       </div>
     </DataPanel.Header>

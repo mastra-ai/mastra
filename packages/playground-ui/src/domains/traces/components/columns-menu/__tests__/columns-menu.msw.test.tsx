@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import type { GetObservabilityCapabilitiesResponse, GetTraceQueryFieldsResponse } from '@mastra/client-js';
+import { useTraceColumnsSupport } from '@mastra/react/hooks/traces';
+import type { UseTraceColumnsSupportArgs } from '@mastra/react/hooks/traces';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useColumnsMenuSupport } from '../../../hooks/use-columns-menu-support';
-import type { UseColumnsMenuSupportArgs } from '../../../hooks/use-columns-menu-support';
 import { DEFAULT_TRACE_COLUMN_PREFERENCES, TRACE_COLUMN_CATALOGS } from '../../../trace-list-columns';
 import type { TraceColumnPreferences } from '../../../trace-list-columns';
+import { UNSUPPORTED_USAGE_REASON } from '../../traces-explorer/traces-explorer-support';
+import type { TracesMetricsSupport } from '../../traces-explorer/traces-explorer-support';
 import { ColumnsMenu, ColumnsMenuSkeleton } from '../columns-menu';
 import {
   allCapabilities,
@@ -51,7 +53,11 @@ const setHandlers = ({
   );
 };
 
-type HostProps = Partial<UseColumnsMenuSupportArgs> & { value?: TraceColumnPreferences };
+type HostProps = Partial<UseTraceColumnsSupportArgs> & {
+  value?: TraceColumnPreferences;
+  /** Whether the store reports token and cost metrics; the usage columns are disabled unless it says so. */
+  metricsSupport?: TracesMetricsSupport;
+};
 
 /**
  * A host like the explorers: it owns the selection, loads what the store offers through the Mastra
@@ -59,13 +65,15 @@ type HostProps = Partial<UseColumnsMenuSupportArgs> & { value?: TraceColumnPrefe
  */
 function Host({ value: initialValue = DEFAULT_TRACE_COLUMN_PREFERENCES, scope = 'traces', ...args }: HostProps) {
   const [value, setValue] = useState<TraceColumnPreferences>(initialValue);
-  const support = useColumnsMenuSupport({ scope, metricsSupport: METRICS_SUPPORTED, ...args });
+  const { metricsSupport, ...supportArgs } = { metricsSupport: METRICS_SUPPORTED, ...args };
+  const support = useTraceColumnsSupport({ scope, ...supportArgs });
   if (support.isLoading) return <ColumnsMenuSkeleton />;
+  const usageDisabledReason = metricsSupport?.supported ? undefined : UNSUPPORTED_USAGE_REASON;
   return (
     <ColumnsMenu
       scope={scope}
       value={value}
-      support={support.data}
+      support={{ ...support.data, usageDisabledReason }}
       onChange={next => {
         onChange(next);
         setValue(next);

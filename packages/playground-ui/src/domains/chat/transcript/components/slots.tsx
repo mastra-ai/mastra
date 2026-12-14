@@ -10,6 +10,7 @@ import type {
   NotificationSummaryEntry,
   SubagentEntry,
   SuspensionPrompt,
+  SuspensionResumeData,
 } from '../services/transcript';
 import type { DrawsDataPart } from './transcript-parts';
 import { ActivityItem } from '@/ds/components/ai/activity';
@@ -51,7 +52,8 @@ export interface TranscriptSubmitPlanProps {
  * - `Notification`, `NotificationSummary`: a notice with the message, without links.
  * - `Approval`: a working approve/decline card that calls `onApprove`.
  * - `Suspension`: a read-only row naming what the agent waits on, marked "Waiting for input", with
- *   no way to answer. A paused call inside a message that asks a question keeps its inline answer form.
+ *   no way to answer. A paused call inside a message that asks a question keeps its inline answer form,
+ *   and a tool that declares a resume schema gets that schema's form, which answers through `onRespond`.
  * - `Subagent`: nothing; the tool call that started the subagent already names it in the message.
  * - `SubmitPlan`: the generic tool row, with no way to approve or revise the plan.
  * - `ChannelReplyError`: nothing; a reply that failed to post only says so, with no way to retry. Draw its
@@ -70,7 +72,7 @@ export interface TranscriptSlots {
   Suspension?: ComponentType<{
     prompt: SuspensionPrompt;
     isSubmitting: boolean;
-    onRespond: (toolCallId: string, resumeData: string | string[] | PlanResume, promptId: string) => void;
+    onRespond: (toolCallId: string, resumeData: SuspensionResumeData, promptId: string) => void;
   }>;
   Subagent?: ComponentType<{ entry: SubagentEntry }>;
   SubmitPlan?: ComponentType<TranscriptSubmitPlanProps>;

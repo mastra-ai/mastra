@@ -1,4 +1,4 @@
-import { ErrorCategory, MastraError } from '@mastra/core/error';
+import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import type { MastraDBMessage } from '@mastra/core/memory';
 import type { QueryResult } from 'pg';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +10,8 @@ import { MemoryPG } from './index';
 class RecordingTxClient implements TxClient {
   queries: RecordedQuery[] = [];
   sourceMessages: Record<string, any>[] = [];
+
+  constructor(private readonly threads: Map<string, Record<string, unknown>>) {}
 
   async none(query: string, values?: QueryValues): Promise<null> {
     this.queries.push({ query, values });
@@ -29,10 +31,10 @@ class RecordingTxClient implements TxClient {
   }
 
   async manyOrNone<T = any>(query: string, values?: QueryValues): Promise<T[]> {
-    // The thread lock: every thread asked for exists.
+    // The thread lock returns the stored threads among those asked for.
     if (query.includes('FOR NO KEY UPDATE') && Array.isArray(values)) {
       this.queries.push({ query, values });
-      return (values[0] as string[]).map(id => ({ id })) as T[];
+      return (values[0] as string[]).filter(id => this.threads.has(id)).map(id => ({ id })) as T[];
     }
     return this.sourceMessages as T[];
   }
@@ -52,8 +54,8 @@ class RecordingTxClient implements TxClient {
 }
 
 class RecordingDbClient extends RecordingDbClientBase {
-  readonly txClient = new RecordingTxClient();
   readonly threads = new Map<string, Record<string, unknown>>();
+  readonly txClient = new RecordingTxClient(this.threads);
 
   constructor({
     thread,
@@ -274,26 +276,37 @@ describe('MemoryPG.saveMessages', () => {
     expect(secondThreadUpdate!.values![2]).toBe('thread-2');
   });
 
-  it('rejects messages for any missing thread before opening a transaction', async () => {
+  // The thread lock finds missing threads; the save no longer reads each thread before its transaction.
+  it('rejects messages for any missing thread at the thread lock, before writing a message', async () => {
     const client = new RecordingDbClient();
     const memory = new MemoryPG({ client });
 
-    await expect(
-      memory.saveMessages({
+    const error = await memory
+      .saveMessages({
         messages: [createMessage({ id: 'message-1' }), createMessage({ id: 'message-2', threadId: 'thread-2' })],
-      }),
-    ).rejects.toThrow('Thread thread-2 not found');
-    expect(client.txClient.queries).toHaveLength(0);
+      })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(MastraError);
+    expect(error).toMatchObject({
+      id: 'MASTRA_STORAGE_PG_SAVE_MESSAGES_FAILED',
+      domain: ErrorDomain.STORAGE,
+      category: ErrorCategory.THIRD_PARTY,
+      message: 'Thread thread-2 not found',
+      details: { threadId: 'thread-2' },
+    });
+    expect((error as MastraError).cause).toBeUndefined();
+    expect(client.txClient.queries.map(({ query }) => query.includes('FOR NO KEY UPDATE'))).toEqual([true]);
   });
 
-  it('rejects messages for a missing thread before opening a transaction', async () => {
+  it('rejects messages for a missing thread at the thread lock, before writing a message', async () => {
     const client = new RecordingDbClient({ thread: null });
     const memory = new MemoryPG({ client });
 
     await expect(memory.saveMessages({ messages: [createMessage({ id: 'message-1' })] })).rejects.toThrow(
       'Thread thread-1 not found',
     );
-    expect(client.txClient.queries).toHaveLength(0);
+    expect(client.txClient.queries.map(({ query }) => query.includes('FOR NO KEY UPDATE'))).toEqual([true]);
   });
 });
 

@@ -1,6 +1,5 @@
-import type { ProviderInfo } from '@mastra/client-js';
+import type { ProviderAccountInfo, ProviderInfo } from '@mastra/client-js';
 
-import { useOrgKeyAdminQuery } from '@mastra/react/hooks/factory';
 import type { StartProviderOAuthArgs } from '@mastra/react/hooks/factory';
 import type { StatusPresentation } from '@/ds/components/StatusIndicators';
 
@@ -27,6 +26,12 @@ export const CREDENTIAL_STATUS: Record<ProviderCredential, StatusPresentation> =
   api_key: { label: CREDENTIAL_LABEL.api_key, tone: 'success', description: 'An API key is saved' },
 };
 
+export const SIGN_IN_EXPIRED_STATUS: StatusPresentation = {
+  label: SIGN_IN_EXPIRED_LABEL,
+  tone: 'error',
+  description: 'Could not renew this sign-in. Sign in again to keep using it.',
+};
+
 export function sharedSourceStatus(source: ProviderInfo['source']): StatusPresentation | undefined {
   const shared = SHARED_SOURCE[source];
   return shared && { label: shared.label, tone: 'neutral', description: shared.description };
@@ -37,24 +42,36 @@ function storedCredentialScope(requested: CredentialScope, authEnabled: boolean)
   return requested === 'org' && authEnabled ? 'org' : 'user';
 }
 
-/** Whether the host signs users in. While pending, credential actions stay disabled. */
-export interface ProviderAuthState {
+/** What the host knows about the viewer: whether it signs users in, and whether they may write org-wide keys. */
+export interface CredentialViewer {
   authEnabled: boolean;
-  pending: boolean;
+  /** The providers response's `orgKeyAdmin`; a server that does not report it leaves the check to its write routes. */
+  orgKeyAdmin: boolean;
 }
 
-/** Where keys at the requested scope are stored, and whether the caller may change them. */
-export function useCredentialAccess(requested: CredentialScope, auth: ProviderAuthState) {
-  const orgKeyAdminQuery = useOrgKeyAdminQuery();
-  const { authEnabled } = auth;
+/** Where keys at a requested scope are stored, and whether the viewer may change them. */
+export interface CredentialAccess {
+  authEnabled: boolean;
+  orgKeyAdmin: boolean;
+  scope: CredentialScope;
+  /** The scope sent with each write, or none when the host has no sign-in. */
+  requestScope: CredentialScope | undefined;
+  readOnly: boolean;
+  /** Why the actions are off, for a member looking at org-wide credentials. */
+  memberReason: string | undefined;
+}
+
+/** Where keys at the requested scope are stored, and whether the viewer may change them. */
+export function credentialAccess(requested: CredentialScope, viewer: CredentialViewer): CredentialAccess {
+  const { authEnabled, orgKeyAdmin } = viewer;
   const scope = storedCredentialScope(requested, authEnabled);
-  const readOnly = scope === 'org' && orgKeyAdminQuery.data === false;
+  const readOnly = scope === 'org' && !orgKeyAdmin;
   return {
     authEnabled,
+    orgKeyAdmin,
     scope,
     requestScope: authEnabled ? scope : undefined,
     readOnly,
-    actionsDisabled: auth.pending || readOnly,
     memberReason: readOnly ? ORG_SCOPE_MEMBER_REASON : undefined,
   };
 }
@@ -82,7 +99,36 @@ export function isConnectedAt(provider: ProviderInfo, scope: CredentialScope): b
   return credentialAt(provider, scope) !== undefined || SHARED_SOURCE[provider.source] !== undefined;
 }
 
-export function signInRequest(provider: ProviderInfo, scope: CredentialScope | undefined): StartProviderOAuthArgs {
+/** The subscriptions signed in at exactly this scope, in sign-in order. */
+export function accountsAt(provider: ProviderInfo, scope: CredentialScope): ProviderAccountInfo[] {
+  return (provider.accounts ?? []).filter(account => (account.scope ?? 'user') === scope);
+}
+
+/** Providers that report no account name get a positional one. */
+export function accountLabel(account: ProviderAccountInfo, index: number): string {
+  return account.label ?? `Account ${index + 1}`;
+}
+
+/** Whose subscription it is, unless the account's name is the owner already. */
+export function accountOwnerDetail(account: ProviderAccountInfo, label: string): string | undefined {
+  return account.owner && label !== account.owner ? account.owner : undefined;
+}
+
+/** A provider's only account, under the provider's name: its name, and whose it is when the name doesn't say. */
+export function soleAccountDetail(account: ProviderAccountInfo): string[] {
+  if (!account.label) return account.owner ? [account.owner] : [];
+  const owner = accountOwnerDetail(account, account.label);
+  return owner ? [account.label, owner] : [account.label];
+}
+
+/** Which subscription a sign-in is for: one more beside the held ones, or one of them again. */
+export type SignInTarget = { addAccount: true } | { accountId: string };
+
+export function signInRequest(
+  provider: ProviderInfo,
+  scope: CredentialScope | undefined,
+  target?: SignInTarget,
+): StartProviderOAuthArgs {
   const modes = provider.oauth?.modes ?? [];
-  return { provider: provider.provider, mode: modes.length === 1 ? modes[0] : undefined, scope };
+  return { provider: provider.provider, mode: modes.length === 1 ? modes[0] : undefined, scope, ...target };
 }

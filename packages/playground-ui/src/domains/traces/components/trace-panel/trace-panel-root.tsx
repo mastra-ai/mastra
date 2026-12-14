@@ -34,6 +34,13 @@ export interface TracePanelRootProps {
    * the span detail says whether it exists.
    */
   selectedSpanId?: string | null;
+  /**
+   * Keep `TracePanel.Body`'s span column open with no span selected, for a `span` slot that has something
+   * of its own to show then (e.g. the host's Messages tab beside the span's details). Size the drawer as
+   * for an open span: the body then needs room for both the main and span columns. Where the body is too
+   * narrow to fit the kept column at its minimum width beside the others, it stays closed until a span opens.
+   */
+  keepSpan?: boolean;
   /** Reports the span to open, or `undefined` to close it; a host that controls `selectedSpanId` passes it back. */
   onSpanSelect?: (spanId: string | undefined) => void;
   /** Controlled span search query; the root keeps its own when omitted. */
@@ -78,6 +85,7 @@ export function TracePanelRoot({
   anchorSpanId,
   entityType,
   selectedSpanId,
+  keepSpan = false,
   onSpanSelect,
   searchQuery,
   onSearchQueryChange,
@@ -107,6 +115,7 @@ export function TracePanelRoot({
     rootSpan,
     layoutKey,
     selectedSpanId: resolveSelectedSpanId(selectedSpanId, ownSelectedSpanId),
+    keepSpan,
     selectSpan: spanId => {
       setOwnSelectedSpanId(spanId);
       onSpanSelect?.(spanId);

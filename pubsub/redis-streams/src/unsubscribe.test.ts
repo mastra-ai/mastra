@@ -19,11 +19,13 @@ const entries = Array.from({ length: 10 }, (_, i) => ({
   message: { event: JSON.stringify({ id: String(i), type: 'test', data: {}, runId: 'run' }) },
 }));
 type ReadReply = { name: string; messages: typeof entries }[] | null;
+// Reply of the reclaim loop's claim script: id, flat fields, delivery count.
+type ClaimReply = [string, string[], number][];
 
 describe('unsubscribe acquired batches', () => {
   let ps: RedisStreamsPubSub;
   let read: ReturnType<typeof deferred<ReadReply>>;
-  let claim: ReturnType<typeof deferred<((typeof entries)[number] | null)[]>>;
+  let claim: ReturnType<typeof deferred<ClaimReply>>;
   let writer: {
     isOpen: boolean;
     on: ReturnType<typeof vi.fn>;
@@ -32,7 +34,7 @@ describe('unsubscribe acquired batches', () => {
     xGroupCreate: ReturnType<typeof vi.fn>;
     xGroupDestroy: ReturnType<typeof vi.fn>;
     xPendingRange: ReturnType<typeof vi.fn>;
-    xClaim: ReturnType<typeof vi.fn>;
+    eval: ReturnType<typeof vi.fn>;
     duplicate: ReturnType<typeof vi.fn>;
   };
   let reader: {
@@ -44,7 +46,7 @@ describe('unsubscribe acquired batches', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     read = deferred<ReadReply>();
-    claim = deferred<((typeof entries)[number] | null)[]>();
+    claim = deferred<ClaimReply>();
     writer = {
       isOpen: true,
       on: vi.fn(),
@@ -55,7 +57,8 @@ describe('unsubscribe acquired batches', () => {
       xPendingRange: vi.fn(async () =>
         entries.map(e => ({ id: e.id, consumer: 'c', millisecondsSinceLastDelivery: 1, deliveriesCounter: 1 })),
       ),
-      xClaim: vi.fn(() => claim.promise),
+      // The reclaim loop claims through a Lua script.
+      eval: vi.fn(() => claim.promise),
       // Readers are created from the writer with duplicate().
       duplicate: vi.fn(() => reader),
     };
@@ -126,7 +129,7 @@ describe('unsubscribe acquired batches', () => {
     };
     await ps.subscribe('topic', cb, { group: 'workers' });
     await vi.advanceTimersByTimeAsync(10);
-    expect(writer.xClaim).toHaveBeenCalledTimes(1);
+    expect(writer.eval).toHaveBeenCalledTimes(1);
     if (mode === 'before-reply') {
       stop = Promise.all([ps.unsubscribe('topic', cb), ps.close()]).then(() => {});
       read.resolve(null);
@@ -138,12 +141,12 @@ describe('unsubscribe acquired batches', () => {
       expect(finished).toBe(false);
       expect(writer.quit).not.toHaveBeenCalled();
     }
-    claim.resolve([null, ...entries]);
+    claim.resolve(entries.map(e => [e.id, ['event', e.message.event], 2]));
     await vi.advanceTimersByTimeAsync(0);
     await stop;
     expect(delivered).toHaveLength(10);
     await vi.advanceTimersByTimeAsync(100);
-    expect(writer.xClaim).toHaveBeenCalledTimes(1);
+    expect(writer.eval).toHaveBeenCalledTimes(1);
     expect(writer.xGroupDestroy).not.toHaveBeenCalled();
   });
 
@@ -156,7 +159,7 @@ describe('unsubscribe acquired batches', () => {
     claim.reject(new Error('connection lost'));
     await stop;
     await vi.advanceTimersByTimeAsync(100);
-    expect(writer.xClaim).toHaveBeenCalledTimes(1);
+    expect(writer.eval).toHaveBeenCalledTimes(1);
     expect(cb).not.toHaveBeenCalled();
   });
 

@@ -49,6 +49,37 @@ describe('KnowledgeLibSQL schema 4 wiring', () => {
     ]);
   });
 
+  it('adds the item target column to link tables from before it, keeping their rows', async () => {
+    const client = createClient({ url: ':memory:' });
+    await new KnowledgeLibSQL({ client }).init();
+    const tables = ['mastra_knowledge_page_links', 'mastra_knowledge_sequence_item_links'];
+    // The link tables as they shipped before item targets.
+    await client.execute(`DROP INDEX "idx_mastra_knowledge_sequence_item_links_to_page"`);
+    for (const table of tables) {
+      await client.execute(`DROP INDEX "idx_${table}_to_item"`);
+      await client.execute(`ALTER TABLE ${table} DROP COLUMN toItemId`);
+    }
+    await client.execute(`INSERT INTO mastra_knowledge_page_links VALUES ('from', 'runbook', 'to', 1)`);
+    await client.execute(`INSERT INTO mastra_knowledge_sequence_item_links VALUES ('seq', 'item', 'runbook', 'to', 1)`);
+
+    const upgraded = new KnowledgeLibSQL({ client });
+    await upgraded.init();
+    await upgraded.init();
+    for (const table of tables) {
+      const rows = (await client.execute(`SELECT toItemId FROM ${table}`)).rows;
+      expect(rows.map(row => row.toItemId)).toEqual([null]);
+      const index = await client.execute({
+        sql: `SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?`,
+        args: [`idx_${table}_to_item`],
+      });
+      expect(index.rows).toHaveLength(1);
+    }
+    const toPage = await client.execute(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_mastra_knowledge_sequence_item_links_to_page'`,
+    );
+    expect(toPage.rows).toHaveLength(1);
+  });
+
   it('inits, serves pages, and resets', async () => {
     const store = new KnowledgeLibSQL({ client: createClient({ url: ':memory:' }) });
     await store.init();

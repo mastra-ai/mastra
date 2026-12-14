@@ -18,7 +18,7 @@ vi.mock('../host', async importOriginal => {
 import { KnowledgeImporter, KnowledgeImporterHostError, KnowledgeImporterSourceError } from '../define';
 import type { KnowledgeImporterContext } from '../define';
 import { KnowledgeImporterHostConflictError, knowledgeImporterFlushDigest } from '../host';
-import type { KnowledgeImporterHost, KnowledgeImporterRunBinding } from '../host';
+import type { KnowledgeImporterCapabilities, KnowledgeImporterHost, KnowledgeImporterRunBinding } from '../host';
 import { runKnowledgeImport } from '../runner';
 import type {
   KnowledgeImporterFinishRequest,
@@ -50,6 +50,8 @@ class RecordingHost implements KnowledgeImporterHost {
 
   /** Sent with a started run as the host's flush limit. */
   maxFlushBytes?: unknown;
+  /** Sent with a started run. */
+  capabilities?: KnowledgeImporterCapabilities;
   /** startRun never answers: a hung host. */
   hangStart = false;
   startCalls = 0;
@@ -68,6 +70,7 @@ class RecordingHost implements KnowledgeImporterHost {
       lastSeq: 0,
       binding,
       ...(this.maxFlushBytes !== undefined && { maxFlushBytes: this.maxFlushBytes as number }),
+      ...(this.capabilities && { capabilities: this.capabilities }),
     };
   }
   /** Flush attempts that never answer: a hung host. */
@@ -90,7 +93,7 @@ class RecordingHost implements KnowledgeImporterHost {
     if (failure?.afterCommit) throw failure.error;
     // Items whose sourceId starts with `x` are refused, the way a sink refuses an occupied path.
     const refused = flush.ops
-      .map(op => (op.op === 'remove' ? op.sourceId : op.item.sourceId))
+      .map(op => ('item' in op ? op.item.sourceId : 'sourceId' in op ? op.sourceId : op.sequence))
       .filter(id => id.startsWith('x'))
       .map(sourceId => ({ sourceId, reason: 'occupied' as const }));
     return {
@@ -171,6 +174,68 @@ describe('runKnowledgeImport', () => {
         { sourceId: 'x2', reason: 'occupied' },
         { sourceId: 'x4', reason: 'occupied' },
       ],
+    });
+  });
+
+  describe('sequence items', () => {
+    const message = { externalId: 'm1', occurredAt: '2026-11-29T10:00:00.000Z', body: 'hi' };
+
+    it('buffers sequence items into flushes when the host takes sequences', async () => {
+      const host = new RecordingHost();
+      host.capabilities = { contract: 2, sequences: true };
+      const receipt = await runKnowledgeImport({
+        importers: [
+          importer(async ctx => {
+            await ctx.items.upsert({ ...item(1), sequence: {} });
+            await ctx.items.sequenceItem('e1', message);
+            await ctx.items.removeSequenceItem('e1', 'm0');
+          }),
+        ],
+        host,
+        bindingId: 'b1',
+      });
+      expect(receipt.outcome).toBe('succeeded');
+      expect(host.flushes.flatMap(f => f.ops)).toEqual([
+        { op: 'upsert', item: { ...item(1), sequence: {} } },
+        { op: 'sequenceItem', sequence: 'e1', sequenceItem: message },
+        { op: 'removeSequenceItem', sequence: 'e1', externalId: 'm0' },
+      ]);
+    });
+
+    it.each([
+      ['no capabilities', undefined],
+      ['sequences: false', { contract: 2, sequences: false }],
+    ] as const)('refuses sequence items before buffering them when the host sends %s', async (_, capabilities) => {
+      const host = new RecordingHost();
+      if (capabilities) host.capabilities = capabilities;
+      const caught: unknown[] = [];
+      const receipt = await runKnowledgeImport({
+        importers: [
+          importer(async ctx => {
+            await ctx.items.upsert(item(1));
+            await ctx.items.sequenceItem('e1', message).catch(error => caught.push(error));
+            await ctx.items.removeSequenceItem('e1', 'm1').catch(error => caught.push(error));
+            await ctx.items.upsert(item(2));
+          }),
+        ],
+        host,
+        bindingId: 'b1',
+      });
+      // An importer that catches the refusal goes on with its pages; nothing of the items is sent.
+      expect(receipt.outcome).toBe('succeeded');
+      expect(caught).toHaveLength(2);
+      expect(caught.every(e => e instanceof KnowledgeImporterHostConflictError && e.code === 'unsupported')).toBe(true);
+      expect(host.flushes.flatMap(f => f.ops.map(op => op.op))).toEqual(['upsert', 'upsert']);
+    });
+
+    it('ends the run as a non-retryable importer error when the importer does not catch the refusal', async () => {
+      const host = new RecordingHost();
+      const receipt = await runKnowledgeImport({
+        importers: [importer(ctx => ctx.items.sequenceItem('e1', message))],
+        host,
+        bindingId: 'b1',
+      });
+      expect(receipt).toMatchObject({ outcome: 'failed', error: { code: 'importer_error', retryable: null } });
     });
   });
 

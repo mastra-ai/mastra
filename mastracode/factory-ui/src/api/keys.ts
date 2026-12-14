@@ -69,6 +69,7 @@ export const queryKeys = {
   platformConnections: (provider: string) => ['platform-connections', provider] as const,
   connectTools: () => ['connect-tools'] as const,
   connectToolList: () => ['connect-tools', 'tools'] as const,
+  toolCatalog: () => ['factory-tools'] as const,
   jiraProjects: () => ['jira', 'projects'] as const,
   jiraIssue: (factoryProjectId: string | undefined, identifier: string | undefined, issueRef: string | undefined) =>
     ['jira', 'issue', factoryProjectId ?? null, identifier ?? null, issueRef ?? null] as const,
@@ -95,19 +96,6 @@ export const queryKeys = {
   intakeNotRouted: (factoryProjectId: string | undefined) =>
     ['intake', 'not-routed', factoryProjectId ?? null] as const,
   channelAccounts: () => ['channel-accounts'] as const,
-  // Not under the board's key: card rewrites there expect a board snapshot.
-  workItemSessionRepository: (
-    factoryProjectId: string | undefined,
-    workItemId: string | undefined,
-    cardUpdatedAt: string | undefined,
-  ) =>
-    [
-      'factory',
-      'work-item-session-repository',
-      factoryProjectId ?? null,
-      workItemId ?? null,
-      cardUpdatedAt ?? null,
-    ] as const,
   workItems: factoryKeys.workItems,
   // Under the board's key: whatever refreshes or rewrites the board's cards reaches these too.
   sessionWorkItems: factoryKeys.sessionWorkItems,
@@ -124,10 +112,6 @@ export const queryKeys = {
   workItemStarters: factoryKeys.workItemStarters,
   workItemActivity: factoryKeys.workItemActivity,
   workItemFilterOptions: factoryKeys.workItemFilterOptions,
-  // Apart from a session page's read of the same route, so the feed refreshes only the sidebar's.
-  sidebarPullRequestSubscriptionsAll: () => ['sidebar-pull-request-subscriptions'] as const,
-  sidebarPullRequestSubscriptions: (provider: string, sessionId: string, threadId: string) =>
-    [...queryKeys.sidebarPullRequestSubscriptionsAll(), provider, sessionId, threadId] as const,
   knowledgeGraph: (factoryProjectId: string | undefined) =>
     ['factory', 'knowledge-graph', factoryProjectId ?? null] as const,
   knowledgePage: (factoryProjectId: string | undefined, pageId: string | null, noteCursor?: string) =>

@@ -4,7 +4,7 @@ import { VersionTimeline } from './index';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
 
 const meta = {
-  title: 'Composite/VersionTimeline',
+  title: 'Design System/Composite/VersionTimeline',
   component: VersionTimeline,
   parameters: {
     docs: {

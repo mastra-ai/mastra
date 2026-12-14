@@ -6,11 +6,16 @@ import {
   KnowledgeImporterBase,
 } from './define';
 import type { KnowledgeImporterClass, KnowledgeImporterContext } from './define';
-import { KnowledgeImporterHostConflictError, knowledgeImporterFlushDigest } from './host';
+import {
+  KnowledgeImporterHostConflictError,
+  MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ,
+  knowledgeImporterFlushDigest,
+} from './host';
 import type { KnowledgeImporterHost, KnowledgeImporterStartRunOptions } from './host';
 import type {
   KnowledgeImportDeclaration,
   KnowledgeImportItem,
+  KnowledgeImportSequenceItem,
   KnowledgeImportRefusal,
   KnowledgeImporterFinishRequest,
   KnowledgeImporterOp,
@@ -179,6 +184,8 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
   let unsettledSeq: number | undefined;
   let state: KnowledgeImporterState = { ...started.state };
   let buffer: KnowledgeImporterOp[] = [];
+  /** Each item's fingerprint as this run last sent it (null after a remove), for `ctx.items.fingerprints`. */
+  const sentFingerprints = new Map<string, string | null>();
   /** Encoded bytes of the ops in `buffer`, without the commas between them. */
   let bufferBytes = 0;
   let stop: RunStop | undefined;
@@ -340,6 +347,8 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       bufferBytes += bytes;
     }
     buffer.push(op);
+    if (op.op === 'remove') sentFingerprints.set(op.sourceId, null);
+    else if (op.op === 'upsert') sentFingerprints.set(op.item.sourceId, op.item.fingerprint ?? null);
     // Armed before waiting on a split's flush, so the ops left in the buffer wait flushAfterMs from
     // now, not from that flush's ack. Queued behind any flush in flight, like every flush. A failure
     // halts the run, which the importer sees on its next call.
@@ -350,6 +359,17 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
     }
     if (sending) await sending;
     if (buffer.length >= bufferSize) await flush();
+  };
+
+  // A host without sequences refuses a whole flush holding one, so it is never buffered.
+  const sequenceOp = async (op: KnowledgeImporterOp) => {
+    if (!started.capabilities?.sequences) {
+      throw new KnowledgeImporterHostConflictError(
+        'unsupported',
+        'This host takes no sequence items (capabilities.sequences is false).',
+      );
+    }
+    return push(op);
   };
 
   const finish = async (request: Omit<KnowledgeImporterFinishRequest, 'runId' | 'generation' | 'lastSeq'>) => {
@@ -431,6 +451,37 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       upsert: (item: KnowledgeImportItem) => push({ op: 'upsert', item }),
       declare: (item: KnowledgeImportDeclaration) => push({ op: 'declare', item }),
       remove: (sourceId: string) => push({ op: 'remove', sourceId }),
+      sequenceItem: (sequence: string, sequenceItem: KnowledgeImportSequenceItem) =>
+        sequenceOp({ op: 'sequenceItem', sequence, sequenceItem }),
+      removeSequenceItem: (sequence: string, externalId: string) =>
+        sequenceOp({ op: 'removeSequenceItem', sequence, externalId }),
+      fingerprints: async (sourceIds: string[]) => {
+        if (stop) throw stop;
+        // No prototype, so a sourceId such as `__proto__` is a key like any other.
+        const out: Record<string, string> = Object.create(null);
+        const unread: string[] = [];
+        for (const sourceId of new Set(sourceIds)) {
+          if (!sentFingerprints.has(sourceId)) unread.push(sourceId);
+          else {
+            const sent = sentFingerprints.get(sourceId);
+            if (typeof sent === 'string') out[sourceId] = sent;
+          }
+        }
+        if (!host.readFingerprints) return out;
+        for (let i = 0; i < unread.length; i += MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ) {
+          const sourceIds = unread.slice(i, i + MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ);
+          // Only a shortcut: an item whose fingerprint can't be read is fetched again.
+          const read = await withRetries(
+            () => host.readFingerprints!({ runId, generation, sourceIds }),
+            'mutation',
+          ).catch(() => ({}) as Record<string, string>);
+          for (const sourceId of sourceIds) {
+            const fingerprint = Object.hasOwn(read, sourceId) ? read[sourceId] : undefined;
+            if (typeof fingerprint === 'string') out[sourceId] = fingerprint;
+          }
+        }
+        return out;
+      },
     },
     reportBacklog: () => {
       backlog = true;

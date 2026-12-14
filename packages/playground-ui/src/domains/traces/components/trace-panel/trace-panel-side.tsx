@@ -62,9 +62,9 @@ export function TracePanelSide({ children, actions, defaultView }: TracePanelSid
           value={active?.props.value ?? ''}
           onValueChange={setSideView}
         >
-          {/* `flex-nowrap` + a shrinkable tab column: the tab list's scroll wrapper is full-width,
+          {/* One row + a shrinkable tab column: the tab list's scroll wrapper is full-width,
                 so in a wrapping row it would push the actions onto a second line. */}
-          <DataPanel.Header className="flex-nowrap border-b border-surface-rim">
+          <DataPanel.Header wrap={false} divided>
             <div className="min-w-0 flex-1">
               <TabList variant="pill-ghost" size="sm">
                 {views.map(view => {
@@ -84,11 +84,7 @@ export function TracePanelSide({ children, actions, defaultView }: TracePanelSid
             {actions && <div className="flex shrink-0 items-center whitespace-nowrap">{actions}</div>}
           </DataPanel.Header>
         </Tabs>
-        {active && (
-          <DataPanel.Content className={SIDE_VIEW_LABELS[active.props.value].flush ? 'p-0' : undefined}>
-            {active}
-          </DataPanel.Content>
-        )}
+        {active && <DataPanel.Content flush={SIDE_VIEW_LABELS[active.props.value].flush}>{active}</DataPanel.Content>}
       </div>
     </TracePanelSideContext.Provider>
   );
@@ -101,10 +97,10 @@ export function TracePanelSide({ children, actions, defaultView }: TracePanelSid
 export function TracePanelSideSkeleton() {
   return (
     <div data-trace-side-column className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
-      <DataPanel.Header className="border-b border-surface-rim">
+      <DataPanel.Header divided>
         <div role="status" aria-label="Loading trace views" className="flex h-control-sm items-center gap-2">
-          <Skeleton className="h-5 w-24 rounded-full" />
-          <Skeleton className="h-5 w-20 rounded-full" />
+          <Skeleton shape="pill" className="h-5 w-24" />
+          <Skeleton shape="pill" className="h-5 w-20" />
         </div>
       </DataPanel.Header>
     </div>
@@ -150,17 +146,14 @@ export interface TracePanelOpenFullThreadButtonProps {
 /** "Open full thread", collapsing to a round icon button when the side column is narrow. */
 export function TracePanelOpenFullThreadButton({ onClick }: TracePanelOpenFullThreadButtonProps) {
   const { compact } = useTracePanelSide();
-  return (
-    <Button
-      tooltip={compact ? 'Open full thread' : undefined}
-      icon={<IconChatBubbles />}
-      variant="ghost"
-      size="sm"
-      // At a side column of 500px or less, collapse to a round icon button; the label stays for screen readers.
-      className="@max-[501px]:w-control-sm @max-[501px]:rounded-full @max-[501px]:px-0 @max-[501px]:[&>[data-slot=button-icon]]:ml-0"
-      onClick={onClick}
-    >
-      <span className="@max-[501px]:sr-only">Open full thread</span>
+  // At a side column of 500px or less, collapse to a round icon button that names itself in a tooltip.
+  return compact ? (
+    <Button tooltip="Open full thread" aria-label="Open full thread" variant="ghost" size="icon-sm" onClick={onClick}>
+      <IconChatBubbles />
+    </Button>
+  ) : (
+    <Button icon={<IconChatBubbles />} variant="ghost" size="sm" onClick={onClick}>
+      Open full thread
     </Button>
   );
 }

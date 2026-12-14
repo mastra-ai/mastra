@@ -5,7 +5,6 @@ import { FeedbackItemActions } from './feedback-item-actions';
 import { FeedbackItemStatus } from './feedback-item-status';
 import { useFeedbackThread } from './feedback-thread-context';
 import { formatFeedbackBody } from './format-feedback-body';
-import { usePendingAction } from './use-pending-action';
 import { feedbackAuthorLabel } from '@/domains/traces/utils/feedback-author';
 import { Avatar } from '@/ds/components/Avatar';
 import {
@@ -18,6 +17,7 @@ import {
   CommentItemTimestamp,
 } from '@/ds/components/Comment';
 import { Notice } from '@/ds/components/Notice';
+import { usePendingAction } from '@/hooks/use-pending-action';
 import { formatDate } from '@/utils/date-format';
 
 const REVIEW_FAILED_MESSAGE = 'Could not mark this feedback reviewed. Please try again.';

@@ -18,6 +18,7 @@ import { spanADetail, traceASpans, traceBSpans } from '../thread-trace/__tests__
 import type { TraceNavigation } from '../trace-navigation';
 import { TracePanel } from '../trace-panel';
 import { agentTraceWithSubAgent, agentTraceWithTools, TRACE_THREAD_ITEM_ID } from './fixtures/trace-thread-item';
+import { renderRecordedToolCall } from './recorded-tool-call';
 import { buildScore, listedScorers, scoresResponse } from '@/domains/scores/components/__tests__/fixtures/trace-scores';
 import { TraceScoresListView } from '@/domains/scores/components/trace-scores-list-view';
 import { TraceScoresTabView } from '@/domains/scores/components/trace-scores-tab-view';
@@ -104,7 +105,11 @@ function AppTracePanel({ navigation = appNavigation() }: { navigation?: TraceNav
             side={
               <TracePanel.Side actions={<TracePanel.OpenFullThreadButton onClick={() => {}} />}>
                 <TracePanel.SideView value="messages">
-                  <TracePanel.Messages spans={turnSpans} onHighlightSpans={() => {}} />
+                  <TracePanel.Messages
+                    renderToolCall={renderRecordedToolCall}
+                    spans={turnSpans}
+                    onHighlightSpans={() => {}}
+                  />
                 </TracePanel.SideView>
                 <TracePanel.SideView value="feedback" count={traceFeedback.pagination.total}>
                   <FeedbackThread>
@@ -135,7 +140,7 @@ function AppTracePanel({ navigation = appNavigation() }: { navigation?: TraceNav
                   <SpanDataPanel.Input />
                 </SpanDataPanel.Tab>
                 <SpanDataPanel.Tab value="output">
-                  <SpanDataPanel.Output traceSpans={turnSpans} />
+                  <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} traceSpans={turnSpans} />
                 </SpanDataPanel.Tab>
               </TracePanel.SpanDetail>
             }
@@ -168,7 +173,7 @@ function AppThread({ navigation = appNavigation() }: { navigation?: TraceNavigat
             <SpanDataPanel.Details />
           </SpanDataPanel.Tab>
           <SpanDataPanel.Tab value="output">
-            <SpanDataPanel.Output traceSpans={traceASpans.spans} />
+            <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} traceSpans={traceASpans.spans} />
           </SpanDataPanel.Tab>
         </ThreadTrace.SpanDetail>
       }
@@ -179,7 +184,7 @@ function AppThread({ navigation = appNavigation() }: { navigation?: TraceNavigat
           traceId={turn.traceId}
           label={`Turn ${index + 1}`}
           link={<ThreadTrace.TraceLink />}
-          messages={<ThreadTrace.TurnMessages spans={turn.spans} />}
+          messages={<ThreadTrace.TurnMessages renderToolCall={renderRecordedToolCall} spans={turn.spans} />}
           feedback={
             <FeedbackThread variant="thread">
               <FeedbackThread.Composer onSubmit={async () => {}} />
@@ -345,7 +350,7 @@ describe('The trace and thread panels in an app other than Studio', () => {
           activeTab="output"
         >
           <SpanDataPanel.Tab value="output">
-            <SpanDataPanel.Output traceSpans={toolCallsTrace.spans} />
+            <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} traceSpans={toolCallsTrace.spans} />
           </SpanDataPanel.Tab>
         </SpanDataPanel>,
       );

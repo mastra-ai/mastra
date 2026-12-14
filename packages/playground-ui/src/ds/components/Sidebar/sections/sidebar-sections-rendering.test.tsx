@@ -187,7 +187,7 @@ describe('SidebarSections', () => {
 
     expect(screen.getByRole('link', { name: 'Agents' }).className).toContain('px-3');
     expect(screen.getByRole('link', { name: 'Templates' }).className).toContain('pl-8');
-    expect(screen.getByRole('link', { name: 'Drafts' }).className).toContain('pl-10');
+    expect(screen.getByRole('link', { name: 'Drafts' }).className).toContain('pl-12');
   });
 });
 

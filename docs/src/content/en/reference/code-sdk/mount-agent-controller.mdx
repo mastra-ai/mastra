@@ -124,6 +124,14 @@ const { controller } = await mountAgentControllerOnMastra({ mastra })
     isOptional: true,
   },
   {
+    name: 'experimentalCodeMode',
+    type: 'boolean',
+    description:
+      "Experimental. Gives the coding agent an `execute` tool that runs a JavaScript program calling its other tools. Each tool call in the program follows the session's approval rules under its own name. Defaults to the `experimentalCodeMode` Mastra Code setting.",
+    isOptional: true,
+    defaultValue: 'false',
+  },
+  {
     name: 'disabledTools',
     type: 'string[]',
     description: 'Tools removed from the dynamic tool set before exposure to the model.',

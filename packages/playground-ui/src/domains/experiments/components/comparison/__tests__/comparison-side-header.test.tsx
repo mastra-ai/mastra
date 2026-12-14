@@ -2,7 +2,8 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ComparisonSideSummary, ComparisonSideTitle } from '../comparison-side-header';
+import { ComparisonSideSummary } from '../comparison-side-summary';
+import { ComparisonSideTitle } from '../comparison-side-title';
 import { blankNameExperiment, datasetlessExperiment, namedExperiment, unnamedExperiment } from './fixtures/experiments';
 import { TestLinkProvider } from '@/test/link-provider';
 

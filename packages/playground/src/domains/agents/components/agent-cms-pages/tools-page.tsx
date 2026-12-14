@@ -155,9 +155,9 @@ export function ToolsPage() {
 
   const renderToolEntity = (tool: (typeof options)[number]) => {
     return (
-      <Entity key={tool.value} className="bg-nested">
+      <Entity key={tool.value} surface="nested">
         <EntityContent>
-          <EntityName className="text-subheading">{tool.label}</EntityName>
+          <EntityName variant="subheading">{tool.label}</EntityName>
           <EntityDescription>
             <input
               type="text"
@@ -230,7 +230,7 @@ export function ToolsPage() {
                     Add tools
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent align="end" className="w-80 p-0">
+                <PopoverContent align="end" padding="flush" fill className="w-80">
                   <MenuScrollArea maxHeight="18rem" padded={false}>
                     <div className="pt-4">
                       {unselectedOptions.map(tool => (
@@ -238,7 +238,7 @@ export function ToolsPage() {
                           key={tool.value}
                           type="button"
                           onClick={() => handleAddTool(tool.value)}
-                          className="flex w-full flex-col gap-0.5 px-3 py-2.5 text-left hover:bg-white/10 focus:bg-white/10 focus-visible:ring-0 focus-visible:outline-hidden"
+                          className="flex w-full flex-col gap-0.5 px-3 py-2 text-left hover:bg-white/10 focus:bg-white/10 focus-visible:ring-0 focus-visible:outline-hidden"
                         >
                           <Txt as="span" tone="ink">
                             {tool.label}

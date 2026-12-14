@@ -45,7 +45,7 @@ export function OtherBoards({ leaving, stray, strayIncoming, LinkComponent: Link
               const { line, stage } = move;
               const dimmed = line.emphasis === 'dimmed';
               return (
-                <li key={`${line.event}:${line.ruleId}`} className="flex flex-wrap items-center gap-2.5">
+                <li key={`${line.event}:${line.ruleId}`} className="flex flex-wrap items-center gap-2">
                   <TriggerLabel trigger={line.trigger} dimmed={dimmed} />
                   <RuleChip line={line} LinkComponent={Link} />
                   <Link
@@ -53,7 +53,7 @@ export function OtherBoards({ leaving, stray, strayIncoming, LinkComponent: Link
                     className={cn(
                       raisedSurfaceStyle,
                       surfaceStateLayerStyle,
-                      'flex min-w-36 flex-col gap-0.5 rounded-2xl px-3.25 py-2.5 transition-opacity',
+                      'flex min-w-36 flex-col gap-0.5 rounded-2xl p-3 transition-opacity',
                       dimmed && 'opacity-35',
                       focusRing,
                     )}
@@ -88,7 +88,7 @@ export function OtherBoards({ leaving, stray, strayIncoming, LinkComponent: Link
           </div>
           <ul className="flex flex-col items-start gap-1.5">
             {stray.map(line => (
-              <li key={`${line.event}:${line.ruleId}`} className="flex flex-wrap items-center gap-2.5">
+              <li key={`${line.event}:${line.ruleId}`} className="flex flex-wrap items-center gap-2">
                 <TriggerLabel trigger={line.trigger} dimmed={line.emphasis === 'dimmed'} />
                 <RuleChip line={line} LinkComponent={Link} />
               </li>

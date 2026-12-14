@@ -287,6 +287,35 @@ describe('ModelPicker', () => {
       ]);
     });
   });
+  it('warns on the Mastra Gateway that its credits ran out, with a way to add more', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, () =>
+        HttpResponse.json({
+          remaining: 0,
+          unlimited: false,
+          outOfCredits: true,
+          canAddCredits: true,
+          addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1',
+        }),
+      ),
+    );
+    renderPicker({
+      catalog: [
+        { id: 'mastra/openai/gpt-5-mini', provider: 'mastra', modelName: 'openai/gpt-5-mini', hasApiKey: true },
+      ],
+      modelId: 'mastra/openai/gpt-5-mini',
+    });
+
+    await user.click(await screen.findByLabelText(/^Session model/));
+
+    expect(await screen.findByText('No Gateway credits left')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Add credits' })).toHaveAttribute(
+      'href',
+      'https://projects.mastra.ai/add-credits/org1',
+    );
+  });
+
   it.each(['user', 'hybrid'] as const)(
     'shows the thread owner catalog to a collaborator in %s scope',
     async modelScope => {

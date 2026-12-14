@@ -24,7 +24,10 @@ const TIME_RANGE_PRESETS: readonly TraceDatePreset[] = [
 const createItemId = (fieldId: string) => fieldId;
 
 export type TracesExplorerFilterBarProps = {
-  /** The values the fields suggest (Studio: `useTracesFilterSuggestionsQuery`). Without them, the fields take free text. */
+  /**
+   * The values the fields suggest (`useTraceFilterSuggestions` from `@mastra/react/hooks/traces`, with
+   * `useTracesFilterSuggestionsRequest(…)`). Without them, the fields take free text.
+   */
   suggestions?: TracesExplorerFilterSuggestions;
   /** Replaces the default chips and input, e.g. to pass a configured `TracesExplorer.TimeRangeChip`. */
   children?: ReactNode;

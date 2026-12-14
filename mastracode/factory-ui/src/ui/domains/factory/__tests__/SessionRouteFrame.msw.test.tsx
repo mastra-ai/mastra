@@ -228,25 +228,77 @@ describe('SessionRouteFrame', () => {
       );
     });
 
-    it('moves the card on to the next phase', async () => {
+    const accepted = (body: Record<string, unknown>) => ({
+      status: 'accepted',
+      transitionId: 'transition-1',
+      itemId: 'work-item-1',
+      revision: 2,
+      stage: body.stage,
+      decisions: [],
+    });
+
+    it('moves the card on to the next phase once the person confirms the run it starts', async () => {
       const user = userEvent.setup();
-      const moves = stubLaunchCard('writing', body => ({
-        status: 'accepted',
-        transitionId: 'transition-1',
-        itemId: 'work-item-1',
-        revision: 2,
-        stage: body.stage,
-        decisions: [],
-      }));
+      const moves = stubLaunchCard('writing', accepted);
       renderHeader();
 
       await user.click(await screen.findByRole('button', { name: 'Move to Proofing' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Move the card from Writing to Proofing?' });
+      expect(dialog).toHaveTextContent('Factory works on it in the Proofing session');
+      expect(moves).toEqual([]);
+      await user.click(within(dialog).getByRole('button', { name: 'Move to Proofing' }));
 
       expect(await screen.findByRole('button', { name: 'Change stage from Proofing' })).toBeInTheDocument();
       expect(moves).toEqual([
         expect.objectContaining({ board: 'launch', stage: 'proofing', expectedRevision: 1, cause: 'card_action' }),
       ]);
       expect(screen.getByRole('button', { name: 'Move to Published' })).toBeEnabled();
+    });
+
+    it('leaves the card where it was when the person cancels the move', async () => {
+      const user = userEvent.setup();
+      const moves = stubLaunchCard('writing', accepted);
+      renderHeader();
+
+      await user.click(await screen.findByRole('button', { name: 'Change stage from Writing' }));
+      await user.click(await screen.findByRole('menuitemradio', { name: 'Move to Shelved' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Move the card from Writing to Shelved?' });
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      expect(screen.getByRole('button', { name: 'Change stage from Writing' })).toBeInTheDocument();
+      expect(moves).toEqual([]);
+    });
+
+    it('drops the question when the card moves on while it is open', async () => {
+      const user = userEvent.setup();
+      const moves = stubLaunchCard('writing', accepted);
+      const { client } = renderHeader();
+
+      await user.click(await screen.findByRole('button', { name: 'Move to Proofing' }));
+      await screen.findByRole('alertdialog', { name: 'Move the card from Writing to Proofing?' });
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, () =>
+          HttpResponse.json({ workItems: [launchCard('proofing', 2)] }),
+        ),
+      );
+      await client.invalidateQueries();
+
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      expect(await screen.findByRole('button', { name: 'Change stage from Proofing' })).toBeInTheDocument();
+      expect(moves).toEqual([]);
+    });
+
+    it('parks the card in a phase that runs nothing without asking', async () => {
+      const user = userEvent.setup();
+      const moves = stubLaunchCard('writing', accepted);
+      renderHeader();
+
+      await user.click(await screen.findByRole('button', { name: 'Move back to Drafting' }));
+
+      expect(await screen.findByRole('button', { name: 'Change stage from Drafting' })).toBeInTheDocument();
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      expect(moves).toEqual([expect.objectContaining({ board: 'launch', stage: 'drafting' })]);
     });
 
     it('says why the server refused a move and leaves the card where it was', async () => {
@@ -262,6 +314,9 @@ describe('SessionRouteFrame', () => {
 
       await user.click(await screen.findByRole('button', { name: 'Change stage from Writing' }));
       await user.click(await screen.findByRole('menuitemradio', { name: 'Move to Proofing' }));
+      await user.click(
+        within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Move to Proofing' }),
+      );
 
       expect(await screen.findByText('Proofing needs an editor to sign off first')).toBeInTheDocument();
       expect(await screen.findByRole('button', { name: 'Change stage from Writing' })).toBeInTheDocument();

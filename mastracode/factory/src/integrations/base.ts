@@ -29,6 +29,7 @@ import type { MastraWorker } from '@mastra/core/worker';
 import type { FactorySandbox } from '@mastra/core/workspace';
 import type { BoardRegistry } from '../boards/index.js';
 import type { IntakeItemLookup } from '../boards/intake-lookup.js';
+import type { IntegrationBoardSetup } from '../boards/integration-board-setup.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { Intake } from '../capabilities/intake.js';
 import type { VersionControl } from '../capabilities/version-control.js';
@@ -46,7 +47,8 @@ import type { ModelDefaultsStorage } from '../storage/domains/model-defaults/bas
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { VoiceSettingsStorage } from '../storage/domains/voice-settings/base.js';
-import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { FactoryRunEndInput } from '../tools/reports.js';
 import type { CardSource } from './kept-cards.js';
 
 /** A push to a repository linked to a project, as a version-control integration reports it. */
@@ -73,6 +75,11 @@ export interface IntegrationHooks {
  * tools into one dynamic tool set.
  */
 export type IntegrationTools = Extract<NonNullable<MastraCodeConfig['extraTools']>, Record<string, unknown>>;
+
+/** The settings a {@link FactoryIntegration.beforeWorkItemRun} hook may write on a run's memory thread. */
+export interface WorkItemRunThread {
+  setSettingOn(args: { threadId: string; key: string; value: unknown }): Promise<void>;
+}
 
 export interface IntegrationPostToolContext {
   toolName: string;
@@ -180,6 +187,11 @@ export interface IntegrationContext {
      * again. Absent where the boards domain isn't available.
      */
     notRouted?: NotRoutedLookup;
+    /**
+     * Adds a phase and an intake route to a project's stored boards, for an integration setting a
+     * project up. Absent where the boards domain isn't available.
+     */
+    boardSetup?: IntegrationBoardSetup;
   };
   /** System hooks integrations may invoke. */
   hooks?: IntegrationHooks;
@@ -283,6 +295,14 @@ export interface FactoryIntegration {
    * integration cannot prevent another from observing the same tool result.
    */
   postToolObserver?(args: { toolContext: IntegrationPostToolContext; requestContext?: RequestContext }): Promise<void>;
+  /**
+   * Called before the dispatcher starts a skill run on a work item's session, once the session is
+   * up. `thread` writes settings on the run's memory thread, e.g. to link it to a chat thread.
+   * Failures are logged; the run starts regardless.
+   */
+  beforeWorkItemRun?(args: { item: Card; binding: FactoryRunBindingRecord; thread: WorkItemRunThread }): Promise<void>;
+  /** Called when a work item's run ends (done, failed or blocked), before its followers are told. Failures are logged. */
+  afterWorkItemRun?(args: FactoryRunEndInput): Promise<void>;
   /**
    * Background workers the integration needs running for its lifecycle
    * (e.g. polling an upstream that doesn't support webhooks). Optional

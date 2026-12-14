@@ -1093,4 +1093,39 @@ describe('Account presets', () => {
       { path: 'create', body: { name: repo.name, modelScope: 'factory', defaultModelId: model.modelId } },
     ]);
   });
+
+  it('creates the factory with a custom name entered in onboarding instead of the repository name', async () => {
+    const writes = registerSetup();
+    const user = userEvent.setup();
+    renderOnboarding();
+
+    const codebase = await findActiveSection('Codebase');
+    await user.click(await codebase.findByRole('radio', { name: 'octo/hello' }));
+    const nameInput = codebase.getByRole('textbox', { name: 'Factory name' });
+    expect(nameInput).toHaveValue('hello');
+
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Core Engineering');
+    const preview = within(screen.getByLabelText('Codebase preview'));
+    expect(preview.getByText('Core Engineering')).toBeInTheDocument();
+
+    await user.click(codebase.getByRole('button', { name: 'Continue' }));
+    const codebaseRow = screen.getByRole('button', { name: 'Change codebase' }).closest('section, div');
+    expect(codebaseRow).toHaveTextContent('Core Engineering · octo/hello');
+
+    const work = await findActiveSection('Work');
+    await user.click(await work.findByRole('button', { name: 'Continue' }));
+
+    const modelSection = await findActiveSection('Model');
+    await chooseProvider(user, 'OpenAI', modelSection);
+    expect(await modelSection.findByRole('combobox')).toHaveValue('GPT-5.6 Sol');
+    await user.click(await enabledCreateButton());
+    expect(await screen.findByRole('heading', { name: 'Factory ready' })).toBeInTheDocument();
+    expect(writes.filter(item => item.path === 'create')).toEqual([
+      {
+        path: 'create',
+        body: { name: 'Core Engineering', modelScope: 'factory', defaultModelId: 'openai/gpt-5.6-sol' },
+      },
+    ]);
+  });
 });

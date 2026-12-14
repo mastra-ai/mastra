@@ -34,6 +34,11 @@ export type TracesExplorerPanelProps = {
   anchorSpanId?: string;
   /** Where the panel opens things (the entity, tools, delegated agents, the trace's own page): the host's callbacks. */
   navigation?: TraceNavigation;
+  /**
+   * Keep the span column open with no span selected (see `TracePanel`'s `keepSpan`); the drawer then opens
+   * at the size it takes for an open span, so the main and span columns both fit.
+   */
+  keepSpan?: boolean;
   /** The drawer (`TracesExplorer.PanelFrame`), then whatever the host stacks above it (thread, score, dialogs). */
   children: ReactNode;
 };
@@ -44,7 +49,13 @@ export type TracesExplorerPanelProps = {
  * trace's thread, the selected score, the dataset dialog). Compose `TracesExplorer.PanelFrame` with
  * `TracePanel` parts inside it; nothing fetches, each part draws the records the host hands it.
  */
-export function TracesExplorerPanel({ spans, anchorSpanId, navigation, children }: TracesExplorerPanelProps) {
+export function TracesExplorerPanel({
+  spans,
+  anchorSpanId,
+  navigation,
+  keepSpan = false,
+  children,
+}: TracesExplorerPanelProps) {
   const { rows = NO_ROWS } = useTracesList();
   const { selection, closeTrace, selectSpan, setSpanView, setSpanTab } = useTracesSelection();
   const traceId = selection.traceId;
@@ -73,7 +84,7 @@ export function TracesExplorerPanel({ spans, anchorSpanId, navigation, children 
       onClose: () => setDatasetTarget(undefined),
     },
     openDatasetDialog: setDatasetTarget,
-    size: panelSizeFor(entityType === EntityType.AGENT, !!selection.spanId),
+    size: panelSizeFor(entityType === EntityType.AGENT, keepSpan || !!selection.spanId),
     scoreDepth: isThreadOpen ? 3 : 2,
   };
 
@@ -85,6 +96,7 @@ export function TracesExplorerPanel({ spans, anchorSpanId, navigation, children 
         anchorSpanId={anchorSpanId}
         entityType={entityType}
         selectedSpanId={selection.spanId ?? null}
+        keepSpan={keepSpan}
         onSpanSelect={id => selectSpan(id ?? null)}
         spanView={selection.spanView}
         onSpanViewChange={setSpanView}

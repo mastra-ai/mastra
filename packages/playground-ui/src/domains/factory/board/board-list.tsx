@@ -8,7 +8,6 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/compon
 import { DataList } from '@/ds/components/DataList';
 
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
-import { Skeleton } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/utils/cn';
 
@@ -17,14 +16,7 @@ export const SPANS_LIST_GRID = 'col-span-full grid grid-cols-subgrid';
 /** Each row lays out its own columns, so one wide action or badge never narrows every other title. */
 export function BoardList({ children }: { children: ReactNode }) {
   return (
-    <DataList
-      columns="minmax(0,1fr)"
-      variant="light"
-      fit="container"
-      scrollable={false}
-      aria-label="Board stages"
-      className="p-0"
-    >
+    <DataList columns="minmax(0,1fr)" variant="light" fit="container" scrollable={false} aria-label="Board stages">
       {children}
     </DataList>
   );
@@ -35,7 +27,7 @@ export function BoardListGroup({
   label,
   phaseKind,
   count,
-  loading,
+  countLabel,
   action,
   extras,
   open,
@@ -46,8 +38,10 @@ export function BoardListGroup({
   stage: BoardStageId;
   label: string;
   phaseKind?: BoardPhaseKind;
-  count: number;
-  loading: boolean;
+  /** Beside the label: the group's card count, or a skeleton while the cards load. */
+  count: ReactNode;
+  /** The count as the group's toggle announces it, once it is known. */
+  countLabel?: string;
   action?: ReactNode;
   extras?: ReactNode;
   open: boolean;
@@ -64,7 +58,6 @@ export function BoardListGroup({
       onOpenChange={onOpenChange}
       aria-label={label}
       data-testid={`board-column-${stage}`}
-      className="content-start pb-4"
       {...dropZone.dropZoneProps}
     >
       <div
@@ -75,22 +68,13 @@ export function BoardListGroup({
         )}
       >
         <h2 className="m-0 min-w-0 flex-1">
-          <CollapsibleTrigger
-            aria-label={loading ? label : `${label}, ${count}`}
-            className="flex w-full items-center gap-2 text-left"
-          >
+          <CollapsibleTrigger aria-label={countLabel === undefined ? label : `${label}, ${countLabel}`}>
             <DisclosureChevron direction="right" className="size-3.5" />
             <BoardStageIcon stage={stage} kind={phaseKind} decorative />
-            <Txt as="span" variant="label" tone="ink" className="truncate font-semibold">
+            <Txt as="span" variant="card-title-strong" tone="ink" truncate>
               {label}
             </Txt>
-            {loading ? (
-              <Skeleton className="h-4 w-5 rounded-sm" />
-            ) : (
-              <Txt as="span" variant="meta" tone="muted" className="tabular-nums">
-                {count}
-              </Txt>
-            )}
+            {count}
           </CollapsibleTrigger>
         </h2>
         <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -100,11 +84,11 @@ export function BoardListGroup({
       </div>
       <CollapsibleContent
         keepMounted
+        subgrid
         // Clip during the collapse animation, then let the first/last row's activity halo extend beyond the panel.
-        render={<div className={cn(SPANS_LIST_GRID, 'data-open:not-data-starting-style:overflow-visible')} />}
-        className={cn(SPANS_LIST_GRID, 'gap-y-px [&>:not(.data-list-row)]:col-span-full')}
+        render={<div className="data-open:not-data-starting-style:overflow-visible" />}
       >
-        {children}
+        <div className={cn(SPANS_LIST_GRID, 'gap-y-px [&>:not(.data-list-row)]:col-span-full')}>{children}</div>
       </CollapsibleContent>
     </Collapsible>
   );

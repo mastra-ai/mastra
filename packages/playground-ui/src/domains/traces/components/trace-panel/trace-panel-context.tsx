@@ -9,7 +9,7 @@ export type TracePanelSpan = LightSpanRecord & { signalLabel?: string };
 export type TraceSpanView = 'tree' | 'timeline';
 
 /** The standard views of the side column; a host may add its own under any other value. */
-export type TraceSideView = 'messages' | 'feedback' | 'scores';
+export type TraceSideView = 'messages' | 'review' | 'feedback' | 'scores';
 
 export interface TracePanelContextValue {
   traceId: string;
@@ -23,6 +23,8 @@ export interface TracePanelContextValue {
   layoutKey?: string;
   /** The span whose detail is open. */
   selectedSpanId?: string;
+  /** `TracePanel.Body` keeps its span column open with no span selected. */
+  keepSpan: boolean;
   /** Opens a span (or closes it with `undefined`) and tells the host. */
   selectSpan: (spanId: string | undefined) => void;
   /** The span search query; it also highlights matches across the columns. */

@@ -170,7 +170,7 @@ export const moderatedAgent = new Agent({
       categories: ['hate', 'harassment', 'violence'],
     }),
   ],
-  outputProcessors: [new ModerationProcessor()],
+  outputProcessors: [new ModerationProcessor({ model: 'openrouter/openai/gpt-oss-safeguard-20b' })],
 })
 ```
 
@@ -197,7 +197,7 @@ export const privateAgent = new Agent({
       instructions: 'Detect and mask personally identifiable information.',
     }),
   ],
-  outputProcessors: [new PIIDetector()],
+  outputProcessors: [new PIIDetector({ model: 'openrouter/openai/gpt-oss-safeguard-20b' })],
 })
 ```
 
@@ -250,7 +250,12 @@ Processors support an `onViolation` callback that fires when a policy violation 
 The callback receives a `ProcessorViolation` object with `processorId`, `message`, and `detail` (processor-specific metadata).
 
 ```typescript
-import { TokenCostControl, ModerationProcessor, PIIDetector } from '@mastra/core/processors'
+import {
+  TokenCostControl,
+  ModerationProcessor,
+  PIIDetector,
+  type ProcessorViolation,
+} from '@mastra/core/processors'
 
 // Alert when cost limits are exceeded
 const tokenCostControl = new TokenCostControl({
@@ -266,14 +271,17 @@ tokenCostControl.onViolation = ({ processorId, message, detail }) => {
 }
 
 // Log moderation violations
-const moderation = new ModerationProcessor({
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
-  strategy: 'block',
-})
-
-moderation.onViolation = ({ processorId, message, detail }) => {
-  auditLog.write({ processor: processorId, violation: message, categories: detail })
-}
+const moderation = Object.assign(
+  new ModerationProcessor({
+    model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    strategy: 'block',
+  }),
+  {
+    onViolation: ({ processorId, message, detail }: ProcessorViolation) => {
+      auditLog.write({ processor: processorId, violation: message, categories: detail })
+    },
+  },
+)
 ```
 
 The `onViolation` property is part of the base [`Processor` interface](/reference/processors/processor-interface), so any processor, including custom ones, can use it. The runner automatically invokes `onViolation` when a processor calls `abort()`, except on the paths noted above. For processors using a `warn` strategy (like `TokenCostControl`), the callback also fires on warnings without blocking the request.

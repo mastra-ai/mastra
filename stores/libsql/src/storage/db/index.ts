@@ -17,6 +17,9 @@ import type {
 } from '@mastra/core/storage';
 import { parseSqlIdentifier } from '@mastra/core/utils';
 import { createClient } from '../../shared/create-client';
+import { gateIfLocalFile } from '../../shared/file-transaction-gate';
+import { resetConnectionsAfterBusy } from '../../shared/reset-after-busy-client';
+import { gateSingleConnectionClient, isSingleConnectionDatabase } from '../../shared/single-connection-client';
 import type { SqliteClient as Client, SqliteInValue as InValue } from './client';
 import { withRunFence } from './run-fencing';
 import type { RunFenceCheck } from './run-fencing';
@@ -110,13 +113,21 @@ export function resolveClient(config: LibSQLDomainConfig): Client {
   }
   const isLocal = config.url.startsWith('file:') || config.url.includes(':memory:');
   const timeout = config.connectionTimeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_MS;
-  return createClient({
+  const client = createClient({
     url: config.url,
     ...(config.authToken ? { authToken: config.authToken } : {}),
     // Only local sqlite3 connections honor `busy_timeout`; remote contention is
     // resolved server-side, so passing it there is meaningless.
     ...(isLocal ? { timeout } : {}),
   });
+  if (!isLocal) return client;
+  // Wrap a local client the way `LibSQLStore` wraps the one it builds from a url. Another client in
+  // this process can open the same file, and a write transaction held here across awaits would
+  // otherwise stall it in SQLite's synchronous busy handler: that blocks the event loop, so the
+  // transaction holding the lock cannot commit and the blocked call fails on its timeout.
+  return isSingleConnectionDatabase({ url: config.url })
+    ? gateSingleConnectionClient(client)
+    : gateIfLocalFile(resetConnectionsAfterBusy(client, { maxWaitMs: timeout }), config.url, { maxWaitMs: timeout });
 }
 
 /**
@@ -350,6 +361,30 @@ export class LibSQLDB {
       statement.sql = statement.sql.replace('INSERT OR REPLACE', 'INSERT');
       await withClientWriteLock(this.client, () => this.client.execute(statement));
     }, `insert into table ${args.tableName}`);
+  }
+
+  /**
+   * `insertOnly`, except that a row with the same `conflictColumns` values is left alone instead
+   * of failing the insert. Reports whether a row was written. The columns need a primary key or
+   * unique index; without one SQLite rejects the statement.
+   */
+  public insertIfAbsent(args: {
+    tableName: TABLE_NAMES;
+    record: Record<string, any>;
+    conflictColumns: string[];
+  }): Promise<boolean> {
+    return this.executeWriteOperationWithRetry(async () => {
+      const filteredRecord = await this.filterRecordToKnownColumns(args.tableName, args.record);
+      if (Object.keys(filteredRecord).length === 0) return false;
+      const statement = prepareStatement({ tableName: args.tableName, record: filteredRecord });
+      if (!statement.sql.startsWith('INSERT OR REPLACE')) {
+        throw new Error(`Unexpected insert statement generated for table ${args.tableName}`);
+      }
+      const conflictList = args.conflictColumns.map(column => `"${column}"`).join(', ');
+      statement.sql = `${statement.sql.replace('INSERT OR REPLACE', 'INSERT')} ON CONFLICT(${conflictList}) DO NOTHING`;
+      const result = await withClientWriteLock(this.client, () => this.client.execute(statement));
+      return result.rowsAffected > 0;
+    }, `insert if absent into table ${args.tableName}`);
   }
 
   /**

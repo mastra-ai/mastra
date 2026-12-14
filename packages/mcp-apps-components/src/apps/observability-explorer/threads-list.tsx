@@ -1,12 +1,18 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { useObservabilityListFilters } from '@mastra/playground-ui/domains/observability/hooks/use-observability-list-filters';
 import { ThreadsExplorer } from '@mastra/playground-ui/domains/threads/components/threads-explorer';
 import { useThreadsFilterBarFields } from '@mastra/playground-ui/domains/threads/hooks/use-threads-filter-bar-fields';
 import { useThreadsListRequest } from '@mastra/playground-ui/domains/threads/hooks/use-threads-list-request';
-import { useThreadsListSource } from '@mastra/playground-ui/domains/threads/hooks/use-threads-list-source';
 import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
-import { useColumnsMenuSupport } from '@mastra/playground-ui/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
+import {
+  useEntityNames,
+  useEnvironments,
+  useThreadsListSource,
+  useTraceColumnPreferencesStorageKey,
+  useTraceColumnsSupport,
+} from '@mastra/react/hooks/traces';
 
 export type ThreadsListProps = {
   capabilities: GetObservabilityCapabilitiesResponse;
@@ -17,11 +23,16 @@ export type ThreadsListProps = {
 /** The threads explorer, its records loaded through the MCP tools; the tab shows the open thread in a drawer. */
 export function ThreadsList({ capabilities, selectedThreadId, onSelectedThreadChange }: ThreadsListProps) {
   const filters = useObservabilityListFilters();
-  const columns = useTraceColumnPreferences({ scope: 'threads' });
+  const columns = useTraceColumnPreferences({
+    scope: 'threads',
+    storageKey: useTraceColumnPreferencesStorageKey('threads'),
+  });
   const { query } = useThreadsListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useThreadsListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
-  const fields = useThreadsFilterBarFields();
-  const columnsMenu = useColumnsMenuSupport({ scope: 'threads' });
+  const { data: entityNames } = useEntityNames();
+  const { data: environments } = useEnvironments();
+  const fields = useThreadsFilterBarFields({ capabilities, entityNames, environments });
+  const columnsMenu = useTraceColumnsSupport({ scope: 'threads' });
   // A refresh in flight waits: a next-page request would cancel it. The sentinel mounts again once it lands.
   const canLoadMore = list.hasNextPage && !list.isFetchNextPageError && !list.isFetching;
   // The rows loaded before a failed page stay above its retry.
@@ -64,7 +75,12 @@ export function ThreadsList({ capabilities, selectedThreadId, onSelectedThreadCh
             )}
           </div>
         }
-        fallback={list.isError && !list.isFetchNextPageError && <ThreadsExplorer.ListError error={list.error} />}
+        fallback={
+          list.isError &&
+          !list.isFetchNextPageError && (
+            <ThreadsExplorer.ListError sessionExpired={<SessionExpired />} error={list.error} />
+          )
+        }
       >
         {listSlot}
       </ThreadsExplorer.Body>

@@ -13,6 +13,7 @@ export type WorkItemSource =
   | 'github-dependabot-alert'
   | 'vanta-vulnerability'
   | 'detail-finding'
+  | 'platform-alert'
   | 'manual';
 
 export function externalSourceForWorkItem(
@@ -41,15 +42,15 @@ export function externalSourceForWorkItem(
                       ? ['vanta', 'vulnerability']
                       : source === 'detail-finding'
                         ? ['detail', 'finding']
-                        : ['factory', 'manual'];
+                        : source === 'platform-alert'
+                          ? ['mastra-alerts', 'alert']
+                          : ['factory', 'manual'];
   return { integrationId, type, externalId: sourceKey, ...(url ? { url } : {}) };
 }
 
 /** The source label that holds an issue at rest until a maintainer decides; compared lowercased. */
 export const NEEDS_APPROVAL_LABEL = 'status: needs approval';
 
-/** Request-changes rounds from self-review before the card parks in Intake for a person. */
-export const SELF_REVIEW_ROUND_LIMIT = 3;
 export const AUTO_TRIAGED_LABEL = 'status: auto-triaged';
 
 // The label only holds a card nobody accepted yet (`awaitsAcceptance`, see the boards'
@@ -75,6 +76,7 @@ export function workItemSource(source: ExternalWorkItemSource | null): WorkItemS
   if (source.integrationId === 'incidentio') return 'incidentio-follow-up';
   if (source.integrationId === 'vanta') return 'vanta-vulnerability';
   if (source.integrationId === 'detail') return 'detail-finding';
+  if (source.integrationId === 'mastra-alerts') return 'platform-alert';
   // Only GitHub, GitLab, Linear, Jira, and incident.io have provider-specific
   // rules; anything else (a Slack thread, say) is a plain work item, not a
   // mislabeled GitHub issue.
@@ -138,6 +140,7 @@ export const FACTORY_RULE_SOURCES = [
   'dependabotAlert',
   'vantaVulnerability',
   'detailFinding',
+  'platformAlert',
   'manual',
 ] as const;
 export type FactoryRuleSource = (typeof FACTORY_RULE_SOURCES)[number];
@@ -188,6 +191,14 @@ export const FACTORY_DEPENDABOT_EVENTS = ['alertObserved', 'alertClosed'] as con
 export type FactoryDependabotEventName = (typeof FACTORY_DEPENDABOT_EVENTS)[number];
 export const FACTORY_VANTA_EVENTS = ['vulnerabilityObserved', 'vulnerabilityClosed'] as const;
 export type FactoryVantaEventName = (typeof FACTORY_VANTA_EVENTS)[number];
+export const FACTORY_PLATFORM_ALERT_EVENTS = [
+  'alertOpened',
+  'alertRefired',
+  'alertSeverityRaised',
+  'alertResolved',
+  'alertThreadLinked',
+] as const;
+export type FactoryPlatformAlertEventName = (typeof FACTORY_PLATFORM_ALERT_EVENTS)[number];
 
 export type FactoryRuleJsonValue =
   | null
@@ -234,7 +245,18 @@ export type FactoryRuleActor =
   | { type: 'system'; id: string };
 
 export interface FactoryRuleIngressIdentity {
-  type: 'human' | 'agent' | 'toolResult' | 'github' | 'gitlab' | 'linear' | 'jira' | 'incidentio' | 'vanta' | 'rule';
+  type:
+    | 'human'
+    | 'agent'
+    | 'toolResult'
+    | 'github'
+    | 'gitlab'
+    | 'linear'
+    | 'jira'
+    | 'incidentio'
+    | 'vanta'
+    | 'platform-alert'
+    | 'rule';
   id: string;
 }
 
@@ -253,6 +275,8 @@ export interface FactoryRulePhaseContext {
   role?: string;
   /** Phases the card may move to from here. */
   nextPhases: readonly string[];
+  /** The session tools, by id, the phase grants; absent when it grants none. */
+  tools?: readonly string[];
 }
 
 export interface FactoryRuleContextBase {
@@ -294,10 +318,8 @@ export interface FactoryGithubRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  /** Where the card's board sends it when its tracked source closes. */
-  boardClosure?: FactoryRuleBoardClosure;
-  /** The phases the card's board runs its pull request loop through; absent without a card. */
-  flow?: FactoryRuleBoardFlow;
+  /** How the card's board runs its pull request loop, read from its phases; absent without a card. */
+  pullRequestLoop?: FactoryRulePullRequestLoop;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */
@@ -387,46 +409,26 @@ export interface FactoryRuleIntakeTarget {
 }
 
 /**
- * Where a source-closed rule moves the card, from the `sourceClosed` mapping its installed board
- * declares. Absent when the card's board is not installed or declares no mapping.
+ * How a card's board runs its pull request loop, read from what its phases declare, and which of the
+ * card's sessions authored its change request.
  */
-export interface FactoryRuleBoardClosure {
-  /** Title of the card's board, for messages. */
-  boardTitle: string;
-  /** Terminal phase for a source that was completed. */
-  completed: FactoryRuleBoardClosurePhase;
-  /** Terminal phase for a source that was canceled or not planned. */
-  canceled: FactoryRuleBoardClosurePhase;
-  /** Whether the card already sits in a terminal phase of its board. */
-  itemTerminal: boolean;
-}
-
-export interface FactoryRuleBoardClosurePhase {
-  phase: string;
-  title: string;
-}
-
-/**
- * The phases a card's board runs its pull request loop through, read from what each phase declares
- * (see `boardFlow`). Every field is absent when the board has no such phase.
- */
-export interface FactoryRuleBoardFlow {
+export interface FactoryRulePullRequestLoop {
   /** Where a card on the board rests before work starts and goes back to when its pull request is abandoned. */
   readonly initialPhase?: string;
-  /** Phase that takes pull requests: reviews them, records verdicts on them, and re-reviews pushes. */
+  /**
+   * Phase that takes pull requests: a review-context phase with an outcome that keeps the card in it.
+   * A pull request's own card is reviewed there, an attached one too, and a push re-enters it.
+   */
   readonly pullRequestReview?: string;
-  /** Working phase that sorts new cards before anyone accepts them: on a board that builds, the first one that neither builds nor reviews. */
-  readonly triage?: string;
-  /** Working phase that reviews the builder's branch before a pull request opens. */
-  readonly selfReview?: string;
-  /** Working phase that builds the change and opens the pull request. */
-  readonly build?: string;
-  /** Seat that runs {@link build}; pull request feedback wakes it. */
-  readonly buildRole?: string;
-  /** Terminal phase a merge finishes the card in: the board's `sourceClosed.completed`, else its first terminal phase. */
-  readonly completed?: Readonly<FactoryRuleBoardClosurePhase>;
-  /** Terminal phase a pull request closed unmerged ends its own card in: `sourceClosed.canceled`, else the next terminal phase. */
-  readonly canceled?: Readonly<FactoryRuleBoardClosurePhase>;
+  /** Working phases outside review that may move into {@link pullRequestReview}: opening a pull request there sends the card out for review. */
+  readonly authorPhases?: readonly string[];
+  /** Working phase outside review that {@link pullRequestReview}'s outcomes send a card back to when changes are requested. */
+  readonly sendBack?: string;
+  /**
+   * Session context that authored the card's change request and receives its feedback: the context
+   * of the run that pushed or opened it, else the card's most recently visited context outside review.
+   */
+  readonly authorContext?: string;
 }
 
 export interface FactoryGitLabRuleContext extends FactoryRuleContextBase {
@@ -435,13 +437,16 @@ export interface FactoryGitLabRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  /** Where the card's board sends it when its tracked source closes. */
-  boardClosure?: FactoryRuleBoardClosure;
-  /** The phases the card's board runs its pull request loop through; absent without a card. */
-  flow?: FactoryRuleBoardFlow;
+  /** How the card's board runs its pull request loop, read from its phases; absent without a card. */
+  pullRequestLoop?: FactoryRulePullRequestLoop;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   intake?: FactoryRuleIntakeTarget;
+  /**
+   * Set on the one evaluation per merge request opening that files the merge request's own card.
+   * The card whose session authored it gets its own evaluation without the flag.
+   */
+  mergeRequestIntake?: boolean;
   /** Set on a merge request's first sighting when it is filed on an existing card instead of its own. */
   pullRequestHome?: FactoryPullRequestHome;
   event: FactoryGitLabEventName;
@@ -497,10 +502,6 @@ export interface FactoryLinearRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  /** Where the card's board sends it when its tracked source closes. */
-  boardClosure?: FactoryRuleBoardClosure;
-  /** The phases the card's board runs its pull request loop through; absent without a card. */
-  flow?: FactoryRuleBoardFlow;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */
@@ -531,10 +532,6 @@ export interface FactoryJiraRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  /** Where the card's board sends it when its tracked source closes. */
-  boardClosure?: FactoryRuleBoardClosure;
-  /** The phases the card's board runs its pull request loop through; absent without a card. */
-  flow?: FactoryRuleBoardFlow;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */
@@ -565,10 +562,6 @@ export interface FactoryIncidentioRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  /** Where the card's board sends it when its tracked source closes. */
-  boardClosure?: FactoryRuleBoardClosure;
-  /** The phases the card's board runs its pull request loop through; absent without a card. */
-  flow?: FactoryRuleBoardFlow;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */
@@ -599,8 +592,6 @@ export interface FactoryDependabotRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  /** Where the card's board sends it when its tracked source closes. */
-  boardClosure?: FactoryRuleBoardClosure;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */
@@ -634,7 +625,6 @@ export interface FactoryVantaRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  boardClosure?: FactoryRuleBoardClosure;
   phase?: FactoryRulePhaseContext;
   intake?: FactoryRuleIntakeTarget;
   event: FactoryVantaEventName;
@@ -655,6 +645,52 @@ export interface FactoryVantaRuleContext extends FactoryRuleContextBase {
     labels: readonly string[];
     createdAt: string;
   };
+}
+
+/** A Mastra Alerts event as Platform's alert event log carries it (no secrets). */
+export interface PlatformAlertEvent {
+  eventId: string;
+  type: 'alert.opened' | 'alert.severity_raised' | 'alert.resolved' | 'alert.thread_linked';
+  occurredAt: string;
+  organizationId: string;
+  incident: {
+    id: string;
+    fingerprint: string;
+    eventType: string;
+    severity: 'info' | 'warning' | 'error' | 'critical';
+    openedAt: string;
+    resolvedAt: string | null;
+    eventCount: number;
+  };
+  /** What a card is keyed on: the rule (re-fires land on one card), else the fingerprint. */
+  workKey: { kind: 'rule'; ruleId: string } | { kind: 'fingerprint'; fingerprint: string };
+  projectId: string | null;
+  region: 'us' | 'eu';
+  product?: string;
+  environmentName?: string;
+  serviceId?: string;
+  rule?: { id: string; name: string; conditionSummary: string; windowSeconds: number; url: string };
+  summary: string;
+  repo?: { owner: string; name: string; defaultBranch: string; projectRoot?: string };
+  slack?: { teamId: string; channelId: string; ts: string };
+  capped?: true;
+}
+
+export interface FactoryPlatformAlertRuleContext extends FactoryRuleContextBase {
+  boardEvent?: BoardEventFacts;
+  item?: FactoryRuleItemContext;
+  board?: FactoryRuleBoard;
+  itemRevision?: number;
+  phase?: FactoryRulePhaseContext;
+  intake?: FactoryRuleIntakeTarget;
+  event: FactoryPlatformAlertEventName;
+  alert: PlatformAlertEvent;
+  /** The source key a new card files under: the work key plus its generation. */
+  sourceKey: string;
+  /** The card this alert's previous generation filed, when a re-fire came after the cooldown. */
+  previousCardId?: string;
+  /** Lowest severity that files a card. */
+  severityFloor: PlatformAlertEvent['incident']['severity'];
 }
 
 export type FactoryRuleHandler<TContext> = (
@@ -702,6 +738,11 @@ export interface FactoryTransitionDecision extends FactoryCommitDecisionBase {
    * it has to start over.
    */
   reenter?: boolean;
+  /**
+   * Waits until no run is in flight on the item, then moves it, so a run underway (a review that
+   * has yet to record its verdict, say) is not pulled out of its phase mid-run.
+   */
+  afterRun?: boolean;
   /**
    * The status event this move answers. The project's intake routes on the card's board then
    * decide where the card goes instead, and this move applies only when no route on the board
@@ -817,12 +858,6 @@ interface FactoryInvokeSkillDecisionBase extends FactoryCommitDecisionBase {
    */
   startsAfterOwnMove?: boolean;
   /**
-   * The run was queued by a card move on an outside author's pull request event. Starting a run
-   * stays a person's call there: the dispatcher parks it for approval even in a phase that
-   * starts on its own.
-   */
-  untrustedPullRequestEvent?: boolean;
-  /**
    * Pursue the run's work as a goal: the session's thread holds `objective` until the card
    * leaves the phase, and the agent's goal judge keeps the run going until it is met.
    */
@@ -860,12 +895,6 @@ export interface FactorySendMessageDecision extends FactoryCommitDecisionBase {
   priority?: 'medium' | 'high' | 'urgent';
   idleBehavior?: 'persist' | 'wake';
   prepareBinding?: boolean;
-  /**
-   * The message answers an outside author's pull request event. Waking an idle session (or
-   * starting one with `prepareBinding`) on that author's say-so waits for a person; the
-   * dispatcher parks the decision as a proposal instead of delivering it.
-   */
-  untrustedPullRequestEvent?: boolean;
 }
 
 export interface FactoryNotifyDecision extends FactoryCommitDecisionBase {
@@ -942,6 +971,8 @@ export function factoryRuleSourceForWorkItem(source: WorkItemSource): FactoryRul
       return 'vantaVulnerability';
     case 'detail-finding':
       return 'detailFinding';
+    case 'platform-alert':
+      return 'platformAlert';
     case 'manual':
       return 'manual';
   }

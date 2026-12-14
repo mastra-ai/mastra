@@ -5,13 +5,12 @@ import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
 import { ScrollArea } from '@/ds/components/ScrollArea';
 import { Txt } from '@/ds/components/Txt';
-import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
 
 /** Small-caps label above a field of a rich payload. */
 export function SpanPayloadLabel({ children }: { children: ReactNode }) {
   return (
-    <Txt as="span" variant="meta" tone="faint" className="block uppercase">
+    <Txt as="span" variant="eyebrow" tone="faint" className="block">
       {children}
     </Txt>
   );
@@ -46,11 +45,11 @@ export function SpanPayloadCollapsible({
 }) {
   return (
     <Collapsible defaultOpen={defaultOpen}>
-      <CollapsibleTrigger className="flex items-center gap-1 text-meta text-muted-foreground uppercase">
+      <CollapsibleTrigger variant="eyebrow" tone="muted">
         <DisclosureChevron direction="right" className="size-3" />
         {label}
       </CollapsibleTrigger>
-      <CollapsibleContent className="pt-1.5">{children}</CollapsibleContent>
+      <CollapsibleContent gap="field">{children}</CollapsibleContent>
     </Collapsible>
   );
 }
@@ -69,18 +68,14 @@ export interface SpanPayloadListItem {
  */
 export function SpanPayloadList({ items, slot, card }: { items: SpanPayloadListItem[]; slot: string; card?: boolean }) {
   return (
-    <ScrollArea
-      maxHeight="12rem"
-      alwaysShowScrollbar
-      className={cn(card && cn(raisedSurfaceStyle, 'rounded-lg [--scroll-area-scrollbar-inset:0.5rem]'))}
-    >
+    <ScrollArea maxHeight="12rem" alwaysShowScrollbar frame={card ? 'raised' : undefined}>
       <ul data-slot={slot} className={cn('flex flex-col gap-2', card ? 'p-3 pr-4' : 'pr-3')}>
         {items.map(item => (
           <li key={item.key} className="flex min-w-0 flex-col">
             {item.name}
             {item.description && (
               // Payload content reads in ink like the messages around it; grey is kept for the labels.
-              <Txt as="span" variant="body-sm" className="line-clamp-2" title={item.description}>
+              <Txt as="span" variant="body-sm" lines={2} title={item.description}>
                 {item.description}
               </Txt>
             )}
@@ -94,7 +89,7 @@ export function SpanPayloadList({ items, slot, card }: { items: SpanPayloadListI
 /** A list item name rendered as plain text. */
 export function SpanPayloadListName({ children }: { children: string }) {
   return (
-    <Txt as="span" variant="label" tone="ink" className="truncate">
+    <Txt as="span" variant="label" tone="ink" truncate>
       {children}
     </Txt>
   );

@@ -116,29 +116,28 @@ export const SkillBuilderStarter = () => {
   return (
     <div className="starter-aurora flex min-h-full flex-col items-center justify-center bg-sidebar px-4 py-16">
       <div className="relative z-10 flex w-full max-w-3xl flex-col gap-6">
-        <Txt font="display" as="h1" variant="title" tone="ink" className="starter-heading text-center">
-          What skill do you want to build?
-        </Txt>
+        <div className="starter-heading">
+          <Txt font="display" as="h1" variant="title" tone="ink" align="center">
+            What skill do you want to build?
+          </Txt>
+        </div>
 
-        <Form onSubmit={handleSubmit}>
-          <div
-            className="starter-prompt rounded-2xl border border-border bg-background transition-colors duration-normal ease-out-custom focus-within:border-muted-foreground"
-            style={{ viewTransitionName: 'skill-chat-composer' }}
-          >
+        <div className="starter-prompt">
+          <Form variant="prompt" onSubmit={handleSubmit} style={{ viewTransitionName: 'skill-chat-composer' }}>
             <Textarea
               ref={textareaRef}
               testId="skill-builder-starter-input"
-              size="md"
-              variant="unstyled"
+              size="lg"
+              variant="prompt"
               placeholder="Describe the skill you want to build"
               value={message}
               onChange={e => setMessage(e.target.value)}
               onKeyDown={handleKeyDown}
               disabled={isCreating}
-              className="min-h-[112px] resize-none px-5 py-4 text-body outline-none placeholder:text-muted-foreground focus:outline-none focus-visible:outline-none"
+              className="min-h-[112px]"
               rows={3}
             />
-            <div className="flex items-center justify-end px-3 pb-2.5">
+            <div className="flex items-center justify-end px-3 pb-3">
               <Button
                 type="submit"
                 variant="default"
@@ -151,8 +150,8 @@ export const SkillBuilderStarter = () => {
                 <IconArrowUp />
               </Button>
             </div>
-          </div>
-        </Form>
+          </Form>
+        </div>
 
         <div className="flex flex-wrap justify-center gap-2">
           {EXAMPLES.map((example, i) => {

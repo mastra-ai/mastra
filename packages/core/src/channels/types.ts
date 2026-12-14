@@ -13,6 +13,7 @@ import type {
 import type { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
 import type { ApiRoute, CorsOptions } from '../server/types';
+import type { MastraCompositeStore } from '../storage';
 import type { InlineLinkEntry } from './inline-media';
 import type { ChannelReplyMode, ChannelThreadLink } from './reply-mode';
 import type { TypingStatusFn } from './typing-status';
@@ -1031,6 +1032,20 @@ export interface ChannelProvider {
    * repair belongs in {@link reconcileInstallation}.
    */
   listInstallations?(): Promise<ChannelInstallationInfo[]>;
+
+  /**
+   * List installations straight from the given storage, without this
+   * provider's runtime.
+   *
+   * The listing is a storage read plus a public-field projection, so it needs
+   * no adapters, agents or config-drift checks — and, unlike
+   * {@link listInstallations}, it must work before {@link __attach} and
+   * {@link initialize} have run. The server's installations route prefers it
+   * when a provider implements it, so an interactive listing never waits on
+   * provider initialization. Returns the same public shape as
+   * {@link listInstallations} — never tokens or decrypted configuration.
+   */
+  listInstallationsFromStorage?(storage: MastraCompositeStore): Promise<ChannelInstallationInfo[]>;
 
   /**
    * Reconcile an agent's installation with external platform state — e.g.
