@@ -96,6 +96,23 @@ describe('ModelPicker', () => {
     expect(within(list).getByRole('option', { name: 'Show fewer' })).toBeTruthy();
   });
 
+  it("keeps a picked model that isn't featured in view, under its lab's featured ones", () => {
+    const list = openPicker(
+      [gateway],
+      { value: { provider: 'mastra', model: 'openai/gpt-5-mini' } },
+      { trigger: /GPT-5 Mini/ },
+    );
+
+    expect(optionNames(list)).toEqual([
+      'Claude Opus 4.7',
+      'Claude Sonnet 4.6',
+      'GPT-6 Sol',
+      'GPT-5 Mini',
+      'Show all 6 models',
+    ]);
+    expect(within(list).getByRole('option', { name: 'GPT-5 Mini' }).getAttribute('aria-current')).toBe('true');
+  });
+
   it('shows the id each model is saved as, without the alias mark', () => {
     const list = openPicker([gateway]);
 
@@ -120,8 +137,9 @@ describe('ModelPicker', () => {
   it('given a host order, features its models instead', () => {
     const list = openPicker([gateway], { featured: { openai: [/^gpt-5-mini$/] } });
 
-    expect(groupHeadings(list)).toEqual(['OpenAI']);
-    expect(optionNames(list)).toEqual(['GPT-5 Mini', 'Show all 6 models']);
+    // The picked Claude Sonnet 4.6 stays in view under its lab.
+    expect(groupHeadings(list)).toEqual(['OpenAI', 'Anthropic']);
+    expect(optionNames(list)).toEqual(['GPT-5 Mini', 'Claude Sonnet 4.6', 'Show all 6 models']);
   });
 
   it('given nothing featured, lists every model by lab', () => {
