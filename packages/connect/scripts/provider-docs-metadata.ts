@@ -165,7 +165,7 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
       'read calls, transcripts, and activity stats, manage Engage flows and tasks, upload calls and CRM data, and handle data-privacy requests',
     emit: true,
     warning:
-      'The data-privacy tools permanently erase everything Gong holds for an email address or phone number, and uploaded calls and CRM records have no delete endpoint. The example below requires approval for every Gong tool so a person confirms each call before it runs. To let reads run without approval, list only the write tools by key in `requireApproval`. See [MCP providers](/reference/connect/tools#mcp-providers).',
+      'The data-privacy tools permanently erase everything Gong holds for an email address or phone number, and uploaded calls and CRM records have no delete endpoint. The example below requires approval for every Gong tool so a person confirms each call before it runs. To let reads run without approval, list only the write tools by key in `requireApproval`. See the [`tools()` parameters](/reference/connect/tools#parameters).',
     requireApproval: true,
   },
   'google-analytics': {

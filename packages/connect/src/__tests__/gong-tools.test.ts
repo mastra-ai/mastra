@@ -298,7 +298,10 @@ describe('gong tools over the platform proxy wire', () => {
 
       expect(result).toMatchObject({ requestId: 'req_del', clientRequestId: 'mastra-test-delete' });
       const proxied = requests.find(request => request.path.includes('/proxy/'));
-      expect(proxied).toMatchObject({ method: 'DELETE', path: `/v2/connections/${connection.id}/proxy/v2/crm/integrations` });
+      expect(proxied).toMatchObject({
+        method: 'DELETE',
+        path: `/v2/connections/${connection.id}/proxy/v2/crm/integrations`,
+      });
       expect(proxied!.search.get('integrationId')).toBe('7654321');
       expect(proxied!.search.get('clientRequestId')).toBe('mastra-test-delete');
     });
