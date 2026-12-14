@@ -83,7 +83,11 @@ export const byNewest = (a: ModelPickerEntry, b: ModelPickerEntry) =>
 /** Entries by lab, each newest first: featured labs in their order, then the rest by size and name. */
 export function groupByLab(entries: ModelPickerEntry[], featured: ModelPickerFeatured): ModelPickerLab[] {
   const byLab = new Map<string, ModelPickerEntry[]>();
-  for (const entry of entries) byLab.set(entry.lab, [...(byLab.get(entry.lab) ?? []), entry]);
+  for (const entry of entries) {
+    const bucket = byLab.get(entry.lab);
+    if (bucket) bucket.push(entry);
+    else byLab.set(entry.lab, [entry]);
+  }
   const order = Object.keys(featured);
   const rank = (lab: string) => (order.includes(lab) ? order.indexOf(lab) : order.length);
   return [...byLab]
@@ -104,7 +108,11 @@ export function featuredEntries(lab: ModelPickerLab, featured: ModelPickerFeatur
   const models = lab.entries.filter(entry => !isModelAlias(entry.model.id));
   const picks: ModelPickerEntry[] = [];
   for (const family of families) {
-    const newest = models.find(entry => family.test(familyKey(entry.model.id)));
+    const newest = models.find(entry => {
+      // A host's `g` or `y` pattern keeps its place between tests: each test starts from the top.
+      family.lastIndex = 0;
+      return family.test(familyKey(entry.model.id));
+    });
     if (newest && !picks.includes(newest)) picks.push(newest);
   }
   return picks.length ? picks : models.slice(0, FALLBACK_FEATURED_COUNT);

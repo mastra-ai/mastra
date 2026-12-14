@@ -200,6 +200,33 @@ describe('ModelPicker', () => {
     expect((screen.getByPlaceholderText('Search models') as HTMLInputElement).value).toBe('');
   });
 
+  it('puts the exact path a row shows first, ahead of newer models that match part of it', () => {
+    const many = {
+      ...openai,
+      models: [
+        { id: 'gpt-5', releaseDate: '2025-08-07' },
+        ...Array.from({ length: 60 }, (_, index) => ({ id: `gpt-5-variant-${index}`, releaseDate: '2026-01-01' })),
+      ],
+    };
+    const list = openPicker([many], { value: { provider: 'openai', model: 'gpt-5' } }, { trigger: /GPT-5/ });
+    fireEvent.change(screen.getByPlaceholderText('Search models'), { target: { value: 'openai/gpt-5' } });
+
+    expect(optionNames(list)[0]).toBe('GPT-5');
+  });
+
+  it('given the provider in view leaves the list while open, shows one still listed', () => {
+    const props = { value: picked, onValueChange: () => {} };
+    const { rerender } = render(<ModelPicker providers={[gateway, openai]} {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: /Claude Sonnet 4\.6/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Provider.*Mastra Gateway/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /OpenAI/ }));
+
+    rerender(<ModelPicker providers={[gateway]} {...props} />);
+
+    expect(screen.getByText('Provider').parentElement?.textContent).toContain('Mastra Gateway');
+    expect(optionNames(screen.getByRole('listbox'))).toContain('Claude Opus 4.7');
+  });
+
   it("opens on the picked model's provider and picks on the provider in view", () => {
     const onValueChange = vi.fn();
     const list = openPicker([openai, gateway], { onValueChange });

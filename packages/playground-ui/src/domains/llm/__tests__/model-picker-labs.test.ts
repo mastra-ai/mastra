@@ -39,6 +39,19 @@ describe('featuredEntries', () => {
       'claude-sonnet-4.6',
     ]);
   });
+
+  it("matches a host's global pattern the same way every time", () => {
+    const entries = [
+      { id: 'claude-opus-4-7', releaseDate: '2026-04-16' },
+      { id: 'claude-opus-4-6', releaseDate: '2026-02-05' },
+    ].map(model => ({ model, lab: 'anthropic' }));
+    const featured = { anthropic: [/^claude-opus-/g] };
+    const [lab] = groupByLab(entries, featured);
+    if (!lab) throw new Error('no lab');
+
+    expect(featuredEntries(lab, featured).map(entry => entry.model.id)).toEqual(['claude-opus-4-7']);
+    expect(featuredEntries(lab, featured).map(entry => entry.model.id)).toEqual(['claude-opus-4-7']);
+  });
 });
 
 describe('groupByLab', () => {

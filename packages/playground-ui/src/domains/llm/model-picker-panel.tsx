@@ -7,6 +7,7 @@ import {
   isModelAlias,
   labName,
   modelLab,
+  modelPath,
   providerMenuOrder,
 } from './model-picker-labs';
 import type { ModelPickerEntry, ModelPickerLab } from './model-picker-labs';
@@ -48,14 +49,16 @@ const isSameModel = (a: ModelPickerValue | undefined, provider: string, model: s
 const searchWords = (text: string) => text.toLowerCase().replace(/[-_./:~]/g, ' ');
 
 /** Entries whose lab or id hold every word of the query, an exact id first, then newest first. */
-function searchEntries(entries: ModelPickerEntry[], query: string) {
+function searchEntries(entries: ModelPickerEntry[], query: string, providerId: string) {
   const phrase = searchWords(query).split(' ').filter(Boolean);
   const exact = phrase.join(' ');
   const matches = entries.filter(entry => {
     const text = searchWords(`${labName(entry.lab)} ${entry.lab} ${entry.model.id}`);
     return phrase.every(word => text.includes(word));
   });
-  const isExact = (entry: ModelPickerEntry) => searchWords(entry.model.id).trim() === exact;
+  // The bare id or the path the row shows ("openai/gpt-5").
+  const isExact = (entry: ModelPickerEntry) =>
+    [entry.model.id, modelPath(providerId, entry.model.id)].some(id => searchWords(id).trim() === exact);
   return matches.toSorted((a, b) => Number(isExact(b)) - Number(isExact(a)) || byNewest(a, b));
 }
 
@@ -121,6 +124,11 @@ export function ModelPickerPanel({
   }
   const [query, setQuery] = useState('');
   const [showAll, setShowAll] = useState(false);
+  // The provider in view left the list while it's open: show one that's still there.
+  if (!providers.some(entry => entry.id === providerId) && menuProviders.length > 0) {
+    setProviderId(pickedProvider ?? menuProviders[0]?.id ?? '');
+    setShowAll(false);
+  }
   // Typing stays ahead of the list, which catches up with the latest query.
   const deferredQuery = useDeferredValue(query);
   const provider = providers.find(entry => entry.id === providerId);
@@ -145,7 +153,7 @@ export function ModelPickerPanel({
 
   let list: ReactNode;
   if (deferredQuery) {
-    const matches = searchEntries(entries, deferredQuery);
+    const matches = searchEntries(entries, deferredQuery, providerId);
     list = (
       <CommandGroup>
         {matches.slice(0, MAX_SEARCH_RESULTS).map(row)}
