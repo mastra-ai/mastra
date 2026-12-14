@@ -151,6 +151,29 @@ describe('ModelPicker', () => {
     ]);
   });
 
+  it('given a provider of one lab, lists all its models with no heading or "Show all", featured families first', () => {
+    const direct: ModelPickerProvider = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      models: [
+        { id: 'claude-3-5-sonnet', releaseDate: '2024-10-22' },
+        { id: 'claude-opus-4-1', releaseDate: '2025-08-05' },
+        { id: 'claude-sonnet-4-6', releaseDate: '2026-02-17' },
+        { id: 'claude-opus-4-7', releaseDate: '2026-04-16' },
+        { id: '~claude-opus-latest' },
+        ...Array.from({ length: 12 }, (_, index) => ({ id: `claude-legacy-${index}`, releaseDate: '2024-01-01' })),
+      ],
+    };
+    const list = openPicker([direct], { value: { provider: 'anthropic', model: 'claude-sonnet-4-6' } });
+
+    expect(groupHeadings(list)).toEqual([]);
+    expect(within(list).queryByRole('option', { name: /^Show all/ })).toBeNull();
+    const names = optionNames(list);
+    expect(names).toHaveLength(16);
+    expect(names.slice(0, 4)).toEqual(['Claude Opus 4.7', 'Claude Sonnet 4.6', 'Claude Opus 4.1', 'Claude 3.5 Sonnet']);
+    expect(names).not.toContain('Claude Opus Latest');
+  });
+
   it('shows the id each model is saved as, without the alias mark', () => {
     const list = openPicker([gateway]);
 

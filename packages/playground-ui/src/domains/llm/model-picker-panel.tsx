@@ -72,6 +72,12 @@ function splitFeatured(labs: ModelPickerLab[], featured: ModelPickerFeatured) {
   return { top, rest, topLabs: new Set(top.map(lab => lab.id)) };
 }
 
+/** One lab's models with its featured ones first, in their order. */
+function orderedByFeatured(lab: ModelPickerLab, featured: ModelPickerFeatured) {
+  const top = featuredEntries(lab, featured);
+  return [...top, ...lab.entries.filter(entry => !top.includes(entry))];
+}
+
 export interface ModelPickerPanelProps {
   providers: ModelPickerProvider[];
   value?: ModelPickerValue;
@@ -175,24 +181,29 @@ export function ModelPickerPanel({
         {lab.entries.map(row)}
       </CommandGroup>
     );
-    list = collapsible ? (
-      <>
-        {top.map(lab => group(lab))}
-        <CommandGroup>
-          <CommandItem value="action:show-all" aria-expanded={showAll} onSelect={() => setShowAll(!showAll)}>
-            <DisclosureChevron tone="muted" />
-            <span className="text-muted-foreground">
-              {showAll ? 'Show fewer' : `Show all ${entries.length} models`}
-            </span>
-          </CommandItem>
-        </CommandGroup>
-        {showAll
-          ? rest.map(lab => group(lab, topLabs.has(lab.id) ? `More from ${lab.name}` : lab.name, `rest:${lab.id}`))
-          : null}
-      </>
-    ) : (
-      labs.map(lab => group(lab))
-    );
+    const [onlyLab] = labs;
+    list =
+      labs.length === 1 && onlyLab ? (
+        // One lab (a direct provider): all its models, featured families first, then newest first.
+        <CommandGroup>{orderedByFeatured(onlyLab, featured).map(row)}</CommandGroup>
+      ) : collapsible ? (
+        <>
+          {top.map(lab => group(lab))}
+          <CommandGroup>
+            <CommandItem value="action:show-all" aria-expanded={showAll} onSelect={() => setShowAll(!showAll)}>
+              <DisclosureChevron tone="muted" />
+              <span className="text-muted-foreground">
+                {showAll ? 'Show fewer' : `Show all ${entries.length} models`}
+              </span>
+            </CommandItem>
+          </CommandGroup>
+          {showAll
+            ? rest.map(lab => group(lab, topLabs.has(lab.id) ? `More from ${lab.name}` : lab.name, `rest:${lab.id}`))
+            : null}
+        </>
+      ) : (
+        labs.map(lab => group(lab))
+      );
   }
 
   return (

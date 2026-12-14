@@ -463,17 +463,15 @@ describe('ModelPicker', () => {
     expect(screen.queryByRole('link', { name: 'Add an organization credential' })).not.toBeInTheDocument();
   });
 
-  it("lists the picked model's provider by lab, with no model-row Default badge", async () => {
+  it("lists one provider's models at a time, with no model-row Default badge", async () => {
     const user = userEvent.setup();
     renderPicker({ packs: everydayPack('anthropic/claude-sonnet-4-6') });
 
     await user.click(await screen.findByLabelText('Session model'));
 
     const list = await screen.findByRole('listbox');
-    expect(within(list).getByText('OpenAI')).toBeInTheDocument();
     expect(within(list).queryByRole('option', { name: /Claude Sonnet 4\.6/ })).not.toBeInTheDocument();
     await showProvider(user, 'Anthropic');
-    expect(within(list).getByText('Anthropic')).toBeInTheDocument();
     const defaultPackModel = screen.getByRole('option', { name: /Claude Sonnet 4\.6/ });
     expect(within(defaultPackModel).queryByText('Default')).not.toBeInTheDocument();
   });
