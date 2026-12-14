@@ -63,7 +63,7 @@ async function openProject() {
 
 async function openMemory() {
   const app = await openProject();
-  await press(app, keys.escape, '↑↓/1-7 section');
+  await press(app, keys.escape, '↑↓ move');
   await press(app, '5', 'Memory instances are listed project-wide');
   await press(app, '\r', /Memory · 3 instances/);
   return { app, memory: server!.memory };

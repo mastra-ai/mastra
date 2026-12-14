@@ -131,4 +131,16 @@ export class Agents extends Screen {
     if (consumed) this.env.invalidate();
     return consumed;
   }
+
+  click(row: number): boolean {
+    const consumed = this.#picker.click(row);
+    if (consumed) this.env.invalidate();
+    return consumed;
+  }
+
+  wheel(direction: 1 | -1): boolean {
+    const consumed = this.#picker.wheel(direction);
+    if (consumed) this.env.invalidate();
+    return consumed;
+  }
 }

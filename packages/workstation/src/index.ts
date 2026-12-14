@@ -7,6 +7,7 @@ import { isKey } from './components/keys.js';
 import type { ProjectList } from './components/rail.js';
 import type { Env } from './components/screen.js';
 import { block, fitLine, paint, withBackground } from './components/style.js';
+import { parseSgrMouse } from './mastracode/sgr.js';
 import { applyThemeMode } from './mastracode/theme.js';
 import { DirtyRegistry } from './navigation.js';
 import type { Shell } from './navigation.js';
@@ -56,6 +57,7 @@ export class Workstation implements Component {
   readonly #dirty = new DirtyRegistry();
   readonly #shell: Shell;
   #tooSmall = false;
+  #width = minimum.columns;
   #disposed = false;
 
   constructor(
@@ -182,6 +184,16 @@ export class Workstation implements Component {
   }
 
   handleInput(data: string): void {
+    const reports = data.match(/\x1b\[<\d+;\d+;\d+[Mm]/g);
+    if (reports) {
+      if (!this.#tooSmall && !this.#confirmation)
+        for (const report of reports) {
+          const event = parseSgrMouse(report);
+          if (event) this.#current?.workspace.mouse(event, this.#width, this.host.rows());
+        }
+      this.host.requestRender();
+      return;
+    }
     if (isKey(data, 'ctrl+q')) this.#shell.guard('q', 'quit', () => this.host.exit());
     else if (isKey(data, 'ctrl+p')) {
       if (!this.#confirmation) this.#current?.workspace.focusProjects();
@@ -202,6 +214,7 @@ export class Workstation implements Component {
   render(width: number): string[] {
     const theme = themes[this.#themeName];
     const rows = this.host.rows();
+    this.#width = width;
     this.#tooSmall = width < minimum.columns || rows < minimum.rows;
     let lines: string[];
     if (this.#tooSmall)
@@ -267,10 +280,11 @@ export async function launchWorkstation(options: WorkstationOptions): Promise<vo
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     throw new Error('Mastra Workstation needs an interactive terminal.');
   const terminal = new ProcessTerminal();
-  process.stdout.write('\x1b[?1049h');
+  // Alternate screen, then SGR mouse reporting for presses and the wheel (no motion events).
+  process.stdout.write('\x1b[?1049h\x1b[?1000h\x1b[?1006h');
   try {
     await startWorkstation(options, terminal).done;
   } finally {
-    process.stdout.write('\x1b[?1049l');
+    process.stdout.write('\x1b[?1006l\x1b[?1000l\x1b[?1049l');
   }
 }

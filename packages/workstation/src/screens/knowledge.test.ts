@@ -19,8 +19,13 @@ afterEach(async () => {
 });
 
 const frame = (app: TestApp) => stripVTControlCharacters(app.lastFrame() ?? '');
-/** The frame without layout, so text wrapped across lines can be matched. */
-const flat = (app: TestApp) => frame(app).replace(/[\s│]+/g, '');
+/** The content pane without layout; the rail is dropped so wrapped lines stay contiguous. */
+const flat = (app: TestApp) =>
+  frame(app)
+    .split('\n')
+    .map(line => line.slice(line.indexOf('│') + 1))
+    .join('')
+    .replace(/[\s│]+/g, '');
 const since = (app: TestApp, from: number) => app.frames.slice(from).map(stripVTControlCharacters).join('\n');
 
 async function see(app: TestApp, check: () => void) {
@@ -55,7 +60,7 @@ async function openKnowledge() {
   // Opens straight into the first project, with every project in the rail.
   await press(app, '', 'Managed agents');
   await see(app, () => expect(frame(app)).toContain('Support'));
-  await press(app, keys.escape, '↑↓/1-7 section');
+  await press(app, keys.escape, '↑↓ move');
   await press(app, '4', 'Knowledge instances are project-wide.');
   await press(app, '\r', 'kn-docs');
   return { app, knowledge: server.knowledge };
@@ -183,7 +188,7 @@ describe('Knowledge', () => {
 
     // The runs list polls too while a run is going; leaving Knowledge stops every poll.
     app.stdin.write('\x0b');
-    await press(app, 'Development', 'Development');
+    await press(app, 'Datasets', 'Datasets');
     await press(app, '\r', 'Datasets and experiments are project-wide.');
     cleared(polls());
     started.mockRestore();

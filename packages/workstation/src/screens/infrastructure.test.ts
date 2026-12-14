@@ -71,7 +71,7 @@ async function openInfrastructure(size?: { columns: number; rows: number }) {
   // Opens straight into the first project, with every project in the rail.
   await press(app, '', 'Managed agents');
   await see(app, () => expect(frame(app)).toContain('Support'));
-  await press(app, keys.escape, '↑↓/1-7 section');
+  await press(app, keys.escape, '↑↓ move');
   await press(app, '3', 'project-wide · 2 environments');
   await press(app, '\r', 'Variables');
   return { app, infrastructure: server.infrastructure };
@@ -227,7 +227,7 @@ describe('Infrastructure', () => {
     await category(app, 'Databases', '3 databases');
     await vi.waitFor(() => expect(reads()).toBeGreaterThanOrEqual(3));
 
-    await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, keys.escape, '↑↓ move');
     await press(app, '2', '│ Traces');
     const left = reads();
     await new Promise(resolve => setTimeout(resolve, 250));

@@ -74,7 +74,7 @@ async function openProject(options: Parameters<typeof startTestPlatform>[0] = {}
 
 /** Opens Traces from the rail and moves focus into the list. */
 async function openTraces(app: App, expected: string | RegExp = 'agent run: Support') {
-  await press(app, keys.escape, '↑↓/1-7 section');
+  await press(app, keys.escape, '↑↓ move');
   await press(app, '2', '│ Traces');
   await vi.waitFor(() => expect(frame(app)).toMatch(expected));
   await press(app, '\r', '↑↓ select · Enter open');
@@ -207,7 +207,7 @@ describe('Traces', () => {
   it('reads another project from its own region and never shows a late row from the project it left', async () => {
     const app = await openProject();
     const resume = server!.holdObservability();
-    await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, keys.escape, '↑↓ move');
     await press(app, '2', 'Loading traces…');
 
     await press(app, keys.ctrlP, 'Enter switch project');
@@ -215,7 +215,7 @@ describe('Traces', () => {
     await press(app, '\r', '▸ Second project');
     const switched = app.frames.length;
     resume();
-    await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, keys.escape, '↑↓ move');
     await press(app, '2', 'EU concierge');
     expect(frame(app)).toContain('eu region · all environments');
     expect(app.frames.slice(switched).some(item => item.includes('agent run: Support'))).toBe(false);
@@ -227,7 +227,7 @@ describe('Traces', () => {
   it('keeps refused, failed and unconfigured reads distinct from an empty result', async () => {
     const app = await openProject();
     server!.failObservability(projectId, 403);
-    await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, keys.escape, '↑↓ move');
     await press(app, '2', 'Access denied');
     await see(app, () => expect(frame(app)).toContain('List traces failed (403)'));
     expect(frame(app)).not.toContain('No traces recorded');
@@ -253,7 +253,7 @@ describe('Traces', () => {
     await press(app, keys.ctrlP, 'Enter switch project');
     app.stdin.write(keys.down);
     await press(app, '\r', '▸ Second project');
-    await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, keys.escape, '↑↓ move');
     await press(app, '2', 'Setup required');
     expect(frame(app)).toContain('No observability endpoint is configured for region "eu"');
     expect(frame(app)).toContain('MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS');

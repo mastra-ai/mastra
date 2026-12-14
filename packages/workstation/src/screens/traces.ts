@@ -176,6 +176,8 @@ export class Traces extends Screen {
   #tab = 0;
   #detailScroll = 0;
   #height = 1;
+  /** Where the last render put the visible trace or span rows, so clicks can land on them. */
+  #listLayout?: { kind: 'traces' | 'spans'; top: number; start: number; count: number; listWidth: number };
 
   #logsTrace?: string;
   #logPage = 0;
@@ -428,6 +430,33 @@ export class Traces extends Screen {
     return consumed;
   }
 
+  /** A click selects the trace or span under it; a second click on the selected trace opens it. */
+  click(row: number, col: number): boolean {
+    if (this.#editing) return false;
+    const layout = this.#listLayout;
+    if (!layout || col >= layout.listWidth) return false;
+    if (row < layout.top || row >= layout.top + layout.count) return false;
+    const index = layout.start + (row - layout.top);
+    if (layout.kind === 'spans') {
+      this.#spanCursor = index;
+      this.#detailScroll = 0;
+    } else if (index === this.#cursor) return this.handleKey('\r');
+    else this.#cursor = index;
+    this.changed();
+    return true;
+  }
+
+  /** The wheel moves the selection over lists and the span tree, and scrolls the span detail. */
+  wheel(direction: 1 | -1, _row: number, col: number): boolean {
+    if (this.#editing) return false;
+    if (this.#mode === 'trace' && (!this.#listLayout || col >= this.#listLayout.listWidth)) {
+      this.#detailScroll = Math.max(0, this.#detailScroll + direction * 3);
+      this.changed();
+      return true;
+    }
+    return this.handleKey(direction === 1 ? '\x1b[B' : '\x1b[A');
+  }
+
   #key(data: string): boolean {
     if (isKey(data, 'escape')) {
       if (this.#editing) {
@@ -530,6 +559,7 @@ export class Traces extends Screen {
     let body: string[];
     let status: string;
     let hints: string;
+    this.#listLayout = undefined;
     if (this.#mode === 'trace') {
       const tree = this.#tree();
       const total = this.#timeline?.spans.length ?? 0;
@@ -537,6 +567,21 @@ export class Traces extends Screen {
       status = `trace ${this.#traceId ?? ''} · ${total} span${total === 1 ? '' : 's'}${orphans}${linked?.traceId ? ' · linked conversation' : ''}`;
       hints = '↑↓ span · ←→ overview/input/output/attributes · PgUp/PgDn scroll · l logs · r refresh · Esc traces';
       const selected = this.#selected(tree);
+      if (this.#timeline && tree.length) {
+        // Mirrors traceView's geometry so a click lands on the span drawn under it.
+        const visibleRows = Math.max(1, bodyHeight - (this.#traceState ? 2 : 0));
+        const start = Math.max(
+          0,
+          Math.min(this.#spanCursor - Math.floor(visibleRows / 2), tree.length - visibleRows),
+        );
+        this.#listLayout = {
+          kind: 'spans',
+          top: 1 + (this.#traceState ? 2 : 0),
+          start,
+          count: Math.max(0, Math.min(visibleRows, tree.length - start)),
+          listWidth: Math.max(24, Math.min(48, Math.floor(width * 0.4))),
+        };
+      }
       body =
         this.#traceState && !this.#timeline
           ? stateView(theme, width, this.#traceState)
@@ -585,6 +630,20 @@ export class Traces extends Screen {
         ...editor,
         ...traceList(traces?.items ?? [], this.#listState, this.#cursor, bodyHeight - editor.length, width, theme),
       ];
+      const items = traces?.items ?? [];
+      if (items.length) {
+        // Mirrors traceList's geometry: an optional stale line, then the header, then the rows.
+        const stale = this.#listState && this.#listState.kind !== 'loading' ? 1 : 0;
+        const visibleRows = Math.max(1, bodyHeight - editor.length - 1 - (stale ? 2 : 0));
+        const start = Math.max(0, Math.min(this.#cursor - Math.floor(visibleRows / 2), items.length - visibleRows));
+        this.#listLayout = {
+          kind: 'traces',
+          top: 1 + editor.length + stale + 1,
+          start,
+          count: Math.max(0, Math.min(visibleRows, items.length - start)),
+          listWidth: width,
+        };
+      }
     }
     return [
       fitLine(paint(safeText(status), { color: theme.muted }), width),

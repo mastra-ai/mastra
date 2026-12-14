@@ -4,11 +4,50 @@ export const domains = [
   { id: 'infrastructure', label: 'Infrastructure' },
   { id: 'knowledge', label: 'Knowledge' },
   { id: 'memory', label: 'Memory' },
-  { id: 'connections', label: 'Connections' },
-  { id: 'development', label: 'Development' },
+  { id: 'connections', label: 'Connect' },
+  { id: 'development', label: 'Datasets' },
 ] as const;
 
 export type DomainId = (typeof domains)[number]['id'];
+
+/** An infrastructure category a rail entry preselects. */
+export type InfrastructureCategory =
+  | 'environments'
+  | 'deploys'
+  | 'databases'
+  | 'filesystems'
+  | 'sandboxes'
+  | 'browsers'
+  | 'memory'
+  | 'knowledge';
+
+/**
+ * The sidebar, grouped and named like the Platform app's project sidebar: Agents, then
+ * Observability, Evaluation and Infrastructure groups. Entries that share the Infrastructure
+ * section open it on their category.
+ */
+export interface RailEntry {
+  domain: DomainId;
+  label: string;
+  /** A muted group heading rendered above this entry. */
+  group?: string;
+  category?: InfrastructureCategory;
+}
+
+export const railEntries: readonly RailEntry[] = [
+  { domain: 'agents', label: 'Agents' },
+  { domain: 'traces', label: 'Traces', group: 'Observability' },
+  { domain: 'development', label: 'Datasets', group: 'Evaluation' },
+  { domain: 'infrastructure', label: 'Deploys', group: 'Infrastructure', category: 'deploys' },
+  { domain: 'memory', label: 'Memory' },
+  { domain: 'knowledge', label: 'Knowledge' },
+  { domain: 'connections', label: 'Connect' },
+  { domain: 'infrastructure', label: 'File systems', category: 'filesystems' },
+  { domain: 'infrastructure', label: 'Sandboxes', category: 'sandboxes' },
+  { domain: 'infrastructure', label: 'Browsers', category: 'browsers' },
+  { domain: 'infrastructure', label: 'Databases', category: 'databases' },
+  { domain: 'infrastructure', label: 'Environments', category: 'environments' },
+];
 
 export interface WorkspaceScope {
   environmentId?: string;

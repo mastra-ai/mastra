@@ -4,13 +4,14 @@ import type { ViewState } from './components/chrome.js';
 import { isKey } from './components/keys.js';
 import { Palette } from './components/palette.js';
 import type { PaletteItem } from './components/palette.js';
-import { rail, railWidth } from './components/rail.js';
-import type { ProjectList } from './components/rail.js';
+import { currentEntryIndex, rail, railWidth } from './components/rail.js';
+import type { ProjectList, RailTarget } from './components/rail.js';
 import { Screen } from './components/screen.js';
 import type { Env, View } from './components/screen.js';
 import { block, columns, fitLine, paint } from './components/style.js';
-import { domains, scopeLabel, scopeNote } from './navigation.js';
-import type { DomainId, MemoryLink, TraceLink, WorkspaceScope } from './navigation.js';
+import type { TerminalMouseEvent } from './mastracode/sgr.js';
+import { domains, railEntries, scopeLabel, scopeNote } from './navigation.js';
+import type { DomainId, InfrastructureCategory, MemoryLink, TraceLink, WorkspaceScope } from './navigation.js';
 import { Agents } from './projects.js';
 import { Connections } from './screens/connections.js';
 import { Development } from './screens/development.js';
@@ -27,8 +28,9 @@ const keyHelp = [
   ['Ctrl+K', 'Go to a section, environment, theme or help'],
   ['Tab', 'Next pane: chat → threads → navigation → content'],
   ['Esc', 'Cancel, close details, then return to navigation'],
-  ['↑↓ / 1-7', 'Move through projects and sections in the rail'],
-  ['Enter', 'Open the focused item'],
+  ['↑↓', 'Move through projects and sections in the rail'],
+  ['Enter', 'Open the highlighted item'],
+  ['Mouse', 'Click to select and open; the wheel moves lists and scrolls details'],
   ['Ctrl+A', 'Managed agents'],
   ['Ctrl+N', 'New conversation in the open agent'],
   ['Ctrl+R', 'Refresh the visible data'],
@@ -55,6 +57,10 @@ export class ProjectWorkspace extends Screen {
   #focus: Focus = 'content';
   #railPart: 'projects' | 'sections' = 'sections';
   #projectCursor = 0;
+  /** Index into `railEntries` the rail cursor sits on while the sections part has focus. */
+  #sectionCursor = 0;
+  /** What each rail row targets in the last render, so clicks can land on projects and sections. */
+  railTargets: (RailTarget | undefined)[] = [];
   /** Where focus was before Ctrl+P, restored when this project is left so returning lands there. */
   #focusBeforeProjects: Focus = 'content';
   #active = true;
@@ -208,7 +214,18 @@ export class ProjectWorkspace extends Screen {
     if (this.#connections) this.#connections.visible = shown('connections');
   }
 
-  #choose(next: DomainId, focusContent = true) {
+  /** The infrastructure category on screen, used to highlight the matching rail entry. */
+  #infraCategory(): InfrastructureCategory | undefined {
+    return this.#domain === 'infrastructure' ? this.#infrastructure?.category : undefined;
+  }
+
+  /** Opens the rail entry at `index`: its domain and, for infrastructure, its category. */
+  #chooseEntry(index: number) {
+    const entry = railEntries[index];
+    if (entry) this.#choose(entry.domain, true, entry.category);
+  }
+
+  #choose(next: DomainId, focusContent = true, category?: InfrastructureCategory) {
     this.#domain = next;
     this.#railPart = 'sections';
     if (next === 'traces' && !this.#traces) this.#traces = new Traces(this.env, this.project, this.#scope);
@@ -220,6 +237,8 @@ export class ProjectWorkspace extends Screen {
     if (next === 'knowledge' && !this.#knowledge) this.#knowledge = new Knowledge(this.env, this.project);
     if (next === 'memory' && !this.#memory) this.#memory = new Memory(this.env, this.project);
     if (next === 'connections' && !this.#connections) this.#connections = new Connections(this.env, this.project);
+    if (category && this.#infrastructure) this.#infrastructure.show(category);
+    this.#sectionCursor = Math.max(0, currentEntryIndex(next, this.#infraCategory()));
     this.#syncVisible();
     this.#overlay = undefined;
     this.#localNotice = '';
@@ -235,12 +254,20 @@ export class ProjectWorkspace extends Screen {
     };
     const state = this.#environmentState;
     return [
-      ...domains.map((item, index) => ({
-        id: `domain:${item.id}`,
-        label: item.label,
-        hint: `section ${index + 1}`,
-        run: () => this.#choose(item.id),
-      })),
+      ...(() => {
+        const entries: PaletteItem[] = [];
+        let group = 'section';
+        railEntries.forEach((item, index) => {
+          if (item.group) group = item.group;
+          entries.push({
+            id: `entry:${item.domain}${item.category ? `:${item.category}` : ''}`,
+            label: item.label,
+            hint: group.toLowerCase(),
+            run: () => this.#chooseEntry(index),
+          });
+        });
+        return entries;
+      })(),
       {
         id: 'scope:project',
         label: 'Project-wide',
@@ -328,6 +355,7 @@ export class ProjectWorkspace extends Screen {
       else if (this.#focus === 'content' && !this.#content()?.handleKey(data)) {
         this.#focus = 'rail';
         this.#railPart = 'sections';
+        this.#sectionCursor = Math.max(0, currentEntryIndex(this.#domain, this.#infraCategory()));
       } else if (this.#focus === 'rail' && this.#railPart === 'projects') this.#railPart = 'sections';
       this.changed();
       return true;
@@ -335,7 +363,10 @@ export class ProjectWorkspace extends Screen {
     if (isKey(data, 'tab')) {
       if (this.#overlay) return true;
       if (this.#focus === 'rail') this.#focus = 'content';
-      else if (!this.#content()?.handleKey(data)) this.#focus = 'rail';
+      else if (!this.#content()?.handleKey(data)) {
+        this.#focus = 'rail';
+        this.#sectionCursor = Math.max(0, currentEntryIndex(this.#domain, this.#infraCategory()));
+      }
       this.changed();
       return true;
     }
@@ -355,7 +386,6 @@ export class ProjectWorkspace extends Screen {
       return true;
     }
     const projects = this.handlers.projects().items;
-    const index = domains.findIndex(item => item.id === this.#domain);
     const number = Number(data);
     if (this.#railPart === 'projects') {
       this.#projectCursor = Math.min(this.#projectCursor, Math.max(0, projects.length - 1));
@@ -363,7 +393,10 @@ export class ProjectWorkspace extends Screen {
       // Past the last project the cursor moves onto the sections, without changing the section.
       else if (isKey(data, 'down'))
         if (this.#projectCursor < projects.length - 1) this.#projectCursor++;
-        else this.#railPart = 'sections';
+        else {
+          this.#railPart = 'sections';
+          this.#sectionCursor = 0;
+        }
       else if (isKey(data, 'enter')) {
         const target = projects[this.#projectCursor];
         if (!target || target.id === this.projectId) this.#railPart = 'sections';
@@ -375,13 +408,13 @@ export class ProjectWorkspace extends Screen {
       return true;
     }
     if (isKey(data, 'up'))
-      if (index === 0 && projects.length) {
+      if (this.#sectionCursor === 0 && projects.length) {
         this.#railPart = 'projects';
         this.#projectCursor = projects.length - 1;
-      } else this.#choose(domains[Math.max(0, index - 1)]!.id, false);
-    else if (isKey(data, 'down')) this.#choose(domains[Math.min(domains.length - 1, index + 1)]!.id, false);
+      } else this.#sectionCursor = Math.max(0, this.#sectionCursor - 1);
+    else if (isKey(data, 'down')) this.#sectionCursor = Math.min(railEntries.length - 1, this.#sectionCursor + 1);
     else if (/^[1-9]$/.test(data) && number <= domains.length) this.#choose(domains[number - 1]!.id, false);
-    else if (isKey(data, 'enter')) this.#focus = 'content';
+    else if (isKey(data, 'enter')) this.#chooseEntry(this.#sectionCursor);
     else if (data === '?') this.#overlay = 'help';
     else return false;
     this.changed();
@@ -391,9 +424,9 @@ export class ProjectWorkspace extends Screen {
   #hints(): string {
     if (this.#overlay) return 'Esc close';
     if (this.#focus === 'rail' && this.#railPart === 'projects')
-      return '↑↓ project · Enter switch project · 1-7 section · Tab content · Ctrl+K go to · Ctrl+Q quit';
+      return '↑↓ project · Enter switch project · Tab content · Ctrl+K go to · Ctrl+Q quit';
     if (this.#focus === 'rail')
-      return '↑↓/1-7 section · Enter open · Tab content · Ctrl+K go to · ? help · Ctrl+P projects · Ctrl+Q quit';
+      return '↑↓ move · Enter open · Tab content · Ctrl+K go to · ? help · Ctrl+P projects · Ctrl+Q quit';
     if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.configuring)
       return 'Esc back to chat · Ctrl+A agents · Ctrl+K go to · Ctrl+Q quit';
     if (this.#domain === 'agents' && this.#agentId)
@@ -403,6 +436,43 @@ export class ProjectWorkspace extends Screen {
     if (['traces', 'infrastructure', 'development', 'knowledge', 'memory', 'connections'].includes(this.#domain))
       return 'Esc back · Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit';
     return 'Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
+  }
+
+  /** Routes a mouse event using the last render's geometry. Rows and columns are 1-based. */
+  mouse(event: TerminalMouseEvent, width: number, height: number): void {
+    if (this.#overlay || this.env.shell.confirming) return;
+    const wheel = event.kind === 'wheelUp' ? -1 : event.kind === 'wheelDown' ? 1 : 0;
+    const press = event.kind === 'press' && event.button === 0;
+    if (!wheel && !press) return;
+    const row = event.row - 3;
+    if (row < 0 || row >= height - 3) return;
+    const sideWidth = railWidth(width);
+    if (event.col <= sideWidth) {
+      if (!press) return;
+      const target = this.railTargets[row];
+      if (!target) return;
+      if (target.kind === 'project') {
+        this.#focus = 'rail';
+        this.#railPart = 'projects';
+        this.#projectCursor = target.index;
+        const project = this.handlers.projects().items[target.index];
+        if (project && project.id !== this.projectId) this.handlers.onOpenProject(project.id);
+      } else this.#chooseEntry(target.index);
+      this.changed();
+      return;
+    }
+    const view = this.#content();
+    if (!view) return;
+    // The content pane sits after the rail and a space; its section starts under the 2-line title and a blank.
+    const localRow = row - 3;
+    const localCol = Math.max(0, event.col - sideWidth - 2);
+    if (wheel) {
+      if (view.wheel?.(wheel, localRow, localCol)) this.changed();
+      return;
+    }
+    this.#focus = 'content';
+    if (localRow >= 0) view.click?.(localRow, localCol);
+    this.changed();
   }
 
   render(width: number, height: number, focused: boolean): string[] {
@@ -448,20 +518,21 @@ export class ProjectWorkspace extends Screen {
         ...section,
       ];
     }
+    const railView = rail(theme, {
+      projects: this.handlers.projects(),
+      currentProject: this.projectId,
+      projectCursor: this.#projectCursor,
+      domain: this.#domain,
+      category: this.#infraCategory(),
+      sectionCursor: this.#sectionCursor,
+      focus: focused && this.#focus === 'rail' && !this.#overlay ? this.#railPart : undefined,
+      collapsed,
+      height: bodyHeight,
+    });
+    this.railTargets = railView.targets;
     const body = columns(
       [
-        {
-          lines: rail(theme, {
-            projects: this.handlers.projects(),
-            currentProject: this.projectId,
-            projectCursor: this.#projectCursor,
-            domain: this.#domain,
-            focus: focused && this.#focus === 'rail' && !this.#overlay ? this.#railPart : undefined,
-            collapsed,
-            height: bodyHeight,
-          }),
-          width: sideWidth,
-        },
+        { lines: railView.lines, width: sideWidth },
         { lines: block(content, bodyHeight).map(line => ` ${line}`), width: contentWidth },
       ],
       bodyHeight,

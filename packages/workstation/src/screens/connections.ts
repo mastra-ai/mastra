@@ -91,7 +91,7 @@ export class Connections extends BrowseScreen {
     private readonly project: MastraProject,
   ) {
     super(env, {
-      crumb: 'Connections',
+      crumb: 'Connect',
       noun: 'scopes',
       empty: 'No scopes.',
       widths: [24, 8],
@@ -283,7 +283,7 @@ export class Connections extends BrowseScreen {
 
   #providers(scope: Scope): Level {
     return {
-      crumb: 'Connect',
+      crumb: 'Connect account',
       noun: 'providers',
       empty: 'No providers can be connected here.',
       widths: [16, 8],

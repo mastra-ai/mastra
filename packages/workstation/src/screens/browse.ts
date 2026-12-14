@@ -4,8 +4,8 @@ import { isKey } from '../components/keys.js';
 import { Screen } from '../components/screen.js';
 import { block, columns, fitLine, paint, rule } from '../components/style.js';
 import type { TextField } from '../components/text-field.js';
-import { formatAgo, formatTime, formatWhen, wrapLines } from '../format.js';
-import { clean, itemList } from './infrastructure.js';
+import { formatAgo, wrapLines } from '../format.js';
+import { clean, itemList, listWindowStart } from './infrastructure.js';
 import type { Item } from './infrastructure.js';
 
 export interface BrowseRow extends Item {
@@ -95,6 +95,8 @@ export abstract class BrowseScreen extends Screen {
   #stack: LevelState[];
   #revealed?: string;
   #height = 24;
+  /** Where the last render put the visible list rows, so clicks can land on them. */
+  #listLayout?: { top: number; start: number; count: number; listWidth: number };
   /** A text prompt owned by the section, such as a search. */
   protected editor?: { label: string; field: TextField; help: string; action?: string };
   /** Replaces the body, for example while a link from a conversation is resolved. */
@@ -327,6 +329,30 @@ export abstract class BrowseScreen extends Screen {
     return item.applies ? item.applies(row) : true;
   }
 
+  /** A click selects the row under it; a second click on the selected row opens it, like Enter. */
+  click(row: number, col: number): boolean {
+    if (this.editor) return false;
+    const layout = this.#listLayout;
+    if (!layout || col >= layout.listWidth) return false;
+    if (row < layout.top || row >= layout.top + layout.count) return false;
+    const index = layout.start + (row - layout.top);
+    if (!this.#rows()[index]) return false;
+    if (index === this.#cursor()) this.#key('\r');
+    else this.#select(index);
+    this.changed();
+    return true;
+  }
+
+  /** The wheel moves the selection over the list, and scrolls over a document or the detail pane. */
+  wheel(direction: 1 | -1, _row: number, col: number): boolean {
+    if (this.editor) return false;
+    const current = this.#current();
+    if (this.#listLayout && col < this.#listLayout.listWidth) this.#select(this.#cursor() + direction);
+    else current.scroll = Math.max(0, current.scroll + direction * 3);
+    this.changed();
+    return true;
+  }
+
   #pageSize() {
     return Math.max(1, this.#height - 6);
   }
@@ -384,6 +410,7 @@ export abstract class BrowseScreen extends Screen {
     const bodyHeight = Math.max(1, height - header.length - notes.length - 2 - editor.length);
 
     let body: string[];
+    this.#listLayout = undefined;
     if (this.banner) body = stateView(theme, width, this.banner);
     else if (current.state && !(data?.rows?.length || data?.lines)) body = stateView(theme, width, current.state);
     else if (data?.lines) {
@@ -393,6 +420,14 @@ export abstract class BrowseScreen extends Screen {
     } else {
       const listWidth = Math.max(28, Math.min(56, Math.floor(width * 0.45)));
       const detailWidth = Math.max(1, width - listWidth - 3);
+      const hasHeader = Boolean(current.spec.header);
+      const start = listWindowStart(cursor, rows.length, bodyHeight, hasHeader);
+      this.#listLayout = {
+        top: header.length + notes.length + 1 + (hasHeader ? 1 : 0),
+        start,
+        count: Math.max(0, Math.min(Math.max(1, bodyHeight - (hasHeader ? 1 : 0)), rows.length - start)),
+        listWidth,
+      };
       body = columns(
         [
           {

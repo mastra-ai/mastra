@@ -21,6 +21,9 @@ export class Picker {
   state?: ViewState;
   #cursor = 0;
   readonly #field: TextField;
+  readonly #handlers: { onSelect: (choice: Choice) => void; onCommand: (value: string) => void };
+  /** Where the last render put the visible choices, so clicks can land on them. */
+  #layout?: { top: number; start: number; count: number };
 
   constructor(
     private readonly title: string,
@@ -28,6 +31,7 @@ export class Picker {
     handlers: { onSelect: (choice: Choice) => void; onCommand: (value: string) => void },
   ) {
     this.notice = notice;
+    this.#handlers = handlers;
     this.#field = new TextField({
       placeholder: 'Filter, or /help',
       onChange: () => (this.#cursor = 0),
@@ -73,6 +77,22 @@ export class Picker {
     return this.#field.handleKey(data);
   }
 
+  /** A click selects the choice under it; a second click on the selected one opens it. */
+  click(row: number): boolean {
+    const layout = this.#layout;
+    if (!layout || row < layout.top || row >= layout.top + layout.count) return false;
+    const index = layout.start + (row - layout.top);
+    const match = this.#matches()[index];
+    if (!match) return false;
+    if (index === this.#selected()) this.#handlers.onSelect(match);
+    else this.#cursor = index;
+    return true;
+  }
+
+  wheel(direction: 1 | -1): boolean {
+    return this.handleKey(direction === 1 ? '\x1b[B' : '\x1b[A');
+  }
+
   render(theme: Theme, width: number, height: number, active: boolean): string[] {
     const matches = this.#matches();
     const selected = this.#selected();
@@ -83,6 +103,7 @@ export class Picker {
     if (this.state && !(this.state.kind === 'loading' && this.items.length > 0))
       body.push(...stateView(theme, width, this.state));
     const nameWidth = Math.min(28, Math.max(12, ...matches.map(item => item.name.length)));
+    this.#layout = { top: 3 + body.length, start, count: Math.max(0, Math.min(visibleCount, matches.length - start)) };
     if (this.items.length > 0)
       matches.slice(start, start + visibleCount).forEach((item, index) => {
         const isSelected = start + index === selected;

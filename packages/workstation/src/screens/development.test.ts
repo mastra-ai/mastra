@@ -70,7 +70,7 @@ async function openDevelopment(
   // Opens straight into the first project, with every project in the rail.
   await press(app, '', 'Managed agents');
   await see(app, () => expect(frame(app)).toContain('Support'));
-  await press(app, keys.escape, '↑↓/1-7 section');
+  await press(app, keys.escape, '↑↓ move');
   await press(app, '7', loaded);
   await press(app, '\r', 'Esc navigation');
   return { app, server, datasets: server.platform.getProject(projectId).datasets };
@@ -126,7 +126,7 @@ describe('Development', () => {
 
     await press(app, keys.escape, '2 experiments');
     await press(app, keys.escape, /datasets · 2 datasets/);
-    await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, keys.escape, '↑↓ move');
 
     for (const secret of ['sk-live-should-never-render', 'pwned']) expect(since(app, start)).not.toContain(secret);
     expect(

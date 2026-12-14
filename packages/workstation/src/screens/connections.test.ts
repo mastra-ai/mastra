@@ -62,9 +62,9 @@ async function openConnections(platform?: 'project-token') {
   apps.push(app);
   // Opens straight into the first project, with every project in the rail.
   await press(app, '', 'Managed agents');
-  await press(app, keys.escape, '↑↓/1-7 section');
+  await press(app, keys.escape, '↑↓ move');
   await press(app, '6', 'Project, personal and agent-owned');
-  await press(app, '\r', /Connections · 4 scopes/);
+  await press(app, '\r', /Connect · 4 scopes/);
   server.connections.clearRequests();
   return { app, connections: server.connections };
 }
@@ -91,18 +91,18 @@ describe('Connections', () => {
     await select(app, 'Acme Slack');
     expect(frame(app)).toContain('Sign in again with c');
 
-    await press(app, keys.escape, /Connections · 4 scopes/);
+    await press(app, keys.escape, /Connect · 4 scopes/);
     await openScope(app, 'Me', /Me · 1 account\b/);
     expect(list(app).join('\n')).toMatch(/me@acme\.test\s+gmail\s+active/);
     expect(list(app).join('\n')).not.toMatch(/Acme Linear|other@acme|support-bot/);
 
-    await press(app, keys.escape, /Connections · 4 scopes/);
+    await press(app, keys.escape, /Connect · 4 scopes/);
     await openScope(app, 'Agent · Support', /Agent · Support · 1 account/);
     expect(list(app).join('\n')).toMatch(/support-bot\s+github\s+active/);
     expect(list(app).join('\n')).not.toMatch(/publisher-bot|me@acme|Acme Linear/);
     expect(frame(app)).toContain('Project connections it uses are attached in its configuration');
 
-    await press(app, keys.escape, /Connections · 4 scopes/);
+    await press(app, keys.escape, /Connect · 4 scopes/);
     await openScope(app, 'Agent · Publisher', /Agent · Publisher · 1 account/);
     expect(list(app).join('\n')).toMatch(/publisher-bot\s+slack\s+active/);
     expect(list(app).join('\n')).not.toMatch(/support-bot/);
@@ -119,7 +119,7 @@ describe('Connections', () => {
     const { app, connections } = await openConnections();
     await openScope(app, 'Agent · Support', /Agent · Support · 1 account/);
     await select(app, '\\+ Connect account');
-    await press(app, '\r', /Connect · \d+ providers/);
+    await press(app, '\r', /Connect account · \d+ providers/);
     await select(app, 'Linear');
 
     const release = connections.holdSessions();
@@ -144,13 +144,13 @@ describe('Connections', () => {
 
     connections.complete(id, 'support-linear');
     await press(app, 'r', 'Connected. Esc goes back to the accounts.');
-    await press(app, keys.escape, /Connect · \d+ providers/);
+    await press(app, keys.escape, /Connect account · \d+ providers/);
     await press(app, keys.escape, /Agent · Support · 2 accounts/);
     expect(list(app).join('\n')).toMatch(/support-linear\s+linear\s+active/);
     expect(connections.rows.get(id)?.resourceId).toBe('agent:support');
 
     // The other agent's accounts are untouched by Support's new one.
-    await press(app, keys.escape, /Connections · 4 scopes/);
+    await press(app, keys.escape, /Connect · 4 scopes/);
     await openScope(app, 'Agent · Publisher', /Agent · Publisher · 1 account/);
     expect(list(app).join('\n')).not.toContain('support-linear');
   });
@@ -222,11 +222,11 @@ describe('Connections', () => {
     await openScope(app, 'Me', /Me/);
     await see(app, () => expect(frame(app)).toContain('needs a signed-in Platform user'));
     expect(frame(app)).not.toContain('me@acme.test');
-    await press(app, keys.escape, /Connections · 4 scopes/);
+    await press(app, keys.escape, /Connect · 4 scopes/);
     await openScope(app, 'Agent · Support', /Agent · Support/);
     await see(app, () => expect(frame(app)).toContain('needs a signed-in Platform user'));
     expect(frame(app)).not.toContain('support-bot');
-    await press(app, keys.escape, /Connections · 4 scopes/);
+    await press(app, keys.escape, /Connect · 4 scopes/);
     await openScope(app, 'Project', /Project · 2 accounts/);
     // The bridge refused before any account was listed for a user or an agent.
     expect(

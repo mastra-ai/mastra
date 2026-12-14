@@ -17,6 +17,10 @@ export interface View {
   render(width: number, height: number, focused: boolean): string[];
   /** Returns true when the key was consumed; unconsumed Escape and Tab let the parent backtrack. */
   handleKey(data: string): boolean;
+  /** A left click at a 0-based row/column of the view's last render. True when it landed on something. */
+  click?(row: number, col: number): boolean;
+  /** The mouse wheel turned over the view's last render: -1 up, 1 down. */
+  wheel?(direction: 1 | -1, row: number, col: number): boolean;
   dispose(): void;
 }
 

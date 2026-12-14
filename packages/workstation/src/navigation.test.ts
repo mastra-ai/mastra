@@ -9,6 +9,7 @@ const keys = {
   escape: '\x1b',
   tab: '\t',
   down: '\x1b[B',
+  right: '\x1b[C',
   backspace: '\x7f',
   ctrlA: '\x01',
   ctrlK: '\x0b',
@@ -65,10 +66,21 @@ function resize(app: App, columns: number, rows: number) {
   app.resize(columns, rows);
 }
 
+// SGR mouse reports, as a terminal sends them: `\x1b[<code;col;rowM` presses, `m` releases.
+const sgr = (code: number, col: number, row: number, release = false) =>
+  `\x1b[<${code};${col};${row}${release ? 'm' : 'M'}`;
+const click = (app: App, row: number, col: number) => app.stdin.write(sgr(0, col, row) + sgr(0, col, row, true));
+const wheelDown = (app: App, row: number, col: number) => app.stdin.write(sgr(65, col, row));
+/** 1-based terminal row of the first line containing `text`, optionally only within the rail's columns. */
+const rowOf = (app: App, text: string, railOnly = false) =>
+  frame(app)
+    .split('\n')
+    .findIndex(line => (railOnly ? line.slice(0, 22) : line).includes(text)) + 1;
+
 describe('Project workspace navigation', () => {
   it('reaches every section from the rail without opening an agent and labels the environment scope', async () => {
     const { app } = await openProject();
-    await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, keys.escape, '↑↓ move');
     await press(app, '2', '│ Traces');
     await vi.waitFor(() => expect(frame(app)).toContain('agent run: Support'));
     expect(frame(app)).toContain('us region · all environments');
@@ -80,14 +92,18 @@ describe('Project workspace navigation', () => {
     await press(app, '5', '│ Memory');
     await vi.waitFor(() => expect(frame(app)).toMatch(/Memory · \d+ instances/));
     expect(frame(app)).toContain('Memory instances are listed project-wide with their environment.');
-    await press(app, '6', '│ Connections');
-    await vi.waitFor(() => expect(frame(app)).toMatch(/Connections · 4 scopes/));
+    await press(app, '6', '│ Connect');
+    await vi.waitFor(() => expect(frame(app)).toMatch(/Connect · 4 scopes/));
     expect(frame(app)).toContain('Project, personal and agent-owned; environments do not filter them.');
-    await press(app, '7', '│ Development');
+    await press(app, '7', '│ Datasets');
     await vi.waitFor(() => expect(frame(app)).toMatch(/datasets · \d+ datasets/));
     expect(frame(app)).toContain('Datasets and experiments are project-wide.');
     await press(app, '2', 'All project traces, including managed agents.');
-    await press(app, keys.down, 'Project resources; choose an environment for environment resources.');
+    // The rail cursor browses without opening; Enter opens the entry, Deploys landing on its category.
+    await press(app, keys.escape, '↑↓ move');
+    app.stdin.write(keys.down);
+    app.stdin.write(keys.down);
+    await press(app, '\r', 'Project resources; choose an environment for environment resources.');
     expect(frame(app)).toContain('Project-wide');
 
     await jump(app, 'staging', 'Environment: staging');
@@ -100,6 +116,23 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).not.toContain('Threads');
   });
 
+  it('opens infrastructure categories from their own sidebar entries and highlights the one on screen', async () => {
+    const { app } = await openProject();
+    // The rail groups sections like the Platform sidebar, without numbering them.
+    for (const heading of ['Observability', 'Evaluation', 'Infrastructure']) {
+      expect(frame(app)).toContain(heading);
+    }
+    expect(frame(app)).not.toContain('1 Agents');
+    await press(app, keys.escape, '↑↓ move');
+    for (let step = 0; step < 10; step++) app.stdin.write(keys.down);
+    await press(app, '\r', /3 databases/);
+    // The category arrows inside the section move the rail highlight with them.
+    await press(app, keys.right, /file systems/i);
+    await press(app, keys.escape, '↑↓ move');
+    expect(frame(app)).toContain('▸ File systems');
+    expect(frame(app)).not.toContain('▸ Databases');
+  });
+
   it('keeps shortcuts out of the draft and preserves it across sections until leaving is confirmed', async () => {
     const { app } = await openProject();
     await openSupport(app);
@@ -109,7 +142,7 @@ describe('Project workspace navigation', () => {
     await press(app, keys.escape, 'Enter send');
     expect(frame(app)).toMatch(/half-written\s/);
 
-    await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, keys.escape, '↑↓ move');
     await press(app, '2', '│ Traces');
     expect(frame(app)).not.toContain('half-written');
     await press(app, '1', 'half-written');
@@ -130,7 +163,7 @@ describe('Project workspace navigation', () => {
     // Switching projects keeps this one as it is, so Ctrl+P needs no confirmation.
     await press(app, keys.ctrlP, 'Enter switch project');
     expect(frame(app)).not.toContain('will be discarded');
-    await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, keys.escape, '↑↓ move');
     await press(app, '\r', 'Enter send');
     expect(frame(app)).toContain('Local project');
     expect(frame(app)).toMatch(/half-written\s/);
@@ -157,7 +190,7 @@ describe('Project workspace navigation', () => {
     app.stdin.write('zz');
     await press(app, keys.down, /▸ (?!\+ New conversation)/);
     expect(frame(app)).not.toContain('zz');
-    await press(app, keys.tab, '↑↓/1-7 section');
+    await press(app, keys.tab, '↑↓ move');
     await press(app, keys.tab, 'Enter send');
     await press(app, 'q1', 'q1');
     app.stdin.write(keys.backspace);
@@ -169,7 +202,7 @@ describe('Project workspace navigation', () => {
     await press(app, '\r', '/approve toolCallId');
     await press(app, keys.escape, 'Start a conversation');
     expect(frame(app)).toContain('Enter send');
-    await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, keys.escape, '↑↓ move');
   });
 
   it('ignores a delayed environment response from the project it left', async () => {
@@ -190,6 +223,38 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).not.toContain('Support');
   });
 
+  it('navigates with the mouse: wheel and clicks over lists, rail entries, tabs and projects', async () => {
+    const { app } = await openProject();
+    // The wheel moves the agent selection; a click on the selected row opens it.
+    wheelDown(app, 10, 40);
+    await vi.waitFor(() => expect(frame(app)).toContain('▸ Publisher'));
+    click(app, rowOf(app, '▸ Publisher'), 30);
+    await vi.waitFor(() => expect(frame(app)).toContain('Enter send'));
+
+    // A click on a rail entry opens its section, straight from the conversation.
+    click(app, rowOf(app, 'Traces', true), 4);
+    await vi.waitFor(() => expect(frame(app)).toContain('workflow run: nightly-sync'));
+    // A first click selects a trace; a second click on it opens the trace.
+    click(app, rowOf(app, 'workflow run: nightly-sync'), 40);
+    await vi.waitFor(() => expect(app.isBold('workflow run: nightly-sync')).toBe(true));
+    expect(frame(app)).not.toContain('step: write-batch');
+    click(app, rowOf(app, 'workflow run: nightly-sync'), 40);
+    await vi.waitFor(() => expect(frame(app)).toContain('step: write-batch'));
+    // A click on a span in the tree selects it.
+    click(app, rowOf(app, 'step: write-batch'), 26);
+    await vi.waitFor(() => expect(app.isBold('step: write-batch')).toBe(true));
+
+    // Infrastructure categories open from their rail entries; the compact tab line pages categories.
+    click(app, rowOf(app, 'Databases', true), 4);
+    await vi.waitFor(() => expect(frame(app)).toContain('3 databases'));
+    click(app, rowOf(app, '‹'), 40);
+    await vi.waitFor(() => expect(frame(app)).toContain('‹ Files 4/8 ›'));
+
+    // A click on another project in the rail switches to it.
+    click(app, rowOf(app, 'Second project', true), 4);
+    await vi.waitFor(() => expect(frame(app)).toContain('Managed agents are not set up (none)'));
+  });
+
   it('lists every project in the rail and finds each project as it was left', async () => {
     const { app } = await openProject();
     const lines = frame(app).split('\n');
@@ -198,7 +263,7 @@ describe('Project workspace navigation', () => {
       lines.findIndex(line => line.includes('Second project')),
     );
     expect(lines.findIndex(line => line.includes('Second project'))).toBeLessThan(
-      lines.findIndex(line => line.includes('1 Agents')),
+      lines.findIndex(line => line.includes('▸ Agents')),
     );
     await openSupport(app);
     await press(app, 'keep me', 'keep me');
@@ -270,10 +335,11 @@ describe('Project workspace navigation', () => {
     resize(app, 120, 40);
     await openSupport(app);
     await press(app, 'keep me', 'keep me');
-    expect(frame(app)).toContain('1 Agents');
+    expect(frame(app)).toContain('▸ Agents');
+    expect(frame(app)).toContain('Observability');
     resize(app, 90, 30);
-    await vi.waitFor(() => expect(frame(app)).toMatch(/1A\s/));
-    expect(frame(app)).not.toContain('1 Agents');
+    await vi.waitFor(() => expect(frame(app)).toMatch(/Ag\s/));
+    expect(frame(app)).not.toContain('▸ Agents');
     resize(app, 60, 16);
     await vi.waitFor(() => expect(frame(app)).toContain('Resize to at least 70×18 (now 60×16)'));
     expect(frame(app)).not.toContain('keep me');
@@ -289,8 +355,8 @@ describe('Project workspace navigation', () => {
     await openSupport(app);
     await press(app, 'wait-for-release', 'wait-for-release');
     await press(app, '\r', '● Running');
-    await press(app, keys.escape, '↑↓/1-7 section');
-    await press(app, '6', '│ Connections');
+    await press(app, keys.escape, '↑↓ move');
+    await press(app, '6', '│ Connect');
     server!.release();
     const agent = await server!.platform.getProject(projectId).getAgent('support');
     await vi.waitFor(async () => {

@@ -166,6 +166,10 @@ export class Infrastructure extends Screen {
   #files?: FilesState;
   #detailScroll = 0;
   #height = 1;
+  /** Where the last render put the visible list rows, so clicks can land on them. */
+  #listLayout?: { top: number; start: number; count: number; listWidth: number };
+  /** Whether the last render showed the compact `‹ Label i/n ›` tab line instead of every label. */
+  #tabsCompact = false;
 
   constructor(
     env: Env,
@@ -186,6 +190,20 @@ export class Infrastructure extends Screen {
   set scope(scope: WorkspaceScope) {
     if (scope.environmentId !== this.#scope.environmentId) this.#closeAttached();
     this.#scope = scope;
+    this.changed();
+  }
+
+  /** The category on screen, so the rail can highlight the matching sidebar entry. */
+  get category(): CategoryId {
+    return this.#category;
+  }
+
+  /** Opens a category directly, as the sidebar entries and clicks on the tab line do. */
+  show(category: CategoryId) {
+    if (category === this.#category) return;
+    this.#category = category;
+    this.#closeAttached();
+    this.#detailScroll = 0;
     this.changed();
   }
 
@@ -570,9 +588,55 @@ export class Infrastructure extends Screen {
     return Math.max(1, this.#height - 6);
   }
 
+  /** A click on the tab line opens that category; on a row it selects, and again it opens, like Enter. */
+  click(row: number, col: number): boolean {
+    const layout = this.#listLayout;
+    if (!layout) return false;
+    if (row === 0) {
+      if (this.#tabsCompact) {
+        // The compact tab line is `‹ Label i/n ›`: its left edge goes back, the rest goes forward.
+        const index = categories.findIndex(item => item.id === this.#category);
+        const step = col < 2 ? -1 : 1;
+        this.show(categories[(index + step + categories.length) % categories.length]!.id);
+        this.changed();
+        return true;
+      }
+      let position = 0;
+      for (const category of categories) {
+        position += category.label.length + 2;
+        if (col < position) {
+          this.show(category.id);
+          this.changed();
+          return true;
+        }
+      }
+      return false;
+    }
+    if (col >= layout.listWidth) return false;
+    if (row < layout.top || row >= layout.top + layout.count) return false;
+    const index = layout.start + (row - layout.top);
+    if (!this.#items()[index]) return false;
+    if (index === this.#cursor()) this.handleKey('\r');
+    else {
+      this.#select(index);
+      this.changed();
+    }
+    return true;
+  }
+
+  /** The wheel moves the selection over the list and scrolls over the detail pane. */
+  wheel(direction: 1 | -1, _row: number, col: number): boolean {
+    if (this.#files) return false;
+    if (this.#listLayout && col < this.#listLayout.listWidth) this.#select(this.#cursor() + direction);
+    else this.#detailScroll = Math.max(0, this.#detailScroll + direction * 3);
+    this.changed();
+    return true;
+  }
+
   render(width: number, height: number, _focused: boolean): string[] {
     const { theme } = this.env;
     this.#height = height;
+    this.#listLayout = undefined;
     if (this.#files) return block(this.#renderFiles(width, height), height);
     const definition = this.#definition();
     const key = this.#key();
@@ -582,6 +646,7 @@ export class Infrastructure extends Screen {
     const environment = this.#scope.environmentName ?? this.#scope.environmentId;
 
     const tabs = tabLine(theme, width, this.#category, this.#listings, this.#scope.environmentId);
+    this.#tabsCompact = categories.map(item => item.label).join('  ').length + 2 > width;
     const scopeText = definition.environment
       ? environment
         ? `environment ${clean(environment)}`
@@ -618,6 +683,14 @@ export class Infrastructure extends Screen {
     } else {
       const listWidth = Math.max(28, Math.min(56, Math.floor(width * 0.45)));
       const detailWidth = Math.max(1, width - listWidth - 3);
+      const hasHeader = Boolean(definition.header);
+      const start = listWindowStart(cursor, items.length, bodyHeight, hasHeader);
+      this.#listLayout = {
+        top: 3 + stale.length + (hasHeader ? 1 : 0),
+        start,
+        count: Math.max(0, Math.min(Math.max(1, bodyHeight - (hasHeader ? 1 : 0)), items.length - start)),
+        listWidth,
+      };
       const list = itemList(theme, items, cursor, definition.columns, listWidth, bodyHeight, definition.header);
       const detail = this.#detail(items[cursor], detailWidth, bodyHeight);
       body = columns(
@@ -789,6 +862,12 @@ function tabLine(
   );
 }
 
+/** First row shown by `itemList`, keeping the cursor centered: clicks use it to find the clicked row. */
+export function listWindowStart(cursor: number, count: number, height: number, header: boolean): number {
+  const listHeight = Math.max(1, height - (header ? 1 : 0));
+  return Math.max(0, Math.min(cursor - Math.floor(listHeight / 2), count - listHeight));
+}
+
 export function itemList(
   theme: Theme,
   items: Item[],
@@ -807,7 +886,7 @@ export function itemList(
       ]
     : [];
   const listHeight = Math.max(1, height - head.length);
-  const start = Math.max(0, Math.min(cursor - Math.floor(listHeight / 2), items.length - listHeight));
+  const start = listWindowStart(cursor, items.length, height, Boolean(header));
   const rows = items.slice(start, start + listHeight).map((item, index) => {
     const isCursor = start + index === cursor;
     const background = isCursor ? theme.selectedBackground : undefined;
