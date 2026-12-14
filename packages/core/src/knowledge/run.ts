@@ -22,6 +22,7 @@ import {
 } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { knowledgePageRefs } from './page-refs';
+import { canReadKnowledgePage, hasPageRecords } from './page-visibility';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 
 /** What tools receive as their second argument. */
@@ -131,7 +132,12 @@ export class KnowledgeRun {
       throw new Error('Insufficient access to this page type.');
   }
   async canReadPage(page: KnowledgePage) {
-    return !page.type || !!(await this.runtime.pageRoleOn(this.principals, await this.scopeOf(page), page));
+    return canReadKnowledgePage(this, page);
+  }
+
+  #records?: Promise<boolean>;
+  hasPageRecords() {
+    return (this.#records ??= hasPageRecords(this));
   }
   /** Throws unless the run holds at least `min` on `scope`. */
   async require(scope: KnowledgePage, min: KnowledgeRole, action: string): Promise<void> {
@@ -288,7 +294,7 @@ export class KnowledgeRun {
     try {
       return await this.page(ref);
     } catch (error) {
-      if (!(error instanceof KnowledgeNotFoundError)) throw error;
+      if (!(error instanceof KnowledgeNotFoundError) || (await this.hasPageRecords())) throw error;
       const hash = ref.indexOf('#');
       const parsed = hash > 0 ? parseKnowledgePageRef(ref) : null;
       const last = parsed ? parsed.path[parsed.path.length - 1]! : ref;

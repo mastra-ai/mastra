@@ -1,0 +1,73 @@
+import { describe, expect, it, vi } from 'vitest';
+import { InMemoryStore } from '../../storage/mock';
+import { knowledgeMemoryScopes } from '../declarations';
+import { Knowledge } from '../index';
+import { agentRunContext } from './agent-run-context';
+
+async function setup() {
+  const scope = 'resource:lab';
+  const kb = new Knowledge({
+    storage: new InMemoryStore(),
+    tools: true,
+    scopes: { ...knowledgeMemoryScopes(), 'resource:$resourceId': { access: [{ principal: 'self', role: 'editor' }] } },
+    propertySchemas: { records: { types: { secret: { label: 'Private', sensitive: true } } } },
+  });
+  const { page: parent } = await kb.upsertPage({
+    scope,
+    path: 'private',
+    name: 'Private',
+    schema: 'records',
+    type: 'secret',
+  });
+  const { page: child } = await kb.upsertPage({ scope, path: 'private/child', name: 'Hidden', body: 'internal' });
+  const { page: visible } = await kb.upsertPage({ scope, path: 'other', name: 'Other', body: 'public' });
+  const store = await kb.getStorage();
+  const tools = kb.createTools();
+  const context = agentRunContext('sam', [scope]);
+  const call = (name: string, input: object) => tools[name]!.execute!(input as never, context as never);
+  const read = (page: string) => call('knowledge_read', { page });
+  return { parent, child, visible, store, read, call, scope, kb };
+}
+
+describe('same-scope visibility ceiling', () => {
+  it('treats a hidden branch like missing references, including untyped descendants', async () => {
+    const { parent, child, visible, scope, read, store } = await setup();
+    for (const ref of [parent.id, child.id, 'Hidden', scope + '#private/child', 'missing'])
+      await expect(read(ref)).rejects.toThrow(`Knowledge page "${ref}" not found.`);
+    await expect(read(visible.id)).resolves.toMatchObject({ page: { body: 'public' } });
+    expect(await store.getPage({ id: child.id, read: 'all' })).toEqual(child);
+  });
+  it('does not edit a hidden child or create beneath it', async () => {
+    const { child, call, scope, store } = await setup();
+    for (const args of [
+      { page: child.id, body: 'changed' },
+      { scope, parent: child.id, name: 'New' },
+    ])
+      await expect(call('knowledge_page', { op: 'write', ...args })).rejects.toThrow(/not found/);
+    expect(await store.getPage({ id: child.id, read: 'all' })).toEqual(child);
+    expect(await store.countChildPages({ parentIds: [child.id], read: 'all' })).toEqual({ [child.id]: 0 });
+  });
+  it('fails closed for broken, deleted, cyclic and cross-scope parent chains', async () => {
+    const { visible, read, store } = await setup();
+    const home = (await store.getPage({ id: visible.scopeId, read: 'all' }))!;
+    const parents = vi.spyOn(store, 'getPageParents');
+    for (const rows of [
+      [],
+      [{ ...home, deletedAt: new Date() }],
+      [visible, visible, home],
+      [{ ...home, id: 'different' }],
+    ]) {
+      parents.mockResolvedValue(rows);
+      await expect(read(visible.id)).rejects.toThrow(/not found/);
+    }
+    parents.mockResolvedValue([{ ...home, parentId: 'outside' }]);
+    await expect(read(visible.id)).resolves.toMatchObject({ page: { body: 'public' } });
+  });
+  it('withholds secondary projections on typed trees', async () => {
+    const { scope, call, kb, read } = await setup();
+    await expect(call('knowledge_search', { query: 'Hidden' })).rejects.toThrow(/typed page projections/);
+    await expect(call('knowledge_list', {})).rejects.toThrow(/typed page projections/);
+    expect(JSON.stringify(await read(scope))).not.toContain('Private');
+    expect(await kb.getPinnedContext({ principals: [scope] })).toEqual([]);
+  });
+});

@@ -170,6 +170,10 @@ function limitOf(limit: number | undefined): number {
   return Math.min(Math.max(limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
 }
 
+async function requireProjection(run: KnowledgeRun) {
+  if (await run.hasPageRecords()) throw new KnowledgeUnsupportedCapabilityError('typed page projections');
+}
+
 /** A read run creates no scope pages; a write run materializes (and late-links) the scopes it holds. */
 async function start(host: KnowledgePageToolHost, context: unknown, write = false): Promise<KnowledgeRun> {
   return KnowledgeRun.start(host.runtime, await host.getStorage(), context as KnowledgeRunContext | undefined, {
@@ -840,6 +844,7 @@ function searchTool(host: KnowledgePageToolHost) {
       const since = sequenceTime('knowledge_search', 'since', sinceInput);
       const until = sequenceTime('knowledge_search', 'until', untilInput);
       const run = await start(host, context);
+      await requireProjection(run);
       const scopeIds = scope ? (await readableScopes(run, scope)).map(page => page.id) : undefined;
       const max = limitOf(limit);
       const itemsOnly = !!(inRef || since || until || types || untyped);
@@ -1338,6 +1343,9 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
         };
       }
 
+      const directOnly = await run.hasPageRecords();
+      if (directOnly && (sequenceArgs || linksCursor || wantNotes || wantMentions || ITEM_REF.test(ref)))
+        await requireProjection(run);
       const itemRef = ITEM_REF.exec(ref);
       if (itemRef && run.storage.sequences && !sequenceArgs) {
         const sequencePage = await run.page(itemRef[1]!).catch(error => {
@@ -1382,7 +1390,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
           ...((await itemsLinking(run, page.id, end)) ?? { linkedFromItems: [] }),
         };
       }
-      const sequence = await sequenceOf(run, page);
+      const sequence = directOnly ? null : await sequenceOf(run, page);
       const readItems = (args: NonNullable<typeof sequenceArgs>, items: number) =>
         run.storage.sequences!.listItems({
           sequenceId: page.id,
@@ -1417,7 +1425,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       }
       // A part of the body (outline, section, matches, or a later window) comes alone: the notes,
       // children and mentions came with the first read and would only repeat.
-      if (outline || section || match || from) {
+      if (directOnly || outline || section || match || from) {
         const more: string[] = [];
         const view = bodyView(page.body ?? '', {
           outline,
@@ -1857,6 +1865,7 @@ function listTool(host: KnowledgePageToolHost) {
         cursor = match[4] || undefined;
       }
       const run = await start(host, context);
+      await requireProjection(run);
       const origin = from ? await run.pageOrCloseMatches(from) : undefined;
       const { originRef, entries, nextCursor, truncated } = await listKnowledgeTree(run, {
         origin,
@@ -2133,6 +2142,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         args.occurredAt === null ? null : sequenceTime('knowledge_page', 'occurredAt', args.occurredAt);
       const run = await start(host, context, true);
       const { storage, provenance } = run;
+      const directOnly = await run.hasPageRecords();
+      if (directOnly && args.op !== 'write') await requireProjection(run);
       // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
       let links: KnowledgeWrittenBodyLinks | undefined;
       const linkBody = async (
@@ -2142,7 +2153,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         self?: { id?: string; key?: string; name: string; was?: string },
       ) => {
         const { body, span } = written;
-        if (body === undefined) return body;
+        if (body === undefined || directOnly) return body;
         links = await resolveKnowledgeBodyKeyRefs(storage, run.read, {
           body,
           scopeId,
@@ -2154,9 +2165,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       };
       // Checks the body as saved, so a range edit's links are read in the context around them (a code fence, say).
       const bodyLinks = (page: KnowledgePage) =>
-        bestEffort(host, 'link', () =>
-          checkLinks(run, knowledgeBodyLinkRefs(page.body).keys(), MAX_FEEDBACK_LINKS, page.scopeId),
-        );
+        directOnly
+          ? undefined
+          : bestEffort(host, 'link', () =>
+              checkLinks(run, knowledgeBodyLinkRefs(page.body).keys(), MAX_FEEDBACK_LINKS, page.scopeId),
+            );
       const done = async (
         page: KnowledgePage,
         feedback?: { links?: Awaited<ReturnType<typeof checkLinks>>; madeParents?: KnowledgePage[] },
@@ -2265,6 +2278,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
           }
         }
+        if (isPath && directOnly) await requireProjection(run);
         const orderBy = args.sequence?.orderBy;
         if (orderBy && (!storage.sequences || !storage.getCapabilities().supportsTransactions))
           throw new KnowledgeUnsupportedCapabilityError('sequences');
@@ -2483,6 +2497,7 @@ function noteTool(host: KnowledgePageToolHost) {
     execute: async (input, context) => {
       const args = input as NoteInput;
       const run = await start(host, context, true);
+      await requireProjection(run);
       const { storage, provenance } = run;
       const stamps = async (action: string, home?: KnowledgePage) => {
         if (!args.scope?.length) {
@@ -2588,6 +2603,7 @@ function pinTool(host: KnowledgePageToolHost, canRead: boolean, onChange?: (cont
         );
       }
       const run = await start(host, context, true);
+      await requireProjection(run);
       const page = await run.page(ref, 'editor');
       const what = kind === 'list' ? 'a page listing' : 'a page';
       await run.requirePageRole(await run.scopeOf(page), page, 'editor');
@@ -2800,6 +2816,7 @@ function activityTool(host: KnowledgePageToolHost) {
       }
 
       const run = await start(host, context);
+      await requireProjection(run);
       const origin = args.from ? await run.pageOrCloseMatches(args.from) : undefined;
       const filter = origin ? (origin.isScope ? { scopeId: origin.id } : { pageId: origin.id }) : {};
       const bind = await activityBinding([
@@ -3010,6 +3027,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         throw new Error('knowledge_sequence: give at most one of position, after and before.');
       let occurredAt = sequenceTime('knowledge_sequence', 'occurredAt', args.occurredAt);
       const run = await start(host, context, true);
+      await requireProjection(run);
       const sequences = run.storage.sequences;
       if (!sequences || !run.storage.getCapabilities().supportsTransactions)
         throw new KnowledgeUnsupportedCapabilityError('sequences');

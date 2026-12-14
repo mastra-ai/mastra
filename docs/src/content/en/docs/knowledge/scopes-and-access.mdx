@@ -293,6 +293,12 @@ A run holding `client:acme:a` works in client A. A run holding `client:acme:a` a
 
 Both rules control what a run can reach. Neither removes content that a run copied before you added the rule, and neither stops an agent from copying between scopes the same run still reaches. When content must never move between two scopes, ensure no run reaches both.
 
+## Page visibility
+
+A scoped reader needs access to the page and each ancestor in its home scope. If a private folder contains an untyped page, knowing the child ID or key path doesn't grant access. Reading it returns the same error as reading a missing page. The same check applies when a writer selects an existing page or a parent.
+
+A separately granted scope starts a new visibility chain. Reading a page there reveals no parent path above the scope. Trusted storage reads with `read: 'all'` remain administrative operations.
+
 ## Next steps
 
 Next, [give an agent the Knowledge tools](/docs/knowledge/agents-and-tools) so it can search, read and write in the scopes its runs hold.
