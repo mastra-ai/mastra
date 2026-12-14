@@ -24,6 +24,8 @@ export const VAULT_ROUTES = [
     method: 'GET',
     path: '/vault/grants',
     summary: 'List your active grants',
+    description:
+      "Lists the signed-in user's active personal grants in the current organization. The response includes id, label, and hosts, not the stored secret.",
     responseSchema: z.object({ grants: z.array(metadata) }),
     handler: async ({ mastra, requestContext }) => {
       const { vault, ...personal } = scope(mastra, requestContext);
@@ -36,6 +38,7 @@ export const VAULT_ROUTES = [
     method: 'POST',
     path: '/vault/grants',
     summary: 'Add a personal bearer token grant',
+    description: 'Stores a personal bearer token as a static grant for the listed hosts. The token is not returned.',
     bodySchema: z.strictObject({
       label: z.string().trim().min(1).max(128),
       hosts: z.array(z.hostname().toLowerCase()).min(1).max(32),
@@ -60,6 +63,8 @@ export const VAULT_ROUTES = [
     method: 'DELETE',
     path: '/vault/grants/:grantId',
     summary: 'Revoke a personal grant',
+    description:
+      "Removes one of the signed-in user's personal grants from Mastra. This does not revoke the original token at the provider.",
     pathParamSchema: z.object({ grantId: z.string().min(1) }),
     responseSchema: z.object({ revoked: z.boolean() }),
     handler: async ({ mastra, requestContext, grantId }) => {
