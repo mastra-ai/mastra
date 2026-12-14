@@ -14,6 +14,10 @@ import {
   BRANCH_GROUP_CONVERSATION_ROUTE,
   GET_GROUP_CONVERSATION_ROUTE,
   LIST_GROUP_CONVERSATIONS_ROUTE,
+  LIST_GROUP_TASKS_ROUTE,
+  CREATE_GROUP_TASK_ROUTE,
+  UPDATE_GROUP_TASK_ROUTE,
+  GROUP_EVENTS_ROUTE,
 } from './group-conversations';
 import { createTestServerContext } from './test-utils';
 
@@ -107,4 +111,48 @@ it('streams a mentioned agent reply and persists it', async () => {
     { sender: 'You', content: '@writer headline?' },
     { sender: 'writer', content: 'Relay works offline.' },
   ]);
+});
+
+it('manages the conversation task board and notifies subscribers', async () => {
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: createMockModel({ mockText: 'ok' }),
+  });
+  const mastra = new Mastra({ storage: new InMemoryStore(), agents: { writer } });
+  const ctx = createTestServerContext({ mastra });
+  ctx.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'alice');
+  const group = await CREATE_GROUP_ROUTE.handler({
+    ...ctx,
+    name: 'Launch',
+    participants: { writer: { id: 'writer' } },
+  });
+  const room = await CREATE_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, title: 'Relay' });
+  const params = { ...ctx, groupId: group.id, conversationId: room.id };
+  const events = (await GROUP_EVENTS_ROUTE.handler(params)) as ReadableStream<any>;
+  const reader = events.getReader();
+  expect((await reader.read()).value).toMatchObject({ type: 'ready' });
+
+  const task = await CREATE_GROUP_TASK_ROUTE.handler({ ...params, content: 'Draft tagline' });
+  expect(task).toMatchObject({ content: 'Draft tagline', status: 'pending', createdBy: 'You' });
+  expect((await reader.read()).value).toMatchObject({ type: 'task.updated', task: { id: task.id } });
+
+  const done = await UPDATE_GROUP_TASK_ROUTE.handler({
+    ...params,
+    taskId: task.id,
+    status: 'completed',
+    result: 'Shipped',
+  });
+  expect(done).toMatchObject({ status: 'completed', result: 'Shipped' });
+  expect((await reader.read()).value).toMatchObject({ type: 'task.updated', task: { status: 'completed' } });
+  await reader.cancel();
+
+  expect(await LIST_GROUP_TASKS_ROUTE.handler(params)).toMatchObject([{ id: task.id, status: 'completed' }]);
+  await expect(
+    UPDATE_GROUP_TASK_ROUTE.handler({ ...params, taskId: 'missing', status: 'completed' }),
+  ).rejects.toMatchObject({ status: 404 });
+  await expect(
+    CREATE_GROUP_TASK_ROUTE.handler({ ...params, content: 'Nope', assignee: 'ghost' }),
+  ).rejects.toMatchObject({ status: 400 });
 });

@@ -1,9 +1,11 @@
+import type { ConversationTask } from './tasks';
 import type { ConversationMessage } from './types';
 export type ConversationEvent =
   | { type: 'turn.failed'; messageId: string; error: unknown }
   | { type: 'message.created'; message: ConversationMessage }
   | { type: 'message.delta'; handle: string; text: string }
   | { type: 'participant.started' | 'participant.finished'; handle: string }
+  | { type: 'task.updated'; task: ConversationTask }
   | { type: 'thread.created' | 'thread.resolved'; threadId: string };
 type Listener = (event: ConversationEvent) => void;
 export class ConversationEvents {

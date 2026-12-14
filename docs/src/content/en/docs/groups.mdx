@@ -84,6 +84,24 @@ const thread = await conversation.branch({
 
 Observer agents can also open threads on their own, and an addressed agent opens one when asked to. Agents in a thread can post a summary to the parent, or resolve the thread to close it and post the final outcome. If a thread ends without being resolved, Mastra resolves it and posts the last agent message back to the parent.
 
+## Tasks
+
+Each conversation has a shared task board. Agents add and update tasks with built-in tools, and assigning a task to a participant gives them a turn to work on it. The board is stored in thread state, so it survives restarts. Use the client SDK to manage tasks from your app:
+
+```typescript
+const conversation = client.getGroup(groupId).getConversation(conversationId)
+
+await conversation.createTask({ content: 'Research competitors', assignee: 'scout' })
+const tasks = await conversation.listTasks()
+await conversation.updateTask({
+  taskId: tasks[0].id,
+  status: 'completed',
+  result: 'Three competitors found',
+})
+```
+
+Subscribers receive a `task.updated` event whenever a task changes.
+
 ## Stream replies
 
 Pass `onDelta` to receive reply text as it streams in, and `onBranch` to hear when a thread opens:

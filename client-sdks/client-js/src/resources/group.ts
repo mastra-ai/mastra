@@ -91,4 +91,23 @@ export class GroupConversation extends BaseResource {
     if (!response.body) throw new Error('Response body is null');
     return response.body.pipeThrough(createRecordSeparatorJsonTransform<GroupMessageStreamEvent>());
   }
+
+  listTasks(): Promise<RouteResponse<'GET /groups/:groupId/conversations/:conversationId/tasks'>> {
+    return this.request(`${this.path}/tasks`);
+  }
+
+  createTask(
+    body: Body<'POST /groups/:groupId/conversations/:conversationId/tasks'>,
+  ): Promise<RouteResponse<'POST /groups/:groupId/conversations/:conversationId/tasks'>> {
+    return this.request(`${this.path}/tasks`, { method: 'POST', body });
+  }
+
+  updateTask({
+    taskId,
+    ...body
+  }: { taskId: string } & Body<'PATCH /groups/:groupId/conversations/:conversationId/tasks/:taskId'>): Promise<
+    RouteResponse<'PATCH /groups/:groupId/conversations/:conversationId/tasks/:taskId'>
+  > {
+    return this.request(`${this.path}/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body });
+  }
 }

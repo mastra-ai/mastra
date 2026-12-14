@@ -1,7 +1,13 @@
 import { z } from 'zod/v4';
 import { createTool } from '../tools';
+import type { TaskChange } from './tasks';
 import type { Action } from './types';
-export function actions(select: (action: Action) => void, child: boolean, observing: boolean) {
+export function actions(
+  select: (action: Action) => void,
+  child: boolean,
+  observing: boolean,
+  task: (change: TaskChange) => Promise<unknown>,
+) {
   const content = z.string().trim().min(1);
   function post(kind: 'reply' | 'resolve' | 'report', description: string) {
     return createTool({
@@ -26,6 +32,29 @@ export function actions(select: (action: Action) => void, child: boolean, observ
     });
   }
   return {
+    conversation_task_create: createTool({
+      id: 'conversation_task_create',
+      description:
+        'Add a task to the shared board for work someone commits to doing. Assign it to a participant handle to ask them to do it, or leave assignee empty to take it yourself.',
+      inputSchema: z.object({
+        content,
+        assignee: z
+          .string()
+          .regex(/^[a-z][a-z0-9_-]*$/)
+          .optional(),
+      }),
+      execute: async input => task(input),
+    }),
+    conversation_task_update: createTool({
+      id: 'conversation_task_update',
+      description: 'Update a shared task you own. Include the result when completing it.',
+      inputSchema: z.object({
+        id: z.string().min(1),
+        status: z.enum(['pending', 'in_progress', 'completed']),
+        result: z.string().trim().min(1).optional(),
+      }),
+      execute: async input => task(input),
+    }),
     conversation_mention: direct('mention', 'Ask another participant to respond here. Target is a bare handle.'),
     conversation_delegate: direct(
       'delegate',

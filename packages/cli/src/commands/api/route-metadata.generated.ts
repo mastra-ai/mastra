@@ -1375,6 +1375,58 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "GET /groups/:groupId/conversations/:conversationId/tasks": {
+    "method": "GET",
+    "path": "/groups/:groupId/conversations/:conversationId/tasks",
+    "pathParams": [
+      "groupId",
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "array"
+    }
+  },
+  "POST /groups/:groupId/conversations/:conversationId/tasks": {
+    "method": "POST",
+    "path": "/groups/:groupId/conversations/:conversationId/tasks",
+    "pathParams": [
+      "groupId",
+      "conversationId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "assignee",
+      "content"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "PATCH /groups/:groupId/conversations/:conversationId/tasks/:taskId": {
+    "method": "PATCH",
+    "path": "/groups/:groupId/conversations/:conversationId/tasks/:taskId",
+    "pathParams": [
+      "groupId",
+      "conversationId",
+      "taskId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "result",
+      "status"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "POST /v1/conversations": {
     "method": "POST",
     "path": "/v1/conversations",

@@ -280,6 +280,67 @@ const groupSchema = z.object({
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),
 });
+const taskSchema = z.object({
+  id,
+  content: z.string(),
+  status: z.enum(['pending', 'in_progress', 'completed']),
+  createdBy: id,
+  assignee: id.optional(),
+  result: z.string().optional(),
+});
+async function changeTask(
+  ctx: ServerContext & { groupId: string; conversationId: string },
+  change: (room: Conversation) => ReturnType<Conversation['createTask']>,
+) {
+  const { channel, cleanup } = channelFor(ctx);
+  const room = channel.active?.room ?? (await load(ctx));
+  try {
+    const task = await change(room);
+    if (!channel.active) for (const listener of channel.listeners) listener({ type: 'task.updated', task });
+    return task;
+  } catch (error) {
+    if (error instanceof Error && /^Unknown (task|participant)/.test(error.message))
+      throw new HTTPException(error.message.startsWith('Unknown task') ? 404 : 400, { message: error.message });
+    throw error;
+  } finally {
+    cleanup();
+  }
+}
+
+export const LIST_GROUP_TASKS_ROUTE = createRoute({
+  ...base,
+  method: 'GET',
+  path: '/groups/:groupId/conversations/:conversationId/tasks',
+  summary: 'List tasks on the conversation board',
+  pathParamSchema,
+  responseSchema: z.array(taskSchema),
+  handler: async ctx => (await load(ctx)).listTasks(),
+});
+
+export const CREATE_GROUP_TASK_ROUTE = createRoute({
+  ...base,
+  method: 'POST',
+  path: '/groups/:groupId/conversations/:conversationId/tasks',
+  summary: 'Add a task to the conversation board',
+  pathParamSchema,
+  bodySchema: z.object({ content: z.string().trim().min(1), assignee: id.optional() }),
+  responseSchema: taskSchema,
+  handler: async ({ content, assignee, ...ctx }) =>
+    changeTask(ctx, room => room.createTask({ actor: 'You', content, assignee })),
+});
+
+export const UPDATE_GROUP_TASK_ROUTE = createRoute({
+  ...base,
+  method: 'PATCH',
+  path: '/groups/:groupId/conversations/:conversationId/tasks/:taskId',
+  summary: 'Update a task on the conversation board',
+  pathParamSchema: pathParamSchema.extend({ taskId: id }),
+  bodySchema: z.object({ status: taskSchema.shape.status, result: z.string().trim().min(1).optional() }),
+  responseSchema: taskSchema,
+  handler: async ({ taskId, status, result, ...ctx }) =>
+    changeTask(ctx, room => room.updateTask({ actor: 'You', taskId, status, result })),
+});
+
 export const LIST_GROUPS_ROUTE = createRoute({
   ...base,
   method: 'GET',

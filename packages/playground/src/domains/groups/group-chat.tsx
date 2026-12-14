@@ -5,8 +5,19 @@ import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTime
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useMastraClient } from '@mastra/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUp, AtSign, MessageSquarePlus, MessagesSquare, Paperclip, SquarePen, Users, X } from 'lucide-react';
+import {
+  ArrowUp,
+  AtSign,
+  ListTodo,
+  MessageSquarePlus,
+  MessagesSquare,
+  Paperclip,
+  SquarePen,
+  Users,
+  X,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { TaskBoard } from './task-board';
 
 type Snapshot = {
   rooms: {
@@ -395,13 +406,15 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
   const [stack, setStack] = useState<ManagedRoom[]>([]);
   const [live, setLive] = useState<Record<string, Live[]>>({});
   const [creating, create] = useState(false);
-  const [people, showPeople] = useState(false);
+  const [panel, setPanel] = useState<'people' | 'tasks'>();
+  const people = panel !== undefined;
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const action = useMutation({
     mutationFn: requestRoom,
-    onSuccess: data => {
+    onSuccess: (data, cmd) => {
       const next = data.room;
       if (!next) return;
+      if (cmd.content) void client.invalidateQueries({ queryKey: ['group-tasks', groupId] });
       const parent = next.parent;
       if (parent) {
         setStack(old => {
@@ -416,7 +429,7 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
         setPreviews(old => ({ ...old, [next.id]: visibleMessages(next).at(-1)?.content ?? '' }));
       }
       create(false);
-      showPeople(false);
+      if (!cmd.content) setPanel(undefined);
     },
   });
   const { rooms = [], room } = query.data ?? {};
@@ -515,16 +528,28 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
                 <div className="truncate">
                   <Txt variant="heading">{rooms.find(r => r.id === root.id)?.title}</Txt>
                 </div>
-                <Button
-                  variant="ghost"
-                  icon={<Users />}
-                  onClick={() => {
-                    setStack([root]);
-                    showPeople(!people);
-                  }}
-                >
-                  {root.members.length} agents
-                </Button>
+                <div className="flex gap-1">
+                  <Button
+                    variant="ghost"
+                    icon={<ListTodo />}
+                    onClick={() => {
+                      setStack([root]);
+                      setPanel(panel === 'tasks' ? undefined : 'tasks');
+                    }}
+                  >
+                    Tasks
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    icon={<Users />}
+                    onClick={() => {
+                      setStack([root]);
+                      setPanel(panel === 'people' ? undefined : 'people');
+                    }}
+                  >
+                    {root.members.length} agents
+                  </Button>
+                </div>
               </header>
               <Transcript
                 {...props}
@@ -536,20 +561,22 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
             {(thread || people) && (
               <aside className="flex min-h-0 min-w-0 flex-1 flex-col border-l border-border lg:max-w-96">
                 <header className="flex h-14 shrink-0 items-center justify-between border-b border-border px-4">
-                  <Txt variant="heading">{people ? 'Participants' : 'Thread'}</Txt>
+                  <Txt variant="heading">{panel === 'tasks' ? 'Tasks' : people ? 'Participants' : 'Thread'}</Txt>
                   <Button
                     size="icon-md"
                     variant="ghost"
                     aria-label="Close panel"
                     onClick={() => {
-                      showPeople(false);
+                      setPanel(undefined);
                       setStack(stack.slice(0, -1));
                     }}
                   >
                     <X />
                   </Button>
                 </header>
-                {thread ? (
+                {panel === 'tasks' ? (
+                  <TaskBoard key={root.id} groupId={groupId} conversationId={root.id} members={root.members} />
+                ) : thread ? (
                   <Transcript
                     key={thread.id}
                     {...props}
