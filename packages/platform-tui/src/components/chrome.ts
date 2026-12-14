@@ -7,7 +7,7 @@ import { fitLine, fitStart, paint, rule } from './style.js';
 export function header(theme: Theme, width: number, title?: string, context?: string): string[] {
   const left =
     paint('mastra', { color: theme.accent, bold: true }) +
-    paint(' platform', { color: theme.muted }) +
+    paint(' workstation', { color: theme.muted }) +
     (title ? paint(` · ${safeText(title)}`, { color: theme.text }) : '');
   const inner = width - 2;
   const leftWidth = Math.min(visibleWidth(left), inner);

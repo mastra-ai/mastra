@@ -18,6 +18,8 @@ export interface TestApp {
   colorOf(text: string): string | undefined;
   /** The background color (`#rrggbb`) of the first cell where `text` appears, if any. */
   backgroundOf(text: string): string | undefined;
+  /** Whether the first cell of the first occurrence of text is bold. */
+  isBold(text: string): boolean;
   resize(columns: number, rows: number): void;
   /** Resolves when the app quits (Ctrl+Q). */
   done: Promise<void>;
@@ -115,6 +117,9 @@ export function renderApp(options: PlatformTuiOptions, size = { columns: 100, ro
     backgroundOf(text) {
       const cell = find(text);
       return cell?.isBgRGB() ? hex(cell.getBgColor()) : undefined;
+    },
+    isBold(text) {
+      return Boolean(find(text)?.isBold());
     },
     resize(nextColumns, nextRows) {
       columns = nextColumns;

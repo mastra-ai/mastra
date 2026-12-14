@@ -1,7 +1,7 @@
 {
   "name": "@mastra/platform-tui",
   "version": "0.1.0",
-  "description": "Full-screen terminal workspace for Mastra managed agents",
+  "description": "Mastra Workstation: a full-screen terminal workspace for Mastra Platform projects",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",

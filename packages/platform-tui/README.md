@@ -1,6 +1,6 @@
 # @mastra/platform-tui
 
-A full-screen workspace, rendered with pi-tui (the renderer Mastra Code uses), for Mastra Platform managed agents. All remote operations use `@mastra/platform`; the UI has no direct HTTP client. Billing is excluded.
+Mastra Workstation: a full-screen terminal workspace for Mastra Platform projects, rendered with pi-tui and styled like Mastra Code. Launch it with `mastra workstation`. All remote operations use `@mastra/platform`; the UI has no direct HTTP client. Billing is excluded.
 
 ## Try locally
 
@@ -12,7 +12,7 @@ pnpm --filter @mastra/platform-tui dev:demo
 
 The demo needs no credentials or paid model. It starts a loopback HTTP server with real Mastra agents, in-memory storage, background execution, and thread subscriptions. Project discovery and model responses are fixtures. Select **Local project**, then **Support** to chat or **Publisher** to exercise tool approvals. Demo data disappears on exit; exiting also shuts down its local server.
 
-To use an actual Platform account through the CLI, run `mastra auth login`, then `mastra agents`. For source development, provide a signed user-session token and its user ID:
+To use an actual Platform account through the CLI, run `mastra auth login`, then `mastra workstation`. For source development, provide a signed user-session token and its user ID:
 
 ```sh
 export MASTRA_PLATFORM_ACCESS_TOKEN='<signed-user-session-token>'
@@ -21,7 +21,7 @@ export MASTRA_PROJECT_ID='<project-id>'
 pnpm --filter @mastra/platform-tui dev
 ```
 
-Use `MASTRA_PLATFORM_API_URL` for a local Platform API. The dev launcher reads environment credentials; `mastra agents` also supports saved CLI credentials. A project token alone cannot subscribe to live threads. Authorization remains server-side.
+Use `MASTRA_PLATFORM_API_URL` for a local Platform API. The dev launcher reads environment credentials; `mastra workstation` also supports saved CLI credentials. A project token alone cannot subscribe to live threads. Authorization remains server-side.
 
 ## Layout
 
@@ -61,7 +61,7 @@ The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in d
 
 Only the focused pane receives typing, so shortcuts never end up in a draft. Unsent drafts are kept per thread while you move between sections. Leaving the agent, switching projects or quitting with an unsent draft asks you to press the shortcut again; Escape keeps you where you are.
 
-Live Platform runs continue when you switch sections, threads or exit. `/stop` explicitly cancels the known active run. The conversation shows text and tool events, loads the latest 100 messages, and supports loading more threads from the sidebar with `m`. It doesn't render attachments. It requires Node.js 22.13+.
+Live Platform runs continue when you switch sections, threads or exit. `/stop` explicitly cancels the known active run. The conversation renders like Mastra Code's: your messages on a shaded panel, markdown replies, tool calls as compact rows with their arguments and the first lines of the result, failed tools in red, and a working row while a run is active. When a tool waits for approval, an `Allow?` card appears under it: with the prompt empty, press `y` to approve or `n` to decline (`/approve` and `/decline` also work). For a tool's full input and output, open its trace with `/trace`. The conversation loads the latest 100 messages, and supports loading more threads from the sidebar with `m`. It doesn't render attachments. It requires Node.js 22.13+.
 
 ## Verify
 
@@ -72,4 +72,4 @@ pnpm --filter @mastra/platform-tui lint
 pnpm --filter @mastra/platform-tui build
 ```
 
-Tests drive the real app through pi-tui's renderer into a headless terminal (`@xterm/headless`), using the SDK against a real HTTP server, covering traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, and recovering and approving or declining pending tools.
+Tests drive the real app through pi-tui's renderer into a headless terminal (`@xterm/headless`), using the SDK against a real HTTP server, covering traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, recovering and approving or declining pending tools, and the Mastra Code thread rendering of messages, tool results and tool failures, live and restored from storage.

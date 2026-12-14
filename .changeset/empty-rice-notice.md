@@ -2,4 +2,4 @@
 '@mastra/platform-tui': minor
 ---
 
-Added an Ink terminal workspace for managed agents, with project and thread navigation, streaming chat, tool approvals, and agent management. Launch it with mastra agents.
+Added Mastra Workstation, a full-screen terminal workspace for Mastra Platform projects. It has project and thread navigation, streaming chat, tool approvals, agent management, and trace inspection. Launch it with `mastra workstation`.

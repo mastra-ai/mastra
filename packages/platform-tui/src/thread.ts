@@ -1,16 +1,26 @@
 import { randomUUID } from 'node:crypto';
 import type { PlatformAgent, PlatformThreadSubscription } from '@mastra/platform';
 import wrapAnsi from 'wrap-ansi';
-import { composer } from './components/chrome.js';
 import { isKey } from './components/keys.js';
 import { Screen } from './components/screen.js';
 import type { Env } from './components/screen.js';
-import { block, fitLine, paint, withBackground } from './components/style.js';
+import { block, fitLine } from './components/style.js';
 import { TextField } from './components/text-field.js';
 import { accumulate, describeError, emptyConversation, safeText } from './conversation.js';
-import type { Conversation } from './conversation.js';
+import type { Conversation, Entry } from './conversation.js';
+import {
+  approvalPrompt,
+  assistantMessage,
+  errorCard,
+  pendingUserMessage,
+  promptPanel,
+  statusLine,
+  toolExecution,
+  userMessage,
+  workingRow,
+} from './mastracode/messages.js';
+import { CHAT_INDENT_STR, getThemeGeneration, theme } from './mastracode/theme.js';
 import type { TraceLink } from './navigation.js';
-import type { Theme } from './theme.js';
 
 const help =
   '/help · /info · /trace · /rename Name · /instructions Text · /model provider/model · /approve toolCallId · /decline toolCallId · /stop · /reconnect · /delete agentId';
@@ -38,6 +48,9 @@ export class Thread extends Screen {
   /** Last viewport size, so paging moves one screen. */
   #viewport = 1;
   #maxScroll = 0;
+  /** Tool output shows in full (Ctrl+E) instead of collapsing to 10 lines. */
+  /** When the current run was first seen running here, for the Working row's elapsed time. */
+  #runStartedAt?: number;
   readonly #field: TextField;
 
   constructor(
@@ -77,7 +90,7 @@ export class Thread extends Screen {
                     {
                       id: call.toolCallId,
                       name: call.toolName ?? 'Tool',
-                      args: safeText(JSON.stringify(call.args) ?? ''),
+                      args: call.args,
                     },
                   ]
                 : [],
@@ -129,6 +142,15 @@ export class Thread extends Screen {
         stream?.unsubscribe();
       };
     });
+    const running = this.#conversation.status === 'Running';
+    if (running) this.#runStartedAt ??= Date.now();
+    else this.#runStartedAt = undefined;
+    // Ticks the Working row's elapsed time while a run is active.
+    this.effect('working', [running], () => {
+      if (!running) return;
+      const timer = setInterval(() => this.env.invalidate(), 1000);
+      return () => clearInterval(timer);
+    });
   }
 
   get draft(): string {
@@ -153,6 +175,12 @@ export class Thread extends Screen {
       return true;
     }
     if (this.#busy) return false;
+    // Like Mastra Code's approval card: with the prompt empty, y approves and n declines the pending tool.
+    const approval = this.#conversation.approvals[0];
+    if (approval && !this.#field.value && (data === 'y' || data === 'n')) {
+      void this.#submit(`${data === 'y' ? '/approve' : '/decline'} ${approval.id}`);
+      return true;
+    }
     const consumed = this.#field.handleKey(data);
     if (consumed) this.env.invalidate();
     return consumed;
@@ -267,13 +295,12 @@ export class Thread extends Screen {
   }
 
   render(width: number, height: number, focused: boolean): string[] {
-    const { theme } = this.env;
     const conversation = this.#conversation;
-    const inner = width - 2;
-    const lines: Line[] = this.#detail
-      ? wrap(this.#detail, inner - 2).map(text => ({ text }))
-      : transcript(conversation, this.agent.name, inner - 2, theme);
-    const viewport = Math.max(1, height - 8);
+    const inner = width - 1;
+    const lines = this.#detail
+      ? wrap(this.#detail, inner - CHAT_INDENT_STR.length).map(text => CHAT_INDENT_STR + theme.fg('text', text))
+      : transcript(conversation, inner);
+    const viewport = Math.max(1, height - 6);
     const maxScroll = Math.max(0, lines.length - viewport);
     this.#viewport = viewport;
     this.#maxScroll = maxScroll;
@@ -281,98 +308,120 @@ export class Thread extends Screen {
     const end = Math.max(viewport, lines.length - offset);
     const statusColor =
       conversation.status === 'Ready'
-        ? theme.success
+        ? 'success'
         : conversation.status === 'Running'
-          ? theme.accent
+          ? 'accent'
           : conversation.status === 'Approval required'
-            ? theme.warning
+            ? 'warning'
             : conversation.status === 'Run failed'
-              ? theme.error
+              ? 'error'
               : this.#connected
-                ? theme.secondary
-                : theme.muted;
-    const body = lines.slice(Math.max(0, end - viewport), end).map(line => {
-      const text = paint(line.text, { color: line.color ?? theme.text, bold: line.bold });
-      return line.background ? withBackground(text, line.background) : text;
-    });
-    const scrollHint =
+                ? 'secondary'
+                : 'muted';
+    const hint =
       (offset ? `${offset} lines below · ` : '') +
-      'PgUp/PgDn scroll' +
-      (conversation.hasMore ? ' · Showing latest 100 stored messages' : '') +
+      'PgUp/PgDn' +
+      (conversation.hasMore ? ' · latest 100 messages' : '') +
       (this.#detail ? ' · Esc closes details' : '');
+    const status = statusLine(
+      [
+        theme.bold(theme.fg('accent', safeText(this.agent.name))),
+        theme.fg(statusColor, `● ${safeText(conversation.status)}`),
+        theme.fg('muted', safeText(this.threadId)),
+        ...(conversation.traceId ? [theme.fg('muted', `trace ${safeText(conversation.traceId)}`)] : []),
+      ],
+      theme.fg('muted', hint),
+      inner,
+    );
+    const field = this.#busy ? theme.fg('muted', 'Sending…') : this.#field.render(inner - 4, focused, this.env.theme);
+    const now = Date.now();
     const content = [
-      fitLine(
-        paint(safeText(this.agent.name), { color: theme.text, bold: true }) +
-          paint(` · ${safeText(this.threadId)}`, { color: theme.muted }),
-        inner,
-      ),
-      fitLine(
-        paint(`● ${safeText(conversation.status)}`, { color: statusColor }) +
-          (conversation.traceId ? paint(` · trace ${safeText(conversation.traceId)}`, { color: theme.muted }) : ''),
-        inner,
-      ),
-      '',
-      ...block(body, viewport),
-      fitLine(paint(scrollHint, { color: theme.muted }), inner),
-      fitLine(paint(safeText(this.#notice), { color: theme.warning }), inner),
+      ...block(lines.slice(Math.max(0, end - viewport), end), viewport),
+      this.#notice ? ` ${theme.fg('warning', safeText(this.#notice))}` : '',
+      this.#runStartedAt !== undefined ? workingRow(now - this.#runStartedAt, now, '/stop') : '',
+      ...promptPanel(field, this.#field.value, inner, focused),
+      status,
     ];
-    const field = this.#busy
-      ? paint('Sending…', { color: theme.muted })
-      : this.#field.render(inner - 4, focused, theme);
-    return [...content, ...composer(theme, inner, focused, field)].map(line => ` ${line}`);
+    return content.map(line => ` ${fitLine(line, inner)}`);
   }
-}
-
-interface Line {
-  text: string;
-  color?: string;
-  background?: string;
-  bold?: boolean;
 }
 
 // Remote text is untrusted and can be arbitrarily long: cap it before wrapping.
 const maxEntryCharacters = 20_000;
 const maxLines = 5_000;
 
-function wrap(text: string, width: number): string[] {
-  const bounded =
+function bound(text: string): string {
+  return safeText(
     text.length > maxEntryCharacters
       ? `${text.slice(0, maxEntryCharacters)}\n… truncated ${text.length - maxEntryCharacters} characters`
-      : text;
-  return wrapAnsi(safeText(bounded), Math.max(1, width), { hard: true, trim: false }).split('\n');
+      : text,
+  );
 }
 
-function transcript(conversation: Conversation, agentName: string, width: number, theme: Theme): Line[] {
+function wrap(text: string, width: number): string[] {
+  return wrapAnsi(bound(text), Math.max(1, width), { hard: true, trim: false }).split('\n');
+}
+
+/** Tool arguments come from the model: strip control sequences from every string before display. */
+function cleanArgs(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return bound(value);
+  if (depth > 8 || typeof value !== 'object' || value === null) return value;
+  if (Array.isArray(value)) return value.map(item => cleanArgs(item, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [safeText(key), cleanArgs(item, depth + 1)]));
+}
+
+const rendered = new WeakMap<Entry, { key: string; lines: string[] }>();
+
+function entryLines(entry: Entry, width: number): string[] {
+  const key = `${width}:${getThemeGeneration()}`;
+  const cached = rendered.get(entry);
+  if (cached?.key === key) return cached.lines;
+  let lines: string[];
+  if (entry.role === 'user')
+    lines = entry.pending ? pendingUserMessage(bound(entry.text), width) : userMessage(bound(entry.text), width);
+  else if (entry.role === 'tool' && entry.tool)
+    lines = toolExecution(
+      {
+        name: safeText(entry.tool.name),
+        args: cleanArgs(entry.tool.args),
+        state: entry.tool.state,
+        output: entry.tool.output === undefined ? undefined : bound(entry.tool.output),
+      },
+      width,
+    );
+  else if (entry.role === 'error') lines = errorCard(bound(entry.text), width);
+  else lines = assistantMessage(bound(entry.text), width);
+  rendered.set(entry, { key, lines });
+  return lines;
+}
+
+/** The conversation as Mastra Code lays out its chat: one blank row between messages and tool calls. */
+function transcript(conversation: Conversation, width: number): string[] {
   if (!conversation.entries.length && !conversation.approvals.length)
-    return [
-      { text: 'Start a conversation. Runs continue when you switch sections, threads or exit.', color: theme.muted },
-    ];
-  const lines: Line[] = [];
+    return wrap('Start a conversation. Runs continue when you switch sections, threads or exit.', width - 2).map(
+      text => CHAT_INDENT_STR + theme.fg('muted', text),
+    );
+  const waiting = new Set(conversation.approvals.map(call => `tool:${call.id}`));
+  const lines: string[] = [];
+  const add = (block: string[]) => {
+    if (!block.length) return;
+    if (lines.length) lines.push('');
+    lines.push(...block);
+  };
   for (const entry of conversation.entries) {
-    if (lines.length) lines.push({ text: '' });
-    if (entry.role === 'user') {
-      // Shaded like Mastra Code's user message panel.
-      for (const text of wrap(entry.text, width - 2))
-        lines.push({ text: ` ${text.padEnd(width - 2)} `, color: theme.text, background: theme.userBackground });
-    } else if (entry.role === 'tool') {
-      for (const text of wrap(`⚙ ${entry.text}`, width - 2))
-        lines.push({ text: ` ${text.padEnd(width - 2)} `, color: theme.secondary, background: theme.toolBackground });
-    } else {
-      lines.push({
-        text: entry.role === 'assistant' ? safeText(agentName) : safeText(entry.role),
-        color: theme.accent,
-        bold: true,
-      });
-      for (const text of wrap(entry.text, width)) lines.push({ text });
-    }
+    const block = entryLines(entry, width);
+    // The approval card sits directly under the call it asks about.
+    add(waiting.has(entry.id) ? [...block, ...approvalPrompt(width)] : block);
   }
+  // Approvals recovered for calls the loaded history doesn't show.
   for (const call of conversation.approvals) {
-    lines.push({ text: '' });
-    lines.push({ text: `APPROVAL REQUIRED: ${safeText(call.name)}`, color: theme.warning, bold: true });
-    for (const text of wrap(call.args, width)) lines.push({ text, color: theme.secondary });
-    lines.push({ text: `/approve ${safeText(call.id)}  or  /decline ${safeText(call.id)}`, color: theme.warning });
+    if (conversation.entries.some(entry => entry.id === `tool:${call.id}`)) continue;
+    add([
+      ...toolExecution({ name: safeText(call.name), args: cleanArgs(call.args), state: 'running' }, width),
+      ...approvalPrompt(width),
+    ]);
   }
   return lines.length > maxLines
-    ? [{ text: `… ${lines.length - maxLines} earlier lines hidden`, color: theme.muted }, ...lines.slice(-maxLines)]
+    ? [theme.fg('muted', `… ${lines.length - maxLines} earlier lines hidden`), ...lines.slice(-maxLines)]
     : lines;
 }

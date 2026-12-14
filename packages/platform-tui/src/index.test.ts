@@ -50,9 +50,9 @@ describe('Managed agent workspace', () => {
       expect(app.lastFrame()).not.toContain(reply);
     });
     app.stdin.write('\t');
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('▸ + New conversation'));
     app.stdin.write('\x1b[B');
-    await vi.waitFor(() => expect(app.lastFrame()).not.toContain('› + New conversation'));
+    await vi.waitFor(() => expect(app.lastFrame()).not.toContain('▸ + New conversation'));
     app.stdin.write('\r');
     await vi.waitFor(() => expect(app.lastFrame()).toContain(reply));
     expect(app.lastFrame()?.match(/Hello from the terminal/g)).toHaveLength(1);
@@ -75,23 +75,48 @@ describe('Managed agent workspace', () => {
     expect(app.lastFrame()).not.toContain(reply);
   });
 
+  // The approval card renders under the pending tool row, as in Mastra Code.
+  const pendingApproval = (app: TestApp) => {
+    const frame = app.lastFrame();
+    expect(frame).toContain('▐publish▌');
+    expect(frame).toContain('Allow?');
+    expect(frame.indexOf('Allow?')).toBeGreaterThan(frame.indexOf('▐publish▌'));
+  };
+
   it.each([
-    { command: '/approve', executions: 1 },
-    { command: '/decline', executions: 0 },
+    { answer: '/approve approve-publish', executions: 1 },
+    { answer: '/decline approve-publish', executions: 0 },
+    { answer: 'y', executions: 1 },
+    { answer: 'n', executions: 0 },
   ])(
-    'recovers pending approvals and honors $command without executing unapproved tools',
-    async ({ command, executions }) => {
+    'recovers pending approvals and honors $answer without executing unapproved tools',
+    async ({ answer, executions }) => {
       const app = await openAgent('Publisher');
       await submit(app, 'Publish the document');
-      await vi.waitFor(() => expect(app.lastFrame()).toContain('APPROVAL REQUIRED: publish'));
+      await vi.waitFor(() => pendingApproval(app));
       expect(server!.approved()).toBe(0);
       await submit(app, '/reconnect');
-      await vi.waitFor(() => expect(app.lastFrame()).toContain('APPROVAL REQUIRED: publish'));
+      await vi.waitFor(() => pendingApproval(app));
       expect(server!.approved()).toBe(0);
-      await submit(app, `${command} approve-publish`);
+      if (answer.startsWith('/')) await submit(app, answer);
+      else app.stdin.write(answer);
       await vi.waitFor(() => expect(app.lastFrame()).toContain(reply));
       expect(server!.approved()).toBe(executions);
-      expect(app.lastFrame()).not.toContain('APPROVAL REQUIRED');
+      expect(app.lastFrame()).not.toContain('Allow?');
+      if (!executions) expect(app.lastFrame()).toContain('▐publish▌ ✗');
+      if (!executions) expect(app.lastFrame()).toContain('│ Declined');
+      else expect(app.lastFrame()).toContain('│ published: true');
     },
   );
+
+  it('types y and n into the prompt instead of answering once a message is started', async () => {
+    const app = await openAgent('Publisher');
+    await submit(app, 'Publish the document');
+    await vi.waitFor(() => pendingApproval(app));
+    app.stdin.write('only ');
+    app.stdin.write('y');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('→ only y'));
+    expect(server!.approved()).toBe(0);
+    pendingApproval(app);
+  });
 });

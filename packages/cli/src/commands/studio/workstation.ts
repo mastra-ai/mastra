@@ -1,7 +1,8 @@
 import { getCurrentOrgId, getToken, loadCredentials } from '../auth/credentials.js';
 
-export async function agentsAction(options: { project?: string; resourceId?: string; apiUrl?: string }) {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('mastra agents requires an interactive terminal.');
+export async function workstationAction(options: { project?: string; resourceId?: string; apiUrl?: string }) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY)
+    throw new Error('mastra workstation requires an interactive terminal.');
   const envToken = process.env.MASTRA_PLATFORM_ACCESS_TOKEN || process.env.MASTRA_API_TOKEN;
   const accessToken = envToken || (await getToken());
   const credentials = envToken ? undefined : await loadCredentials();

@@ -12,6 +12,8 @@ import { observabilityRows } from './test-observability.js';
 import type { ObservabilityRow } from './test-observability.js';
 
 export const reply = 'The managed agent is connected.';
+/** Support replies in markdown after a lookup, so the transcript shows rendered emphasis and code. */
+export const lookupReply = 'Refunds take **five days**. See `refund-policy`.';
 export const resourceId = 'local-user';
 export const projectId = 'local-project';
 export const secondProjectId = 'second-project';
@@ -66,6 +68,22 @@ export async function startTestPlatform({
       doStream: async ({ prompt }) => {
         if (JSON.stringify(prompt).includes('wait-for-release')) await waiting;
         const usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
+        const last = prompt.at(-1);
+        const asked = last?.role === 'user' ? JSON.stringify(last.content) : '';
+        // "look up" makes Support call its lookup tool; "broken" makes that tool fail.
+        if (!needsApproval && asked.includes('look up'))
+          return {
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              {
+                type: 'tool-call',
+                toolCallId: asked.includes('broken') ? 'lookup-broken' : 'lookup-refunds',
+                toolName: 'lookup',
+                input: JSON.stringify({ topic: asked.includes('broken') ? 'broken' : 'refunds' }),
+              },
+              { type: 'finish', finishReason: 'tool-calls', usage },
+            ]),
+          };
         if (needsApproval && prompt.at(-1)?.role !== 'tool')
           return {
             stream: convertArrayToReadableStream([
@@ -78,7 +96,11 @@ export async function startTestPlatform({
           stream: convertArrayToReadableStream([
             { type: 'stream-start', warnings: [] },
             { type: 'text-start', id: 'reply' },
-            { type: 'text-delta', id: 'reply', delta: reply },
+            {
+              type: 'text-delta',
+              id: 'reply',
+              delta: last?.role === 'tool' && !needsApproval ? lookupReply : reply,
+            },
             { type: 'text-end', id: 'reply' },
             { type: 'finish', finishReason: 'stop', usage },
           ]),
@@ -92,6 +114,17 @@ export async function startTestPlatform({
       instructions: 'Help the user.',
       model: model(false),
       memory: new Memory({ storage }),
+      tools: {
+        lookup: createTool({
+          id: 'lookup',
+          description: 'Look up a support article',
+          execute: async input => {
+            const { topic } = input as { topic?: string };
+            if (topic === 'broken') throw new Error('TypeError: article index is unavailable');
+            return `Article: ${topic}\n${Array.from({ length: 14 }, (_, i) => `line ${i + 1}`).join('\n')}`;
+          },
+        }),
+      },
     }),
     publisher: new Agent({
       id: 'publisher',

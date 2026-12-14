@@ -5,6 +5,7 @@ import { footer, header } from './components/chrome.js';
 import { isKey } from './components/keys.js';
 import type { Env, View } from './components/screen.js';
 import { block, fitLine, paint, withBackground } from './components/style.js';
+import { applyThemeMode } from './mastracode/theme.js';
 import { DirtyRegistry } from './navigation.js';
 import type { Shell } from './navigation.js';
 import { ProjectWorkspace } from './project-workspace.js';
@@ -51,6 +52,7 @@ export class PlatformApp implements Component {
     private readonly host: PlatformAppHost,
   ) {
     this.#themeName = options.theme ?? 'dark';
+    applyThemeMode(this.#themeName);
     const app = this;
     this.#shell = {
       get confirming() {
@@ -88,6 +90,7 @@ export class PlatformApp implements Component {
 
   #toggleTheme = () => {
     this.#themeName = this.#themeName === 'dark' ? 'light' : 'dark';
+    applyThemeMode(this.#themeName);
     this.host.requestRender();
   };
 
@@ -199,7 +202,7 @@ export function startPlatformTui(
 
 export async function launchPlatformTui(options: PlatformTuiOptions): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY)
-    throw new Error('The managed-agent workspace needs an interactive terminal.');
+    throw new Error('Mastra Workstation needs an interactive terminal.');
   const terminal = new ProcessTerminal();
   process.stdout.write('\x1b[?1049h');
   try {

@@ -20,7 +20,13 @@ export function redactText(value: string): string {
 }
 
 export function describeError(error: unknown): string {
-  return safeText(redactText(error instanceof Error ? error.message : String(error)));
+  const message =
+    error instanceof Error
+      ? error.message
+      : isRecord(error) && typeof error.message === 'string'
+        ? error.message
+        : String(error);
+  return safeText(redactText(message));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -49,9 +55,33 @@ export function messageText(content: unknown): string {
   return typeof content.content === 'string' ? safeText(content.content) : '';
 }
 
+export interface ToolCall {
+  name: string;
+  /** Raw arguments from the model; sanitized when displayed. */
+  args: unknown;
+  state: 'running' | 'done' | 'error';
+  output?: string;
+}
+
+export interface Entry {
+  id: string;
+  /** user, assistant, tool or error. */
+  role: string;
+  text: string;
+  /** A sent message the server has not stored yet. */
+  pending?: boolean;
+  tool?: ToolCall;
+}
+
+export interface Approval {
+  id: string;
+  name: string;
+  args: unknown;
+}
+
 export interface Conversation {
-  entries: { id: string; role: string; text: string }[];
-  approvals: { id: string; name: string; args: string }[];
+  entries: Entry[];
+  approvals: Approval[];
   activeRunId?: string;
   /** The most recent run seen in this thread, kept after it ends so it can be traced. */
   lastRunId?: string;
@@ -70,12 +100,87 @@ const runOutcome: Record<string, string> = {
 
 export const emptyConversation: Conversation = { entries: [], approvals: [], status: 'Connecting', hasMore: false };
 
+/** Tool results are arbitrary values: strings show as-is, anything else as indented JSON. */
+export function toolOutput(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value, undefined, 2) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/** Replaces an entry with the same id in place, or appends it. */
+function upsert(entries: Entry[], entry: Entry): Entry[] {
+  const index = entries.findIndex(item => item.id === entry.id);
+  return index < 0 ? [...entries, entry] : entries.map((item, i) => (i === index ? entry : item));
+}
+
+function updateTool(state: Conversation, toolCallId: string, name: string, change: Partial<ToolCall>): Conversation {
+  const id = `tool:${toolCallId}`;
+  const previous = state.entries.find(item => item.id === id)?.tool;
+  const tool: ToolCall = { name, args: undefined, state: 'running', ...previous, ...change };
+  return { ...state, entries: upsert(state.entries, { id, role: 'tool', text: '', tool }) };
+}
+
+/** A stored message as entries: an assistant message's text parts and each of its tool calls. */
+function historyEntries(message: { id: string; role: string; type?: string; content: unknown }): Entry[] {
+  // Sends are stored as user-typed signals; show them as the user's own messages.
+  const role = message.role === 'signal' && message.type === 'user' ? 'user' : message.role;
+  const content = message.content;
+  if (role !== 'assistant' || !isRecord(content) || !Array.isArray(content.parts))
+    return [{ id: message.id, role, text: messageText(content) }];
+  const entries: Entry[] = [];
+  let text: string[] = [];
+  const flush = () => {
+    if (!text.length) return;
+    entries.push({ id: entries.length ? `${message.id}:${entries.length}` : message.id, role, text: text.join('\n') });
+    text = [];
+  };
+  for (const part of content.parts) {
+    if (!isRecord(part)) continue;
+    if (part.type === 'text' && typeof part.text === 'string') text.push(safeText(part.text));
+    else if (part.type === 'tool-invocation' && isRecord(part.toolInvocation)) {
+      const call = part.toolInvocation;
+      flush();
+      const done = call.state === 'result';
+      // Stored failures carry errorText; a declined approval is stored as output-denied.
+      const failed = call.state === 'output-error' || call.state === 'output-denied';
+      entries.push({
+        id: `tool:${String(call.toolCallId)}`,
+        role: 'tool',
+        text: '',
+        tool: {
+          name: String(call.toolName ?? 'tool'),
+          args: call.args,
+          state: done ? 'done' : failed ? 'error' : 'running',
+          output: done
+            ? toolOutput(call.result)
+            : call.state === 'output-denied'
+              ? 'Declined'
+              : failed
+                ? describeError(call.errorText ?? 'Tool failed')
+                : undefined,
+        },
+      });
+    }
+  }
+  flush();
+  return entries;
+}
+
 export function accumulate(state: Conversation, chunk: PlatformThreadChunk): Conversation {
   if (chunk.type === 'data-user-message' || chunk.type === 'data-user-message-pending') {
     if (!isRecord(chunk.data) || typeof chunk.data.id !== 'string') return state;
     const { id, contents, metadata } = chunk.data;
     const clientId = isRecord(metadata) ? metadata.clientMessageId : undefined;
-    const entry = { id, role: 'user', text: messageText(contents) };
+    const entry: Entry = {
+      id,
+      role: 'user',
+      text: messageText(contents),
+      ...(chunk.type === 'data-user-message-pending' ? { pending: true } : {}),
+    };
     const existing = state.entries.findIndex(item => item.id === id || item.id === clientId);
     return {
       ...state,
@@ -92,12 +197,10 @@ export function accumulate(state: Conversation, chunk: PlatformThreadChunk): Con
   if (chunk.type === 'thread-history') {
     return {
       ...emptyConversation,
-      entries: chunk.payload.messages.map(message => ({
-        id: message.id,
-        // Sends are stored as user-typed signals; show them as the user's own messages.
-        role: message.role === 'signal' && message.type === 'user' ? 'user' : message.role,
-        text: messageText(message.content),
-      })),
+      entries: chunk.payload.messages.reduce<Entry[]>(
+        (entries, message) => historyEntries(message).reduce(upsert, entries),
+        [],
+      ),
       activeRunId: chunk.payload.activeRunId ?? undefined,
       lastRunId: chunk.payload.activeRunId ?? undefined,
       status: chunk.payload.activeRunId ? 'Running' : 'Ready',
@@ -131,15 +234,11 @@ export function accumulate(state: Conversation, chunk: PlatformThreadChunk): Con
   }
   if (chunk.type === 'tool-call-approval')
     return {
-      ...state,
+      ...updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, { args: chunk.payload.args }),
       status: 'Approval required',
       approvals: [
         ...state.approvals.filter(item => item.id !== chunk.payload.toolCallId),
-        {
-          id: chunk.payload.toolCallId,
-          name: chunk.payload.toolName,
-          args: safeText(JSON.stringify(chunk.payload.args)),
-        },
+        { id: chunk.payload.toolCallId, name: chunk.payload.toolName, args: chunk.payload.args },
       ],
     };
   if (chunk.type === 'tool-call-resumed')
@@ -148,13 +247,31 @@ export function accumulate(state: Conversation, chunk: PlatformThreadChunk): Con
       approvals: state.approvals.filter(item => item.id !== chunk.payload.toolCallId),
       status: 'Running',
     };
-  if (chunk.type === 'tool-call' || chunk.type === 'tool-result') {
-    const id = `tool:${chunk.payload.toolCallId}`;
-    const text = safeText(
-      `${chunk.payload.toolName}: ${chunk.type === 'tool-call' ? 'running' : JSON.stringify(chunk.payload.result)}`,
-    );
-    return { ...state, entries: [...state.entries.filter(item => item.id !== id), { id, role: 'tool', text }] };
+  if (chunk.type === 'tool-call')
+    return updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, { args: chunk.payload.args });
+  if (chunk.type === 'tool-result')
+    return updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, {
+      state: chunk.payload.isError ? 'error' : 'done',
+      output: toolOutput(chunk.payload.result),
+    });
+  if (chunk.type === 'tool-error')
+    return updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, {
+      state: 'error',
+      output: describeError(chunk.payload.error),
+    });
+  if (chunk.type === 'tool-output-denied')
+    return {
+      ...updateTool(state, chunk.payload.toolCallId, chunk.payload.toolName, { state: 'error', output: 'Declined' }),
+      approvals: state.approvals.filter(item => item.id !== chunk.payload.toolCallId),
+    };
+  if (chunk.type === 'error') {
+    const message = describeError(chunk.payload.error);
+    return {
+      ...state,
+      status: 'Run failed',
+      activeRunId: undefined,
+      entries: [...state.entries, { id: `error:${chunk.runId}:${state.entries.length}`, role: 'error', text: message }],
+    };
   }
-  if (chunk.type === 'error') return { ...state, status: describeError(chunk.payload.error), activeRunId: undefined };
   return state;
 }
