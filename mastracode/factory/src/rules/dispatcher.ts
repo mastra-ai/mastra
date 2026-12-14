@@ -150,7 +150,7 @@ const KICKOFF_HANDOVER_CHECK_MS = 60_000;
 // terminally so the lease and the in-flight slot come back.
 const SKILL_COMPLETION_OBSERVATION_TIMEOUT_MS = 6 * 60 * 60_000;
 /** Sent to a session whose run died with its worker, so the phase continues on this one. */
-const RESUME_INTERRUPTED_RUN =
+export const RESUME_INTERRUPTED_RUN =
   'Your previous run was interrupted because the worker running it stopped. Continue the work you were doing from where it left off. Check what was already done (files, commits, pushes) before repeating any step.';
 // Dispatches can legitimately run for minutes. Woken skill invocations hold
 // capacity until their agent run reaches a terminal state; binding preparation
@@ -1075,8 +1075,10 @@ export class FactoryDecisionDispatcher {
   /**
    * For hosts with `executePhaseKickoff`: the run a binding's kickoff started, attempt `attempt`, ended.
    * A completed or stopped run settles the kickoff; a failed one is started again, resumed, with the
-   * dispatcher's backoff while attempts remain. Returns the attempt and whether it was the last, for
-   * the host to pass to `runFailed`, or `null` when this attempt was already reported or superseded.
+   * dispatcher's backoff while attempts remain. The report may arrive before `executePhaseKickoff`
+   * returns. Returns the attempt and whether it was the last, for a failed run's `runFailed`, or
+   * `null` when there is nothing to report: this attempt was already reported or superseded, or its
+   * binding was revoked because the card moved on.
    */
   async hostedRunEnded(input: {
     orgId: string;
@@ -1094,9 +1096,9 @@ export class FactoryDecisionDispatcher {
       availableAt: terminal ? now : retryAt(now, input.attempt),
       now,
     });
-    if (!ended) return null;
-    if (ended.status === 'retry') this.wake();
-    return { attempt: input.attempt, terminal: ended.status !== 'retry' };
+    if (!ended || ended.revoked) return null;
+    if (ended.start.status === 'retry') this.wake();
+    return { attempt: input.attempt, terminal: ended.start.status !== 'retry' };
   }
 
   /**
@@ -4007,9 +4009,12 @@ export class FactoryDecisionDispatcher {
       );
       const identity = leaseIdentity(record, this.#ownerId);
       // A hosted run ends outside this process: its kickoff stays open until the host reports that end.
-      const completed = hosted
-        ? await this.#storage.handOffPendingStart(identity, new Date())
-        : await this.#storage.completePendingStart(identity, new Date());
+      // The host may have reported it already, settling the kickoff while it was still leased here.
+      if (hosted) {
+        await this.#storage.handOffPendingStart(identity, new Date());
+        return;
+      }
+      const completed = await this.#storage.completePendingStart(identity, new Date());
       if (!completed) throw new Error('Factory kickoff lease was lost before completion.');
     } catch (error) {
       // The stop is about a run this kickoff started, on this attempt or an earlier one; retrying would undo it.

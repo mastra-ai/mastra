@@ -56,7 +56,6 @@ const RUNNING_DEADLINE_MS = 6 * 60 * 60_000;
 const PROBING_DEADLINE_MS = 30 * 60_000;
 /** A phase run the dispatcher still has to start, start again, or see end. */
 const UNSETTLED_DECISIONS = ['pending', 'leased', 'retry'] as const;
-const OPEN_STARTS: ReadonlySet<string> = new Set(['retry', 'running']);
 /**
  * How many board runs a read of every card's record (a sweep, an adoption walk) takes at a time:
  * each is under a kilobyte, and a page costs a round trip and a count.
@@ -103,6 +102,8 @@ type PendingInput =
       /** A sweep found the card's record past `deadlineAt`; the card's active seats, newest first. */
       deadline: CardAddress;
       deadlineAt: number;
+      /** When the sweep found the card past its deadline. */
+      sweptAt: number;
       bindings: FactoryRunBindingRecord[];
       /** The run end it told the card's run of, when the card holds an outcome to move it by. */
       answer?: DeadlineAnswer | { error: unknown };
@@ -939,6 +940,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       const pending: Extract<PendingInput, { deadline: unknown }> = {
         deadline: { orgId, factoryProjectId, workItemId },
         deadlineAt,
+        sweptAt: now,
         bindings,
       };
       try {
@@ -1024,9 +1026,19 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       statuses: UNSETTLED_DECISIONS,
     });
     if (decisions?.some(record => record.decision.type === 'invokeSkill')) return later;
-    // So does a kickoff queued to start again, or a hosted run not yet reported ended: its end may start it again.
+    // So does a kickoff queued to start again or being started again, or a hosted run not yet reported
+    // ended, whose end may start it again. A hosted run gets as long as any run before the sweep stops
+    // waiting for its report, so a lost report cannot hold the card forever.
     const starts = await this.#context.workItems.listPendingStarts?.(card.orgId, card.factoryProjectId);
-    if (starts?.some(start => start.bindingId === binding.id && OPEN_STARTS.has(start.status))) return later;
+    const now = pending.sweptAt;
+    const open = starts?.some(start => {
+      if (start.bindingId !== binding.id) return false;
+      if (start.status === 'retry') return true;
+      if (start.status === 'leased') return start.attempts > 1 && (start.leaseExpiresAt?.getTime() ?? 0) > now;
+      if (start.status === 'running') return start.updatedAt.getTime() + this.#deadlines.running > now;
+      return false;
+    });
+    if (open) return later;
     if (inFlight) {
       const { deadlineAt: _expired, ...kept } = previous;
       if (await runs.stop(card)) {

@@ -923,17 +923,23 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
   });
 
+  /** A hosted kickoff, claimed by its host's dispatcher and, unless `leased`, handed off at `at`. */
+  async function hostedStart(storage: Awaited<ReturnType<typeof setup>>['storage'], at: number, leased = false) {
+    const [claimed] = await storage.claimPendingStarts({
+      ownerId: 'host',
+      now: new Date(),
+      leaseExpiresAt: new Date(at + HOUR),
+      limit: 10,
+    });
+    if (!leased) await storage.handOffPendingStart({ ...claimed!, ownerId: 'host' }, new Date(at));
+    return claimed!;
+  }
+
   it('leaves a card whose hosted run is not yet reported ended to the dispatcher, and settles it once it is', async () => {
     const { runs } = sweptRuns({ inFlight: false });
     const { storage, engine, item, binding } = await setup({ runs });
     const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    const [claimed] = await storage.claimPendingStarts({
-      ownerId: 'host',
-      now: new Date(),
-      leaseExpiresAt: new Date(Date.now() + HOUR),
-      limit: 10,
-    });
-    await storage.handOffPendingStart({ ...claimed!, ownerId: 'host' }, new Date());
+    const claimed = await hostedStart(storage, Date.now() + 5 * HOUR);
     await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
 
     // The host's run end may start the phase again: the sweep acts on nothing it might replay.
@@ -944,13 +950,50 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       orgId: ORG,
       factoryProjectId: PROJECT_ID,
       bindingId: binding.id,
-      attempt: claimed!.attempts,
+      attempt: claimed.attempts,
       status: 'failed',
       availableAt: new Date(),
       now: new Date(),
     });
     await engine.sweep(Date.now() + 8 * HOUR, engine);
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'needs_attention' });
+  });
+
+  it('stops waiting for a hosted run never reported ended once it has had as long as any run', async () => {
+    const { runs } = sweptRuns({ inFlight: false });
+    const { storage, engine, item, binding } = await setup({ runs });
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    await hostedStart(storage, Date.now() + 5 * HOUR);
+    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+
+    await engine.sweep(Date.now() + 7 * HOUR, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running' });
+
+    // Its report was lost: the card is not held forever.
+    await engine.sweep(Date.now() + 12 * HOUR, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'needs_attention' });
+  });
+
+  it('leaves a card to the dispatcher while it holds the lease to start a hosted run again', async () => {
+    const { runs } = sweptRuns({ inFlight: false });
+    const { storage, engine, item, binding } = await setup({ runs });
+    const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
+    const first = await hostedStart(storage, Date.now());
+    await storage.endHostedPendingStart({
+      orgId: ORG,
+      factoryProjectId: PROJECT_ID,
+      bindingId: binding.id,
+      attempt: first.attempts,
+      status: 'retry',
+      availableAt: new Date(),
+      now: new Date(),
+    });
+    await engine.runFailed(card, { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1' });
+    // Attempt 2 is being dispatched: leased, not yet handed off.
+    await hostedStart(storage, Date.now() + 7 * HOUR, true);
+
+    await engine.sweep(Date.now() + 7 * HOUR, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'running', probes: 0 });
   });
 
   it('flags a probing card once its probe ended unseen', async () => {

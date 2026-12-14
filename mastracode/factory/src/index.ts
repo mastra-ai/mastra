@@ -70,6 +70,7 @@ export type { OpenChangeRequest } from './rules/self-review-tool.js';
 export { exitApproved, exitOutcome, exitRefused, readExitResult } from './rules/exit-result.js';
 export type { FactoryExitResult } from './rules/exit-result.js';
 export { applyPhaseOutcome } from './rules/phase-outcome-move.js';
+export { RESUME_INTERRUPTED_RUN } from './rules/dispatcher.js';
 export { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 export { WorkflowBoardEngine, createWorkflowBoardEngine } from './board-engine/workflow-engine.js';
 export type { WorkflowBoardEngineOptions } from './board-engine/workflow-engine.js';

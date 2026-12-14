@@ -3876,8 +3876,10 @@ export class WorkItemsStorage extends FactoryStorageDomain {
 
   /**
    * Settles a hosted kickoff by its run's end: `sent` once done, `retry` at `availableAt` to start it
-   * again, or `failed`. Only the open attempt is settled, so a late or repeated report changes nothing;
-   * a run whose binding was revoked is never started again.
+   * again, or `failed`. Only the open attempt is settled, so a late or repeated report changes nothing.
+   * The attempt may still be leased: a run can end before the executor hands it off. A run whose
+   * binding was revoked is settled `sent` and returned as `revoked`: it is never started again and
+   * its card has moved on, so there is nothing to report.
    */
   async endHostedPendingStart(input: {
     orgId: string;
@@ -3887,7 +3889,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     status: 'sent' | 'retry' | 'failed';
     availableAt: Date;
     now: Date;
-  }): Promise<FactoryPendingStartRecord | null> {
+  }): Promise<{ start: FactoryPendingStartRecord; revoked: boolean } | null> {
     return this.#withTransaction(async ops => {
       const pending = await ops.findOne<GovernanceDbRow>('factory_pending_starts', {
         org_id: input.orgId,
@@ -3895,31 +3897,32 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         binding_id: input.bindingId,
       });
       if (!pending) return null;
-      let status = input.status;
-      if (status === 'retry') {
-        const binding = await ops.findOne<GovernanceDbRow>('factory_run_bindings', {
-          id: input.bindingId,
-          org_id: input.orgId,
-          factory_project_id: input.factoryProjectId,
-          status: 'active',
-        });
-        if (!binding) status = 'sent';
-      }
+      const binding = await ops.findOne<GovernanceDbRow>('factory_run_bindings', {
+        id: input.bindingId,
+        org_id: input.orgId,
+        factory_project_id: input.factoryProjectId,
+        status: 'active',
+      });
+      const revoked = !binding;
+      const status = revoked ? 'sent' : input.status;
       let ended = false;
       const row = await ops.updateAtomic<GovernanceDbRow>(
         'factory_pending_starts',
         { id: pending.id, org_id: input.orgId, factory_project_id: input.factoryProjectId },
         current => {
-          if (current.status !== 'running' || current.attempts !== input.attempt) return null;
+          if (current.status !== 'running' && current.status !== 'leased') return null;
+          if (current.attempts !== input.attempt) return null;
           ended = true;
           return {
             status,
+            lease_owner: null,
+            lease_expires_at: null,
             available_at: input.availableAt,
             updated_at: input.now,
           };
         },
       );
-      return ended && row ? toPendingStart(row) : null;
+      return ended && row ? { start: toPendingStart(row), revoked } : null;
     });
   }
 
