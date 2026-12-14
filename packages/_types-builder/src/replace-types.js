@@ -108,6 +108,20 @@ function isRelativeSpecifier(moduleSpecifier) {
 
 const runtimeExtensionRegex = /\.(?:[cm]?js|json)$|\.d\.[cm]?ts$/;
 
+async function resolveDirectoryDeclaration(directory) {
+  // A directory's package.json `types` wins over its index, as in TypeScript.
+  try {
+    const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
+    const types = manifest.types ?? manifest.typings;
+    if (typeof types === 'string' && (await isFile(join(directory, types)))) {
+      return join(directory, types);
+    }
+  } catch {}
+
+  const index = join(directory, 'index.d.ts');
+  return (await isFile(index)) ? index : null;
+}
+
 async function resolveRelativeDeclaration(moduleSpecifier, fromFile) {
   if (!isRelativeSpecifier(moduleSpecifier)) {
     return null;
@@ -115,6 +129,7 @@ async function resolveRelativeDeclaration(moduleSpecifier, fromFile) {
 
   const resolvedSpecifier = resolve(dirname(fromFile), moduleSpecifier);
   const candidates = [];
+  let isExtensionless = false;
 
   if (moduleSpecifier.endsWith('.d.ts') || moduleSpecifier.endsWith('.d.cts') || moduleSpecifier.endsWith('.d.mts')) {
     candidates.push(resolvedSpecifier);
@@ -123,19 +138,15 @@ async function resolveRelativeDeclaration(moduleSpecifier, fromFile) {
     candidates.push(resolvedSpecifier.replace(/\.(mjs|cjs|js)$/, '.d.mts'));
     candidates.push(resolvedSpecifier.replace(/\.(mjs|cjs|js)$/, '.d.cts'));
   } else {
-    if (extname(moduleSpecifier)) {
-      candidates.push(resolvedSpecifier);
-    }
+    isExtensionless = true;
     // Like TypeScript: `.`, `..` and a trailing slash only name a directory; otherwise a file wins over a
-    // directory of the same name.
+    // directory of the same name. Extensionless imports never resolve to `.d.mts`/`.d.cts`.
     if (!(moduleSpecifier === '.' || moduleSpecifier === '..' || moduleSpecifier.endsWith('/'))) {
       candidates.push(`${resolvedSpecifier}.d.ts`);
-      candidates.push(`${resolvedSpecifier}.d.mts`);
-      candidates.push(`${resolvedSpecifier}.d.cts`);
+      if (extname(moduleSpecifier)) {
+        candidates.push(resolvedSpecifier);
+      }
     }
-    candidates.push(join(resolvedSpecifier, 'index.d.ts'));
-    candidates.push(join(resolvedSpecifier, 'index.d.mts'));
-    candidates.push(join(resolvedSpecifier, 'index.d.cts'));
   }
 
   for (const candidate of candidates) {
@@ -144,7 +155,7 @@ async function resolveRelativeDeclaration(moduleSpecifier, fromFile) {
     }
   }
 
-  return null;
+  return isExtensionless ? resolveDirectoryDeclaration(resolvedSpecifier) : null;
 }
 
 /**
