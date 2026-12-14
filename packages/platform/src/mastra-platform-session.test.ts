@@ -24,6 +24,31 @@ it('inherits fresh session credentials for discovery and delegated Memory', asyn
   expect(requests[1]?.redirect).toBe('error');
 });
 
+it('returns raw Connect redirects without following them', async () => {
+  const project = new MastraPlatform({
+    sessionToken: async () => 'session',
+    fetch: async (input, init) => {
+      expect(new Request(input, init).redirect).toBe('manual');
+      return new Response(null, { status: 302 });
+    },
+  }).getProject('billing');
+  expect((await project.connect.fetchRaw('GET', '/v1/server/github-app/authorize')).status).toBe(302);
+});
+
+it('cancels Connect while waiting for the session without dispatching', async () => {
+  const transport = vi.fn();
+  const controller = new AbortController();
+  const project = new MastraPlatform({
+    sessionToken: () =>
+      new Promise<string>(() => {
+        queueMicrotask(() => controller.abort());
+      }),
+    fetch: transport,
+  }).getProject('billing');
+  await expect(project.connect.fetchRaw('GET', '/v1/server/slow', { signal: controller.signal })).rejects.toThrow();
+  expect(transport).not.toHaveBeenCalled();
+});
+
 it('does not fall back to configured keys after logout', async () => {
   const transport = vi.fn();
   const platform = new MastraPlatform({

@@ -176,8 +176,23 @@ export class MastraProject {
         ? this.#options.fetch
         : async (input, init) => {
             const request = new Request(input, init);
-            request.headers.set('authorization', `Bearer ${await token()}`);
-            return (this.#options.fetch ?? fetch)(request, { redirect: 'error' });
+            const { signal } = request;
+            signal.throwIfAborted();
+            let onAbort: () => void = () => {};
+            const cancelled = new Promise<never>((_, reject) => {
+              onAbort = () => reject(signal.reason);
+              signal.addEventListener('abort', onAbort, { once: true });
+            });
+            try {
+              const value = await Promise.race([token(), cancelled]);
+              signal.throwIfAborted();
+              request.headers.set('authorization', `Bearer ${value}`);
+            } finally {
+              signal.removeEventListener('abort', onAbort);
+            }
+            return (this.#options.fetch ?? fetch)(request, {
+              redirect: request.redirect === 'manual' ? 'manual' : 'error',
+            });
           };
     const clientToken = typeof token === 'string' ? token : 'session';
     this.#project = {
