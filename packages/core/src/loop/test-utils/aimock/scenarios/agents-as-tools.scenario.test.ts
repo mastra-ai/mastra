@@ -87,7 +87,12 @@ describeForAllEngines('AIMock loop scenario: agents as tools', engine => {
   // beforeToolCall `{ proceed: false, output }` on a sub-agent tool blocked
   // execution, but an object refusal without `text` was mapped to empty model
   // text (`output.text ?? ''`). The model must see the refusal, not ''.
-  it('keeps a beforeToolCall object refusal visible to the supervisor model (#33088)', async () => {
+  // Refusals that carry delegation metadata (ref, thread ids) but no `text`
+  // must not be mistaken for a sub-agent result either.
+  it.each([
+    ['a plain object refusal', {}],
+    ['a refusal carrying delegation metadata', { ref: '', subAgentThreadId: 'thread-1' }],
+  ])('keeps %s visible to the supervisor model (#33088)', async (_label, metadata) => {
     const mock = getMock();
     const openai = createOpenAI({
       apiKey: 'aimock-test-key',
@@ -103,6 +108,7 @@ describeForAllEngines('AIMock loop scenario: agents as tools', engine => {
     const refusal = {
       blocked: true,
       reason: 'not allowed to delegate to the writer',
+      ...metadata,
     };
 
     const { requests } = await runLoopScenario({

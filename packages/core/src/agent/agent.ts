@@ -741,20 +741,12 @@ function formatPendingSubAgentToolCalls(pendingToolCalls: SubAgentPendingToolCal
 
 /**
  * A real sub-agent result, as opposed to a hook short-circuit or other object
- * that happens to be stored as this tool's output. Delegation results always
- * carry `text` (possibly empty) or the pending-call / ref fields this mapper
- * already knows how to render.
+ * that happens to be stored as this tool's output. Every delegation path sets
+ * the schema-required `text` (possibly empty), so metadata fields alone (ref,
+ * thread ids) do not mark an object as a delegation result.
  */
 function isStructuredSubAgentOutput(output: object): output is SubAgentToolOutput {
-  const candidate = output as Record<string, unknown>;
-  return (
-    typeof candidate.text === 'string' ||
-    Array.isArray(candidate.subAgentPendingToolCalls) ||
-    typeof candidate.ref === 'string' ||
-    typeof candidate.subAgentThreadId === 'string' ||
-    typeof candidate.subAgentResourceId === 'string' ||
-    Array.isArray(candidate.subAgentToolResults)
-  );
+  return typeof (output as Record<string, unknown>).text === 'string';
 }
 
 function formatSubAgentModelText(output: SubAgentToolOutput): string {
