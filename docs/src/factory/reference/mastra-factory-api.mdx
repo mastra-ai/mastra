@@ -271,6 +271,16 @@ await factory.shutdown()
 
 Returns: `Promise<void>`. The server remains responsible for the Mastra instance and its other workers.
 
+### `migrate()`
+
+Apply or inspect Factory's storage migrations against the configured storage. It doesn't need `prepare()` and doesn't start the server or background work, so call it from a separate script.
+
+```typescript
+const report = await factory.migrate({ mode: 'status' })
+```
+
+Takes optional `mode` (`'apply'`, `'status'`, or `'dry-run'`), `signal`, and `projectFilter`. Returns: `Promise<MigrationRunReport>`. See [Storage migrations API](/reference/storage-migrations-api) for options and the report, and [Storage migrations](/configure/migrations) to add a migrate script.
+
 ### `upsertBoard()`
 
 Write a board definition into projects. A project without that board key gets the board. A project that already has the key has it replaced at the next revision. With `projects: 'all'`, the board is also stored for projects created while this process runs, so call it after `prepare()`.

@@ -99,7 +99,8 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   override applyPageWrites(
     input: Parameters<NonNullable<KnowledgeStorage['applyPageWrites']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['applyPageWrites']>> {
-    return this.#pageStore.applyPageWrites(input);
+    // The batch's sequence placements roll back with its pages.
+    return this.#savepoint(() => this.#pageStore.applyPageWrites(input));
   }
   override listScopeDeclarations(): ReturnType<KnowledgePageStore['listScopeDeclarations']> {
     return this.#pageStore.listScopeDeclarations();

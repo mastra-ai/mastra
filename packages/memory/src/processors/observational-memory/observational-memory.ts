@@ -857,6 +857,7 @@ export class ObservationalMemory {
 
     this.tokenCounter = new TokenCounter({
       model: typeof observationModel === 'string' ? observationModel : undefined,
+      apiKeys: config.observation?.tokenCounting?.apiKeys,
     });
     this.onDebugEvent = config.onDebugEvent;
 
@@ -3467,6 +3468,25 @@ ${formattedMessages}
       record?.observedTimezone,
     );
     return blocks || undefined;
+  }
+
+  /**
+   * Save the pending message token count on a record, under the record's commit lock.
+   * @internal
+   */
+  async setPendingMessageTokens(opts: {
+    recordId: string;
+    threadId: string;
+    resourceId?: string;
+    pendingTokens: number;
+    abortSignal?: AbortSignal;
+  }): Promise<void> {
+    const { recordId, threadId, resourceId, pendingTokens, abortSignal } = opts;
+    await runOMCommit(
+      this.buffering.getLockKey(threadId, resourceId),
+      () => this.storage.setPendingMessageTokens(recordId, pendingTokens),
+      { abortSignal },
+    );
   }
 
   /**

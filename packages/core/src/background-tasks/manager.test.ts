@@ -2132,6 +2132,122 @@ describe('BackgroundTaskManager', () => {
       }
     });
 
+    // Another worker took over the task's dispatch after this owner's lease
+    // lapsed and, with no retries left, failed it. This owner is still running
+    // the tool; its next rejected renewal must stop it, and the failure stays.
+    const failFromAnotherWorker = async (taskId: string) => {
+      const bgStore = await testStorage.getStore('backgroundTasks');
+      await bgStore!.updateTask(taskId, {
+        status: 'failed',
+        error: { message: 'failed by another worker' },
+        completedAt: new Date(),
+        ownerId: undefined,
+        leaseExpiresAt: undefined,
+      });
+    };
+
+    it('aborts a run another worker failed once its lease renewal is rejected', async () => {
+      const local = await makeLocalManager({
+        enabled: true,
+        globalConcurrency: 1,
+        perAgentConcurrency: 1,
+        leaseDurationMs: 3_000,
+        recoverStaleTasksOnStart: false,
+      });
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let executorSignal: AbortSignal | undefined;
+      const published: string[] = [];
+      const onPublished = (event: { type: string }) => {
+        published.push(event.type);
+      };
+      await local.isolatedPubsub.subscribe('background-tasks-result', onPublished);
+
+      try {
+        const { task } = await local.mgr.enqueue(
+          { toolName: 't', toolCallId: 'failed-elsewhere', args: {}, agentId: 'a1', runId: 'r-failed-elsewhere' },
+          ctx(async (_args: unknown, opts: { abortSignal?: AbortSignal }) => {
+            executorSignal = opts.abortSignal;
+            await gate;
+            return 'late result';
+          }),
+        );
+        await vi.waitFor(async () => expect((await local.mgr.getTask(task.id))?.status).toBe('running'));
+        await vi.waitFor(() => expect(executorSignal).toBeDefined());
+
+        await failFromAnotherWorker(task.id);
+
+        await vi.waitFor(() => expect(executorSignal!.aborted).toBe(true), { timeout: 5_000, interval: 50 });
+
+        // Let the aborted run settle: its own terminal write must not replace the failure.
+        release();
+        await tick(300);
+        expect(await local.mgr.getTask(task.id)).toMatchObject({
+          status: 'failed',
+          error: { message: 'failed by another worker' },
+        });
+        expect(published).toContain('task.running');
+        expect(published).not.toContain('task.completed');
+        expect(published).not.toContain('task.failed');
+      } finally {
+        release();
+        await local.isolatedPubsub.unsubscribe('background-tasks-result', onPublished);
+        await local.cleanup();
+      }
+    });
+
+    it('publishes no output from a run after it is aborted, even if the tool ignores the abort', async () => {
+      const local = await makeLocalManager({
+        enabled: true,
+        globalConcurrency: 1,
+        perAgentConcurrency: 1,
+        leaseDurationMs: 3_000,
+        recoverStaleTasksOnStart: false,
+      });
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let emittedAfterAbort = false;
+      const outputs: unknown[] = [];
+      const onPublished = (event: { type: string; data: { chunk?: unknown } }) => {
+        if (event.type === 'task.output') outputs.push(event.data.chunk);
+      };
+      await local.isolatedPubsub.subscribe('background-tasks-result', onPublished);
+
+      try {
+        const { task } = await local.mgr.enqueue(
+          { toolName: 't', toolCallId: 'ignores-abort', args: {}, agentId: 'a1', runId: 'r-ignores-abort' },
+          ctx(
+            async (
+              _args: unknown,
+              opts: { abortSignal?: AbortSignal; onProgress?: (chunk: unknown) => Promise<void> },
+            ) => {
+              await opts.onProgress?.('before');
+              await new Promise<void>(resolve => opts.abortSignal!.addEventListener('abort', () => resolve()));
+              await opts.onProgress?.('after');
+              emittedAfterAbort = true;
+              await gate;
+              return 'late result';
+            },
+          ),
+        );
+        await vi.waitFor(() => expect(outputs).toEqual(['before']));
+
+        await failFromAnotherWorker(task.id);
+
+        await vi.waitFor(() => expect(emittedAfterAbort).toBe(true), { timeout: 5_000, interval: 50 });
+        await tick(100);
+        expect(outputs).toEqual(['before']);
+      } finally {
+        release();
+        await local.isolatedPubsub.unsubscribe('background-tasks-result', onPublished);
+        await local.cleanup();
+      }
+    });
+
     it.each([
       ['rejects when aborted', true],
       ['ignores the abort and returns', false],

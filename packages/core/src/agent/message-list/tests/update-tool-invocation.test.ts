@@ -1072,4 +1072,165 @@ describe('MessageList.updateToolInvocation', () => {
     expect(legacy.args).toEqual({ query: 'spec' });
     expect(legacy.result).toEqual({ documents: ['doc1'] });
   });
+
+  it('should not rename an older pending Anthropic hosted call when a newer srvtoolu result arrives', () => {
+    const messageList = new MessageList({ threadId: 't', resourceId: 'r' });
+
+    // Earlier turn: signed thinking next to a hosted web_search that never got its result.
+    messageList.add(
+      {
+        id: 'a1',
+        role: 'assistant',
+        createdAt: new Date(0),
+        content: {
+          format: 2,
+          parts: [
+            {
+              type: 'reasoning',
+              reasoning: '',
+              details: [{ type: 'text', text: 'thinking', signature: 'sig-A' }],
+            },
+            {
+              type: 'tool-invocation',
+              providerExecuted: true,
+              toolInvocation: {
+                state: 'call',
+                toolCallId: 'srvtoolu_OLD',
+                toolName: 'web_search',
+                args: { query: 'old' },
+              },
+            },
+          ],
+        },
+      } as any,
+      'memory',
+    );
+
+    // New hosted result arrives before its own call part is in the list.
+    const merged = messageList.updateToolInvocation({
+      type: 'tool-invocation',
+      providerExecuted: true,
+      toolInvocation: {
+        state: 'result',
+        toolCallId: 'srvtoolu_NEW',
+        toolName: 'web_search',
+        args: { query: 'new' },
+        result: [],
+      },
+    } as any);
+
+    expect(merged).toBe(false);
+    const older = messageList.get.all.db().find(m => m.id === 'a1');
+    const reasoning = older?.content?.parts?.[0] as any;
+    const call = older?.content?.parts?.[1] as any;
+    expect(reasoning.details).toEqual([{ type: 'text', text: 'thinking', signature: 'sig-A' }]);
+    expect(call.toolInvocation.toolCallId).toBe('srvtoolu_OLD');
+    expect(call.toolInvocation.toolName).toBe('web_search');
+    expect(call.toolInvocation.state).toBe('call');
+    expect(call.toolInvocation.args).toEqual({ query: 'old' });
+  });
+
+  it('should still merge an Anthropic hosted result when the toolCallId matches', () => {
+    const messageList = new MessageList();
+    const msg = makeAssistantMessage([
+      {
+        type: 'tool-invocation',
+        providerExecuted: true,
+        toolInvocation: {
+          state: 'call',
+          toolCallId: 'srvtoolu_SAME',
+          toolName: 'web_search',
+          args: { query: 'same' },
+        },
+      } as any,
+    ]);
+    messageList.add(msg, 'response');
+
+    const merged = messageList.updateToolInvocation({
+      type: 'tool-invocation',
+      providerExecuted: true,
+      toolInvocation: {
+        state: 'result',
+        toolCallId: 'srvtoolu_SAME',
+        toolName: 'web_search',
+        args: {},
+        result: [{ type: 'text', text: 'found' }],
+      },
+    } as any);
+
+    expect(merged).toBe(true);
+    const part = messageList.get.all.db()[0]?.content?.parts?.[0] as any;
+    expect(part.toolInvocation.toolCallId).toBe('srvtoolu_SAME');
+    expect(part.toolInvocation.toolName).toBe('web_search');
+    expect(part.toolInvocation.state).toBe('result');
+    expect(part.toolInvocation.args).toEqual({ query: 'same' });
+  });
+
+  it('should not retarget a pending srvtoolu call when a same-name result has a different id', () => {
+    const messageList = new MessageList();
+    const msg = makeAssistantMessage([
+      {
+        type: 'tool-invocation',
+        providerExecuted: true,
+        toolInvocation: { state: 'call', toolCallId: 'srvtoolu_OLD', toolName: 'web_search', args: { query: 'old' } },
+      } as any,
+      {
+        type: 'tool-invocation',
+        providerExecuted: true,
+        toolInvocation: {
+          state: 'call',
+          toolCallId: 'google-call',
+          toolName: 'web_search',
+          args: { query: 'google' },
+        },
+      } as any,
+    ]);
+    messageList.add(msg, 'response');
+
+    const merged = messageList.updateToolInvocation({
+      type: 'tool-invocation',
+      providerExecuted: true,
+      toolInvocation: {
+        state: 'result',
+        toolCallId: 'google-result',
+        toolName: 'web_search',
+        args: {},
+        result: { ok: true },
+      },
+    } as any);
+
+    expect(merged).toBe(true);
+    const parts = messageList.get.all.db()[0]?.content?.parts ?? [];
+    const hosted = parts.find((p: any) => p.toolInvocation?.toolCallId === 'srvtoolu_OLD') as any;
+    const google = parts.find((p: any) => p.toolInvocation?.args?.query === 'google') as any;
+    expect(hosted.toolInvocation.state).toBe('call');
+    expect(hosted.toolInvocation.toolName).toBe('web_search');
+    expect(google.toolInvocation.state).toBe('result');
+    expect(google.toolInvocation.toolCallId).toBe('google-result');
+  });
+
+  it('should still match a provider-executed call that lacks a toolName when the result also lacks one', () => {
+    const messageList = new MessageList();
+    const msg = makeAssistantMessage([
+      {
+        type: 'tool-invocation',
+        providerExecuted: true,
+        toolInvocation: { state: 'call', toolCallId: 'call-without-name', args: { query: 'spec' } },
+      } as any,
+    ]);
+    messageList.add(msg, 'response');
+
+    const merged = messageList.updateToolInvocation({
+      type: 'tool-invocation',
+      providerExecuted: true,
+      toolInvocation: { state: 'result', toolCallId: 'result-without-name', args: {}, result: { ok: true } },
+    } as any);
+
+    expect(merged).toBe(true);
+    const part = messageList.get.all.db()[0]?.content?.parts?.[0] as any;
+    expect(part.toolInvocation.toolCallId).toBe('result-without-name');
+    expect(part.toolInvocation.state).toBe('result');
+    expect(part.toolInvocation.args).toEqual({ query: 'spec' });
+    expect(part.toolInvocation.toolName).toBeUndefined();
+  });
 });

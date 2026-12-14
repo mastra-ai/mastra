@@ -6,7 +6,13 @@ import { InMemoryStore } from '../storage';
 import { RunFenceConflictError } from '../storage/run-fencing';
 
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from './output-processor';
-import { ChannelReplyStreamProcessor, createChannelReplyTool, partialStringField, REPLY_TOOL_NAME } from './reply-tool';
+import {
+  channelThreadLinkClaimed,
+  ChannelReplyStreamProcessor,
+  createChannelReplyTool,
+  partialStringField,
+  REPLY_TOOL_NAME,
+} from './reply-tool';
 import type { ChannelReplyOptions } from './reply-tool';
 import { MastraStateAdapter } from './state-adapter';
 import { markNewChannelThread } from './thread-link-processor';
@@ -563,9 +569,10 @@ describe('reply_in_thread run again for the same call', () => {
       await (await replyTool(elsewhere.requestContext)).execute({ text: 'Done.' }, call('call-2'));
 
       expect(post.mock.calls).toEqual([[withLink('On it.')], [{ markdown: 'Done.' }]]);
-      expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelThreadLinked).toBe(
-        'run-1:call-1',
-      );
+      const metadata = (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata;
+      expect(metadata?.mastra__channelThreadLinked).toBe('run-1:call-1');
+      // What a host reads to stop marking later runs as new.
+      expect(channelThreadLinkClaimed(metadata)).toBe(true);
     });
 
     it('goes on the next reply, on any process, when the reply that took it fails to post', async () => {
@@ -576,7 +583,7 @@ describe('reply_in_thread run again for the same call', () => {
       await expect(
         (await replyTool(failing.requestContext)).execute({ text: 'All green.', final: true }, call('call-1')),
       ).rejects.toThrow('rate_limited');
-      expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelThreadLinked).toBeFalsy();
+      expect(channelThreadLinkClaimed((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata)).toBe(false);
       await (await replyTool(elsewhere.requestContext)).execute({ text: 'All green.' }, call('call-2'));
 
       expect(elsewhere.post.mock.calls).toEqual([[withLink('All green.')]]);
