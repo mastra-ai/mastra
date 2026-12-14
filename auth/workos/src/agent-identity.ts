@@ -29,7 +29,7 @@ export interface WorkOSAgentIdentityOptions {
   apiKey?: string;
   /** WorkOS Client ID (defaults to WORKOS_CLIENT_ID env var) */
   clientId?: string;
-  /** Default organization for autonomous tokens when the request has none. */
+  /** Default organization for autonomous tokens and required organization for incoming tokens. */
   organizationId?: string;
   /**
    * Existing blueprint ids keyed by Mastra agent id.
@@ -113,7 +113,7 @@ export class WorkOSAgentIdentity extends AgentIdentity {
     name?: string;
     description?: string;
   }): Promise<AgentIdentityRecord> {
-    const existing = await this.getIdentity(agent.id);
+    const existing = await this.getIdentity({ agentId: agent.id });
     if (existing) return existing;
 
     try {
@@ -133,14 +133,14 @@ export class WorkOSAgentIdentity extends AgentIdentity {
       if (!isBlueprintConflict(error)) throw error;
       // The winner may not be listed on the first read after a 409.
       for (let attempt = 0; attempt < 3; attempt++) {
-        const raced = await this.getIdentity(agent.id);
+        const raced = await this.getIdentity({ agentId: agent.id });
         if (raced) return raced;
       }
       throw error;
     }
   }
 
-  async getIdentity(agentId: string): Promise<AgentIdentityRecord | null> {
+  async getIdentity({ agentId }: { agentId: string }): Promise<AgentIdentityRecord | null> {
     const knownId = this.blueprintIds.get(agentId);
     if (knownId) {
       return toRecord(agentId, await this.workos.agents.getBlueprint(knownId));
@@ -264,8 +264,10 @@ export class WorkOSAgentIdentity extends AgentIdentity {
     };
   }
 
-  async verifyToken(token: string, options: AgentTokenVerifyOptions = {}): Promise<VerifiedAgent | null> {
+  async verifyToken(options: AgentTokenVerifyOptions): Promise<VerifiedAgent | null> {
     assertAgentIdentityLicensed();
+    if (!options.audience?.trim()) return null;
+    const { token } = options;
     const result = await this.workos.agents.validateCredential({
       type: 'access_token',
       credential: token,
@@ -275,6 +277,8 @@ export class WorkOSAgentIdentity extends AgentIdentity {
     // A rejection during verification must not accept the token.
     assertAgentIdentityLicensed();
     if (!result.valid || !result.claims) return null;
+    if (this.options.organizationId !== undefined && result.claims.organizationId !== this.options.organizationId)
+      return null;
 
     // The SDK drops `permissions` and `agent_blueprint_id`; the signature is already verified, so read them raw.
     const raw = decodePayload(token);
@@ -294,6 +298,7 @@ export class WorkOSAgentIdentity extends AgentIdentity {
     if (raw.sub_profile !== 'ai_agent') return null;
     return {
       subject: claims.registrationId,
+      organizationId: claims.organizationId,
       blueprintId,
       provider: PROVIDER,
       agentId: blueprintId ? this.agentIdFor(blueprintId) : undefined,
@@ -317,7 +322,7 @@ export class WorkOSAgentIdentity extends AgentIdentity {
    * waits until that scan's revocation responses finish. WorkOS checks JWTs locally, so an already issued
    * token stays acceptable until it expires unless verification sets `checkForRevoked`.
    */
-  async revoke(agentId: string): Promise<void> {
+  async revoke({ agentId }: { agentId: string }): Promise<void> {
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -371,7 +376,7 @@ export class WorkOSAgentIdentity extends AgentIdentity {
   }
 
   private async revokeActiveSessions(agentId: string): Promise<void> {
-    const identity = await this.getIdentity(agentId);
+    const identity = await this.getIdentity({ agentId });
     if (!identity) return;
     const blueprintId = identity.blueprintId ?? identity.subject;
     const sessions = await (

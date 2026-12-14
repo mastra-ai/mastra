@@ -17,7 +17,7 @@ class DenyingUserAuth extends MastraAuthProvider<{ id: string }> {
 }
 
 class FakeIdentity {
-  async verifyToken(token: string): Promise<VerifiedAgent | null> {
+  async verifyToken({ token }: { token: string }): Promise<VerifiedAgent | null> {
     if (token !== 'agent-token') return null;
     return {
       subject: 'agent:support',
@@ -33,7 +33,10 @@ const request = new Request('http://localhost/api') as unknown as MastraAuthRequ
 
 describe('AgentIdentityAuth', () => {
   it('does not authorize a caller this provider did not authenticate', async () => {
-    const agentAuth = new AgentIdentityAuth({ identity: new FakeIdentity() as unknown as AgentIdentity });
+    const agentAuth = new AgentIdentityAuth({
+      audience: 'test',
+      identity: new FakeIdentity() as unknown as AgentIdentity,
+    });
     const human = { id: 'user-1' };
 
     expect(agentAuth.authorizeUser(human)).toBe(false);
@@ -41,7 +44,10 @@ describe('AgentIdentityAuth', () => {
   });
 
   it('authorizes only the caller object returned by authenticateToken', async () => {
-    const agentAuth = new AgentIdentityAuth({ identity: new FakeIdentity() as unknown as AgentIdentity });
+    const agentAuth = new AgentIdentityAuth({
+      audience: 'test',
+      identity: new FakeIdentity() as unknown as AgentIdentity,
+    });
     const caller = await agentAuth.authenticateToken('agent-token', request);
 
     expect(caller).toMatchObject({ id: 'agent:support', kind: 'agent' });
@@ -77,7 +83,10 @@ describe('AgentIdentityAuth', () => {
 
     try {
       expect(isLicenseValid()).toBe(true);
-      const agentAuth = new AgentIdentityAuth({ identity: new FakeIdentity() as unknown as AgentIdentity });
+      const agentAuth = new AgentIdentityAuth({
+        audience: 'test',
+        identity: new FakeIdentity() as unknown as AgentIdentity,
+      });
       expect(await agentAuth.authenticateToken('agent-token', request)).toMatchObject({ id: 'agent:support' });
 
       resolveValidation(
@@ -141,7 +150,10 @@ describe('AgentIdentityAuth', () => {
     }
 
     try {
-      const agentAuth = new AgentIdentityAuth({ identity: new SlowIdentity() as unknown as AgentIdentity });
+      const agentAuth = new AgentIdentityAuth({
+        audience: 'test',
+        identity: new SlowIdentity() as unknown as AgentIdentity,
+      });
       const pending = agentAuth.authenticateToken('agent-token', request);
       await started;
       resolveValidation(

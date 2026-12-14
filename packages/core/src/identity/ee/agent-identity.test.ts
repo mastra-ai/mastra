@@ -17,7 +17,7 @@ class InMemoryAgentIdentity extends AgentIdentity {
     return record;
   }
 
-  async getIdentity(agentId: string) {
+  async getIdentity({ agentId }: { agentId: string }) {
     return this.#records.get(agentId) ?? null;
   }
 
@@ -35,7 +35,7 @@ class InMemoryAgentIdentity extends AgentIdentity {
     return { token, tokenType: 'Bearer', expiresAt: new Date(Date.now() + 60_000), scopes: request.scopes };
   }
 
-  async verifyToken(token: string) {
+  async verifyToken({ token }: { token: string }) {
     return this.#tokens.get(token) ?? null;
   }
 }
@@ -53,13 +53,13 @@ describe('AgentIdentity', () => {
       scopes: ['tickets:read'],
       onBehalfOf: { id: 'user-1' },
     });
-    expect(await identity.verifyToken(token)).toMatchObject({
+    expect(await identity.verifyToken({ token })).toMatchObject({
       agentId: 'support',
       subject: 'agent:support',
       scopes: ['tickets:read'],
       actingFor: { id: 'user-1' },
     });
-    expect(await identity.verifyToken('forged')).toBeNull();
+    expect(await identity.verifyToken({ token: 'forged' })).toBeNull();
   });
 });
 
@@ -86,7 +86,7 @@ describe('agent identity license', () => {
     expect(() => new Mastra({ logger: false, identity: {} as AgentIdentity })).toThrow(
       /\[mastra\/auth-ee\] Agent identity/,
     );
-    expect(() => new AgentIdentityAuth({ identity: {} as AgentIdentity })).toThrow(
+    expect(() => new AgentIdentityAuth({ audience: 'test', identity: {} as AgentIdentity })).toThrow(
       /\[mastra\/auth-ee\] Agent identity/,
     );
     expect(() =>
