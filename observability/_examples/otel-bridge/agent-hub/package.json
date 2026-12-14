@@ -14,7 +14,7 @@
   },
   "license": "UNLICENSED",
   "engines": {
-    "node": ">=20",
+    "node": "^22.19.0 || >=24.11.0",
     "pnpm": ">=11.0.0"
   },
   "packageManager": "pnpm@11.21.0",
@@ -25,8 +25,8 @@
     "@mastra/observability": "latest",
     "@mastra/otel-bridge": "latest",
     "@mastra/server": "latest",
-    "@opentelemetry/api": "1.9.0",
-    "@opentelemetry/auto-instrumentations-node": "0.81.2",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/auto-instrumentations-node": "0.83.1",
     "@opentelemetry/exporter-trace-otlp-http": "0.223.2",
     "@opentelemetry/host-metrics": "0.37.0",
     "@opentelemetry/instrumentation": "0.223.2",
