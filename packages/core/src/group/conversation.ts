@@ -446,6 +446,8 @@ export class Conversation {
 
   async #run(queue: string[], turn: Exchange, latest: ConversationMessage, owner?: Conversation) {
     const checked = new Set<string>();
+    // A plain @mention hands the turn over once; otherwise two agents thank each other until the turn limit.
+    const spoke = new Set<string>();
     while (turn.remaining > 0) {
       turn.signal?.throwIfAborted();
       if (this.#resolved) return;
@@ -571,6 +573,7 @@ export class Conversation {
       const message = await this.#append('agent', handle, text, undefined, action ? undefined : taskId);
       latest = message;
       if (!owner) turn.messages.push(message);
+      spoke.add(handle);
       if (action?.kind === 'resolve' || action?.kind === 'report') {
         if (owner)
           turn.messages.push(
@@ -583,7 +586,8 @@ export class Conversation {
       checked.clear();
       if (action?.target) queue.unshift(action.target);
       else if (!action)
-        for (const next of mentioned(text, this.members, handle)) if (!queue.includes(next)) queue.push(next);
+        for (const next of mentioned(text, this.members, handle))
+          if (!spoke.has(next) && !queue.includes(next)) queue.push(next);
     }
   }
 }

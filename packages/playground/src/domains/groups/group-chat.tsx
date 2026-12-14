@@ -364,7 +364,7 @@ export interface GroupChatProps {
   /** The conversation in the URL; the most recent one opens when there is none. */
   conversationId?: string;
   /** Called when another top-level conversation opens, so the host can put it in the URL. */
-  onOpenConversation: (conversationId: string) => void;
+  onOpenConversation: (conversationId: string, options?: { replace?: boolean }) => void;
 }
 
 /** A group's conversations: the list on the left, the open transcript, and its side threads. */
@@ -443,6 +443,10 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
   const { rooms = [], room } = query.data ?? {};
   const root = stack[0] ?? room;
   const { mutate, isPending } = action;
+  useEffect(() => {
+    // Opening a group selects its latest conversation: record it in the URL.
+    if (!conversationId && root) onOpenConversation(root.id, { replace: true });
+  }, [conversationId, root, onOpenConversation]);
   useEffect(() => {
     // Back and forward change the URL without a click: follow it.
     if (conversationId && root && conversationId !== root.id && !isPending) mutate({ id: conversationId });

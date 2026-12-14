@@ -24,7 +24,7 @@ export default function Group() {
           key={groupId}
           groupId={groupId}
           conversationId={conversationId}
-          onOpenConversation={id => navigate(`/groups/${groupId}/conversations/${id}`)}
+          onOpenConversation={(id, options) => navigate(`/groups/${groupId}/conversations/${id}`, options)}
         />
       )}
     </PageLayout>
