@@ -100,6 +100,7 @@ vi.mock('./utils', () => ({
   createOwnedStagingDirectory: vi.fn(),
   cleanupOwnedStagingDirectory: vi.fn(),
   publishStagedProject: vi.fn(),
+  writeAgentsMd: vi.fn(),
   writeEmptyScaffold: vi.fn(),
   writePreviewRegistryConfig: vi.fn(),
 }));
@@ -243,6 +244,9 @@ describe('create preflight and mode orchestration', () => {
       apiKey: undefined,
       versionTag: 'latest',
     });
+    const { writeAgentsMd } = await import('./utils');
+    expect(writeAgentsMd).toHaveBeenCalledWith('/tmp/.my-project.mastra-create-test/my-project');
+    expect(writeAgentsMd).toHaveBeenCalledAfter(vi.mocked(adaptDefaultTemplate));
   });
 
   it('prompts for name, provider, then optional API key in managed mode', async () => {
@@ -322,6 +326,9 @@ describe('create preflight and mode orchestration', () => {
     expect(JSON.stringify(trackEvent.mock.calls)).not.toContain(mockTemplate.githubUrl);
     const { adaptDefaultTemplate } = await import('./provider-adapter');
     expect(adaptDefaultTemplate).not.toHaveBeenCalled();
+    const { writeAgentsMd } = await import('./utils');
+    expect(writeAgentsMd).toHaveBeenCalledWith('/tmp/.my-project.mastra-create-test/my-project');
+    expect(writeAgentsMd).toHaveBeenCalledAfter(vi.mocked(cloneTemplate));
   });
 
   it('bare template mode prompts for the project name before loading and selecting templates', async () => {
@@ -1088,8 +1095,13 @@ describe('create materialization lifecycle', () => {
   it('installs in staging with the configured timeout before publishing and cleans staging last', async () => {
     const { create } = await import('./create');
     const { installDependencies } = await import('../../utils/clone-template');
-    const { cleanupOwnedStagingDirectory, publishStagedProject, writeEmptyScaffold, writePreviewRegistryConfig } =
-      await import('./utils');
+    const {
+      cleanupOwnedStagingDirectory,
+      publishStagedProject,
+      writeAgentsMd,
+      writeEmptyScaffold,
+      writePreviewRegistryConfig,
+    } = await import('./utils');
 
     await create({
       projectName: 'my-project',
@@ -1101,6 +1113,9 @@ describe('create materialization lifecycle', () => {
     expect(writeEmptyScaffold).toHaveBeenCalledBefore(vi.mocked(installDependencies));
     expect(writePreviewRegistryConfig).toHaveBeenCalledWith('/tmp/.my-project.mastra-create-test/my-project');
     expect(writePreviewRegistryConfig).toHaveBeenCalledBefore(vi.mocked(installDependencies));
+    expect(writeAgentsMd).toHaveBeenCalledWith('/tmp/.my-project.mastra-create-test/my-project');
+    expect(writeAgentsMd).toHaveBeenCalledAfter(vi.mocked(writeEmptyScaffold));
+    expect(writeAgentsMd).toHaveBeenCalledBefore(vi.mocked(publishStagedProject));
     expect(installDependencies).toHaveBeenCalledWith(
       '/tmp/.my-project.mastra-create-test/my-project',
       'npm',
