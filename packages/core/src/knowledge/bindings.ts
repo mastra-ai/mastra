@@ -7,6 +7,7 @@ import { isJsonValue } from '../storage/domains/knowledge/json';
 import type { KnowledgePage, KnowledgeActionBinding } from '../storage/domains/knowledge/pages';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
+import type { KnowledgeActionContext } from './dispatch';
 import type { KnowledgeImporterBase } from './importers/define';
 import { pageRecord } from './page-record';
 import type { KnowledgeRun } from './run';
@@ -18,13 +19,7 @@ export interface KnowledgeAction {
   inputSchema: PublicSchema;
   outputSchema: PublicSchema;
   timeoutMs: number;
-  execute(context: {
-    args: unknown;
-    pageId: string;
-    reason: string;
-    signal: AbortSignal;
-    config: Record<string, unknown>;
-  }): Promise<unknown>;
+  execute(context: KnowledgeActionContext): Promise<unknown>;
 }
 
 export interface BindKnowledgeAction {
@@ -73,6 +68,10 @@ export class KnowledgeActions {
       }
       this.#instances.set(instance.binding.id, instance);
     }
+  }
+
+  get enabled() {
+    return [...this.#instances.values()].some(instance => Object.keys(instance.actions ?? {}).length > 0);
   }
 
   resolve(binding: Pick<KnowledgeActionBinding, 'instanceId' | 'definition' | 'revision'>) {

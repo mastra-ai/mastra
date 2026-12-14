@@ -1,0 +1,119 @@
+import { randomUUID } from 'node:crypto';
+import { toStandardSchema } from '../schema';
+import { isJsonValue } from '../storage/domains/knowledge/json';
+import type { KnowledgeActions } from './bindings';
+import { knowledgeRoleAtLeast } from './declarations';
+import type { KnowledgeRun, KnowledgeRunContext } from './run';
+
+export interface KnowledgeCallInput {
+  ref: string;
+  action?: string;
+  args: Record<string, unknown>;
+  reason: string;
+}
+
+export interface KnowledgeActionContext {
+  args: unknown;
+  reason: string;
+  pageId: string;
+  bindingId: string;
+  invocationId: string;
+  caller: { principals: readonly string[]; agentId?: string; resourceId?: string; threadId?: string; runId?: string };
+  config: Record<string, unknown>;
+  signal: AbortSignal;
+  deadline: number;
+  knowledge: { read(ref: string): Promise<unknown> };
+}
+
+type Refusal = 'not_found' | 'unavailable' | 'invalid_input' | 'invalid_output' | 'conflict' | 'cancelled';
+
+export async function dispatchKnowledgeAction(
+  registry: KnowledgeActions,
+  input: KnowledgeCallInput,
+  start: () => Promise<KnowledgeRun>,
+  read: (ref: string) => Promise<unknown>,
+  context?: KnowledgeRunContext & { abortSignal?: AbortSignal; agent?: { runId?: string } },
+) {
+  const invocationId = randomUUID();
+  const refuse = (code: Refusal) => ({ status: 'refused' as const, code, invocationId });
+  const lookup = async () => {
+    const run = await start();
+    // A name or path can be reused. Dispatch only the stable ID emitted by discovery.
+    const page = await run.storage.getPage({ id: input.ref, read: run.directRead });
+    if (!page || page.deletedAt || !(await run.canReadPage(page))) return;
+    const binding = page.actionBindings?.find(b => b.pageId === page.id && b.action === (input.action ?? null));
+    if (!binding) return;
+    const role = await run.runtime.pageRoleOn(run.principals, await run.scopeOf(page), page);
+    if (!knowledgeRoleAtLeast(role, binding.minimumRole)) return;
+    return { binding, page, principals: run.principals };
+  };
+  if (!input.reason.trim() || isJsonValue(input.args, 32) !== true) return refuse('invalid_input');
+  if (context?.abortSignal?.aborted) return refuse('cancelled');
+  try {
+    const initial = await lookup();
+    if (!initial) return refuse('not_found');
+    const { binding, page, principals } = initial;
+    const action = registry.resolve(binding);
+    if (!action) return refuse('unavailable');
+    const controller = new AbortController();
+    const signal = context?.abortSignal ? AbortSignal.any([context.abortSignal, controller.signal]) : controller.signal;
+    const deadline = Date.now() + action.timeoutMs;
+    const current = async () => {
+      const live = await lookup();
+      return live &&
+        live.binding.id === binding.id &&
+        live.page.scopeId === page.scopeId &&
+        live.page.parentId === page.parentId &&
+        registry.resolve(live.binding) === action &&
+        live.principals.length === principals.length &&
+        live.principals.every(p => principals.includes(p))
+        ? live
+        : undefined;
+    };
+    const invoke = async () => {
+      const parsed = await toStandardSchema(action.inputSchema)['~standard'].validate(input.args);
+      if (parsed.issues) return refuse('invalid_input');
+      if ((await current())?.page.version !== page.version) return refuse('conflict');
+      signal.throwIfAborted();
+      const { agentId, resourceId, threadId, runId } = context?.agent ?? {};
+      const output = await action.execute({
+        args: parsed.value,
+        reason: input.reason.trim(),
+        pageId: page.id,
+        bindingId: binding.id,
+        invocationId,
+        deadline,
+        signal,
+        config: structuredClone(binding.config),
+        caller: { principals: [...principals], agentId, resourceId, threadId, runId },
+        knowledge: {
+          read: async ref => {
+            signal.throwIfAborted();
+            if (!(await current())) throw new Error('Action no longer authorized.');
+            signal.throwIfAborted();
+            return read(ref);
+          },
+        },
+      });
+      const result = await toStandardSchema(action.outputSchema)['~standard'].validate(output);
+      if (result.issues || isJsonValue(result.value, 32) !== true) return refuse('invalid_output');
+      if (!(await current())) return refuse('conflict');
+      return { status: 'success' as const, invocationId, result: result.value };
+    };
+    const timer = setTimeout(() => controller.abort(), action.timeoutMs);
+    try {
+      if (signal.aborted) return refuse('cancelled');
+      return await Promise.race([
+        invoke(),
+        new Promise<ReturnType<typeof refuse>>(resolve =>
+          signal.addEventListener('abort', () => resolve(refuse('cancelled')), { once: true }),
+        ),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
+  } catch {
+    return refuse(context?.abortSignal?.aborted ? 'cancelled' : 'unavailable');
+  }
+}

@@ -40,6 +40,8 @@ import { knowledgeRoleOn } from './access';
 import type { KnowledgeActions } from './bindings';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
+import { dispatchKnowledgeAction } from './dispatch';
+import type { KnowledgeCallInput } from './dispatch';
 import { moveKnowledgePageAndRelink } from './host-writes';
 import { KNOWLEDGE_LINK_INSTRUCTION } from './instructions';
 import {
@@ -3291,6 +3293,34 @@ export function buildKnowledgePageTools(host: KnowledgePageToolHost, groups: Kno
     tools.knowledge_activity = activityTool(host);
   }
   if (groups.write) {
+    if (groups.read && host.actions?.enabled) {
+      const actions = host.actions;
+      const reader = readTool(host, groups.write);
+      tools.knowledge_call = createTool({
+        id: 'knowledge_call',
+        description:
+          'Invoke an action listed by knowledge_read. Use its stable ref and exact action name; omit action only for the explicit default. Explain why in reason.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            ref: { type: 'string', minLength: 1 },
+            action: { type: 'string', minLength: 1 },
+            args: { type: 'object' },
+            reason: { type: 'string', minLength: 1 },
+          },
+          required: ['ref', 'args', 'reason'],
+          additionalProperties: false,
+        } satisfies JSONSchema7,
+        execute: async (input, context) =>
+          dispatchKnowledgeAction(
+            actions,
+            input as KnowledgeCallInput,
+            () => start(host, context),
+            async ref => reader.execute!({ page: ref }, context),
+            context,
+          ),
+      });
+    }
     tools.knowledge_page = pageTool(host, groups.read);
     tools.knowledge_note = noteTool(host);
     tools.knowledge_sequence = sequenceTool(host, groups.read);

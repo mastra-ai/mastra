@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { InMemoryStore } from '../../storage/mock';
+import type { KnowledgeActionContext } from '../index';
 import { Knowledge, KnowledgeImporter, knowledgeMemoryScopes } from '../index';
 
 const scope = 'org:acme';
@@ -103,5 +104,115 @@ describe('callable bindings', () => {
     expect(await read(replacement.page.id)).not.toHaveProperty('actions');
     await expect(kb.bindAction({ ...binding, pageId: page.id, expectedVersion: page.version })).rejects.toThrow();
     expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('knowledge_call', () => {
+  async function fixture(reverse = false) {
+    const executions: string[] = [];
+    const instances = ['mail', 'chat'].map(id => {
+      class Source extends KnowledgeImporter({ id, label: id }) {
+        readonly service = `service:${id}`;
+        readonly actions = {
+          reply: {
+            description: 'Respond',
+            revision: 'v1',
+            timeoutMs: 5000,
+            inputSchema: z.object({ text: z.string().trim().min(1) }),
+            outputSchema: z.string(),
+            execute: async ({ args, caller, knowledge, pageId, config, signal, reason }: KnowledgeActionContext) => {
+              const { text } = z.object({ text: z.string() }).parse(args);
+              executions.push(id);
+              if (text === 'throw') throw new Error('unavailable backend');
+              if (text === 'invalid') return 42;
+              if (text === 'abort')
+                return new Promise(resolve => signal.addEventListener('abort', () => resolve('late')));
+              expect(await knowledge.read(pageId)).toMatchObject({ page: { name: 'Thread' } });
+              return [this.service, config.channel, caller.principals[0], reason, text].join('/');
+            },
+          },
+        };
+        async import() {}
+      }
+      return new Source({ id: `${id}-local`, target: scope + '#thread' });
+    });
+    const kb = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: knowledgeMemoryScopes(),
+      tools: true,
+      importers: reverse ? instances.reverse() : instances,
+    });
+    const { page } = await kb.upsertPage({ scope, path: 'thread', name: 'Thread' });
+    const store = await kb.getStorage();
+    const snapshot = () => store.getPage({ id: page.id, read: 'all' });
+    await kb.bindAction({ ...binding, pageId: page.id, expectedVersion: page.version });
+    await kb.bindAction({
+      ...binding,
+      pageId: page.id,
+      expectedVersion: (await snapshot())!.version,
+      action: 'quick',
+      instanceId: 'chat-local',
+      definition: 'chat/reply',
+      config: { channel: 'short' },
+    });
+    const call = (input: Record<string, unknown> = {}, principal = scope, abortSignal?: AbortSignal) =>
+      kb.createTools({ principals: [principal] }).knowledge_call!.execute!(
+        { ref: page.id, args: { text: ' hi ' }, reason: ' explain ', ...input },
+        { abortSignal },
+      );
+    return { call, executions, snapshot, instances, kb, page };
+  }
+  it.each([true, false])('invokes only the selected instance in either order (reverse=%s)', async reverse => {
+    const { call, executions } = await fixture(reverse);
+    expect(await call()).toMatchObject({
+      status: 'success',
+      result: 'service:mail/private-config/org:acme/explain/hi',
+    });
+    expect(await call({ action: 'quick' })).toMatchObject({
+      status: 'success',
+      result: 'service:chat/short/org:acme/explain/hi',
+    });
+    expect(executions).toEqual(['mail', 'chat']);
+  });
+  it('refuses unknown names, hidden IDs, invalid inputs and revisions without dispatch', async () => {
+    const { call, executions, snapshot, instances, page } = await fixture();
+    const before = await snapshot();
+    expect(await call({ action: 'unknown' })).toMatchObject({ code: 'not_found' });
+    expect(await call({ ref: scope + '#thread' })).toMatchObject({ code: 'not_found' });
+    expect(await call({}, 'org:elsewhere')).toMatchObject({ code: 'not_found' });
+    expect(await call({ args: { text: '  ' } })).toMatchObject({ code: 'invalid_input' });
+    expect(await call({ reason: '  ' })).toMatchObject({ code: 'invalid_input' });
+    instances[0]!.actions.reply.revision = 'v2';
+    expect(await call({ ref: page.id })).toMatchObject({ code: 'unavailable' });
+    expect(executions).toEqual([]);
+    expect(await snapshot()).toEqual(before);
+  });
+  it('withholds invalid output, service errors and cancelled results', async () => {
+    const { call, snapshot, executions } = await fixture();
+    const before = await snapshot();
+    expect(await call({ args: { text: 'invalid' } })).toMatchObject({ code: 'invalid_output' });
+    expect(await call({ args: { text: 'throw' } })).toMatchObject({ code: 'unavailable' });
+    const abort = new AbortController();
+    const pending = call({ args: { text: 'abort' } }, scope, abort.signal);
+    await vi.waitFor(() => expect(executions).toHaveLength(3));
+    abort.abort();
+    expect(await pending).toMatchObject({ code: 'cancelled' });
+    expect(await snapshot()).toEqual(before);
+  });
+  it('withholds a completed result if the target disappears during execution', async () => {
+    const { call, instances, kb, executions } = await fixture();
+    instances[0]!.actions.reply.execute = async () => {
+      await kb.removePage({ scope, path: 'thread' });
+      return 'withheld';
+    };
+    const result = await call();
+    expect(result).toMatchObject({ status: 'refused', code: 'conflict' });
+    expect(result).not.toHaveProperty('result');
+    expect(executions).toHaveLength(0);
+  });
+  it('expires a non-cooperative action and never returns its result', async () => {
+    const { call, instances } = await fixture();
+    instances[0]!.actions.reply.timeoutMs = 20;
+    expect(await call({ args: { text: 'abort' } })).toMatchObject({ code: 'cancelled' });
   });
 });

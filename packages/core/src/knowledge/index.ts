@@ -903,6 +903,7 @@ export type {
   KnowledgeUpsertPageResult,
 } from './host-writes';
 export type { BindKnowledgeAction, KnowledgeAction } from './bindings';
+export type { KnowledgeActionContext, KnowledgeCallInput } from './dispatch';
 export * from './importers';
 
 /** @experimental */
