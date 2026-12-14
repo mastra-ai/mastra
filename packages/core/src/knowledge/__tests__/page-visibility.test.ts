@@ -33,9 +33,9 @@ describe('same-scope visibility ceiling', () => {
   it('treats a hidden branch like missing references, including untyped descendants', async () => {
     const { parent, child, visible, scope, read, store } = await setup();
     for (const ref of [parent.id, child.id, 'Hidden', scope + '#private/child', 'missing'])
-      await expect(read(ref)).rejects.toThrow(
-        `Knowledge page "${ref}" not found or not readable. Check the reference and your held scopes and access. Use knowledge_read without a page to list your held scopes and access.`,
-      );
+      await expect(read(ref)).rejects.toMatchObject({
+        message: `Knowledge page "${ref}" not found or not readable. Check the reference and your held scopes and access. Use knowledge_read without a page to list your held scopes and access.`,
+      });
     await expect(read(visible.id)).resolves.toMatchObject({ page: { body: 'public' } });
     expect(await store.getPage({ id: child.id, read: 'all' })).toEqual(child);
   });
@@ -106,4 +106,28 @@ describe('same-scope visibility ceiling', () => {
     expect(output).not.toMatch(/Private|Hidden/);
     expect(await kb.getPinnedContext({ principals: [scope] })).toEqual([]);
   });
+});
+
+it('suggests the same visible guide for missing and unpublished scope paths', async () => {
+  const self = { access: [{ principal: 'self', role: 'owner' as const }] };
+  const kb = new Knowledge({
+    storage: new InMemoryStore(),
+    tools: true,
+    scopes: { 'home:$id': self, 'docs:$id': { ...self, discovery: 'routes' } },
+  });
+  await kb.upsertPage({ scope: 'home:local', path: 'guide', name: 'Public guide' });
+  const message = async () => {
+    const tools = kb.createTools({ principals: ['home:local', 'docs:lab'] });
+    try {
+      await tools.knowledge_read!.execute!({ page: 'docs:lab#guide' }, {});
+    } catch (error) {
+      if (error instanceof Error) return error.message;
+      throw error;
+    }
+    throw Error('Expected a missing page');
+  };
+  const missing = await message();
+  expect(missing).toContain('Public guide');
+  await kb.upsertPage({ scope: 'docs:lab', path: 'guide', name: 'Private guide' });
+  expect(await message()).toBe(missing);
 });

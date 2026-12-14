@@ -322,7 +322,7 @@ export class KnowledgeRun {
       const hits = await this.storage.searchPages({
         query,
         read: this.read,
-        ...(scope && knowledgeScopeReadable(scope, this.read) ? { scopeIds: [scope.id] } : {}),
+        ...(scope && (await discoverable(this, scope)) ? { scopeIds: [scope.id] } : {}),
         limit: CLOSE_MATCHES * 2,
       });
       const pages: KnowledgePage[] = [];
