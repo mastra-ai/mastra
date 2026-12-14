@@ -463,10 +463,11 @@ describe('useCopyToClipboard', () => {
       const { result, unmount } = renderHook(() => useCopyToClipboard({ text: 'copy me', showToast: false }));
 
       await copyAndFlush(() => result.current.handleCopy());
-      expect(vi.getTimerCount()).toBe(1);
+      // The screen-reader announcement keeps its own timer, shared by the whole app.
+      const timers = vi.getTimerCount();
 
       unmount();
-      expect(vi.getTimerCount()).toBe(0);
+      expect(vi.getTimerCount()).toBe(timers - 1);
     });
 
     it('starts no reset timer when unmounted before the copy finishes', async () => {

@@ -95,7 +95,8 @@ export function QuoteSelectionToolbar({ containerRef, onQuote }: QuoteSelectionT
     if (!(await copyToClipboard(text))) return;
     setTimeout(() => {
       // Selected something else meanwhile: that's a new toolbar, not this one to close.
-      if (document.getSelection()?.toString() !== text) return;
+      const current = document.getSelection()?.toString();
+      if (current && current !== text) return;
       finish();
       origin?.focus();
     }, CLOSE_AFTER_COPY_MS);
