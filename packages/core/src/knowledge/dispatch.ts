@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { toStandardSchema } from '../schema';
 import { isJsonValue } from '../storage/domains/knowledge/json';
 import type { KnowledgeActions } from './bindings';
 import { knowledgeRoleAtLeast } from './declarations';
+import { KnowledgeNotFoundError } from './run';
 import type { KnowledgeRun, KnowledgeRunContext } from './run';
 
 export interface KnowledgeCallInput {
@@ -76,6 +78,7 @@ export async function dispatchKnowledgeAction(
       if ((await current())?.page.version !== page.version) return refuse('conflict');
       signal.throwIfAborted();
       const { agentId, resourceId, threadId, runId } = context?.agent ?? {};
+      const inputs: { ref: string; value: unknown }[] = [];
       const output = await action.execute({
         args: parsed.value,
         reason: input.reason.trim(),
@@ -91,12 +94,24 @@ export async function dispatchKnowledgeAction(
             signal.throwIfAborted();
             if (!(await current())) throw new Error('Action no longer authorized.');
             signal.throwIfAborted();
-            return read(ref);
+            const value = await read(ref);
+            signal.throwIfAborted();
+            inputs.push({ ref, value: structuredClone(value) });
+            return value;
           },
         },
       });
       const result = await toStandardSchema(action.outputSchema)['~standard'].validate(output);
       if (result.issues || isJsonValue(result.value, 32) !== true) return refuse('invalid_output');
+      for (const { ref, value } of inputs) {
+        signal.throwIfAborted();
+        try {
+          if (!isDeepStrictEqual(value, await read(ref))) return refuse('conflict');
+        } catch (error) {
+          if (error instanceof KnowledgeNotFoundError) return refuse('conflict');
+          throw error;
+        }
+      }
       if (!(await current())) return refuse('conflict');
       return { status: 'success' as const, invocationId, result: result.value };
     };

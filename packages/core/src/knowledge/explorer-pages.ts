@@ -222,6 +222,10 @@ async function withChildCounts(
 
 function scopedPage<T extends KnowledgePage>(page: T, read: KnowledgeReadScope): T {
   if (read === 'all') return page;
+  if (page.actionBindings) {
+    page = { ...page };
+    delete page.actionBindings;
+  }
   if (page.isScope || (page.parentId && read.scopeDiscovery && !read.visiblePageIds?.includes(page.parentId))) {
     return { ...page, parentId: null };
   }

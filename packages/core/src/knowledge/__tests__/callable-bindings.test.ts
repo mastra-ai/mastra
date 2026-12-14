@@ -2,7 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { InMemoryStore } from '../../storage/mock';
 import type { KnowledgeActionContext } from '../index';
-import { Knowledge, KnowledgeImporter, knowledgeMemoryScopes } from '../index';
+import {
+  readKnowledgePage,
+  listKnowledgeTreeChildren,
+  searchKnowledgeExplorerPages,
+  Knowledge,
+  KnowledgeImporter,
+  knowledgeMemoryScopes,
+} from '../index';
 
 const scope = 'org:acme';
 function setup(reverse = false) {
@@ -25,7 +32,15 @@ function setup(reverse = false) {
   });
   const kb = new Knowledge({
     storage: new InMemoryStore(),
-    scopes: knowledgeMemoryScopes(),
+    scopes: {
+      'guest:$orgId': {},
+      'org:$orgId': {
+        access: [
+          { principal: 'self', role: 'owner' },
+          { principal: 'guest:$orgId', role: 'viewer' },
+        ],
+      },
+    },
     tools: true,
     importers: reverse ? instances.reverse() : instances,
   });
@@ -42,6 +57,23 @@ const binding = {
 };
 
 describe('callable bindings', () => {
+  it('keeps raw action metadata out of scoped explorer pages and ancestors', async () => {
+    const { kb } = setup();
+    const store = await kb.getStorage();
+    const { page } = await kb.upsertPage({ scope, path: 'thread', name: 'Thread' });
+    const { page: child } = await kb.upsertPage({ scope, path: 'thread/post', name: 'Post' });
+    await kb.bindAction({ ...binding, pageId: page.id, expectedVersion: page.version, minimumRole: 'owner' });
+    const read = await kb.readScopeFor(['guest:acme']);
+    const direct = await readKnowledgePage(store, { pageId: page.id, read });
+    const related = await readKnowledgePage(store, { pageId: child.id, read });
+    const list = await listKnowledgeTreeChildren(store, { parentId: page.scopeId, read });
+    const matches = await searchKnowledgeExplorerPages(store, { query: 'Thread', read });
+    for (const pages of [[direct?.page], related?.ancestors, list.pages, matches.map(row => row.page)]) {
+      expect(pages).toContainEqual(expect.objectContaining({ id: page.id }));
+      expect(JSON.stringify(pages)).not.toContain('actionBindings');
+    }
+    expect((await readKnowledgePage(store, { pageId: page.id, read: 'all' }))?.page.actionBindings).toHaveLength(1);
+  });
   it.each([false, true])('lists reviewed actions without executing or inserting items (reverse=%s)', async reverse => {
     const { kb, read, execute } = setup(reverse);
     const store = await kb.getStorage();
@@ -209,6 +241,16 @@ describe('knowledge_call', () => {
     expect(result).toMatchObject({ status: 'refused', code: 'conflict' });
     expect(result).not.toHaveProperty('result');
     expect(executions).toHaveLength(0);
+  });
+  it('withholds a result if a scoped input disappears before return', async () => {
+    const { call, instances, kb } = await fixture();
+    const { page } = await kb.upsertPage({ scope, path: 'extra', name: 'Extra' });
+    instances[0]!.actions.reply.execute = async ({ knowledge }: KnowledgeActionContext) => {
+      await knowledge.read(page.id);
+      await kb.removePage({ scope, path: 'extra' });
+      return 'withheld';
+    };
+    expect(await call()).toMatchObject({ status: 'refused', code: 'conflict' });
   });
   it('expires a non-cooperative action and never returns its result', async () => {
     const { call, instances } = await fixture();
