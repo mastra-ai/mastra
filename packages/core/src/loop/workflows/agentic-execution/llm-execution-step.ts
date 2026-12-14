@@ -1385,6 +1385,8 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
 
   let currentIteration = 0;
   let eagerAbortListenerRegistered = false;
+  // Built the first time a model needs it, then shared by every step and fallback of the run.
+  let nullConvertingSchema: StructuredOutputOptions<OUTPUT>['schema'] | undefined;
   // Where each accepted step's content sits in the response, by step index. A queued
   // signal can rotate the response message mid-run, so counting step-start markers
   // would read the wrong parts.
@@ -1854,15 +1856,6 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // of that fresh id cannot take the committed record with it.
         await commitCarriedEagerWork(currentMessageId);
 
-        const attemptProviderOptions = mergeProviderOptions(providerOptions, modelConfig.providerOptions);
-        // OpenAI strict mode answers optional fields with null, which schemas like Zod's .optional()
-        // reject, so a strict model's nulls become undefined before validation. The model that answers
-        // decides, so this is settled again once prepareStep and the input processors have picked it.
-        // Skipped with structuredOutput.model, whose own agent call applies it.
-        const nullTransformedOutput =
-          structuredOutput?.schema && !structuredOutput.model
-            ? { ...structuredOutput, schema: wrapSchemaWithNullTransform(structuredOutput.schema as any) as any }
-            : undefined;
         const primary = models[0];
         const primaryConvertsNulls =
           !!primary &&
@@ -1894,12 +1887,9 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           tools,
           toolChoice,
           activeTools,
-          providerOptions: attemptProviderOptions,
+          providerOptions: mergeProviderOptions(providerOptions, modelConfig.providerOptions),
           modelSettings: resolvedModelSettings,
-          structuredOutput:
-            nullTransformedOutput && convertsNulls(model, attemptProviderOptions, structuredOutput)
-              ? nullTransformedOutput
-              : structuredOutput,
+          structuredOutput,
           workspace,
         };
         const rotateResponseMessageId = () => {
@@ -2143,18 +2133,19 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           }
         }
 
-        // A schema the processors left alone follows the model they settled on, also when they
-        // passed the options on as a copy. A schema of their own stays as they set it.
+        // OpenAI strict mode answers optional fields with null, which schemas like Zod's .optional()
+        // reject, so the nulls of a model that needs it become undefined before validation. Decided
+        // once prepareStep and the input processors have settled the model; a schema they set
+        // themselves stays as it is. Skipped with structuredOutput.model, whose own agent call applies it.
         const settledOutput = currentStep.structuredOutput;
         if (
-          nullTransformedOutput &&
-          settledOutput &&
-          (settledOutput.schema === nullTransformedOutput.schema || settledOutput.schema === structuredOutput?.schema)
+          structuredOutput?.schema &&
+          !structuredOutput.model &&
+          settledOutput?.schema === structuredOutput.schema &&
+          convertsNulls(currentStep.model, currentStep.providerOptions, settledOutput)
         ) {
-          const schema = convertsNulls(currentStep.model, currentStep.providerOptions, settledOutput)
-            ? nullTransformedOutput.schema
-            : structuredOutput?.schema;
-          if (settledOutput.schema !== schema) currentStep.structuredOutput = { ...settledOutput, schema };
+          nullConvertingSchema ??= wrapSchemaWithNullTransform(structuredOutput.schema);
+          currentStep.structuredOutput = { ...settledOutput, schema: nullConvertingSchema };
         }
 
         // Publish activeTools to the run scope so toolCallStep can enforce them.
