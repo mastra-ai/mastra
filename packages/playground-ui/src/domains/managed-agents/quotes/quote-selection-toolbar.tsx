@@ -95,8 +95,15 @@ export function QuoteSelectionToolbar({ containerRef, onQuote }: QuoteSelectionT
     if (!(await copyToClipboard(text))) return;
     setTimeout(() => {
       // Selected something else meanwhile: that's a new toolbar, not this one to close.
-      const current = document.getSelection()?.toString();
-      if (current && current !== text) return;
+      const current = document.getSelection()?.toString().trim();
+      if (current && current !== text.trim()) return;
+      // Moved on (typing in the composer, say): close without touching their focus or caret.
+      const active = document.activeElement;
+      const stayed = !active || active === document.body || toolbarRef.current?.contains(active);
+      if (!stayed) {
+        dismiss();
+        return;
+      }
       finish();
       origin?.focus();
     }, CLOSE_AFTER_COPY_MS);
