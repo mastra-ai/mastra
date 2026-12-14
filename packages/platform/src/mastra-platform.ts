@@ -189,9 +189,21 @@ export class MastraProject {
             signal.throwIfAborted();
             try {
               request.headers.set('authorization', `Bearer ${value}`);
-              return await (this.#options.fetch ?? fetch)(request, {
+              const response = await (this.#options.fetch ?? fetch)(request, {
                 redirect: request.redirect === 'manual' ? 'manual' : 'error',
               });
+              if (response.status < 400) return response;
+              const text = await response.text();
+              let decoded = text;
+              try {
+                decoded = JSON.stringify(JSON.parse(text));
+              } catch {
+                // Plain-text error.
+              }
+              if (decoded.includes(value) || text.includes(value) || response.statusText.includes(value)) {
+                return Response.json({ detail: '[REDACTED]' }, { status: response.status });
+              }
+              return new Response(text, response);
             } catch (error) {
               // Connect only knows the placeholder, so redact before its telemetry sees the error.
               const redact = (text: string) => text.split(value).join('[REDACTED]');

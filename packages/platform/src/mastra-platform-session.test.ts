@@ -100,3 +100,17 @@ it('does not fall back to configured keys after logout', async () => {
   expect(transport).not.toHaveBeenCalled();
   expect(() => platform.getProject('..').getMemory({ instanceId: 'test' })).toThrow('Invalid session Memory scope');
 });
+
+it('removes echoed session tokens from rotated Connect error responses', async () => {
+  let rotation = 0;
+  const project = new MastraPlatform({
+    sessionToken: async () => `private-${++rotation}`,
+    fetch: async input => Response.json({ detail: new Request(input).headers.get('authorization') }, { status: 403 }),
+  }).getProject('billing');
+  for (let i = 0; i < 2; i++) {
+    const response = await project.connect.fetchRaw('GET', '/v1/server/github-app/authorize');
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain('private-');
+  }
+  expect(rotation).toBe(2);
+});
