@@ -105,6 +105,7 @@ import {
   branchThreadWithGeneratedId,
   createThreadBranchError,
   getThreadBranchAuthorizationCandidates,
+  listThreadsWithBranchState,
   persistGeneratedMessages,
 } from './thread-branching-compat';
 import type { BranchThreadOutput } from './thread-branching-compat';
@@ -1240,6 +1241,10 @@ export const GET_OBSERVATIONAL_MEMORY_ROUTE = createRoute({
       }
 
       if (processorServesRecords) {
+        // Thread-scoped records are keyed by thread: without one there is no record to read.
+        if (!effectiveThreadId && omConfig.scope !== 'resource') {
+          return { record: null, history: undefined };
+        }
         const record = await (omProcessor as any).getRecord(effectiveThreadId ?? '', effectiveResourceId);
         const history = await (omProcessor as any).getHistory(
           effectiveThreadId ?? '',
@@ -1502,13 +1507,19 @@ export const LIST_THREADS_ROUTE = createRoute({
           if (memory.supportsThreadBranching) {
             // Branch lineage stays inside one resource, so without FGA the ancestry check only
             // drops broken lineages; checking the requested page keeps storage pagination.
-            const result = await memory.listThreads({ filter, page, perPage, orderBy });
+            const { branchedThreadIds, ...result } = await listThreadsWithBranchState(memory, {
+              filter,
+              page,
+              perPage,
+              orderBy,
+            });
             const ancestryAuthorizedThreads = await filterThreadsByBranchAccess({
               mastra,
               requestContext,
               memory,
               threads: result.threads,
               effectiveResourceId,
+              branchedThreadIds: branchedThreadIds && new Set(branchedThreadIds),
             });
             return { ...result, threads: ancestryAuthorizedThreads.map(sanitizeThreadForResponse) };
           }
@@ -1516,8 +1527,22 @@ export const LIST_THREADS_ROUTE = createRoute({
           if (legacyPage) return legacyPage;
         }
 
+        // Union of the branched threads seen across batches; undefined once any batch cannot tell.
+        let branchedThreadIds: Set<string> | undefined = new Set();
         return listFilteredThreadsInBatches({
-          listBatch: batch => memory.listThreads({ filter, ...batch, orderBy }),
+          listBatch: async batch => {
+            const { branchedThreadIds: batchBranchedIds, ...result } = await listThreadsWithBranchState(memory, {
+              filter,
+              ...batch,
+              orderBy,
+            });
+            if (!batchBranchedIds) {
+              branchedThreadIds = undefined;
+            } else {
+              for (const id of batchBranchedIds) branchedThreadIds?.add(id);
+            }
+            return result;
+          },
           sortField: orderBy?.field ?? 'createdAt',
           filterBatch: async threads => {
             const authorizedThreads = filterWithFGA
@@ -1529,6 +1554,7 @@ export const LIST_THREADS_ROUTE = createRoute({
               memory,
               threads: authorizedThreads,
               effectiveResourceId,
+              branchedThreadIds,
             });
             return memory.supportsThreadBranching
               ? ancestryAuthorizedThreads.map(sanitizeThreadForResponse)

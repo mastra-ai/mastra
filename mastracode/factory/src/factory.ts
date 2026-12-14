@@ -135,6 +135,7 @@ import {
 } from './integrations/platform/foundation/connect-event-poller.js';
 import { isPlatformConnectEventSource } from './integrations/platform/foundation/connect-events.js';
 import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
+import { postedRunErrorReset, withRunErrorsPostedOnce } from './integrations/posted-run-error.js';
 import { runIntegrationHook } from './integrations/run-hook.js';
 import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
 import { integrationDisplayName, logIntegrationSummary } from './integrations/startup-summary.js';
@@ -155,6 +156,9 @@ import {
 } from './metrics/index.js';
 import type { FactoryMetricsOptions } from './metrics/index.js';
 import { instrumentSessionFirstOutput } from './metrics/session.js';
+import { migrateFactoryStorage, runFactoryMigrations } from './migrations/index.js';
+import type { MigrateFactoryStorageOptions } from './migrations/index.js';
+import type { MigrationRunReport } from './migrations/report.js';
 import { createBoardRunGuard } from './routes/board-run-guard.js';
 import { resolveDeploymentModelProviders } from './routes/config.js';
 import {
@@ -665,6 +669,29 @@ function platformConnectSetup(): { projectId: string } | { missing: ConnectTools
   return projectId ? { projectId } : { missing: 'no_project_id' };
 }
 
+/**
+ * Boot only reports on storage migrations: it never applies them or holds boot for them, and a
+ * failed report is logged, not thrown. A host runs `factory.migrate()` to apply them.
+ */
+async function reportPendingMigrations(storage: FactoryStorage): Promise<void> {
+  try {
+    const report = await migrateFactoryStorage({ storage, mode: 'status' });
+    if (report.outcome === 'notInspectable') {
+      console.warn(`[factory] storage migrations could not be checked: ${report.error}`);
+      return;
+    }
+    const unfinished = report.entries.filter(entry => entry.status !== 'done');
+    if (unfinished.length === 0) return;
+    console.warn(
+      `[factory] storage migrations not finished: ${unfinished.map(entry => `${entry.id} (${entry.status})`).join(', ')}. Run factory.migrate() to apply them.`,
+    );
+  } catch (error) {
+    console.warn(
+      `[factory] storage migrations could not be checked: ${error instanceof Error ? error.message : error}`,
+    );
+  }
+}
+
 function warnIgnoredMcpConfig(): void {
   const mcpPath = getGlobalMcpPath();
   if (!existsSync(mcpPath)) return;
@@ -968,6 +995,15 @@ export class MastraFactory {
       throw new Error('MastraFactory.reviewedChangeRequest() needs prepare() first.');
     }
     return this.#reviewedChangeRequest(requestContext);
+  }
+
+  /**
+   * Run, or report on, Factory's storage migrations against the configured storage. Touches only
+   * that storage: no prepare(), no storage or domain init, no server, dispatcher, or timers, so a
+   * host script can call it before or beside a serving fleet.
+   */
+  migrate(options: Omit<MigrateFactoryStorageOptions, 'storage'> = {}): Promise<MigrationRunReport> {
+    return runFactoryMigrations({ ...options, storage: this.#config.storage, boards: this.#boards });
   }
 
   /**
@@ -1279,6 +1315,7 @@ export class MastraFactory {
     // Single init path: backend connection failure is a hard boot error;
     // registered app domains initialize fail-soft inside FactoryStorage.
     await timedPhase('prepare.storage.init', () => storage.init());
+    await timedPhase('prepare.migrations.status', () => reportPendingMigrations(storage));
     const workItemsInitError = storage.domainInitError('work-items');
     if (workItemsInitError instanceof WorkItemSplitModeError) throw workItemsInitError;
     for (const domain of storage.domainNames()) {
@@ -2374,6 +2411,7 @@ export class MastraFactory {
         outputProcessors: [
           ...integrations.flatMap(integration => integration.processors?.output ?? []),
           new FactoryReplyCredentialProcessor(),
+          postedRunErrorReset,
         ],
         ...(vector ? { vector, ...embedding } : {}),
         extraTools: async ({ requestContext }: { requestContext: RequestContext }) => {
@@ -3045,12 +3083,13 @@ export class MastraFactory {
       // A run that waits for a person's yes or no leaves its card waiting on that answer.
       const answersItself = (toolCallId: string) => this.#dispatcher?.autoApproves(toolCallId) ?? false;
       const waits = reportsTellingOfWaits({
-        reportRunEnd: (outcome, since) =>
+        reportRunEnd: (outcome, since, run) =>
           reportSessionRunEnd({
             sessionId: session.identity.getId(),
             threadId: session.thread.getId(),
             outcome,
             since,
+            ...(run ? { runId: run.id } : {}),
           }),
         notifyApproval: request =>
           notifyApprovalRequested({
@@ -3148,7 +3187,7 @@ export class MastraFactory {
         integration.id,
       );
       // Integrations return a channels CONFIG; the factory owns construction and teardown.
-      const channels = new AgentControllerChannels(integration.channels!(context));
+      const channels = new AgentControllerChannels(withRunErrorsPostedOnce(integration.channels!(context)));
       prepared.base.controller.setChannels(channels);
       for (const adapter of Object.values(channels.adapters)) {
         const disconnect = (adapter as unknown as { disconnect?: () => Promise<void> }).disconnect;

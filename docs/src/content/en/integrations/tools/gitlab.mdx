@@ -40,7 +40,7 @@ export const gitlabAgent = new Agent({
   name: 'GitLab agent',
   instructions:
     'You help people manage projects, groups, issues, merge requests, branches, files, commits, and releases, and run, cancel, and retry pipelines and jobs in GitLab.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['gitlab'] }),
 })
 ```

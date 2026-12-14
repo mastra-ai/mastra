@@ -71,7 +71,6 @@ const RUNS_ON_WRAPPER = new Set([
   'getActiveThreadRunId',
   'getLegacyHandler',
   'getMastraInstance',
-  'getMcpServerGuidance',
   'getMemoryMessages',
   'getMostRecentUserMessage',
   'getObjective',

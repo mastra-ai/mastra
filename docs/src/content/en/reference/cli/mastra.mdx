@@ -1182,7 +1182,7 @@ mastra agents setup
 Creates a managed agent and prints its ID.
 
 ```bash
-mastra agents create --name Support --instructions "Answer billing questions." --model __MASTRA_GATEWAY_ANTHROPIC_MODEL_SONNET__
+mastra agents create --name Support --instructions "Answer billing questions." --model __GATEWAY_API_ANTHROPIC_MODEL_SONNET__
 ```
 
 #### `--name`
@@ -1399,7 +1399,7 @@ mastra datasets experiments delete <experimentId> [--yes]
 Manages the project's Mastra Gateway keys and shows its usage.
 
 ```bash
-mastra gateway keys create ci --model __MASTRA_GATEWAY_ANTHROPIC_MODEL_SONNET__ --spend-limit 25 --spend-reset month
+mastra gateway keys create ci --model __GATEWAY_API_ANTHROPIC_MODEL_SONNET__ --spend-limit 25 --spend-reset month
 mastra gateway keys list
 mastra gateway keys budget <keyId>
 mastra gateway keys update <keyId> --label nightly --no-spend-limit
