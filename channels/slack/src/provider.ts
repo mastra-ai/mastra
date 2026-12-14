@@ -1157,13 +1157,13 @@ export class SlackProvider implements ChannelProvider {
     // belong to a registered agent or an AgentController — resolve which one so
     // the installation records who owns it.
     const agent = this.#resolveAgent(agentId);
-    if (isAgentIdForm && !agent) {
+    const group = agent ? undefined : this.#resolveGroup(agentId);
+    if (isAgentIdForm && !agent && !group) {
       throw new Error(`Agent "${agentId}" not found`);
     }
-    let ownerType: SlackOwnerType = 'agent';
-    if (!isAgentIdForm && !agent) {
+    let ownerType: SlackOwnerType = group ? 'group' : 'agent';
+    if (!isAgentIdForm && !agent && !group) {
       if (this.#resolveAgentController(agentId)) ownerType = 'agentController';
-      else if (this.#resolveGroup(agentId)) ownerType = 'group';
       else throw new Error(`No agent, agent controller, or group found with id "${agentId}"`);
     }
 
@@ -1897,7 +1897,7 @@ export class SlackProvider implements ChannelProvider {
 
   #resolveGroup(groupId: string) {
     try {
-      return this.#mastra?.getGroup(groupId);
+      return this.#mastra?.listGroups?.().find(g => g.id === groupId) ?? this.#mastra?.getGroup(groupId);
     } catch {
       return undefined;
     }
