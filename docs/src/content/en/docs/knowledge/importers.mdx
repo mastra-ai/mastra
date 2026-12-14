@@ -305,6 +305,8 @@ A binding adds no sequence entry. Bind to a child page to give that entry an act
 
 Register the same instance ID and revision after a restart. Use page record storage and upgrade every writer before binding actions. Older writers may discard the metadata. Keep configuration free of secrets. Implementations run as trusted local code and must return only information the caller can see. Hosted dispatch and elevated permissions are outside this API.
 
+When you change an action's `revision`, existing bindings stop resolving until you upgrade them. Call `bindAction()` again with the new `revision`, the current page version and `replaceBindingId` set to the existing binding's `id` from `page.actionBindings`. The page keeps its ID and its other bindings.
+
 ## Next steps
 
 To check what an import wrote, [open Knowledge in Studio](/docs/studio/knowledge). For the methods importers use, see the [`Knowledge` class reference](/reference/knowledge/knowledge-class).
