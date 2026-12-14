@@ -1038,6 +1038,7 @@ async function prepareInScope<OUTPUT>(
   });
 
   // 14. Create registry entry for non-serializable state
+  const suggestNextPrompt = execOptions?.suggestNextPrompt;
   const registryEntry: RunRegistryEntry = {
     mastra,
     tools,
@@ -1114,12 +1115,13 @@ async function prepareInScope<OUTPUT>(
     onTitleGenerated: execOptions?.memory?.onTitleGenerated,
     // Prompt suggestion — the same post-run step as the non-durable `#executeOnFinish`.
     startPromptSuggestion:
-      memory && execOptions?.promptSuggestion
+      memory && suggestNextPrompt
         ? async args =>
             void (await agent.__suggestNextPromptAfterRun({
+              config: suggestNextPrompt === true ? {} : suggestNextPrompt,
               memory,
               ...args,
-              onPromptSuggestion: execOptions.memory?.onPromptSuggestion,
+              onPromptSuggestion: execOptions.onPromptSuggestion,
               abortSignal: execOptions.abortSignal,
             }))
         : undefined,

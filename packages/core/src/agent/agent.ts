@@ -1072,6 +1072,19 @@ function withDefinedToolHooks<T extends { hooks?: ToolHooks | null }>(options: T
   return { ...options, hooks: definedToolHooks(options.hooks) };
 }
 
+/**
+ * A run's `suggestNextPrompt` over the agent's default. Settings are one unit, so `true` keeps the
+ * default's settings, `false` turns suggestions off, an object replaces the default and unset keeps it.
+ */
+function suggestNextPromptForRun(
+  defaultValue: AgentExecutionOptions['suggestNextPrompt'],
+  callValue: AgentExecutionOptions['suggestNextPrompt'],
+): AgentExecutionOptions['suggestNextPrompt'] {
+  if (callValue === undefined) return defaultValue;
+  if (callValue === true && typeof defaultValue === 'object') return defaultValue;
+  return callValue;
+}
+
 /** Tool sources slower than this are named on the `agent:prepare-tools` span. */
 const SLOW_TOOL_SOURCE_MS = 100;
 
@@ -1258,7 +1271,6 @@ export class Agent<
    */
   #signalProviderProcessors: Array<InputProcessorOrWorkflow | OutputProcessorOrWorkflow> = [];
   #goal?: GoalConfig;
-  #promptSuggestions?: PromptSuggestionsConfig<any>;
   /** Aborts the suggestion still being made on a thread, so a new run there stops paying for it. */
   #promptSuggestionAborts = new Map<string, AbortController>();
   #toolPayloadTransform?: ToolPayloadTransformPolicy;
@@ -1619,10 +1631,6 @@ export class Agent<
       this.#goal = config.goal;
     }
 
-    if (config.promptSuggestions) {
-      this.#promptSuggestions = config.promptSuggestions === true ? {} : config.promptSuggestions;
-    }
-
     // Auto-wire the goal state-signal projection when a goal is configured but no
     // goal provider was supplied, so configuring `goal` alone keeps the model
     // aware of its current objective (mirrors the task-signal-provider footgun
@@ -1777,21 +1785,13 @@ export class Agent<
   }
 
   /**
-   * The agent's `promptSuggestions` settings, or `undefined` when they are off.
-   * @internal
-   */
-  __getPromptSuggestionsConfig(): PromptSuggestionsConfig<any> | undefined {
-    return this.#promptSuggestions;
-  }
-
-  /**
    * Predicts the user's next message in a thread once a run ends, saves it as
    * `thread.metadata.mastra.promptSuggestion`, pushes it to the thread's subscribers and calls
-   * `onPromptSuggestion`. Never throws. Resolves to `null` when `promptSuggestions` is off or
-   * nothing was suggested.
+   * `onPromptSuggestion`. Never throws. Resolves to `null` when nothing was suggested.
    * @internal
    */
   async __suggestNextPromptAfterRun({
+    config,
     memory,
     threadId,
     resourceId,
@@ -1799,6 +1799,7 @@ export class Agent<
     onPromptSuggestion,
     abortSignal,
   }: {
+    config: PromptSuggestionsConfig;
     memory: MastraMemory;
     threadId: string;
     resourceId: string;
@@ -1806,8 +1807,6 @@ export class Agent<
     onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
     abortSignal?: AbortSignal;
   }): Promise<PromptSuggestion | null> {
-    const config = this.#promptSuggestions;
-    if (!config) return null;
     this.__abortPromptSuggestion(threadId);
     const supersede = new AbortController();
     this.#promptSuggestionAborts.set(threadId, supersede);
@@ -9867,7 +9866,7 @@ export class Agent<
     abortSignal,
     onTitleGenerated,
     waitUntil,
-    promptSuggestion,
+    suggestNextPrompt,
     onPromptSuggestion,
   }: AgentExecuteOnFinishOptions) {
     const observabilityContext = createObservabilityContext({ currentSpan: agentSpan });
@@ -10102,8 +10101,9 @@ export class Agent<
       }
     }
 
-    if (promptSuggestion) {
+    if (suggestNextPrompt) {
       this.#startPromptSuggestion({
+        config: suggestNextPrompt === true ? {} : suggestNextPrompt,
         memory: readOnlyMemory ? undefined : memory,
         threadId: thread?.id,
         resourceId,
@@ -10154,6 +10154,7 @@ export class Agent<
    * title generation: it never delays `finish`, and `waitUntil` keeps it alive on serverless.
    */
   #startPromptSuggestion({
+    config,
     memory,
     threadId,
     resourceId,
@@ -10162,6 +10163,7 @@ export class Agent<
     waitUntil,
     abortSignal,
   }: {
+    config: PromptSuggestionsConfig;
     memory: MastraMemory | undefined;
     threadId: string | undefined;
     resourceId: string | undefined;
@@ -10170,15 +10172,10 @@ export class Agent<
     waitUntil?: AgentExecuteOnFinishOptions['waitUntil'];
     abortSignal?: AbortSignal;
   }) {
-    if (!this.#promptSuggestions) {
-      this.logger.debug('Ignoring the promptSuggestion option: the agent has no promptSuggestions config', {
-        agent: this.name,
-      });
-      return;
-    }
     if (!memory || !threadId || !resourceId) return;
 
     const pending = this.__suggestNextPromptAfterRun({
+      config,
       memory,
       threadId,
       resourceId,
@@ -10429,10 +10426,13 @@ export class Agent<
     });
     const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
     this.#warnInheritedExecutionOptions(defaultOptions);
-    const merged = deepMerge(
-      withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
-      (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
-    ) as AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> };
+    const merged = {
+      ...deepMerge(
+        withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
+        (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
+      ),
+      suggestNextPrompt: suggestNextPromptForRun(defaultOptions?.suggestNextPrompt, options?.suggestNextPrompt),
+    } as AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> };
     // Read from the caller's options: merging drops symbol keys.
     const idleRunScopes = (options as { [IDLE_RUN_SCOPES]?: ResolvedAgentScopes } | undefined)?.[IDLE_RUN_SCOPES];
     const { options: mergedOptions, resolved: resolvedScopes } = idleRunScopes
@@ -12235,10 +12235,13 @@ export class Agent<
       requestContext: streamOptions?.requestContext,
     });
 
-    const mergedStreamOptions = deepMerge(
-      withDefaultToolCallConcurrencyLimit(defaultOptions, streamOptions) as Record<string, unknown>,
-      (withDefinedToolHooks(streamOptions) ?? {}) as Record<string, unknown>,
-    ) as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
+    const mergedStreamOptions = {
+      ...deepMerge(
+        withDefaultToolCallConcurrencyLimit(defaultOptions, streamOptions) as Record<string, unknown>,
+        (withDefinedToolHooks(streamOptions) ?? {}) as Record<string, unknown>,
+      ),
+      suggestNextPrompt: suggestNextPromptForRun(defaultOptions?.suggestNextPrompt, streamOptions?.suggestNextPrompt),
+    } as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
     validateModelTimeoutSettings(mergedStreamOptions.modelSettings?.timeout);
     const loopStreamOptions = { ...mergedStreamOptions };
     const actor = mergedStreamOptions.actor;
@@ -12569,10 +12572,13 @@ export class Agent<
       requestContext: options?.requestContext,
     });
 
-    const mergedOptions = deepMerge(
-      withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
-      (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
-    ) as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
+    const mergedOptions = {
+      ...deepMerge(
+        withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
+        (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
+      ),
+      suggestNextPrompt: suggestNextPromptForRun(defaultOptions?.suggestNextPrompt, options?.suggestNextPrompt),
+    } as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
     validateModelTimeoutSettings(mergedOptions.modelSettings?.timeout);
     const loopOptions = { ...mergedOptions };
     const actor = mergedOptions.actor;
@@ -14490,10 +14496,13 @@ export class Agent<
     }
 
     const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
-    const resolvedOptions = deepMerge(
-      withDefaultToolCallConcurrencyLimit(defaultOptions ?? {}, options) as Record<string, unknown>,
-      (options ?? {}) as Record<string, unknown>,
-    ) as DurableAgentStreamOptions<TOutput>;
+    const resolvedOptions = {
+      ...deepMerge(
+        withDefaultToolCallConcurrencyLimit(defaultOptions ?? {}, options) as Record<string, unknown>,
+        (options ?? {}) as Record<string, unknown>,
+      ),
+      suggestNextPrompt: suggestNextPromptForRun(defaultOptions?.suggestNextPrompt, options?.suggestNextPrompt),
+    } as DurableAgentStreamOptions<TOutput>;
     this.#warnInheritedExecutionOptions(resolvedOptions);
     // Actor is a per-call trust signal, so an explicit value replaces the
     // default actor as a whole rather than inheriting any of its fields.

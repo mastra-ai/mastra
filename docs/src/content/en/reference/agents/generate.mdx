@@ -364,12 +364,62 @@ const result = await agent.generate('message for agent')
               "When true, all tool calls require explicit approval before execution. The generate() method will return with `finishReason: 'suspended'` and include a `suspendPayload` with tool call details (`toolCallId`, `toolName`, `args`). Use `approveToolCallGenerate()` or `declineToolCallGenerate()` to proceed. See [Agent Approval](/docs/agents/human-in-the-loop#tool-approval-with-generate) for details.",
           },
           {
-            name: 'promptSuggestion',
-            type: 'boolean',
+            name: 'suggestNextPrompt',
+            type: 'boolean | PromptSuggestionsConfig',
             isOptional: true,
-            defaultValue: 'false',
             description:
-              "**Experimental.** Predict the user's next message once the run ends, save it on the memory thread, and push it to [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) subscribers. The prediction runs in the background and never delays the result. Ignored unless the agent sets [`promptSuggestions`](/docs/agents/prompt-suggestions) and the run uses memory. The `@mastra/server` agent routes drop it from client requests, so set it in `defaultOptions` to ask on HTTP runs.",
+              "**Experimental.** Predict the user's next message once the run ends normally, save it on the memory thread as `thread.metadata.mastra.promptSuggestion`, and push it to [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) subscribers. Runs in the background and never delays the result. Needs memory. Off when unset. Pass `true` for a low-cost model from the agent's provider, or an object to set the model and limits. Set it in `defaultOptions` to suggest on every run: a run's `true` keeps the default's settings, `false` turns it off, and an object replaces them. The `@mastra/server` agent routes drop it from client requests. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
+            properties: [
+              {
+                type: 'PromptSuggestionsConfig',
+                parameters: [
+                  {
+                    name: 'model',
+                    type: "'auto' | MastraModelConfig | ({ requestContext, mastra }) => 'auto' | MastraModelConfig | Promise<'auto' | MastraModelConfig>",
+                    isOptional: true,
+                    defaultValue: "'auto'",
+                    description:
+                      "Model that writes the suggestion. `'auto'` picks a low-cost model from the provider of the agent's model, such as `__GATEWAY_ANTHROPIC_MODEL_HAIKU__` for an Anthropic agent, and uses the agent's own model when the provider has no such model or the agent's model is an AI SDK model instance.",
+                  },
+                  {
+                    name: 'instructions',
+                    type: 'string | ({ requestContext, mastra }) => string | Promise<string>',
+                    isOptional: true,
+                    description:
+                      "System prompt for the suggestion call. Replaces the built-in prompt, which asks for the user's next message on one line, or `NONE` when the conversation is finished.",
+                  },
+                  {
+                    name: 'providerOptions',
+                    type: 'ProviderOptions',
+                    isOptional: true,
+                    description:
+                      'Provider options for the suggestion call. By default the call asks the model to think as little as it can. Setting this replaces that default.',
+                  },
+                  {
+                    name: 'maxMessages',
+                    type: 'number',
+                    isOptional: true,
+                    defaultValue: '12',
+                    description:
+                      'Most recent conversation turns the model reads. A turn is a user message or an agent reply, which can span several stored messages.',
+                  },
+                  {
+                    name: 'maxLength',
+                    type: 'number',
+                    isOptional: true,
+                    defaultValue: '200',
+                    description: 'Longest suggestion, in characters. A longer one is discarded rather than cut.',
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            name: 'onPromptSuggestion',
+            type: '(suggestion: PromptSuggestion) => void | Promise<void>',
+            isOptional: true,
+            description:
+              "**Experimental.** Called when the user's predicted next message is saved on the thread, with `{ text, afterMessageId }`. Runs in the background after the run ends. Needs `suggestNextPrompt`.",
           },
           {
             name: 'autoResumeSuspendedTools',
@@ -579,17 +629,6 @@ const result = await agent.generate('message for agent')
                     isOptional: true,
                     description:
                       'Callback fired asynchronously when a thread title is generated and persisted to storage. Title generation runs in the background and may complete after `generate()` returns. Only fires when `generateTitle` is enabled in memory options and the thread has no existing title.',
-                  },
-                ],
-              },
-              {
-                parameters: [
-                  {
-                    name: 'onPromptSuggestion',
-                    type: '(suggestion: PromptSuggestion) => void | Promise<void>',
-                    isOptional: true,
-                    description:
-                      "**Experimental.** Callback fired when the user's predicted next message is saved on the thread, with `{ text, afterMessageId }`. The prediction runs in the background after the run ends. Only fires when the run sets `promptSuggestion` and the agent has [`promptSuggestions`](/docs/agents/prompt-suggestions).",
                   },
                 ],
               },

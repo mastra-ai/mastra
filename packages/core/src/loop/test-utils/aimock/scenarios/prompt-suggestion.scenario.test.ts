@@ -8,8 +8,8 @@ import type { EngineVariant } from '../types';
 
 /**
  * A chat composer shows the user's likely next message as the input's placeholder once a reply
- * lands. A run that passes `promptSuggestion: true` predicts it after it ends, saves it as
- * `thread.metadata.mastra.promptSuggestion` and calls `memory.onPromptSuggestion`. These scenarios
+ * lands. A run that passes `suggestNextPrompt: true` predicts it after it ends, saves it as
+ * `thread.metadata.mastra.promptSuggestion` and calls `onPromptSuggestion`. These scenarios
  * run a real turn and check what the suggestion model was sent and what was saved.
  */
 
@@ -26,8 +26,7 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
 
   async function askAboutLisbon(opts: {
     threadId: string;
-    promptSuggestions?: unknown;
-    promptSuggestion?: boolean;
+    suggestNextPrompt?: boolean;
     suggestion?: string;
     model?: any;
     memory?: MockMemory;
@@ -41,8 +40,7 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
       threadId: opts.threadId,
       resourceId: RESOURCE,
       prompt: PROMPT,
-      ...(opts.promptSuggestions ? { promptSuggestions: opts.promptSuggestions } : {}),
-      ...(opts.promptSuggestion !== undefined ? { promptSuggestion: opts.promptSuggestion } : {}),
+      ...(opts.suggestNextPrompt !== undefined ? { suggestNextPrompt: opts.suggestNextPrompt } : {}),
       onPromptSuggestion,
       ...(opts.model ? { model: opts.model } : {}),
       fixtures: llm => {
@@ -67,8 +65,7 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
     const threadId = `lisbon-answer-${engine}`;
     const { memory, onPromptSuggestion, suggestionRequests, savedSuggestion } = await askAboutLisbon({
       threadId,
-      promptSuggestions: true,
-      promptSuggestion: true,
+      suggestNextPrompt: true,
       suggestion: '"The 3-day one, please."',
     });
 
@@ -96,8 +93,7 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
     const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${getMock().url}/v1` });
     const { onPromptSuggestion, suggestionRequests } = await askAboutLisbon({
       threadId,
-      promptSuggestions: true,
-      promptSuggestion: true,
+      suggestNextPrompt: true,
       suggestion: 'The 3-day one',
       // An agent model built with its own client keeps its route, so `'auto'` reuses it.
       model: openai.chat('gpt-5.4-mini'),
@@ -114,8 +110,7 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
     const threadId = `lisbon-none-${engine}`;
     const { onPromptSuggestion, suggestionRequests, savedSuggestion } = await askAboutLisbon({
       threadId,
-      promptSuggestions: true,
-      promptSuggestion: true,
+      suggestNextPrompt: true,
     });
 
     await vi.waitFor(() => expect(suggestionRequests()).toHaveLength(1));
@@ -127,18 +122,8 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
   it('makes no model call when the run does not ask for a suggestion', async () => {
     const run = await askAboutLisbon({
       threadId: `lisbon-not-asked-${engine}`,
-      promptSuggestions: true,
       suggestion: 'The 3-day one',
     });
-    await settle();
-
-    expect(run.suggestionRequests()).toHaveLength(0);
-    expect(run.onPromptSuggestion).not.toHaveBeenCalled();
-    expect(await run.savedSuggestion()).toBeUndefined();
-  });
-
-  it('makes no model call for an agent without suggestions', async () => {
-    const run = await askAboutLisbon({ threadId: `lisbon-off-${engine}`, promptSuggestion: true });
     await settle();
 
     expect(run.suggestionRequests()).toHaveLength(0);
@@ -156,8 +141,7 @@ describeForAllEngines('Next-prompt suggestions', (engine: EngineVariant) => {
       askAboutLisbon({
         threadId,
         memory,
-        promptSuggestions: true,
-        promptSuggestion: true,
+        suggestNextPrompt: true,
         suggestion: 'The 3-day one',
       }),
     ).rejects.toThrow();

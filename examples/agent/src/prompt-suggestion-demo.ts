@@ -27,8 +27,6 @@ const chef = new Agent({
   instructions: 'You are a friendly chef. Keep answers under 80 words.',
   model: 'anthropic/claude-haiku-5-5',
   memory,
-  // Lets the agent suggest. A low-cost model from the agent's provider writes the suggestion.
-  promptSuggestions: true,
 });
 
 new Mastra({
@@ -49,9 +47,11 @@ const pushed = (async () => {
 const { promise: called, resolve } = Promise.withResolvers<PromptSuggestion>();
 
 const result = await chef.stream('I have eggs, spinach and feta. What can I cook tonight?', {
-  memory: { thread: THREAD_ID, resource: RESOURCE_ID, onPromptSuggestion: resolve },
-  // This run wants a suggestion. Runs that leave it out make no extra model call.
-  promptSuggestion: true,
+  memory: { thread: THREAD_ID, resource: RESOURCE_ID },
+  // This run wants a suggestion, written by a low-cost model from the agent's provider. Runs
+  // that leave it out make no extra model call.
+  suggestNextPrompt: true,
+  onPromptSuggestion: resolve,
 });
 
 process.stdout.write('Chef: ');

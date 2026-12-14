@@ -85,7 +85,6 @@ import type { Agent } from './agent';
 import type { AgentExecutionOptions, NetworkOptions, PublicAgentExecutionOptions } from './agent.types';
 import type { AgentStreamEvent } from './durable/types';
 import type { MessageList } from './message-list/index';
-import type { PromptSuggestion, PromptSuggestionsConfig } from './prompt-suggestion/types';
 import type { AgentScopesConfig } from './scopes';
 import type { AgentSignalAttributes, AgentSignalType, CreatedAgentSignal } from './signals';
 import type { AgentStreamsConfig } from './streams/types';
@@ -1032,16 +1031,6 @@ interface AgentConfigBase<
    */
   goal?: GoalConfig;
   /**
-   * Predict the user's next message after each reply, for chat composers to offer as a shortcut.
-   * Off by default. When on, a run on a memory thread that passes the `promptSuggestion` option
-   * predicts the next message once it ends, saves it as `thread.metadata.mastra.promptSuggestion`
-   * and pushes it to thread subscribers as a `data-prompt-suggestion` chunk. Mastra's chat composers
-   * show it as the input placeholder, with Tab to accept it. `true` uses a low-cost model from the
-   * agent's provider with thinking turned down.
-   * @experimental
-   */
-  promptSuggestions?: boolean | PromptSuggestionsConfig<TRequestContext>;
-  /**
    * Optional agent-level transform policy for tool payloads before they are
    * serialized into display streams or user-visible transcripts.
    */
@@ -1120,12 +1109,6 @@ export type AgentMemoryOption = {
   options?: MemoryConfigInternal;
   /** Callback fired when a thread title is generated and persisted to storage. */
   onTitleGenerated?: (title: string) => void | Promise<void>;
-  /**
-   * Callback fired when a predicted next user message is saved on the thread. Needs the
-   * `promptSuggestion` run option and the agent's `promptSuggestions` config.
-   * @experimental
-   */
-  onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
 };
 
 /**
@@ -1350,12 +1333,9 @@ export type AgentExecuteOnFinishOptions = {
    * serverless freeze-after-response without blocking `generate()`/`stream()`.
    */
   waitUntil?: WaitUntilFn;
-  /**
-   * Whether to predict the user's next message once the run ends. Already `false` for runs that
-   * were aborted or tripwired.
-   */
-  promptSuggestion?: boolean;
-  onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
+  /** The run's `suggestNextPrompt`. Already unset for runs that were aborted or tripwired. */
+  suggestNextPrompt?: AgentExecutionOptions['suggestNextPrompt'];
+  onPromptSuggestion?: AgentExecutionOptions['onPromptSuggestion'];
 };
 
 export type AgentMethodType = 'generate' | 'stream' | 'generateLegacy' | 'streamLegacy';

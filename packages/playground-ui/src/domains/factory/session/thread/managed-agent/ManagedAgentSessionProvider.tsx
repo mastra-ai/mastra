@@ -192,8 +192,6 @@ export function ManagedAgentSessionProvider({
     newThread,
     enableThreadSignals: true,
     withInitialHistory: !newThread,
-    // Every run asks; the agent's own config decides whether it predicts the next message.
-    promptSuggestions: true,
     initialPromptSuggestion: threadPromptSuggestion(threadQuery.data?.metadata),
   });
   const [notices, setNotices] = useState<NoticeEntry[]>([]);

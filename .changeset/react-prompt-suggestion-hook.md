@@ -2,7 +2,7 @@
 '@mastra/react': minor
 ---
 
-`useChat()` can now offer the message the user is likely to send next. Pass `promptSuggestions: true` with `enableThreadSignals`, and the hook returns the suggestion as `promptSuggestion` once it arrives on the thread subscription. The hook never asks a run for one: the agent's `defaultOptions` decide that on the server.
+`useChat()` now returns the message the user is likely to send next as `promptSuggestion`, when the agent makes one. It arrives on the thread subscription, so it needs `enableThreadSignals`. The hook never asks a run for one: the agent's `defaultOptions` decide that on the server.
 
 ```tsx
 import { threadPromptSuggestion, useChat } from '@mastra/react/chat';
@@ -11,7 +11,6 @@ const { promptSuggestion } = useChat({
   agentId,
   threadId,
   enableThreadSignals: true,
-  promptSuggestions: true,
   initialPromptSuggestion: threadPromptSuggestion(thread.metadata),
 });
 

@@ -94,7 +94,7 @@ function servePlanner({ saved }: { saved?: Saved } = {}) {
   return { sent, push, save, threadReads: () => threadReads };
 }
 
-const planner = ({ promptSuggestions = true, opening = 'first' } = {}) => (
+const planner = ({ opening = 'first' } = {}) => (
   <MemoryRouter>
     <AgentChat
       key={opening}
@@ -103,14 +103,13 @@ const planner = ({ promptSuggestions = true, opening = 'first' } = {}) => (
       threadId="thread-1"
       memory
       supportsMemory
-      promptSuggestions={promptSuggestions}
       hideModelSwitcher
     />
   </MemoryRouter>
 );
 
-function renderPlanner(options: { promptSuggestions?: boolean } = {}) {
-  renderWithProviders(planner(options));
+function renderPlanner() {
+  renderWithProviders(planner());
   return screen.findByRole<HTMLTextAreaElement>('textbox', undefined, TURN);
 }
 
@@ -186,22 +185,8 @@ describe('the Studio composer', () => {
       await user.type(input, 'Three{Enter}');
 
       await waitFor(() => expect(sent).toHaveLength(1), TURN);
-      expect(sent[0]?.ifIdle?.streamOptions).not.toHaveProperty('promptSuggestion');
+      expect(sent[0]?.ifIdle?.streamOptions).not.toHaveProperty('suggestNextPrompt');
       expect(placeholderOf(input)).not.toBe(SAVED);
-    });
-
-    it('reads no saved suggestion when the agent does not suggest prompts', async () => {
-      const user = userEvent.setup();
-      const { sent, threadReads } = servePlanner({ saved: { text: SAVED, afterMessageId: 'reply-1' } });
-      const input = await renderPlanner({ promptSuggestions: false });
-      expect(await screen.findByText('Two days or three?', undefined, TURN)).toBeTruthy();
-
-      await user.type(input, 'Three{Enter}');
-
-      await waitFor(() => expect(sent).toHaveLength(1), TURN);
-      expect(sent[0]?.ifIdle?.streamOptions).not.toHaveProperty('promptSuggestion');
-      expect(threadReads()).toBe(0);
-      expect(placeholderOf(input)).toBe('Enter your message');
     });
   });
 });

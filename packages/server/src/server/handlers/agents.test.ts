@@ -1544,6 +1544,11 @@ describe('Agent Routes Authorization', () => {
 
   // Each suggestion is a paid model call, so only server code decides whether a run makes one.
   describe('a client asking for a prompt suggestion', () => {
+    const clientSuggestionOptions = {
+      suggestNextPrompt: { model: 'openai/gpt-5.5', maxLength: 5000 },
+      onPromptSuggestion: 'not a function',
+    };
+
     it('is ignored on generate, stream and stream-until-idle', async () => {
       const captured: any[] = [];
       const capture = async (_messages: unknown, options: unknown) => {
@@ -1561,12 +1566,15 @@ describe('Agent Routes Authorization', () => {
           requestContext: new RequestContext(),
           abortSignal: new AbortController().signal,
           messages: [{ role: 'user', content: 'test' }],
-          promptSuggestion: true,
+          ...clientSuggestionOptions,
         }).catch(() => undefined);
       }
 
       expect(captured).toHaveLength(3);
-      for (const options of captured) expect(options).not.toHaveProperty('promptSuggestion');
+      for (const options of captured) {
+        expect(options).not.toHaveProperty('suggestNextPrompt');
+        expect(options).not.toHaveProperty('onPromptSuggestion');
+      }
     });
 
     it('is ignored in the stream options of signal, message and tool approval routes', async () => {
@@ -1581,7 +1589,7 @@ describe('Agent Routes Authorization', () => {
         targets.push(params.streamOptions);
         return { accepted: true, runId: 'run-123', toolCallId: params.toolCallId };
       });
-      const ifIdle = { streamOptions: { promptSuggestion: true } };
+      const ifIdle = { streamOptions: clientSuggestionOptions };
 
       await (SEND_AGENT_SIGNAL_ROUTE.handler as any)({
         mastra,
@@ -1610,11 +1618,43 @@ describe('Agent Routes Authorization', () => {
         threadId: 'thread-123',
         toolCallId: 'tool-call-123',
         approved: true,
-        streamOptions: { promptSuggestion: true },
+        streamOptions: clientSuggestionOptions,
       });
 
       expect(targets).toHaveLength(3);
-      for (const streamOptions of targets) expect(streamOptions).not.toHaveProperty('promptSuggestion');
+      for (const streamOptions of targets) {
+        expect(streamOptions).not.toHaveProperty('suggestNextPrompt');
+        expect(streamOptions).not.toHaveProperty('onPromptSuggestion');
+      }
+    });
+
+    // A keyed model config in the agent's default would otherwise reach every client reading the agent.
+    it("leaves the agent's suggestion settings out of the agent it serves", async () => {
+      const agent = new Agent({
+        id: 'suggesting-agent',
+        name: 'suggesting-agent',
+        instructions: 'test-instructions',
+        model: 'openai/gpt-4o-mini',
+        defaultOptions: {
+          maxSteps: 3,
+          suggestNextPrompt: { model: { id: 'openai/gpt-5.5', apiKey: 'sk-secret' } },
+        },
+      });
+      mastra = new Mastra({ agents: { 'suggesting-agent': agent }, logger: false });
+      const abortSignal = new AbortController().signal;
+
+      const agentById = await GET_AGENT_BY_ID_ROUTE.handler({
+        mastra,
+        agentId: 'suggesting-agent',
+        requestContext: new RequestContext(),
+        abortSignal,
+      });
+      const agents = await LIST_AGENTS_ROUTE.handler({ mastra, requestContext: new RequestContext(), abortSignal });
+
+      for (const served of [agentById, agents['suggesting-agent']]) {
+        expect(served?.defaultOptions).toEqual(expect.objectContaining({ maxSteps: 3 }));
+        expect(JSON.stringify(served)).not.toContain('sk-secret');
+      }
     });
   });
 

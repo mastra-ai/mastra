@@ -200,7 +200,7 @@ export interface SuggestNextPromptAfterRunOptions {
   requestContext: RequestContext;
   /** Pushes the saved suggestion to the thread's live subscribers. */
   publish: (suggestion: PromptSuggestion) => Promise<void>;
-  /** The run's `memory.onPromptSuggestion` callback. */
+  /** The run's `onPromptSuggestion` callback. */
   onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
   /** The run's abort signal. An abort that reaches it stops the suggestion. */
   abortSignal?: AbortSignal;

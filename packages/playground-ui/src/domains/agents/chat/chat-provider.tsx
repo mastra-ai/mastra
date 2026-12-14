@@ -65,7 +65,6 @@ export function ChatProvider({
   modelVersion,
   agentVersionId,
   supportsMemory,
-  promptSuggestions,
   initialPromptSuggestion,
 }: Readonly<{ children: ReactNode }> & ChatProps) {
   const [tracingOptions] = useEntityTracingOptions('agent', agentId);
@@ -129,8 +128,6 @@ export function ChatProvider({
     initialMessages,
     requestContext: chatRequestContext,
     enableThreadSignals: threadSignalsEnabled,
-    // Suggestions are saved on the memory thread, so an agent without memory has none to offer.
-    promptSuggestions: Boolean(promptSuggestions) && supportsMemory !== false,
     initialPromptSuggestion,
     onSignalSent: () => {
       refreshThreadList?.();

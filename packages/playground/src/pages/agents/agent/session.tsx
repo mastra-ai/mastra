@@ -125,7 +125,6 @@ function AgentSession() {
                         agentName={agent?.name}
                         modelVersion={agent?.modelVersion}
                         supportsMemory={agent?.supportsMemory}
-                        promptSuggestions={agent?.promptSuggestions}
                         threadId={actualThreadId}
                         memory={hasMemory}
                         refreshThreadList={handleRefreshThreadList}

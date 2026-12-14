@@ -283,10 +283,6 @@ export const serializedAgentSchema = z.object({
   modelId: z.string().optional(),
   modelVersion: z.string().optional(),
   supportsMemory: z.boolean().optional(),
-  promptSuggestions: z
-    .boolean()
-    .optional()
-    .describe("True when the agent can suggest the user's next prompt after each reply"),
   modelList: z.array(modelConfigSchema).optional(),
   modelListEditable: z
     .boolean()

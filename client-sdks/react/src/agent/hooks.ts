@@ -234,12 +234,6 @@ export interface MastraChatProps {
    * so a host can name the thread before it exists.
    */
   newThread?: boolean;
-  /**
-   * Show the user's likely next message as `promptSuggestion`. The server decides whether a run makes one, through
-   * the agent's `promptSuggestions` option. A suggestion arrives on the thread subscription, so it needs
-   * `enableThreadSignals`.
-   */
-  promptSuggestions?: boolean;
   /** The suggestion saved on the thread (`thread.metadata.mastra.promptSuggestion`), shown on load. */
   initialPromptSuggestion?: PromptSuggestion;
 }
@@ -448,7 +442,6 @@ export const useChat = ({
   streamPath,
   withInitialHistory,
   newThread,
-  promptSuggestions = false,
   initialPromptSuggestion,
 }: MastraChatProps) => {
   const threadSignalsDisabled = enableThreadSignals === false;
@@ -1990,17 +1983,18 @@ export const useChat = ({
     sendMessage,
     queueMessage,
     isRunning,
-    /** The user's likely next message, while it still follows the last message and no run is going. */
-    promptSuggestion: promptSuggestions
-      ? shownPromptSuggestion({
-          suggestion:
-            threadSuggestion && threadSuggestion.threadId === threadId
-              ? threadSuggestion.suggestion
-              : initialPromptSuggestion,
-          messages,
-          isRunning,
-        })
-      : undefined,
+    /**
+     * The user's likely next message, while it still follows the last message and no run is going. The server
+     * decides which runs make one; it arrives on the thread subscription, so it needs `enableThreadSignals`.
+     */
+    promptSuggestion: shownPromptSuggestion({
+      suggestion:
+        threadSuggestion && threadSuggestion.threadId === threadId
+          ? threadSuggestion.suggestion
+          : initialPromptSuggestion,
+      messages,
+      isRunning,
+    }),
     activeRunId: isRunning || isAwaitingToolApproval ? _currentRunId.current : undefined,
     isAwaitingToolApproval,
     messages,

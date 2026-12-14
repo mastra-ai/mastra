@@ -31,8 +31,6 @@ export interface ChatProps {
   modelVersion?: string;
   agentVersionId?: string;
   supportsMemory?: boolean;
-  /** The agent predicts the user's next message (its details report `promptSuggestions`); the composer offers it. */
-  promptSuggestions?: boolean;
   /** The suggestion saved on the thread (`thread.metadata.mastra.promptSuggestion`), offered on load. */
   initialPromptSuggestion?: PromptSuggestion;
   threadId: string;

@@ -71,7 +71,7 @@ import {
   createMastraCodeGateway,
   getDynamicModel,
   getGoalJudgeModel,
-  getPromptSuggestionModel,
+  getSuggestNextPrompt,
   pinnedRunThinkingLevel,
   prepareProviderWebSearchRoute,
   resolveModel,
@@ -1648,12 +1648,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     ],
     // Predicts the person's next message after each reply; the session pushes it as a
     // `prompt_suggestion` event and the TUI and the Factory composer offer it in the empty input box,
-    // where Tab fills it in. The model is the low-cost sibling of the session's model, resolved
-    // through mastracode's gateway so stored credentials and OAuth logins apply. Turned off in
-    // `/settings`, the agent gets no config, so no suggestion model call is made at all.
-    ...(globalSettings.preferences.promptSuggestions
-      ? { promptSuggestions: { model: withCredentialTenantPreparation(getPromptSuggestionModel) } }
-      : {}),
+    // where Tab fills it in. Read from `/settings` per run, so a change applies to the next message.
+    defaultOptions: () => ({ suggestNextPrompt: getSuggestNextPrompt(config?.settingsPath) }),
     // Native goal mechanism: the in-loop goal step judges the thread's active
     // objective each qualifying iteration. The judge model is required for any
     // gating to occur; when unset the goal step is a complete no-op. A6 auto-wires

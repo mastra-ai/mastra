@@ -26,6 +26,7 @@ import type { DynamicArgument } from '../types';
 import type { OutputWriter, WorkflowRunState } from '../workflows/types';
 import type { DurableAgentStreamResult } from './durable/types';
 import type { MessageListInput } from './message-list';
+import type { PromptSuggestion, PromptSuggestionsConfig } from './prompt-suggestion/types';
 
 import type { AgentSignalType } from './signals';
 import type { SubAgentGenerateResult } from './subagent';
@@ -651,10 +652,18 @@ export type AgentExecutionOptionsBase<OUTPUT> = {
   /**
    * Predict the user's next message once this run ends normally, save it on the memory thread as
    * `thread.metadata.mastra.promptSuggestion` and push it to thread subscribers. Runs in the
-   * background and never delays `finish`. Ignored unless the agent sets `promptSuggestions`.
+   * background and never delays `finish`. Off when unset. `true` uses a low-cost model from the
+   * agent's provider; an object sets the model and limits. Set it in `defaultOptions` to suggest
+   * on every run: `true` on a run then keeps the default's settings.
    * @experimental
    */
-  promptSuggestion?: boolean;
+  suggestNextPrompt?: boolean | PromptSuggestionsConfig;
+
+  /**
+   * Called when the predicted next message is saved on the thread. Needs `suggestNextPrompt`.
+   * @experimental
+   */
+  onPromptSuggestion?: (suggestion: PromptSuggestion) => void | Promise<void>;
 
   /**
    * Scopes this run acts with, as `<type>:<value>` addresses such as `org:acme`, `resource:u1`,

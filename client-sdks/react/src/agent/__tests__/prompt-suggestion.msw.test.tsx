@@ -73,7 +73,6 @@ const renderChat = (props: Partial<MastraChatProps> = {}) =>
       threadId: 'thread-1',
       enableThreadSignals: true,
       initialMessages: conversation,
-      promptSuggestions: true,
       ...props,
     }),
   );
@@ -81,7 +80,7 @@ const renderChat = (props: Partial<MastraChatProps> = {}) =>
 describe('useChat prompt suggestions', () => {
   describe('asking for a suggestion', () => {
     // A suggestion is a paid model call, so the server decides it. The chat only shows what arrives.
-    it('never asks the run for one when suggestions are on', async () => {
+    it('never asks the run for one', async () => {
       const { sent } = threadRoutes();
       const { result } = renderChat();
 
@@ -90,7 +89,7 @@ describe('useChat prompt suggestions', () => {
       });
 
       expect(sent).toHaveLength(1);
-      expect(sent[0]?.ifIdle?.streamOptions).not.toHaveProperty('promptSuggestion');
+      expect(sent[0]?.ifIdle?.streamOptions).not.toHaveProperty('suggestNextPrompt');
     });
 
     it.each(['approveToolCall', 'declineToolCall'] as const)('never asks for one on %s', async decide => {
@@ -196,16 +195,6 @@ describe('useChat prompt suggestions', () => {
 
       expect(result.current.messages.map(({ id }) => id)).toEqual(['user-1', 'reply-1']);
       expect(result.current.promptSuggestion).toBe('Museums, please');
-    });
-
-    it('is not shown when suggestions are off', async () => {
-      const { emit } = threadRoutes();
-      const { result } = renderChat({ promptSuggestions: false });
-
-      await emit(suggestionChunk('reply-1'));
-      await emit({ type: 'thread-run-status', runId: 'run-1', from: 'AGENT', payload: { status: 'success' } });
-
-      expect(result.current.promptSuggestion).toBeUndefined();
     });
   });
 

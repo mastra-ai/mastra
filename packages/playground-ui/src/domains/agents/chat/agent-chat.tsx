@@ -40,7 +40,7 @@ export function AgentChat({
   ComposerFeatures = NoFeatures,
   ...chat
 }: AgentChatProps) {
-  const { agentId, agentName, threadId, requestContext, modelList, refreshThreadList, promptSuggestions } = chat;
+  const { agentId, agentName, threadId, requestContext, modelList, refreshThreadList } = chat;
   const {
     data,
     isLoading: isMessagesLoading,
@@ -63,7 +63,7 @@ export function AgentChat({
     agentId,
     requestContext,
     queryOptions: {
-      enabled: Boolean(promptSuggestions) && Boolean(memory) && !isNewThread && !chat.initialPromptSuggestion,
+      enabled: Boolean(memory) && !isNewThread && !chat.initialPromptSuggestion,
       staleTime: 0,
     },
   });

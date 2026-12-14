@@ -4,7 +4,7 @@ import type { DynamicArgument } from '../../types';
 
 /**
  * Settings for predicting the user's next message, the text a chat composer can offer as a
- * one-key shortcut once the agent has replied. Pass `true` on `AgentConfig.promptSuggestions`
+ * one-key shortcut once the agent has replied. Pass `true` on the `suggestNextPrompt` run option
  * for the defaults.
  */
 export interface PromptSuggestionsConfig<TRequestContext extends Record<string, any> | unknown = unknown> {

@@ -34,8 +34,8 @@ function createTextModel(text: string) {
   });
 }
 
-/** A controller whose agent asks the user a question, with or without `promptSuggestions`. */
-async function startSession({ promptSuggestions }: { promptSuggestions: boolean }) {
+/** A controller whose agent asks the user a question, with suggestions on by default or not. */
+async function startSession({ suggestNextPrompt }: { suggestNextPrompt: boolean }) {
   const storage = new InMemoryStore();
   const memory = new MockMemory({ storage });
   const suggestionModel = createTextModel('The 3-day one');
@@ -45,7 +45,7 @@ async function startSession({ promptSuggestions }: { promptSuggestions: boolean 
     instructions: 'You plan trips.',
     model: createTextModel('Do you want the 2-day or the 3-day itinerary?'),
     memory,
-    ...(promptSuggestions ? { promptSuggestions: { model: suggestionModel } } : {}),
+    ...(suggestNextPrompt ? { defaultOptions: { suggestNextPrompt: { model: suggestionModel } } } : {}),
   });
   const controller = new AgentController({
     workspace: createMockWorkspace(),
@@ -67,7 +67,7 @@ async function startSession({ promptSuggestions }: { promptSuggestions: boolean 
 
 describe('AgentController prompt suggestions', () => {
   it('emits prompt_suggestion for the run thread once the turn ends', async () => {
-    const { session, memory, events } = await startSession({ promptSuggestions: true });
+    const { session, memory, events } = await startSession({ suggestNextPrompt: true });
     const threadId = session.thread.getId()!;
 
     await vi.waitFor(() => expect(events.some(event => event.type === 'prompt_suggestion')).toBe(true), {
@@ -87,7 +87,7 @@ describe('AgentController prompt suggestions', () => {
   });
 
   it('leaves the session idle once the suggestion arrives after the turn', async () => {
-    const { session, events } = await startSession({ promptSuggestions: true });
+    const { session, events } = await startSession({ suggestNextPrompt: true });
 
     await vi.waitFor(() => expect(events.some(event => event.type === 'prompt_suggestion')).toBe(true), {
       timeout: 10_000,
@@ -98,8 +98,8 @@ describe('AgentController prompt suggestions', () => {
     expect(session.run.isRunning()).toBe(false);
   });
 
-  it('emits nothing when the agent has prompt suggestions off', async () => {
-    const { events, suggestionModel } = await startSession({ promptSuggestions: false });
+  it('emits nothing when the agent does not suggest next prompts', async () => {
+    const { events, suggestionModel } = await startSession({ suggestNextPrompt: false });
     await new Promise(resolve => setTimeout(resolve, 50));
 
     expect(events.some(event => event.type === 'prompt_suggestion')).toBe(false);

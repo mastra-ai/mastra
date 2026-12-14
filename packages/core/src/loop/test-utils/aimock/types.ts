@@ -335,13 +335,8 @@ export interface RunLoopScenarioOptions {
    * with `setObjective()` on the exposed agent to set a durable objective.
    */
   goal?: any;
-  /**
-   * `promptSuggestions` config forwarded to the Agent constructor. Pair it with
-   * `promptSuggestion: true` to have the turn suggest the user's next message.
-   */
-  promptSuggestions?: any;
-  /** Forwarded to `agent.stream({ promptSuggestion })`. */
-  promptSuggestion?: boolean;
+  /** Forwarded to `agent.stream({ suggestNextPrompt })`. */
+  suggestNextPrompt?: any;
   /**
    * Objective text to set on the agent before streaming via `setObjective()`.
    * Requires `goal` config to be set. When provided, the objective is set
@@ -417,7 +412,7 @@ export interface RunLoopScenarioOptions {
   memoryOptions?: Pick<MemoryConfigInternal, 'lastMessages' | 'semanticRecall' | 'observationalMemory' | 'readOnly'>;
   /** Forwarded to `agent.stream({ memory: { onTitleGenerated } })`. */
   onTitleGenerated?: (title: string) => void | Promise<void>;
-  /** Forwarded to `agent.stream({ memory: { onPromptSuggestion } })`. */
+  /** Forwarded to `agent.stream({ onPromptSuggestion })`. */
   onPromptSuggestion?: (suggestion: { text: string; afterMessageId: string }) => void | Promise<void>;
   /** Forwarded to `agent.stream({ tracingOptions })`. */
   tracingOptions?: TracingOptions;

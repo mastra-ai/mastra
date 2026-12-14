@@ -255,10 +255,10 @@ function stripClientAuthoredTurnMarksFromBody(body: object): void {
 
 /**
  * Run options a client may not set. `actor` and `scopes` come from server auth. Client `tools`
- * sent by UI frameworks break provider tool handling. `promptSuggestion` is a paid model call, so
- * server code decides it.
+ * sent by UI frameworks break provider tool handling. `suggestNextPrompt` is a paid model call, so
+ * server code decides it, and `onPromptSuggestion` is a server callback.
  */
-const CLIENT_DENIED_RUN_OPTIONS = ['tools', 'actor', 'scopes', 'promptSuggestion'];
+const CLIENT_DENIED_RUN_OPTIONS = ['tools', 'actor', 'scopes', 'suggestNextPrompt', 'onPromptSuggestion'];
 
 function normalizePublicExecutionOptions(
   options: Record<string, unknown> | undefined,
@@ -269,7 +269,8 @@ function normalizePublicExecutionOptions(
   const {
     actor: _actor,
     scopes: _scopes,
-    promptSuggestion: _promptSuggestion,
+    suggestNextPrompt: _suggestNextPrompt,
+    onPromptSuggestion: _onPromptSuggestion,
     requestContext,
     ...normalized
   } = options;
@@ -767,8 +768,6 @@ export interface SerializedAgent {
   modelId?: string;
   modelVersion?: string;
   supportsMemory?: boolean;
-  /** True when the agent can suggest the user's next prompt after each reply */
-  promptSuggestions?: boolean;
   /** False when the model list comes from a function and cannot be reordered or edited */
   modelListEditable?: boolean;
   modelList?: Array<
@@ -1062,6 +1061,16 @@ async function getSerializedAgentDefinition({
   return serializedAgentAgents;
 }
 
+/**
+ * An agent's default run options as clients see them. `suggestNextPrompt` can hold a model config
+ * with its API key, and clients can't set it anyway.
+ */
+function servedDefaultOptions(defaultOptions: Awaited<ReturnType<Agent['getDefaultOptions']>> | undefined) {
+  if (!defaultOptions) return undefined;
+  const { suggestNextPrompt: _suggestNextPrompt, ...served } = defaultOptions;
+  return served;
+}
+
 async function formatAgentList({
   id,
   mastra,
@@ -1243,8 +1252,7 @@ async function formatAgentList({
     ...getAgentModelRef(agent.model, llm),
     modelVersion: model?.specificationVersion,
     supportsMemory,
-    promptSuggestions: !!agent.__getPromptSuggestionsConfig?.(),
-    defaultOptions,
+    defaultOptions: servedDefaultOptions(defaultOptions),
     modelList,
     modelListEditable: modelList ? typeof agent.model !== 'function' : undefined,
     defaultGenerateOptionsLegacy,
@@ -1647,10 +1655,9 @@ async function formatAgent({
     ...getAgentModelRef(agent.model, llm),
     modelVersion: model?.specificationVersion,
     supportsMemory,
-    promptSuggestions: !!agent.__getPromptSuggestionsConfig?.(),
     modelList,
     modelListEditable: modelList ? typeof agent.model !== 'function' : undefined,
-    defaultOptions,
+    defaultOptions: servedDefaultOptions(defaultOptions),
     defaultGenerateOptionsLegacy,
     defaultStreamOptionsLegacy,
     requestContextSchema: serializedRequestContextSchema,

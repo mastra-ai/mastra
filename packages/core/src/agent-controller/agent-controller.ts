@@ -2833,12 +2833,11 @@ export class AgentController<TState = {}> {
         // not whichever thread the session happens to hold when the model answers.
         onTitleGenerated: (title: string) =>
           session.emit({ type: 'thread_title_updated', threadId: runThreadId, title }),
-        // Same for the suggested next message: it names the run's thread, not the current one.
-        onPromptSuggestion: ({ text, afterMessageId }: PromptSuggestion) =>
-          session.emit({ type: 'prompt_suggestion', threadId: runThreadId, text, afterMessageId }),
       },
-      // A request only: agents without `promptSuggestions` ignore it.
-      promptSuggestion: true,
+      // Same for the suggested next message: it names the run's thread, not the current one. The
+      // agent's `suggestNextPrompt` decides whether one is made.
+      onPromptSuggestion: ({ text, afterMessageId }: PromptSuggestion) =>
+        session.emit({ type: 'prompt_suggestion', threadId: runThreadId, text, afterMessageId }),
       abortSignal: abortSignal ?? session.run.ensureAbortController().signal,
       requestContext,
       outputWriter: async (chunk: { type?: string; data?: unknown }) => {

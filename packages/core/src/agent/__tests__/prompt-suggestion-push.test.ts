@@ -115,7 +115,7 @@ describe('prompt suggestions after a run', () => {
     for (const subscription of subscriptions.splice(0)) subscription.unsubscribe();
   });
 
-  function setup({ promptSuggestions = true }: { promptSuggestions?: boolean } = {}) {
+  function setup() {
     const suggestion = slowSuggestionModel();
     const memory = new MockMemory();
     const agent = new Agent({
@@ -125,7 +125,6 @@ describe('prompt suggestions after a run', () => {
       model: textModel(QUESTION),
       memory,
       pubsub: new EventEmitterPubSub(),
-      ...(promptSuggestions ? { promptSuggestions: { model: suggestion.model } } : {}),
     });
     return { agent, memory, suggestion };
   }
@@ -152,8 +151,9 @@ describe('prompt suggestions after a run', () => {
     const onPromptSuggestion = vi.fn();
 
     const result = await agent.stream('Plan a weekend in Lisbon.', {
-      promptSuggestion: true,
-      memory: { thread: threadId, resource: RESOURCE, onPromptSuggestion },
+      suggestNextPrompt: { model: suggestion.model },
+      onPromptSuggestion,
+      memory: { thread: threadId, resource: RESOURCE },
     });
     const parts: string[] = [];
     for await (const part of result.fullStream) parts.push(part.type);
@@ -190,8 +190,9 @@ describe('prompt suggestions after a run', () => {
 
     const onPromptSuggestion = vi.fn();
     await agent.generate('Plan a weekend in Lisbon.', {
-      promptSuggestion: true,
-      memory: { thread: threadId, resource: RESOURCE, onPromptSuggestion },
+      suggestNextPrompt: { model: suggestion.model },
+      onPromptSuggestion,
+      memory: { thread: threadId, resource: RESOURCE },
     });
     await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalled());
 
@@ -216,21 +217,6 @@ describe('prompt suggestions after a run', () => {
     expect((await memory.getThreadById({ threadId: 'not-asked' }))?.metadata?.mastra).toBeUndefined();
   });
 
-  it('ignores the request when the agent has prompt suggestions off', async () => {
-    const { agent, suggestion } = setup({ promptSuggestions: false });
-    suggestion.release();
-    const onPromptSuggestion = vi.fn();
-
-    await agent.generate('Plan a weekend in Lisbon.', {
-      promptSuggestion: true,
-      memory: { thread: 'off', resource: RESOURCE, onPromptSuggestion },
-    });
-    await new Promise(resolve => setTimeout(resolve, 50));
-
-    expect(suggestion.calls()).toBe(0);
-    expect(onPromptSuggestion).not.toHaveBeenCalled();
-  });
-
   it('suggests nothing after an aborted run', async () => {
     const { agent, memory, suggestion } = setup();
     suggestion.release();
@@ -238,9 +224,10 @@ describe('prompt suggestions after a run', () => {
     const controller = new AbortController();
 
     const result = await agent.stream('Plan a weekend in Lisbon.', {
-      promptSuggestion: true,
+      suggestNextPrompt: { model: suggestion.model },
+      onPromptSuggestion,
       abortSignal: controller.signal,
-      memory: { thread: 'aborted', resource: RESOURCE, onPromptSuggestion },
+      memory: { thread: 'aborted', resource: RESOURCE },
     });
     controller.abort();
     for await (const _ of result.fullStream) {
@@ -261,14 +248,14 @@ describe('prompt suggestions after a run', () => {
     /** Runs a reply that asks for a suggestion and returns the background suggestion work. */
     async function runAskingForSuggestion(
       agent: Agent,
-      options: { threadId: string; abortSignal?: AbortSignal; onPromptSuggestion: () => void },
+      options: { threadId: string; model: MockLanguageModelV2; onPromptSuggestion: () => void },
     ) {
       const background: Promise<unknown>[] = [];
       await agent.generate('Plan a weekend in Lisbon.', {
-        promptSuggestion: true,
-        abortSignal: options.abortSignal,
+        suggestNextPrompt: { model: options.model },
+        onPromptSuggestion: options.onPromptSuggestion,
         serverless: { waitUntil: promise => background.push(promise) },
-        memory: { thread: options.threadId, resource: RESOURCE, onPromptSuggestion: options.onPromptSuggestion },
+        memory: { thread: options.threadId, resource: RESOURCE },
       });
       return background;
     }
@@ -285,10 +272,6 @@ describe('prompt suggestions after a run', () => {
         model: textModel(QUESTION),
         memory,
         pubsub: new EventEmitterPubSub(),
-        promptSuggestions: {
-          model: suggestion.model,
-          instructions: gate.instructions,
-        },
       });
       const threadId = 'aborted-after-finish';
       await agent.generate('Plan a weekend in Lisbon.', { memory: { thread: threadId, resource: RESOURCE } });
@@ -297,6 +280,7 @@ describe('prompt suggestions after a run', () => {
 
       // The post-run step, holding the signal the run was given.
       const pending = agent.__suggestNextPromptAfterRun({
+        config: { model: suggestion.model, instructions: gate.instructions },
         memory,
         threadId,
         resourceId: RESOURCE,
@@ -330,12 +314,15 @@ describe('prompt suggestions after a run', () => {
         model: textModel(QUESTION),
         memory,
         pubsub: new EventEmitterPubSub(),
-        promptSuggestions: { model: silentModel },
       });
       const onPromptSuggestion = vi.fn();
       let settled = false;
 
-      const background = await runAskingForSuggestion(agent, { threadId: 'silent-model', onPromptSuggestion });
+      const background = await runAskingForSuggestion(agent, {
+        threadId: 'silent-model',
+        model: silentModel,
+        onPromptSuggestion,
+      });
       void Promise.all(background).then(() => {
         settled = true;
       });
@@ -393,7 +380,6 @@ describe('prompt suggestions after a run', () => {
         model: textModel(QUESTION),
         memory,
         pubsub,
-        promptSuggestions: { model: suggestionModel },
       });
       const runner =
         engine === 'durable'
@@ -406,7 +392,7 @@ describe('prompt suggestions after a run', () => {
       const chunks = await watchThread(agent, threadId);
 
       const result = await runner.stream('Plan a weekend in Lisbon.', {
-        promptSuggestion: true,
+        suggestNextPrompt: { model: suggestionModel },
         memory: { thread: threadId, resource: RESOURCE },
       });
       const parts: string[] = [];
@@ -447,7 +433,6 @@ describe('prompt suggestions after a run', () => {
           model: textModel(QUESTION),
           memory,
           pubsub,
-          promptSuggestions: { model: suggestion.model },
         });
         const runner =
           engine === 'durable'
@@ -458,10 +443,11 @@ describe('prompt suggestions after a run', () => {
         new Mastra({ agents: { planner: runner }, storage: memory.storage, pubsub, logger: false });
         const threadId = `superseded-${engine}`;
         const onPromptSuggestion = vi.fn();
-        const reply = async (options: { promptSuggestion?: boolean }) => {
+        const reply = async (options: { suggestNextPrompt?: { model: MockLanguageModelV2 } }) => {
           const result = await runner.stream('Plan a weekend in Lisbon.', {
             ...options,
-            memory: { thread: threadId, resource: RESOURCE, onPromptSuggestion },
+            onPromptSuggestion,
+            memory: { thread: threadId, resource: RESOURCE },
           });
           try {
             for await (const _ of result.fullStream) {
@@ -472,7 +458,7 @@ describe('prompt suggestions after a run', () => {
           }
         };
 
-        await reply({ promptSuggestion: true });
+        await reply({ suggestNextPrompt: { model: suggestion.model } });
         await vi.waitFor(() => expect(suggestion.calls()).toBe(1));
         const firstCall = suggestion.model.doGenerateCalls[0] ?? suggestion.model.doStreamCalls[0];
         expect(firstCall?.abortSignal?.aborted).toBe(false);
@@ -488,12 +474,13 @@ describe('prompt suggestions after a run', () => {
     );
   });
 
-  // HTTP routes drop a client's `promptSuggestion`, so server code turns suggestions on through defaults.
-  it.each(['agent', 'durable', 'evented'] as const)(
-    'suggests after a %s run when the agent asks by default',
-    async engine => {
-      const suggestion = slowSuggestionModel();
-      suggestion.release();
+  describe.each(['agent', 'durable', 'evented'] as const)("a %s run over the agent's default", engine => {
+    const CALLER_TEXT = 'The 3-day itinerary, please';
+
+    /** An agent suggesting by default with `defaultModel`, keeping suggestions to 20 characters. */
+    function setupDefaults() {
+      const defaultModel = textModel('The 3-day one');
+      const callerModel = textModel(CALLER_TEXT);
       const memory = new MockMemory();
       const pubsub = new EventEmitterPubSub();
       const agent = new Agent({
@@ -503,8 +490,7 @@ describe('prompt suggestions after a run', () => {
         model: textModel(QUESTION),
         memory,
         pubsub,
-        promptSuggestions: { model: suggestion.model },
-        defaultOptions: { promptSuggestion: true },
+        defaultOptions: { suggestNextPrompt: { model: defaultModel, maxLength: 20 } },
       });
       const runner =
         engine === 'agent'
@@ -513,22 +499,70 @@ describe('prompt suggestions after a run', () => {
             ? createEventedAgent({ agent, pubsub })
             : createDurableAgent({ agent, pubsub });
       new Mastra({ agents: { planner: runner }, storage: memory.storage, pubsub, logger: false });
-      const threadId = `defaults-${engine}`;
       const onPromptSuggestion = vi.fn();
+      const reply = async (
+        threadId: string,
+        options: { suggestNextPrompt?: boolean | { model: MockLanguageModelV2 } },
+      ) => {
+        const result = await runner.stream('Plan a weekend in Lisbon.', {
+          ...options,
+          onPromptSuggestion,
+          memory: { thread: threadId, resource: RESOURCE },
+        });
+        for await (const _ of result.fullStream) {
+          // drain
+        }
+        if ('cleanup' in result) result.cleanup();
+      };
+      return { memory, defaultModel, callerModel, onPromptSuggestion, reply };
+    }
 
-      const result = await runner.stream('Plan a weekend in Lisbon.', {
-        memory: { thread: threadId, resource: RESOURCE, onPromptSuggestion },
-      });
-      for await (const _ of result.fullStream) {
-        // drain
-      }
-      if ('cleanup' in result) result.cleanup();
+    it('suggests with the default when the run leaves it unset', async () => {
+      const { memory, defaultModel, onPromptSuggestion, reply } = setupDefaults();
+      const threadId = `defaults-unset-${engine}`;
+
+      await reply(threadId, {});
 
       await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalled());
       const afterMessageId = await lastAssistantMessageId(memory, threadId);
       expect(onPromptSuggestion).toHaveBeenCalledWith({ text: 'The 3-day one', afterMessageId });
-    },
-  );
+      expect(defaultModel.doGenerateCalls).toHaveLength(1);
+    });
+
+    it("keeps the default's settings when the run passes true", async () => {
+      const { defaultModel, onPromptSuggestion, reply } = setupDefaults();
+
+      await reply(`defaults-true-${engine}`, { suggestNextPrompt: true });
+
+      await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalled());
+      expect(onPromptSuggestion).toHaveBeenCalledWith(expect.objectContaining({ text: 'The 3-day one' }));
+      expect(defaultModel.doGenerateCalls).toHaveLength(1);
+    });
+
+    it('suggests nothing when the run passes false', async () => {
+      const { memory, defaultModel, onPromptSuggestion, reply } = setupDefaults();
+      const threadId = `defaults-false-${engine}`;
+
+      await reply(threadId, { suggestNextPrompt: false });
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      expect(defaultModel.doGenerateCalls).toHaveLength(0);
+      expect(onPromptSuggestion).not.toHaveBeenCalled();
+      expect((await memory.getThreadById({ threadId }))?.metadata?.mastra).toBeUndefined();
+    });
+
+    it("replaces the default's settings when the run passes its own", async () => {
+      const { defaultModel, callerModel, onPromptSuggestion, reply } = setupDefaults();
+
+      await reply(`defaults-object-${engine}`, { suggestNextPrompt: { model: callerModel } });
+
+      // The caller's suggestion is longer than the default's 20 characters, so it lands only if
+      // the default's `maxLength` was dropped along with its model.
+      await vi.waitFor(() => expect(onPromptSuggestion).toHaveBeenCalled());
+      expect(onPromptSuggestion).toHaveBeenCalledWith(expect.objectContaining({ text: CALLER_TEXT }));
+      expect(defaultModel.doGenerateCalls).toHaveLength(0);
+    });
+  });
 
   describe.each(['durable', 'evented'] as const)('a %s agent', engine => {
     function setupDurable() {
@@ -542,7 +576,6 @@ describe('prompt suggestions after a run', () => {
         instructions: 'You plan trips.',
         model: textModel(QUESTION),
         memory,
-        promptSuggestions: { model: suggestion.model },
       });
       const durableAgent =
         engine === 'evented' ? createEventedAgent({ agent, pubsub }) : createDurableAgent({ agent, pubsub });
@@ -551,13 +584,14 @@ describe('prompt suggestions after a run', () => {
     }
 
     it('saves the suggestion and calls onPromptSuggestion after the run', async () => {
-      const { durableAgent, memory } = setupDurable();
+      const { durableAgent, memory, suggestion } = setupDurable();
       const threadId = `durable-${engine}`;
       const onPromptSuggestion = vi.fn();
 
       const result = await durableAgent.stream('Plan a weekend in Lisbon.', {
-        promptSuggestion: true,
-        memory: { thread: threadId, resource: RESOURCE, onPromptSuggestion },
+        suggestNextPrompt: { model: suggestion.model },
+        onPromptSuggestion,
+        memory: { thread: threadId, resource: RESOURCE },
       });
       try {
         for await (const _ of result.fullStream) {
@@ -586,10 +620,6 @@ describe('prompt suggestions after a run', () => {
         instructions: 'You plan trips.',
         model: textModel(QUESTION),
         memory,
-        promptSuggestions: {
-          model: suggestion.model,
-          instructions: gate.instructions,
-        },
       });
       const durableAgent =
         engine === 'evented' ? createEventedAgent({ agent, pubsub }) : createDurableAgent({ agent, pubsub });
@@ -598,9 +628,10 @@ describe('prompt suggestions after a run', () => {
       const onPromptSuggestion = vi.fn();
 
       const result = await durableAgent.stream('Plan a weekend in Lisbon.', {
-        promptSuggestion: true,
+        suggestNextPrompt: { model: suggestion.model, instructions: gate.instructions },
+        onPromptSuggestion,
         abortSignal: controller.signal,
-        memory: { thread: `durable-aborted-${engine}`, resource: RESOURCE, onPromptSuggestion },
+        memory: { thread: `durable-aborted-${engine}`, resource: RESOURCE },
       });
       try {
         for await (const _ of result.fullStream) {

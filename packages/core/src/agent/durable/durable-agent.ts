@@ -596,12 +596,12 @@ export class DurableAgent<
     return this.#wrappedAgent.__getGoalConfig();
   }
 
-  override __getPromptSuggestionsConfig() {
-    return this.#wrappedAgent.__getPromptSuggestionsConfig();
-  }
-
   override __suggestNextPromptAfterRun(options: Parameters<Agent['__suggestNextPromptAfterRun']>[0]) {
     return this.#wrappedAgent.__suggestNextPromptAfterRun(options);
+  }
+
+  override __abortPromptSuggestion(threadId: string) {
+    this.#wrappedAgent.__abortPromptSuggestion(threadId);
   }
 
   // --- Browser ---

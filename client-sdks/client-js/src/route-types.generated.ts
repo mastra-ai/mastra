@@ -2413,8 +2413,6 @@ type Shared_Type_7 = {
   modelId?: string | undefined;
   modelVersion?: string | undefined;
   supportsMemory?: boolean | undefined;
-  /** True when the agent can suggest the user's next prompt after each reply */
-  promptSuggestions?: boolean | undefined;
   modelList?: Shared_Type_2[] | undefined;
   /** False when the model list comes from a function and cannot be reordered or edited */
   modelListEditable?: boolean | undefined;
