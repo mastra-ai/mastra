@@ -102,7 +102,7 @@ Once the run ends, the agent writes the suggestion in the background. The run's 
 Each carries the same `{ text, afterMessageId }`. `afterMessageId` is the agent reply the suggestion follows.
 
 - **Only after a run that ended normally:** A run that was aborted, failed, suspended, or stopped by a tripwire gets no suggestion.
-- **In the process that ran the agent:** A durable run handed to an engine in another process gets no suggestion.
+- **Not across processes:** A durable run that an engine in another process executes gets no suggestion.
 - **Skipped for structured output and read-only memory:** A run with structured output, or with read-only memory, gets no suggestion. A suggestion still being written stops when a new run starts on the thread, or after 20 seconds.
 - **One model call per run that asks:** Opening or reloading a conversation reads the saved suggestion and makes no call.
 - **Recent messages only:** Long messages are shortened and tool results aren't sent.
