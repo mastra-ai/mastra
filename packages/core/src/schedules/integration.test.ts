@@ -571,6 +571,85 @@ describe('Agent schedules — scheduler integration', () => {
     await waitForScheduler(mastra2);
   }, 10_000);
 
+  it('runs a one-off agent schedule that is already due when workers start (#32666)', async () => {
+    const agent = makeAgent('due-at-boot');
+    const storage = new MockStore();
+    const mastra = new Mastra({
+      logger: false,
+      storage,
+      agents: { 'due-at-boot': agent },
+      notifications: { dispatch: { enabled: false } },
+      scheduler: { tickIntervalMs: 50 },
+    });
+    track(mastra);
+
+    // Due before startWorkers(). Scheduler.start() claims this on its first
+    // tick; if the agent-schedule worker is not subscribed yet, the publish is
+    // dropped and the one-off is completed without the agent ever running.
+    const runAt = Date.now() + 30;
+    const schedule = await mastra.schedules.create({
+      runAt,
+      prompt: 'ping',
+      agentId: agent.id,
+    });
+    const waitMs = runAt - Date.now() + 10;
+    if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs));
+
+    await mastra.startWorkers();
+
+    const schedulesStore = (await storage.getStore('schedules'))!;
+    await waitUntil(async () => {
+      const triggers = await schedulesStore.listTriggers(schedule.id);
+      return triggers.some(t => t.outcome === 'succeeded');
+    });
+  }, 10_000);
+
+  it('runs a one-off already due when the scheduler starts from a wake (#32666)', async () => {
+    const agent = makeAgent('due-on-wake');
+    const storage = new MockStore();
+    const pubsub = new EventEmitterPubSub();
+    const mastra = new Mastra({
+      logger: false,
+      storage,
+      pubsub,
+      agents: { 'due-on-wake': agent },
+      notifications: { dispatch: { enabled: false } },
+      scheduler: { tickIntervalMs: 50 },
+    });
+    track(mastra);
+
+    await mastra.startWorkers();
+    expect(mastra.scheduler).toBeUndefined();
+
+    // Became due while this process had no scheduler. The wake is what starts
+    // the workers; starting the scheduler before its consumer drops the fire.
+    const schedulesStore = (await storage.getStore('schedules'))!;
+    const dueAt = Date.now() - 1_000;
+    const schedule = await schedulesStore.createSchedule({
+      id: `sched_${crypto.randomUUID()}`,
+      target: { type: 'agent', agentId: agent.id, prompt: 'ping' },
+      cron: '',
+      runAt: dueAt,
+      status: 'active',
+      nextFireAt: dueAt,
+      createdAt: dueAt,
+      updatedAt: dueAt,
+      ownerType: 'agent',
+      ownerId: agent.id,
+    });
+
+    await pubsub.publish(SCHEDULER_WAKE_TOPIC, {
+      type: SCHEDULER_WAKE_EVENT,
+      runId: schedule.id,
+      data: {},
+    });
+
+    await waitUntil(async () => {
+      const triggers = await schedulesStore.listTriggers(schedule.id);
+      return triggers.some(t => t.outcome === 'succeeded');
+    });
+  }, 10_000);
+
   it('does not start the scheduler when scheduler is explicitly disabled', async () => {
     const agent = makeAgent('beat-off');
     const storage = new MockStore();
