@@ -2,14 +2,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import {
-  BoardIcon,
-  PhaseIcon,
-  laneHeaderTintClass,
-  laneTintClass,
-  phaseAppearance,
-  phaseColorClass,
-} from './board-icons';
+import { BoardIcon, PhaseIcon, laneHeaderTintClass, phaseAppearance, phasePaint } from './board-icons';
 import type { BoardPhaseKind } from './board-icons';
 
 afterEach(() => {
@@ -22,6 +15,12 @@ function glyphOf(container: HTMLElement): string | null | undefined {
   return container.querySelector('svg')?.getAttribute('data-central-icon');
 }
 
+function hueOf(element: Element | null | undefined): string | undefined {
+  return element instanceof HTMLElement || element instanceof SVGElement
+    ? element.style.getPropertyValue('--icon-hue') || undefined
+    : undefined;
+}
+
 function fileUrls(container: HTMLElement): string[] {
   return [...container.querySelectorAll('*')]
     .flatMap(element => [...(element.getAttribute('style') ?? '').matchAll(/url\(\s*["']?([^"')]+)/g)])
@@ -31,47 +30,45 @@ function fileUrls(container: HTMLElement): string[] {
 
 describe('phaseAppearance', () => {
   it('draws a phase with the icon stored on it, whatever its kind', () => {
-    expect(phaseAppearance({ kind: 'working', icon: { name: 'rocket', color: 'orange' } })).toEqual({
+    expect(phaseAppearance({ kind: 'working', icon: { name: 'rocket', hue: 44 } })).toEqual({
       name: 'rocket',
-      color: 'orange',
+      hue: 44,
     });
   });
 
   it('draws a phase without an icon by its kind', () => {
-    expect(phaseAppearance({ kind: 'resting', icon: null })).toEqual({ name: 'circle-dashed', color: 'neutral' });
-    expect(phaseAppearance({ kind: 'working' })).toEqual({ name: 'progress-half', color: 'blue' });
-    expect(phaseAppearance({ kind: 'terminal', icon: null })).toEqual({ name: 'circle-check', color: 'green' });
+    expect(phaseAppearance({ kind: 'resting', icon: null })).toEqual({ name: 'circle-dashed' });
+    expect(phaseAppearance({ kind: 'working' })).toEqual({ name: 'progress-half', hue: 256 });
+    expect(phaseAppearance({ kind: 'terminal', icon: null })).toEqual({ name: 'circle-check', hue: 154 });
   });
 
   it('draws a phase of unknown kind as resting', () => {
-    expect(phaseAppearance({})).toEqual({ name: 'circle-dashed', color: 'neutral' });
+    expect(phaseAppearance({})).toEqual({ name: 'circle-dashed' });
     // A kind a newer server added reaches the UI untyped, as it does over the wire.
     const newerKind: BoardPhaseKind = JSON.parse('"archived"');
-    expect(phaseAppearance({ kind: newerKind })).toEqual({ name: 'circle-dashed', color: 'neutral' });
-    expect(laneTintClass(phaseAppearance({ kind: newerKind }))).toBe('bg-fill-subtle');
+    expect(phaseAppearance({ kind: newerKind })).toEqual({ name: 'circle-dashed' });
+    expect(phasePaint({ kind: newerKind }).tile).toBe('bg-fill-subtle');
   });
 
   it('falls back to the kind default for an icon name this build does not know', () => {
-    expect(phaseAppearance({ kind: 'terminal', icon: { name: 'icon-from-a-newer-ui', color: 'pink' } })).toEqual({
+    expect(phaseAppearance({ kind: 'terminal', icon: { name: 'icon-from-a-newer-ui', hue: 356 } })).toEqual({
       name: 'circle-check',
-      color: 'green',
+      hue: 154,
     });
   });
 
-  it('keeps a known icon in neutral when its color is one this build does not know', () => {
-    expect(phaseAppearance({ kind: 'working', icon: { name: 'rocket', color: 'teal' } })).toEqual({
-      name: 'rocket',
-      color: 'neutral',
-    });
+  it('keeps a known icon in neutral when its hue is out of range', () => {
+    expect(phaseAppearance({ kind: 'working', icon: { name: 'rocket', hue: 400 } })).toEqual({ name: 'rocket' });
   });
 });
 
 describe('PhaseIcon', () => {
-  it('draws the stored glyph in the stored color', () => {
-    const { container } = render(<PhaseIcon kind="working" icon={{ name: 'rocket', color: 'orange' }} decorative />);
+  it('draws the stored glyph in the stored hue', () => {
+    const { container } = render(<PhaseIcon kind="working" icon={{ name: 'rocket', hue: 200 }} decorative />);
 
     expect(glyphOf(container)).toBe('IconRocket');
-    expect(container.querySelector('svg')?.getAttribute('class')).toContain('text-badge-orange-indicator');
+    expect(container.querySelector('svg')?.getAttribute('class')).toContain('text-icon-hue');
+    expect(hueOf(container.querySelector('svg'))).toBe('200');
   });
 
   it.each([
@@ -92,16 +89,16 @@ describe('PhaseIcon', () => {
   });
 
   it('names the phase by its kind when it stands alone', () => {
-    render(<PhaseIcon kind="working" icon={{ name: 'rocket', color: 'orange' }} />);
+    render(<PhaseIcon kind="working" icon={{ name: 'rocket', hue: 44 }} />);
 
     expect(screen.getByRole('img', { name: 'working phase' })).toBeDefined();
   });
 
   // A control (Button, menu row) inks every glyph inside it that has no tone of its own.
   it.each([
-    [{ name: 'rocket', color: 'orange' }, 'orange'],
-    [null, 'blue'],
-    [{ name: 'rocket', color: 'neutral' }, 'muted'],
+    [{ name: 'rocket', hue: 44 }, 'hue'],
+    [null, 'hue'],
+    [{ name: 'rocket' }, 'muted'],
   ] as const)('keeps its color inside a control (%o)', (icon, tone) => {
     const { container } = render(<PhaseIcon kind="working" icon={icon} decorative />);
 
@@ -110,10 +107,11 @@ describe('PhaseIcon', () => {
 });
 
 describe('BoardIcon', () => {
-  it('keeps the stored color inside a control', () => {
-    const { container } = render(<BoardIcon icon={{ name: 'bug', color: 'red' }} />);
+  it('keeps the stored hue inside a control', () => {
+    const { container } = render(<BoardIcon icon={{ name: 'bug', hue: 24 }} />);
 
-    expect(container.querySelector('svg')?.getAttribute('data-tone')).toBe('red');
+    expect(container.querySelector('svg')?.getAttribute('data-tone')).toBe('hue');
+    expect(hueOf(container.querySelector('svg'))).toBe('24');
   });
 
   it('draws the board glyph in its control ink while the board has no icon', () => {
@@ -125,16 +123,18 @@ describe('BoardIcon', () => {
 });
 
 describe('lane tints', () => {
-  it('tint the lane header, the span and the text in the color stored on the phase', () => {
-    const appearance = phaseAppearance({ kind: 'terminal', icon: { name: 'trophy', color: 'amber' } });
+  it('tint the lane header, the span and the marks in the hue stored on the phase', () => {
+    const paint = phasePaint({ kind: 'terminal', icon: { name: 'trophy', hue: 70 } });
 
-    expect(laneHeaderTintClass(appearance)).toContain('from-badge-amber-subtle');
-    expect(laneTintClass(appearance)).toBe('bg-badge-amber-subtle');
-    expect(phaseColorClass(appearance)).toBe('text-badge-amber-indicator');
+    expect(paint.style).toEqual({ '--icon-hue': 70 });
+    expect(laneHeaderTintClass(paint)).toContain('from-icon-hue-subtle');
+    expect(paint.tile).toBe('bg-icon-hue-subtle');
+    expect(paint.strongTile).toBe('bg-icon-hue-strong');
   });
 
-  it('tint a phase without an icon in its kind default color', () => {
-    expect(laneHeaderTintClass(phaseAppearance({ kind: 'working' }))).toContain('from-badge-blue-subtle');
-    expect(laneHeaderTintClass(phaseAppearance({ kind: 'resting' }))).toContain('from-fill-subtle');
+  it('tint a phase without an icon in its kind default hue', () => {
+    expect(phasePaint({ kind: 'working' }).style).toEqual({ '--icon-hue': 256 });
+    expect(laneHeaderTintClass(phasePaint({ kind: 'resting' }))).toContain('from-fill-subtle');
+    expect(phasePaint({ kind: 'resting' }).style).toBeUndefined();
   });
 });

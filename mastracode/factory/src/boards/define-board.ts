@@ -180,7 +180,7 @@ type BoardPhaseBase<PhaseId extends string, Icon extends StoredIcon> = {
   /** @deprecated Use `name`. */
   readonly title?: string;
   readonly description?: string;
-  /** The phase's icon and color; without one the phase draws the default for its kind. */
+  /** The phase's icon and hue; without one the phase draws the default for its kind. */
   readonly icon?: Icon;
   /** Phases a card may move to from here. */
   readonly nextPhases?: readonly PhaseId[];
@@ -327,7 +327,7 @@ type BoardConfig<
   /** @deprecated Use `name`. */
   title?: string;
   description?: string;
-  /** The board's icon and color; without one the board draws the default board icon. */
+  /** The board's icon and hue; without one the board draws the default board icon. */
   icon?: Icon;
   initialPhase: keyof Phases & string;
   phases: Phases;
@@ -417,7 +417,7 @@ function resolveIcon<Icon extends StoredIcon>(value: Icon | undefined, label: st
   const parsed = storedIconFormatSchema.safeParse(value);
   if (!parsed.success) {
     throw new BoardDefinitionError(
-      `${label} must be { name, color }, both kebab-case: ${parsed.error.issues[0]?.message}`,
+      `${label} must be { name, hue? }, a kebab-case name and a whole hue from 0 to 359: ${parsed.error.issues[0]?.message}`,
     );
   }
   return Object.freeze({ ...value });

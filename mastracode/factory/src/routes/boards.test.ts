@@ -888,37 +888,37 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     const { base, replicaA } = await setup();
     const created = await replicaA.send('POST', base, {
       ...bugsBoard,
-      icon: { name: 'bug', color: 'red' },
+      icon: { name: 'bug', hue: 24 },
       phases: bugsBoard.phases.map(phase =>
-        phase.key === 'fixing' ? { ...phase, icon: { name: 'icon-from-a-newer-ui', color: 'teal' } } : phase,
+        phase.key === 'fixing' ? { ...phase, icon: { name: 'icon-from-a-newer-ui', hue: 200 } } : phase,
       ),
     });
     expect(created.status).toBe(201);
 
     const stored = await getBoard(replicaA.send, base, 'bugs');
-    expect(stored).toMatchObject({ icon: { name: 'bug', color: 'red' } });
+    expect(stored).toMatchObject({ icon: { name: 'bug', hue: 24 } });
     expect(stored.phases.map(phase => [phase.key, phase.icon])).toEqual([
       ['reported', null],
-      ['fixing', { name: 'icon-from-a-newer-ui', color: 'teal' }],
+      ['fixing', { name: 'icon-from-a-newer-ui', hue: 200 }],
       ['fixed', null],
     ]);
     const catalog = await catalogBoard(replicaA.send, base, 'bugs');
-    expect(catalog).toMatchObject({ icon: { name: 'bug', color: 'red' } });
+    expect(catalog).toMatchObject({ icon: { name: 'bug', hue: 24 } });
     expect(catalog!.phases.map((phase: Record<string, unknown>) => [phase.id, phase.icon])).toEqual([
       ['reported', undefined],
-      ['fixing', { name: 'icon-from-a-newer-ui', color: 'teal' }],
+      ['fixing', { name: 'icon-from-a-newer-ui', hue: 200 }],
       ['fixed', undefined],
     ]);
 
     const malformed = await replicaA.send(
       'PATCH',
       `${base}/bugs`,
-      editPhase(stored, 'reported', phase => ({ ...phase, icon: { name: 'IconRocket', color: '#ff0000' } })),
+      editPhase(stored, 'reported', phase => ({ ...phase, icon: { name: 'IconRocket', hue: 400 } })),
     );
     expect(malformed.status).toBe(422);
     expect(malformed.body.error).toBe('invalid_board');
     expect(malformed.body.message).toContain('phases.0.icon.name');
-    expect(malformed.body.message).toContain('phases.0.icon.color');
+    expect(malformed.body.message).toContain('phases.0.icon.hue');
     expect(await getBoard(replicaA.send, base, 'bugs')).toMatchObject({ revision: stored.revision });
 
     const cleared = await replicaA.send('PATCH', `${base}/bugs`, {
@@ -942,11 +942,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     const edited = await replicaA.send(
       'PATCH',
       `${base}/work`,
-      editPhase(work, 'planning', phase => ({ ...phase, icon: { name: 'rocket', color: 'pink' } })),
+      editPhase(work, 'planning', phase => ({ ...phase, icon: { name: 'rocket', hue: 356 } })),
     );
     expect(edited.body.board.phases.find((phase: StoredPhaseInput) => phase.key === 'planning').icon).toEqual({
       name: 'rocket',
-      color: 'pink',
+      hue: 356,
     });
 
     const reset = await replicaA.send('POST', `${base}/work/reset`, { expectedRevision: edited.body.board.revision });

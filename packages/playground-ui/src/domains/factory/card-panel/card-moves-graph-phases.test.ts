@@ -19,7 +19,7 @@ const work: InstalledBoardInfo = {
   initialPhase: 'intake',
   phases: [
     phase('intake', 'resting'),
-    { ...phase('execute', 'working'), icon: { name: 'progress-half', color: 'blue' } },
+    { ...phase('execute', 'working'), icon: { name: 'progress-half', hue: 256 } },
     phase('done', 'terminal'),
   ],
 };
@@ -35,7 +35,7 @@ describe('movesGraphPhases', () => {
       {
         id: 'execute',
         kind: 'working',
-        icon: { name: 'progress-half', color: 'blue' },
+        icon: { name: 'progress-half', hue: 256 },
         working: true,
         terminal: false,
       },

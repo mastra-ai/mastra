@@ -52,7 +52,7 @@ function Picker({ initial }: { initial: IconAppearance | undefined }) {
 }
 
 export const Default: Story = {
-  render: () => <Picker initial={{ name: 'rocket', color: 'orange' }} />,
+  render: () => <Picker initial={{ name: 'rocket', hue: 44 }} />,
 };
 
 export const EmptyWithFallback: Story = {
@@ -61,7 +61,7 @@ export const EmptyWithFallback: Story = {
 
 export const InFormRow: Story = {
   render: function InFormRow() {
-    const [value, setValue] = useState<IconAppearance | undefined>({ name: 'kanban', color: 'purple' });
+    const [value, setValue] = useState<IconAppearance | undefined>({ name: 'kanban', hue: 294 });
     return (
       <Field className="w-80">
         <FieldLabel>Board</FieldLabel>

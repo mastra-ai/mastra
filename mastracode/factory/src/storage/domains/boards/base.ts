@@ -352,8 +352,9 @@ interface BoardRow extends Record<string, unknown> {
   board_key: string;
   name: string;
   description: string | null;
-  /** Null on rows written before icons. */
-  icon?: StoredIcon | null;
+  /** Null when the row has no icon, and on rows written before icons. */
+  icon_name?: string | null;
+  icon_hue?: number | null;
   position: number;
   revision: number;
   created_by: string;
@@ -387,8 +388,9 @@ interface PhaseRow extends Record<string, unknown> {
   exit_tool: StoredPhaseExitTool | null;
   tools: string[] | null;
   outcomes?: StoredPhaseOutcome[] | null;
-  /** Null on rows written before icons. */
-  icon?: StoredIcon | null;
+  /** Null when the row has no icon, and on rows written before icons. */
+  icon_name?: string | null;
+  icon_hue?: number | null;
 }
 
 interface IntakeRouteRow extends Record<string, unknown> {
@@ -529,6 +531,17 @@ function creatorFor(createdBy: string, app: boolean): string {
   return app ? `${seedActorOf(createdBy)}${APP_BOARD_SUFFIX}` : seedActorOf(createdBy);
 }
 
+type IconColumns = Pick<BoardRow, 'icon_name' | 'icon_hue'>;
+
+function iconOf({ icon_name, icon_hue }: IconColumns): StoredIcon | null {
+  if (!icon_name) return null;
+  return icon_hue == null ? { name: icon_name } : { name: icon_name, hue: icon_hue };
+}
+
+function iconColumns(icon: StoredIcon | null | undefined): IconColumns {
+  return { icon_name: icon?.name ?? null, icon_hue: icon?.hue ?? null };
+}
+
 function scopeWhere({ orgId, factoryProjectId }: StoredBoardScope) {
   return { org_id: orgId, factory_project_id: factoryProjectId };
 }
@@ -549,7 +562,7 @@ function toPhaseRecord(row: PhaseRow): StoredPhaseRecord {
       : row.exit_tool,
     ...(row.tools?.length ? { tools: row.tools } : {}),
     outcomes: row.outcomes ?? null,
-    icon: row.icon ?? null,
+    icon: iconOf(row),
   };
 }
 
@@ -561,7 +574,7 @@ function toRecord(row: BoardRow, phases: PhaseRow[]): StoredBoardRecord {
     key: row.board_key,
     name: row.name,
     description: row.description,
-    icon: row.icon ?? null,
+    icon: iconOf(row),
     position: row.position,
     revision: row.revision,
     createdBy: row.created_by,
@@ -1728,7 +1741,7 @@ async function insertPhases(ops: FactoryStorageOps, scope: StoredBoardScope, inp
       exit_tool: phase.exitTool ?? null,
       tools: phase.tools?.length ? phase.tools : null,
       outcomes: phase.outcomes?.length ? phase.outcomes : null,
-      icon: phase.icon ?? null,
+      ...iconColumns(phase.icon),
     });
   }
 }
@@ -1745,7 +1758,7 @@ async function insertBoard(
     board_key: input.key,
     name: input.name,
     description: input.description ?? null,
-    icon: input.icon ?? null,
+    ...iconColumns(input.icon),
     position: options.position,
     revision: 1,
     created_by: options.actor,
@@ -1769,7 +1782,7 @@ async function writeBoard(
   await updateRow(ops, row, {
     name: input.name,
     description: input.description ?? null,
-    icon: input.icon ?? null,
+    ...iconColumns(input.icon),
     updated_by: actor,
     ...(app === undefined ? {} : { created_by: creatorFor(row.created_by, app) }),
   });

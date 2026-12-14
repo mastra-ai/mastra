@@ -100,7 +100,7 @@ describe('FactoryBoardsNav', () => {
       <FactoryBoardsNav
         boards={[
           { id: 'work', title: 'Work', icon: null },
-          { id: 'bugs', title: 'Bugs', icon: { name: 'bug', color: 'red' } },
+          { id: 'bugs', title: 'Bugs', icon: { name: 'bug', hue: 24 } },
         ]}
         boardHref={boardHref}
       />,

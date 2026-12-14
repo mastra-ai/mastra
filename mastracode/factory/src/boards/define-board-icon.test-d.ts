@@ -5,15 +5,15 @@ import { defineBoard } from './define-board.js';
 import type { BoardDefinition } from './define-board.js';
 
 describe("defineBoard's icon", () => {
-  it('autocompletes the names and colors the picker draws, so a typo fails the build instead of falling back', () => {
+  it('autocompletes the icon names the picker draws, so a typo fails the build instead of falling back', () => {
     defineBoard({
       id: 'release',
       name: 'Release',
-      icon: { name: 'rocket', color: 'orange' },
+      icon: { name: 'rocket', hue: 44 },
       initialPhase: 'queued',
       phases: {
-        queued: { name: 'Queued', kind: 'resting', icon: { name: 'inbox', color: 'neutral' }, nextPhases: ['shipped'] },
-        shipped: { name: 'Shipped', kind: 'terminal', icon: { name: 'circle-check', color: 'green' } },
+        queued: { name: 'Queued', kind: 'resting', icon: { name: 'inbox' }, nextPhases: ['shipped'] },
+        shipped: { name: 'Shipped', kind: 'terminal', icon: { name: 'circle-check', hue: 154 } },
       },
     });
 
@@ -21,7 +21,7 @@ describe("defineBoard's icon", () => {
       id: 'release',
       name: 'Release',
       // @ts-expect-error a name the icon catalog does not have
-      icon: { name: 'rokcet', color: 'orange' },
+      icon: { name: 'rokcet', hue: 44 },
       initialPhase: 'queued',
       phases: { queued: { name: 'Queued', kind: 'resting' } },
     });
@@ -31,8 +31,8 @@ describe("defineBoard's icon", () => {
       name: 'Release',
       initialPhase: 'queued',
       phases: {
-        // @ts-expect-error a CSS color instead of one of the picker's hues
-        queued: { name: 'Queued', kind: 'resting', icon: { name: 'inbox', color: '#ff8800' } },
+        // @ts-expect-error a CSS angle instead of a hue in degrees
+        queued: { name: 'Queued', kind: 'resting', icon: { name: 'inbox', hue: '200deg' } },
       },
     });
   });
@@ -41,7 +41,7 @@ describe("defineBoard's icon", () => {
     const board = defineBoard({
       id: 'release',
       name: 'Release',
-      icon: { name: 'rocket', color: 'orange' },
+      icon: { name: 'rocket', hue: 44 },
       initialPhase: 'queued',
       phases: { queued: { name: 'Queued', kind: 'resting' } },
     });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ICON_COLORS, ICON_NAMES, iconAppearanceSchema, parseIconAppearance, storedIconFormatSchema } from './index';
+import { ICON_HUES, ICON_NAMES, iconAppearanceSchema, parseIconAppearance, storedIconFormatSchema } from './index';
 
 // Every slug that has ever shipped. Stored data refers to these, so each must
 // stay in the vocabulary forever. Add new slugs here when they ship; never remove one.
@@ -129,51 +129,46 @@ const SHIPPED_ICON_NAMES = [
   'zap',
 ];
 
-const SHIPPED_ICON_COLORS = ['neutral', 'red', 'orange', 'amber', 'green', 'cyan', 'blue', 'purple', 'pink'];
-
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 describe('parseIconAppearance', () => {
-  it('reads a known name and color', () => {
-    expect(parseIconAppearance({ name: 'rocket', color: 'orange' })).toEqual({ name: 'rocket', color: 'orange' });
+  it('reads a known name and hue', () => {
+    expect(parseIconAppearance({ name: 'rocket', hue: 44 })).toEqual({ name: 'rocket', hue: 44 });
   });
 
   it('drops keys it does not own', () => {
-    expect(parseIconAppearance({ name: 'rocket', color: 'orange', glyph: 'IconRocket' })).toEqual({
-      name: 'rocket',
-      color: 'orange',
-    });
-  });
-
-  it('draws an unknown color as neutral', () => {
-    expect(parseIconAppearance({ name: 'rocket', color: 'teal' })).toEqual({ name: 'rocket', color: 'neutral' });
-  });
-
-  it('draws a missing or non-string color as neutral', () => {
-    expect(parseIconAppearance({ name: 'rocket' })).toEqual({ name: 'rocket', color: 'neutral' });
-    expect(parseIconAppearance({ name: 'rocket', color: 3 })).toEqual({ name: 'rocket', color: 'neutral' });
+    expect(parseIconAppearance({ name: 'rocket', hue: 44, glyph: 'IconRocket' })).toEqual({ name: 'rocket', hue: 44 });
   });
 
   it.each([
-    ['an unknown name', { name: 'unicorn', color: 'orange' }],
-    ['a missing name', { color: 'orange' }],
-    ['a non-string name', { name: 42, color: 'orange' }],
+    ['a missing hue', { name: 'rocket' }],
+    ['a hue out of range', { name: 'rocket', hue: 360 }],
+    ['a fractional hue', { name: 'rocket', hue: 44.5 }],
+    ['a color name', { name: 'rocket', hue: 'orange' }],
+  ])('draws %s as neutral', (_case, raw) => {
+    expect(parseIconAppearance(raw)).toEqual({ name: 'rocket' });
+  });
+
+  it.each([
+    ['an unknown name', { name: 'unicorn', hue: 44 }],
+    ['a missing name', { hue: 44 }],
+    ['a non-string name', { name: 42, hue: 44 }],
     ['null', null],
     ['undefined', undefined],
     ['a string', 'rocket'],
-    ['an array', ['rocket', 'orange']],
+    ['an array', ['rocket', 44]],
   ])('leaves %s to the host default', (_case, raw) => {
     expect(parseIconAppearance(raw)).toBeUndefined();
   });
 });
 
 describe('iconAppearanceSchema', () => {
-  it('rejects an unknown color, so forms only save known values', () => {
-    expect(iconAppearanceSchema.safeParse({ name: 'rocket', color: 'teal' }).success).toBe(false);
+  it('rejects a hue out of range, so forms only save drawable values', () => {
+    expect(iconAppearanceSchema.safeParse({ name: 'rocket', hue: 400 }).success).toBe(false);
   });
 
   it('rejects an unknown name', () => {
-    expect(iconAppearanceSchema.safeParse({ name: 'unicorn', color: 'orange' }).success).toBe(false);
+    expect(iconAppearanceSchema.safeParse({ name: 'unicorn', hue: 44 }).success).toBe(false);
   });
 });
 
@@ -183,45 +178,44 @@ describe('icon vocabulary', () => {
     expect(new Set(ICON_NAMES).size).toBe(ICON_NAMES.length);
   });
 
-  it('names every color with a unique slug', () => {
-    expect(ICON_COLORS.filter(color => !SLUG.test(color))).toEqual([]);
-    expect(new Set(ICON_COLORS).size).toBe(ICON_COLORS.length);
-  });
-
   it('keeps every shipped icon name, so stored icons keep rendering', () => {
     const names: readonly string[] = ICON_NAMES;
     expect(SHIPPED_ICON_NAMES.filter(name => !names.includes(name))).toEqual([]);
   });
 
-  it('keeps every shipped color', () => {
-    const colors: readonly string[] = ICON_COLORS;
-    expect(SHIPPED_ICON_COLORS.filter(color => !colors.includes(color))).toEqual([]);
+  it('offers each preset hue once, inside the stored range', () => {
+    const hues = Object.values(ICON_HUES);
+    expect(hues.every(hue => iconAppearanceSchema.safeParse({ name: 'rocket', hue }).success)).toBe(true);
+    expect(new Set(hues).size).toBe(hues.length);
   });
 });
 
 describe('storedIconFormatSchema', () => {
   it('accepts a well-formed name this build does not know, so an older server saves a newer UI icon', () => {
-    expect(storedIconFormatSchema.parse({ name: 'unicorn-2', color: 'teal' })).toEqual({
-      name: 'unicorn-2',
-      color: 'teal',
-    });
+    expect(storedIconFormatSchema.parse({ name: 'unicorn-2', hue: 200 })).toEqual({ name: 'unicorn-2', hue: 200 });
+  });
+
+  it('accepts an icon without a hue', () => {
+    expect(storedIconFormatSchema.parse({ name: 'rocket' })).toEqual({ name: 'rocket' });
   });
 
   it.each([
-    ['a name with spaces', { name: 'big rocket', color: 'orange' }],
-    ['an uppercase name', { name: 'Rocket', color: 'orange' }],
-    ['a component name', { name: 'IconRocket', color: 'orange' }],
-    ['a CSS color', { name: 'rocket', color: '#ff6600' }],
-    ['an empty name', { name: '', color: 'orange' }],
-    ['a name over 64 characters', { name: 'a'.repeat(65), color: 'orange' }],
-    ['a color over 32 characters', { name: 'rocket', color: 'a'.repeat(33) }],
-    ['a missing color', { name: 'rocket' }],
-    ['an extra key', { name: 'rocket', color: 'orange', size: 'lg' }],
+    ['a name with spaces', { name: 'big rocket', hue: 44 }],
+    ['an uppercase name', { name: 'Rocket', hue: 44 }],
+    ['a component name', { name: 'IconRocket', hue: 44 }],
+    ['an empty name', { name: '', hue: 44 }],
+    ['a name over 64 characters', { name: 'a'.repeat(65), hue: 44 }],
+    ['a color name', { name: 'rocket', hue: 'orange' }],
+    ['a negative hue', { name: 'rocket', hue: -1 }],
+    ['a hue of 360', { name: 'rocket', hue: 360 }],
+    ['a fractional hue', { name: 'rocket', hue: 44.5 }],
+    ['an extra key', { name: 'rocket', hue: 44, size: 'lg' }],
   ])('rejects %s', (_case, raw) => {
     expect(storedIconFormatSchema.safeParse(raw).success).toBe(false);
   });
 
-  it('accepts the longest allowed slugs', () => {
-    expect(storedIconFormatSchema.safeParse({ name: 'a'.repeat(64), color: 'a'.repeat(32) }).success).toBe(true);
+  it('accepts the longest name and the hue bounds', () => {
+    expect(storedIconFormatSchema.safeParse({ name: 'a'.repeat(64), hue: 0 }).success).toBe(true);
+    expect(storedIconFormatSchema.safeParse({ name: 'rocket', hue: 359 }).success).toBe(true);
   });
 });

@@ -56,7 +56,7 @@ describe("A phase's icon", () => {
         name: 'Reported',
         kind: 'resting',
         nextPhases: ['fixed'],
-        icon: { name: 'rocket', color: 'pink' },
+        icon: { name: 'rocket', hue: 356 },
       },
       { key: 'fixed', name: 'Fixed', kind: 'terminal', nextPhases: [] },
     ]);
@@ -92,7 +92,7 @@ describe("A phase's icon", () => {
   it('shows Work its code icons again once it is reset', async () => {
     stubFactory();
     const changed = storedWorkBoard().board.phases.map(phase =>
-      phase.key === 'planning' ? { ...phase, icon: { name: 'rocket', color: 'pink' } } : phase,
+      phase.key === 'planning' ? { ...phase, icon: { name: 'rocket', hue: 356 } } : phase,
     );
     let current = storedWorkBoard({ phases: changed, revision: 3 });
     serveBoard(() => current);
@@ -127,14 +127,14 @@ describe("A board's icon", () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
-    expect(saved.mock.calls[0][1].icon).toEqual({ name: 'bug', color: 'red' });
+    expect(saved.mock.calls[0][1].icon).toEqual({ name: 'bug', hue: 24 });
     await waitFor(() => expect(navGlyph('Bugs')).toBe('IconBug'));
     expect(screen.getByRole('button', { name: 'Board icon: Bug, Red' })).toBeInTheDocument();
   });
 
   it('clears the icon by leaving it out of the save, and the nav goes back to the board glyph', async () => {
     const { saved } = serveProject({
-      stored: [storedBoard('bugs', 'Bugs', { icon: { name: 'bug', color: 'red' } })],
+      stored: [storedBoard('bugs', 'Bugs', { icon: { name: 'bug', hue: 24 } })],
     });
     const user = userEvent.setup();
     renderAt(BUGS_CONFIG);

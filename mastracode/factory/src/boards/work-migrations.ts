@@ -1,4 +1,5 @@
 import { CREATE_CHANGE_REQUEST_TOOL, HAND_OFF_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
+import { ICON_HUES } from '@internal/icons';
 import type { IconAppearance, StoredIcon } from '@internal/icons';
 import type {
   BoardMigrationContext,
@@ -136,7 +137,7 @@ export function workSeedWithSelfReview(): StoredBoardInput {
         key: 'review',
         name: 'Review',
         kind: 'working',
-        icon: { name: 'merge-request', color: 'green' } satisfies IconAppearance,
+        icon: { name: 'merge-request', hue: ICON_HUES.green } satisfies IconAppearance,
         runner: { skill: 'factory-self-review', context: 'review' },
         autoStart: true,
         autoStartWhen: { operator: 'AND', conditions: [{ field: 'item.pullRequest', operator: 'not_exists' }] },

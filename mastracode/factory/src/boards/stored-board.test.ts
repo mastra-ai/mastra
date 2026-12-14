@@ -128,7 +128,7 @@ describe('boards authored through the API', () => {
   });
 
   it('keep their icons, and still load when a row edited by hand holds a malformed one', () => {
-    const rocket = { name: 'rocket', color: 'orange' };
+    const rocket = { name: 'rocket', hue: 44 };
     const kept = compileStoredBoard({
       key: 'bugs',
       name: 'Bugs',
@@ -138,7 +138,7 @@ describe('boards authored through the API', () => {
     expect(kept.icon).toEqual(rocket);
     expect(kept.phases.inbox!.icon).toEqual(rocket);
 
-    const malformed = { name: 'Rocket Ship', color: '#ff8800' };
+    const malformed = { name: 'Rocket Ship', hue: 400 };
     const board = compileStoredBoard({
       key: 'bugs',
       name: 'Bugs',

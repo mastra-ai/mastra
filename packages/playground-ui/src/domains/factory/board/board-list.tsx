@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { DragPayload } from './board-drag';
-import { PhaseIcon, laneHeaderTintClass, phaseAppearance } from './board-icons';
+import { PhaseIcon, laneHeaderTintClass, phasePaint } from './board-icons';
 import type { BoardStageId, PhaseLook } from './board-icons';
 import { BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS } from './board-layout';
 import { useBoardDropZone } from './use-board-drop-zone';
@@ -51,6 +51,7 @@ export function BoardListGroup({
   children: ReactNode;
 }) {
   const dropZone = useBoardDropZone({ stage, onDrop });
+  const paint = phasePaint(phase ?? {});
 
   return (
     <Collapsible
@@ -65,8 +66,9 @@ export function BoardListGroup({
         className={cn(
           'col-span-full transition-colors motion-reduce:transition-none',
           BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS,
-          dropZone.isDragOver ? 'bg-fill-hover' : laneHeaderTintClass(phaseAppearance(phase ?? {})),
+          dropZone.isDragOver ? 'bg-fill-hover' : laneHeaderTintClass(paint),
         )}
+        style={paint.style}
       >
         <h2 className="m-0 min-w-0 flex-1">
           <CollapsibleTrigger aria-label={countLabel === undefined ? label : `${label}, ${countLabel}`}>

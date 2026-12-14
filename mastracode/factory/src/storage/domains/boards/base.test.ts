@@ -87,12 +87,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
 
   it('reads back every field of a board, with phases in the order they were written', async () => {
     const { boards, scope } = await setup();
-    const input = board('release', { description: 'Ships releases.', icon: { name: 'rocket', color: 'orange' } });
-    input.phases = [
-      input.phases[0]!,
-      input.phases[2]!,
-      { ...input.phases[1]!, icon: { name: 'hammer', color: 'blue' } },
-    ];
+    const input = board('release', { description: 'Ships releases.', icon: { name: 'rocket', hue: 44 } });
+    input.phases = [input.phases[0]!, input.phases[2]!, { ...input.phases[1]!, icon: { name: 'hammer', hue: 256 } }];
 
     const created = await boards.create(scope, input, 'user-1');
 
@@ -100,7 +96,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
       key: 'release',
       name: 'Board release',
       description: 'Ships releases.',
-      icon: { name: 'rocket', color: 'orange' },
+      icon: { name: 'rocket', hue: 44 },
       revision: 1,
       createdBy: 'user-1',
       updatedBy: 'user-1',
@@ -125,7 +121,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
           conditions: [{ field: 'item.labels', operator: 'contains', value: 'auto' }],
         },
       },
-      icon: { name: 'hammer', color: 'blue' },
+      icon: { name: 'hammer', hue: 256 },
     });
     expect(created.phases[1]).toMatchObject({
       description: null,
@@ -141,8 +137,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
 
   it('clears an icon a replace leaves out, on the board and on its phases', async () => {
     const { boards, scope } = await setup();
-    const input = board('release', { icon: { name: 'rocket', color: 'orange' } });
-    input.phases = input.phases.map(phase => ({ ...phase, icon: { name: 'star', color: 'pink' } }));
+    const input = board('release', { icon: { name: 'rocket', hue: 44 } });
+    input.phases = input.phases.map(phase => ({ ...phase, icon: { name: 'star', hue: 356 } }));
     await boards.create(scope, input, 'user-1');
 
     const { key: _key, ...plain } = board('release');
@@ -669,14 +665,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
         'release',
         {
           name: 'Release',
-          icon: { name: 'rocket', color: 'orange' },
+          icon: { name: 'rocket', hue: 44 },
           phases: [
             {
               key: 'intake',
               name: 'intake',
               kind: 'resting',
               nextPhases: ['done'],
-              icon: { name: 'inbox', color: 'blue' },
+              icon: { name: 'inbox' },
             },
             { key: 'done', name: 'done', kind: 'terminal' },
           ],
@@ -685,8 +681,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
       );
 
       const after = (await boards.get(scope, 'release'))!;
-      expect(after.icon).toEqual({ name: 'rocket', color: 'orange' });
-      expect(after.phases.map(phase => phase.icon)).toEqual([{ name: 'inbox', color: 'blue' }, null]);
+      expect(after.icon).toEqual({ name: 'rocket', hue: 44 });
+      expect(after.phases.map(phase => phase.icon)).toEqual([{ name: 'inbox' }, null]);
     });
 
     /** A database with none of the boards tables: a fresh file on libsql, a fresh schema on Postgres. */

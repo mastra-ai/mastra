@@ -64,7 +64,7 @@ export function PhaseHeader({
               label={`${phase.name} icon`}
               icon={phase.icon}
               fallback={<PhaseIcon kind={phase.kind} decorative />}
-              defaultColor={phaseAppearance({ kind: phase.kind }).color}
+              defaultHue={phaseAppearance({ kind: phase.kind }).hue}
               size="xs"
               className="-m-1"
               onChange={onIcon}

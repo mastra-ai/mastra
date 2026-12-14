@@ -1,7 +1,7 @@
 import type { IconAppearance } from '@internal/icons';
 import type { HTMLAttributes, ReactNode } from 'react';
 import { ICON_CATALOG } from './icon-catalog';
-import { ICON_COLOR_STYLES } from './icon-color-styles';
+import { iconPaint } from './icon-paint';
 import { iconSizeClasses } from '@/ds/icons/icon-size-classes';
 import type { IconSize } from '@/ds/icons/icon-size-classes';
 import { iconTones } from '@/ds/icons/icon-tones';
@@ -17,8 +17,8 @@ export type IconTileProps = Omit<HTMLAttributes<HTMLSpanElement>, 'children'> & 
   label?: string;
 };
 
-export function IconTile({ appearance, fallback, size = 'md', label, className, ...props }: IconTileProps) {
-  const style = ICON_COLOR_STYLES[appearance?.color ?? 'neutral'];
+export function IconTile({ appearance, fallback, size = 'md', label, className, style, ...props }: IconTileProps) {
+  const paint = iconPaint(appearance?.hue);
   const Glyph = appearance && ICON_CATALOG[appearance.name].Glyph;
 
   return (
@@ -30,13 +30,14 @@ export function IconTile({ appearance, fallback, size = 'md', label, className, 
       className={cn(
         'inline-flex shrink-0 items-center justify-center rounded-md p-1',
         iconSizeClasses[size],
-        style.tile,
-        iconTones[style.tone],
+        paint.tile,
+        iconTones[paint.tone],
         className,
       )}
+      style={{ ...paint.style, ...style }}
       {...props}
     >
-      {Glyph ? <Glyph tone={style.tone} /> : fallback}
+      {Glyph ? <Glyph tone={paint.tone} /> : fallback}
     </span>
   );
 }

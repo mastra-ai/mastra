@@ -1,5 +1,5 @@
 import { parseIconAppearance } from '@internal/icons';
-import type { IconAppearance, IconColor, StoredIcon } from '@internal/icons';
+import type { IconAppearance, StoredIcon } from '@internal/icons';
 import type { ReactNode } from 'react';
 import {
   IconPicker,
@@ -20,7 +20,7 @@ export function StoredIconPicker({
   label,
   icon,
   fallback,
-  defaultColor,
+  defaultHue,
   size,
   className,
   onChange,
@@ -30,8 +30,8 @@ export function StoredIconPicker({
   icon: StoredIcon | null | undefined;
   /** What draws while there is no icon: the board's or the phase's default. */
   fallback: ReactNode;
-  /** The color a first pick uses, so it keeps the hue the default had. */
-  defaultColor?: IconColor;
+  /** The hue a first pick uses, so it keeps the one the default had. */
+  defaultHue?: number;
   size?: IconSize;
   className?: string;
   onChange: (icon: IconAppearance | null) => void;
@@ -41,7 +41,7 @@ export function StoredIconPicker({
       value={parseIconAppearance(icon)}
       onValueChange={next => onChange(next ?? null)}
       fallback={fallback}
-      defaultColor={defaultColor}
+      defaultHue={defaultHue}
     >
       <IconPickerTrigger label={label} size={size} className={className} />
       <IconPickerContent>

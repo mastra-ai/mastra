@@ -1,4 +1,5 @@
 import { CREATE_CHANGE_REQUEST_TOOL, DEFAULT_BOARD_ID, HAND_OFF_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
+import { ICON_HUES } from '@internal/icons';
 import { compileBoardDefinition } from './define-board.js';
 import type { BoardPhaseDefinition } from './define-board.js';
 
@@ -37,7 +38,7 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
     intake: {
       name: 'Intake',
       kind: 'resting',
-      icon: { name: 'circle-arrow', color: 'neutral' },
+      icon: { name: 'circle-arrow' },
       // Never straight to Building: a plan comes first. Review takes a pull request's own card;
       // Done is where a completed source closes it. New projects' Work has no Triage; projects
       // stored before keep theirs (workSeedWithTriage).
@@ -46,7 +47,7 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
     planning: {
       name: 'Planning',
       kind: 'working',
-      icon: { name: 'progress-quarter', color: 'cyan' },
+      icon: { name: 'progress-quarter', hue: ICON_HUES.cyan },
       // Planning and Building share one session, so the builder keeps the plan's context.
       runner: { skill: 'factory-plan', context: 'work' },
       nextPhases: ['execute', 'intake', 'done', 'canceled'],
@@ -64,7 +65,7 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
     execute: {
       name: 'Building',
       kind: 'working',
-      icon: { name: 'progress-half', color: 'blue' },
+      icon: { name: 'progress-half', hue: ICON_HUES.blue },
       runner: { skill: 'factory-build', context: 'work', goal: { objective: BUILD_OBJECTIVE, maxRuns: 20 } },
       // Review once the builder opened the change request; Planning again when the build shows
       // the plan was wrong.
@@ -89,7 +90,7 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
       // wants one adds a review-context phase that opens the change request with
       // source_control_create_change_request as its exit tool, instead of Building.
       kind: 'working',
-      icon: { name: 'merge-request', color: 'green' },
+      icon: { name: 'merge-request', hue: ICON_HUES.green },
       runner: { skill: 'factory-review', context: 'review' },
       // Only the reviewer approves or asks for reviewers, so the builder can't approve its own
       // change request. Diff comments and threads stay open: the builder answers review feedback.
@@ -107,14 +108,14 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
     done: {
       name: 'Done',
       kind: 'terminal',
-      icon: { name: 'circle-check', color: 'purple' },
+      icon: { name: 'circle-check', hue: ICON_HUES.purple },
       // A review request on a finished pull request reopens its review.
       nextPhases: ['pr-review'],
     },
     canceled: {
       name: 'Canceled',
       kind: 'terminal',
-      icon: { name: 'circle-x', color: 'red' },
+      icon: { name: 'circle-x', hue: ICON_HUES.red },
       // Revived into Intake; a pull request closed without merging and then reopened goes back to Review.
       nextPhases: ['intake', 'pr-review'],
     },

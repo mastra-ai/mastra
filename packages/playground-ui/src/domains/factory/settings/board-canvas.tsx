@@ -1,4 +1,3 @@
-// oxlint-disable react/only-export-components -- the parts are exported together as one compound component
 import type {
   InstalledBoardInfo,
   IntakeDryRunResponse,

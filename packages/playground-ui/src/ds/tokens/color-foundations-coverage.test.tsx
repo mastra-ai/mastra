@@ -19,7 +19,18 @@ const themeVariables = themeFiles.flatMap(file =>
 const isBrandColor = (token: string) => token.startsWith('color-brand-') && !themeVariables.includes(token.slice(6));
 
 /** Numbers the colors are built from, not colors. */
-const COLOR_INPUTS = new Set(['fill-tint', 'border-alpha', 'border-strong-alpha', 'chart-series-l', 'chart-series-c']);
+const COLOR_INPUTS = new Set([
+  'fill-tint',
+  'border-alpha',
+  'border-strong-alpha',
+  'chart-series-l',
+  'chart-series-c',
+  'icon-hue-l',
+  'icon-hue-c',
+]);
+
+/** Colors drawn from a hue the element sets, so no root variable holds them. */
+const ELEMENT_HUE_COLORS = new Set(['color-icon-hue', 'color-icon-hue-subtle', 'color-icon-hue-strong']);
 
 /** Images drawn from theme variables, not colors. */
 const THEME_IMAGES = new Set(['time-field-icon']);
@@ -54,7 +65,7 @@ describe('color foundations coverage', () => {
   it('exposes every Tailwind color from the shared theme', () => {
     const exportedVariables = new Set([...Object.values(Colors), ...Object.values(BorderColors)]);
     const exposedVariables = themeVariables
-      .filter(token => token?.startsWith('color-'))
+      .filter(token => token?.startsWith('color-') && !ELEMENT_HUE_COLORS.has(token))
       .map(token => `var(--${token && isBrandColor(token) ? token : token?.slice(6)})`);
 
     expect(exportedVariables).toEqual(new Set(exposedVariables));

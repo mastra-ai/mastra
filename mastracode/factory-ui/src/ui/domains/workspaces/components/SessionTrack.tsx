@@ -7,10 +7,8 @@ import type { CSSProperties } from 'react';
 import type { BoardInfo, TrackLayout, TrackPin, TrackSpan, TrackStage } from '@mastra/playground-ui/domains/factory';
 import {
   phaseLabel,
-  laneStrongTintClass,
-  laneTintClass,
-  phaseAppearance,
   phaseLookOf,
+  phasePaint,
   unfocusedStageClass,
   elapsedLabel,
   trackMomentLabel,
@@ -142,19 +140,20 @@ export function SessionTrack({
         )}
       </div>
       <div aria-hidden className="relative h-2.5" onPointerLeave={() => setFocus(undefined)}>
-        {layout.stages.map(stage => (
-          <span
-            key={stageKey(stage)}
-            className={cn(
-              'pointer-events-none absolute inset-y-0 rounded-[3px]',
-              focus?.key === stageKey(stage)
-                ? laneStrongTintClass(phaseAppearance(phaseLookOf(board, stage.stage)))
-                : laneTintClass(phaseAppearance(phaseLookOf(board, stage.stage))),
-              fadedUnlessFocused(stageKey(stage)),
-            )}
-            style={{ left: `${stage.left}%`, width: `max(calc(${stage.width}% - 2px), 2px)` }}
-          />
-        ))}
+        {layout.stages.map(stage => {
+          const paint = phasePaint(phaseLookOf(board, stage.stage));
+          return (
+            <span
+              key={stageKey(stage)}
+              className={cn(
+                'pointer-events-none absolute inset-y-0 rounded-[3px]',
+                focus?.key === stageKey(stage) ? paint.strongTile : paint.tile,
+                fadedUnlessFocused(stageKey(stage)),
+              )}
+              style={{ ...paint.style, left: `${stage.left}%`, width: `max(calc(${stage.width}% - 2px), 2px)` }}
+            />
+          );
+        })}
         {layout.runs.map(run => (
           <span
             key={runKey(run)}

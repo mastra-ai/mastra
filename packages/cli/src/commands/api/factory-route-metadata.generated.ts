@@ -2079,15 +2079,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "maxLength": 64,
               "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
             },
-            "color": {
-              "type": "string",
-              "maxLength": 32,
-              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+            "hue": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 359
             }
           },
           "required": [
-            "name",
-            "color"
+            "name"
           ],
           "additionalProperties": false
         },
@@ -2327,15 +2326,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "maxLength": 64,
                       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                     },
-                    "color": {
-                      "type": "string",
-                      "maxLength": 32,
-                      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                    "hue": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 359
                     }
                   },
                   "required": [
-                    "name",
-                    "color"
+                    "name"
                   ],
                   "additionalProperties": false
                 },
@@ -2567,15 +2565,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                             "maxLength": 64,
                             "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                           },
-                          "color": {
-                            "type": "string",
-                            "maxLength": 32,
-                            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                          "hue": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 359
                           }
                         },
                         "required": [
-                          "name",
-                          "color"
+                          "name"
                         ],
                         "additionalProperties": false
                       },
@@ -6521,15 +6518,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "maxLength": 64,
               "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
             },
-            "color": {
-              "type": "string",
-              "maxLength": 32,
-              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+            "hue": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 359
             }
           },
           "required": [
-            "name",
-            "color"
+            "name"
           ],
           "additionalProperties": false
         },
@@ -6971,15 +6967,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "maxLength": 64,
                       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                     },
-                    "color": {
-                      "type": "string",
-                      "maxLength": 32,
-                      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                    "hue": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 359
                     }
                   },
                   "required": [
-                    "name",
-                    "color"
+                    "name"
                   ],
                   "additionalProperties": false
                 },
@@ -7211,15 +7206,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                             "maxLength": 64,
                             "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                           },
-                          "color": {
-                            "type": "string",
-                            "maxLength": 32,
-                            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                          "hue": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 359
                           }
                         },
                         "required": [
-                          "name",
-                          "color"
+                          "name"
                         ],
                         "additionalProperties": false
                       },
@@ -9206,15 +9200,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "maxLength": 64,
               "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
             },
-            "color": {
-              "type": "string",
-              "maxLength": 32,
-              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+            "hue": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 359
             }
           },
           "required": [
-            "name",
-            "color"
+            "name"
           ],
           "additionalProperties": false
         },
@@ -9663,15 +9656,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "maxLength": 64,
                       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                     },
-                    "color": {
-                      "type": "string",
-                      "maxLength": 32,
-                      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                    "hue": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 359
                     }
                   },
                   "required": [
-                    "name",
-                    "color"
+                    "name"
                   ],
                   "additionalProperties": false
                 },
@@ -9903,15 +9895,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                             "maxLength": 64,
                             "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                           },
-                          "color": {
-                            "type": "string",
-                            "maxLength": 32,
-                            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                          "hue": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 359
                           }
                         },
                         "required": [
-                          "name",
-                          "color"
+                          "name"
                         ],
                         "additionalProperties": false
                       },
@@ -10250,15 +10241,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "maxLength": 64,
                       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                     },
-                    "color": {
-                      "type": "string",
-                      "maxLength": 32,
-                      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                    "hue": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 359
                     }
                   },
                   "required": [
-                    "name",
-                    "color"
+                    "name"
                   ],
                   "additionalProperties": false
                 },
@@ -10490,15 +10480,14 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                             "maxLength": 64,
                             "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
                           },
-                          "color": {
-                            "type": "string",
-                            "maxLength": 32,
-                            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                          "hue": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 359
                           }
                         },
                         "required": [
-                          "name",
-                          "color"
+                          "name"
                         ],
                         "additionalProperties": false
                       },

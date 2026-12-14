@@ -405,14 +405,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
         },
       ]);
       expect(await icons(boards, scope)).toEqual({
-        intake: { name: 'circle-arrow', color: 'neutral' },
-        triage: { name: 'burst', color: 'orange' },
-        planning: { name: 'progress-quarter', color: 'cyan' },
-        execute: { name: 'progress-half', color: 'blue' },
-        review: { name: 'merge-request', color: 'green' },
-        'pr-review': { name: 'merge-request', color: 'green' },
-        done: { name: 'circle-check', color: 'purple' },
-        canceled: { name: 'circle-x', color: 'red' },
+        intake: { name: 'circle-arrow' },
+        triage: { name: 'burst', hue: 44 },
+        planning: { name: 'progress-quarter', hue: 181 },
+        execute: { name: 'progress-half', hue: 256 },
+        review: { name: 'merge-request', hue: 154 },
+        'pr-review': { name: 'merge-request', hue: 154 },
+        done: { name: 'circle-check', hue: 294 },
+        canceled: { name: 'circle-x', hue: 24 },
       });
       expect(await boards.get(scope, 'work')).toMatchObject({ revision: 2, updatedBy: 'factory' });
     });
@@ -422,7 +422,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
         ...board,
         phases: [
           ...board.phases.map(stored => {
-            if (stored.key === 'planning') return { ...stored, icon: { name: 'rocket', color: 'pink' } };
+            if (stored.key === 'planning') return { ...stored, icon: { name: 'rocket', hue: 356 } };
             if (stored.key === 'execute') return { ...stored, key: 'build' };
             return stored;
           }),
@@ -436,10 +436,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
       await boards.applyBoardMigrations(scope, [WORK_PHASE_ICONS_MIGRATION]);
 
       const after = await icons(boards, scope);
-      expect(after.planning).toEqual({ name: 'rocket', color: 'pink' });
+      expect(after.planning).toEqual({ name: 'rocket', hue: 356 });
       expect(after.build).toBeNull();
       expect(after.qa).toBeNull();
-      expect(after.triage).toEqual({ name: 'burst', color: 'orange' });
+      expect(after.triage).toEqual({ name: 'burst', hue: 44 });
     });
 
     it('runs once: an icon a person cleared afterwards stays cleared', async () => {

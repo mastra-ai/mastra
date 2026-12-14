@@ -1,4 +1,4 @@
-import { PhaseIcon, phaseAppearance, phaseColorClass } from '../board/board-icons';
+import { PhaseIcon, phasePaint } from '../board/board-icons';
 import type { PhaseLook } from '../board/board-icons';
 import { HypnogramLegendItem } from '@/ds/components/Hypnogram';
 import { Txt } from '@/ds/components/Txt';
@@ -24,6 +24,7 @@ export function MovesGraphTooltip({
   /** Draws the status swatch solid, like a working stay's bar, or hatched. */
   working: boolean;
 }) {
+  const paint = phasePaint({ kind, icon });
   return (
     <div className="flex min-w-36 flex-col gap-1">
       <Txt as="span" variant="caption" tone="faint">
@@ -41,10 +42,7 @@ export function MovesGraphTooltip({
         </Txt>
       </span>
       {status ? (
-        <HypnogramLegendItem
-          fill={working ? 'solid' : 'hatched'}
-          className={phaseColorClass(phaseAppearance({ kind, icon }))}
-        >
+        <HypnogramLegendItem fill={working ? 'solid' : 'hatched'} tone={paint.tone} style={paint.style}>
           {status}
         </HypnogramLegendItem>
       ) : null}

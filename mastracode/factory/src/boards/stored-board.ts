@@ -161,7 +161,7 @@ function codeDeclaration(code: InstalledBoard): AnyBoardConfig {
 function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour): AnyBoardConfig {
   const [initial] = board.phases;
   if (!initial) throw new BoardDefinitionError('A board must define at least one phase.');
-  const phases: Record<string, BoardPhaseDefinition<string>> = {};
+  const phases: Record<string, BoardPhaseDefinition<string, StoredIcon>> = {};
   for (const phase of board.phases) {
     if (Object.hasOwn(phases, phase.key)) {
       throw new BoardDefinitionError(`Board "${board.key}" declares phase "${phase.key}" more than once.`);
@@ -180,7 +180,7 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
       exitTool,
       tools: grantedTools(phase.tools),
       outcomes: phase.outcomes?.length ? phase.outcomes : undefined,
-    }) as BoardPhaseDefinition<string>;
+    }) as BoardPhaseDefinition<string, StoredIcon>;
   }
   const icon = readableIcon(board.icon);
   return {

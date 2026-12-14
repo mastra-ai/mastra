@@ -2,7 +2,7 @@ import { isSameDay } from 'date-fns';
 import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
-import { PhaseIcon, phaseAppearance, phaseColorClass } from '../board/board-icons';
+import { PhaseIcon, phasePaint } from '../board/board-icons';
 import { movesGraph } from './moves-graph-model';
 import type { MovesGraphEntry, MovesGraphLabels, MovesGraphPhase } from './moves-graph-model';
 import { MovesGraphTooltip } from './moves-graph-tooltip';
@@ -10,6 +10,7 @@ import { elapsedLabel } from './session-layout';
 import { Hypnogram, HypnogramAxis, HypnogramLaneLabels, HypnogramPlot } from '@/ds/components/Hypnogram';
 import type { HypnogramSegment } from '@/ds/components/Hypnogram';
 import { Txt } from '@/ds/components/Txt';
+import { iconTones } from '@/ds/icons/icon-tones';
 import { cn } from '@/lib/utils';
 import { formatClock, formatDate } from '@/utils/date-format';
 
@@ -84,17 +85,21 @@ export function MovesGraph({
     setStepped(to);
   };
 
-  const segments: HypnogramSegment[] = points.map(point => ({
-    id: String(point.index),
-    lane: point.entry.stage,
-    start: point.start,
-    end: point.start + point.width,
-    className: phaseColorClass(phaseAppearance(point)),
-    fill: point.working ? 'solid' : 'hatched',
-    shape: point.ended ? 'point' : 'bar',
-    marker: point.current && !point.ended ? (point.working ? 'pulse' : 'open') : undefined,
-    broken: point.folded,
-  }));
+  const segments: HypnogramSegment[] = points.map(point => {
+    const paint = phasePaint(point);
+    return {
+      id: String(point.index),
+      lane: point.entry.stage,
+      start: point.start,
+      end: point.start + point.width,
+      className: iconTones[paint.tone],
+      style: paint.style,
+      fill: point.working ? 'solid' : 'hatched',
+      shape: point.ended ? 'point' : 'bar',
+      marker: point.current && !point.ended ? (point.working ? 'pulse' : 'open') : undefined,
+      broken: point.folded,
+    };
+  });
 
   return (
     <div className="flex flex-col gap-1">

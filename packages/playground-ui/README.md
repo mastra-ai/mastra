@@ -137,7 +137,7 @@ import { IconMagnifyingGlass } from '@mastra/playground-ui/icons/central/IconMag
 </Icon>;
 ```
 
-An icon takes the color of the text around it. To set its own ink, pass `tone`: the `Txt` tones (`muted`, `faint`, `destructive`, `warning`, `success`, `info`…) or a Badge hue (`amber`, `blue`, `purple`…) that tells kinds apart, such as a folder and a script. `spin` turns an icon while something runs, and holds it still when the system asks for reduced motion. `Icon` takes the same `tone`.
+An icon takes the color of the text around it. To set its own ink, pass `tone`: the `Txt` tones (`muted`, `faint`, `destructive`, `warning`, `success`, `info`…) or a Badge hue (`amber`, `blue`, `purple`…) that tells kinds apart, such as a folder and a script. `hue` inks it with the `--icon-hue` it or an ancestor sets, as a picked icon does. `spin` turns an icon while something runs, and holds it still when the system asks for reduced motion. `Icon` takes the same `tone`.
 
 ```tsx
 <IconLock tone="muted" />
@@ -165,7 +165,7 @@ Only add icons from this one style, and only icons a screen uses. The license co
 
 ### Icon picker
 
-`IconPicker` lets a user give an entity an icon and a color. The host stores the value as plain JSON, two slugs such as `{ "name": "rocket", "color": "orange" }`, never a component name or a CSS color.
+`IconPicker` lets a user give an entity an icon and a hue. The value is `{ name, hue? }`, such as `{ name: 'rocket', hue: 44 }`: a slug and a whole number of degrees, never a component name or a CSS color. Store them as two columns, or as plain JSON. Without a hue the icon is neutral. The theme sets lightness and chroma per mode, so any hue reads in dark and light.
 
 Parse the stored value on read, draw it with `IconTile`, and place `IconPicker` where the user edits it:
 
@@ -200,11 +200,11 @@ const icon = parseIconAppearance(board.icon);
 
 The grid's first cell is the host's `fallback`, drawn in a dashed slot. Picking it sends `undefined`, so the entity goes back to the host default.
 
-`parseIconAppearance` never throws. A name this build doesn't know returns `undefined`, so the host's `fallback` draws. A color it doesn't know becomes `neutral`. On the server, check only the shape (two short kebab-case strings), so a newer UI's icons are never rejected by an older server. `iconAppearanceSchema` is the strict version, for forms.
+`parseIconAppearance` never throws. A name this build doesn't know returns `undefined`, so the host's `fallback` draws. A hue outside 0 to 359 draws neutral. On the server, check only the shape (a short kebab-case name and a whole hue), so a newer UI's icons are never rejected by an older server. `iconAppearanceSchema` is the strict version, for forms.
 
-The names and colors live in `packages/_internals/icons`, without React, so a server can type and check icons with the same lists. Add a name there and its glyph in `icon-catalog.ts`: a name without a glyph is a type error. Names are permanent: never remove or rename one, because stored data points at it. To change a glyph, point the existing name at the new one in `icon-catalog.ts`. A test fails if a shipped name disappears. The **Design System/Elements/IconPicker** and **IconTile** Storybook stories show every icon and color.
+The names and preset hues (`ICON_HUES`) live in `packages/_internals/icons`, without React, so a server can type and check icons with the same lists. Add a name there and its glyph in `icon-catalog.ts`: a name without a glyph is a type error. Names are permanent: never remove or rename one, because stored data points at it. To change a glyph, point the existing name at the new one in `icon-catalog.ts`. A test fails if a shipped name disappears. The **Design System/Elements/IconPicker** and **IconTile** Storybook stories show every icon, preset and hue.
 
-Factory is the first host. Boards and phases store `icon: { name, color } | null`, and `@mastra/factory` checks only its shape. `phaseAppearance({ kind, icon })` in `@mastra/playground-ui/domains/factory` resolves what a phase draws: its icon, or the default for its `kind`. `PhaseIcon`, `laneHeaderTintClass` and `phaseColorClass` draw from that result, so a lane's glyph and tint always agree. `FactoryBoardsNav` takes the catalog boards as they are, so board icons reach the nav without host code.
+Factory is the first host. Boards and phases store `icon_name` and `icon_hue` columns, sent as `icon: { name, hue } | null`, and `@mastra/factory` checks only their shape. `phaseAppearance({ kind, icon })` in `@mastra/playground-ui/domains/factory` resolves what a phase draws: its icon, or the default for its `kind`. `PhaseIcon` and `phasePaint` draw from that result, so a lane's glyph and tint always agree. `FactoryBoardsNav` takes the catalog boards as they are, so board icons reach the nav without host code.
 
 ### Tool icons
 

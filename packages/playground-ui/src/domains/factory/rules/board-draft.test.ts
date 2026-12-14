@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { draftBody, draftChanged, draftOf } from './board-draft';
 import type { StoredPhaseInfo } from './board-draft';
 
-const rocket = { name: 'rocket', color: 'pink' };
+const rocket = { name: 'rocket', hue: 356 };
 
 const boardWith = (phases: StoredPhaseInfo[], icon?: null) => ({
   name: 'Bugs',
