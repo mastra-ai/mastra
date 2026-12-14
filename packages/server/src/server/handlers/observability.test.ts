@@ -1414,6 +1414,18 @@ describe('Observability Handlers', () => {
 
       expect(result).toEqual({ score: null });
     });
+
+    it('returns no score when the ID is unknown', async () => {
+      (mockScoresStore.getScoreById as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+
+      const result = await GET_TRACE_SCORE_ROUTE.handler({
+        ...createTestServerContext({ mastra: mockMastra }),
+        traceId: 'test-trace-1',
+        scoreId: 'missing-score',
+      });
+
+      expect(result).toEqual({ score: null });
+    });
   });
 
   describe('LIST_LOGS_ROUTE', () => {
