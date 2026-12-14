@@ -332,8 +332,8 @@ Function: `({ run, results }) => any`
 ]}
 />
 
-Returns: `object`\
-The method must return an object (or a promise of one), `undefined`, or `notScorable()`. The returned object is available to subsequent steps as `preprocessStepResult`. Wrap a single value in an object, for example `{ text }`: a string, number, array, or `null` fails the scorer run with an error.
+Returns: `any`\
+The method can return any value. The returned value will be available to subsequent steps as `preprocessStepResult`. Returning an object is recommended. When a score is saved to storage, a value that is not a plain object (a string, number, boolean, array, or `null`) is stored wrapped as `{ value: <result> }`; `scorer.run()` still returns the raw value.
 
 **Prompt Object Mode:**
 
@@ -410,8 +410,8 @@ Function: `({ run, results }) => any`
 ]}
 />
 
-Returns: `object`\
-The method must return an object (or a promise of one), `undefined`, or `notScorable()`. The returned object is available to subsequent steps as `analyzeStepResult`. Wrap a single value in an object, for example `{ text }`: a string, number, array, or `null` fails the scorer run with an error.
+Returns: `any`\
+The method can return any value. The returned value will be available to subsequent steps as `analyzeStepResult`. Returning an object is recommended. When a score is saved to storage, a value that is not a plain object (a string, number, boolean, array, or `null`) is stored wrapped as `{ value: <result> }`; `scorer.run()` still returns the raw value.
 
 **Prompt Object Mode:**
 

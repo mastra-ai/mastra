@@ -1,5 +1,5 @@
 import { ErrorCategory, ErrorDomain, MastraError } from '../error';
-import { extractTrajectory, saveScorePayloadSchema } from '../evals';
+import { extractTrajectory, saveScorePayloadSchema, wrapScalarStepResults } from '../evals';
 import type { ScoringHookInput } from '../evals/types';
 import { getScorerHookEntry, isScorerHookForMastra } from '../hooks/scorer-owner';
 import type { Mastra } from '../mastra';
@@ -204,7 +204,7 @@ export async function validateAndSaveScore(storage: MastraStorage, payload: unkn
       text: 'Scores storage domain is not available',
     });
   }
-  const parsed = saveScorePayloadSchema.safeParse(payload);
+  const parsed = saveScorePayloadSchema.safeParse(wrapScalarStepResults(payload));
   if (!parsed.success) {
     const scorerId = (payload as { scorerId?: unknown } | null)?.scorerId;
     throw new MastraError(
