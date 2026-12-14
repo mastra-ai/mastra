@@ -206,6 +206,7 @@ export class Knowledge extends MastraBase {
       () => this.getStorage(),
       message => this.logger.warn(message),
       () => this.#schemas.sensitiveItemTypes(),
+      this.#schemas,
     );
     if (this.#pins) this.#warnOnPinOvercommit(this.#pins);
     this.hasOwnStorage = config.storage !== undefined;

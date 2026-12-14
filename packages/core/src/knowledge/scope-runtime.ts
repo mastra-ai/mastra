@@ -9,6 +9,7 @@ import {
   KnowledgeUnsupportedCapabilityError,
   parseKnowledgePageRef,
 } from '../storage/domains/knowledge';
+import type { KnowledgePageFacts } from '../storage/domains/knowledge/pages';
 import {
   assertKnowledgeExclusive,
   knowledgeAccessDenials,
@@ -29,9 +30,11 @@ import type {
   KnowledgeScopeDeclaration,
   KnowledgeScopeDeclarations,
 } from './declarations';
-import { knowledgeHiddenItemTypes, knowledgeItemTypeRules } from './item-types';
+import { knowledgeHiddenItemTypes, knowledgeTypeRules } from './item-types';
 import { refreshKnowledgeLinksTo, updateKnowledgeLinks } from './links';
+import { knowledgePageRules } from './page-types';
 import { KnowledgeNotFoundError } from './run';
+import type { KnowledgeSchemaRuntime } from './schema-runtime';
 
 /** Why a run can or can't reach a scope or page. See {@link Knowledge.explainAccess}. @experimental */
 export interface KnowledgeAccessExplanation {
@@ -88,6 +91,7 @@ export class KnowledgeScopeRuntime {
     private readonly warn: (message: string) => void,
     /** Item types some property schema marks `sensitive`. */
     readonly sensitiveTypes: () => Promise<string[]> = async () => [],
+    private readonly schemas?: KnowledgeSchemaRuntime,
   ) {
     this.#config = structuredClone(declarations);
     this.#configCompiled = compileKnowledgeScopes(structuredClone(declarations));
@@ -338,7 +342,7 @@ export class KnowledgeScopeRuntime {
   ): Promise<KnowledgeRole | null | undefined> {
     this.validatePrincipals(principals);
     if (!scope.isScope || !scope.address) throw new Error('Knowledge roles require a scope page.');
-    const rules = knowledgeItemTypeRules(this.compiled, scope.address, type, await this.sensitiveTypes());
+    const rules = knowledgeTypeRules(this.compiled, scope.address, type, await this.sensitiveTypes());
     if (!rules) return undefined;
     if (!this.#isCurrent(scope)) return null;
     const storage = await this.getStorage();
@@ -347,6 +351,26 @@ export class KnowledgeScopeRuntime {
       principals,
       { address: scope.address, parentAddress: await this.#currentParentAddress(storage, scope) },
       rules,
+    );
+  }
+
+  async pageRoleOn(
+    principals: readonly string[],
+    scope: KnowledgePage,
+    page: KnowledgePageFacts,
+  ): Promise<KnowledgeRole | null> {
+    const ceiling = await this.roleOn(principals, scope);
+    if (!ceiling || !scope.address || !page.type) return ceiling;
+    const rules = await knowledgePageRules(this.compiled, scope.address, page, this.schemas);
+    if (rules === null) return null;
+    if (!rules) return ceiling;
+    const storage = await this.getStorage();
+    return knowledgeRoleOn(
+      this.compiled,
+      principals,
+      { address: scope.address, parentAddress: await this.#currentParentAddress(storage, scope) },
+      rules,
+      ceiling,
     );
   }
 

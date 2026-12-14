@@ -81,6 +81,8 @@ Each role can do everything the roles above it can:
 
 `belongsTo` puts a scope under another scope in the tree, like a folder inside a folder. It doesn't give any access on its own. Declarations can also add template pages, child scopes and a display label. [Scope declarations](/reference/knowledge/scope-declarations) lists every field and the errors Knowledge reports at startup.
 
+Use [page type access](/reference/knowledge/scope-declarations#page-type-access) to narrow these roles for specific page types. For example, let editors read support tickets while they edit ordinary pages.
+
 ## Set a run's scopes
 
 **Run scopes** are the scopes a run holds. They identify the user, team or conversation the run works for. Only your server code sets them. The model can't change them, and a client can't send them in a request body.

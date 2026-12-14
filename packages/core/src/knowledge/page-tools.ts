@@ -2205,7 +2205,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
           const page = await run.page(args.page, 'editor');
-          await run.require(await run.scopeOf(page), 'editor', 'Editing a page');
+          const home = await run.scopeOf(page);
+          await run.require(home, 'editor', 'Editing a page');
+          await run.requirePageRole(home, page, 'editor');
           if (
             page.isScope &&
             (hasPageFacts(args) ||
@@ -2250,12 +2252,14 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         // path leaves no empty scope behind.
         const record = await pageRecord(storage, host.schemas, args);
         const deferredHome =
+          !record?.type &&
           isPath &&
           (!args.parent || args.parent === args.scope) &&
           (await run.defersScopeToWrite(args.scope, 'contributor'));
         let parent: KnowledgePage | undefined;
         if (!deferredHome) {
           const scope = await run.targetScope(args.scope, 'contributor', 'Creating a page');
+          if (record) await run.requirePageRole(scope, record, 'contributor');
           parent = args.parent ? await run.page(args.parent) : scope;
           if (parent.id !== scope.id && parent.scopeId !== scope.id) {
             throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
@@ -2333,6 +2337,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'delete') {
         await run.require(home, 'owner', 'Deleting a page');
+        await run.requirePageRole(home, page, 'owner');
         if (args.withChildren) {
           const pages = await deleteKnowledgePageTree(
             { runtime: host.runtime, getStorage: async () => storage, semantic: host.semantic, warn: host.warn },
@@ -2381,6 +2386,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           ? await run.targetScope(args.scope, 'owner', 'Moving a page across scopes')
           : home;
         await run.require(home, crossScope ? 'owner' : 'editor', 'Moving a page');
+        await run.requirePageRole(home, page, crossScope ? 'owner' : 'editor');
+        if (crossScope) await run.requirePageRole(destination, page, 'owner');
         const parent = args.parent ? await run.page(args.parent) : destination;
         if (parent.id !== destination.id && parent.scopeId !== destination.id) {
           throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
@@ -2399,7 +2406,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (!args.into) throw new Error('Merging needs into: the page that remains.');
       const target = await run.page(args.into, 'editor', { refusesScope: true });
       await run.require(home, 'owner', 'Merging a page away');
+      await run.requirePageRole(home, page, 'owner');
       const targetHome = await run.scopeOf(target);
+      await run.requirePageRole(targetHome, target, targetHome.id === home.id ? 'editor' : 'owner');
       // Merging carries the source's child pages into the target's scope, so across scopes it is a move.
       await run.require(
         targetHome,
@@ -2492,6 +2501,7 @@ function noteTool(host: KnowledgePageToolHost) {
         const page = await run.page(args.page, 'contributor');
         const home = await run.scopeOf(page);
         await run.require(home, 'contributor', 'Adding a note');
+        await run.requirePageRole(home, page, 'contributor');
         const stampScopeIds = await stamps('Adding a note', home);
         const mentions = await resolveMentions(run, args.text);
         const note = await storage.addNote({
@@ -2580,6 +2590,7 @@ function pinTool(host: KnowledgePageToolHost, canRead: boolean, onChange?: (cont
       const run = await start(host, context, true);
       const page = await run.page(ref, 'editor');
       const what = kind === 'list' ? 'a page listing' : 'a page';
+      await run.requirePageRole(await run.scopeOf(page), page, 'editor');
       await run.require(await run.scopeOf(page), 'editor', op === 'pin' ? `Pinning ${what}` : `Unpinning ${what}`);
       await requireAudienceAuthority(run, audience);
       const author = run.provenance.author;
