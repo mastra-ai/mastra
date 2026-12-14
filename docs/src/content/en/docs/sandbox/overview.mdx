@@ -312,9 +312,9 @@ const workspace = new Workspace({
 })
 ```
 
-Set `backgroundProcesses.onStart` to record a process as soon as it starts. It runs once with the process identity and its `toolCallId`, `agentId`, `threadId`, `resourceId`, and `runId`, right after the command is spawned and before the PID goes back to the agent, so the entry exists before any exit callback can arrive. When it fails, the tool still reports the process as started, with its PID, and says its tracking wasn't saved, rather than returning an error the agent could answer by running the command a second time.
+Set `backgroundProcesses.onStart` to record a process as soon as it starts. It runs once with the process identity and its `toolCallId`, `agentId`, `threadId`, `resourceId`, and `runId`, right after the command is spawned and before the PID goes back to the agent. The entry exists before any exit callback can arrive. When it fails, the tool still reports the process as started, with its PID, and says its tracking wasn't saved, rather than returning an error the agent could answer by running the command a second time.
 
-A durable agent run doesn't have to wait inside the run for the process to end either. Set `processWait: { mode: 'suspend' }` on `get_process_output` and a `waitSeconds` wait that runs out with the process still running suspends the run on the process exit instead of returning. The run resumes with the process identity (`{ kind: 'sandbox-process-exit', pid }`), and the tool re-reads that process to report its real exit, so the wait costs no model steps and no in-run wall-clock time. A direct tool call, or a context that can't suspend, keeps the default behavior.
+A durable agent run doesn't have to wait inside the run for the process to end either. Set `processWait: { mode: 'suspend' }` on `get_process_output` and a `waitSeconds` wait that runs out with the process still running suspends the run on the process exit instead of returning. The run resumes with the process identity (`{ kind: 'sandbox-process-exit', pid }`), and the tool re-reads that process to report its real exit. The wait costs no model steps and no in-run wall-clock time. A direct tool call, or a context that can't suspend, keeps the default behavior.
 
 ```typescript title="src/mastra/workspaces.ts"
 const workspace = new Workspace({
