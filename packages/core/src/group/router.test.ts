@@ -1,9 +1,9 @@
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { expect, it } from 'vitest';
 import { Agent } from '../agent';
-import { Group, GroupManager, maxTurns, routers, textIncludes } from '../group';
-import type { Router } from '../group';
 import { InMemoryStore } from '../storage/mock';
+import { Group, GroupManager, maxTurns, routers, textIncludes } from './index';
+import type { Router } from './index';
 
 const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
 const agent = (id: string, reply: string) =>

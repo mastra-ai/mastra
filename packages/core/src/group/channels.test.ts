@@ -2,9 +2,9 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import type { Author, Message } from 'chat';
 import { describe, expect, it, vi } from 'vitest';
 import { Agent } from '../agent';
-import { Group } from '../group';
 import { Mastra } from '../mastra';
 import { InMemoryStore } from '../storage/mock';
+import { Group } from './index';
 
 const alice: Author = { userId: 'U1', userName: 'alice', fullName: 'Alice', isBot: false, isMe: false };
 

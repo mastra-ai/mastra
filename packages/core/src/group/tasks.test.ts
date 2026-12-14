@@ -1,10 +1,10 @@
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { expect, it } from 'vitest';
 import { Agent } from '../agent';
-import type { ConversationEvent } from '../group';
 import type { TaskRecord } from '../storage/domains/thread-state/base';
 import { InMemoryStore } from '../storage/mock';
 import { mutateTaskList, TASK_STATE_TYPE } from '../tools/builtin/task-tools';
+import type { ConversationEvent } from './index';
 import { Conversation } from './index';
 
 const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
@@ -96,6 +96,91 @@ it('runs an assigned task in its own thread and brings the result back as the ta
   await expect(room.createTask({ actor: 'abhi', content: 'x', assignee: 'nobody' })).rejects.toThrow(
     'Unknown participant',
   );
+});
+
+it('does not run the assignee again in the main conversation when the creator also hands off to them', async () => {
+  const scout = new Agent({
+    id: 'scout',
+    name: 'Scout',
+    instructions: 'Research',
+    model: scripted([
+      () => [
+        {
+          type: 'tool-call',
+          toolCallId: 'a',
+          toolCallType: 'function',
+          toolName: 'team_task_create',
+          input: JSON.stringify({ content: 'Draft the Relay tagline', assignee: 'writer' }),
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'b',
+          toolCallType: 'function',
+          toolName: 'conversation_handoff',
+          input: JSON.stringify({ to: 'writer' }),
+        },
+        { ...finish, finishReason: 'tool-calls' },
+      ],
+      () => text('Logged a task for @writer.'),
+    ]),
+  });
+  let writerTurns = 0;
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: scripted([
+      () => {
+        writerTurns++;
+        return call('team_task_update', {
+          id: 'task_draft_the_relay_tagline',
+          status: 'completed',
+          result: 'Debug offline. Ship faster.',
+        });
+      },
+      () => text('Done.'),
+    ]),
+  });
+  const room = await Conversation.create({
+    storage: new InMemoryStore(),
+    resourceId: 'team',
+    agents: { scout, writer },
+  });
+  const replies = await room.send({ sender: 'abhi', content: '@scout who owns the tagline?' });
+  expect(replies.map(m => [m.sender, m.content])).toEqual([
+    ['abhi', '@scout who owns the tagline?'],
+    ['scout', 'Logged a task for @writer.'],
+    ['writer', 'Debug offline. Ship faster.'],
+  ]);
+  expect(writerTurns).toBe(1);
+});
+
+it('completes an assigned task with the final reply when the assignee never marks it done', async () => {
+  const scout = new Agent({
+    id: 'scout',
+    name: 'Scout',
+    instructions: 'Research',
+    model: scripted([
+      () => call('team_task_create', { content: 'List competitors', assignee: 'writer' }),
+      () => text('Logged.'),
+    ]),
+  });
+  const writer = new Agent({
+    id: 'writer',
+    name: 'Writer',
+    instructions: 'Write',
+    model: scripted([() => text('GDB, LLDB, WinDbg.')]),
+  });
+  const room = await Conversation.create({
+    storage: new InMemoryStore(),
+    resourceId: 'team',
+    agents: { scout, writer },
+  });
+  const replies = await room.send({ sender: 'abhi', content: '@scout plan it' });
+  expect(replies.at(-1)).toMatchObject({ sender: 'writer', content: 'GDB, LLDB, WinDbg.' });
+  expect(await room.listTasks()).toEqual([
+    expect.objectContaining({ status: 'completed', result: 'GDB, LLDB, WinDbg.' }),
+  ]);
 });
 
 it('keeps tasks across updates when the conversation has no storage', async () => {

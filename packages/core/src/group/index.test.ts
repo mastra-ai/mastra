@@ -1,9 +1,8 @@
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { expect, it } from 'vitest';
 import { Agent } from '../agent';
-import { maxTurns } from '../group';
 import { InMemoryStore } from '../storage/mock';
-import { Conversation } from './index';
+import { maxTurns, Conversation } from './index';
 
 it('restores only the parent prefix and publishes only the selected result', async () => {
   const options = { storage: new InMemoryStore(), resourceId: 'team', agents: {} };

@@ -172,14 +172,14 @@
         "default": "./dist/channels/index.cjs"
       }
     },
-    "./conversation": {
+    "./group": {
       "import": {
-        "types": "./dist/conversation/index.d.ts",
-        "default": "./dist/conversation/index.js"
+        "types": "./dist/group/index.d.ts",
+        "default": "./dist/group/index.js"
       },
       "require": {
-        "types": "./dist/conversation/index.d.ts",
-        "default": "./dist/conversation/index.cjs"
+        "types": "./dist/group/index.d.ts",
+        "default": "./dist/group/index.cjs"
       }
     },
     "./coding-agent": {
