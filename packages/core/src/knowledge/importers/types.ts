@@ -12,6 +12,9 @@ export interface KnowledgeImportLink {
 
 /** Puts an item in the tree before its body is fetched (search skips it until the body lands). */
 export interface KnowledgeImportDeclaration {
+  schema?: string;
+  type?: string;
+  properties?: Record<string, unknown>;
   /** Stable ID at the source, never the title. */
   sourceId: string;
   kind?: string;

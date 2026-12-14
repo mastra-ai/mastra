@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { estimateTokenCount } from 'tokenx';
 
@@ -18,6 +19,11 @@ import {
   MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
 } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
+import {
+  KnowledgeSchemaRequiredError,
+  KnowledgeSequenceItemInvalidError,
+  KnowledgeSequenceSchemaInvalidError,
+} from '../../storage/domains/knowledge/schemas';
 import type { KnowledgeItemLinkTargets } from '../links';
 import {
   KnowledgeLinkRefreshIncompleteError,
@@ -33,6 +39,8 @@ import {
   syncKnowledgePageBodyLinks,
 } from '../links';
 import { ensureKnowledgePagePath, knowledgeImportKey, knowledgePagePathProblem } from '../page-path';
+import { hasPageFacts, pageRecord, PageRecordInvalidError } from '../page-record';
+import type { KnowledgeSchemaRuntime } from '../schema-runtime';
 import {
   ImportOverlay,
   importChainPaths,
@@ -416,6 +424,7 @@ function order(ops: KnowledgeImporterPageOp[]): KnowledgeImporterPageOp[] {
 }
 
 export interface KnowledgeImportSinkInput {
+  schemas?: KnowledgeSchemaRuntime;
   /** A transaction view. */
   storage: KnowledgeStorage;
   importers: KnowledgeImportersStorage;
@@ -430,6 +439,11 @@ export interface KnowledgeImportSinkInput {
 }
 
 export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput): Promise<KnowledgeImportSinkResult> {
+  const preserve = async (current: KnowledgePage, parent?: KnowledgePage) => {
+    if (!hasPageFacts(current) && !parent?.requireStrictPages) return;
+    if (storage !== input.storage) throw new KnowledgeImportBatchUnsupportedError('structured page');
+    return pageRecord(storage, input.schemas, {}, { current, parent });
+  };
   const { binding, scope, provenance } = input;
   // The flush's stores. A batched flush swaps in its working copy while it decides (overlay.ts).
   let { storage, importers } = input;
@@ -912,7 +926,13 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const body = withSection(text ?? own, section);
     const written = template === null ? section : body;
     if (body === (current.body ?? '')) return { page: current, changed: false, section: written, unresolved };
-    const page = await storage.updatePage({ id: current.id, expectedVersion: current.version, body, provenance });
+    const page = await storage.updatePage({
+      record: await preserve(current),
+      id: current.id,
+      expectedVersion: current.version,
+      body,
+      provenance,
+    });
     await links(page);
     return { page, changed: true, section: written, unresolved };
   };
@@ -956,6 +976,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       else othersTargets.set(node.bindingId, [...(othersTargets.get(node.bindingId) ?? []), node.sourceId]);
     }
     const moved = await storage.movePage({
+      record: await preserve(page, parent.page),
       id: page.id,
       expectedVersion: page.version,
       parentId: parent.page.id,
@@ -1050,6 +1071,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     if (inside) {
       await storage.lockSubtree(page.id);
       page = await storage.movePage({
+        record: await preserve(page, destination.page),
         id: page.id,
         expectedVersion: page.version,
         parentId: destination.page.id,
@@ -1060,7 +1082,13 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     // The children end at the same paths once the item's page is at the folder's, so their links stand.
     for (const child of children.filter(child => child.id !== page.id)) {
       await storage.lockSubtree(child.id);
-      await storage.movePage({ id: child.id, expectedVersion: child.version, parentId: page.id, provenance });
+      await storage.movePage({
+        record: await preserve(child, page),
+        id: child.id,
+        expectedVersion: child.version,
+        parentId: page.id,
+        provenance,
+      });
       const node = await importers.getNodeByPage(child.id);
       if (node?.bindingId === binding.id && node.parentSourceId === holder.sourceId) {
         await importers.saveNode({ ...node, parentSourceId: self });
@@ -1086,6 +1114,24 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     }
     // Where it goes: its parent's page, else its holding item's page, else the anchor. Placed
     // anywhere but under its parent, it waits for a settle slice to move it there.
+    const original = existing ? (await owned(existing.pageId, item.sourceId)).page : undefined;
+    const validate = async (current?: KnowledgePage, parent?: KnowledgePage) => {
+      if (!hasPageFacts(item) && !(current && hasPageFacts(current)) && !parent?.requireStrictPages) return;
+      if (storage !== input.storage) throw new KnowledgeImportBatchUnsupportedError('structured page');
+      try {
+        return await pageRecord(storage, input.schemas, item, { current, parent, expectedVersion: current?.version });
+      } catch (error) {
+        if (!(
+          error instanceof PageRecordInvalidError ||
+          error instanceof KnowledgeSequenceItemInvalidError ||
+          error instanceof KnowledgeSequenceSchemaInvalidError ||
+          error instanceof KnowledgeSchemaRequiredError
+        ))
+          throw error;
+        throw new KnowledgeImportRefusalError('invalid');
+      }
+    };
+    if (item.path) await validate(original);
     const parentRecord = await nodeOf(item.parent);
     const parentState = parentRecord ? await stateOf(parentRecord) : null;
     const sourceParent = parentState === 'live' ? parentRecord : null;
@@ -1146,6 +1192,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const held = existing
       ? null
       : await storage.getPageByPath({ scopeId: scope.id, path: [...destination.keys, key], read: 'all' });
+    let record = await validate(original ?? held ?? undefined, destination.page);
     if (held) {
       await storage.lockPages([held.id]);
       const fresh = await storage.getPage({ id: held.id, read: 'all' });
@@ -1187,7 +1234,9 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         if (!holder) await keepBody(fresh.id, fresh.body ?? '');
         adopted = true;
       }
+      record = await validate(fresh, destination.page);
       page = await storage.updatePage({
+        ...(record && { record }),
         id: fresh.id,
         expectedVersion: fresh.version,
         ...fieldsChanging(fields, fresh),
@@ -1197,6 +1246,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     } else if (!existing) {
       const { occurredAt: time, ...created } = fields;
       page = await storage.createPage({
+        ...(record && { record }),
         parentId: destination.page.id,
         key,
         ...created,
@@ -1251,6 +1301,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         rendered = { links: existing.links, section: out.section, unresolved: out.unresolved };
       }
       const same =
+        (item.properties === undefined || isDeepStrictEqual(item.properties, page.properties)) &&
         fields.name === page.name &&
         (fields.description === undefined || fields.description === (page.description ?? '')) &&
         (fields.body === undefined || fields.body === (page.body ?? '')) &&
@@ -1261,6 +1312,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         page = await storage.updatePage({
           id: page.id,
           expectedVersion: page.version,
+          ...(record && { record }),
           ...fieldsChanging(fields, page),
           provenance,
         });
@@ -1345,6 +1397,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
               const heading = ORIGINAL_BODY_NOTE_HEADINGS.find(h => note?.text.startsWith(h));
               const original = heading ? note!.text.slice(heading.length) : note?.text;
               const page = await storage.updatePage({
+                record: await preserve(current.page),
                 id: current.page.id,
                 expectedVersion: current.page.version,
                 body:
@@ -1436,7 +1489,11 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     }
   };
 
-  if (!canBatchImportFlush(input.storage, input.importers)) await runOps();
+  if (
+    ops.some(op => op.op !== 'remove' && hasPageFacts(op.item)) ||
+    !canBatchImportFlush(input.storage, input.importers)
+  )
+    await runOps();
   else if (ops.length) {
     const fallback = await applyBatched(anchor?.page ?? null);
     if (fallback) {

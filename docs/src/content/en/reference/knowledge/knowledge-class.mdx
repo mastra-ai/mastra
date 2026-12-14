@@ -409,10 +409,13 @@ Removing the deleted content from the vector store is best effort. When it fails
 
 #### `movePage()`
 
+For a parent sequence ordered by position, pass `position` with `expected` to place the child at an unused key. Generate keys with `knowledgePositionBetween(before, after)` from `@mastra/core/knowledge`. Knowledge rejects malformed keys, occupied positions and explicit positions on timelines.
+
 ```typescript oxfmt:false
 movePage(input: {
   scope: string
   path: string
+  position?: string
   parent?: string
   toScope?: string
   expectedVersion?: number

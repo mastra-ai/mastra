@@ -793,6 +793,7 @@ export function createLocalKnowledgeImporterHost(
               const restart = hostState[KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY] ?? '';
               const restarting = restart !== (hostState[KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY] ?? '');
               const applied = await applyKnowledgeImportFlush({
+                schemas: writer.schemas,
                 storage: tx,
                 importers,
                 binding,
