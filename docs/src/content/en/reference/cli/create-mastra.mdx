@@ -29,7 +29,7 @@ Omit `--llm` to select the provider and optionally enter its API key interactive
 
 ### Mastra Gateway
 
-Mastra Gateway is the recommended provider for new projects. Select **Mastra Gateway** to call every model with one key. The command opens the browser to sign in to Mastra, creates a Gateway API key, and writes it to `.env` as `MASTRA_GATEWAY_API_KEY`. The agent's models use the `mastra/` prefix, for example `__MASTRA_GATEWAY_OPENAI_MODEL__`.
+Mastra Gateway is the recommended provider for new projects. If you already have an OpenAI, Anthropic, Google, or xAI API key, you can select that provider instead and keep using your key. Select **Mastra Gateway** to call every model with one key. The command opens the browser to sign in to Mastra, creates a Gateway API key, and writes it to `.env` as `MASTRA_GATEWAY_API_KEY`. The agent's models use the `mastra/` prefix, for example `__MASTRA_GATEWAY_OPENAI_MODEL__`.
 
 Model calls are paid per token from your Gateway credits. If your balance is $0, the command offers to open the Add credits page of the Mastra dashboard, where you pick an amount and can turn on automatic top-ups. Setup continues while you do that, and the final summary links the page again.
 

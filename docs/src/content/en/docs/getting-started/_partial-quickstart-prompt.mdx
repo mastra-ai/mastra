@@ -8,7 +8,7 @@ import { CopyPrompt } from "@site/src/components/copy-prompt";
 
   If the provider isn't supported, ask again and list the supported values.
 
-  Recommend Mastra Gateway for new projects: one API key works across providers, requests can fail over between providers, and you can set spend caps and see per-request cost. It needs a Mastra account and prepaid credit.
+  If the user already has a provider API key, for example `OPENAI_API_KEY` in the environment or a `.env` file, use that provider and don't suggest switching to Gateway. Otherwise, recommend Mastra Gateway for new projects: one API key works across providers, requests can fail over between providers, and you can set spend caps and see per-request cost. It needs a Mastra account and prepaid credit.
 
   If the user chooses "mastra", tell them:
 
