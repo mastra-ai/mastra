@@ -333,7 +333,7 @@ Function: `({ run, results }) => any`
 />
 
 Returns: `any`\
-The method can return any value. The returned value will be available to subsequent steps as `preprocessStepResult`. Returning an object is recommended. When a score is saved to storage, a string, number, boolean, array, or `null` result is stored wrapped as `{ value: <result> }`. Objects and `undefined` are stored unchanged. `scorer.run()` still returns the raw value.
+The method can return any value. The returned value will be available to subsequent steps as `preprocessStepResult`. Returning an object is recommended. When a score is saved to storage, a string, number, boolean, array, or `null` result is stored wrapped as `{ value: <result> }`. Plain objects and `undefined` are stored unchanged. Other objects, such as a `Date` or `Map`, aren't valid stored results, so return a plain object instead. `scorer.run()` still returns the raw value.
 
 **Prompt Object Mode:**
 
@@ -411,7 +411,7 @@ Function: `({ run, results }) => any`
 />
 
 Returns: `any`\
-The method can return any value. The returned value will be available to subsequent steps as `analyzeStepResult`. Returning an object is recommended. When a score is saved to storage, a string, number, boolean, array, or `null` result is stored wrapped as `{ value: <result> }`. Objects and `undefined` are stored unchanged. `scorer.run()` still returns the raw value.
+The method can return any value. The returned value will be available to subsequent steps as `analyzeStepResult`. Returning an object is recommended. When a score is saved to storage, a string, number, boolean, array, or `null` result is stored wrapped as `{ value: <result> }`. Plain objects and `undefined` are stored unchanged. Other objects, such as a `Date` or `Map`, aren't valid stored results, so return a plain object instead. `scorer.run()` still returns the raw value.
 
 **Prompt Object Mode:**
 
