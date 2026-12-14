@@ -85,6 +85,36 @@ describe('callable bindings', () => {
     ).toMatchObject({ status: 'refused', code: 'not_found' });
     expect(execute).not.toHaveBeenCalled();
   });
+  it('withholds a running result after replacement even with the same implementation', async () => {
+    const { kb, execute } = setup();
+    const { page } = await kb.upsertPage({ scope, path: 'topic', name: 'Topic' });
+    const initial = await kb.bindAction({ ...binding, pageId: page.id, expectedVersion: page.version });
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<string>();
+    execute.mockImplementationOnce(async () => {
+      started.resolve();
+      return finish.promise;
+    });
+    const tools = kb.createTools({ principals: [scope] });
+    const call = () => tools.knowledge_call!.execute!({ ref: page.id, args: { text: 'hello' }, reason: 'Preview' }, {});
+    const pending = call();
+    await started.promise;
+    try {
+      await kb.bindAction({
+        ...binding,
+        pageId: page.id,
+        expectedVersion: initial.version,
+        replaceBindingId: initial.actionBindings![0]!.id,
+      });
+    } finally {
+      finish.resolve('superseded result');
+    }
+    const refused = await pending;
+    expect(refused).toMatchObject({ status: 'refused', code: 'conflict' });
+    expect(refused).not.toHaveProperty('result');
+    expect(await call()).toMatchObject({ status: 'success', result: 'done' });
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
   it('upgrades only the named binding and fences stale replacements', async () => {
     const { kb, instances, read, execute } = setup();
     const { page } = await kb.upsertPage({ scope, path: 'topic', name: 'Topic' });
