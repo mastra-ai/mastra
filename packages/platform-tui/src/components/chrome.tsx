@@ -86,6 +86,10 @@ export type ViewState =
   | { kind: 'denied'; message: string }
   | { kind: 'unsupported'; message: string }
   | { kind: 'not-implemented'; message: string }
+  /** Exists, but the service hasn't made it readable yet (for example, a trace still being indexed). */
+  | { kind: 'pending'; message: string }
+  /** Can't be read until local configuration is fixed; nothing was requested. */
+  | { kind: 'setup'; message: string }
   | { kind: 'error'; message: string };
 
 /** Keeps refused, unsupported and failed reads distinct from a successful empty result. */
@@ -106,6 +110,8 @@ const stateLabels: Record<ViewState['kind'], string> = {
   denied: 'Access denied',
   unsupported: 'Not supported',
   'not-implemented': 'Not available yet',
+  pending: 'Not indexed yet',
+  setup: 'Setup required',
   error: 'Failed',
 };
 
@@ -114,7 +120,10 @@ export function StateView({ state }: { state: ViewState }) {
   const color =
     state.kind === 'error' || state.kind === 'denied'
       ? theme.error
-      : state.kind === 'unsupported' || state.kind === 'not-implemented'
+      : state.kind === 'unsupported' ||
+          state.kind === 'not-implemented' ||
+          state.kind === 'pending' ||
+          state.kind === 'setup'
         ? theme.warning
         : theme.muted;
   return (

@@ -53,6 +53,8 @@ export interface Conversation {
   entries: { id: string; role: string; text: string }[];
   approvals: { id: string; name: string; args: string }[];
   activeRunId?: string;
+  /** The most recent run seen in this thread, kept after it ends so it can be traced. */
+  lastRunId?: string;
   status: string;
   traceId?: string;
   hasMore: boolean;
@@ -97,6 +99,7 @@ export function accumulate(state: Conversation, chunk: PlatformThreadChunk): Con
         text: messageText(message.content),
       })),
       activeRunId: chunk.payload.activeRunId ?? undefined,
+      lastRunId: chunk.payload.activeRunId ?? undefined,
       status: chunk.payload.activeRunId ? 'Running' : 'Ready',
       hasMore: chunk.payload.hasMore,
     };
@@ -111,7 +114,8 @@ export function accumulate(state: Conversation, chunk: PlatformThreadChunk): Con
       approvals: chunk.payload.status === 'suspended' ? state.approvals : [],
     };
   }
-  if (chunk.type === 'start') return { ...state, activeRunId: chunk.runId, traceId: chunk.traceId, status: 'Running' };
+  if (chunk.type === 'start')
+    return { ...state, activeRunId: chunk.runId, lastRunId: chunk.runId, traceId: chunk.traceId, status: 'Running' };
   if (chunk.type === 'text-delta') {
     const id = `${chunk.runId}:${chunk.payload.id}`;
     const entry = state.entries.find(item => item.id === id);

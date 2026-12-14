@@ -29,6 +29,18 @@ After you choose a project, a header shows the project and the current scope, a 
 
 The scope is **Project-wide** until you pick an environment with Ctrl+K. Each section states what the environment does: managed agents are project-wide, so an environment doesn't filter them.
 
+## Traces
+
+The Traces section lists the project's traces, newest first, 25 per page. Open a trace to see its spans as a tree with status, timing and errors; choose a span and use ←/→ to switch between its overview, input, output and attributes. Inputs and outputs stay hidden until you open those views, because they are application data. Credential-like fields and URL credentials are redacted, but redaction can't recognize every secret inside free text. Press `l` for a trace's logs (or, from the list, the project's logs) and `/` to filter by `status:`, `agent:`, `run:`, `thread:`, `resource:`, `trace:`, `since:` or `until:`.
+
+Traces are read from the project's region, chosen by the SDK; an environment only filters them. Set the query service URL for each region before opening Traces:
+
+```sh
+export MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS='{"us":"https://<us-query-service>","eu":"https://<eu-query-service>"}'
+```
+
+Without an endpoint for the project's region, Traces shows a setup message and makes no query. In a conversation, `/trace` opens the trace for its latest run across all environments, including managed-agent runs that have no environment. A trace that hasn't been indexed yet says so; press `r` to check again. Another run's trace is never shown in its place.
+
 Below 100 columns the rail collapses to section numbers. Below 70×18 the workspace asks you to resize; your place, selection and drafts are kept.
 
 ## Theme
@@ -44,7 +56,8 @@ The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in d
 - On the rail: arrows or `1`–`7` choose a section; Enter or Tab focuses it.
 - Page Up/Page Down: scroll the conversation.
 - Agent picker: `/create Name | Instructions`, `/setup yes`, `/refresh`.
-- Conversation: `/help`, `/info`, `/rename Name`, `/instructions Text`, `/model provider/model`, `/approve toolCallId`, `/decline toolCallId`, `/stop`, `/reconnect`, `/delete agentId`.
+- Conversation: `/help`, `/info`, `/trace`, `/rename Name`, `/instructions Text`, `/model provider/model`, `/approve toolCallId`, `/decline toolCallId`, `/stop`, `/reconnect`, `/delete agentId`.
+- Traces: arrows and Enter open a trace or span; `/` filters, `n`/`p` page, `l` logs, `c` clears filters, `r` refreshes, Escape goes back.
 
 Only the focused pane receives typing, so shortcuts never end up in a draft. Unsent drafts are kept per thread while you move between sections. Leaving the agent, switching projects or quitting with an unsent draft asks you to press the shortcut again; Escape keeps you where you are.
 
@@ -59,4 +72,4 @@ pnpm --filter @mastra/platform-tui lint
 pnpm --filter @mastra/platform-tui build
 ```
 
-Tests drive the rendered Ink app through the SDK and a real HTTP server, covering persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, and recovering and approving or declining pending tools.
+Tests drive the rendered Ink app through the SDK and a real HTTP server, covering traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, and recovering and approving or declining pending tools.

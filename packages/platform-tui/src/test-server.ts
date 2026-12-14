@@ -8,6 +8,8 @@ import { MastraServer } from '@mastra/hono';
 import { Memory } from '@mastra/memory';
 import { MastraPlatform } from '@mastra/platform';
 import { Hono } from 'hono';
+import { observabilityRows } from './test-observability.js';
+import type { ObservabilityRow } from './test-observability.js';
 
 export const reply = 'The managed agent is connected.';
 export const resourceId = 'local-user';
@@ -30,17 +32,29 @@ const environment = (id: string, project: string, name: string, type: string, re
 
 export const environmentsByProject: Record<string, ReturnType<typeof environment>[]> = {
   [projectId]: [
-    environment('env-production', projectId, 'production', 'production', 'us-east-1', '2026-01-02T00:00:00Z'),
-    environment('env-staging', projectId, 'staging', 'preview', 'eu-west-1', '2026-01-01T00:00:00Z'),
+    // Production sets the project's observability region (us), although staging is older and in the EU.
+    environment('env-production', projectId, 'production', 'production', 'iad', '2026-01-02T00:00:00Z'),
+    environment('env-staging', projectId, 'staging', 'preview', 'ams', '2026-01-01T00:00:00Z'),
   ],
   [secondProjectId]: [
-    environment('env-preview', secondProjectId, 'preview-two', 'preview', 'us-east-1', '2026-02-01T00:00:00Z'),
+    environment('env-preview', secondProjectId, 'preview-two', 'preview', 'ams', '2026-02-01T00:00:00Z'),
   ],
 };
 
+function statusOf(row: ObservabilityRow) {
+  return row.error != null ? 'error' : row.endedAt === null ? 'running' : 'success';
+}
+
+const regions = [
+  { code: 'iad', name: 'US East', observabilityRegion: 'us' },
+  { code: 'ams', name: 'Europe West', observabilityRegion: 'eu' },
+];
+
 // Only the paid model and Platform provisioning API are stand-ins. Conversations use
 // the real Mastra server, agent, storage, background execution and SSE subscriptions.
-export async function startTestPlatform() {
+export async function startTestPlatform({
+  observabilityRegions = ['us', 'eu'],
+}: { observabilityRegions?: ('us' | 'eu')[] } = {}) {
   const storage = new InMemoryStore();
   let release = () => {};
   let approved = 0;
@@ -115,9 +129,97 @@ export async function startTestPlatform() {
     const environments = environmentsByProject[id];
     return environments ? c.json({ environments }) : c.json({ error: 'Project not found' }, 404);
   });
+  app.get('/v1/regions', c => c.json({ regions }));
+  // Regional observability query services, shaped like the Platform's: /api/observability on each
+  // region's host, bearer auth, and project and organization headers on every read. Each project's
+  // rows exist only in the region its production (or oldest) environment reports to.
+  const traces = observabilityRows();
+  const failures = new Map<string, number>();
+  const observabilityRequests: { region: string; path: string; project?: string; query: Record<string, string> }[] = [];
+  let traceHold: Promise<void> | undefined;
+  let resumeTraces = () => {};
+  for (const region of ['us', 'eu'] as const) {
+    app.use(`/${region}/api/*`, async (c, next) => {
+      observabilityRequests.push({
+        region,
+        path: c.req.path.slice(region.length + 1),
+        project: c.req.header('x-mastra-project-id'),
+        query: Object.fromEntries(new URL(c.req.url).searchParams),
+      });
+      if (c.req.header('authorization') !== 'Bearer local-demo') return c.json({ error: 'Unauthorized' }, 401);
+      const project = c.req.header('x-mastra-project-id');
+      if (!project) return c.json({ error: 'fixture: project header missing' }, 400);
+      if (c.req.header('x-mastra-organization-id') !== 'local-org') return c.json({ error: 'Forbidden' }, 403);
+      const failure = failures.get(project);
+      if (failure) return c.json({ error: failure === 403 ? 'Project access denied' : 'Query failed' }, failure as 403);
+      await traceHold;
+      return next();
+    });
+    const data = (project: string | undefined) =>
+      (project ? traces[region][project] : undefined) ?? { spans: [], logs: [] };
+    const query = (url: string) => {
+      const values: Record<string, unknown> = {};
+      for (const [key, value] of new URL(url).searchParams) {
+        values[key] = value.startsWith('{') || value.startsWith('[') ? JSON.parse(value) : value;
+      }
+      const { page = '0', perPage = '25', field: _field, direction: _direction, ...filters } = values;
+      return { page: Number(page), perPage: Number(perPage), filters };
+    };
+    const matches = (row: ObservabilityRow, filters: Record<string, unknown>, dateKey: string) =>
+      Object.entries(filters).every(([key, value]) => {
+        if (key === dateKey && value && typeof value === 'object') {
+          const range = value as { start?: string; end?: string };
+          const at = Date.parse(String(row[dateKey]));
+          return (!range.start || at >= Date.parse(range.start)) && (!range.end || at <= Date.parse(range.end));
+        }
+        if (key === 'status') return statusOf(row) === value;
+        return row[key] === value;
+      });
+    const paged = <T>(list: T[], page: number, perPage: number) => ({
+      pagination: { total: list.length, page, perPage, hasMore: (page + 1) * perPage < list.length },
+      rows: list.slice(page * perPage, (page + 1) * perPage),
+    });
+    app.get(`/${region}/api/observability/traces`, c => {
+      const { page, perPage, filters } = query(c.req.url);
+      const roots = data(c.req.header('x-mastra-project-id'))
+        .spans.filter(span => span.parentSpanId === null && matches(span, filters, 'startedAt'))
+        .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
+      const { pagination, rows } = paged(roots, page, perPage);
+      return c.json({ pagination, spans: rows });
+    });
+    app.get(`/${region}/api/observability/traces/:traceId/light`, c => {
+      const traceId = c.req.param('traceId');
+      const spans = data(c.req.header('x-mastra-project-id')).spans.filter(span => span.traceId === traceId);
+      if (!spans.length) return c.json({ error: 'Trace not found' }, 404);
+      return c.json({
+        traceId,
+        spans: spans.map(({ input: _i, output: _o, attributes: _a, metadata: _m, ...light }) => light),
+      });
+    });
+    app.get(`/${region}/api/observability/traces/:traceId/spans/:spanId`, c => {
+      const span = data(c.req.header('x-mastra-project-id')).spans.find(
+        row => row.traceId === c.req.param('traceId') && row.spanId === c.req.param('spanId'),
+      );
+      return span ? c.json({ span }) : c.json({ error: 'Span not found' }, 404);
+    });
+    app.get(`/${region}/api/observability/logs`, c => {
+      const { page, perPage, filters } = query(c.req.url);
+      const logs = data(c.req.header('x-mastra-project-id')).logs.filter(log => matches(log, filters, 'timestamp'));
+      const { pagination, rows } = paged(logs, page, perPage);
+      return c.json({ pagination, logs: rows });
+    });
+  }
   app.get(`/v1/server/projects/${secondProjectId}/agents/setup`, c => c.json({ status: 'none' }));
   const prefix = `/v1/server/projects/${projectId}`;
   app.get(`${prefix}/agents/setup`, c => c.json({ status: 'ready' }));
+  // The query service indexes a run under its run ID; remember the run each send started.
+  const runsByThread = new Map<string, string>();
+  app.use(`${prefix}/agents/:agentId/send-message`, async (c, next) => {
+    const body = (await c.req.raw.clone().json()) as { threadId?: string };
+    await next();
+    const result = (await c.res.clone().json()) as { runId?: string };
+    if (body.threadId && result.runId) runsByThread.set(body.threadId, result.runId);
+  });
   await new MastraServer({ app, mastra, prefix }).init();
   const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 });
   await new Promise<void>(resolve => server.once('listening', resolve));
@@ -125,7 +227,12 @@ export async function startTestPlatform() {
   if (!address || typeof address === 'string') throw new Error('Demo server did not bind a TCP port.');
   const apiUrl = `http://127.0.0.1:${address.port}`;
   return {
-    platform: new MastraPlatform({ accessToken: 'local-demo', apiUrl, organizationId: 'local-org' }),
+    platform: new MastraPlatform({
+      accessToken: 'local-demo',
+      apiUrl,
+      organizationId: 'local-org',
+      observabilityEndpoints: Object.fromEntries(observabilityRegions.map(region => [region, `${apiUrl}/${region}`])),
+    }),
     release,
     approved: () => approved,
     /** Delays a project's environment list until the returned function is called. */
@@ -140,9 +247,59 @@ export async function startTestPlatform() {
         resume();
       };
     },
+    /** The thread IDs that have sent messages, newest last. */
+    threads: () => [...runsByThread.keys()],
+    /** Indexes a trace for a conversation thread's latest run, as the query service eventually would. */
+    indexTrace: (thread: string, traceId = `trace-${thread.slice(0, 8)}`) => {
+      const at = new Date().toISOString();
+      traces.us[projectId]!.spans.push({
+        traceId,
+        spanId: `${traceId}-root`,
+        parentSpanId: null,
+        name: 'agent run: Support',
+        spanType: 'agent_run',
+        isEvent: false,
+        startedAt: at,
+        endedAt: at,
+        error: null,
+        entityType: 'agent',
+        entityId: 'support',
+        entityName: 'Support',
+        threadId: thread,
+        resourceId,
+        runId: runsByThread.get(thread) ?? null,
+        environment: null,
+        input: { messages: [{ role: 'user', content: 'Hello from the workspace' }] },
+        output: { text: reply },
+        attributes: null,
+        metadata: null,
+      });
+      return traceId;
+    },
+    /** Every request the regional query services received, with its region, path, project and query. */
+    observabilityRequests: () => [...observabilityRequests],
+    /** Makes every observability read for a project answer with this HTTP status. */
+    failObservability: (project: string, status: number | undefined) => {
+      if (status) failures.set(project, status);
+      else failures.delete(project);
+    },
+    /** Delays every observability read until the returned function is called. */
+    holdObservability: () => {
+      let resume = () => {};
+      traceHold = new Promise<void>(resolve => {
+        resume = resolve;
+      });
+      resumeTraces = resume;
+      return () => {
+        traceHold = undefined;
+        resume();
+      };
+    },
     close: async () => {
       release();
       for (const hold of holds.values()) hold.resume();
+      traceHold = undefined;
+      resumeTraces();
       if ('closeAllConnections' in server) server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));
     },

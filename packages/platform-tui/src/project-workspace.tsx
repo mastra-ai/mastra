@@ -15,8 +15,9 @@ import {
   scopeLabel,
   scopeNote,
 } from './navigation.js';
-import type { DomainId, WorkspaceScope } from './navigation.js';
+import type { DomainId, TraceLink, WorkspaceScope } from './navigation.js';
 import { Agents } from './projects.js';
+import { Traces } from './screens/traces.js';
 import { useTheme } from './theme.js';
 import { Workspace } from './workspace.js';
 
@@ -73,6 +74,9 @@ export function ProjectWorkspace({
   });
   const [agentId, setAgentId] = useState<string>();
   const [localNotice, setLocalNotice] = useState('');
+  const [traceLink, setTraceLink] = useState<TraceLink>();
+  // Sections mount on first visit and stay mounted, so their selection survives navigation.
+  const [visited, setVisited] = useState<ReadonlySet<DomainId>>(() => new Set(['agents']));
   useEffect(() => {
     let disposed = false;
     setEnvironmentState({ kind: 'loading', message: 'Loading environments…' });
@@ -106,6 +110,7 @@ export function ProjectWorkspace({
 
   function choose(next: DomainId, focusContent = true) {
     setDomain(next);
+    setVisited(current => (current.has(next) ? current : new Set([...current, next])));
     setOverlay(undefined);
     setLocalNotice('');
     if (focusContent) setFocus('content');
@@ -200,7 +205,9 @@ export function ProjectWorkspace({
         ? 'Enter send · Tab threads · Ctrl+N new thread · Ctrl+A agents · Esc navigation · Ctrl+K go to'
         : domain === 'agents'
           ? 'Type to filter · Enter open · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit'
-          : 'Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
+          : domain === 'traces'
+            ? 'Esc back · Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit'
+            : 'Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
   const sectionHeight = bodyHeight - 3;
   const environmentContext =
     environmentState?.kind === 'error' || environmentState?.kind === 'denied' ? ' · environments unavailable' : '';
@@ -234,6 +241,10 @@ export function ProjectWorkspace({
                     width={contentWidth - 1}
                     active={contentActive && domain === 'agents'}
                     onBack={() => setAgentId(undefined)}
+                    onTrace={link => {
+                      setTraceLink(current => ({ ...link, id: (current?.id ?? 0) + 1 }));
+                      choose('traces');
+                    }}
                   />
                 ) : (
                   <Agents
@@ -244,7 +255,20 @@ export function ProjectWorkspace({
                   />
                 )}
               </Box>
-              {domain !== 'agents' && (
+              {visited.has('traces') && (
+                <Box marginTop={1} display={domain === 'traces' ? 'flex' : 'none'} height={sectionHeight}>
+                  <Traces
+                    project={project}
+                    scope={scope}
+                    link={traceLink}
+                    height={sectionHeight}
+                    width={contentWidth - 1}
+                    active={contentActive && domain === 'traces'}
+                    visible={active && domain === 'traces'}
+                  />
+                </Box>
+              )}
+              {domain !== 'agents' && domain !== 'traces' && (
                 <StateView
                   state={{
                     kind: 'not-implemented',

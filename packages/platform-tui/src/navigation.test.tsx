@@ -67,8 +67,10 @@ describe('Project workspace navigation', () => {
   it('reaches every section from the rail without opening an agent and labels the environment scope', async () => {
     const { app } = await openProject();
     await press(app, keys.escape, '↑↓/1-7 section');
+    await press(app, '2', '│ Traces');
+    await vi.waitFor(() => expect(frame(app)).toContain('agent run: Support'));
+    expect(frame(app)).toContain('us region · all environments');
     for (const [key, title] of [
-      ['2', 'Traces'],
       ['3', 'Infrastructure'],
       ['4', 'Knowledge'],
       ['5', 'Memory'],

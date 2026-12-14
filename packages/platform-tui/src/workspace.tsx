@@ -6,6 +6,7 @@ import { StateView, errorState } from './components/chrome.js';
 import type { ViewState } from './components/chrome.js';
 import { describeError, safeText } from './conversation.js';
 import { RefreshContext, useDirty, useKeyHandler } from './navigation.js';
+import type { TraceLink } from './navigation.js';
 import { useTheme } from './theme.js';
 import { Thread } from './thread.js';
 
@@ -19,6 +20,7 @@ export function Workspace({
   width,
   active,
   onBack,
+  onTrace,
 }: {
   project: MastraProject;
   agentId: string;
@@ -27,6 +29,7 @@ export function Workspace({
   width: number;
   active: boolean;
   onBack: () => void;
+  onTrace?: (link: Omit<TraceLink, 'id'>) => void;
 }) {
   const [agent, setAgent] = useState<PlatformAgent>();
   const [state, setState] = useState<ViewState>({ kind: 'loading', message: 'Loading agent…' });
@@ -53,6 +56,7 @@ export function Workspace({
       width={width}
       active={active}
       onBack={onBack}
+      onTrace={onTrace}
     />
   );
 }
@@ -64,6 +68,7 @@ function AgentWorkspace({
   width,
   active,
   onBack,
+  onTrace,
 }: {
   agent: PlatformAgent;
   resourceId: string;
@@ -71,6 +76,7 @@ function AgentWorkspace({
   width: number;
   active: boolean;
   onBack: () => void;
+  onTrace?: (link: Omit<TraceLink, 'id'>) => void;
 }) {
   const theme = useTheme();
   const refresh = useContext(RefreshContext);
@@ -195,6 +201,7 @@ function AgentWorkspace({
         onDraft={draft => setDrafts(value => ({ ...value, [threadId]: draft }))}
         onSent={() => setRevision(value => value + 1)}
         onDeleted={onBack}
+        onTrace={onTrace}
       />
     </Box>
   );

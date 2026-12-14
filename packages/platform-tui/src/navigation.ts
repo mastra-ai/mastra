@@ -44,6 +44,16 @@ export function scopeNote(domain: DomainId, scope: WorkspaceScope): string {
   }
 }
 
+/** A conversation's request to see its trace. `id` changes on every request, so asking again re-opens it. */
+export interface TraceLink {
+  id: number;
+  threadId: string;
+  /** Known when the run reported one; looked up directly, never substituted. */
+  traceId?: string;
+  /** The conversation's latest run, looked up exactly when there is no trace ID. */
+  runId?: string;
+}
+
 export type KeyKind = 'escape' | 'tab';
 type KeyHandler = () => boolean;
 

@@ -28,6 +28,8 @@ npx mastra agents
 
 `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_API_TOKEN` overrides saved CLI credentials. When using either variable, also provide `--resource-id` or `MASTRA_RESOURCE_ID`. Live thread subscriptions require a signed user session, and supplying a resource ID doesn't grant access to another user's threads.
 
+The Traces section reads traces from the project's region. Set `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS` to a JSON object mapping each region to its query service URL, for example `{"us":"https://<us-query-service>"}`. Without an endpoint for the project's region, Traces shows a setup message and makes no request.
+
 ### Navigation
 
 Type to filter projects or agents, then use arrow keys and Enter to select. In a conversation, Tab switches focus between the thread list and message input.

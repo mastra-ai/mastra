@@ -73,6 +73,27 @@ export type {
   PlatformToolApprovalInput,
   PlatformAbortThreadInput,
 } from './agents/conversation';
+export {
+  PlatformObservability,
+  PlatformObservabilitySetupError,
+  parseObservabilityEndpoints,
+} from './observability/index';
+export type {
+  ObservabilityEndpoints,
+  ObservabilityRegion,
+  PlatformObservabilitySetupProblem,
+  GetObservabilityOptions,
+  PlatformTraceStatus,
+  PlatformSpanSummary,
+  PlatformTraceSummary,
+  PlatformSpanDetail,
+  PlatformTraceTimeline,
+  PlatformLogLevel,
+  PlatformLogRecord,
+  PlatformObservabilityPage,
+  ListPlatformTracesInput,
+  ListPlatformLogsInput,
+} from './observability/index';
 export { ConnectClient, MastraConnectError } from '@mastra/connect';
 export * from './memory/index';
 export { PlatformBrowser } from './browser/index';

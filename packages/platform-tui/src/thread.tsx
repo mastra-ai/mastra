@@ -8,11 +8,12 @@ import { TextField } from './components/text-field.js';
 import { accumulate, describeError, emptyConversation, safeText } from './conversation.js';
 import type { Conversation } from './conversation.js';
 import { useKeyHandler } from './navigation.js';
+import type { TraceLink } from './navigation.js';
 import { useTheme } from './theme.js';
 import type { Theme } from './theme.js';
 
 const help =
-  '/help · /info · /rename Name · /instructions Text · /model provider/model · /approve toolCallId · /decline toolCallId · /stop · /reconnect · /delete agentId';
+  '/help · /info · /trace · /rename Name · /instructions Text · /model provider/model · /approve toolCallId · /decline toolCallId · /stop · /reconnect · /delete agentId';
 
 export function Thread({
   agent,
@@ -25,6 +26,7 @@ export function Thread({
   onDraft,
   onSent,
   onDeleted,
+  onTrace,
 }: {
   agent: PlatformAgent;
   resourceId: string;
@@ -36,6 +38,7 @@ export function Thread({
   onDraft: (draft: string) => void;
   onSent: () => void;
   onDeleted: () => void;
+  onTrace?: (link: Omit<TraceLink, 'id'>) => void;
 }) {
   const theme = useTheme();
   const [conversation, setConversation] = useState(emptyConversation);
@@ -162,6 +165,11 @@ export function Thread({
       if (text === '/help') {
         setDetail(help.split(' · ').join('\n'));
         setScroll(Number.MAX_SAFE_INTEGER);
+      } else if (text === '/trace') {
+        if (!conversation.traceId && !conversation.lastRunId && !conversation.entries.length)
+          setNotice('This conversation has no runs to trace yet.');
+        else if (!onTrace) setNotice('Traces are not available here.');
+        else onTrace({ threadId, traceId: conversation.traceId, runId: conversation.lastRunId });
       } else if (text === '/reconnect') {
         setConnected(false);
         setRevision(value => value + 1);
@@ -216,7 +224,10 @@ export function Thread({
           message: { contents: text, metadata: { clientMessageId: optimisticId } },
         });
         if (!response.accepted) throw new Error('Message was not accepted.');
-        if (mounted.current) onSent();
+        if (mounted.current) {
+          setConversation(state => ({ ...state, lastRunId: response.runId }));
+          onSent();
+        }
       }
     } catch (error) {
       if (mounted.current) {

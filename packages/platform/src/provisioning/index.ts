@@ -42,7 +42,7 @@ export function errorMessage(body: unknown): string | undefined {
 export class PlatformApi {
   constructor(private readonly options: PlatformApiOptions) {}
 
-  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async request<T>(method: string, path: string, body?: unknown, init?: { signal?: AbortSignal }): Promise<T> {
     const headers: Record<string, string> = {
       accept: 'application/json',
       authorization: `Bearer ${this.options.accessToken}`,
@@ -54,6 +54,7 @@ export class PlatformApi {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: init?.signal,
     });
     const text = await response.text();
     let data: unknown = undefined;
@@ -240,8 +241,9 @@ export class PlatformEnvironments {
     return environmentId === undefined ? base : `${base}/${id(environmentId)}${rest}`;
   }
 
-  async list(): Promise<PlatformEnvironment[]> {
-    return (await this.api.request<{ environments: PlatformEnvironment[] }>('GET', this.#path())).environments;
+  async list(options: { signal?: AbortSignal } = {}): Promise<PlatformEnvironment[]> {
+    return (await this.api.request<{ environments: PlatformEnvironment[] }>('GET', this.#path(), undefined, options))
+      .environments;
   }
 
   async create(input: CreatePlatformEnvironmentInput): Promise<PlatformEnvironment> {

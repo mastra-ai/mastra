@@ -14,6 +14,8 @@ import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
 import { PlatformMemory } from './memory/platform-memory';
 import type { PlatformMemoryOptions } from './memory/platform-memory';
+import { openObservability } from './observability/index';
+import type { GetObservabilityOptions, ObservabilityEndpoints, PlatformObservability } from './observability/index';
 import {
   MastraPlatformError,
   PlatformApi,
@@ -61,6 +63,12 @@ export interface MastraProjectOptions {
   /** Platform API URL. Falls back to `MASTRA_PLATFORM_API_URL`, then `https://platform.mastra.ai`. */
   apiUrl?: string;
   fetch?: typeof fetch;
+  /**
+   * Observability query endpoints by observability region (`us`, `eu`), used by `getObservability()`.
+   * Falls back to the JSON object in `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS`. Each must be an
+   * https URL (http only for localhost). Traces are never read from another region's endpoint.
+   */
+  observabilityEndpoints?: ObservabilityEndpoints;
 }
 
 /**
@@ -224,6 +232,28 @@ export class MastraProject {
   /** The project's Mastra Gateway: API keys, their spend, the models they can call, and usage. */
   get gateway(): PlatformGateway {
     return this.#services.gateway;
+  }
+
+  /**
+   * The project's traces, spans and logs. Resolves the region the project's spans are stored in
+   * (its production environment's, otherwise its oldest environment's) and queries that region's
+   * configured endpoint with the project's scope. `environmentId` only filters results; it never
+   * changes the region. Throws `PlatformObservabilitySetupError` when no endpoint is configured for
+   * the region or the region can't be determined.
+   */
+  getObservability(options: GetObservabilityOptions = {}): Promise<PlatformObservability> {
+    return openObservability(
+      {
+        api: this.#api,
+        environments: this.#services.environments,
+        projectId: this.projectId,
+        organizationId: this.#organizationId,
+        accessToken: this.#accessToken,
+        endpoints: this.#options.observabilityEndpoints,
+        fetch: this.#options.fetch,
+      },
+      options,
+    );
   }
 
   /** Provision and manage the project's hosted Memory instances. Use `getMemory()` to read and write one. */

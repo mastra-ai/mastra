@@ -88,6 +88,28 @@ try {
 
 `subscribeToThread()` always includes run-status events and accepts the client SDK's history and reconnection options. `unsubscribe()` detaches the observer without canceling the run. Use `abortThread({ resourceId, threadId, expectedRunId })` to explicitly stop a known run. `listSuspendedRuns({ resourceId, threadId })` recovers pending approvals, and `sendToolApproval({ resourceId, threadId, toolCallId, approved })` approves or declines a tool call.
 
+### Traces and logs
+
+`getObservability()` returns a read-only client for the project's traces, spans, and logs. Traces are stored in the project's region: its production environment's region, otherwise its oldest environment's, and the US for a project without environments. Map each region to its query service URL with `observabilityEndpoints` or the `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS` environment variable (a JSON object). The SDK doesn't guess hostnames or fall back to another region: a region without an endpoint throws `PlatformObservabilitySetupError` before any trace is requested.
+
+```ts
+import { MastraPlatform } from '@mastra/platform';
+
+const platform = new MastraPlatform({
+  observabilityEndpoints: { us: 'https://observability.example.com' },
+});
+const environments = await platform.environments.list();
+const staging = environments.find(environment => environment.name === 'staging');
+const observability = await platform.getObservability({ environmentId: staging?.id });
+
+const { items, hasMore } = await observability.listTraces({ status: 'error', perPage: 25 });
+const trace = await observability.getTrace(items[0]!.traceId);
+const span = await observability.getSpan(trace.traceId, trace.spans[0]!.spanId);
+const logs = await observability.listLogs({ traceId: trace.traceId });
+```
+
+Every request carries the project and organization scope. `environmentId` only filters results by that environment; it never changes which region is queried. Pass `allEnvironments: true` to `listTraces()` or `listLogs()` to include every environment and managed-agent runs with no environment, for example when looking up a run by `runId` or `threadId`. Endpoints must use HTTPS (plain HTTP is accepted only for loopback addresses), and redirects are rejected so credentials aren't sent elsewhere. Span inputs and outputs are application data and can contain sensitive values.
+
 ### Memory, knowledge, connected accounts, and sandboxes
 
 The same client reaches the project's other services with the same token.
