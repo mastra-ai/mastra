@@ -24,7 +24,8 @@ const agent = new Agent({
   name: 'web-agent',
   instructions: `You are a web automation assistant.
 Use browser_snapshot to see the page structure,
-then interact with elements using their refs (e.g., @e5).`,
+then interact with elements using their refs (e.g., @e5).
+Use browser_batch to run several steps in one call.`,
   model: 'openai/gpt-5.4',
   browser,
 });

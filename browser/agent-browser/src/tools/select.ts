@@ -15,7 +15,7 @@ export function createSelectTool(browser: AgentBrowser) {
       const threadId = agent?.threadId;
       browser.setCurrentThread(threadId);
       await browser.ensureReady();
-      return browser.select(input, threadId);
+      return browser.withSnapshot(await browser.select(input, threadId), threadId);
     },
   });
 }

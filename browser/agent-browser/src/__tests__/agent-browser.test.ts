@@ -23,6 +23,7 @@ const { mockPage, mockLocator, mockContext, mockManager } = vi.hoisted(() => {
     content: vi.fn().mockResolvedValue('<html></html>'),
     waitForTimeout: vi.fn(),
     waitForNavigation: vi.fn(),
+    waitForLoadState: vi.fn().mockResolvedValue(undefined),
     keyboard: {
       press: vi.fn(),
       type: vi.fn(),
@@ -235,8 +236,7 @@ describe('AgentBrowser', () => {
     it('returns provider tools without recording tools by default', () => {
       const tools = browser.getTools();
 
-      expect(Object.keys(tools)).toHaveLength(16);
-      expect(tools[BROWSER_TOOLS.GOTO]).toBeDefined();
+      expect(Object.keys(tools).sort()).toEqual(Object.values(BROWSER_TOOLS).sort());
       expect(tools.browser_record).toBeUndefined();
       expect(tools.browser_record_caption).toBeUndefined();
     });
@@ -248,7 +248,9 @@ describe('AgentBrowser', () => {
       expect(tools[BROWSER_TOOLS.GOTO]).toBeDefined();
       expect(tools.browser_record).toBeDefined();
       expect(tools.browser_record_caption).toBeDefined();
-      expect(Object.keys(tools)).toHaveLength(18);
+      expect(Object.keys(tools).sort()).toEqual(
+        [...Object.values(BROWSER_TOOLS), 'browser_record', 'browser_record_caption'].sort(),
+      );
     });
   });
 
@@ -776,6 +778,207 @@ describe('AgentBrowser', () => {
     it('launches browser only once for concurrent ensureReady calls', async () => {
       await Promise.all([browser.ensureReady(), browser.ensureReady()]);
       expect(mockManager.launch).toHaveBeenCalledOnce();
+    });
+  });
+
+  // Earlier tests leave failing click/press implementations on the shared mocks.
+  const resetActionMocks = () => {
+    mockLocator.click.mockReset();
+    mockPage.keyboard.press.mockReset();
+    mockManager.getLocatorFromRef.mockReturnValue(mockLocator);
+  };
+
+  describe('snapshot after action', () => {
+    const runTool = async (name: string, input: Record<string, unknown>, target: AgentBrowser = browser) => {
+      const tool = target.getTools()[name]!;
+      return (await tool.execute!(input as never, { agent: {} } as never)) as Record<string, unknown>;
+    };
+
+    beforeEach(async () => {
+      resetActionMocks();
+      await browser.ensureReady();
+      await browser.snapshot({});
+      mockManager.getSnapshot.mockClear();
+    });
+
+    it('returns a fresh snapshot in the result of an action tool', async () => {
+      const result = await runTool(BROWSER_TOOLS.CLICK, { ref: '@e1' });
+
+      expect(result.success).toBe(true);
+      expect(result.snapshot).toContain('@e1');
+      expect(result.elementCount).toBe(1);
+      expect(result.title).toBe('Example');
+      expect(result.hint).toContain('no need to call browser_snapshot');
+      expect(mockManager.getSnapshot).toHaveBeenCalledWith(expect.objectContaining({ interactive: true }));
+    });
+
+    it('adds a snapshot to goto, type and press results too', async () => {
+      for (const [name, input] of [
+        [BROWSER_TOOLS.GOTO, { url: 'https://example.com/next' }],
+        [BROWSER_TOOLS.TYPE, { ref: '@e1', text: 'hello' }],
+        [BROWSER_TOOLS.PRESS, { key: 'Enter' }],
+      ] as const) {
+        const result = await runTool(name, input);
+        expect(result.snapshot, name).toContain('@e1');
+      }
+    });
+
+    it('leaves a failed action unchanged', async () => {
+      mockManager.getLocatorFromRef.mockReturnValueOnce(null);
+
+      const result = await runTool(BROWSER_TOOLS.CLICK, { ref: '@missing' });
+
+      expect(result.success).toBe(false);
+      expect(result.snapshot).toBeUndefined();
+      expect(mockManager.getSnapshot).not.toHaveBeenCalled();
+    });
+
+    it('keeps the previous behavior when snapshotAfterAction is false', async () => {
+      const plain = new AgentBrowser({ scope: 'shared', snapshotAfterAction: false });
+      await plain.ensureReady();
+
+      const result = await runTool(BROWSER_TOOLS.CLICK, { ref: '@e1' }, plain);
+
+      expect(result.success).toBe(true);
+      expect(result.snapshot).toBeUndefined();
+      expect(result.hint).toContain('Take a new snapshot');
+      await plain.close();
+    });
+  });
+
+  describe('timeouts', () => {
+    beforeEach(async () => {
+      resetActionMocks();
+      await browser.ensureReady();
+      await browser.snapshot({});
+    });
+
+    it('uses a short default timeout for element actions', async () => {
+      await browser.click({ ref: '@e1' });
+
+      expect(mockLocator.click).toHaveBeenCalledWith(expect.objectContaining({ timeout: 5000 }));
+    });
+
+    it('keeps a longer default timeout for navigation', async () => {
+      await browser.goto({ url: 'https://example.com' });
+      await browser.click({ ref: '@e1', waitUntil: 'load' });
+
+      expect(mockPage.goto).toHaveBeenCalledWith('https://example.com', expect.objectContaining({ timeout: 30000 }));
+      expect(mockPage.waitForNavigation).toHaveBeenCalledWith(expect.objectContaining({ timeout: 30000 }));
+    });
+
+    it('applies the timeout and navigationTimeout config options', async () => {
+      const custom = new AgentBrowser({ scope: 'shared', timeout: 2000, navigationTimeout: 9000 });
+      await custom.ensureReady();
+      await custom.snapshot({});
+
+      await custom.click({ ref: '@e1' });
+      await custom.goto({ url: 'https://example.com' });
+
+      expect(mockLocator.click).toHaveBeenCalledWith(expect.objectContaining({ timeout: 2000 }));
+      expect(mockPage.goto).toHaveBeenCalledWith('https://example.com', expect.objectContaining({ timeout: 9000 }));
+      await custom.close();
+    });
+  });
+
+  describe('batch', () => {
+    beforeEach(async () => {
+      resetActionMocks();
+      await browser.ensureReady();
+      await browser.snapshot({});
+      mockManager.getSnapshot.mockClear();
+    });
+
+    it('runs every step in order and returns one snapshot', async () => {
+      const result = await browser.batch({
+        steps: [
+          { action: 'type', ref: '@e1', text: 'Ada' },
+          { action: 'type', ref: '@e2', text: 'ada@example.com' },
+          { action: 'click', ref: '@e1' },
+        ],
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.completed).toBe(3);
+      expect(result.steps.map(s => s.action)).toEqual(['type', 'type', 'click']);
+      expect(mockLocator.fill.mock.calls.map(c => c[0])).toEqual(['Ada', 'ada@example.com']);
+      expect(mockLocator.click).toHaveBeenCalledTimes(1);
+      expect(mockManager.getSnapshot).toHaveBeenCalledTimes(1);
+      expect(result.snapshot).toContain('@e1');
+      expect(result.stopped).toBeUndefined();
+    });
+
+    it('stops at the first failed step', async () => {
+      mockManager.getLocatorFromRef.mockImplementation((ref: string) => (ref === '@gone' ? null : mockLocator));
+
+      const result = await browser.batch({
+        steps: [
+          { action: 'type', ref: '@e1', text: 'Ada' },
+          { action: 'click', ref: '@gone' },
+          { action: 'click', ref: '@e1' },
+        ],
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.completed).toBe(1);
+      expect(result.stopped).toMatchObject({ reason: 'error', atStep: 1 });
+      expect(result.steps[1]).toMatchObject({ success: false, error: expect.stringContaining('@gone') });
+      expect(mockLocator.click).not.toHaveBeenCalled();
+      expect(result.snapshot).toContain('@e1');
+    });
+
+    it('rejects a step whose inputs do not fit its action', async () => {
+      const result = await browser.batch({ steps: [{ action: 'type', ref: '@e1' }] });
+
+      expect(result.success).toBe(false);
+      expect(result.stopped).toMatchObject({ reason: 'error', atStep: 0 });
+      expect(result.stopped?.message).toContain('Invalid type step');
+      expect(mockLocator.fill).not.toHaveBeenCalled();
+    });
+
+    it('skips later ref steps once a step moves to a new page', async () => {
+      mockLocator.click.mockImplementationOnce(async () => {
+        mockPage.url.mockReturnValue('https://example.com/checkout');
+      });
+
+      const result = await browser.batch({
+        steps: [
+          { action: 'click', ref: '@e1' },
+          { action: 'type', ref: '@e2', text: 'stale' },
+        ],
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.completed).toBe(1);
+      expect(result.stopped).toMatchObject({ reason: 'navigated', atStep: 0 });
+      expect(mockLocator.fill).not.toHaveBeenCalled();
+      expect(result.url).toBe('https://example.com/checkout');
+    });
+
+    it('keeps going after navigation when later steps use no refs', async () => {
+      const result = await browser.batch({
+        steps: [
+          { action: 'goto', url: 'https://example.com/search' },
+          { action: 'press', key: 'Tab' },
+        ],
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.completed).toBe(2);
+      expect(mockPage.keyboard.press).toHaveBeenCalledWith('Tab');
+    });
+
+    it('is exposed as the browser_batch tool', async () => {
+      const tool = browser.getTools()[BROWSER_TOOLS.BATCH]!;
+      const result = (await tool.execute!(
+        { steps: [{ action: 'press', key: 'Enter' }] } as never,
+        {
+          agent: {},
+        } as never,
+      )) as { success: boolean; completed: number };
+
+      expect(result.success).toBe(true);
+      expect(result.completed).toBe(1);
     });
   });
 });

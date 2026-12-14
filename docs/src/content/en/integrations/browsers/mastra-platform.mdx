@@ -52,7 +52,8 @@ export const webAgent = new Agent({
 When interacting with pages:
 1. Use browser_snapshot to get the current page state and element refs
 2. Use the refs (like @e1, @e2) to target elements for clicks and typing
-3. After actions, take another snapshot to verify the result`,
+3. Each action returns a fresh snapshot, so use its refs for the next step
+4. When you can plan several steps ahead, such as filling a form, run them together with browser_batch`,
 })
 ```
 

@@ -14,7 +14,7 @@ export function createTypeTool(browser: AgentBrowser) {
       const threadId = agent?.threadId;
       browser.setCurrentThread(threadId);
       await browser.ensureReady();
-      return browser.type(input, threadId);
+      return browser.withSnapshot(await browser.type(input, threadId), threadId);
     },
   });
 }

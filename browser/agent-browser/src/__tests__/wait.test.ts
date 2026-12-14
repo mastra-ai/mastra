@@ -11,6 +11,7 @@ const { mockPage, mockLocator, mockManager } = vi.hoisted(() => {
   const mockPage = {
     url: vi.fn().mockReturnValue('https://example.com'),
     waitForTimeout: vi.fn(),
+    waitForLoadState: vi.fn().mockResolvedValue(undefined),
   };
 
   const mockManager = {
@@ -111,11 +112,32 @@ describe('browser_wait', () => {
       expect(result.success).toBe(true);
     });
 
-    it('uses default timeout when none specified', async () => {
+    it('caps a long pause', async () => {
+      const result = await browser.wait({ timeout: 30000 });
+
+      expect(mockPage.waitForTimeout).toHaveBeenCalledWith(10000);
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.hint).toContain('capped');
+    });
+  });
+
+  describe('wait for page load', () => {
+    it('waits for the page to load instead of sleeping when given no ref or timeout', async () => {
       const result = await browser.wait({});
 
-      expect(mockPage.waitForTimeout).toHaveBeenCalledWith(30000); // default timeout
+      expect(mockPage.waitForTimeout).not.toHaveBeenCalled();
+      expect(mockPage.waitForLoadState).toHaveBeenCalledWith('load', { timeout: 5000 });
       expect(result.success).toBe(true);
+      if (result.success) expect(result.hint).toContain('has loaded');
+    });
+
+    it('returns after the load cap when the page is still loading', async () => {
+      mockPage.waitForLoadState.mockRejectedValueOnce(new Error('Timeout 5000ms exceeded'));
+
+      const result = await browser.wait({});
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.hint).toContain('still loading');
     });
   });
 

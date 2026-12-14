@@ -16,7 +16,7 @@ export function createGotoTool(browser: AgentBrowser) {
       const threadId = agent?.threadId;
       browser.setCurrentThread(threadId);
       await browser.ensureReady();
-      return browser.goto(input, threadId);
+      return browser.withSnapshot(await browser.goto(input, threadId), threadId);
     },
   });
 }

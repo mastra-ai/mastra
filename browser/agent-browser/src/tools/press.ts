@@ -15,7 +15,7 @@ export function createPressTool(browser: AgentBrowser) {
       const threadId = agent?.threadId;
       browser.setCurrentThread(threadId);
       await browser.ensureReady();
-      return browser.press(input, threadId);
+      return browser.withSnapshot(await browser.press(input, threadId), threadId);
     },
   });
 }
