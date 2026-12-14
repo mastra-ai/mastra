@@ -7,7 +7,7 @@ import { Mastra } from '../../mastra';
 import { InMemoryStore } from '../../storage';
 import { WORKFLOW_RUN_LEASE_TTL_MS } from '../run-ownership';
 import { isUndispatched } from './helpers';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 /**
  * A broker can store a `workflow.start` and still reject its publish (a lost reply), and can deliver it twice. The

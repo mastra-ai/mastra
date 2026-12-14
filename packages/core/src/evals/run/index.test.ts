@@ -12,8 +12,8 @@ import { createTool } from '../../tools';
 import { createWorkflow, createStep } from '../../workflows';
 import { createScorer } from '../base';
 import type { MastraScorer } from '../base';
-import type { AgentScorerConfig } from '.';
-import { runEvals } from '.';
+import type { AgentScorerConfig } from './index';
+import { runEvals } from './index';
 
 const createMockScorer = (name: string, score: number = 0.8): MastraScorer => {
   const scorer = createScorer({

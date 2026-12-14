@@ -34,7 +34,7 @@ const { mastra, controller } = await mountRestrictedAgentControllerOnMastra({
     rootPath: project.workspacePath,
     gitBranch: project.branch,
   },
-  model: openai('__AI_SDK_OPENAI_MODEL_BASE__'),
+  model: openai('__AI_SDK_OPENAI_MODEL__'),
   instructions: 'Work only through the tools and workspace provided by this server.',
   modes: [
     {

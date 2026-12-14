@@ -20,8 +20,8 @@ import type { Event } from '../../../events/types';
 import { Mastra } from '../../../mastra';
 import type { MastraStorage } from '../../../storage';
 import { createTool } from '../../../tools';
-import type { WorkflowOptions } from '../..';
-import { createStep, createWorkflow as createEventedWorkflow } from '..';
+import type { WorkflowOptions } from '../../index';
+import { createStep, createWorkflow as createEventedWorkflow } from '../index';
 import { drainHandlers, redeliverAndDrain, settleDeliveries } from './redelivery-contract';
 import { RedeliveryDriver } from './redelivery-driver';
 

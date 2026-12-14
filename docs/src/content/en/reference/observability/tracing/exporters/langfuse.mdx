@@ -202,7 +202,7 @@ const agent = new Agent({
   id: 'support-agent',
   name: 'support-agent',
   instructions: prompt.compile(),
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   defaultGenerateOptions: {
     tracingOptions: buildTracingOptions(
       withLangfusePrompt({ name: prompt.name, version: prompt.version }),
@@ -223,3 +223,19 @@ withLangfusePrompt({ name: 'my-prompt', version: 1 })
 ```
 
 The prompt metadata is passed through as span attributes and Langfuse links the generation to the corresponding prompt.
+
+## Skill tracing
+
+Report the skills a model call could use to [Langfuse Skill Management](https://langfuse.com/docs/skill-management/tracing) with a `skills` array under `metadata.langfuse`:
+
+```typescript
+const tracingOptions = {
+  metadata: {
+    langfuse: {
+      skills: [{ name: 'refund-policy', version: 2 }],
+    },
+  },
+}
+```
+
+The exporter sends the array as a JSON string in the `langfuse.observation.skills_available` span attribute. Each skill needs a `name`, and `version` is optional. A `skills` value in any other shape is forwarded as trace metadata.

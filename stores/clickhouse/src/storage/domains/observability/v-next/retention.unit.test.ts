@@ -6,7 +6,7 @@ import {
   TABLE_SCORE_EVENTS,
   TABLE_SCORE_EVENTS_CURRENT,
 } from './ddl';
-import { applyClickHouseRetention } from '.';
+import { applyClickHouseRetention } from './index';
 
 describe('buildRetentionDDL', () => {
   it.each([

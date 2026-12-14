@@ -208,5 +208,6 @@ export const apiSchemaManifestResponseSchema = z.object({
   routes: z.array(apiSchemaManifestRouteSchema),
 });
 
+export type ApiSchemaManifestResponse = z.infer<typeof apiSchemaManifestResponseSchema>;
 export type MastraPackage = z.infer<typeof mastraPackageSchema>;
 export type SystemPackagesResponse = z.infer<typeof systemPackagesResponseSchema>;
