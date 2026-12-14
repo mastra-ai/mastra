@@ -1,5 +1,12 @@
 # @mastra/editor
 
+## 0.18.2-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`3e12f06`](https://github.com/mastra-ai/mastra/commit/3e12f06f8eae76d38a72972130b944145b590c3a)]:
+  - @mastra/memory@1.45.0-alpha.5
+
 ## 0.18.2-alpha.4
 
 ### Patch Changes
