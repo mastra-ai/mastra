@@ -2,8 +2,8 @@ import { StdinBuffer } from '@earendil-works/pi-tui';
 import type { Terminal } from '@earendil-works/pi-tui';
 import xterm from '@xterm/headless';
 import chalk from 'chalk';
-import { startPlatformTui } from './index.js';
-import type { PlatformTuiOptions } from './index.js';
+import { startWorkstation } from './index.js';
+import type { WorkstationOptions } from './index.js';
 
 // Tests aren't a TTY; the real renderer still emits truecolor so the screen keeps its colors.
 chalk.level = 3;
@@ -32,7 +32,7 @@ const hex = (value: number) => `#${value.toString(16).padStart(6, '0')}`;
  * Runs the real app through pi-tui's differential renderer into a headless xterm, feeding keys through
  * the same StdinBuffer splitting `ProcessTerminal` uses. What tests read is what a terminal shows.
  */
-export function renderApp(options: PlatformTuiOptions, size = { columns: 100, rows: 40 }): TestApp {
+export function renderApp(options: WorkstationOptions, size = { columns: 100, rows: 40 }): TestApp {
   const screen = new xterm.Terminal({ cols: size.columns, rows: size.rows, scrollback: 0, allowProposedApi: true });
   let onInput: ((data: string) => void) | undefined;
   let onResize: (() => void) | undefined;
@@ -97,7 +97,7 @@ export function renderApp(options: PlatformTuiOptions, size = { columns: 100, ro
       .map(line => line.trimEnd())
       .join('\n');
 
-  const { done, stop, tui } = startPlatformTui(options, terminal);
+  const { done, stop, tui } = startWorkstation(options, terminal);
   // Input is handled synchronously; paint its result right away, as a terminal would see it next.
   const renderNow = () => (tui as unknown as { doRender(): void }).doRender();
 

@@ -59,7 +59,7 @@
     "@mastra/deployer": "workspace:^",
     "@mastra/loggers": "workspace:^",
     "@mastra/platform": "workspace:^",
-    "@mastra/platform-tui": "workspace:^",
+    "@mastra/workstation": "workspace:^",
     "archiver": "^8.0.0",
     "commander": "^14.0.3",
     "dotenv": "^17.4.2",

@@ -15,7 +15,7 @@ import type { ThemeName } from './theme.js';
 
 export type { ThemeName } from './theme.js';
 
-export interface PlatformTuiOptions {
+export interface WorkstationOptions {
   platform: MastraPlatform;
   resourceId: string;
   projectId?: string;
@@ -24,7 +24,7 @@ export interface PlatformTuiOptions {
 }
 
 /** What the app needs from its terminal: its height, a repaint and a way to finish. */
-export interface PlatformAppHost {
+export interface WorkstationHost {
   rows(): number;
   requestRender(): void;
   exit(): void;
@@ -36,7 +36,7 @@ const minimum = { columns: 70, rows: 18 };
  * The whole workspace as one pi-tui component. It owns every key: global shortcuts first, then the
  * current screen. Each render fills the terminal exactly, so nothing scrolls.
  */
-export class PlatformApp implements Component {
+export class Workstation implements Component {
   #themeName: ThemeName;
   #project?: { id: string; name: string; handle: MastraProject };
   #view: View;
@@ -48,8 +48,8 @@ export class PlatformApp implements Component {
   #tooSmall = false;
 
   constructor(
-    private readonly options: PlatformTuiOptions,
-    private readonly host: PlatformAppHost,
+    private readonly options: WorkstationOptions,
+    private readonly host: WorkstationHost,
   ) {
     this.#themeName = options.theme ?? 'dark';
     applyThemeMode(this.#themeName);
@@ -173,9 +173,9 @@ export class PlatformApp implements Component {
   }
 }
 
-/** Runs the workspace on `terminal` until the user quits. Exposed for tests; use `launchPlatformTui`. */
-export function startPlatformTui(
-  options: PlatformTuiOptions,
+/** Runs the workspace on `terminal` until the user quits. Exposed for tests; use `launchWorkstation`. */
+export function startWorkstation(
+  options: WorkstationOptions,
   terminal: Terminal,
 ): { done: Promise<void>; stop: () => void; tui: TUI } {
   const tui = new TUI(terminal);
@@ -189,7 +189,7 @@ export function startPlatformTui(
     tui.stop();
     finish();
   };
-  const app = new PlatformApp(options, {
+  const app = new Workstation(options, {
     rows: () => terminal.rows,
     requestRender: () => tui.requestRender(),
     exit: stop,
@@ -200,13 +200,13 @@ export function startPlatformTui(
   return { done, stop, tui };
 }
 
-export async function launchPlatformTui(options: PlatformTuiOptions): Promise<void> {
+export async function launchWorkstation(options: WorkstationOptions): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     throw new Error('Mastra Workstation needs an interactive terminal.');
   const terminal = new ProcessTerminal();
   process.stdout.write('\x1b[?1049h');
   try {
-    await startPlatformTui(options, terminal).done;
+    await startWorkstation(options, terminal).done;
   } finally {
     process.stdout.write('\x1b[?1049l');
   }

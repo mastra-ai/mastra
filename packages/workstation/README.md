@@ -1,4 +1,4 @@
-# @mastra/platform-tui
+# @mastra/workstation
 
 Mastra Workstation: a full-screen terminal workspace for Mastra Platform projects, rendered with pi-tui and styled like Mastra Code. Launch it with `mastra workstation`. All remote operations use `@mastra/platform`; the UI has no direct HTTP client. Billing is excluded.
 
@@ -7,7 +7,7 @@ Mastra Workstation: a full-screen terminal workspace for Mastra Platform project
 From this repository's root, in an interactive terminal:
 
 ```sh
-pnpm --filter @mastra/platform-tui dev:demo
+pnpm --filter @mastra/workstation dev:demo
 ```
 
 The demo needs no credentials or paid model. It starts a loopback HTTP server with real Mastra agents, in-memory storage, background execution, and thread subscriptions. Project discovery and model responses are fixtures. Select **Local project**, then **Support** to chat or **Publisher** to exercise tool approvals. Demo data disappears on exit; exiting also shuts down its local server.
@@ -18,7 +18,7 @@ To use an actual Platform account through the CLI, run `mastra auth login`, then
 export MASTRA_PLATFORM_ACCESS_TOKEN='<signed-user-session-token>'
 export MASTRA_RESOURCE_ID='<signed-in-user-id>'
 export MASTRA_PROJECT_ID='<project-id>'
-pnpm --filter @mastra/platform-tui dev
+pnpm --filter @mastra/workstation dev
 ```
 
 Use `MASTRA_PLATFORM_API_URL` for a local Platform API. The dev launcher reads environment credentials; `mastra workstation` also supports saved CLI credentials. A project token alone cannot subscribe to live threads. Authorization remains server-side.
@@ -67,7 +67,7 @@ Below 100 columns the rail collapses to section numbers. Below 70×18 the worksp
 
 ## Theme
 
-The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in dark mode and an accessible green on white in light mode. Pass `theme: 'light'` to `launchPlatformTui()` or `PlatformApp` to start in light mode, and switch at any time with Ctrl+K → **Switch to light/dark theme** or `/theme` in the project list.
+The workspace uses Mastra Code's palette: a mint accent on neutral surfaces in dark mode and an accessible green on white in light mode. Pass `theme: 'light'` to `launchWorkstation()` or `Workstation` to start in light mode, and switch at any time with Ctrl+K → **Switch to light/dark theme** or `/theme` in the project list.
 
 ## Controls
 
@@ -92,10 +92,10 @@ Live Platform runs continue when you switch sections, threads or exit. `/stop` e
 ## Verify
 
 ```sh
-pnpm --filter @mastra/platform-tui test
-pnpm --filter @mastra/platform-tui typecheck
-pnpm --filter @mastra/platform-tui lint
-pnpm --filter @mastra/platform-tui build
+pnpm --filter @mastra/workstation test
+pnpm --filter @mastra/workstation typecheck
+pnpm --filter @mastra/workstation lint
+pnpm --filter @mastra/workstation build
 ```
 
 Tests drive the real app through pi-tui's renderer into a headless terminal (`@xterm/headless`), using the SDK against a real HTTP server, covering infrastructure (every category, environment scope, paging, isolated and stale failures, polling only while visible, late answers after a switch, bounded file previews, redaction and terminal escapes, and no writes or credential reads), Knowledge (page tree and notes with provenance, search, importer runs, changes and diffs, paging, polling cleanup and late answers), Memory (threads and messages a page at a time, end-user filtering, hidden reasoning, following a conversation into its thread, observational memory, denied and stale reads), datasets and experiments, traces (span tree, payloads, filters, paging, logs, regional routing, denied and unconfigured reads, and following a conversation into its trace), persisted chat, section navigation and focus, drafts, environment scope, resizing, navigation during background execution, recovering and approving or declining pending tools, and the Mastra Code thread rendering of messages, tool results and tool failures, live and restored from storage.

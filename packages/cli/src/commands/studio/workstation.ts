@@ -11,11 +11,11 @@ export async function workstationAction(options: { project?: string; resourceId?
     throw new Error(
       'Pass --resource-id with the signed-in user ID, or run mastra auth login. Thread subscriptions require a user session.',
     );
-  const [{ MastraPlatform }, { launchPlatformTui }] = await Promise.all([
+  const [{ MastraPlatform }, { launchWorkstation }] = await Promise.all([
     import('@mastra/platform'),
-    import('@mastra/platform-tui'),
+    import('@mastra/workstation'),
   ]);
-  await launchPlatformTui({
+  await launchWorkstation({
     platform: new MastraPlatform({
       accessToken,
       organizationId: (await getCurrentOrgId()) ?? undefined,

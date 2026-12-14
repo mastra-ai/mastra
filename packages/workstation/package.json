@@ -1,5 +1,5 @@
 {
-  "name": "@mastra/platform-tui",
+  "name": "@mastra/workstation",
   "version": "0.1.0",
   "description": "Mastra Workstation: a full-screen terminal workspace for Mastra Platform projects",
   "license": "Apache-2.0",
