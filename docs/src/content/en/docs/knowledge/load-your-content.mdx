@@ -45,7 +45,7 @@ export const knowledge = new Knowledge({
 
 ## Write the pages
 
-An importer can send page facts with `ctx.items.upsert()`. For example, pass `schema: "support/tickets"`, `type: "issue"` and `properties: { count: 1 }` when the `support` importer declares a `tickets` schema with that type. Knowledge validates the properties on each import, including updates that keep the same body.
+An importer can send page facts with `ctx.items.upsert()`. For example, pass `schema: "support/tickets"`, `type: "issue"` and `properties: { count: 1 }` when the `support` importer declares a `tickets` schema with that type. Within that importer, `schema: "tickets"` resolves to `support/tickets` even if the host declares its own `tickets` schema. Knowledge validates the properties on each import, including updates that keep the same body.
 
 Write each document to a path in that scope. A path such as `guides/install` becomes the page `docs:acme#guides/install`, and missing pages along the path are created:
 

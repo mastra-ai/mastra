@@ -1596,7 +1596,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#tx(async tx => {
       const page = await this.#requireLivePage(tx, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
-      checkPageRecordPlacement(input.record, undefined, page);
+      const parentId = page.parentId;
+      checkPageRecordPlacement(input.record, parentId ? await this.#requireLivePage(tx, parentId) : undefined, page);
       const now = new Date();
       const sets = [`"version" = "version" + 1`, `"updatedAt" = $2`, `"updatedBy" = $3::jsonb`];
       const params = new Params();
@@ -2232,8 +2233,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
       // rides on the activity insert's statement, so a batch that places nothing pays none for it.
       // It must stay a statement after the parent lock: its own snapshot is what sees a sequence
       // committed while the lock was awaited.
-      const placements = this.#pagesPlaced ? knowledgePageWritePlacements(writes, formerParents) : [];
-      const sequences = placements.length ? await this.#pagesPlaced!.table(tx) : null;
+      const placements = knowledgePageWritePlacements(writes, formerParents);
+      const sequences = placements.length ? await this.#pagesPlaced?.table(tx) : null;
       const placedAt = events.length ? 8 : 1;
       const placedSql = placements.length
         ? `SELECT v."id" FROM unnest($${placedAt}::text[], $${placedAt + 1}::text[]) AS v("id", "from")

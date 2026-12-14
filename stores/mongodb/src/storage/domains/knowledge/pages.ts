@@ -1025,7 +1025,12 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return this.#tx(async session => {
       const page = await this.#requireLivePage(input.id, session);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
-      checkPageRecordPlacement(input.record, undefined, page);
+      const parentId = page.parentId;
+      checkPageRecordPlacement(
+        input.record,
+        parentId ? await this.#requireLivePage(parentId, session) : undefined,
+        page,
+      );
       const now = new Date();
       const set: Document = { updatedAt: now, updatedBy: input.provenance };
       const unset: Document = {};

@@ -65,6 +65,10 @@ describe('typed page round trips', () => {
     const result = await kb.movePage({ ...move, expected: b });
     expect(result).toMatchObject({ ...facts, id: b.id, position: move.position });
     await expect(kb.movePage({ ...move, expected: b })).rejects.toThrow();
+    const replacement = { scope, path: 'queue/a', name: 'queue/a', expected: a, properties: { count: 2 } };
+    await kb.upsertPage(replacement);
+    await expect(kb.upsertPage(replacement)).rejects.toThrow();
+    expect(await store.getPage({ id: a.id, read: 'all' })).toMatchObject({ properties: { count: 2 } });
     const { items } = await store.sequences!.listItems({ sequenceId: parent.id, read: 'all', limit: 10 });
     expect(items.map(i => i.pageId)).toEqual([b.id, a.id]);
     const feed = await create('feed');
@@ -72,15 +76,16 @@ describe('typed page round trips', () => {
     await expect(kb.movePage({ ...move, parent: 'feed', expected: result })).rejects.toThrow(/position sequence/);
   });
   it('validates importer facts before path creation and on repeat flushes', async () => {
-    let count = 1;
+    let count = 0;
     class Issues extends KnowledgeImporter({
       id: 'issues',
       label: 'Issues',
       propertySchemas: { tickets: definition },
     }) {
       async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
-        const item = { ...facts, schema: 'issues/tickets', body: '', title: 'Issue' };
+        const item = { ...facts, body: '', title: 'Issue' };
         await ctx.items.upsert({ ...item, sourceId: 'bad', path: ['missing', 'bad'], properties: {} });
+        if (!count) return;
         await ctx.items.upsert({ ...item, sourceId: 'good', path: ['good'], properties: { count } });
       }
     }
@@ -90,6 +95,10 @@ describe('typed page round trips', () => {
       importers: [new Issues({ id: 'items', target: scope + '#feed' })],
     });
     const store = await kb.getStorage();
+    expect((await kb.importers!.run('items')).refused).toMatchObject([{ sourceId: 'bad', reason: 'invalid' }]);
+    const [root] = await store.getScopesByAddress([scope]);
+    expect(await store.getPageByPath({ scopeId: root!.id, path: ['feed'], read: 'all' })).toBeFalsy();
+    expect((await store.importers!.getBinding('items'))?.anchorPageId).toBeFalsy();
     for (count of [1, 2]) {
       const result = await kb.importers!.run('items');
       expect(result.refused).toMatchObject([{ sourceId: 'bad', reason: 'invalid' }]);
@@ -98,5 +107,63 @@ describe('typed page round trips', () => {
       expect(await get('missing')).toBeFalsy();
       expect(await get('good')).toMatchObject({ schema: 'issues/tickets', type: 'issue', properties: { count } });
     }
+  });
+  it('rejects unsupported saves and conflicting definitions before registration', async () => {
+    class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed', propertySchemas: { tickets: definition } }) {
+      async import() {
+        throw new Error('unexpected run');
+      }
+    }
+    const options = {
+      storage: new InMemoryStore(),
+      scopes: { 'org:$id': {} },
+      importers: [new Feed({ id: 'items', target: scope + '#feed' })],
+    };
+    expect(
+      () => new Knowledge({ ...options, propertySchemas: { 'feed/tickets': { ...definition, revision: 'other' } } }),
+    ).toThrow(/feed\/tickets/);
+    const kb = new Knowledge(options);
+    const store = await kb.getStorage();
+    Object.defineProperty(store, 'sequences', { value: undefined });
+    await expect(kb.importers!.run('items')).rejects.toThrow(/does not support importer schema persistence/);
+  });
+  it('refuses an untyped folder inside strict collections during an ordinary flush', async () => {
+    class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
+      async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+        await ctx.items.upsert({ sourceId: 'bad', path: ['strict', 'folder', 'bad'], body: '', title: 'Bad' });
+        await ctx.items.upsert({ sourceId: 'good', path: ['good'], body: '', title: 'Good' });
+      }
+    }
+    const kb = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { 'org:$id': {} },
+      importers: [new Feed({ id: 'items', target: scope + '#feed' })],
+    });
+    const { page } = await kb.upsertPage({ scope, path: 'feed/strict', name: 'Strict', requireStrictPages: true });
+    const result = await kb.importers!.run('items');
+    expect(result.refused).toMatchObject([{ sourceId: 'bad', reason: 'invalid' }]);
+    const store = await kb.getStorage();
+    expect(await store.getPageByPath({ scopeId: page.scopeId, path: ['feed', 'good'], read: 'all' })).toBeTruthy();
+  });
+  it('refuses implicit folders under a strict target without losing a valid sibling', async () => {
+    class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed', propertySchemas: { tickets: definition } }) {
+      async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+        await ctx.items.upsert({ sourceId: 'bad', path: ['folder', 'bad'], body: '', title: 'Bad' });
+        await ctx.items.upsert({ ...facts, sourceId: 'good', path: ['good'], body: '', title: 'Good' });
+      }
+    }
+    const kb = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { 'org:$id': {} },
+      importers: [new Feed({ id: 'items', target: scope + '#feed' })],
+    });
+    await kb.upsertPage({ scope, path: 'feed', name: 'Feed', requireStrictPages: true });
+    const result = await kb.importers!.run('items');
+    expect(result.refused).toMatchObject([{ sourceId: 'bad', reason: 'invalid' }]);
+    const store = await kb.getStorage();
+    const [home] = await store.getScopesByAddress([scope]);
+    const get = (key: string) => store.getPageByPath({ scopeId: home!.id, path: ['feed', key], read: 'all' });
+    expect(await get('folder')).toBeFalsy();
+    expect(await get('good')).toMatchObject({ schema: 'feed/tickets' });
   });
 });

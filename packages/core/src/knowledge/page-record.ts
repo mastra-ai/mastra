@@ -25,7 +25,9 @@ export async function pageRecord(
   input: PageFactsInput,
   options: { current?: KnowledgePage; parent?: KnowledgePage; host?: boolean; expectedVersion?: number } = {},
 ): Promise<KnowledgePageFacts | undefined> {
-  const { current, parent } = options;
+  const { current } = options;
+  const parent =
+    options.parent ?? (current?.parentId ? await storage.getPage({ id: current.parentId, read: 'all' }) : null);
   if (
     input.requireStrictPages !== undefined &&
     (!options.host || current || typeof input.requireStrictPages !== 'boolean')

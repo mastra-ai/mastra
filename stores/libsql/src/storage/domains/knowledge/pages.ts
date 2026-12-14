@@ -1302,7 +1302,12 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
-      checkPageRecordPlacement(input.record, undefined, toPage(row));
+      const parentId = toPage(row).parentId;
+      checkPageRecordPlacement(
+        input.record,
+        parentId ? toPage(await this.#livePage(tx, parentId)) : undefined,
+        toPage(row),
+      );
       const now = new Date().toISOString();
       const name = input.name ?? String(row.name);
       const description = input.description === undefined ? (row.description ?? null) : input.description || null;

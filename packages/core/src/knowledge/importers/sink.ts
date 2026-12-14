@@ -517,6 +517,45 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     result.refused.push({ sourceId, reason: 'invalid' });
     return false;
   });
+  const validateRecord = async (
+    item: Exclude<KnowledgeImporterPageOp, { op: 'remove' }>['item'],
+    current?: KnowledgePage,
+    parent?: KnowledgePage,
+  ) => {
+    if (!hasPageFacts(item) && !(current && hasPageFacts(current)) && !parent?.requireStrictPages) return;
+    if (storage !== input.storage) throw new KnowledgeImportBatchUnsupportedError('structured page');
+    try {
+      return await pageRecord(storage, input.schemas, item, { current, parent, expectedVersion: current?.version });
+    } catch (error) {
+      if (!(
+        error instanceof PageRecordInvalidError ||
+        error instanceof KnowledgeSequenceItemInvalidError ||
+        error instanceof KnowledgeSequenceSchemaInvalidError ||
+        error instanceof KnowledgeSchemaRequiredError
+      ))
+        throw error;
+      throw new KnowledgeImportRefusalError('invalid');
+    }
+  };
+  // A first flush must not create its target just to refuse every record.
+  if (!binding.anchorPageId) {
+    const accepted: KnowledgeImporterPageOp[] = [];
+    for (const op of ops) {
+      if (op.op !== 'remove' && hasPageFacts(op.item)) {
+        const node = await importers.getNode(binding.id, op.item.sourceId);
+        const page = node ? await storage.getPage({ id: node.pageId, read: 'all' }) : null;
+        try {
+          await validateRecord(op.item, page ?? undefined);
+        } catch (error) {
+          if (!(error instanceof KnowledgeImportRefusalError)) throw error;
+          result.refused.push({ sourceId: op.item.sourceId, reason: 'invalid' });
+          continue;
+        }
+      }
+      accepted.push(op);
+    }
+    ops = accepted;
+  }
   // An empty flush only settles: linking pages waiting for their links, then, once the anchor
   // exists, pages waiting to move under a parent.
   if (ops.length === 0 && !input.settle) return result;
@@ -634,6 +673,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         // Containers along the way are ordinary pages; only the last key is the binding's own.
         for (let depth = locked.length + 1; depth <= target.path.length; depth++) {
           const key = target.path[depth - 1]!;
+          if (parent.requireStrictPages) throw new KnowledgeImportRefusalError('invalid');
           parent = await tx.createPage({ parentId: parent.id, key, name: key, provenance });
           result.embeds.push({ kind: 'index', pageId: parent.id });
         }
@@ -793,6 +833,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         holderOf = page;
       },
       create: async (parent, key, segment, keys) => {
+        if (parent.requireStrictPages) throw new KnowledgeImportRefusalError('invalid');
         await readHolder();
         const sourceId = KNOWLEDGE_IMPORT_PATH_STUB_PREFIX + keys.slice(anchor!.keys.length).join('/');
         const page = await storage.createPage({ parentId: parent.id, key, name: segment, body: '', provenance });
@@ -1115,22 +1156,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     // Where it goes: its parent's page, else its holding item's page, else the anchor. Placed
     // anywhere but under its parent, it waits for a settle slice to move it there.
     const original = existing ? (await owned(existing.pageId, item.sourceId)).page : undefined;
-    const validate = async (current?: KnowledgePage, parent?: KnowledgePage) => {
-      if (!hasPageFacts(item) && !(current && hasPageFacts(current)) && !parent?.requireStrictPages) return;
-      if (storage !== input.storage) throw new KnowledgeImportBatchUnsupportedError('structured page');
-      try {
-        return await pageRecord(storage, input.schemas, item, { current, parent, expectedVersion: current?.version });
-      } catch (error) {
-        if (!(
-          error instanceof PageRecordInvalidError ||
-          error instanceof KnowledgeSequenceItemInvalidError ||
-          error instanceof KnowledgeSequenceSchemaInvalidError ||
-          error instanceof KnowledgeSchemaRequiredError
-        ))
-          throw error;
-        throw new KnowledgeImportRefusalError('invalid');
-      }
-    };
+    const validate = (current?: KnowledgePage, parent?: KnowledgePage) => validateRecord(item, current, parent);
     if (item.path) await validate(original);
     const parentRecord = await nodeOf(item.parent);
     const parentState = parentRecord ? await stateOf(parentRecord) : null;
