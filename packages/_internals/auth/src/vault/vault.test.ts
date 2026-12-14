@@ -27,13 +27,14 @@ it('routes grants by source id in a shared session', async () => {
   }
 });
 
-function setup(sources: CredentialSource[] = []) {
+function setup(sources: CredentialSource[] = [], options: { maxBodyBytes?: number } = {}) {
   const upstream: Request[] = [];
   const audits: VaultAuditRecord[] = [];
   let status = 200;
   const vault = new Vault({
     signer,
     sources,
+    maxBodyBytes: options.maxBodyBytes,
     onAudit: r => audits.push(r),
     fetch: (async (url: URL, init: RequestInit) => {
       upstream.push(new Request(url, init));
@@ -239,5 +240,60 @@ describe('Vault', () => {
     expect(await vault.check({ token, request: { method: 'GET', url: new URL('https://api.x.com/') } })).toMatchObject({
       rejection: 'no_credential',
     });
+  });
+
+  it('returns 413 for a body over the cap before reading or forwarding it', async () => {
+    const { vault, upstream } = setup();
+    await vault.addGrant({
+      orgId: 'org1',
+      owner: session.user,
+      label: 'x',
+      hosts: ['api.x.com'],
+      credential: { type: 'static', header: 'authorization', value: 'Bearer static' },
+    });
+    const token = await vault.startSession(session);
+    const body = new ReadableStream({
+      pull(controller) {
+        controller.close();
+      },
+    });
+
+    const request = new Request('https://api.x.com/user', {
+      method: 'POST',
+      headers: { 'content-length': String(1024 * 1024 + 1) },
+      body,
+      duplex: 'half',
+    });
+    expect(request.headers.get('content-length')).toBe(String(1024 * 1024 + 1));
+
+    const res = await vault.fetch({ token, request });
+
+    expect(res.status).toBe(413);
+    expect(request.bodyUsed).toBe(false);
+    expect(upstream).toHaveLength(0);
+  });
+
+  it('returns 413 when a source-backed body exceeds the cap during the replay buffer', async () => {
+    const source: CredentialSource = {
+      id: 'oauth',
+      resolve: async () => ({ headers: { authorization: 'Bearer t1' } }),
+    };
+    const { vault, upstream } = setup([source], { maxBodyBytes: 4 });
+    await vault.addGrant({
+      orgId: 'org1',
+      owner: session.user,
+      label: 'x',
+      hosts: ['api.x.com'],
+      credential: { type: 'source', source: 'oauth' },
+    });
+    const token = await vault.startSession(session);
+
+    const res = await vault.fetch({
+      token,
+      request: new Request('https://api.x.com/user', { method: 'POST', body: 'hello' }),
+    });
+
+    expect(res.status).toBe(413);
+    expect(upstream).toHaveLength(0);
   });
 });

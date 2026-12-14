@@ -27,6 +27,46 @@ export const VAULT_TOKEN_HEADER = 'x-mastra-vault-token';
 const STRIPPED_REQUEST_HEADERS = ['authorization', 'cookie', 'proxy-authorization', VAULT_TOKEN_HEADER];
 /** Re-resolve cached credentials this long before they expire. */
 const REFRESH_MARGIN_MS = 60_000;
+/** Largest request body the proxy will buffer or forward. Larger bodies return HTTP 413. */
+export const DEFAULT_VAULT_MAX_BODY_BYTES = 1_048_576;
+
+function declaredBodyLength(request: Request): number | undefined {
+  const raw = request.headers.get('content-length');
+  if (raw == null || raw === '') return undefined;
+  if (!/^\d+$/.test(raw)) return Number.POSITIVE_INFINITY;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : Number.POSITIVE_INFINITY;
+}
+
+/** Read at most `maxBytes`. Throws before allocating when `Content-Length` already exceeds the cap. */
+async function readCappedBody(request: Request, maxBytes: number): Promise<ArrayBuffer> {
+  const declared = declaredBodyLength(request);
+  if (declared != null && declared > maxBytes) {
+    throw new Error('body_too_large');
+  }
+  const reader = request.body!.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      total += value.byteLength;
+      if (total > maxBytes) throw new Error('body_too_large');
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out.buffer;
+}
 
 export interface VaultOptions {
   /** Defaults to configured Mastra storage, or memory when standalone. */
@@ -41,6 +81,8 @@ export interface VaultOptions {
   allowInsecureHttp?: boolean;
   onAudit?: (record: VaultAuditRecord) => void;
   fetch?: typeof fetch;
+  /** Max request body accepted by `fetch`. Defaults to 1 MiB. Larger bodies return HTTP 413. */
+  maxBodyBytes?: number;
   /** Token payload field carrying the session id. Defaults to `sid`; set it to keep an existing issuer's tokens valid. */
   tokenClaim?: string;
 }
@@ -225,19 +267,50 @@ export class Vault extends MastraBase {
         ...extra,
       });
 
+    const maxBodyBytes = this.#opts.maxBodyBytes ?? DEFAULT_VAULT_MAX_BODY_BYTES;
+    // Read the header only. Touching `request.body` starts the stream.
+    const declaredLength = declaredBodyLength(request);
+    if (declaredLength != null && declaredLength > maxBodyBytes) {
+      await audit(413, {});
+      return Response.json({ error: 'Request body too large' }, { status: 413 });
+    }
+
     let decision = await this.check({ token, request: target });
     if (!decision.ok) {
       await audit(decision.status, { sessionId: decision.sessionId, rejection: decision.rejection });
       return Response.json({ error: `vault: ${decision.rejection}` }, { status: decision.status });
     }
 
-    // Buffer so a source-backed request can be replayed once after a 401.
-    const body = request.body ? await request.arrayBuffer() : undefined;
+    // Source grants may replay the body once after a 401. Everything else streams, so a static
+    // grant never buffers the request.
+    let body: ArrayBuffer | ReadableStream<Uint8Array> | undefined;
+    if (request.body) {
+      if (decision.grant.credential.type === 'source') {
+        try {
+          body = await readCappedBody(request, maxBodyBytes);
+        } catch (error) {
+          if (error instanceof Error && error.message === 'body_too_large') {
+            await audit(413, { sessionId: decision.session.sessionId, grantId: decision.grant.id });
+            return Response.json({ error: 'Request body too large' }, { status: 413 });
+          }
+          throw error;
+        }
+      } else {
+        body = request.body;
+      }
+    }
     const send = (headers: Record<string, string>) => {
       const out = new Headers(request.headers);
       for (const h of STRIPPED_REQUEST_HEADERS) out.delete(h);
       for (const [k, v] of Object.entries(headers)) out.set(k, v);
-      return this.#fetch(url, { method: request.method, headers: out, body, redirect: 'manual' });
+      const init: RequestInit & { duplex?: 'half' } = {
+        method: request.method,
+        headers: out,
+        body,
+        redirect: 'manual',
+      };
+      if (body instanceof ReadableStream) init.duplex = 'half';
+      return this.#fetch(url, init);
     };
 
     const forward = async (approved: Extract<VaultDecision, { ok: true }>) => {

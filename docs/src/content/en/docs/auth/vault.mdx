@@ -34,6 +34,8 @@ Keep the destination fixed and return only the fields the agent needs. A host gr
 
 Set `MASTRA_VAULT_KEY` to a stable, random secret of at least 32 bytes before starting your server. Keep it outside the database. Without a stable key, ephemeral signing keys invalidate session tokens on restart.
 
+Set `MASTRA_VAULT_ENCRYPTION_KEY` to a different secret of at least 32 characters. Persistent stores use that key to encrypt static secrets before writing them. Inserting a static grant throws if the key is missing.
+
 ```ts
 import { Mastra } from '@mastra/core/mastra'
 import { Vault } from '@mastra/core/vault/ee'
@@ -47,7 +49,7 @@ const mastra = new Mastra({
 })
 ```
 
-Mastra uses the configured storage's Vault domain unless you supply a Vault store. LibSQL, PostgreSQL, and MongoDB support persistent grants and sessions. The storage-backed store encrypts static secrets before writing them. Without storage, grants live in memory.
+Mastra uses the configured storage's Vault domain unless you supply a Vault store. LibSQL, PostgreSQL, and MongoDB support persistent grants and sessions. The storage-backed store encrypts static secrets with `MASTRA_VAULT_ENCRYPTION_KEY` before writing them. Without storage, grants live in memory. Set that key before the static grant below, or the insert throws.
 
 Create a grant once in trusted server code, not on every tool call:
 
@@ -235,4 +237,4 @@ const { grants } = await client.vault.grants.list()
 await client.vault.grants.revoke({ grantId: grant.id })
 ```
 
-The corresponding HTTP endpoints are `POST /api/vault/grants`, `GET /api/vault/grants`, and `DELETE /api/vault/grants/:grantId`. Revoking a grant in Mastra doesn't revoke the original token at GitHub.
+The HTTP routes are `POST /api/vault/grants`, `GET /api/vault/grants`, and `DELETE /api/vault/grants/:grantId`. Revoking a grant removes it from Mastra. The original token remains valid at GitHub until you revoke it there.

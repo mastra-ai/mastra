@@ -36,6 +36,8 @@ import type {
   TABLE_SCHEDULES,
   TABLE_SCHEDULE_TRIGGERS,
   TABLE_TOOL_PROVIDER_CONNECTIONS,
+  TABLE_VAULT_GRANTS,
+  TABLE_VAULT_SESSIONS,
   TABLE_NOTIFICATIONS,
   SpanRecord,
   StorageAgentType,
@@ -173,6 +175,8 @@ export type RecordTypes = {
   [TABLE_SKILL_BLOBS]: StorageBlobEntry;
   [TABLE_FAVORITES]: StorageFavoriteType;
   [TABLE_TOOL_PROVIDER_CONNECTIONS]: StorageToolProviderConnection;
+  [TABLE_VAULT_SESSIONS]: Record<string, any>;
+  [TABLE_VAULT_GRANTS]: Record<string, any>;
   mastra_background_tasks: Record<string, any>;
   [TABLE_SCHEDULES]: Record<string, any>;
   [TABLE_SCHEDULE_TRIGGERS]: Record<string, any>;
