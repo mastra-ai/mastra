@@ -4,15 +4,25 @@ import { z } from 'zod';
 
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
+import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { createTool } from '../../tools';
+import {
+  GOAL_REQUEST_CONTEXT_KEY as PUBLIC_GOAL_REQUEST_CONTEXT_KEY,
+  getObjectiveFromRequestContext as publicGetObjectiveFromRequestContext,
+} from '../../tools/index';
 import {
   DEFAULT_GOAL_JUDGE_PROMPT,
   DEFAULT_GOAL_MAX_RUNS,
   GOAL_STATE_TYPE,
   resolveEffectiveGoalSettings,
 } from '../goal';
-import { resolveGoalStore, writeObjective } from '../goal/objective';
+import {
+  resolveGoalStore,
+  writeObjective,
+  GOAL_REQUEST_CONTEXT_KEY,
+  getObjectiveFromRequestContext,
+} from '../goal/objective';
 import { Agent } from '../index';
 import type { GoalConfig } from '../types';
 
@@ -398,6 +408,27 @@ describe('Agent objective methods', () => {
     // No Mastra/storage registered.
     expect(await agent.setObjective('x', { threadId: THREAD })).toBeUndefined();
     expect(await agent.getObjective({ threadId: THREAD })).toBeUndefined();
+  });
+
+  // #28999: without thread-state storage the objective is still projected onto
+  // the request for GoalStateProcessor. It is not persisted.
+  it('projects an objective onto the request context without a thread-state store', async () => {
+    const record = {
+      objective: 'Keep the user request visible',
+      status: 'active' as const,
+      runsUsed: 0,
+      startedAt: 1,
+      updatedAt: 1,
+    };
+    const requestContext = new RequestContext();
+
+    await writeObjective(undefined, undefined, record, requestContext);
+
+    expect(requestContext.get(GOAL_REQUEST_CONTEXT_KEY)).toEqual(record);
+    expect(getObjectiveFromRequestContext(requestContext)).toEqual(record);
+    expect(PUBLIC_GOAL_REQUEST_CONTEXT_KEY).toBe(GOAL_REQUEST_CONTEXT_KEY);
+    expect(requestContext.get(PUBLIC_GOAL_REQUEST_CONTEXT_KEY)).toEqual(record);
+    expect(publicGetObjectiveFromRequestContext(requestContext)).toEqual(record);
   });
 });
 

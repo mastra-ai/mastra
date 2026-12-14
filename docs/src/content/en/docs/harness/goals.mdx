@@ -123,7 +123,7 @@ goal: {
 
 ## Managing the objective
 
-Control the objective for a thread with `Agent` methods. All of them no-op when the run isn't memory-backed (they require storage and a `threadId`):
+Control the objective for a thread with `Agent` methods. Persistence no-ops without storage and a `threadId`. Without storage, `writeObjective` still sets `GOAL_REQUEST_CONTEXT_KEY` on the request context for that request only — it is not persisted and is not judged:
 
 ```typescript title="src/mastra/objective.ts"
 // Read the current objective record.
