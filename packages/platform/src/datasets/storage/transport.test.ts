@@ -28,6 +28,7 @@ const internal = {
   status: 500,
   body: { name: 'InternalError', id: 'DATASETS_STORAGE_INTERNAL', detail: 'Internal Server Error' },
 };
+const proxyError = { name: 'Error', detail: 'Bad gateway' };
 
 let backed: Backed;
 let datasets: DatasetsStorage;
@@ -324,6 +325,9 @@ describe('retries', () => {
       true,
     ],
     ['a STORAGE_UNAVAILABLE that may have been applied', { runThen: unavailable(false) }, 'unknown', true],
+    // A proxy's 5xx with a body that looks like a store error isn't the Platform's answer.
+    ['a 502 with a store-error body', { respond: { status: 502, body: proxyError, headers: json } }, 'unknown', true],
+    ['a 503 with a store-error body', { runThen: { status: 503, body: proxyError, headers: json } }, 'unknown', true],
     // The Platform's catch-all: may follow a commit, and isn't retried.
     ['a generic internal error', { runThen: internal }, 'unknown', false],
     // Definite answers.
@@ -384,6 +388,28 @@ describe('retries', () => {
     const error = await failure(kinds.read.call());
     expect(backed.sleeps).toEqual([250, 500, 1000, 2000, 4000, 4000, 4000, 4000, 4000, 4000]);
     expect(error).toMatchObject({ id: 'DATASETS_STORAGE_HTTP_ERROR', status: 429, retrySafe: true, attempts: 11 });
+  });
+
+  it.each([
+    ['zero', '0'],
+    ['a date in the past', new Date(0).toUTCString()],
+  ])('keeps backing off when Retry-After is %s', async (_label, retryAfter) => {
+    backed.standin.fault = () => ({
+      respond: { ...unavailable(true), headers: { ...json, 'retry-after': retryAfter } },
+    });
+    const error = await failure(kinds.write.call());
+    expect(backed.sleeps).toEqual([250, 500, 1000, 2000, 4000, 4000, 4000, 4000, 4000, 4000]);
+    expect(error).toMatchObject({ id: 'STORAGE_UNAVAILABLE', status: 503, retrySafe: true, attempts: 11 });
+    expect(requestsFor(kinds.write.op)).toHaveLength(11);
+  });
+
+  it('types a proxy 5xx with a store-error body as possibly applied, not as a store error', async () => {
+    faultOnce(kinds.write.op, { runThen: { status: 502, body: proxyError, headers: json } });
+    const error = await failure(kinds.write.call());
+    expect(error).toBeInstanceOf(PlatformDatasetsStorageError);
+    expect(error).toMatchObject({ id: 'DATASETS_STORAGE_HTTP_ERROR', status: 502, retrySafe: false, attempts: 1 });
+    expect(error.message).toContain('Bad gateway');
+    expect(error.message).toContain('A write may have been applied.');
   });
 
   it('keeps an addExperimentResult to one send after an unknown outcome', async () => {

@@ -205,7 +205,10 @@ export function decodeResponse(
       });
   }
 
-  const passthrough = body && !isProblem(response.contentType, body) ? storeError(body, detail) : undefined;
+  // The Platform sends store errors with 4xx statuses only. A 5xx with a body like one comes from
+  // something in between, and doesn't say whether the call ran.
+  const passthrough =
+    status < 500 && body && !isProblem(response.contentType, body) ? storeError(body, detail) : undefined;
   if (passthrough) return { error: passthrough, outcome: 'not_run', transient: false };
 
   const reason = detail ?? (typeof body?.title === 'string' ? body.title : undefined) ?? snippet(text);

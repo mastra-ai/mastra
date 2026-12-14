@@ -85,9 +85,9 @@ export class Transport {
 
       const repeatable = outcome.transient && (outcome.outcome === 'not_run' || kind !== 'write');
       if (!repeatable) throw outcome.error;
-      const delay =
-        outcome.retryAfterMs ??
-        policy.random() * Math.min(policy.maxDelayMs, policy.firstDelayMs * 2 ** (attempts - 1));
+      // A `Retry-After` can make the client wait longer, never shorter: a zero or past one would spin.
+      const backoff = policy.random() * Math.min(policy.maxDelayMs, policy.firstDelayMs * 2 ** (attempts - 1));
+      const delay = Math.max(outcome.retryAfterMs ?? 0, backoff);
       if (policy.now() + delay - started > policy.budgetMs) throw outcome.error;
       await policy.sleep(delay);
     }

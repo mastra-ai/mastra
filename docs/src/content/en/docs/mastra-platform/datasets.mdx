@@ -117,7 +117,7 @@ When a write may have run, its error message says so. The Platform can finish a 
 
 ## Retries
 
-Datasets storage retries a failed call for up to 30 seconds, waiting as long as the Platform asks, or backing off from 250 ms to 4 s. It retries only when that can't duplicate a write:
+Datasets storage retries a failed call for up to 30 seconds, backing off from 250 ms to 4 s, or longer when the Platform asks. It retries only when that can't duplicate a write:
 
 - Every call is retried when the Platform didn't run it: while the database is being set up, after a rate limit, or when the connection was refused.
 - Reads, and writes that are safe to repeat, are also retried when the outcome is unknown, such as after a timeout or a gateway error. The writes that are safe to repeat are `updateDataset`, `deleteDataset`, `purgeItem`, `updateExperiment`, `deleteExperiment`, `upsertExperimentResult`, `updateExperimentResult`, `deleteExperimentResults`, `createDataset` with an `id`, and `addItem` or `batchInsertItems` when every item has an `externalId`.
