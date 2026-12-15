@@ -135,7 +135,14 @@ async function downloadTemplateWithSignal(
             reject(new Error(`refusing redirect to non-https URL: ${nextUrl.href}`));
             return;
           }
-          downloadTemplateWithSignal(nextUrl.href, destination, signal, proxy, redirects - 1).then(resolve, reject);
+          pipelinePromise = downloadTemplateWithSignal(nextUrl.href, destination, signal, proxy, redirects - 1);
+          pipelinePromise.then(
+            () => {
+              if (requestError) reject(requestError);
+              else resolve();
+            },
+            redirectError => reject(requestError ?? redirectError),
+          );
           return;
         }
 
