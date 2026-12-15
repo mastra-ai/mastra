@@ -140,6 +140,45 @@ try {
 
 `subscribeToThread()` always includes run-status events and accepts the client SDK's history and reconnection options. `unsubscribe()` detaches the observer without canceling the run. Use `abortThread({ resourceId, threadId, expectedRunId })` to explicitly stop a known run. `listSuspendedRuns({ resourceId, threadId })` recovers pending approvals, and `sendToolApproval({ resourceId, threadId, toolCallId, approved })` approves or declines a tool call.
 
+### Fleet operations: signals, schedules, skills, and sandbox SSH
+
+Beyond one conversation, the project handle carries the fleet surface: delete agents, read the signal requests a thread is carrying, run agents on schedules, manage stored skills, and SSH into a sandbox.
+
+```ts
+// Lifecycle without a read-back.
+await platform.deleteAgent('agent_123');
+
+// Signal reads: what another agent asked this one, and which requests are due now.
+const agent = await platform.getAgent('planner');
+const { open, due } = await agent.listOpenRequests('thread-1', { resourceId: 'user-1' });
+const events = await agent.listSignalActivity('thread-1', { resourceId: 'user-1' });
+
+// Schedules: long-running participants. No public update route exists —
+// lifecycle is pause/resume or delete-and-recreate.
+const schedule = await platform.schedules.create({
+  agentId: 'planner',
+  cron: '0 9 * * 1',
+  prompt: 'Compile the weekly status report.',
+  name: 'weekly-report',
+});
+await platform.schedules.pause(schedule.id);
+const triggers = await platform.schedules.listTriggers(schedule.id);
+
+// Stored skills.
+const skill = await platform.skills.create({
+  name: 'Release notes',
+  description: 'House style for release notes.',
+  instructions: '# Release notes\n…',
+});
+
+// SSH into a sandbox: authorize one OpenSSH public key, get a WebSocket tunnel lease back.
+const lease = await platform.sandboxes.createSshLease(sandboxId, { publicKey });
+// lease.url + lease.headers (a credential — keep it out of logs), lease.user, lease.expiresAt.
+// Connect with: ssh -o ProxyCommand='websocat --binary -H … <url>' <user>@<sandbox>
+```
+
+Signal reads parse the thread's stored messages with the same semantics the Managed Agents runtime writes: a request stays open until a reply, hand-off, or run-end marker closes it, and a request isn't _due_ while the agent is waiting on a younger request it sent itself. The parsers are exported as `signalRequestsIn(messages)` and `signalActivityIn(messages)` for callers that already hold the messages. Providers without SSH answer `ssh_unsupported` (501); sandboxes created from an image without the SSH bridge answer `ssh_unavailable` (409).
+
 ### Traces and logs
 
 `getObservability()` returns a read-only client for the project's traces, spans, and logs. Traces are stored in the project's region: its production environment's region, otherwise its oldest environment's, and the US for a project without environments. The query service places projects in `us` or `eu`; if your endpoint map has an entry for the project's exact region (for example `apac`), that endpoint is used instead, as deploys with that region's endpoint export there; add it only when they do. A region code the Platform doesn't list is refused rather than placed in `us`. Map each region to its query service URL with `observabilityEndpoints` or the `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINTS` environment variable (a JSON object). The SDK doesn't guess hostnames or fall back to another region: a region without an endpoint throws `PlatformObservabilitySetupError` before any trace is requested.
