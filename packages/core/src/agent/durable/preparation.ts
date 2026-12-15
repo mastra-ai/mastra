@@ -67,7 +67,7 @@ import type {
   ToolsetsInput,
   ToolsInput,
 } from '../types';
-import { withoutApprovalMetadata } from '../utils';
+import { assertSupportedLanguageModel, withoutApprovalMetadata } from '../utils';
 import {
   applyClientToolModelOutput,
   fireClientToolOutputHooks,
@@ -437,7 +437,10 @@ async function prepareInScope<OUTPUT>(
 
   // The workspace and the memory wait for the model and the instructions because a request-context
   // key they write may select them. Nothing is written until the whole group succeeded.
-  const modelResolution = resolveModel(typedAgent, requestContext, execOptions.model);
+  const modelResolution = resolveModel(typedAgent, requestContext, execOptions.model, {
+    agentName: publicAgentName,
+    method: methodType === 'generate' ? 'generate' : 'stream',
+  });
   const instructionsResolution = resolveAgentInstructions(typedAgent, requestContext, execOptions?.instructions);
   const configured = Promise.all([modelResolution, instructionsResolution]);
   const [{ model, modelList, fallbackTimeouts }, instructions, { workspace, workspaceInstructions }, resolvedMemory] =
@@ -1185,6 +1188,7 @@ async function resolveModel(
   agent: DurablePreparationAgent,
   requestContext: RequestContext,
   modelOverride: DynamicArgument<MastraModelConfig> | undefined,
+  admission: { agentName: string; method: 'generate' | 'stream' },
 ): Promise<Awaited<ReturnType<DurablePreparationAgent['__getModelAndModelList']>>> {
   const resolved = await agent.__getModelAndModelList({
     requestContext,
@@ -1193,6 +1197,7 @@ async function resolveModel(
   if (!resolved.model) {
     throw new Error('Agent model not available');
   }
+  assertSupportedLanguageModel(resolved.model, admission);
   for (const timeout of resolved.fallbackTimeouts) {
     validateModelTimeoutSettings(timeout);
   }
