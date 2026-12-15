@@ -67,7 +67,7 @@ export const DEFAULT_BOT_SCOPES = [
   'dnd:read',
 
   // Slack Connect shared-channel invites (conversations.inviteShared)
-  'conversations.connect:manage',
+  'conversations.connect:write',
 ] as const;
 
 /**

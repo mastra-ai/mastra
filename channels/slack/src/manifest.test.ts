@@ -95,7 +95,7 @@ describe('buildManifest', () => {
       'usergroups:read',
       'emoji:read',
       'dnd:read',
-      'conversations.connect:manage',
+      'conversations.connect:write',
     ];
     for (const scope of channelAppToolScopes) {
       expect(scopes).toContain(scope);
