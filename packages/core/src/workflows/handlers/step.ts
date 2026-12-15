@@ -733,7 +733,7 @@ export async function executeStep(
 
       return { output, suspended, bailed, contextMutations, nestedWflowStepPaused };
     },
-    { retries, delay, stepSpan, workflowId, runId },
+    { retries, delay, stepSpan, workflowId, runId, abortSignal: abortController?.signal },
   );
 
   // Check if step execution failed

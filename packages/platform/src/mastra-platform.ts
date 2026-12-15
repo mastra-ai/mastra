@@ -1,6 +1,6 @@
 import { MastraClient } from '@mastra/client-js';
 import { ConnectClient } from '@mastra/connect';
-import type { MastraStorage } from '@mastra/core/storage';
+import type { DatasetsStorage, ExperimentsStorage, MastraStorage } from '@mastra/core/storage';
 import { PlatformClient, PlatformFilesystem, PlatformSandbox } from '@mastra/platform-workspace';
 import type { PlatformFilesystemOptions, PlatformSandboxOptions } from '@mastra/platform-workspace';
 import { PlatformAgent, toAgentBody } from './agents/platform-agent';
@@ -9,6 +9,7 @@ import { PlatformBrowsers } from './browser/browsers';
 import { PlatformBrowser } from './browser/index';
 import type { PlatformBrowserOptions } from './browser/index';
 import { PlatformDatasets } from './datasets/platform-datasets';
+import { DatasetsPlatform, ExperimentsPlatform } from './datasets/storage/index';
 import { PlatformGateway } from './gateway/index';
 import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
@@ -372,6 +373,50 @@ export class MastraProject {
   /** A Platform Knowledge instance. `instanceId` falls back to `MASTRA_KNOWLEDGE_INSTANCE_ID`. */
   getKnowledge(options: ProjectScoped<PlatformKnowledgeOptions> = {}): PlatformKnowledge {
     return new PlatformKnowledge({ ...options, accessToken: this.#accessToken, projectId: this.projectId });
+  }
+
+  /**
+   * The project's datasets as the `datasets` storage domain of your own Mastra. Use it with
+   * `getExperimentsStorage()` in a `MastraCompositeStore`: your app's datasets, experiment runs
+   * (including `startExperiment`) and local Studio then use the project's rows, and Platform Studio
+   * shows them too. Everything else stays in your default store.
+   *
+   * Platform failures throw `PlatformDatasetsStorageError`. A large `batchInsertItems` is sent in
+   * chunks of up to 500 items or 4 MiB, each creating one dataset version.
+   *
+   * @example
+   * ```ts
+   * const project = new MastraProject();
+   * export const mastra = new Mastra({
+   *   storage: new MastraCompositeStore({
+   *     id: 'storage',
+   *     default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
+   *     domains: { datasets: project.getDatasetsStorage(), experiments: project.getExperimentsStorage() },
+   *   }),
+   * });
+   * ```
+   */
+  getDatasetsStorage(): DatasetsStorage {
+    return new DatasetsPlatform(this.#storageDomainOptions());
+  }
+
+  /**
+   * The project's experiments as the `experiments` storage domain of your own Mastra. Use it with
+   * `getDatasetsStorage()`: experiment rows reference dataset ids and versions, so both domains must
+   * be in the same project. See `getDatasetsStorage()` for an example.
+   */
+  getExperimentsStorage(): ExperimentsStorage {
+    return new ExperimentsPlatform(this.#storageDomainOptions());
+  }
+
+  #storageDomainOptions() {
+    return {
+      apiUrl: this.#apiUrl,
+      projectId: this.projectId,
+      accessToken: this.#accessToken,
+      organizationId: this.#organizationId,
+      fetch: this.#options.fetch,
+    };
   }
 
   /**

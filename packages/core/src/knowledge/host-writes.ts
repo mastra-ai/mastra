@@ -10,6 +10,7 @@ import type {
 } from '../storage/domains/knowledge/pages';
 import type { KnowledgePropertySchema } from '../storage/domains/knowledge/schemas';
 import { checkKnowledgeSequencePagePosition } from '../storage/domains/knowledge/sequences';
+import { bindKnowledgePattern } from './declarations';
 import {
   knowledgeSubtree,
   MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES,
@@ -19,6 +20,7 @@ import {
   syncKnowledgePageBodyLinks,
   updateKnowledgeLinks,
 } from './links';
+import { knowledgePageKeySeparatorProblem } from './page-path';
 import { hasPageFacts, pageRecord } from './page-record';
 import type { PageFactsInput } from './page-record';
 import { knowledgePageRefs } from './page-refs';
@@ -257,6 +259,8 @@ async function upsertAt(
 ): Promise<KnowledgeUpsertPageResult & { renamed?: boolean }> {
   for (let attempt = 1; ; attempt++) {
     const existing = await storage.getPageByPath({ scopeId, path, read: 'all' });
+    const problem = !existing && knowledgePageKeySeparatorProblem(path.at(-1)!);
+    if (problem) throw new Error(problem);
     try {
       const record = write
         ? await pageRecord(storage, write.host.schemas, write.input, {
@@ -295,6 +299,24 @@ async function upsertAt(
   }
 }
 
+// Hosts have no run principals. Infer only parents fully bound by the written address;
+// a parent with missing parameters must still wait for a run to disambiguate it. These place the
+// scope only: the trusted host's write is never checked against `none` rules.
+function hostPlacementPrincipals(runtime: KnowledgeScopeRuntime, address: string): string[] {
+  const principals = new Set<string>();
+  let current: string | null = address;
+  while (current && !principals.has(current)) {
+    principals.add(current);
+    const match = runtime.compiled.match(current);
+    current = match?.compiled.child
+      ? current.slice(0, current.lastIndexOf('/'))
+      : match?.compiled.belongsTo
+        ? bindKnowledgePattern(match.compiled.belongsTo, match.params)
+        : null;
+  }
+  return [...principals];
+}
+
 /** @internal */
 export async function upsertKnowledgePage(
   host: KnowledgeHostWriter,
@@ -311,8 +333,9 @@ export async function upsertKnowledgePage(
     const current = home && (await store.getPageByPath({ scopeId: home.id, path: keys, read: 'all' }));
     await pageRecord(store, host.schemas, input, { host: true, current: current ?? undefined });
   }
-  // No principals: the host is trusted, and the scope is placed (belongsTo) by the first run that holds it.
-  const scope = await host.runtime.materializeScope(input.scope, [], provenance);
+  const scope = await host.runtime.materializeScope(input.scope, [], provenance, {
+    placeUnder: hostPlacementPrincipals(host.runtime, input.scope),
+  });
   const storage = await host.getStorage();
   let destination = scope;
   for (let depth = 1; depth < keys.length; depth++) {
@@ -553,7 +576,11 @@ export async function moveKnowledgePage(
   }
   if (toAddress !== input.scope) await pageRecord(storage, host.schemas, {}, { current: page });
   const destination =
-    toAddress === input.scope ? scope : await host.runtime.materializeScope(toAddress, [], provenance);
+    toAddress === input.scope
+      ? scope
+      : await host.runtime.materializeScope(toAddress, [], provenance, {
+          placeUnder: hostPlacementPrincipals(host.runtime, toAddress),
+        });
   const parent = parentKeys.length
     ? await storage.getPageByPath({ scopeId: destination.id, path: parentKeys, read: 'all' })
     : destination;
@@ -662,7 +689,14 @@ async function resolveMentions(storage: KnowledgeStorage, text: string): Promise
 
 async function stampScopeIds(host: KnowledgeHostWriter, stamps: string[], provenance: KnowledgeProvenance) {
   const ids: string[] = [];
-  for (const address of new Set(stamps)) ids.push((await host.runtime.materializeScope(address, [], provenance)).id);
+  for (const address of new Set(stamps))
+    ids.push(
+      (
+        await host.runtime.materializeScope(address, [], provenance, {
+          placeUnder: hostPlacementPrincipals(host.runtime, address),
+        })
+      ).id,
+    );
   return ids;
 }
 
