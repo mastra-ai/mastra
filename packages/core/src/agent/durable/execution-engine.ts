@@ -540,7 +540,9 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         if (runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE) break;
         if ((storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total) break;
 
-        // Bounding by `createdAt` is only sound when the adapter lists newest first.
+        // Bounding by `createdAt` is only sound when the adapter lists newest first. The check sees one batch, so an
+        // adapter ordering by another key (MSSQL's `seq_id`) passes it when the two agree, and can then miss a run
+        // whose `createdAt` disagrees with insertion order across a batch boundary (clock skew between servers).
         const createdAt = runs.map(run => new Date(run.createdAt).getTime());
         newestFirst &&= createdAt.every((time, i) => i === 0 || time <= createdAt[i - 1]!);
         // Keep the oldest row's millisecond in range: rows sharing it may not have been read, and the adapter may
