@@ -44,13 +44,26 @@ it('prints top-level help without loading the TUI', async () => {
 
 it('routes command help without loading the TUI', async () => {
   process.argv = ['node', 'mastracode', 'plugin', '--help'];
-  const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(((
+    _chunk: string | Uint8Array,
+    ...args: unknown[]
+  ) => {
+    const callback = args.find(arg => typeof arg === 'function') as (() => void) | undefined;
+    callback?.();
+    return true;
+  }) as typeof process.stdout.write);
+  let exitCode: number | undefined;
+  const exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+    exitCode = code;
+    throw new Error('process.exit');
+  }) as typeof process.exit);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
 
   await import('./main.js');
 
-  await vi.waitFor(() =>
-    expect(stdout.mock.calls.some(([chunk]) => String(chunk).includes('Usage: mastracode plugin'))).toBe(true),
-  );
+  await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+  expect(exitCode).toBe(0);
+  expect(stdout.mock.calls.some(([chunk]) => String(chunk).includes('Usage: mastracode plugin'))).toBe(true);
   expect(runTui).not.toHaveBeenCalled();
 });
 

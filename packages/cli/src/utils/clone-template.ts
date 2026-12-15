@@ -1,8 +1,12 @@
+import { createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
+import https from 'node:https';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import * as p from '@clack/prompts';
 import degit from 'degit';
 import { execa } from 'execa';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import yoctoSpinner from 'yocto-spinner';
 
 import { getPackageManager } from '../commands/utils';
@@ -85,13 +89,71 @@ async function directoryExists(dirPath: string): Promise<boolean> {
   }
 }
 
+async function downloadTemplateWithSignal(
+  url: string,
+  destination: string,
+  signal: AbortSignal,
+  proxy?: string,
+  redirects = 5,
+): Promise<void> {
+  signal.throwIfAborted();
+
+  await new Promise<void>((resolve, reject) => {
+    const request = https.get(url, { signal, ...(proxy ? { agent: new HttpsProxyAgent(proxy) } : {}) }, response => {
+      const status = response.statusCode ?? 0;
+
+      if (status >= 400) {
+        response.resume();
+        reject(new Error(response.statusMessage || `Request failed with status ${status}`));
+        return;
+      }
+
+      if (status >= 300) {
+        response.resume();
+        const location = response.headers.location;
+        if (!location) {
+          reject(new Error('redirect response without Location header'));
+          return;
+        }
+        if (redirects <= 0) {
+          reject(new Error('too many redirects'));
+          return;
+        }
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(location, url);
+        } catch (error) {
+          reject(error);
+          return;
+        }
+        if (nextUrl.protocol !== 'https:') {
+          reject(new Error(`refusing redirect to non-https URL: ${nextUrl.href}`));
+          return;
+        }
+        downloadTemplateWithSignal(nextUrl.href, destination, signal, proxy, redirects - 1).then(resolve, reject);
+        return;
+      }
+
+      // pipeline waits for the write stream to close after abort, so cleanup
+      // cannot remove the destination while the download can still write to it.
+      pipeline(response, createWriteStream(destination), { signal }).then(() => resolve(), reject);
+    });
+
+    request.on('error', reject);
+  });
+}
+
 async function cloneWithDegit(source: string, targetPath: string, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
 
   try {
-    // Let an in-flight clone settle before reporting abort: returning early would
-    // let cleanup delete targetPath and degit recreate it afterwards.
-    await degit(source).clone(targetPath);
+    if (signal) {
+      const fetch = (url: string, destination: string, proxy?: string) =>
+        downloadTemplateWithSignal(url, destination, signal, proxy);
+      await degit(source, { fetch }).clone(targetPath);
+    } else {
+      await degit(source).clone(targetPath);
+    }
   } catch (error) {
     if (!signal?.aborted) throw error;
   }

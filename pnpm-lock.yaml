@@ -4558,6 +4558,9 @@ importers:
       get-port:
         specifier: ^7.2.0
         version: 7.2.0
+      https-proxy-agent:
+        specifier: ^7.0.6
+        version: 7.0.6(supports-color@10.2.2)
       local-pkg:
         specifier: ^1.2.1
         version: 1.2.1

@@ -2,4 +2,10 @@
 '@mastra/code-sdk': patch
 ---
 
-Exposed headless usage formatting from the lightweight flags entry point so CLI help does not load the full headless runtime.
+Added a lightweight export for formatting headless command help, so callers can display it without loading the full headless runtime.
+
+```ts
+import { formatHeadlessUsageSections } from '@mastra/code-sdk/headless/flags';
+
+console.log(formatHeadlessUsageSections());
+```

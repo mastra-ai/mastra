@@ -2,4 +2,4 @@
 'mastra': patch
 ---
 
-Improved CLI startup by loading command implementations only when they run, answering version and help requests without loading the command graph, and cloning templates directly with degit instead of spawning npx. Invalid numeric options and terminal escape sequences in diagnostics are now handled consistently.
+Improved startup speed and made version and help requests faster. Template creation no longer starts an extra package runner process. Numeric options are validated consistently, and diagnostics no longer pass through terminal control sequences.

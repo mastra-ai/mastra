@@ -176,6 +176,31 @@ describe('clone-template', () => {
       expect(vol.existsSync('/test-project')).toBe(false);
     });
 
+    it('cancels a stalled degit download when the clone is aborted', async () => {
+      const controller = new AbortController();
+      degitState.degit.mockImplementationOnce((_source, options) => ({
+        clone: async (targetPath: string) => {
+          const fetch = (options as { fetch: (url: string, destination: string) => Promise<void> }).fetch;
+          const download = fetch('https://192.0.2.1/archive.tar.gz', targetPath);
+          controller.abort();
+          await download;
+        },
+      }));
+
+      const { cloneTemplate } = await import('./clone-template');
+      const clonePromise = cloneTemplate({
+        template: mockTemplate,
+        projectName: 'test-project',
+        signal: controller.signal,
+      });
+
+      await expect(clonePromise).rejects.toMatchObject({ name: 'AbortError' });
+      expect(degitState.degit).toHaveBeenCalledWith('mastra-ai/template-test', {
+        fetch: expect.any(Function),
+      });
+      expect(vol.existsSync('/test-project')).toBe(false);
+    });
+
     it('cleans partial degit output before falling back to git clone', async () => {
       degitState.clone.mockImplementation(async () => {
         vol.fromJSON({ '/test-project/partial.txt': 'incomplete' });

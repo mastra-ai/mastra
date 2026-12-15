@@ -67,6 +67,7 @@
     "fast-string-width": "^3.0.2",
     "fs-extra": "^11.4.1",
     "get-port": "^7.2.0",
+    "https-proxy-agent": "^7.0.6",
     "local-pkg": "^1.2.1",
     "openapi-fetch": "^0.17.0",
     "picocolors": "^1.1.1",
