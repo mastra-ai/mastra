@@ -71,7 +71,12 @@ export function EmptyState({
         </Txt>
       )}
       {(actionSlot || statusSlot || progress) && (
-        <EmptyStateControls split={split} progress={progress}>
+        <EmptyStateControls
+          split={split}
+          progress={progress}
+          hasAction={Boolean(actionSlot)}
+          hasStatus={Boolean(statusSlot)}
+        >
           {actionSlot && <div className="max-w-full">{actionSlot}</div>}
           {statusSlot && (
             // A div, not a paragraph: the status is often a Spinner or a loader beside its text.
@@ -141,16 +146,20 @@ export function EmptyState({
 
 /**
  * The controls and, while a setup runs, the status line that replaces them. Both share one grid cell, so the area
- * keeps the controls' height. The cell is as wide as the text column, whatever the step says, so a long step fades
- * at its edge instead of moving anything.
+ * keeps the controls' height, however short they are. The cell is as wide as the text column, whatever the step says,
+ * so a long step fades at its edge instead of moving anything.
  */
 function EmptyStateControls({
   split,
   progress,
+  hasAction,
+  hasStatus,
   children,
 }: {
   split: boolean;
   progress?: string | readonly string[];
+  hasAction: boolean;
+  hasStatus: boolean;
   children: React.ReactNode;
 }) {
   // An empty list says nothing, so the controls stay.
@@ -160,7 +169,9 @@ function EmptyStateControls({
       data-slot="empty-state-controls"
       className={cn(
         'grid w-full grid-cols-[minmax(0,1fr)] justify-items-center',
-        split ? 'mt-6 @2xl:justify-items-start' : 'mt-4',
+        split && '@2xl:justify-items-start',
+        // A note on its own sits right under the text, with only its own gap.
+        (hasAction || !hasStatus) && (split ? 'mt-6' : 'mt-4'),
       )}
     >
       <div
@@ -178,7 +189,9 @@ function EmptyStateControls({
         <ProgressStatus
           messages={progress}
           className={cn(
-            'col-start-1 row-start-1 w-full justify-center justify-self-stretch',
+            'col-start-1 row-start-1 w-full justify-center self-start justify-self-stretch',
+            // Adds no height of its own, so controls shorter than this line don't make the area grow.
+            (hasAction || hasStatus) && '-mb-control-md',
             split && '@2xl:justify-start',
           )}
         />

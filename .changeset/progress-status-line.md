@@ -13,4 +13,4 @@ Added a setup state to `EmptyState` for screens that wait on a long setup (provi
 />
 ```
 
-Also added `ProgressStatus` (that status line on its own) and `RollingText` (text that rolls to its new words with a blur, with an optional shimmer). Factory's activity line now uses `RollingText`.
+Also added `ProgressStatus` (that status line on its own) and `RollingText` (text that rolls to its new words with a blur, with an optional shimmer). The motion is the one Factory's activity line has.
