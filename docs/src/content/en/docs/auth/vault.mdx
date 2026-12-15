@@ -71,3 +71,21 @@ await mastra.getTool('githubUser').execute!({}, { requestContext, mastra })
 ```
 
 Mastra opens a session on the first Vault request and closes it when the tool finishes, including on failure. Missing `organizationId` prevents automatic access. For personal grants, set `const scope = { organizationId: 'org_1', userId: 'user_1' }`. Use `await vault.grants.list(scope)` to list grants and `await vault.grants.revoke({ ...scope, grantId: grant.id })` to remove access.
+
+## Manage personal grants
+
+For a server with a local Vault, import `VAULT_ROUTES` from `@mastra/server/server-adapter` and add `apiRoutes: [...VAULT_ROUTES]` to your `server` configuration alongside authentication. The server derives the owner and organization from trusted context. Missing authentication returns `401`. A missing organization returns `403`.
+
+Use an authenticated `MastraClient` to create, list, and revoke personal grants. Send the token only when creating the grant. The list excludes secrets.
+
+```ts
+const grant = await client.vault.grants.create({
+  label: 'GitHub',
+  hosts: ['api.github.com'],
+  token: process.env.GITHUB_TOKEN!,
+})
+const { grants } = await client.vault.grants.list()
+await client.vault.grants.revoke({ grantId: grant.id })
+```
+
+The HTTP routes are `POST /api/vault/grants`, `GET /api/vault/grants`, and `DELETE /api/vault/grants/:grantId`. Revoking a grant removes it from Mastra. The original token remains valid at GitHub until you revoke it there.
