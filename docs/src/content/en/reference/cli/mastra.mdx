@@ -1720,6 +1720,14 @@ mastra api factory default-model update '{"modelId":"__ROUTER_OPENAI_MODEL__"}'
 mastra api factory default-model get
 ```
 
+Read and change your own memory settings. Add the Factory's project id as `factoryId` to read its shared memory settings, which only organization admins can change:
+
+```bash
+mastra api factory memory thresholds '{"observationThreshold":30000}'
+mastra api factory memory model observer '{"modelId":"auto"}'
+mastra api factory memory get '{"factoryId":"<project-id>"}'
+```
+
 Inspect the generated request schema before sending a governed work-item transition:
 
 ```bash

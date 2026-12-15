@@ -796,6 +796,9 @@ describe('resolveTarget', () => {
       '/web/config/model-packs',
       '/web/config/models',
       '/web/config/providers',
+      '/web/config/om',
+      '/web/config/om/:role/model',
+      '/web/config/om/thresholds',
       '/web/user-sessions/:sessionId',
       '/web/user-sessions/:sessionId/title',
     ])('sends the selected organization for Factory routes outside /web/factory at %s', async path => {
