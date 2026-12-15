@@ -14,6 +14,7 @@ export interface VaultSandboxOptions {
   proxyUrl: string;
   delivery:
     | { type: 'local' | 'remote' | 'e2b' }
+    | { type: 'egressProxy'; address: string }
     | {
         type: 'daytona';
         createSecret: (input: {
@@ -31,6 +32,7 @@ export interface VaultSandboxConfig {
     allowOut: string[];
     rules: Record<string, { transform: { headers: Record<string, string> } }[]>;
   };
+  egressProxy?: { address: string; username: string; password: string; tls: true };
   secrets?: Record<string, string>;
   domainAllowList?: string;
   onDestroy: () => Promise<void>;
@@ -103,6 +105,15 @@ export async function bind(
     (loopback && delivery.type !== 'local')
   )
     throw new Error('Remote bindings require a reachable HTTPS Vault proxy URL, not localhost');
+  if (delivery.type === 'egressProxy') {
+    const endpoint = new URL(`https://${delivery.address}`);
+    if (
+      endpoint.hostname !== host ||
+      `${host}:${Number(delivery.address.split(':').at(-1))}` !== delivery.address ||
+      !Number(delivery.address.split(':').at(-1))
+    )
+      throw new Error('Expected proxy host and port');
+  }
   const proxy = url.href.replace(/\/$/, '');
   const template = Object.fromEntries(
     Object.entries(env).map(([key, value]) => {
@@ -130,6 +141,7 @@ export async function bind(
     targetId: target.id,
     proxy,
     delivery: delivery.type,
+    address: delivery.type === 'egressProxy' ? delivery.address : undefined,
     subject,
     passThroughHosts: allow.slice(1).sort(),
   });
@@ -195,7 +207,10 @@ export async function bind(
         },
       });
       const next: VaultSandboxConfig = { env: { ...template, MASTRA_VAULT_PROXY_URL: proxy }, onDestroy: revoke };
-      if (delivery.type === 'e2b') {
+      if (delivery.type === 'egressProxy') {
+        if (new TextEncoder().encode(token).length > 255) throw new Error('Vault token exceeds SOCKS5 password limit');
+        next.egressProxy = { address: delivery.address, username: id, password: token, tls: true };
+      } else if (delivery.type === 'e2b') {
         const headers = { [header]: token };
         egress = { allow: [...allow], injectHeaders: { [host]: headers } };
         next.network = {

@@ -208,18 +208,24 @@ await binding.grants.add(workos.githubGit())
 
 ## Route requests through the sandbox proxy
 
-In a server or sandbox, pass a `PlatformVault` client instead of a local Vault. In a Vault-enabled sandbox (`SANDBOX_VAULT=1`), the client reads `GH_HOST` and the network adds the grant. Outside the sandbox, pass `new PlatformVault({ proxyUrl, getGrant })` with a callback returning the current signed grant. Don't share a sandbox grant across users.
+Configure `PlatformVault` with the proxy origin and the hosts your application uses. Set `egress: true` only when the sandbox network adds the grant to proxy requests. Otherwise, replace `egress: true` with a `getGrant` callback that returns the current signed grant for the caller.
 
 ```ts
-import { PlatformVault } from '@mastra/platform'
+import { githubPlatformVault, PlatformVault } from '@mastra/platform'
 
 const mastra = new Mastra({
   tools: { githubUser },
-  vault: new PlatformVault(),
+  vault: new PlatformVault({
+    proxyUrl,
+    adapters: githubPlatformVault(),
+    egress: true,
+  }),
 })
 ```
 
-The client supports GitHub REST, GraphQL, and Git requests. It strips caller credentials and sends the sandbox grant to the proxy. The proxy checks the sandbox and attaches the upstream credential. To map another HTTPS host to an existing proxy rule, pass `routes: { 'code.example.org': '/api/v3' }` to `PlatformVault`. This doesn't create a server rule or grant. The client rejects unmapped origins. Manage connections on Platform, not through the fetch-only client.
+`githubPlatformVault()` maps GitHub REST, GraphQL, and Git requests. To map another HTTPS host, add `{ host: 'code.example.org', prefix: '/api/v3' }` to the adapters array. This doesn't create a server rule or grant. The client rejects unmapped origins.
+
+`PlatformVault` only routes requests made through the client. The `egressProxy` delivery mode provides configuration for an external forward proxy. It doesn't start a proxy or configure TLS trust inside the sandbox.
 
 ## Manage personal grants
 

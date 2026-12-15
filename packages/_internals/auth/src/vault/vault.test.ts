@@ -474,3 +474,22 @@ it('rechecks the agent on every server request and fences revoked bindings', asy
   await binding.revoke();
   expect(await check('bot-sub')).toMatchObject({ status: 401 });
 });
+
+it('delivers a revocable proxy session outside the sandbox environment', async () => {
+  const vault = new Vault({ signer, onAudit: () => {} });
+  const binding = await vault.bindSandbox({
+    sandboxId: 'box',
+    orgId: 'org',
+    userId: 'user',
+    proxyUrl: 'https://vault.test',
+    delivery: { type: 'egressProxy', address: 'vault.test:1080' },
+  });
+  const { egressProxy, env } = binding.config;
+  expect(egressProxy).toMatchObject({ address: 'vault.test:1080', username: binding.id, tls: true });
+  expect(JSON.stringify(env)).not.toContain(egressProxy!.password);
+  const check = () =>
+    vault.check({ token: egressProxy!.password, request: { url: new URL('https://api.test'), method: 'GET' } });
+  expect(await check()).toMatchObject({ status: 403 });
+  await binding.renew();
+  expect(await check()).toMatchObject({ status: 401 });
+});
