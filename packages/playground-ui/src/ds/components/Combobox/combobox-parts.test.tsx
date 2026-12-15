@@ -341,6 +341,29 @@ describe('Combobox parts', () => {
     });
   });
 
+  describe('when an item never shows as picked', () => {
+    it('leaves out the check that a picked item shows', async () => {
+      render(
+        <ComboboxRoot items={providers} defaultValue={openai} defaultOpen>
+          <ComboboxInput placeholder="Pick provider" />
+          <ComboboxContent>
+            <ComboboxList>
+              {(item: Provider) => (
+                <ComboboxItem key={item.value} value={item} indicator={item !== openai}>
+                  {item.label}
+                </ComboboxItem>
+              )}
+            </ComboboxList>
+          </ComboboxContent>
+        </ComboboxRoot>,
+      );
+
+      const picked = await screen.findByRole('option', { name: 'OpenAI' });
+      expect(picked.getAttribute('aria-selected')).toBe('true');
+      expect(picked.querySelector('svg')).toBeNull();
+    });
+  });
+
   describe('when the root is uncontrolled', () => {
     it('starts from defaultValue and keeps the pick', async () => {
       render(<SearchField defaultValue={openai} />);

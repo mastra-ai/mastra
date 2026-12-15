@@ -56,9 +56,15 @@ export const menuItemButtonClass = cn(menuItemClass, 'not-disabled:hover:bg-fill
 
 // Trailing indicator (check / submenu chevron) — applied to a wrapper element, not the
 // svg itself, so the Button recipe's `[&>svg]` adornment padding never treats it as a leading icon.
+// One line tall, so it centres on the first line of a two-line row too.
 export const menuItemTrailingIconClass = cn(
-  'ml-auto flex size-icon-sm shrink-0 items-center justify-center text-(color:--control-icon) [&>svg]:size-full',
+  'ml-auto flex h-lh w-icon-sm shrink-0 items-center justify-center text-(color:--control-icon) [&>svg]:size-icon-sm',
 );
+
+// A row with a second line (a name over its description): its content starts at the top, and a
+// leading icon is one line tall, so the icon and the check centre on the name instead of the block.
+// Single-line rows keep `items-center`.
+export const menuItemMultilineClass = 'items-start [&>svg]:h-lh';
 
 export const menuItemCheckClass = cn(menuItemTrailingIconClass, 'text-muted-foreground');
 
@@ -99,13 +105,12 @@ export const menuEmptyClass =
   'flex h-control-md items-center gap-2 px-2 py-0.5 text-menu text-muted-foreground box-content';
 
 export const menuSearchClasses = {
-  // The input is a full control rung and the row adds `py-0.5` on top, so the search
-  // row sits one notch taller than an item: the divider does not crowd the first
-  // option while the text stays on the item grid.
-  container: 'flex items-center gap-2 border-b border-border px-2 py-0.5 text-menu focus-within:bg-fill-subtle',
-  /** Fixed popup header: include the scroll body's inset so search and option icons align. */
-  header:
-    'flex items-center gap-2 border-b border-border px-[calc(var(--spacing)*3+1px)] py-1 text-menu focus-within:bg-fill-subtle',
+  // The search row spans the popup's top edge, above a list inset by `p-1`. Its side inset is the
+  // list's plus an item's (padding and border), so the magnifier lines up with the options' icons.
+  // The input is a full control rung and the row adds `py-0.5` on top, so the search row sits one
+  // notch taller than an item: the divider does not crowd the first option.
+  container:
+    'flex items-center gap-2 border-b border-border px-[calc(var(--spacing)*3+1px)] py-0.5 text-menu focus-within:bg-fill-subtle',
   icon: 'size-icon-md shrink-0 text-muted-foreground',
   input:
     'h-control-md w-full bg-transparent text-menu text-muted-foreground outline-hidden zoom-safe-text placeholder:text-muted-foreground',

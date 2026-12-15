@@ -61,8 +61,15 @@ export function comboboxTriggerClass({
   );
 }
 
+/**
+ * An option with a description (`ComboboxItemDescription`) is a two-line row: the item and its content
+ * take the shared multiline alignment, so the leading icon and the check sit on the name.
+ */
+const comboboxMultilineClass =
+  '[&:has([data-slot=combobox-item-description])]:items-start [&:has([data-slot=combobox-item-description])>svg]:h-lh';
+
 /** Options are shared menu items, which already grow to fit a second line. */
-export const comboboxItemClass = cva(menuItemClass, {
+export const comboboxItemClass = cva(cn(menuItemClass, comboboxMultilineClass), {
   variants: {
     multiple: {
       false: '',
@@ -125,7 +132,7 @@ export const comboboxStyles = {
   item: comboboxItemClass({ multiple: false }),
 
   /** An item's content beside its check: start slot, text, end slot. */
-  itemContent: 'flex min-w-0 flex-1 items-center gap-2',
+  itemContent: cn('flex min-w-0 flex-1 items-center gap-2', comboboxMultilineClass),
 
   /** Multi-select item — same item rhythm with a right-aligned selected check. */
   itemMulti: comboboxItemClass({ multiple: true }),

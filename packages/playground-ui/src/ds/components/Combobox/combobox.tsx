@@ -243,7 +243,11 @@ function ComboboxOptionContent({ option }: { option: ComboboxOption }) {
       {option.start}
       <span className={comboboxStyles.optionText}>
         <span className={comboboxStyles.optionLabel}>{option.label}</span>
-        {option.description && <span className={comboboxStyles.optionDescription}>{option.description}</span>}
+        {option.description && (
+          <span data-slot="combobox-item-description" className={comboboxStyles.optionDescription}>
+            {option.description}
+          </span>
+        )}
       </span>
       {option.end ? <span className={comboboxStyles.optionEnd}>{option.end}</span> : null}
     </>

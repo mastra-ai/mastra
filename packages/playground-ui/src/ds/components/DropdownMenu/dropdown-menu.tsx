@@ -14,6 +14,7 @@ import {
   menuItemDestructiveClass,
   menuItemHintClass,
   menuItemInsetClass,
+  menuItemMultilineClass,
   menuItemTrailingIconClass,
   menuLabelClass,
   menuLabelInsetClass,
@@ -88,11 +89,12 @@ DropdownMenuSubTrigger.displayName = 'DropdownMenuSubTrigger';
 
 type DropdownMenuContentPositionerProps = Omit<MenuPositionerProps, keyof MenuPopupProps>;
 
-type DropdownMenuSubContentProps = MenuPopupProps &
-  DropdownMenuContentPositionerProps & {
-    /** Fixed content above the scrolling options, such as a search field. */
-    header?: React.ReactNode;
-  };
+type DropdownMenuHeaderProps = {
+  /** Fixed content above the scrolling options, such as a `DropdownMenu.Search`. */
+  header?: React.ReactNode;
+};
+
+type DropdownMenuSubContentProps = MenuPopupProps & DropdownMenuContentPositionerProps & DropdownMenuHeaderProps;
 
 const DropdownMenuSubContent = React.forwardRef<HTMLDivElement, DropdownMenuSubContentProps>(
   (
@@ -154,7 +156,8 @@ const DropdownMenuSubContent = React.forwardRef<HTMLDivElement, DropdownMenuSubC
 DropdownMenuSubContent.displayName = 'DropdownMenuSubContent';
 
 type DropdownMenuContentProps = MenuPopupProps &
-  DropdownMenuContentPositionerProps & {
+  DropdownMenuContentPositionerProps &
+  DropdownMenuHeaderProps & {
     container?: HTMLElement;
     size?: 'default' | 'sm';
   };
@@ -177,6 +180,7 @@ const DropdownMenuContent = React.forwardRef<HTMLDivElement, DropdownMenuContent
       arrowPadding,
       disableAnchorTracking,
       collisionAvoidance,
+      header,
       children,
       ...props
     },
@@ -214,6 +218,7 @@ const DropdownMenuContent = React.forwardRef<HTMLDivElement, DropdownMenuContent
             )}
             {...props}
           >
+            {header && <div className="shrink-0">{header}</div>}
             <MenuScrollArea size={size}>{children}</MenuScrollArea>
           </MenuPrimitive.Popup>
         </MenuPrimitive.Positioner>
@@ -230,8 +235,6 @@ type DropdownMenuMultilineProps = {
    */
   multiline?: boolean;
 };
-
-const menuItemMultilineClass = 'items-start';
 
 type DropdownMenuItemProps = MenuPrimitive.Item.Props &
   DropdownMenuMultilineProps & {
@@ -410,7 +413,7 @@ type DropdownMenuSearchProps = Omit<React.ComponentPropsWithoutRef<'input'>, 'ty
  */
 const DropdownMenuSearch = React.forwardRef<HTMLInputElement, DropdownMenuSearchProps>(
   ({ onKeyDown, ...props }, ref) => (
-    <div className={menuSearchClasses.header}>
+    <div className={menuSearchClasses.container}>
       <IconMagnifyingGlass className={menuSearchClasses.icon} aria-hidden />
       <input
         ref={ref}

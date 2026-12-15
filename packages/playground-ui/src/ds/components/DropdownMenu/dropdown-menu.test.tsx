@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { UserEvent } from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DropdownMenu } from './dropdown-menu';
@@ -263,6 +264,41 @@ describe('DropdownMenu', () => {
     render(menu(true));
     await user.click(screen.getByRole('menuitemradio', { name: 'Oldest' }));
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  });
+
+  it('keeps typing in a header search and moves to the first option with ArrowDown', async () => {
+    const user = userEvent.setup();
+    function SearchableMenu() {
+      const [query, setQuery] = useState('');
+      const labels = ['bug', 'design', 'docs'].filter(label => label.includes(query));
+      return (
+        <DropdownMenu defaultOpen>
+          <DropdownMenu.Trigger>Labels</DropdownMenu.Trigger>
+          <DropdownMenu.Content
+            header={
+              <DropdownMenu.Search
+                aria-label="Search labels"
+                value={query}
+                onChange={event => setQuery(event.target.value)}
+              />
+            }
+          >
+            {labels.map(label => (
+              <DropdownMenu.Item key={label}>{label}</DropdownMenu.Item>
+            ))}
+          </DropdownMenu.Content>
+        </DropdownMenu>
+      );
+    }
+    render(<SearchableMenu />);
+
+    const search = screen.getByRole('textbox', { name: 'Search labels' });
+    await user.click(search);
+    await user.keyboard('d');
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['design', 'docs']);
+
+    await user.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'design' }));
   });
 });
 

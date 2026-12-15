@@ -298,16 +298,23 @@ function ComboboxList({ className, ...props }: BaseCombobox.List.Props) {
   );
 }
 
+type ComboboxItemProps = BaseCombobox.Item.Props & {
+  /** `false` for a row that is never shown as picked (an action like "Use your own key"): no check, and no room kept for one. */
+  indicator?: boolean;
+};
+
 /** One option. A check shows on the right while it's selected. */
-function ComboboxItem({ className, children, ref, ...props }: BaseCombobox.Item.Props) {
+function ComboboxItem({ className, children, ref, indicator = true, ...props }: ComboboxItemProps) {
   return (
     <BaseCombobox.Item ref={ref} data-slot="combobox-item" className={cn(comboboxItemClass({}), className)} {...props}>
       <span className={comboboxStyles.itemContent}>{children}</span>
-      <span className={comboboxStyles.checkContainer}>
-        <BaseCombobox.ItemIndicator>
-          <IconCheckmark2Medium className={comboboxStyles.checkIcon} />
-        </BaseCombobox.ItemIndicator>
-      </span>
+      {indicator ? (
+        <span className={comboboxStyles.checkContainer}>
+          <BaseCombobox.ItemIndicator>
+            <IconCheckmark2Medium className={comboboxStyles.checkIcon} />
+          </BaseCombobox.ItemIndicator>
+        </span>
+      ) : null}
     </BaseCombobox.Item>
   );
 }
@@ -341,7 +348,11 @@ function ComboboxItemEnd({ className, ...props }: React.ComponentProps<'span'>) 
   return (
     <span
       data-slot="combobox-item-end"
-      className={cn('ml-auto shrink-0 text-caption text-muted-foreground', className)}
+      // The title's line height, so in a two-line item it centres on the title's line.
+      className={cn(
+        'ml-auto shrink-0 text-caption leading-(--text-menu--line-height) text-muted-foreground',
+        className,
+      )}
       {...props}
     />
   );
