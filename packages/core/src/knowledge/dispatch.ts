@@ -83,6 +83,19 @@ export async function dispatchKnowledgeAction(
         ? live
         : undefined;
     };
+    let projected = false;
+    const project = async (updated: KnowledgePage) => {
+      projected = true;
+      const indexing = indexSubmission(updated);
+      // A provider may stall, but a durable receipt is already available.
+      await Promise.race([
+        indexing,
+        new Promise<void>(resolve => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener('abort', () => resolve(), { once: true });
+        }),
+      ]);
+    };
     const invoke = async () => {
       const parsed = await toStandardSchema(action.inputSchema)['~standard'].validate(input.args);
       if (parsed.issues) return refuse('invalid_input');
@@ -142,7 +155,8 @@ export async function dispatchKnowledgeAction(
         committing = true;
         try {
           const updated = await scoped.commit(start, nested);
-          if (updated) await indexSubmission(updated);
+          if (updated) await project(updated);
+          if (signal.aborted) return pending();
         } catch (error) {
           if (!(error instanceof KnowledgeConflictError)) return pending();
           committing = false;
@@ -175,9 +189,14 @@ export async function dispatchKnowledgeAction(
       if (binding.execution && outcome.status !== 'success') {
         const refusal = outcome.status === 'refused' ? outcome : refuse(signal.aborted ? 'cancelled' : 'unavailable');
         try {
-          return await initial.run.storage.transaction(async tx => {
+          const targetId = binding.execution.targetId;
+          const resolution = await initial.run.storage.transaction(async tx => {
             const ledger = tx.coordination;
-            if (!ledger || (await ledger.read(`receipt:${invocationId}`))) return pending();
+            if (!ledger) return { outcome: pending() };
+            if (await ledger.read(`receipt:${invocationId}`)) {
+              const repair = projected ? undefined : await tx.getPage({ id: targetId, read: 'all' });
+              return { outcome: pending(), repair };
+            }
             const recorded = await ledger.insert(
               `execution-refusal:${invocationId}`,
               JSON.stringify({
@@ -187,8 +206,10 @@ export async function dispatchKnowledgeAction(
                 code: refusal.code,
               }),
             );
-            return recorded ? refusal : pending();
+            return { outcome: recorded ? refusal : pending() };
           });
+          if (resolution.repair) await project(resolution.repair);
+          return resolution.outcome;
         } catch {
           return pending();
         }

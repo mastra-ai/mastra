@@ -32,7 +32,7 @@ async function setup(afterStage?: (id: string) => Promise<void>, repeat = false,
         execute: async ({ args, submission, invocationId }: KnowledgeActionContext) => {
           captured = submission;
           const { target, version } = z.object({ target: z.string(), version: z.number() }).parse(args);
-          submission?.stage(target, version, 'submitted');
+          submission?.stage(target, version, 'submitted refund');
           await afterStage?.(invocationId);
           return 'private reply';
         },
@@ -41,8 +41,9 @@ async function setup(afterStage?: (id: string) => Promise<void>, repeat = false,
     async import() {}
   }
   const embedder = { fail: false, calls: 0 };
+  const vector = new MemoryVector();
   const kb = new Knowledge({
-    vector: new MemoryVector(),
+    vector,
     embedder: conceptEmbedder(embedder),
     storage: new InMemoryStore(),
     scopes: downgrade
@@ -69,7 +70,8 @@ async function setup(afterStage?: (id: string) => Promise<void>, repeat = false,
         ],
       },
     });
-  const create = async (path: string) => (await kb.upsertPage({ scope, path, name: path, body: 'original' })).page;
+  const create = async (path: string) =>
+    (await kb.upsertPage({ scope, path, name: path, body: path === 'submission' ? 'vacation' : 'original' })).page;
   const source = await create('source'),
     target = await create('submission'),
     review = await create('review');
@@ -84,10 +86,10 @@ async function setup(afterStage?: (id: string) => Promise<void>, repeat = false,
       writeTargetId: target.id,
     });
   const tools = kb.createTools({ principals: ['guest:test'] });
-  const call = (extra: Record<string, unknown> = {}) =>
+  const call = (extra: Record<string, unknown> = {}, abortSignal?: AbortSignal) =>
     tools.knowledge_call!.execute!(
       { ref: source.id, args: { target: target.id, version: target.version, ...extra }, reason: 'Submit' },
-      {},
+      { abortSignal },
     );
   const ledger = new Map<string, string>();
   function fixture() {
@@ -151,6 +153,9 @@ async function setup(afterStage?: (id: string) => Promise<void>, repeat = false,
       return () =>
         kb.bindAction({ ...input, expectedVersion: issuer.version, replaceBindingId: issuer.actionBindings![1]!.id });
     },
+    vector,
+    store,
+    search: async (query: string) => JSON.stringify(await tools.knowledge_search!.execute!({ query, limit: 1 }, {})),
     embedder,
     fixture,
     bind,
@@ -171,10 +176,13 @@ it('accepts one scoped proposal, records both identities and expires the capabil
   f.fixture();
   const page = await f.bind();
   const binding = page.actionBindings![0]!;
+  expect(await f.search('holiday')).toContain(f.target.id);
   const before = f.embedder.calls;
   expect(await f.call()).toMatchObject({ status: 'success', result: 'private reply' });
   expect(f.embedder.calls).toBeGreaterThan(before);
-  expect(await f.read(f.target.id)).toMatchObject({ body: 'submitted', version: 2 });
+  expect(await f.search('holiday')).not.toContain(f.target.id);
+  expect(await f.search('reimbursement')).toContain(f.target.id);
+  expect(await f.read(f.target.id)).toMatchObject({ body: 'submitted refund', version: 2 });
   const audit = [...f.ledger].find(([key]) => key.startsWith('execution:'))!;
   expect(JSON.parse(audit[1])).toMatchObject({
     executor: `binding:${binding.id}`,
@@ -197,7 +205,7 @@ it('delegates one edit but does not forward the private child response', async (
   f.fixture();
   await f.issue();
   expect(await f.call()).toMatchObject({ status: 'success', result: 'accepted' });
-  expect(await f.read(f.target.id)).toMatchObject({ version: 2, body: 'submitted' });
+  expect(await f.read(f.target.id)).toMatchObject({ version: 2, body: 'submitted refund' });
 });
 it.each(['role', 'scope', 'cost', 'expiry', 'revocation'])(
   'refuses nested %s violations without committing a proposal',
@@ -245,4 +253,55 @@ it('withholds a refusal when the invocation already has a committed receipt', as
   await f.bind();
   expect(await f.call()).toEqual({ status: 'pending', invocationId: expect.any(String) });
   expect([...f.ledger.keys()]).toEqual([expect.stringMatching(/^receipt:/)]);
+});
+
+it('returns pending when a committed projection stalls and the caller cancels', async () => {
+  const f = await setup();
+  f.fixture();
+  await f.bind();
+  const controller = new AbortController();
+  let release!: () => void;
+  const stall = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  vi.spyOn(f.vector, 'upsert').mockImplementationOnce(async () => {
+    controller.abort();
+    await stall;
+    return [];
+  });
+  try {
+    expect(await f.call({}, controller.signal)).toMatchObject({ status: 'pending' });
+  } finally {
+    release();
+  }
+  expect(await f.read(f.target.id)).toMatchObject({ version: 2 });
+});
+it('repairs a committed semantic projection after losing the transaction reply', async () => {
+  const f = await setup();
+  f.fixture();
+  await f.bind();
+  const transaction = f.store.transaction.bind(f.store);
+  vi.spyOn(f.store, 'transaction').mockImplementationOnce(async fn => {
+    await transaction(fn);
+    throw Error('lost');
+  });
+  expect(await f.call()).toMatchObject({ status: 'pending' });
+  expect(await f.search('holiday')).not.toContain(f.target.id);
+  expect(await f.search('reimbursement')).toContain(f.target.id);
+});
+it('does not embed a rolled back write', async () => {
+  const f = await setup();
+  f.fixture();
+  await f.bind();
+  const before = f.embedder.calls;
+  const transaction = f.store.transaction.bind(f.store);
+  vi.spyOn(f.store, 'transaction').mockImplementationOnce(fn =>
+    transaction(async tx => {
+      vi.spyOn(tx, 'replacePageBodyLinks').mockRejectedValueOnce(Error('link write failed'));
+      return fn(tx);
+    }),
+  );
+  expect(await f.call()).toMatchObject({ status: 'refused' });
+  expect(f.embedder.calls).toBe(before);
+  expect(await f.read(f.target.id)).toEqual(f.target);
 });
