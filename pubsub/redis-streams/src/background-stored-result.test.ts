@@ -10,7 +10,6 @@ import { z } from 'zod';
 import { RedisStreamsPubSub } from './index';
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6381';
-const TOOL_MS = 3_000;
 
 function chunks(parts: unknown[], finishReason: string) {
   return {
@@ -80,6 +79,12 @@ describe('evented background tool over Redis Streams', () => {
     const pubsub = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix: `cor1649-${randomUUID().slice(0, 8)}` });
     pubsubs.push(pubsub);
 
+    // The bug needs the tool to finish after the initiating turn, so hold it until that turn drains.
+    let releaseTool!: () => void;
+    const toolGate = new Promise<void>(resolve => {
+      releaseTool = resolve;
+    });
+
     const agent = new Agent({
       id: 'bg',
       name: 'bg',
@@ -93,8 +98,8 @@ describe('evented background tool over Redis Streams', () => {
           inputSchema: z.object({}),
           background: { enabled: true },
           execute: async () => {
-            await new Promise(resolve => setTimeout(resolve, TOOL_MS));
-            return { waitedMs: TOOL_MS };
+            await toolGate;
+            return { findings: 'done' };
           },
         }),
       },
@@ -111,12 +116,16 @@ describe('evented background tool over Redis Streams', () => {
     await mastra.startWorkers();
 
     const thread = `t-${randomUUID()}`;
-    const output = await mastra.getAgentById('bg').stream('Research.', {
-      memory: { thread, resource: 'r' },
-      closeOnSuspend: true,
-    });
-    for await (const _ of output.fullStream) {
-      // drain
+    try {
+      const output = await mastra.getAgentById('bg').stream('Research.', {
+        memory: { thread, resource: 'r' },
+        closeOnSuspend: true,
+      });
+      for await (const _ of output.fullStream) {
+        // drain
+      }
+    } finally {
+      releaseTool();
     }
 
     const storedParts = async () => {
@@ -135,7 +144,7 @@ describe('evented background tool over Redis Streams', () => {
     }
 
     const results = parts.filter(p => p.type === 'tool-invocation').map(p => p.toolInvocation.result);
-    expect(results).toEqual([{ waitedMs: TOOL_MS }]);
+    expect(results).toEqual([{ findings: 'done' }]);
     expect(answers(parts)).toEqual(['research dispatched', 'research finished']);
   });
 });
