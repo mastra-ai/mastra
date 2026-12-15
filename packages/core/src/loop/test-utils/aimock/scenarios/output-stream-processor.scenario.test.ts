@@ -1,5 +1,5 @@
 import { stepCountIs } from '@internal/ai-sdk-v5';
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { SpanType } from '../../../../observability';
 import { captureOutcomeEvents } from '../outcome-test-utils';
@@ -606,6 +606,92 @@ describeForAllEngines('Support agent output stream processors', engine => {
       m.content.parts.map(p => (p.type === 'data-customer' ? (p as { data: { name: string } }).data.name : p.type)),
     );
     expect(layout).toEqual([['tool-invocation', 'step-start', 'Ada', 'text', 'Cy']]);
+  });
+
+  // Technical: a part held past processOutputStep is released after that hook, through the
+  // processors after its holder. A block there emits a tripwire and drops the part, but does
+  // not reject the step, so its tool calls still run, as when a hook's own write is blocked
+  // (#32370). (COR-1756)
+  it('a held customer card blocked on release is neither shown nor saved, and the order lookup still runs (COR-1756)', async () => {
+    const memory = new MockMemory();
+    let lookups = 0;
+    const lookupCustomer = createTool({
+      id: 'lookupCustomer',
+      description: 'Look up the customer on the order.',
+      inputSchema: z.object({ orderId: z.string() }),
+      execute: async () => {
+        lookups++;
+        return { found: true };
+      },
+    });
+    const writeFromStep: Processor = {
+      id: 'step-writer',
+      processOutputStep: async ({ messageList, writer, toolCalls }) => {
+        if (toolCalls?.length) await writer?.custom({ type: 'data-customer', data: { name: 'Cy' } });
+        return messageList;
+      },
+    };
+    const holder: Processor = {
+      id: 'customer-holder',
+      processDataParts: true,
+      processOutputStream: async ({ part, state }) => {
+        if (part.type !== 'data-customer') return part;
+        const held = ((state.held as unknown[]) ??= []);
+        held.push(part);
+        state[FLUSH_HELD_PARTS_KEY] ??= () => (state.held as ChunkType[]).splice(0);
+        return null;
+      },
+    };
+    const blocker: Processor = {
+      id: 'customer-blocker',
+      processDataParts: true,
+      processOutputStream: async ({ part, abort }) => {
+        if (part.type === 'data-customer') abort('Customer details are restricted');
+        return part;
+      },
+    };
+
+    const { chunks } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      tools: { lookupCustomer },
+      stopWhen: stepCountIs(5),
+      collectChunks: true,
+      memory,
+      ...THREAD,
+      outputProcessors: [writeFromStep, holder, blocker],
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ id: 'call_1', name: 'lookupCustomer', arguments: { orderId: '4821' } }] },
+        );
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: 'The order is under Ada.' });
+      },
+    });
+
+    const tripwire = chunks!.find(c => c.type === 'tripwire') as
+      | { payload: { reason: string; processorId?: string } }
+      | undefined;
+    expect(tripwire?.payload).toMatchObject({
+      reason: 'Customer details are restricted',
+      processorId: 'customer-blocker',
+    });
+    expect(chunks!.some(c => c.type === 'data-customer')).toBe(false);
+    // Blocked at the post-hook release, before the tool result or the reply streams.
+    const types = chunks!.map(c => c.type);
+    expect(types.slice(types.indexOf('tool-call'))).toEqual(['tool-call', 'tripwire']);
+    // The reader stops at the tripwire; the step's tool call still runs after it.
+    await vi.waitFor(() => expect(lookups).toBe(1));
+    // Durable-style engines go on to save the turn; normal and fs save nothing after a tripwire,
+    // as on main for a blocked hook write (not yet investigated). Either way, no card is saved.
+    if (engine !== 'normal' && engine !== 'fs') {
+      await vi.waitFor(async () =>
+        expect((await savedAssistant(memory)).flatMap(m => m.content.parts).map(p => p.type)).toContain('text'),
+      );
+    }
+    const saved = (await savedAssistant(memory)).flatMap(m => m.content.parts);
+    expect(saved.some(p => p.type === 'data-customer')).toBe(false);
   });
 
   // Technical: processToolResult runs once per tool result, before the result is streamed,
