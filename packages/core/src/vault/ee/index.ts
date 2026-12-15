@@ -141,7 +141,7 @@ export type VaultSandboxOptions = BindingContext &
       | {
           type: 'daytona';
           /** Idempotently remove a secret created by another host. Required for recovery. */
-          removeSecret?: (input: { sessionId: string; name: string }) => Promise<void>;
+          removeSecret: (input: { sessionId: string; name: string }) => Promise<void>;
           createSecret: (input: {
             token: string;
             host: string;
@@ -247,14 +247,12 @@ export interface VaultOptions {
   tokenClaim?: string;
 }
 
-type PersonalScope = { organizationId: string; userId: string };
+type PersonalScope = VaultScope & { userId: string };
 
 /** Trusted broker interface. Only the broker should see resolved credential headers. */
 export interface Vault {
   readonly grants: {
-    create(
-      input: PersonalScope & { credential: Pick<NewVaultGrant, 'hosts' | 'label' | 'credential'> },
-    ): Promise<VaultGrant>;
+    create(input: PersonalScope & Pick<NewVaultGrant, 'hosts' | 'label' | 'credential'>): Promise<VaultGrant>;
     list(input: PersonalScope): Promise<VaultGrant[]>;
     revoke(input: PersonalScope & { grantId: string }): Promise<boolean>;
   };
