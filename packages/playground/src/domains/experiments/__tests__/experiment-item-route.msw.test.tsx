@@ -548,10 +548,16 @@ describe('experiment item sub-route', () => {
       fireEvent.click(await screen.findByText('Experiment tool call'));
       expect(await spanPanelTitled('Experiment tool call')).toBeDefined();
 
-      // Re-clicking the selected span toggles the span column away.
+      // Re-clicking the selected span toggles the span column away: it collapses, its span fading out out of
+      // reach, then lets it go.
       fireEvent.click(treeRow('Experiment tool call'));
 
-      await waitFor(() => expect(document.querySelector('[data-slot="span-data-panel"]')).toBeNull());
+      const spanDetail = () => document.querySelector('[data-slot="span-data-panel"]');
+      await waitFor(() => expect(spanDetail()?.closest('[inert]')).toBeInstanceOf(HTMLElement));
+      const spanColumn = document.querySelector('[data-trace-column="span"]');
+      if (!spanColumn) throw new Error('no span column');
+      fireEvent.transitionEnd(spanColumn, { propertyName: 'width' });
+      await waitFor(() => expect(spanDetail()).toBeNull());
       expect(treeRow('Experiment agent run')).toBeDefined();
       expect(dialog.isConnected).toBe(true);
     });

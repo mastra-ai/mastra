@@ -318,7 +318,13 @@ describe('TraceSpanPanel', () => {
     fireEvent.click(treeRow('First tool call'));
 
     expect(onSpanSelect).toHaveBeenCalledWith(undefined);
-    await waitFor(() => expect(document.querySelector('[data-slot="span-data-panel"]')).toBeNull());
+    // The span column collapses, its span fading out out of reach, then lets it go.
+    const spanDetail = () => document.querySelector('[data-slot="span-data-panel"]');
+    await waitFor(() => expect(spanDetail()?.closest('[inert]')).toBeInstanceOf(HTMLElement));
+    const spanColumn = document.querySelector('[data-trace-column="span"]');
+    if (!spanColumn) throw new Error('no span column');
+    fireEvent.transitionEnd(spanColumn, { propertyName: 'width' });
+    await waitFor(() => expect(spanDetail()).toBeNull());
   });
 
   it('when the trace panel is closed, then onClose is called', async () => {
@@ -442,17 +448,15 @@ describe('TraceSpanPanel', () => {
       const feedback = await screen.findByRole('dialog', { name: 'Trace feedback' });
       expect(await within(feedback).findByText('No feedback yet')).toBeDefined();
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-      expect(document.querySelectorAll('[data-trace-columns] [data-panel]')).toHaveLength(1);
+      // Only the main column is open: the span column stays closed with no span selected.
+      expect(document.querySelectorAll('[data-trace-column]:not([inert])')).toHaveLength(1);
     });
   });
 
   describe('resizable columns', () => {
-    // Resize handles are direct children of the column group; nested decorative separators are excluded.
-    const resizeHandles = () => {
-      const group = document.querySelector('[data-trace-columns]')?.firstElementChild;
-      return Array.from(group?.children ?? []).filter(el => el.getAttribute('role') === 'separator');
-    };
-    const columns = () => Array.from(document.querySelectorAll('[data-trace-columns] [data-panel]'));
+    const resizeHandles = () => screen.queryAllByRole('separator', { name: 'Resize span details' });
+    // The span column is always there, closed (and out of reach) while no span is selected.
+    const openColumns = () => Array.from(document.querySelectorAll('[data-trace-column]:not([inert])'));
 
     it('when no span is selected, then the trace holds the whole body without a resize handle', async () => {
       installHandlers();
@@ -461,17 +465,16 @@ describe('TraceSpanPanel', () => {
       await screen.findByText('Root agent run');
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(resizeHandles()).toHaveLength(0);
-      expect(columns()).toHaveLength(1);
+      expect(openColumns()).toHaveLength(1);
     });
 
     it('when a span is selected, then its column appears behind a resize handle', async () => {
       installHandlers();
       const { queryClient } = renderPanel({ initialSpanId: 'root01' });
 
-      await waitFor(() => expect(document.querySelector('[data-panel][id="trace-span"]')).not.toBeNull());
+      await waitFor(() => expect(openColumns()).toHaveLength(2));
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(resizeHandles()).toHaveLength(1);
-      expect(columns()).toHaveLength(2);
     });
   });
 });
