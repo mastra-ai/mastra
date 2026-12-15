@@ -1,5 +1,24 @@
 # @mastra/mcp
 
+## 2.13.1-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`8995f47`](https://github.com/mastra-ai/mastra/commit/8995f4738eb62f5162e4ae5d3fe60c1aa44a8667), [`7790e0d`](https://github.com/mastra-ai/mastra/commit/7790e0dc9d5d7cf5a01f7274a8bfb199e1242487), [`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`8e97bc9`](https://github.com/mastra-ai/mastra/commit/8e97bc9e21658c9cbb997aeb147585786156debb), [`460082d`](https://github.com/mastra-ai/mastra/commit/460082dfc918ab9c1070e92e51c8e7e6e5b42c92), [`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`57dd621`](https://github.com/mastra-ai/mastra/commit/57dd621ec829848148b1d405535a115f757b4332), [`e55902d`](https://github.com/mastra-ai/mastra/commit/e55902d4f350d289430176940ba767f488c796d7), [`2b42f55`](https://github.com/mastra-ai/mastra/commit/2b42f5526da1c7baf8a3f788347d796cee58cc26), [`1c071cc`](https://github.com/mastra-ai/mastra/commit/1c071ccc8febdcea6437670bb2c840b357ad14a4), [`c5b8f4d`](https://github.com/mastra-ai/mastra/commit/c5b8f4d960ff8e9eb03cfbac57353b0fc75ba065), [`b72f7f2`](https://github.com/mastra-ai/mastra/commit/b72f7f2921547ca9f1ba66cb02836c18d7db123e), [`c23eaca`](https://github.com/mastra-ai/mastra/commit/c23eacacf81370bab96cdc1942a04bdfb54919f2), [`3e3ea86`](https://github.com/mastra-ai/mastra/commit/3e3ea86f2da9e962fcd3f667d74d74b6043514ad), [`84002dc`](https://github.com/mastra-ai/mastra/commit/84002dc33039206e128123570cfe4d059634af60), [`155e55d`](https://github.com/mastra-ai/mastra/commit/155e55d1a2bef582030d44ba093354608583dc54)]:
+  - @mastra/core@1.90.0-alpha.9
+  - @mastra/schema-compat@1.4.4-alpha.1
+
+## 2.13.1-alpha.1
+
+### Patch Changes
+
+- Errors from tools and MCP servers no longer blame the caller by default. A tool that throws used to be wrapped in a `TOOL_EXECUTION_FAILED` error with category `USER` every time, so traces and error dashboards showed a timeout or a crash as a caller mistake. Now the wrapper keeps the category of a `MastraError` the tool threw (for example `THIRD_PARTY`), and uses `UNKNOWN` for any other error. A tool that returns an `{ isError: true }` result (such as a remote MCP tool) is recorded as `TOOL_RESULT_ERROR` with category `UNKNOWN` instead of `USER`. `MCPServer` does the same for failed tool results and task attempts, and reports a failure to handle an HTTP request as `SYSTEM`. ([#33310](https://github.com/mastra-ai/mastra/pull/33310))
+
+  When an MCP tool call is rejected because its arguments (or its resume data) don't match the tool's schema, the request span now records an `MCP_SERVER_TOOL_INVALID_INPUT` error with category `USER` and the paths of the invalid fields, for plain tools, agents and workflows, whether or not the call runs as a task. A tool whose own output fails its output schema is recorded as `MCP_SERVER_TOOL_INVALID_OUTPUT` with category `SYSTEM`. Before, the span only showed a generic failure with the error text.
+
+- Updated dependencies [[`3e8793c`](https://github.com/mastra-ai/mastra/commit/3e8793c95ea4c9a4938732bde9247ff98cf5fddd), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c), [`134c9e8`](https://github.com/mastra-ai/mastra/commit/134c9e89c81ead194be5ed0e81c4f8c488dc3ce5), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`a5dbc7d`](https://github.com/mastra-ai/mastra/commit/a5dbc7d1068583370aa36dfabdbddf7ef93426de), [`be033b1`](https://github.com/mastra-ai/mastra/commit/be033b155fdd73daef0a7d7745a77443744af699), [`9c6d7f3`](https://github.com/mastra-ai/mastra/commit/9c6d7f33312ffe8b69a2bd42133a5b23bcb066fa), [`fe42ae2`](https://github.com/mastra-ai/mastra/commit/fe42ae285d037a9e41e5744a78fc823121ba1e7e)]:
+  - @mastra/core@1.90.0-alpha.8
+
 ## 2.13.1-alpha.0
 
 ### Patch Changes

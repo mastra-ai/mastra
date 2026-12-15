@@ -56,7 +56,7 @@ await slack.configure({
     type: 'string',
     isOptional: true,
     description:
-      'Slack App Configuration access token for programmatic app creation. Optional, because the provider rotates to a fresh token on startup using `refreshToken`.',
+      'Slack App Configuration access token for programmatic app creation. Optional, because the provider rotates to a fresh token using `refreshToken` before each app-management API call.',
   },
   {
     name: 'baseUrl',
@@ -319,6 +319,16 @@ const installation = await slack.getInstallation('example-agent')
 
 Returns: `Promise<SlackInstallation | null>`
 
+#### `getAgentBotToken(agentId)`
+
+Returns the decrypted bot token of the agent's active installation, or `null` when the agent has no active installation. The token is a live credential, so never log it. [`slackChannelTools()`](/reference/connect/slack-channel-tools) uses this method to call the Slack Web API as the agent's app.
+
+```typescript
+const token = await slack.getAgentBotToken('example-agent')
+```
+
+Returns: `Promise<string | null>`
+
 #### `listInstallations()`
 
 Lists all Slack installations (public info only), including active and pending.
@@ -367,6 +377,8 @@ Returns: `Promise<void>`
 
 When `connect()` builds a Slack app, the generated manifest requests a default set of bot scopes and event subscriptions. Configuring slash commands also adds the `commands` scope. Override the defaults with the `manifest` option on `connect()`.
 
+The default scopes cover agent chat plus the [`slackChannelTools()`](/reference/connect/slack-channel-tools) toolset. When the default scope set grows in a new release, existing apps receive the updated manifest automatically, but Slack only grants the new scopes after a workspace admin reinstalls the app.
+
 | Default bot scopes | Default bot events |
 | - | - |
 | `chat:write` | `app_mention` |
@@ -386,6 +398,20 @@ When `connect()` builds a Slack app, the generated manifest requests a default s
 | `files:read` | |
 | `files:write` | |
 | `assistant:write` | |
+| `channels:manage` | |
+| `channels:join` | |
+| `groups:write` | |
+| `mpim:write` | |
+| `reactions:read` | |
+| `pins:read` | |
+| `pins:write` | |
+| `users:read.email` | |
+| `users:write` | |
+| `team:read` | |
+| `usergroups:read` | |
+| `emoji:read` | |
+| `dnd:read` | |
+| `conversations.connect:write` | |
 
 ## Accessing the provider
 

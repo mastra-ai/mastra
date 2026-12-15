@@ -41,7 +41,7 @@ const openaiModels = [{ id: 'openai/gpt-5.6-sol', provider: 'openai', modelName:
 
 describe('Model provider onboarding', () => {
   it.each([
-    ['OpenAI', 'openai', 'openai/gpt-6.1-sol'],
+    ['OpenAI', 'openai', 'openai/gpt-6.3-astra'],
     ['Anthropic', 'anthropic', 'anthropic/claude-fable-5-2'],
     ['Mastra Gateway', 'mastra', 'mastra/anthropic/claude-opus-5.5'],
     ['xAI', 'xai', 'xai/grok-4.7'],
@@ -87,7 +87,7 @@ describe('Model provider onboarding', () => {
       http.get(`${TEST_BASE_URL}/web/config/models`, () =>
         HttpResponse.json({
           models: [
-            { id: 'openai/gpt-6.1-sol', provider: 'openai', modelName: 'gpt-6.1-sol', hasApiKey: true },
+            { id: 'openai/gpt-6.3-astra', provider: 'openai', modelName: 'gpt-6.3-astra', hasApiKey: true },
             ...openaiModels,
           ],
         }),
@@ -99,6 +99,38 @@ describe('Model provider onboarding', () => {
     await waitFor(() => expect(create).toBeEnabled());
     await user.click(create);
     expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ model: savedModel }));
+  });
+
+  it('falls back to the first OpenAI catalog model when GPT-6.3 Astra is not offered', async () => {
+    registerAuthHandler();
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+        HttpResponse.json({
+          providers: [{ provider: 'openai', source: 'stored-org', orgCredential: 'api_key', orgKey: true }],
+        }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/models`, () =>
+        HttpResponse.json({
+          models: [
+            ...openaiModels,
+            { id: 'openai/gpt-6.1-sol', provider: 'openai', modelName: 'gpt-6.1-sol', hasApiKey: true },
+          ],
+        }),
+      ),
+    );
+    const user = userEvent.setup();
+    const { onCreate } = renderModelSection();
+
+    await chooseProvider(user, 'OpenAI');
+    const create = screen.getByRole('button', { name: 'Create factory' });
+    await waitFor(() => expect(create).toBeEnabled());
+    await user.click(create);
+
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: { providerId: 'openai', modelId: 'openai/gpt-5.6-sol', method: 'api_key' },
+      }),
+    );
   });
 
   describe('when the provider catalog cannot be loaded', () => {

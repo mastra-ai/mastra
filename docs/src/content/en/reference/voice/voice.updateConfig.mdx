@@ -16,10 +16,8 @@ import { OpenAIRealtimeVoice } from '@mastra/voice-openai-realtime'
 
 // Initialize a real-time voice provider
 const voice = new OpenAIRealtimeVoice({
-  realtimeConfig: {
-    model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
-    apiKey: process.env.OPENAI_API_KEY,
-  },
+  model: '__AI_SDK_OPENAI_MODEL_REALTIME__',
+  apiKey: process.env.OPENAI_API_KEY,
   speaker: 'alloy',
 })
 

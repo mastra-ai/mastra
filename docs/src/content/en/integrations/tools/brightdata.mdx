@@ -175,6 +175,13 @@ const searchTool = createBrightDataSearchTool()
     isOptional: true,
   },
   {
+    name: 'language',
+    type: 'string',
+    description: 'Two-letter language code for localized Google results (for example, `en` or `fr`).',
+    isOptional: true,
+    defaultValue: "'en'",
+  },
+  {
     name: 'start',
     type: 'number',
     description: 'Result offset for pagination. For example, `10` returns the second page of 10 results.',

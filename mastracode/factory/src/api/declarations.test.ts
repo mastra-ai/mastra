@@ -10,6 +10,7 @@ import { modelDefaultsRoutes } from '../routes/model-pack-routes.js';
 import { ProjectRoutes } from '../routes/projects.js';
 import { SandboxEnvRoutes } from '../routes/sandbox-envs.js';
 import { SkillRoutes } from '../routes/skills.js';
+import { buildToolCatalogRoute } from '../routes/tool-catalog.js';
 import { WorkItemRoutes } from '../routes/work-items.js';
 import { operationOf } from './http.js';
 import { contractToolName, createOperationTools } from './mcp.js';
@@ -35,6 +36,7 @@ function servedOperations(): FactoryOperation[] {
     ...new SkillRoutes({ auth: {}, controllerId: 'code', controller: {}, overrides: {} } as never).routes(),
     ...new IntakeRouteRoutes({ auth: {}, audit: {}, projects: {}, storage: {}, boards: {} } as never).routes(),
     ...new SandboxEnvRoutes({ auth: {}, projects: {}, sandboxEnvs: {}, writable: true } as never).routes(),
+    buildToolCatalogRoute({} as never, { builtins: () => [] }),
     ...modelDefaultsRoutes({ auth: {} as never }),
   ];
   return routes.flatMap(route => operationOf(route) ?? []);
@@ -50,7 +52,7 @@ describe('operation declarations', () => {
   const keys = Object.keys(FACTORY_ROUTE_CONTRACTS) as FactoryRouteContractKey[];
 
   it('serves every contract by exactly one operation', () => {
-    expect(keys).toHaveLength(70);
+    expect(keys).toHaveLength(71);
     for (const key of keys) {
       expect(
         operations.filter(operation => operation.key === key),

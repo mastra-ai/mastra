@@ -657,6 +657,21 @@ export const FACTORY_API_ROUTE_METADATA = {
       "listProperty": "skills"
     }
   },
+  "GET /web/factory/tools": {
+    "contractKey": "toolCatalog",
+    "method": "GET",
+    "path": "/web/factory/tools",
+    "description": "List every tool Factory sessions get, with the ids board phases use to grant them, and why any are missing",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "tools"
+    }
+  },
   "PATCH /web/factory/projects/:id": {
     "contractKey": "projectUpdate",
     "method": "PATCH",
@@ -6420,6 +6435,62 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       },
       "required": [
         "skills"
+      ]
+    }
+  },
+  "GET /web/factory/tools": {
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "group": {
+                "type": "string",
+                "enum": [
+                  "source_control",
+                  "factory",
+                  "integration",
+                  "custom",
+                  "connect"
+                ]
+              },
+              "integrationId": {
+                "type": "string"
+              },
+              "integrationName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "description",
+              "group"
+            ]
+          }
+        },
+        "problem": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tools"
       ]
     }
   },
@@ -14832,6 +14903,7 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "workItemFilterOptions": "GET /web/factory/projects/:id/work-items/filter-options",
   "workItemStarters": "GET /web/factory/projects/:id/work-items/starters",
   "skillList": "GET /web/factory/skills",
+  "toolCatalog": "GET /web/factory/tools",
   "projectUpdate": "PATCH /web/factory/projects/:id",
   "boardReplace": "PATCH /web/factory/projects/:id/boards/:boardKey",
   "projectEnvironmentUpdate": "PATCH /web/factory/projects/:id/environment",

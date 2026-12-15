@@ -460,11 +460,13 @@ export class KnowledgeScopeRuntime {
     address: string,
     principals: readonly string[],
     provenance: KnowledgeProvenance,
+    options: { placeUnder?: readonly string[] } = {},
   ): Promise<KnowledgePage> {
     this.validatePrincipals(principals);
     await this.checkDeclarations();
     return this.#materialize(address, principals, provenance, [], {
-      held: await this.#heldFor(principals),
+      // `placeUnder` (a trusted host's bound parents) only places the scope; `none` rules check `principals`.
+      held: options.placeUnder ? this.#held(options.placeUnder) : await this.#heldFor(principals),
       principals,
     });
   }
