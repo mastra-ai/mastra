@@ -13,6 +13,21 @@ const embeddedVersion = typeof MASTRACODE_VERSION !== 'undefined' ? MASTRACODE_V
 (nodeModule as { enableCompileCache?: () => unknown }).enableCompileCache?.();
 
 async function main() {
+  // Node warns when getColorDepth() sees conflicting color env vars. The full CLI
+  // graph reaches that call; trigger the same warning before the fast paths.
+  const forceColor = process.env.FORCE_COLOR;
+  const hasColorConflict =
+    forceColor !== undefined &&
+    ['', '1', 'true', '2', '3'].includes(forceColor) &&
+    ((process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== '') ||
+      (process.env.NODE_DISABLE_COLORS !== undefined && process.env.NODE_DISABLE_COLORS !== ''));
+  if (hasColorConflict) {
+    const { WriteStream } = await import('node:tty');
+    WriteStream.prototype.getColorDepth.call({});
+    // Let Node finish writing the warning before a fast route calls process.exit().
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+
   // Handle the cheap routes before importing the TUI/code-sdk graph.
   const { getCurrentVersion, isVersionCommand } = await import('./version.js');
   if (isVersionCommand(process.argv)) {
