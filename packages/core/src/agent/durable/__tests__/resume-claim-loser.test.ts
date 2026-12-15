@@ -327,16 +327,18 @@ describe('DurableAgent resume claim loser (#27365)', () => {
     const coldAgent = createDurableAgent({ agent: durableAgent.agent, pubsub });
     new Mastra({ agents: { 'loser-agent': coldAgent }, logger: false, storage, pubsub, server: { fga } });
 
-    // The caller passes only its user; `tenant` comes from the run. Only the takeover is asserted:
-    // what happens after it is outside the check this covers.
-    await coldAgent
-      .resume(runId, { approved: true }, { requestContext: new RequestContext([['user', { id: 'allowed' }]]) })
-      .then(
-        result => drain(result.fullStream),
-        () => {},
-      );
+    // The caller passes only its user; `tenant` comes from the run (COR-1759).
+    const resumed = await coldAgent.resume(
+      runId,
+      { approved: true },
+      { requestContext: new RequestContext([['user', { id: 'allowed' }]]) },
+    );
+    const chunks = await drain(resumed.fullStream);
     // Denied or failing before takeover leaves the abandoned run's row exactly as it was.
     expect(await workflowRow(storage, runId)).not.toEqual(before);
+    expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(chunks.some(chunk => chunk.type === 'text-delta' && chunk.payload.text === 'archived')).toBe(true);
   });
 
   it('rejects a terminal cold run before inspecting its input or taking a recovery claim', async () => {

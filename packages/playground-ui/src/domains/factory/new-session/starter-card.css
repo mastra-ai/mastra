@@ -30,3 +30,8 @@
     animation: none;
   }
 }
+
+/* The art is drawn on a 120-unit grid and shown smaller: its lines keep their width on screen. */
+.starter-art * {
+  vector-effect: non-scaling-stroke;
+}

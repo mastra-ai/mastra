@@ -1,5 +1,30 @@
 # @mastra/factory
 
+## 0.35.0-alpha.13
+
+### Minor Changes
+
+- Added `factory_tool_catalog` to the Factory MCP server. It lists every tool Factory sessions get, with the ids board phases use to grant them, and says why any are missing. MCP clients can now look up valid tool ids before editing a board with `factory_board_create` or `factory_board_replace`. ([#33327](https://github.com/mastra-ai/mastra/pull/33327))
+
+- Added your own default model and model packs to the Factory MCP server, as `factory_default_model_get`, `factory_default_model_update` and `factory_model_packs_update`. An MCP client can now read and change the model your new Factory sessions start on, the same way the Settings page does. Viewers can read their defaults; changing them needs write access, and only ever changes the caller's own. ([#33332](https://github.com/mastra-ai/mastra/pull/33332))
+
+- Added session tools to the Factory MCP server. An MCP client can now list a project's sessions and open one (`factory_session_list`, `factory_session_get`), rename it or have a model name it, share it or make it private, delete it, start, restart or recreate its sandbox, and answer the tool call it waits on. Each tool allows what the Factory UI allows the caller: only a session's owner renames, shares or deletes it, and the owner or an org admin manages its sandbox. Deleting a session removes it and its sandbox, and keeps its stored conversation. An approval answered over MCP is recorded in the audit log as an MCP answer, not as a click in the UI. Taking over a teammate's session stays in the UI. ([#33488](https://github.com/mastra-ai/mastra/pull/33488))
+
+- Only organization admins can now change a Factory's shared memory settings (observer and reflector models, thresholds, and attachment observation). These settings apply to every session the Factory pays for, so they now follow the same rule as the Factory's other settings. Members who could change them before get `403 { "error": "organization_admin_required" }`, and the Factory UI shows them the settings read-only. Everyone can still change their own personal memory settings. ([#33511](https://github.com/mastra-ai/mastra/pull/33511))
+
+### Patch Changes
+
+- The Factory board's run queue now counts runs a host such as Mastra Platform runs on its own runtime. Before, such a project read `running: 0` and listed no runs while its phase agents worked, so the board showed nothing. `running`, `claimed`, `queuedCount` and `queued` now include these runs, counted from storage, so every server answers the same. A run whose card moved on stops counting. The board refreshes as such a run starts and ends. `claimed` now lists at most 50 runs, like `queued`; `running` still counts them all. ([#33498](https://github.com/mastra-ai/mastra/pull/33498))
+
+- Updated dependencies [[`3e275c2`](https://github.com/mastra-ai/mastra/commit/3e275c22ef94c6fc5e2ec13c6bc6310dea7c98c9), [`5af1621`](https://github.com/mastra-ai/mastra/commit/5af1621eb0d99f8f026e6a0c197206feff9425c9), [`2d7c1b5`](https://github.com/mastra-ai/mastra/commit/2d7c1b5fb61e6c5813ff8603157f740be6a08229), [`f09c626`](https://github.com/mastra-ai/mastra/commit/f09c626c5bf7c3441c799ff80cb0822de2da70b4), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`56a67b0`](https://github.com/mastra-ai/mastra/commit/56a67b0871e1d5d6af4eb122476343120d22bd48), [`8102b70`](https://github.com/mastra-ai/mastra/commit/8102b70ea624ec9bb4abd1263c3b599da6298662), [`30f7747`](https://github.com/mastra-ai/mastra/commit/30f774728632ff87f1f8dd68e1a3b5f6171afe1f), [`0c8d472`](https://github.com/mastra-ai/mastra/commit/0c8d4725cbf57ee239fa157e448170ad8b470d64), [`fd783fc`](https://github.com/mastra-ai/mastra/commit/fd783fc11c7efed8cf41432d6394bb65cb7bf443), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a), [`802da3f`](https://github.com/mastra-ai/mastra/commit/802da3f09cb874bd80a139b92de2092977f6cf05), [`802da3f`](https://github.com/mastra-ai/mastra/commit/802da3f09cb874bd80a139b92de2092977f6cf05), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`95deece`](https://github.com/mastra-ai/mastra/commit/95deece3b282a96184786bf29f89129b0fc146a2), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a)]:
+  - @mastra/core@1.90.0-alpha.12
+  - @mastra/code-sdk@1.24.0-alpha.13
+  - @mastra/slack@1.13.0-alpha.3
+  - @mastra/server@1.90.0-alpha.12
+  - @mastra/connect@1.7.0-alpha.4
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/mcp@2.13.1-alpha.2
+
 ## 0.35.0-alpha.12
 
 ### Patch Changes

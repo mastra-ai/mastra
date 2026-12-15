@@ -135,6 +135,58 @@ export const FACTORY_API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "GET /web/config/models": {
+    "contractKey": "modelList",
+    "method": "GET",
+    "path": "/web/config/models",
+    "description": "List the models you can run, by the id a default model or model pack takes. Pass this Factory's project id, from factory_project_get, as factoryId to list what its sessions can run instead",
+    "pathParams": [],
+    "queryParams": [
+      "factoryId",
+      "resourceId",
+      "scope",
+      "sessionId",
+      "threadId"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "models"
+    }
+  },
+  "GET /web/config/om": {
+    "contractKey": "memorySettingsGet",
+    "method": "GET",
+    "path": "/web/config/om",
+    "description": "Get memory settings: the observer and reflector models that note and condense long conversations, when they run, and whether they read attachments. Yours unless factoryId names this Factory's shared settings",
+    "pathParams": [],
+    "queryParams": [
+      "factoryId"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "GET /web/config/providers": {
+    "contractKey": "providerList",
+    "method": "GET",
+    "path": "/web/config/providers",
+    "description": "List model providers and where your credential for each comes from: your own, your organization, or the server",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "providers"
+    }
+  },
   "GET /web/factory/projects": {
     "contractKey": "projectList",
     "method": "GET",
@@ -1409,6 +1461,60 @@ export const FACTORY_API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "PUT /web/config/om/:role/model": {
+    "contractKey": "memoryModelUpdate",
+    "method": "PUT",
+    "path": "/web/config/om/:role/model",
+    "description": "Set the observer or reflector memory model, or 'auto' to follow the session's model. Yours unless factoryId names this Factory's shared settings, which only organization admins change",
+    "pathParams": [
+      "role"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "factoryId",
+      "modelId"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "PUT /web/config/om/observe-attachments": {
+    "contractKey": "memoryAttachmentsUpdate",
+    "method": "PUT",
+    "path": "/web/config/om/observe-attachments",
+    "description": "Set whether memory reads files and images in a conversation: 'auto', true or false. Yours unless factoryId names this Factory's shared settings, which only organization admins change",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [
+      "factoryId",
+      "value"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "PUT /web/config/om/thresholds": {
+    "contractKey": "memoryThresholdsUpdate",
+    "method": "PUT",
+    "path": "/web/config/om/thresholds",
+    "description": "Set how many tokens of conversation memory observes and reflects after. Yours unless factoryId names this Factory's shared settings, which only organization admins change",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [
+      "factoryId",
+      "observationThreshold",
+      "reflectionThreshold"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "PUT /web/factory/projects/:id/intake-order": {
     "contractKey": "intakeOrderUpdate",
     "method": "PUT",
@@ -1864,6 +1970,544 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           ]
         }
       }
+    }
+  },
+  "GET /web/config/models": {
+    "query": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "factoryId": {
+          "description": "Leave out for the models your own credentials reach. Pass this Factory's project id, from factory_project_get, for the models its sessions run on.",
+          "$ref": "#/$defs/__schema0"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "org",
+            "user"
+          ]
+        },
+        "resourceId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "$defs": {
+        "__schema0": {
+          "type": "string"
+        }
+      }
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "modelName": {
+                "type": "string"
+              },
+              "releaseDate": {
+                "type": "string"
+              },
+              "hasApiKey": {
+                "type": "boolean",
+                "const": true
+              },
+              "reasoningOptions": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "effort"
+                        },
+                        "values": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "values"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "budget_tokens"
+                        },
+                        "min": {
+                          "type": "number"
+                        },
+                        "max": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "toggle"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "credentialLabel": {
+                "type": "string"
+              },
+              "credentialHolder": {
+                "type": "string",
+                "enum": [
+                  "personal",
+                  "organization",
+                  "deployment"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "provider",
+              "modelName",
+              "hasApiKey"
+            ]
+          }
+        },
+        "fallbackModelId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelPacks": {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          }
+        },
+        "defaultModelPackId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelSelection": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "pack"
+                },
+                "packId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "packId"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "model"
+                },
+                "modelId": {
+                  "type": "string"
+                },
+                "thinkingLevel": {
+                  "type": "string",
+                  "enum": [
+                    "off",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            }
+          ]
+        },
+        "modelScope": {
+          "type": "string",
+          "enum": [
+            "factory",
+            "user"
+          ]
+        },
+        "defaultModelId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "personalThinkingLevel": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "models"
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema1"
+            },
+            "name": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "models": {
+              "$ref": "#/$defs/__schema3"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "models"
+          ]
+        },
+        "__schema1": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "__schema2": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "__schema3": {
+          "minItems": 1,
+          "maxItems": 4,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema4"
+          }
+        },
+        "__schema4": {
+          "type": "object",
+          "properties": {
+            "modelId": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[^\\s/]+\\/\\S(?:.*\\S)?$"
+            },
+            "thinkingLevel": {
+              "type": "string",
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          "required": [
+            "modelId",
+            "thinkingLevel"
+          ]
+        }
+      }
+    }
+  },
+  "GET /web/config/om": {
+    "query": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "factoryId": {
+          "description": "Leave out for your own memory settings. Pass this Factory's project id, from factory_project_get, for the memory settings the Factory's sessions use.",
+          "$ref": "#/$defs/__schema0"
+        }
+      },
+      "$defs": {
+        "__schema0": {
+          "type": "string"
+        }
+      }
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "config": {
+          "type": "object",
+          "properties": {
+            "observer": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "reflector": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "observerModelId": {
+              "type": "string"
+            },
+            "reflectorModelId": {
+              "type": "string"
+            },
+            "observationThreshold": {
+              "type": "number"
+            },
+            "reflectionThreshold": {
+              "type": "number"
+            },
+            "observeAttachments": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "auto"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            }
+          },
+          "required": [
+            "observer",
+            "reflector",
+            "observerModelId",
+            "reflectorModelId",
+            "observationThreshold",
+            "reflectionThreshold",
+            "observeAttachments"
+          ]
+        }
+      },
+      "required": [
+        "config"
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "object",
+          "properties": {
+            "model": {
+              "type": "string"
+            },
+            "effectiveModelId": {
+              "type": "string"
+            },
+            "effectiveModelSource": {
+              "type": "string",
+              "enum": [
+                "explicit",
+                "live-session",
+                "configured-default"
+              ]
+            },
+            "providerStatus": {
+              "type": "string",
+              "enum": [
+                "available",
+                "unavailable"
+              ]
+            }
+          },
+          "required": [
+            "model",
+            "effectiveModelId",
+            "effectiveModelSource",
+            "providerStatus"
+          ]
+        }
+      }
+    }
+  },
+  "GET /web/config/providers": {
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "providers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "envVar": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "deployment",
+                  "oauth",
+                  "stored",
+                  "env",
+                  "none",
+                  "oauth-user",
+                  "oauth-org",
+                  "stored-user",
+                  "stored-org"
+                ]
+              },
+              "orgKey": {
+                "type": "boolean"
+              },
+              "userCredential": {
+                "type": "string",
+                "enum": [
+                  "oauth",
+                  "api_key"
+                ]
+              },
+              "userCredentialExpired": {
+                "type": "boolean",
+                "const": true
+              },
+              "orgCredential": {
+                "type": "string",
+                "enum": [
+                  "oauth",
+                  "api_key"
+                ]
+              },
+              "orgCredentialExpired": {
+                "type": "boolean",
+                "const": true
+              },
+              "oauth": {
+                "type": "object",
+                "properties": {
+                  "supported": {
+                    "type": "boolean",
+                    "const": true
+                  },
+                  "modes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "paste-code",
+                        "device-code"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "supported",
+                  "modes"
+                ]
+              },
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "owner": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "user",
+                        "org"
+                      ]
+                    },
+                    "expired": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                }
+              },
+              "custom": {
+                "type": "boolean",
+                "const": true
+              },
+              "connectWithMastraAccount": {
+                "type": "boolean",
+                "const": true
+              },
+              "serverKey": {
+                "type": "boolean",
+                "const": true
+              }
+            },
+            "required": [
+              "provider",
+              "source"
+            ]
+          }
+        },
+        "orgKeyAdmin": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "providers"
+      ]
     }
   },
   "GET /web/factory/projects": {
@@ -15236,6 +15880,387 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       }
     }
   },
+  "PUT /web/config/om/:role/model": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": [
+            "observer",
+            "reflector"
+          ]
+        }
+      },
+      "required": [
+        "role"
+      ]
+    },
+    "body": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A model id from factory_model_list, or 'auto'."
+        },
+        "factoryId": {
+          "description": "Leave out for your own memory settings. Pass this Factory's project id, from factory_project_get, for the memory settings the Factory's sessions use.",
+          "$ref": "#/$defs/__schema0"
+        }
+      },
+      "required": [
+        "modelId"
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "string"
+        }
+      }
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "const": true
+        },
+        "config": {
+          "type": "object",
+          "properties": {
+            "observer": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "reflector": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "observerModelId": {
+              "type": "string"
+            },
+            "reflectorModelId": {
+              "type": "string"
+            },
+            "observationThreshold": {
+              "type": "number"
+            },
+            "reflectionThreshold": {
+              "type": "number"
+            },
+            "observeAttachments": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "auto"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            }
+          },
+          "required": [
+            "observer",
+            "reflector",
+            "observerModelId",
+            "reflectorModelId",
+            "observationThreshold",
+            "reflectionThreshold",
+            "observeAttachments"
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "config"
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "object",
+          "properties": {
+            "model": {
+              "type": "string"
+            },
+            "effectiveModelId": {
+              "type": "string"
+            },
+            "effectiveModelSource": {
+              "type": "string",
+              "enum": [
+                "explicit",
+                "live-session",
+                "configured-default"
+              ]
+            },
+            "providerStatus": {
+              "type": "string",
+              "enum": [
+                "available",
+                "unavailable"
+              ]
+            }
+          },
+          "required": [
+            "model",
+            "effectiveModelId",
+            "effectiveModelSource",
+            "providerStatus"
+          ]
+        }
+      }
+    }
+  },
+  "PUT /web/config/om/observe-attachments": {
+    "body": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "auto"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "factoryId": {
+          "description": "Leave out for your own memory settings. Pass this Factory's project id, from factory_project_get, for the memory settings the Factory's sessions use.",
+          "$ref": "#/$defs/__schema0"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "string"
+        }
+      }
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "const": true
+        },
+        "config": {
+          "type": "object",
+          "properties": {
+            "observer": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "reflector": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "observerModelId": {
+              "type": "string"
+            },
+            "reflectorModelId": {
+              "type": "string"
+            },
+            "observationThreshold": {
+              "type": "number"
+            },
+            "reflectionThreshold": {
+              "type": "number"
+            },
+            "observeAttachments": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "auto"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            }
+          },
+          "required": [
+            "observer",
+            "reflector",
+            "observerModelId",
+            "reflectorModelId",
+            "observationThreshold",
+            "reflectionThreshold",
+            "observeAttachments"
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "config"
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "object",
+          "properties": {
+            "model": {
+              "type": "string"
+            },
+            "effectiveModelId": {
+              "type": "string"
+            },
+            "effectiveModelSource": {
+              "type": "string",
+              "enum": [
+                "explicit",
+                "live-session",
+                "configured-default"
+              ]
+            },
+            "providerStatus": {
+              "type": "string",
+              "enum": [
+                "available",
+                "unavailable"
+              ]
+            }
+          },
+          "required": [
+            "model",
+            "effectiveModelId",
+            "effectiveModelSource",
+            "providerStatus"
+          ]
+        }
+      }
+    }
+  },
+  "PUT /web/config/om/thresholds": {
+    "body": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "observationThreshold": {
+          "$ref": "#/$defs/__schema0"
+        },
+        "reflectionThreshold": {
+          "$ref": "#/$defs/__schema1"
+        },
+        "factoryId": {
+          "$ref": "#/$defs/__schema2"
+        }
+      },
+      "$defs": {
+        "__schema0": {
+          "type": "integer",
+          "minimum": 2001,
+          "maximum": 9007199254740991
+        },
+        "__schema1": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "__schema2": {
+          "description": "Leave out for your own memory settings. Pass this Factory's project id, from factory_project_get, for the memory settings the Factory's sessions use.",
+          "$ref": "#/$defs/__schema3"
+        },
+        "__schema3": {
+          "type": "string"
+        }
+      }
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "const": true
+        },
+        "config": {
+          "type": "object",
+          "properties": {
+            "observer": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "reflector": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "observerModelId": {
+              "type": "string"
+            },
+            "reflectorModelId": {
+              "type": "string"
+            },
+            "observationThreshold": {
+              "type": "number"
+            },
+            "reflectionThreshold": {
+              "type": "number"
+            },
+            "observeAttachments": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "auto"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            }
+          },
+          "required": [
+            "observer",
+            "reflector",
+            "observerModelId",
+            "reflectorModelId",
+            "observationThreshold",
+            "reflectionThreshold",
+            "observeAttachments"
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "config"
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "object",
+          "properties": {
+            "model": {
+              "type": "string"
+            },
+            "effectiveModelId": {
+              "type": "string"
+            },
+            "effectiveModelSource": {
+              "type": "string",
+              "enum": [
+                "explicit",
+                "live-session",
+                "configured-default"
+              ]
+            },
+            "providerStatus": {
+              "type": "string",
+              "enum": [
+                "available",
+                "unavailable"
+              ]
+            }
+          },
+          "required": [
+            "model",
+            "effectiveModelId",
+            "effectiveModelSource",
+            "providerStatus"
+          ]
+        }
+      }
+    }
+  },
   "PUT /web/factory/projects/:id/intake-order": {
     "path": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -15782,6 +16807,9 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "workItemDelete": "DELETE /web/factory/work-items/:id",
   "sessionDelete": "DELETE /web/user-sessions/:sessionId",
   "defaultModelGet": "GET /web/config/default-model",
+  "modelList": "GET /web/config/models",
+  "memorySettingsGet": "GET /web/config/om",
+  "providerList": "GET /web/config/providers",
   "projectList": "GET /web/factory/projects",
   "projectGet": "GET /web/factory/projects/:id",
   "attentionList": "GET /web/factory/projects/:id/attention",
@@ -15849,6 +16877,9 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "sessionTitleGenerate": "POST /web/user-sessions/:sessionId/title",
   "defaultModelUpdate": "PUT /web/config/default-model",
   "modelPacksUpdate": "PUT /web/config/model-packs",
+  "memoryModelUpdate": "PUT /web/config/om/:role/model",
+  "memoryAttachmentsUpdate": "PUT /web/config/om/observe-attachments",
+  "memoryThresholdsUpdate": "PUT /web/config/om/thresholds",
   "intakeOrderUpdate": "PUT /web/factory/projects/:id/intake-order",
   "projectSandboxEnvSet": "PUT /web/factory/projects/:id/sandbox-envs/:name",
   "skillOverrideSave": "PUT /web/factory/projects/:id/skills/:name",
