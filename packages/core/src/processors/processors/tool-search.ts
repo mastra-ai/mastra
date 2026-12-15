@@ -634,8 +634,9 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
       if (catalogList) {
         messageList.addSystem(
           (autoLoad
-            ? 'The following tools are available. Call search_tools with a keyword to load one — ' +
-              'matching tools are loaded automatically and can be called now.'
+            ? 'The following tools must be discovered before use and cannot be called yet. ' +
+              'Call search_tools with a keyword first — matching tools are then loaded automatically ' +
+              'and can be called in the next step.'
             : 'The following tools are available to load. Call load_tool with a toolName or toolNames array ' +
               'to add one or more before using them — no search step is required.' +
               (searchAvailable ? ' search_tools is also available if you need to rediscover tools by keyword.' : '')) +

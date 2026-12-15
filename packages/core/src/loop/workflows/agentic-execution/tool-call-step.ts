@@ -70,7 +70,7 @@ import { TOOL_ABORT_NOTICE } from '../../shared/tool-abort-grace';
 import { applyToolPayloadTransformToChunk } from '../../shared/tool-payload-transform';
 import { dehydrateStreamState } from '../../suspended-stream-state';
 import type { OuterLLMRun } from '../../types';
-import { serializeToolError, ToolNotFoundError } from '../errors';
+import { formatToolNotFoundMessage, serializeToolError, ToolNotFoundError } from '../errors';
 import { toolCallInputSchema, toolCallOutputSchema } from '../schema';
 import {
   EAGER_TOOL_ABORT_SIGNAL,
@@ -541,16 +541,12 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
       const isHiddenByActiveTools = stepActiveTools && toolKey && !stepActiveTools.includes(toolKey);
       if (!tool || isHiddenByActiveTools) {
         const availableToolNames = stepActiveTools ?? Object.keys(stepTools || {});
-        const availableToolsStr =
-          availableToolNames.length > 0 ? ` Available tools: ${availableToolNames.join(', ')}` : '';
         return {
           // The workflow step output crosses the evented engine's pubsub boundary, where
           // `JSON.stringify` reduces Error instances to `{}`. Serialize to a plain object
           // here so `name`/`message`/`stack` survive and the consumer can reify the Error.
           error: serializeToolError(
-            new ToolNotFoundError(
-              `Tool "${inputData.toolName}" not found.${availableToolsStr}. Call tools by their exact name only — never add prefixes, namespaces, or colons.`,
-            ),
+            new ToolNotFoundError(formatToolNotFoundMessage(inputData.toolName, availableToolNames)),
           ),
           ...inputData,
         };

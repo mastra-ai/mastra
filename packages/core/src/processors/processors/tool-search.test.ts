@@ -2000,8 +2000,33 @@ describe('ToolSearchProcessor', () => {
       const text = await collectSystemText(processor, createMockArgs('thread-1'));
 
       expect(text).toContain('call the tool directly');
-      expect(text).toContain('can be called now');
       expect(text).not.toContain('next turn');
+    });
+
+    // The catalog lists tools that are not offered yet, so it must not tell the
+    // model they can be called now (issue #32956).
+    it('says the autoLoad catalog tools need a search first and are not callable yet', async () => {
+      const processor = new ToolSearchProcessor({ tools: tools(), search: { autoLoad: true }, injectCatalog: true });
+
+      const { text, result } = await collectStep(processor, createMockArgs('thread-1'));
+
+      expect(Object.keys(result.tools ?? {})).toEqual(['search_tools']);
+      expect(text).toContain('Available tools:');
+      expect(text).toContain('cannot be called yet');
+      expect(text).toContain('Call search_tools with a keyword first');
+      expect(text).toContain('can be called in the next step');
+      expect(text).not.toContain('can be called now');
+    });
+
+    it('tells the model in autoLoad mode that searched tools can be called now', async () => {
+      const processor = new ToolSearchProcessor({ tools: tools(), search: { autoLoad: true }, injectCatalog: true });
+
+      const result = await processor.processInputStep(createMockArgs('thread-1'));
+      const searchResult = await result.tools?.search_tools!.execute?.({ query: 'weather' }, undefined);
+
+      expect(searchResult.message).toContain('Call them now.');
+      const next = await processor.processInputStep(createMockArgs('thread-1'));
+      expect(next.tools?.weather).toBeDefined();
     });
 
     it('describes search_tools in autoLoad mode as making tools callable now', async () => {

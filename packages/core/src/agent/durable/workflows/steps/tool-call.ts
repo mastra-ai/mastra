@@ -38,6 +38,7 @@ import {
   INTERNAL_APPROVAL_KEYS,
   runBeforeApprovalChecks,
 } from '../../../../loop/workflows/agentic-execution/tool-approval-verdict';
+import { formatToolNotFoundMessage } from '../../../../loop/workflows/errors';
 import type { Mastra } from '../../../../mastra';
 import type { MastraMemory } from '../../../../memory/memory';
 import type { MemoryConfig } from '../../../../memory/types';
@@ -1141,11 +1142,9 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           Object.keys(
             hasAuthoritativeToolSnapshot ? (registryEntry?.tools ?? {}) : (rebuiltTools ?? registryEntry?.tools ?? {}),
           );
-        const availableToolsStr =
-          availableToolNames.length > 0 ? ` Available tools: ${availableToolNames.join(', ')}` : '';
         const error = {
           name: 'ToolNotFoundError',
-          message: `Tool "${toolName}" not found.${availableToolsStr}. Call tools by their exact name only — never add prefixes, namespaces, or colons.`,
+          message: formatToolNotFoundMessage(toolName, availableToolNames),
         };
         await publishUnrunToolError(error);
         return {
