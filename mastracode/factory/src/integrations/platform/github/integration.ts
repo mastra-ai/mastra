@@ -86,7 +86,7 @@ import { settleOrAbort } from '../../github/settle-or-abort.js';
 import type { GithubSubscriptionStorage } from '../../github/subscriptions.js';
 import { parseAuthorizedBotsEnv } from '../../github/webhook.js';
 import { logPlatformBootInfo, logPlatformInfo, logPlatformWarn } from '../logging.js';
-import { createPlatformConnectClient, platformErrorStatus } from '../platform-connect.js';
+import { createPlatformConnectClient, platformErrorStatus, platformErrorMessage } from '../platform-connect.js';
 import type { PlatformConnectOption } from '../platform-connect.js';
 import { PlatformGithubEventWorker } from './event-worker.js';
 import type { PlatformGithubEventStorage } from './event-worker.js';
@@ -240,17 +240,21 @@ function setBounded<K, V>(cache: Map<K, V>, key: K, value: V): void {
   }
 }
 
-const REPOSITORY_TOKEN_PERMISSIONS = {
+const BASE_REPOSITORY_TOKEN_PERMISSIONS = {
   contents: 'write',
   issues: 'write',
   pull_requests: 'write',
-  // GitHub rejects pushes that touch `.github/workflows/` without this.
-  workflows: 'write',
   // Read-only CI visibility so sessions can verify checks and workflow runs.
   checks: 'read',
   actions: 'read',
   statuses: 'read',
 } as const;
+
+/**
+ * GitHub rejects pushes that touch `.github/workflows/` without `workflows`. Installations that
+ * have not accepted it yet fall back to {@link BASE_REPOSITORY_TOKEN_PERMISSIONS}.
+ */
+const REPOSITORY_TOKEN_PERMISSIONS = { ...BASE_REPOSITORY_TOKEN_PERMISSIONS, workflows: 'write' } as const;
 
 /** The Platform mints one installation token for at most this many named repositories. */
 const MAX_REPOSITORIES_PER_TOKEN = 10;
@@ -507,11 +511,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         const repositoryName = splitRepository(repository.slug).repo;
 
         try {
-          const token = await this.#client.request<{ token: string }>(
-            'POST',
-            `${API_PREFIX}/github-app/installations/${installationId}/token`,
-            { body: { repositories: [repositoryName], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
-          );
+          const token = await this.#requestInstallationToken(installationId, [repositoryName]);
           const access: RepositoryAccess = {
             cloneUrl,
             authorization: { scheme: 'bearer', token: token.token },
@@ -542,11 +542,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
             let token: { token: string };
             try {
-              token = await this.#client.request<{ token: string }>(
-                'POST',
-                `${API_PREFIX}/github-app/installations/${candidateInstallationId}/token`,
-                { body: { repositories: [repositoryName], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
-              );
+              token = await this.#requestInstallationToken(candidateInstallationId, [repositoryName]);
             } catch (candidateErr) {
               if (isDeadInstallation(candidateErr)) continue;
               throw candidateErr;
@@ -590,15 +586,9 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         const installationId = parsePositiveInteger(installation.externalId);
         if (installationId === null) throw new Error('GitHub installation id is invalid.');
 
-        const token = await this.#client.request<{ token: string }>(
-          'POST',
-          `${API_PREFIX}/github-app/installations/${installationId}/token`,
-          {
-            body: {
-              repositories: found.map(repository => splitRepository(repository.slug).repo),
-              permissions: REPOSITORY_TOKEN_PERMISSIONS,
-            },
-          },
+        const token = await this.#requestInstallationToken(
+          installationId,
+          found.map(repository => splitRepository(repository.slug).repo),
         );
         const authorization = { scheme: 'bearer' as const, token: token.token };
         const expiresAt = Date.now() + REPOSITORY_ACCESS_CACHE_TTL_MS;
@@ -1364,20 +1354,36 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     return searched ?? find(await this.listInstallationRepos(installationId));
   }
 
+  /**
+   * Mints an installation token with {@link REPOSITORY_TOKEN_PERMISSIONS}. An installation that has
+   * not accepted the `workflows` permission rejects that request outright, so retry without it
+   * rather than lose every token for the installation.
+   */
+  async #requestInstallationToken(installationId: number, repositories: string[]): Promise<{ token: string }> {
+    const path = `${API_PREFIX}/github-app/installations/${installationId}/token`;
+    try {
+      return await this.#client.request<{ token: string }>('POST', path, {
+        body: { repositories, permissions: REPOSITORY_TOKEN_PERMISSIONS },
+      });
+    } catch (err) {
+      if (!isPermissionNotGranted(err)) throw err;
+      logPlatformWarn('GitHub installation has not granted the workflows permission; minting without it', {
+        installationId,
+      });
+      return this.#client.request<{ token: string }>('POST', path, {
+        body: { repositories, permissions: BASE_REPOSITORY_TOKEN_PERMISSIONS },
+      });
+    }
+  }
+
   async mintInstallationToken(installationId: number): Promise<string> {
     const repositories = await this.listInstallationRepos(installationId);
     if (repositories.length === 0 || repositories.length > MAX_REPOSITORIES_PER_TOKEN) {
       throw new Error('Platform GitHub token minting requires between one and ten installation repositories.');
     }
-    const result = await this.#client.request<{ token: string }>(
-      'POST',
-      `${API_PREFIX}/github-app/installations/${installationId}/token`,
-      {
-        body: {
-          repositories: repositories.map(repository => repository.name),
-          permissions: REPOSITORY_TOKEN_PERMISSIONS,
-        },
-      },
+    const result = await this.#requestInstallationToken(
+      installationId,
+      repositories.map(repository => repository.name),
     );
     return result.token;
   }
@@ -1597,11 +1603,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       const logins = await this.#pullRequestAssigneeLogins(userIds);
       if (logins.length === 0) return;
       const { owner, repo } = splitRepository(input.sourceId);
-      const { token } = await this.#client.request<{ token: string }>(
-        'POST',
-        `${API_PREFIX}/github-app/installations/${input.connection.installationId}/token`,
-        { body: { repositories: [repo], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
-      );
+      const { token } = await this.#requestInstallationToken(input.connection.installationId, [repo]);
       const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
       const { data } = await octokit.issues.addAssignees({
         owner,
@@ -2093,4 +2095,9 @@ function isNotFound(error: unknown): boolean {
 function isDeadInstallation(error: unknown): boolean {
   const status = platformErrorStatus(error);
   return status === 404 || status === 409;
+}
+
+// GitHub answers 422 "The permissions requested are not granted to this installation."
+function isPermissionNotGranted(error: unknown): boolean {
+  return platformErrorStatus(error) === 422 || /permissions? .*not granted/i.test(platformErrorMessage(error));
 }

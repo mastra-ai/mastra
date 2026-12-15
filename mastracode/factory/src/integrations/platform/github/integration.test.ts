@@ -1066,6 +1066,67 @@ describe('PlatformGithubIntegration', () => {
     });
   });
 
+  describe('when the installation has not granted the workflows permission', () => {
+    async function seedRepository(fetchImpl: typeof fetch) {
+      const { sourceControl } = await createPlatformStorageForTests();
+      const integration = createIntegration(fetchImpl);
+      integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
+      const installation = await integration.versionControl.registerInstallation({
+        orgId: 'org-1',
+        userId: 'user-1',
+        installation: { externalId: '7', accountName: 'acme', accountType: 'Organization' },
+      });
+      const [repository] = await integration.versionControl.registerRepositories({
+        orgId: 'org-1',
+        installationId: installation.id,
+        repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+      });
+      return { integration, repositoryId: repository!.id };
+    }
+
+    it('mints the token without workflows instead of failing', async () => {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          json(
+            {
+              type: 'unprocessable_entity',
+              detail: 'The permissions requested are not granted to this installation.',
+            },
+            422,
+          ),
+        )
+        .mockResolvedValueOnce(json({ token: 'ghs_without_workflows', expiresAt: '2026-07-21T18:00:00Z' }));
+      const { integration, repositoryId } = await seedRepository(fetchImpl);
+
+      await expect(integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId })).resolves.toEqual({
+        cloneUrl: 'https://github.com/acme/app.git',
+        authorization: { scheme: 'bearer', token: 'ghs_without_workflows' },
+      });
+      const requested = fetchImpl.mock.calls.map(call => JSON.parse(String((call[1] as RequestInit).body)).permissions);
+      expect(requested).toHaveLength(2);
+      expect(requested[0]).toMatchObject({ workflows: 'write' });
+      expect(requested[1]).toEqual({
+        contents: 'write',
+        issues: 'write',
+        pull_requests: 'write',
+        checks: 'read',
+        actions: 'read',
+        statuses: 'read',
+      });
+    });
+
+    it('does not retry other token failures', async () => {
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(json({ detail: 'Bad gateway' }, 502));
+      const { integration, repositoryId } = await seedRepository(fetchImpl);
+
+      await expect(
+        integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId }),
+      ).rejects.toMatchObject({ status: 502 });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('getRepositoriesAccess', () => {
     async function seed(fetchImpl: ReturnType<typeof vi.fn<typeof fetch>>) {
       const { sourceControl } = await createPlatformStorageForTests();
