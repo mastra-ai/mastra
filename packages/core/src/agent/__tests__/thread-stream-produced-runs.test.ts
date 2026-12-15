@@ -2118,9 +2118,11 @@ describe('stopping a produced run from a subscription in its process', () => {
       refused++;
       return true;
     };
+    const partialAbort = vi.fn();
     await expect(
-      q.agent.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: c.threadId }),
+      q.agent.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: c.threadId }, partialAbort),
     ).rejects.toThrow();
+    expect(partialAbort).toHaveBeenCalledOnce();
     c.openTools();
 
     await waitFor(() => expect(follower.statuses()).toEqual(['aborted']));

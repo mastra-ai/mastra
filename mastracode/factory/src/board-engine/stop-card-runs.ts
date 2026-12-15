@@ -63,13 +63,13 @@ async function stopSeatRun(storage: StopCardRunsOptions['storage'], { agent, sea
   if (!request) return false;
   let asked = false;
   try {
-    asked = await agent.__abortThreadStreamAcrossProcesses({
-      resourceId: seat.resourceId,
-      threadId: seat.threadId,
-      expectedRunId: runId,
+    const thread = { resourceId: seat.resourceId, threadId: seat.threadId, expectedRunId: runId };
+    asked = await agent.__abortThreadStreamAcrossProcesses(thread, () => {
+      asked = true;
     });
     return asked;
   } finally {
-    if (!asked) await storage.clearRunBindingStopRequest(request);
+    if (asked) await request.confirm();
+    else await storage.clearRunBindingStopRequest(request);
   }
 }

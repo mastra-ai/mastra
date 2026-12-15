@@ -1134,6 +1134,7 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
       revoked_at: { type: 'timestamp', nullable: true },
       stop_requested_at: { type: 'timestamp', nullable: true },
       stop_run_id: { type: 'text', nullable: true },
+      stop_confirmed_at: { type: 'timestamp', nullable: true },
     },
     indexes: [
       // Exact-address lookups run on every processor message; status filter is
@@ -1189,7 +1190,7 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
   },
 ];
 
-type RunStopMarker = { stop_requested_at: Date | null; stop_run_id: string | null };
+type RunStopMarker = { stop_requested_at: Date | null; stop_run_id: string | null; stop_confirmed_at: Date | null };
 
 interface GovernanceDbRow extends Record<string, unknown> {
   id: string;
@@ -3720,7 +3721,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     await this.#db.updateMany(
       'factory_run_bindings',
       { org_id: input.orgId, session_id: input.sessionId, status: 'active' },
-      { stop_requested_at: input.at, stop_run_id: null },
+      { stop_requested_at: input.at, stop_run_id: null, stop_confirmed_at: input.at },
     );
   }
 
@@ -3728,23 +3729,27 @@ export class WorkItemsStorage extends FactoryStorageDomain {
   async requestRunBindingStopById(input: { orgId: string; bindingId: string; runId: string; at: Date }) {
     const binding = { id: input.bindingId, org_id: input.orgId, status: 'active' };
     const row = await this.#db.findOne<RunStopMarker>('factory_run_bindings', binding);
-    if (!row || row.stop_run_id === input.runId) return;
+    if (!row || (row.stop_requested_at && row.stop_run_id === input.runId)) return;
 
-    // Only the move that still sees the same marker can claim this run.
-    const previous = { stop_requested_at: row.stop_requested_at, stop_run_id: row.stop_run_id };
-    const marker = { stop_requested_at: input.at, stop_run_id: input.runId };
-    const recorded = await this.#db.updateMany('factory_run_bindings', { ...binding, ...previous }, marker);
-    if (recorded === 1) return { orgId: input.orgId, bindingId: input.bindingId, claim: { marker, previous } };
+    // A previous move can still fail. Only a chat stop or a dispatched abort survives rollback.
+    const { stop_requested_at, stop_run_id, stop_confirmed_at } = row;
+    const observed = { ...binding, stop_requested_at, stop_run_id, stop_confirmed_at };
+    const confirmed = stop_requested_at && stop_run_id ? stop_confirmed_at : stop_requested_at;
+    const claim = { stop_requested_at: input.at, stop_run_id: input.runId, stop_confirmed_at: confirmed };
+    if ((await this.#db.updateMany('factory_run_bindings', observed, claim)) !== 1) return;
+    const confirm = () =>
+      this.#db.updateMany('factory_run_bindings', { ...binding, ...claim }, { stop_confirmed_at: input.at });
+    return { orgId: input.orgId, bindingId: input.bindingId, claim, confirm };
   }
 
   /** A failed stop rolls back only its own marker. A new kickoff clears any earlier stop. */
-  async clearRunBindingStopRequest(input: {
-    orgId: string;
-    bindingId: string;
-    claim?: { marker: RunStopMarker; previous: RunStopMarker };
-  }): Promise<void> {
-    const where = { id: input.bindingId, org_id: input.orgId, ...input.claim?.marker };
-    const restore = input.claim?.previous ?? { stop_requested_at: null, stop_run_id: null };
+  async clearRunBindingStopRequest(input: { orgId: string; bindingId: string; claim?: RunStopMarker }): Promise<void> {
+    const where = { id: input.bindingId, org_id: input.orgId, ...input.claim };
+    const restore = {
+      stop_requested_at: input.claim?.stop_confirmed_at ?? null,
+      stop_run_id: null,
+      stop_confirmed_at: null,
+    };
     await this.#db.updateMany('factory_run_bindings', where, restore);
   }
 

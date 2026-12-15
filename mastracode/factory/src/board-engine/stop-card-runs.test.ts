@@ -305,6 +305,39 @@ describe('stopCardRuns', () => {
     );
   });
 
+  it.each([false, true])('rolls back both failed moves on successive runs (prior chat stop: %s)', async chatStopped => {
+    const { storage } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    const binding = { orgId: seat.card.orgId, bindingId: seat.bindingId };
+    const at = new Date();
+    if (chatStopped) await storage.requestRunBindingStop({ orgId: binding.orgId, sessionId: seat.sessionId, at });
+    const first = await storage.requestRunBindingStopById({ ...binding, runId: 'first', at });
+    const next = await storage.requestRunBindingStopById({ ...binding, runId: 'next', at });
+    if (!first || !next) throw new Error('Both runs should be stoppable');
+    await storage.clearRunBindingStopRequest(first);
+    await storage.clearRunBindingStopRequest(next);
+    await expect(storage.runBindingStopRequested(binding)).resolves.toBe(chatStopped);
+  });
+
+  it.each([true, false])('keeps a stop after a thread publish failure only if control published (%s)', async sent => {
+    const { storage, agent, runElsewhere, pubsub } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    runElsewhere(seat.threadId, 'run-a');
+    const publish = vi.spyOn(pubsub, 'publish').mockImplementation(async (_topic, event) => {
+      if (event.type === 'run-abort-requested' || !sent) throw new Error('publish failed');
+    });
+
+    const stop = stopCardRuns({ storage, agentFor: async () => agent });
+    await expect(stop(seat.card)).rejects.toThrow('publish failed');
+    expect(publish).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ type: 'abort-request', runId: 'run-a' }),
+    );
+    await expect(storage.runBindingStopRequested({ orgId: seat.card.orgId, bindingId: seat.bindingId })).resolves.toBe(
+      sent,
+    );
+  });
+
   it("doesn't mark or abort a run when the initial lease lookup fails", async () => {
     const { storage, recording, agent, log, runElsewhere, pubsub } = await board();
     const seat = await seatOn(storage, { name: 'a' });

@@ -590,6 +590,14 @@ const PRODUCED_STOP_TIMEOUT_MS = 120_000;
 /** How long a stop waits before it asks again after a process acknowledged it, while the run still runs. */
 const PRODUCED_STOP_REPEAT_MS = 100;
 
+async function abortStillInEffect(produced: boolean, thread: Promise<void>, control?: Promise<void>) {
+  // Produced workers keep trying independently. On a relay the other publish may still be in flight.
+  if (produced) return true;
+  if (!control) return false;
+  const results = await Promise.allSettled([thread, control]);
+  return results.some(result => result.status === 'fulfilled');
+}
+
 const RESUME_SUSPEND_DURABILITY_TIMEOUT_MS = 30_000;
 /** Upper bound for the exponential poll backoff inside that wait. */
 const RESUME_SUSPEND_DURABILITY_MAX_POLL_INTERVAL_MS = 500;
@@ -11021,16 +11029,22 @@ export class Agent<
     }
   }
 
-  /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
-  async __abortThreadStreamAcrossProcesses(options: AgentAbortThreadOptions): Promise<boolean> {
+  /**
+   * @internal Abort the thread's run even when another process executes it.
+   * A partial failure still rejects. Notify callers that must keep a stop recorded if another path sent it.
+   */
+  async __abortThreadStreamAcrossProcesses(
+    options: AgentAbortThreadOptions,
+    onPartialAbort?: () => void,
+  ): Promise<boolean> {
     if (!this.#engine().abortsRemoteExecutors) return this.abortThreadStream(options);
     const aborted = this.#abortThreadStreamLocally(options);
     if (aborted || options.localOnly) return aborted;
-    return this.#abortThreadLeaseOwner(options);
+    return this.#abortThreadLeaseOwner(options, onPartialAbort);
   }
 
   /** Stop the lease owner even when this process has no thread subscription. */
-  async #abortThreadLeaseOwner(options: AgentAbortThreadOptions): Promise<boolean> {
+  async #abortThreadLeaseOwner(options: AgentAbortThreadOptions, onPartialAbort?: () => void): Promise<boolean> {
     const runId = await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(this.getPubSub(), options);
     if (!runId) return false;
     // Never stop a successor run the caller didn't mean (#24422).
@@ -11045,10 +11059,14 @@ export class Agent<
     // lease, so its holder may be gone too, and the run is canceled here. The cancel only takes a still-parked run:
     // a holder acting on the thread request, or a resume elsewhere, that got there first leaves it alone.
     if (produced) void this.#stopRunOnWorkers(runId).then(() => this.#stopParkedProducedRun(runId));
-    await Promise.all([
-      agentThreadStreamRuntime.requestThreadRunAbort(this.getPubSub(), options, runId),
-      options.clearPendingSignals || produced ? undefined : publishAbortRequest(pubsub, runId),
-    ]);
+    const thread = agentThreadStreamRuntime.requestThreadRunAbort(this.getPubSub(), options, runId);
+    const control = options.clearPendingSignals || produced ? undefined : publishAbortRequest(pubsub, runId);
+    try {
+      await Promise.all([thread, control]);
+    } catch (error) {
+      if (onPartialAbort && (await abortStillInEffect(produced, thread, control))) onPartialAbort();
+      throw error;
+    }
     return true;
   }
 
