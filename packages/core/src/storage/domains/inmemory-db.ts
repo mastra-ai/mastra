@@ -142,6 +142,7 @@ export class InMemoryDB {
    * Tool provider connections keyed by `${authorId}\u0000${providerId}\u0000${connectionId}`.
    */
   readonly toolProviderConnections = new Map<string, StorageToolProviderConnection>();
+  readonly vaultBindings = new Map<string, string>();
   readonly vaultSessions = new Map<string, VaultSession>();
   readonly vaultGrants = new Map<string, StorageVaultGrant>();
 
@@ -198,6 +199,7 @@ export class InMemoryDB {
     this.schedules.clear();
     this.scheduleTriggers.length = 0;
     this.toolProviderConnections.clear();
+    this.vaultBindings.clear();
     this.vaultSessions.clear();
     this.vaultGrants.clear();
   }

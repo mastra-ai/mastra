@@ -1,4 +1,4 @@
-export { PlatformVault } from './platform-vault';
+export { PlatformVault, githubPlatformVault, type PlatformVaultAdapter } from './platform-vault';
 export { MastraPlatform, MastraProject } from './mastra-platform';
 export type {
   MastraPlatformOptions,
@@ -58,6 +58,7 @@ export type {
 } from './gateway/index';
 export { PlatformDatasets } from './datasets/platform-datasets';
 export { PlatformDataset } from './datasets/platform-dataset';
+export { PlatformDatasetsStorageBatchError, PlatformDatasetsStorageError } from './datasets/storage/errors';
 export { PlatformAgent } from './agents/platform-agent';
 export type {
   CreatePlatformAgentInput,

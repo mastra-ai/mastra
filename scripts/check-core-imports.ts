@@ -145,7 +145,11 @@ function getPackagesToCheck() {
   }
 
   const packages: PackageInfo[] = [];
-  const defaultPackageRoots = [join(repoRoot, 'packages', 'server'), ...findPackageRoots(join(repoRoot, 'stores'))];
+  const defaultPackageRoots = [
+    join(repoRoot, 'packages', 'server'),
+    ...findPackageRoots(join(repoRoot, 'stores')),
+    ...findPackageRoots(join(repoRoot, 'pubsub')),
+  ];
 
   for (const packageRoot of defaultPackageRoots) {
     const packageInfo = getPackageInfo(packageRoot);
@@ -261,18 +265,15 @@ function packLocalCore(version: string, tempDir: string) {
   return extractTarball(tarball, tempDir);
 }
 
-function findPublishedFloorVersion(coreRange: string): { viewed: boolean; version?: string } {
+function findPublishedFloorVersion(coreRange: string) {
   const view = runCommand('npm', ['view', '@mastra/core', 'versions', '--json'], repoRoot);
 
   if (view.status !== 0) {
-    return { viewed: false };
+    return undefined;
   }
 
   const versions = JSON.parse(view.stdout) as string[];
-  return {
-    viewed: true,
-    version: semver.minSatisfying(versions, resolveCoreSemverRange(coreRange)) ?? undefined,
-  };
+  return semver.minSatisfying(versions, resolveCoreSemverRange(coreRange)) ?? undefined;
 }
 
 function packPublishedCore(version: string, tempDir: string) {
@@ -292,8 +293,7 @@ function extractCorePackage(packVersion: string, coreRange: string, tempDir: str
 
     // The floor can be a stable version that is only published as a prerelease so far (e.g. >=1.85.1-0 before 1.85.1 ships).
     // Only fall back to an older version, so imports added after the floor can't pass.
-    const published = findPublishedFloorVersion(coreRange);
-    const publishedFloor = published.version;
+    const publishedFloor = findPublishedFloorVersion(coreRange);
 
     if (publishedFloor && semver.lt(publishedFloor, packVersion)) {
       console.info(
@@ -301,14 +301,6 @@ function extractCorePackage(packVersion: string, coreRange: string, tempDir: str
       );
       pack = packPublishedCore(publishedFloor, tempDir);
       packedVersion = publishedFloor;
-    } else if (published.viewed && !publishedFloor) {
-      // Nothing published satisfies the range (for example `>=1.90.0-alpha.6` before that alpha ships).
-      // After `changeset version`, the workspace core is the release that does. Pack it instead of failing the check.
-      const localVersion = corePackageJson.version;
-      if (semver.satisfies(localVersion, resolveCoreSemverRange(coreRange), { includePrerelease: true })) {
-        const satisfyingLocal = packLocalCore(localVersion, tempDir);
-        if (satisfyingLocal) return satisfyingLocal;
-      }
     }
   }
 

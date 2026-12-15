@@ -25,6 +25,8 @@ export type VaultCredential =
 
 /** Policy record: `owner` may use this credential on `hosts`. Never contains the secret. */
 export interface VaultGrant {
+  projectId?: string;
+  environmentId?: string;
   id: string;
   orgId: string;
   owner: VaultSubject;
@@ -41,6 +43,8 @@ export type NewVaultCredential =
   | { type: 'source'; source: string; params?: Record<string, unknown> };
 
 export interface NewVaultGrant {
+  projectId?: string;
+  environmentId?: string;
   orgId: string;
   owner: VaultSubject;
   label: string;
@@ -56,6 +60,8 @@ export interface VaultGrantMatch {
 
 /** Persists sessions and grants. Implementations must encrypt static secrets at rest. */
 export interface VaultStore {
+  getBinding?(input: { id: string }): Promise<string | null>;
+  compareAndSetBinding?(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
   getSession(input: { sessionId: string }): Promise<VaultSession | null>;
   /** Optional: stores that derive sessions from elsewhere (e.g. sandbox rows) may omit it. */
   saveSession?(session: VaultSession): Promise<void>;
@@ -64,7 +70,13 @@ export interface VaultStore {
   listGrants(input: { owner: VaultSubject; orgId: string }): Promise<VaultGrant[]>;
   revokeGrant(input: { owner: VaultSubject; orgId: string; grantId: string }): Promise<boolean>;
   /** First live grant matching `host`, trying `owners` in order. */
-  findGrant(query: { orgId: string; owners: VaultSubject[]; host: string }): Promise<VaultGrantMatch | null>;
+  findGrant(query: {
+    projectId?: string;
+    environmentId?: string;
+    orgId: string;
+    owners: VaultSubject[];
+    host: string;
+  }): Promise<VaultGrantMatch | null>;
 }
 
 /** Signs and verifies session tokens without exposing key material. */

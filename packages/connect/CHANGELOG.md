@@ -1,5 +1,63 @@
 # @mastra/connect
 
+## 1.7.0-alpha.3
+
+### Patch Changes
+
+- Updated dependencies [[`7f57c26`](https://github.com/mastra-ai/mastra/commit/7f57c2671c02f5055f562cea8d332bd88d01ef3d), [`2167f81`](https://github.com/mastra-ai/mastra/commit/2167f813bb648336efb57ebc4ddffa81df061631), [`7da21fc`](https://github.com/mastra-ai/mastra/commit/7da21fc083f8be6472816e3caab3c73a9f192bd2), [`d6483bc`](https://github.com/mastra-ai/mastra/commit/d6483bc2c32112007fb3e6f5a84ac82fdee57220), [`b2f4b89`](https://github.com/mastra-ai/mastra/commit/b2f4b89f356cc08b43293a7f3a7d81e75356b4b2), [`08ec05d`](https://github.com/mastra-ai/mastra/commit/08ec05d69615a3bc504a67adcdef2c5a7ccc6b70), [`d4fcb2a`](https://github.com/mastra-ai/mastra/commit/d4fcb2a05ed8ee1e186a1ba73c970d58f3a8fbeb), [`eb84c03`](https://github.com/mastra-ai/mastra/commit/eb84c033fe240967e4747baa0a3749476b8a154e), [`5eb5334`](https://github.com/mastra-ai/mastra/commit/5eb5334bfc17f95cb18e99221009595042182aab), [`23d7c9b`](https://github.com/mastra-ai/mastra/commit/23d7c9bea3d38fb48aa1a2046fd241c8031ae94f), [`b1c9192`](https://github.com/mastra-ai/mastra/commit/b1c9192a46e60607dfdebe3673ef8683ece1a4e7), [`6dac62a`](https://github.com/mastra-ai/mastra/commit/6dac62a9c74245674ae3f3e83e879ea802fb69ad), [`1675a24`](https://github.com/mastra-ai/mastra/commit/1675a240d52f3e522d10fef40cb4d65f88fc6a30), [`6a1c4ac`](https://github.com/mastra-ai/mastra/commit/6a1c4ac9fdd99f4c1254613ebf9a9bbd1822393a), [`5414420`](https://github.com/mastra-ai/mastra/commit/5414420b0c735fd82f419feb084e5a5a07356612)]:
+  - @mastra/core@1.90.0-alpha.7
+  - @mastra/slack@1.13.0-alpha.1
+
+## 1.7.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/core@1.90.0-alpha.6
+  - @mastra/mcp@2.13.1-alpha.0
+
+## 1.7.0-alpha.1
+
+### Minor Changes
+
+- Expose fixed payload field values from the Connect event catalog. Open-ended fields return `undefined`. ([#33169](https://github.com/mastra-ai/mastra/pull/33169))
+
+  ```ts
+  import { eventFieldOptions } from '@mastra/connect';
+
+  const states = eventFieldOptions('github', 'pull_request.state'); // ['closed', 'open']
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96)]:
+  - @mastra/core@1.90.0-alpha.5
+  - @mastra/slack@1.12.1-alpha.0
+
+## 1.7.0-alpha.0
+
+### Minor Changes
+
+- `ConnectEventWorker` now keeps running when its subscription ends, and retries failing handlers. ([#31564](https://github.com/mastra-ai/mastra/pull/31564))
+
+  When the subscription ends, for example because the events service refused the token, the worker logs it and subscribes again with backoff (starting at 1 second, doubling up to `maxReconnectDelayMs`, 30 seconds by default), resuming after the last event it handled. `after` and `afterTimestamp` only apply to the first subscription. If the service rejects the cursor, the worker starts at the newest event. `stop()` ends reconnection.
+
+  A failing handler is retried before its event is logged and skipped: three attempts with backoff by default, set with `retry: { attempts, delayMs }`. A retry delay is capped at about 24.8 days, the longest Node's timers support.
+
+  ```ts
+  const connectEvents = new ConnectEventWorker(handlers, {
+    retry: { attempts: 5, delayMs: 500 },
+    maxReconnectDelayMs: 60_000,
+  });
+  ```
+
+### Patch Changes
+
+- Fixed importing `@mastra/connect` in projects that use zod 3. It failed with `z.looseObject is not a function`, which also broke `@mastra/platform` and the Mastra CLI's `mastra gateway` commands in those projects. ([#33054](https://github.com/mastra-ai/mastra/pull/33054))
+
+- Updated dependencies [[`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/core@1.90.0-alpha.4
+
 ## 1.6.1
 
 ### Patch Changes

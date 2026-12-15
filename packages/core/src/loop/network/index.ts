@@ -1,6 +1,5 @@
 import { parsePartialJson } from '@internal/ai-sdk-v5';
 import { z } from 'zod/v4';
-import type { Mastra } from '../..';
 import type { MultiPrimitiveExecutionOptions, NetworkOptions } from '../../agent/agent.types';
 import { Agent, tryGenerateWithJsonFallback } from '../../agent/index';
 import { MessageList } from '../../agent/message-list';
@@ -8,6 +7,7 @@ import type { MastraDBMessage, MessageListInput } from '../../agent/message-list
 import { DEFAULT_TOOL_DECLINE_REASON, resolveDeclineReason } from '../../agent/tool-approval';
 import type { StructuredOutputOptions } from '../../agent/types';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
+import type { Mastra } from '../../index';
 import type { MastraLLMVNext } from '../../llm/model/model.loop';
 import { noopLogger } from '../../logger';
 import { persistGeneratedMessages } from '../../memory/internal';
@@ -19,7 +19,7 @@ import type { RequestContext } from '../../request-context';
 import type { PublicSchema } from '../../schema';
 import { isStandardSchemaWithJSON, toStandardSchema, standardSchemaToJSONSchema } from '../../schema';
 import { ChunkFrom } from '../../stream';
-import type { ChunkType } from '../../stream';
+import type { ChunkType, DataChunkType } from '../../stream';
 import { escapeUnescapedControlCharsInJsonStrings } from '../../stream/base/output-format-handlers';
 import { MastraAgentNetworkStream } from '../../stream/MastraAgentNetworkStream';
 import { getNeedsApprovalFn } from '../../tools/toolchecks';
@@ -1315,7 +1315,7 @@ export async function createNetworkLoop({
       // let result: any;
       // let stepResults: Record<string, any> = {};
       let workflowCancelled = false;
-      let chunks: ChunkType[] = [];
+      let chunks: (ChunkType | DataChunkType)[] = [];
       for await (const chunk of stream.fullStream) {
         chunks.push(chunk);
         await writer?.write({

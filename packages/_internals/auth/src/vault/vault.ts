@@ -3,6 +3,7 @@
  */
 import { MastraBase } from '@internal/core/base';
 import { RegisteredLogger } from '@internal/core/logger';
+import type { AgentIdentity } from '../identity/agent-identity';
 import { hostMatches, InMemoryVaultStore } from './in-memory-store';
 import { bind } from './sandbox';
 import type { VaultBinding, VaultBindingOptions, VaultSandboxOptions, VaultSandboxBinding } from './sandbox';
@@ -101,6 +102,7 @@ async function readCappedBody(request: Request, maxBytes: number): Promise<Array
 }
 
 export interface VaultOptions {
+  serverIdentity?: { identity: Pick<AgentIdentity, 'verifyToken'>; audience: string; requiredScopes?: string[] };
   /** Defaults to configured Mastra storage, or memory when standalone. */
   store?: VaultStore;
   /** Defaults to HMAC keyed by `MASTRA_VAULT_KEY`, or an ephemeral key (tokens die with the process). */
@@ -110,7 +112,7 @@ export interface VaultOptions {
   connections?: ConnectionProvider[];
   /** Extra restriction on top of grant hosts. When set, nothing outside this list is ever forwarded. */
   allowedHosts?: string[];
-  /** Allow `http:` upstreams. Off by default; only for local development against plain-HTTP services. */
+  /** Allow `http:` on the default port. Off by default; only for local development. A non-default port is never forwarded. */
   allowInsecureHttp?: boolean;
   onAudit?: (record: VaultAuditRecord) => void;
   fetch?: typeof fetch;
@@ -213,8 +215,15 @@ export class Vault extends MastraBase {
   }
 
   bind(options: VaultBindingOptions): Promise<VaultBinding> {
+    if (options.delivery?.type === 'identity' && !this.#opts.serverIdentity?.audience.trim())
+      throw new Error('Missing server identity verifier');
     if (!this.#opts.onAudit) return Promise.reject(new Error('Vault bindings require onAudit'));
     return bind(this, options, VAULT_TOKEN_HEADER, this.#connections);
+  }
+
+  async getBinding({ bindingId, ...options }: VaultBindingOptions & { bindingId: string }): Promise<VaultBinding> {
+    if (!bindingId || !this.#opts.onAudit) throw new Error('Vault binding unavailable');
+    return bind(this, options, VAULT_TOKEN_HEADER, this.#connections, bindingId);
   }
 
   bindSandbox(options: VaultSandboxOptions): Promise<VaultSandboxBinding> {
@@ -257,6 +266,35 @@ export class Vault extends MastraBase {
    * Decide whether `token` may call `method url`, and with which headers.
    * Use this when you forward the request yourself; otherwise use `fetch`.
    */
+  async #verifyServer(value: string) {
+    const denied = { ok: false, reason: 'bad_signature' } as const;
+    const config = this.#opts.serverIdentity;
+    const match = /^agent:([a-f0-9-]{36}):(.+)$/.exec(value);
+    if (!config?.audience.trim() || !match) return denied;
+    const [, id, token] = match;
+    const agent = await config.identity.verifyToken({
+      token: token!,
+      audience: config.audience,
+      requiredScopes: config.requiredScopes,
+    });
+    if (!agent?.subject || agent.actingFor || !agent.expiresAt || !(agent.expiresAt.getTime() > Date.now()))
+      return denied;
+    const raw = await this.store.getBinding?.({ id: id! });
+    const sessionId = raw && JSON.parse(raw).sessionId;
+    if (typeof sessionId !== 'string') return denied;
+    const session = await this.store.getSession({ sessionId });
+    if (
+      !session ||
+      session.metadata?.vaultTarget !== 'server' ||
+      session.metadata.vaultBindingId !== id ||
+      session.metadata.vaultAgentSubject !== agent.subject ||
+      session.orgId !== agent.organizationId ||
+      (agent.agentId && session.agent?.id !== agent.agentId)
+    )
+      return denied;
+    return { ok: true, sessionId } as const;
+  }
+
   async check({
     token,
     request,
@@ -267,7 +305,10 @@ export class Vault extends MastraBase {
     forceRefresh?: boolean;
   }): Promise<VaultDecision> {
     if (!token) return { ok: false, status: 401, rejection: 'missing_token' };
-    const verified = await verifySessionToken(token, this.#signer, this.#opts.tokenClaim);
+    const identity = token.startsWith('agent:');
+    const verified = identity
+      ? await this.#verifyServer(token)
+      : await verifySessionToken(token, this.#signer, this.#opts.tokenClaim);
     if (!verified.ok) return { ok: false, status: 401, rejection: verified.reason };
     const { sessionId } = verified;
     const deny = (status: 401 | 403 | 502, rejection: Exclude<VaultDecision, { ok: true }>['rejection']) =>
@@ -276,23 +317,40 @@ export class Vault extends MastraBase {
     const { url } = request;
     const schemeOk = url.protocol === 'https:' || (this.#opts.allowInsecureHttp && url.protocol === 'http:');
     const listed = !this.#opts.allowedHosts || this.#opts.allowedHosts.some(p => hostMatches(p, url.hostname));
-    if (!schemeOk || !listed || url.username || url.password) return deny(403, 'host_not_allowed');
+    // Same rule as the remote client: attach a credential only on the scheme's default port.
+    // `URL.port` is empty for https:443 and http:80, including when that port is written explicitly.
+    // Reject before session or grant lookup so a hostname grant cannot cover another port.
+    if (!schemeOk || url.port !== '' || !listed || url.username || url.password) return deny(403, 'host_not_allowed');
 
     const session = await this.store.getSession({ sessionId });
     if (!session) return deny(401, 'not_found');
+    if (Boolean(session.metadata?.vaultAgentSubject) !== identity) return deny(401, 'bad_signature');
     const expiry = session.metadata?.vaultExpiresAt;
     if (!session.active || (expiry !== undefined && !(Number(expiry) > Date.now()))) {
       return { ...deny(401, 'inactive'), ...(session.inactiveReason && { detail: session.inactiveReason }) };
     }
 
     const bindingId = session.metadata?.vaultBindingId;
+    if (bindingId) {
+      const raw = await this.store.getBinding?.({ id: bindingId });
+      if (!raw || JSON.parse(raw).sessionId !== sessionId) return deny(401, 'inactive');
+    }
     const owners: VaultSubject[] = bindingId
       ? [{ kind: session.metadata?.vaultTarget === 'server' ? 'server' : 'sandbox', id: bindingId }]
       : [session.agent, session.user, { kind: 'org', id: session.orgId } as const].filter(
           (s): s is VaultSubject => !!s,
         );
-    const match = await this.store.findGrant({ orgId: session.orgId, owners, host: url.hostname });
-    if (!match) return deny(403, 'no_credential');
+    const projectId = session.metadata?.projectId;
+    const environmentId = session.metadata?.environmentId;
+    const match = await this.store.findGrant({
+      orgId: session.orgId,
+      owners,
+      host: url.hostname,
+      projectId,
+      environmentId,
+    });
+    if (!match || match.grant.projectId !== projectId || match.grant.environmentId !== environmentId)
+      return deny(403, 'no_credential');
     const { grant } = match;
 
     if (grant.credential.type === 'static') {

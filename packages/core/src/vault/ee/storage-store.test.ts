@@ -1,5 +1,3 @@
-import { once } from 'node:events';
-import { createServer } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { Mastra } from '../../mastra';
 import { RequestContext } from '../../request-context';
@@ -24,18 +22,13 @@ describe('StorageVaultStore', () => {
   it('lets a tool use a persisted grant across Mastra instances until revocation', async ({ onTestFinished }) => {
     vi.stubEnv('MASTRA_VAULT_ENCRYPTION_KEY', KEY);
     onTestFinished(() => vi.unstubAllEnvs());
-    const server = createServer((req, res) => {
-      res.writeHead(req.headers.authorization === 'Bearer local-secret' ? 200 : 401).end();
-    });
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    onTestFinished(() => {
-      server.close();
-    });
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Missing TCP address');
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const ok = new URL(request.url).port === '' && request.headers.get('authorization') === 'Bearer local-secret';
+      return new Response(null, { status: ok ? 200 : 401 });
+    };
     const storage = new InMemoryStore();
-    const app = () => new Mastra({ storage, vault: new Vault({ allowInsecureHttp: true }) });
+    const app = () => new Mastra({ storage, vault: new Vault({ allowInsecureHttp: true, fetch }) });
     const vault = app().getVault()!;
     const owner = { kind: 'user', id: 'alice' } as const;
     const grant = await vault.addGrant({
@@ -51,7 +44,7 @@ describe('StorageVaultStore', () => {
     const tool = createTool({
       id: 'local',
       description: 'Read local service',
-      execute: async (_, context) => (await context.vault!.fetch(`http://127.0.0.1:${address.port}/`)).status,
+      execute: async (_, context) => (await context.vault!.fetch('http://127.0.0.1/')).status,
     });
     const run = () => tool.execute!({}, { mastra, requestContext });
     expect(await run()).toBe(200);

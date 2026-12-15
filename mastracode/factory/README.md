@@ -255,12 +255,12 @@ curl -X POST "$FACTORY_URL/web/factory/projects/$PROJECT/boards" -H 'content-typ
 
 # Rename its Fixing phase: read the board, change it, send it back with its revision.
 curl "$FACTORY_URL/web/factory/projects/$PROJECT/boards/bugs" > bugs.json
-jq '.board | { name, description, phases: (.phases | map(if .key == "fixing" then .name = "Patching" else . end)), expectedRevision: .revision }' bugs.json \
+jq '.board | { name, description, icon, phases: (.phases | map(if .key == "fixing" then .name = "Patching" else . end)), expectedRevision: .revision }' bugs.json \
   | curl -X PATCH "$FACTORY_URL/web/factory/projects/$PROJECT/boards/bugs" -H 'content-type: application/json' -d @-
 
 # Let Work's Planning start, and approve its plan, on its own for cards labelled effort:low.
 curl "$FACTORY_URL/web/factory/projects/$PROJECT/boards/work" > work.json
-jq '.board | { name, description, expectedRevision: .revision, phases: (.phases | map(if .key == "planning" then
+jq '.board | { name, description, icon, expectedRevision: .revision, phases: (.phases | map(if .key == "planning" then
   .autoStart = true
   | .autoStartWhen = { operator: "AND", conditions: [{ field: "item.labels", operator: "contains", value: "effort:low" }] }
   | .exitTool = { id: "submit_plan", autoApprove: true, autoApproveWhen: .autoStartWhen }
@@ -1646,6 +1646,8 @@ It takes the place of Mastra's [built-in MCP server](https://mastra.ai/docs/serv
 The endpoint serves the organization's Factory project. An organization that created more than one (deprecated, see [One project per Factory](#one-project-per-factory)) gets its first. The Factory UI does not show this URL yet.
 
 It exposes the Factory tools a signed-in web session has (list, inspect, create, update and transition work items, start and signal sessions, decisions, approvals), plus `search` and `fetch` over work items for ChatGPT. Each tool carries MCP annotations (read-only, destructive, idempotent) so clients can ask before changes.
+
+It also offers the Factory's HTTP API as tools, one per route of its API contract: `factory_board_catalog` for `GET /web/factory/projects/:id/boards`, `factory_intake_route_create` for `POST /web/factory/projects/:id/intake-routes`, and so on for boards, intake routes and order, the project and its environment, sandbox variables, decisions, the run queue, attention items and skills. The project the endpoint serves fills in the route's project, in its path or its `projectId` query; other path parameters are the tool's own inputs, next to the route's `query` and `body`. A tool runs the same handler the route runs, in process as the caller, after the same access check a signed-in request gets, so it answers what the route answers and refuses what the route refuses; nothing about the caller travels on a request. A caller is offered only the tools their access allows: viewers get lookups, and tools that change settings only admins may change, such as boards, intake routes and skills, are left out for everyone else. A tool's `readOnlyHint` says whether it changes anything and its `destructiveHint` whether it removes or overwrites something, so marking attention read is a change even though viewers may do it. Listing, creating and deleting projects aren't offered, nor routes a tool above already covers.
 
 Callers must sign in. Requests without a valid bearer token get `401` with a `WWW-Authenticate` header pointing to the RFC 9728 metadata at `/.well-known/oauth-protected-resource/api/mcp`. Its `resource` is the endpoint URL, and clients ask the authorization server for a token bound to it.
 

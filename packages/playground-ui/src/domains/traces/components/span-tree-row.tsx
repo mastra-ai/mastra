@@ -6,7 +6,7 @@ export type SpanTreeRowProps = {
   ctx: SpanRowContext;
   /** Secondary line rendered under the span name (duration, ...). */
   meta?: (ctx: SpanRowContext) => ReactNode;
-  /** Second grid cell rendered at the end of the row (timing bar, ...). */
+  /** Second grid cell rendered at the end of the row (timing bar, ...). Part of the row: hover, selection and click cover it. */
   trailing?: (ctx: SpanRowContext) => ReactNode;
 };
 
@@ -16,25 +16,23 @@ export function SpanTreeRow({ ctx, meta, trailing }: SpanTreeRowProps) {
     ctx;
 
   return (
-    <>
-      <TimelineNameCol
-        span={span}
-        spanUI={spanUI}
-        isFaded={isFaded}
-        onSpanClick={onSpanClick}
-        selectedSpanId={isSelected ? span.id : undefined}
-        revealSpanId={ctx.isRevealed ? span.id : undefined}
-        isLastChild={isLastChild}
-        guides={guides}
-        hasChildren={expansion.hasChildren}
-        numOfChildren={expansion.numOfChildren}
-        isRootSpan={isRootSpan}
-        isExpanded={isExpanded}
-        toggleChildren={expansion.toggleChildren}
-        meta={meta?.(ctx)}
-      />
-
-      {trailing?.(ctx)}
-    </>
+    <TimelineNameCol
+      span={span}
+      spanUI={spanUI}
+      isFaded={isFaded}
+      onSpanClick={onSpanClick}
+      selectedSpanId={isSelected ? span.id : undefined}
+      revealSpanId={ctx.isRevealed ? span.id : undefined}
+      isLastChild={isLastChild}
+      guides={guides}
+      hasChildren={expansion.hasChildren}
+      numOfChildren={expansion.numOfChildren}
+      isRootSpan={isRootSpan}
+      isExpanded={isExpanded}
+      toggleChildren={expansion.toggleChildren}
+      meta={meta?.(ctx)}
+      // `null` (not `undefined`) when the cell renders nothing, so the row still spans the trailing column.
+      trailing={trailing ? (trailing(ctx) ?? null) : undefined}
+    />
   );
 }

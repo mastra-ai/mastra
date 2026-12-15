@@ -17,6 +17,15 @@ export class InMemoryVaultStore implements VaultStore {
   #grants: { grant: VaultGrant; secret?: string }[] = [];
   #sessions = new Map<string, VaultSession>();
 
+  #bindings = new Map<string, string>();
+  async getBinding({ id }: { id: string }) {
+    return this.#bindings.get(id) ?? null;
+  }
+  async compareAndSetBinding(input: { id: string; expected: string | null; value: string }) {
+    if ((this.#bindings.get(input.id) ?? null) !== input.expected) return false;
+    this.#bindings.set(input.id, input.value);
+    return true;
+  }
   async getSession({ sessionId }: { sessionId: string }) {
     const s = this.#sessions.get(sessionId);
     return s ? { ...s } : null;
@@ -56,13 +65,27 @@ export class InMemoryVaultStore implements VaultStore {
     return true;
   }
 
-  async findGrant({ orgId, owners, host }: { orgId: string; owners: VaultSubject[]; host: string }) {
+  async findGrant({
+    orgId,
+    owners,
+    host,
+    projectId,
+    environmentId,
+  }: {
+    projectId?: string;
+    environmentId?: string;
+    orgId: string;
+    owners: VaultSubject[];
+    host: string;
+  }) {
     for (const owner of owners) {
       const hit = this.#grants.find(
         ({ grant }) =>
           !grant.revokedAt &&
           grant.orgId === orgId &&
           sameSubject(grant.owner, owner) &&
+          grant.projectId === projectId &&
+          grant.environmentId === environmentId &&
           grant.hosts.some(p => hostMatches(p, host)),
       );
       if (hit) return { grant: structuredClone(hit.grant), secret: hit.secret } satisfies VaultGrantMatch;

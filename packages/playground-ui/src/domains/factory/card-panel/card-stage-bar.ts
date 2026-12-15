@@ -12,8 +12,8 @@ import {
   isOpenChangeRequest,
   changeRequestReference,
   boardParts,
-} from '..';
-import type { BoardInfo, PullRequestSubscription } from '..';
+} from '../index';
+import type { BoardInfo, PullRequestSubscription } from '../index';
 
 type Phase = InstalledPhaseInfo;
 

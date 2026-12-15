@@ -39,7 +39,7 @@ export const canvaMcpAgent = new Agent({
   id: 'canva-mcp-agent',
   name: 'Canva agent',
   instructions: 'You help people create, edit, search, and export designs in Canva.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['canva-mcp'] }),
 })
 ```

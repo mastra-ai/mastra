@@ -1,6 +1,6 @@
 {
   "name": "@mastra/mongodb",
-  "version": "1.28.2",
+  "version": "1.28.3-alpha.4",
   "description": "MongoDB provider for Mastra - includes vector store capabilities",
   "license": "Apache-2.0",
   "type": "module",
@@ -55,7 +55,7 @@
     "vitest": "catalog:"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.90.0-alpha.6 <2.0.0-0"
+    "@mastra/core": ">=1.76.0-0 <2.0.0-0"
   },
   "files": [
     "dist",

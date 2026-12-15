@@ -7357,17 +7357,8 @@ export class Mastra<
       mastra: this,
     };
 
-    let schedulerWorker = this.#findSchedulerWorker();
-    if (!schedulerWorker) {
-      schedulerWorker = new SchedulerWorker(this.#schedulerConfig);
-      schedulerWorker.__registerMastra(this);
-      this.#workers.push(schedulerWorker);
-    }
-    if (!schedulerWorker.isRunning) {
-      await schedulerWorker.init(deps);
-      await schedulerWorker.start();
-    }
-
+    // Subscribe the agent-schedule consumer before the scheduler's eager first
+    // tick, which would otherwise publish fires nobody receives (#32666).
     const agentScheduleSelected = !this.#workerFilter || this.#workerFilter.has('agent-schedule');
     if (agentScheduleSelected) {
       let agentScheduleWorker = this.#findAgentScheduleWorker();
@@ -7381,6 +7372,17 @@ export class Mastra<
         await agentScheduleWorker.init(deps);
         await agentScheduleWorker.start();
       }
+    }
+
+    let schedulerWorker = this.#findSchedulerWorker();
+    if (!schedulerWorker) {
+      schedulerWorker = new SchedulerWorker(this.#schedulerConfig);
+      schedulerWorker.__registerMastra(this);
+      this.#workers.push(schedulerWorker);
+    }
+    if (!schedulerWorker.isRunning) {
+      await schedulerWorker.init(deps);
+      await schedulerWorker.start();
     }
   }
 
@@ -8391,6 +8393,12 @@ export class Mastra<
     // MASTRA_WORKERS=scheduler filter remains an unconditional opt-in for
     // dedicated scheduler processes.
     if (!name && (this.#shouldEnableScheduler() || schedulerForcedByFilter) && this.#storage) {
+      if (!this.#findAgentScheduleWorker()) {
+        const { AgentScheduleWorker } = await import('../schedules/worker');
+        const asw = new AgentScheduleWorker();
+        asw.__registerMastra(this);
+        this.#workers.push(asw);
+      }
       if (!this.#findSchedulerWorker()) {
         // A filter-selected scheduler is dedicated: keep it polling like an
         // explicitly enabled one, since it may share no pubsub with producers.
@@ -8399,12 +8407,6 @@ export class Mastra<
         );
         sw.__registerMastra(this);
         this.#workers.push(sw);
-      }
-      if (!this.#findAgentScheduleWorker()) {
-        const { AgentScheduleWorker } = await import('../schedules/worker');
-        const asw = new AgentScheduleWorker();
-        asw.__registerMastra(this);
-        this.#workers.push(asw);
       }
     }
 
@@ -8431,6 +8433,13 @@ export class Mastra<
     } else {
       targets = this.#workers;
     }
+    // Start selected agent-schedule consumers before anything else, including a
+    // scheduler supplied via `workers`: its eager first tick publishes fires
+    // that are lost if nothing is subscribed yet (#32666).
+    targets = [
+      ...targets.filter(w => w.name === 'agent-schedule'),
+      ...targets.filter(w => w.name !== 'agent-schedule'),
+    ];
 
     // Rehydrate persisted workflow definitions (after storage.init() above).
     if (this.#storage) {

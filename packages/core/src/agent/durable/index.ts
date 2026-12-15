@@ -122,6 +122,8 @@ export { normalizeResumeGenerateArgs } from './utils/resume-generate-args';
 // Lets shared test suites simulate a process crash
 export { DURABLE_CONTEXT_SEGMENT_KEY } from './run-registry';
 export { __resetExecutionFencesForTests } from './execution-fence';
+// Lets shared test suites hold a cold build until every step meant to share it is waiting for it
+export { __coldBuildWaitersForTests } from './run-registry';
 
 // Shared thread-stream runtime, so durable-agent integrations outside core
 // (e.g. @mastra/inngest) can register their runs the same way DurableAgent does.

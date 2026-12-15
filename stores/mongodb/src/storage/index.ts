@@ -19,7 +19,6 @@ import { SchedulesMongoDB } from './domains/schedules';
 import { MongoDBScorerDefinitionsStorage } from './domains/scorer-definitions';
 import { ScoresStorageMongoDB } from './domains/scores';
 import { MongoDBSkillsStorage } from './domains/skills';
-import { VaultMongoDB } from './domains/vault';
 import { MongoDBWorkflowDefinitionsStore } from './domains/workflow-definitions';
 import { WorkflowsStorageMongoDB } from './domains/workflows';
 import { MongoDBWorkspacesStorage } from './domains/workspaces';
@@ -37,7 +36,6 @@ export {
   MongoDBMCPServersStorage,
   MemoryStorageMongoDB,
   NotificationsMongoDB,
-  VaultMongoDB,
   MongoDBPromptBlocksStorage,
   SchedulesMongoDB,
   MongoDBScorerDefinitionsStorage,
@@ -90,8 +88,6 @@ export class MongoDBStore extends MastraCompositeStore {
 
     const notifications = new NotificationsMongoDB(domainConfig);
 
-    const vault = new VaultMongoDB(domainConfig);
-
     const scores = new ScoresStorageMongoDB(domainConfig);
 
     const workflows = new WorkflowsStorageMongoDB(domainConfig);
@@ -125,7 +121,6 @@ export class MongoDBStore extends MastraCompositeStore {
     const workflowDefinitions = new MongoDBWorkflowDefinitionsStore(domainConfig);
 
     this.stores = {
-      vault,
       memory,
       knowledge,
       notifications,

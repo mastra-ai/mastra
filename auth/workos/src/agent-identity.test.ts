@@ -91,7 +91,7 @@ describe('WorkOSAgentIdentity', () => {
       vi.useRealTimers();
     }
 
-    await identity.revoke('support');
+    await identity.revoke({ agentId: 'support' });
     await identity.getToken({ agentId: 'support' });
     expect(mintCount()).toBe(3);
   });
@@ -106,27 +106,30 @@ describe('WorkOSAgentIdentity', () => {
   it('verifies a minted token against the WorkOS JWKS', async () => {
     const { token } = await identity.getToken({ agentId: 'support' });
 
-    expect(await identity.verifyToken(token, { requiredScopes: ['tickets:read'] })).toMatchObject({
+    expect(await identity.verifyToken({ audience: CLIENT_ID, token, requiredScopes: ['tickets:read'] })).toMatchObject({
       subject: 'agent_reg_1',
-      blueprintId: 'agent_blueprint_1',
       organizationId: 'org_1',
+      blueprintId: 'agent_blueprint_1',
       provider: 'workos',
       agentId: 'support',
       scopes: ['tickets:read', 'tickets:write'],
       actingFor: undefined,
     });
-    expect((await identity.getIdentity('support'))?.blueprintId).toBe('agent_blueprint_1');
+    expect((await identity.getIdentity({ agentId: 'support' }))?.blueprintId).toBe('agent_blueprint_1');
   });
 
   it('reads scopes from the WorkOS permissions claim', async () => {
     const token = signJwt(agentClaims({ permissions: ['billing:read'] }));
 
-    expect((await identity.verifyToken(token))?.scopes).toEqual(['billing:read']);
-    expect(await identity.verifyToken(token, { requiredScopes: ['tickets:read'] })).toBeNull();
+    expect((await identity.verifyToken({ audience: CLIENT_ID, token }))?.scopes).toEqual(['billing:read']);
+    expect(await identity.verifyToken({ audience: CLIENT_ID, token, requiredScopes: ['tickets:read'] })).toBeNull();
   });
 
   it('reports the delegating user of an on-behalf-of token', async () => {
-    const verified = await identity.verifyToken(signJwt(agentClaims({ act: { sub: 'user_42' } })));
+    const verified = await identity.verifyToken({
+      audience: CLIENT_ID,
+      token: signJwt(agentClaims({ act: { sub: 'user_42' } })),
+    });
     expect(verified?.actingFor).toEqual({ id: 'user_42' });
   });
 
@@ -134,10 +137,16 @@ describe('WorkOSAgentIdentity', () => {
     const { privateKey: attackerKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const past = Math.floor(Date.now() / 1000) - 3600;
 
-    expect(await identity.verifyToken(signJwt(agentClaims(), attackerKey))).toBeNull();
-    expect(await identity.verifyToken(signJwt(agentClaims({ iat: past - 900, exp: past })))).toBeNull();
-    expect(await identity.verifyToken(signJwt(agentClaims({ aud: 'someone_else' })))).toBeNull();
-    expect(await identity.verifyToken(signJwt(agentClaims()), { requiredScopes: ['admin'] })).toBeNull();
+    expect(await identity.verifyToken({ audience: CLIENT_ID, token: signJwt(agentClaims(), attackerKey) })).toBeNull();
+    expect(
+      await identity.verifyToken({ audience: CLIENT_ID, token: signJwt(agentClaims({ iat: past - 900, exp: past })) }),
+    ).toBeNull();
+    expect(
+      await identity.verifyToken({ audience: CLIENT_ID, token: signJwt(agentClaims({ aud: 'someone_else' })) }),
+    ).toBeNull();
+    expect(
+      await identity.verifyToken({ audience: CLIENT_ID, token: signJwt(agentClaims()), requiredScopes: ['admin'] }),
+    ).toBeNull();
   });
 
   it('rejects a user access token that satisfies the WorkOS agent claim check', async () => {
@@ -164,10 +173,13 @@ describe('WorkOSAgentIdentity', () => {
       exp: now + 900,
     });
 
-    expect(await identity.verifyToken(userToken)).toBeNull();
-    expect(await identity.verifyToken(connectToken)).toBeNull();
+    expect(await identity.verifyToken({ audience: CLIENT_ID, token: userToken })).toBeNull();
+    expect(await identity.verifyToken({ audience: CLIENT_ID, token: connectToken })).toBeNull();
     expect(
-      await identity.verifyToken(signJwt(agentClaims({ agent_blueprint_id: undefined, sub_profile: 'ai_agent' }))),
+      await identity.verifyToken({
+        audience: CLIENT_ID,
+        token: signJwt(agentClaims({ agent_blueprint_id: undefined, sub_profile: 'ai_agent' })),
+      }),
     ).toMatchObject({ subject: 'agent_reg_1' });
   });
 
@@ -225,7 +237,7 @@ describe('WorkOSAgentIdentity', () => {
     await mintEntered;
 
     let revokeFinished = false;
-    const revoking = identity.revoke('support').then(() => {
+    const revoking = identity.revoke({ agentId: 'support' }).then(() => {
       revokeFinished = true;
     });
     await Promise.resolve();
@@ -276,7 +288,7 @@ describe('WorkOSAgentIdentity', () => {
       finalResponseSeq = api.calls.at(-1)?.seq ?? 0;
     };
 
-    const first = identity.revoke('support');
+    const first = identity.revoke({ agentId: 'support' });
     await firstEntered;
     // A session created after the first scan is still active when the second revoke lists.
     api.sessions.push({
@@ -284,7 +296,7 @@ describe('WorkOSAgentIdentity', () => {
       agentBlueprintId: 'agent_blueprint_1',
       status: 'active',
     });
-    const second = identity.revoke('support');
+    const second = identity.revoke({ agentId: 'support' });
     const waiting = identity.getToken({ agentId: 'support', organizationId: 'org_2' });
 
     // Long enough for an ungated request to reach WorkOS. One microtask is not.
@@ -342,7 +354,9 @@ describe('WorkOSAgentIdentity', () => {
       await expect(startLicenseValidation()).resolves.toBe(false);
       expect(isLicenseValid()).toBe(false);
       await expect(identity.getToken({ agentId: 'support' })).rejects.toThrow(/\[mastra\/auth-ee\] Agent identity/);
-      await expect(identity.verifyToken(cached.token)).rejects.toThrow(/\[mastra\/auth-ee\] Agent identity/);
+      await expect(identity.verifyToken({ audience: CLIENT_ID, token: cached.token })).rejects.toThrow(
+        /\[mastra\/auth-ee\] Agent identity/,
+      );
       expect(api.calls.filter(call => call.path.endsWith('/tokens'))).toHaveLength(posts);
     } finally {
       for (const [key, value] of Object.entries(previous)) {
@@ -456,7 +470,7 @@ describe('WorkOSAgentIdentity', () => {
 
     try {
       const issued = await local.getToken({ agentId: 'support' });
-      const verifying = local.verifyToken(issued.token);
+      const verifying = local.verifyToken({ audience: CLIENT_ID, token: issued.token });
       await verifyEntered;
       resolveValidation(
         new Response(JSON.stringify({ valid: false, code: 'INVALID_KEY', reason: 'rejected' }), {

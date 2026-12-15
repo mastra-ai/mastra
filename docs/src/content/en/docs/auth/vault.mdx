@@ -1,16 +1,13 @@
 ---
 title: 'Vault | Auth'
-description: 'Make authenticated requests from tools with local credentials, WorkOS Pipes, or the Mastra Platform proxy. Manage personal grants through the API.'
+description: 'Authorize tool and sandbox requests with scoped Enterprise Vault grants.'
 packages:
   - '@mastra/core'
-  - '@mastra/auth-workos'
-  - '@mastra/platform'
-  - '@mastra/connect'
 ---
 
 # Vault
 
-Vault lets a tool call an upstream API without putting a credential in the model's input. A grant identifies the owner, organization, allowed hosts, and credential. Use the same tool whether Mastra attaches a local token, retrieves one from WorkOS Pipes, or forwards the request to Platform.
+Enterprise Vault lets tools call upstream APIs without putting credentials in model input. Each grant identifies an owner, organization, allowed hosts, and credential.
 
 ```ts
 import { createTool } from '@mastra/core/tools'
@@ -40,17 +37,34 @@ Set `MASTRA_VAULT_ENCRYPTION_KEY` to a different secret of at least 32 character
 ```ts
 import { Mastra } from '@mastra/core/mastra'
 import { Vault } from '@mastra/core/vault/ee'
-import { LibSQLStore } from '@mastra/libsql'
 
 const vault = new Vault()
 const mastra = new Mastra({
   vault,
-  storage: new LibSQLStore({ id: 'local', url: 'file:mastra.db' }),
   tools: { githubUser },
 })
 ```
 
-Mastra uses the configured storage's Vault domain unless you supply a Vault store. LibSQL, PostgreSQL, and MongoDB support persistent grants and sessions. The storage-backed store encrypts static secrets with `MASTRA_VAULT_ENCRYPTION_KEY` before writing them. Without storage, grants live in memory. Set that key before the static grant below, or the insert throws.
+Without storage, grants live in memory. A storage-backed Vault encrypts static secrets before writing them.
+
+## Route requests through the sandbox proxy
+
+Configure `PlatformVault` with the proxy origin and the hosts your application uses. Set `egress: true` only when the sandbox network adds the grant to proxy requests. Otherwise, replace `egress: true` with a `getGrant` callback that returns the current signed grant for the caller.
+
+```ts
+import { githubPlatformVault, PlatformVault } from '@mastra/platform'
+
+const mastra = new Mastra({
+  tools: { githubUser },
+  vault: new PlatformVault({
+    proxyUrl,
+    adapters: githubPlatformVault(),
+    egress: true,
+  }),
+})
+```
+
+`githubPlatformVault()` maps GitHub REST, GraphQL, and Git requests. To map another HTTPS host, add `{ host: 'code.example.org', prefix: '/api/v3' }` to the adapters array. This doesn't create a server rule or grant. The client rejects unmapped origins.
 
 Create a grant once in trusted server code, not on every tool call:
 
@@ -97,65 +111,6 @@ await vault.grants.create({
 
 Set `WORKOS_API_KEY` and `WORKOS_CLIENT_ID`. `workos.github()` creates a GitHub grant for `api.github.com` using bearer authentication. If the connection is missing or needs reauthorization, ask the user to reconnect before retrying.
 
-## Grant access to existing Mastra Connect accounts
-
-Configure `MastraConnectProvider` on the trusted Vault proxy. Mastra Connect manages the accounts. A connection reference identifies an account without storing its token in a grant. Use the authenticated user's Connect resource ID as `userId`.
-
-```ts
-import { MastraConnectProvider } from '@mastra/connect'
-import { Vault } from '@mastra/core/vault/ee'
-
-const connect = new MastraConnectProvider({ projectId, orgId, accessToken })
-const vault = new Vault({ connections: [connect], onAudit })
-const server = await vault.bind({
-  orgId,
-  userId,
-  proxyUrl,
-  target: { type: 'server', id: 'signals' },
-})
-const sandbox = await vault.bindSandbox({
-  orgId,
-  userId,
-  proxyUrl,
-  sandboxId,
-  delivery: { type: 'local' },
-})
-
-const github = await connect.getConnection({ connectionId: githubId, userId })
-const attio = await connect.getConnection({ connectionId: attioId, userId })
-for (const binding of [server, sandbox]) {
-  await binding.grants.add({ connection: github, hosts: ['api.github.com'] })
-}
-await server.grants.add({ connection: attio, hosts: ['api.attio.com'] })
-```
-
-Both bindings can use GitHub, but only the server can use Attio. On each request, the proxy checks that the account is active and belongs to the project or the binding's user.
-
-To remove access without disconnecting the account, revoke the binding grant.
-
-## Select a WorkOS Pipes account
-
-For a user with multiple accounts, register a provider per integration and select the connected account by ID. Use a WorkOS user ID for `userId` and the same organization for the provider and binding.
-
-```ts
-import { WorkOSPipesProvider } from '@mastra/auth-workos'
-import { Vault } from '@mastra/core/vault/ee'
-
-const github = new WorkOSPipesProvider({ orgId, integration: 'github' })
-const attio = new WorkOSPipesProvider({ orgId, integration: 'attio' })
-const vault = new Vault({ connections: [github, attio], onAudit })
-const server = await vault.bind({
-  orgId,
-  userId,
-  proxyUrl,
-  target: { type: 'server', id: 'signals' },
-})
-const connection = await github.getConnection({ connectionId: connectedAccountId, userId })
-await server.grants.add({ connection, hosts: ['api.github.com'] })
-```
-
-The provider checks the selected account before each token request. It only sends credentials to the matching API host.
-
 ## Combine credential sources
 
 Import `CredentialSource` from `@mastra/core/vault/ee` to implement a custom source. Each source needs a unique `id`. Vault calls `resolve` on the source named by the grant, not the first source in the array.
@@ -182,42 +137,6 @@ await vault.addGrant({
 ```
 
 Use `addGrant` and `revokeGrant` for explicit owners, including agents. Keep secrets out of source parameters.
-
-## Bind the authenticated user
-
-In an authenticated request handler, import `vaultPrincipalFromAuth` from `@mastra/core/vault/ee`. Pass the server's request context, not values from the request body. Your middleware must set `organizationId` after verifying the user's access to the organization. The helper rejects missing users, agent callers, and missing organizations.
-
-```ts
-const principal = vaultPrincipalFromAuth({ requestContext })
-const server = await vault.bind({
-  ...principal,
-  target: { type: 'server', id: 'worker' },
-  proxyUrl,
-})
-const sandbox = await vault.bindSandbox({
-  ...principal,
-  sandboxId,
-  proxyUrl,
-  delivery: { type: 'local' },
-})
-```
-
-## Bind an authenticated agent
-
-After `AgentIdentityAuth` verifies the token and required scopes, use the server's request context to bind the agent. The provider must supply a verified `organizationId`. If middleware sets a different organization, the helper rejects the request.
-
-```ts
-import { vaultPrincipalFromAgentIdentity } from '@mastra/core/vault/ee'
-
-const principal = vaultPrincipalFromAgentIdentity({ requestContext })
-const server = await vault.bind({
-  ...principal,
-  target: { type: 'server', id: 'worker' },
-  proxyUrl,
-})
-```
-
-The agent ID combines the provider and verified subject so it stays consistent across servers. Only a verified `actingFor` user supplies a `userId`, so an autonomous agent doesn't inherit its owner's personal connections. The helper checks expiry at binding setup. Revoke the binding when execution ends.
 
 ## Use a separate proxy for servers and sandboxes
 
@@ -302,35 +221,97 @@ await binding.grants.add(workos.githubGit())
 
 `workos.githubGit()` grants access to `github.com` separately from `workos.github()` for `api.github.com`. Local and remote fallback modes don't inject headers for CLI programs. Don't set a global Git authorization header.
 
-## Route requests through the sandbox proxy
+## Grant access to existing Mastra Connect accounts
 
-In a server or sandbox, pass a `PlatformVault` client instead of a local Vault. In a Vault-enabled sandbox (`SANDBOX_VAULT=1`), the client reads `GH_HOST` and the network adds the grant. Outside the sandbox, pass `new PlatformVault({ proxyUrl, getGrant })` with a callback returning the current signed grant. Don't share a sandbox grant across users.
+Configure `MastraConnectProvider` on the trusted Vault proxy. Mastra Connect manages the accounts. A connection reference identifies an account without storing its token in a grant. Use the authenticated user's Connect resource ID as `userId`.
 
 ```ts
-import { PlatformVault } from '@mastra/platform'
+import { MastraConnectProvider } from '@mastra/connect'
+import { Vault } from '@mastra/core/vault/ee'
 
-const mastra = new Mastra({
-  tools: { githubUser },
-  vault: new PlatformVault(),
+const connect = new MastraConnectProvider({ projectId, orgId, accessToken })
+const vault = new Vault({ connections: [connect], onAudit })
+const server = await vault.bind({
+  orgId,
+  userId,
+  proxyUrl,
+  target: { type: 'server', id: 'signals' },
+})
+const sandbox = await vault.bindSandbox({
+  orgId,
+  userId,
+  proxyUrl,
+  sandboxId,
+  delivery: { type: 'local' },
+})
+
+const github = await connect.getConnection({ connectionId: githubId, userId })
+const attio = await connect.getConnection({ connectionId: attioId, userId })
+for (const binding of [server, sandbox]) {
+  await binding.grants.add({ connection: github, hosts: ['api.github.com'] })
+}
+await server.grants.add({ connection: attio, hosts: ['api.attio.com'] })
+```
+
+Both bindings can use GitHub, but only the server can use Attio. On each request, the proxy checks that the account is active and belongs to the project or the binding's user.
+
+To remove access without disconnecting the account, revoke the binding grant.
+
+## Select a WorkOS Pipes account
+
+For a user with multiple accounts, register a provider per integration and select the connected account by ID. Use a WorkOS user ID for `userId` and the same organization for the provider and binding.
+
+```ts
+import { WorkOSPipesProvider } from '@mastra/auth-workos'
+import { Vault } from '@mastra/core/vault/ee'
+
+const github = new WorkOSPipesProvider({ orgId, integration: 'github' })
+const attio = new WorkOSPipesProvider({ orgId, integration: 'attio' })
+const vault = new Vault({ connections: [github, attio], onAudit })
+const server = await vault.bind({
+  orgId,
+  userId,
+  proxyUrl,
+  target: { type: 'server', id: 'signals' },
+})
+const connection = await github.getConnection({ connectionId: connectedAccountId, userId })
+await server.grants.add({ connection, hosts: ['api.github.com'] })
+```
+
+The provider checks the selected account before each token request. It only sends credentials to the matching API host.
+
+## Bind the authenticated user
+
+In an authenticated request handler, import `vaultPrincipalFromAuth` from `@mastra/core/vault/ee`. Pass the server's request context, not values from the request body. Your middleware must set `organizationId` after verifying the user's access to the organization. The helper rejects missing users, agent callers, and missing organizations.
+
+```ts
+const principal = vaultPrincipalFromAuth({ requestContext })
+const server = await vault.bind({
+  ...principal,
+  target: { type: 'server', id: 'worker' },
+  proxyUrl,
+})
+const sandbox = await vault.bindSandbox({
+  ...principal,
+  sandboxId,
+  proxyUrl,
+  delivery: { type: 'local' },
 })
 ```
 
-The client supports GitHub REST, GraphQL, and Git requests. It strips caller credentials and sends the sandbox grant to the proxy. The proxy checks the sandbox and attaches the upstream credential. To map another HTTPS host to an existing proxy rule, pass `routes: { 'code.example.org': '/api/v3' }` to `PlatformVault`. This doesn't create a server rule or grant. The client rejects unmapped origins. Manage connections on Platform, not through the fetch-only client.
+## Bind an authenticated agent
 
-## Manage personal grants
-
-For a server with a local Vault, import `VAULT_ROUTES` from `@mastra/server/server-adapter` and add `apiRoutes: [...VAULT_ROUTES]` to your `server` configuration alongside authentication. The server derives the owner and organization from trusted context. Missing authentication returns `401`. A missing organization returns `403`.
-
-Use an authenticated `MastraClient` to create, list, and revoke personal grants. Send the token only when creating the grant. The list excludes secrets.
+After `AgentIdentityAuth` verifies the token and required scopes, use the server's request context to bind the agent. The provider must supply a verified `organizationId`. If middleware sets a different organization, the helper rejects the request.
 
 ```ts
-const grant = await client.vault.grants.create({
-  label: 'GitHub',
-  hosts: ['api.github.com'],
-  token: process.env.GITHUB_TOKEN!,
+import { vaultPrincipalFromAgentIdentity } from '@mastra/core/vault/ee'
+
+const principal = vaultPrincipalFromAgentIdentity({ requestContext })
+const server = await vault.bind({
+  ...principal,
+  target: { type: 'server', id: 'worker' },
+  proxyUrl,
 })
-const { grants } = await client.vault.grants.list()
-await client.vault.grants.revoke({ grantId: grant.id })
 ```
 
-The HTTP routes are `POST /api/vault/grants`, `GET /api/vault/grants`, and `DELETE /api/vault/grants/:grantId`. Revoking a grant removes it from Mastra. The original token remains valid at GitHub until you revoke it there.
+The agent ID combines the provider and verified subject so it stays consistent across servers. Only a verified `actingFor` user supplies a `userId`, so an autonomous agent doesn't inherit its owner's personal connections. The helper checks expiry at binding setup. Revoke the binding when execution ends.

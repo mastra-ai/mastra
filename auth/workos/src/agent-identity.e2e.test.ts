@@ -33,7 +33,7 @@ describe('agent-to-agent calls with WorkOS agent identity', () => {
       logger: false,
       identity,
       server: {
-        auth: new AgentIdentityAuth({ identity, requiredScopes }),
+        auth: new AgentIdentityAuth({ audience: CLIENT_ID, identity, requiredScopes }),
         apiRoutes: [
           registerApiRoute('/whoami', {
             method: 'GET',
@@ -97,7 +97,7 @@ describe('agent-to-agent calls with WorkOS agent identity', () => {
     expect(await res.json()).toMatchObject({ actingFor: { id: 'user_42' } });
   });
 
-  it('rejects missing, forged, expired and wrong-audience tokens', async () => {
+  it('rejects missing, forged, expired, wrong-organization and wrong-audience tokens', async () => {
     const call = await startReceiver();
     const { privateKey: attackerKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const past = Math.floor(Date.now() / 1000) - 3600;
@@ -107,6 +107,7 @@ describe('agent-to-agent calls with WorkOS agent identity', () => {
       'not-a-jwt',
       signJwt(agentClaims(), attackerKey),
       signJwt(agentClaims({ iat: past - 900, exp: past })),
+      signJwt(agentClaims({ org_id: 'org_2' })),
       signJwt(agentClaims({ aud: 'someone_else' })),
     ]) {
       expect((await call(token)).status).toBe(401);
@@ -128,7 +129,7 @@ describe('agent auth discovery (PRM, auth.md, CIMD)', () => {
       logger: false,
       identity,
       server: {
-        auth: new AgentIdentityAuth({ identity }),
+        auth: new AgentIdentityAuth({ audience: CLIENT_ID, identity }),
         apiRoutes: [
           ...agentAuthDiscoveryRoutes({
             baseUrl: 'https://api.acme.test/',

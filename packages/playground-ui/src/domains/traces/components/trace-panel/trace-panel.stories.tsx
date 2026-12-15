@@ -97,47 +97,46 @@ function FullComposition({ spans, variant, spanView, streamed, keepSpan }: Story
           <TracePanel.Header
             navigation={<TracePanel.Navigation onPrevious={() => {}} onNext={() => {}} />}
             title={<TracePanel.TraceId />}
-            actions={
+            meta={
+              <TracePanel.Meta
+                entity={<TracePanel.Entity />}
+                status={<TracePanel.Status />}
+                stats={<TracePanel.Stats usage={usage} />}
+              />
+            }
+            actions={variant !== 'inline' && <TracePanel.CloseButton />}
+          />
+        }
+        toolbar={
+          <TracePanel.Toolbar
+            end={
               <>
-                <TracePanel.ScoreButton />
                 <TracePanel.DatasetButton onSaveAsDatasetItem={() => {}} />
                 <TracePanel.OpenPageButton />
                 <TracePanel.DownloadButton onDownload={async () => {}} />
-                {variant !== 'inline' && <TracePanel.CloseButton />}
               </>
             }
-          />
-        }
-        summary={
-          <TracePanel.Summary
-            entity={<TracePanel.Entity />}
-            status={<TracePanel.Status />}
-            stats={<TracePanel.Stats usage={usage} />}
-          />
+          >
+            <TracePanel.Scores count={0} action={<TracePanel.ScoreButton />}>
+              <p className="p-3 text-label text-muted-foreground">The host renders its scores here.</p>
+            </TracePanel.Scores>
+            <TracePanel.Feedback count={2}>
+              <p className="text-label text-muted-foreground">The host renders its feedback here.</p>
+            </TracePanel.Feedback>
+          </TracePanel.Toolbar>
         }
         body={
           <TracePanel.Body
-            side={
-              <TracePanel.Side>
-                <TracePanel.SideView value="feedback" count={2}>
-                  <p className="text-label text-muted-foreground">The host renders its feedback here.</p>
-                </TracePanel.SideView>
-                <TracePanel.SideView value="scores">
-                  <p className="text-label text-muted-foreground">The host renders its scores here.</p>
-                </TracePanel.SideView>
-              </TracePanel.Side>
-            }
             main={
               <TracePanel.Main
-                toolbar={
-                  <TracePanel.SpansToolbar search={<TracePanel.Search />} actions={<TracePanel.SpanViewSwitch />} />
-                }
+                search={<TracePanel.Search />}
                 notices={<TracePanel.RootError />}
                 spans={
                   <TracePanel.Spans
                     streamingTimings={streamed ? { timeToFirstChunkMs: 1830, timeToFirstTokenMs: 210 } : undefined}
                   />
                 }
+                messages={<p className="p-4 text-label text-muted-foreground">The host renders the agent turn here.</p>}
               />
             }
             span={
@@ -207,7 +206,7 @@ export const StreamedOnTimeline: Story = {
   args: { spanView: 'timeline', streamed: true },
 };
 
-/** Only the slots a host fills render: here, no side column, no summary and a trimmed header. */
+/** Only the slots a host fills render: here, no Messages tab, no toolbar and a trimmed header. */
 export const Minimal: Story = {
   render: args => (
     <TracePanel traceId={rootSpan.traceId} spans={args.spans} onClose={() => {}}>
@@ -244,10 +243,9 @@ export const HostElements: Story = {
         }
         body={
           <TracePanel.Body
-            side={<div className="p-4 text-label text-muted-foreground">A side column of the host's own.</div>}
             main={
               <TracePanel.Main
-                toolbar={<TracePanel.SpansToolbar search={<TracePanel.Search />} />}
+                search={<TracePanel.Search />}
                 spans={<TracePanel.Spans renderRowTrailing={() => <span className="text-muted-foreground">●</span>} />}
               />
             }

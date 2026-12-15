@@ -401,6 +401,12 @@ export type SendAgentNotificationSignalResult<OUTPUT = unknown> = {
    * See {@link SendAgentSignalResult.accepted}.
    */
   accepted?: Promise<SendAgentSignalAccepted<OUTPUT>>;
+  /**
+   * Set when an earlier send with the same `idempotencyKey` already stored this notification.
+   * `record` is the stored row; nothing was written or delivered, and `decision` is
+   * `{ action: 'persist', reason: 'duplicate' }`.
+   */
+  duplicate?: true;
 };
 
 export interface AgentThreadRun<OUTPUT = unknown> {

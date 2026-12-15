@@ -108,12 +108,12 @@ function analyzeSchema(routes: Record<Op, ServerRoute>): JSONSchema7 {
   const variants = new Map<string, Map<string, JSONSchema7>>();
   const usedBy = new Map<string, Op[]>();
   const required = new Map<string, number>();
-  const defs: Record<string, unknown> = {};
+  const defs: NonNullable<JSONSchema7['$defs']> = {};
   for (const op of OPS) {
     // Keep each op's `$defs`, renamed so ops cannot collide.
     const json = JSON.parse(
       JSON.stringify(asObjectSchema(toJSONSchema(routes[op].bodySchema))).replaceAll('#/$defs/', `#/$defs/${op}_`),
-    ) as JSONSchema7 & { $defs?: Record<string, unknown> };
+    ) as JSONSchema7;
     for (const [name, def] of Object.entries(json.$defs ?? {})) defs[`${op}_${name}`] = def;
     for (const [key, value] of Object.entries((json.properties ?? {}) as Record<string, JSONSchema7>)) {
       const { description: _description, ...shape } = value;

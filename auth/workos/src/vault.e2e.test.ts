@@ -20,7 +20,7 @@ import { MastraServer } from '@mastra/hono';
 import { WorkOS } from '@workos-inc/node';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PlatformVault } from '../../../packages/platform/src/platform-vault';
+import { PlatformVault, githubPlatformVault } from '../../../packages/platform/src/platform-vault';
 import { WorkOSPipesSource } from './vault-pipes';
 
 /** A Mastra app with a vault backed by WorkOS Pipes; only the network (WorkOS + GitHub) is faked. */
@@ -110,7 +110,11 @@ describe('Mastra vault delivery with WorkOS Pipes', () => {
       hosts: ['api.github.com'],
       credential: { type: 'static', secret: 'local', prefix: 'Bearer ' },
     });
-    const remote = new PlatformVault({ proxyUrl: 'https://proxy.test', getGrant: () => 'sandbox' });
+    const remote = new PlatformVault({
+      proxyUrl: 'https://proxy.test',
+      getGrant: () => 'sandbox',
+      adapters: githubPlatformVault(),
+    });
     const tool = createTool({
       id: 'me',
       description: 'GitHub user',

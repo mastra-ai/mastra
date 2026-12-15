@@ -1377,11 +1377,6 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
     if (calls.length > visibleCalls.length) {
       rows.push(theme.fg('muted', `… ${calls.length - visibleCalls.length} more calls${foldHint}`));
     }
-    // Calls dropped by the result's size cap: nothing to expand, so no ctrl+e hint.
-    const omitted = codeMode.toolCallsOmitted ?? 0;
-    if (omitted > 0) {
-      rows.push(theme.fg('muted', `… ${omitted} more ${omitted === 1 ? 'call' : 'calls'} not recorded`));
-    }
 
     if (!codeMode.success) {
       const message = codeMode.error ? formatCodeModeError(codeMode.error) : 'Program failed';

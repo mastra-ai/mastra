@@ -24,6 +24,8 @@ const toGrant = (row: StorageVaultGrant): VaultGrant => ({
   owner: { kind: row.ownerKind as VaultSubject['kind'], id: row.ownerId },
   label: row.label,
   hosts: [...row.hosts],
+  projectId: row.credential.scope?.projectId,
+  environmentId: row.credential.scope?.environmentId,
   credential: structuredClone(row.credential),
   createdAt: row.createdAt,
   revokedAt: row.revokedAt,
@@ -54,6 +56,12 @@ export class StorageVaultStore implements VaultStore {
     return this.#box;
   }
 
+  async getBinding(input: { id: string }) {
+    return (await this.#domain()).getBinding(input);
+  }
+  async compareAndSetBinding(input: { id: string; expected: string | null; value: string }) {
+    return (await this.#domain()).compareAndSetBinding(input);
+  }
   async getSession({ sessionId }: { sessionId: string }) {
     return (await this.#domain()).getSession(sessionId);
   }
@@ -62,7 +70,7 @@ export class StorageVaultStore implements VaultStore {
     return (await this.#domain()).saveSession(session);
   }
 
-  async addGrant({ credential, owner, ...rest }: NewVaultGrant): Promise<VaultGrant> {
+  async addGrant({ credential, owner, projectId, environmentId, ...rest }: NewVaultGrant): Promise<VaultGrant> {
     const id = crypto.randomUUID();
     const row: StorageVaultGrant = {
       ...rest,
@@ -76,6 +84,7 @@ export class StorageVaultStore implements VaultStore {
           : { type: 'source', source: credential.source, params: credential.params ?? {} },
       secretCiphertext: credential.type === 'static' ? await this.#requireBox().seal(credential.secret, id) : undefined,
     };
+    if (projectId !== undefined || environmentId !== undefined) row.credential.scope = { projectId, environmentId };
     await (await this.#domain()).insertGrant(row);
     return toGrant(row);
   }
@@ -95,11 +104,30 @@ export class StorageVaultStore implements VaultStore {
     });
   }
 
-  async findGrant({ orgId, owners, host }: { orgId: string; owners: VaultSubject[]; host: string }) {
+  async findGrant({
+    orgId,
+    owners,
+    host,
+    projectId,
+    environmentId,
+  }: {
+    projectId?: string;
+    environmentId?: string;
+    orgId: string;
+    owners: VaultSubject[];
+    host: string;
+  }) {
     const rows = await (await this.#domain()).listActiveGrantsForOwners({ orgId, owners });
     for (const owner of owners) {
       const row = rows
-        .filter(r => r.ownerKind === owner.kind && r.ownerId === owner.id && r.hosts.some(p => hostMatches(p, host)))
+        .filter(
+          r =>
+            r.credential.scope?.projectId === projectId &&
+            r.credential.scope?.environmentId === environmentId &&
+            r.ownerKind === owner.kind &&
+            r.ownerId === owner.id &&
+            r.hosts.some(p => hostMatches(p, host)),
+        )
         .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())[0];
       if (!row) continue;
       const match: VaultGrantMatch = { grant: toGrant(row) };

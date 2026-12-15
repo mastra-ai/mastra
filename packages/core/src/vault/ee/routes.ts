@@ -9,6 +9,15 @@ import { githubVaultRoutes } from './github';
 
 export const VAULT_PROXY_PATH = '/vault/proxy';
 
+/** Hostname only: no scheme, userinfo, port, path, query, or fragment. */
+function isBareHostname(host: string | undefined): host is string {
+  return (
+    !!host &&
+    host.length <= 253 &&
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(host)
+  );
+}
+
 export interface VaultProxyRouteOptions {
   /** Vault to proxy through. Defaults to the one configured on `Mastra`. */
   vault?: Vault;
@@ -40,6 +49,7 @@ export function vaultProxyRoutes(options: VaultProxyRouteOptions = {}): ApiRoute
 
         const incoming = new URL(c.req.url);
         const host = kind === 'generic' ? c.req.param('host') : kind === 'git' ? 'github.com' : 'api.github.com';
+        if (kind === 'generic' && !isBareHostname(host)) return new Response('Invalid host', { status: 400 });
         const prefix = kind === 'generic' ? `${VAULT_PROXY_PATH}/${host}` : githubVaultRoutes[kind];
         const suffix = incoming.pathname.slice(incoming.pathname.indexOf(prefix) + prefix.length);
         if (
@@ -55,8 +65,15 @@ export function vaultProxyRoutes(options: VaultProxyRouteOptions = {}): ApiRoute
         )
           return new Response('Invalid Git request', { status: 403 });
         const rest = kind === 'generic' ? suffix : kind === 'graphql' ? '/graphql' : `/${suffix}`;
-        const target = new URL(`https://${host}${rest || '/'}${incoming.search}`);
-        if (target.host !== host) return new Response('Invalid host', { status: 400 });
+        let target: URL;
+        try {
+          target = new URL(`https://${host}${rest || '/'}${incoming.search}`);
+        } catch {
+          return new Response('Invalid host', { status: 400 });
+        }
+        if (target.protocol !== 'https:' || target.port !== '' || target.hostname !== host) {
+          return new Response('Invalid host', { status: 400 });
+        }
 
         const headers = new Headers(c.req.raw.headers);
         headers.delete('host');

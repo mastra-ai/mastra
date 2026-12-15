@@ -15,6 +15,18 @@ export const API_ROUTE_METADATA = {
       "kind": "record"
     }
   },
+  "GET /agents/list/light": {
+    "method": "GET",
+    "path": "/agents/list/light",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "record"
+    }
+  },
   "GET /agents/providers": {
     "method": "GET",
     "path": "/agents/providers",
@@ -2250,6 +2262,21 @@ export const API_ROUTE_METADATA = {
       "paginationProperty": "pagination"
     }
   },
+  "GET /observability/traces/:traceId/scores/:scoreId": {
+    "method": "GET",
+    "path": "/observability/traces/:traceId/scores/:scoreId",
+    "pathParams": [
+      "traceId",
+      "scoreId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "POST /observability/traces/query": {
     "method": "POST",
     "path": "/observability/traces/query",
@@ -3444,49 +3471,6 @@ export const API_ROUTE_METADATA = {
     "responseShape": {
       "kind": "object-property",
       "listProperty": "items"
-    }
-  },
-  "GET /vault/grants": {
-    "method": "GET",
-    "path": "/vault/grants",
-    "pathParams": [],
-    "queryParams": [],
-    "bodyParams": [],
-    "hasQuery": false,
-    "hasBody": false,
-    "responseShape": {
-      "kind": "object-property",
-      "listProperty": "grants"
-    }
-  },
-  "POST /vault/grants": {
-    "method": "POST",
-    "path": "/vault/grants",
-    "pathParams": [],
-    "queryParams": [],
-    "bodyParams": [
-      "hosts",
-      "label",
-      "token"
-    ],
-    "hasQuery": false,
-    "hasBody": true,
-    "responseShape": {
-      "kind": "single"
-    }
-  },
-  "DELETE /vault/grants/:grantId": {
-    "method": "DELETE",
-    "path": "/vault/grants/:grantId",
-    "pathParams": [
-      "grantId"
-    ],
-    "queryParams": [],
-    "bodyParams": [],
-    "hasQuery": false,
-    "hasBody": false,
-    "responseShape": {
-      "kind": "single"
     }
   },
   "GET /workspaces": {

@@ -2,8 +2,8 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 import { describe, expect, it } from 'vitest';
-import { HmacGrantSigner, InMemoryVaultStore, Vault } from '.';
-import type { CredentialSource, VaultAuditRecord, VaultOptions } from '.';
+import { HmacGrantSigner, InMemoryVaultStore, Vault } from './index';
+import type { CredentialSource, VaultAuditRecord, VaultOptions } from './index';
 
 const signer = new HmacGrantSigner([{ id: 'a', secret: 'a'.repeat(32) }]);
 
@@ -447,4 +447,97 @@ describe('Vault', () => {
     expect(res.status).toBe(413);
     expect(reads).toBeLessThanOrEqual(4);
   });
+
+  it('attaches a credential on the default port and denies another port before grant lookup', async () => {
+    const store = new InMemoryVaultStore();
+    const findGrant = store.findGrant.bind(store);
+    let lookups = 0;
+    store.findGrant = async query => {
+      lookups += 1;
+      return findGrant(query);
+    };
+    const vault = new Vault({ signer, store });
+    await vault.addGrant({
+      orgId: 'org1',
+      owner: session.user,
+      label: 'example',
+      hosts: ['api.example.com'],
+      credential: { type: 'static', secret: 'secret' },
+    });
+    const token = await vault.startSession(session);
+    lookups = 0;
+
+    const allowed = await vault.check({
+      token,
+      request: { method: 'GET', url: new URL('https://api.example.com:443/user') },
+    });
+    expect(allowed).toMatchObject({ ok: true, headers: { authorization: 'secret' } });
+    expect(lookups).toBe(1);
+
+    lookups = 0;
+    const denied = await vault.check({
+      token,
+      request: { method: 'GET', url: new URL('https://api.example.com:8443/user') },
+    });
+    expect(denied).toMatchObject({ ok: false, status: 403, rejection: 'host_not_allowed' });
+    expect(lookups).toBe(0);
+  });
+});
+
+it('rechecks the agent on every server request and fences revoked bindings', async () => {
+  const vault = new Vault({
+    signer,
+    onAudit: () => {},
+    serverIdentity: {
+      audience: 'service',
+      identity: {
+        async verifyToken({ token, audience }) {
+          return {
+            provider: 'test',
+            subject: token,
+            organizationId: 'org',
+            scopes: [],
+            claims: {},
+            expiresAt: new Date(Date.now() + (audience === 'service' ? 30000 : -1)),
+          };
+        },
+      },
+    },
+  });
+  const binding = await vault.bind({
+    target: { type: 'server', id: 'app' },
+    orgId: 'org',
+    agentId: 'bot',
+    proxyUrl: 'https://proxy.test',
+    delivery: { type: 'identity', subject: 'bot-sub' },
+  });
+  expect(binding.config.env.MASTRA_VAULT_TOKEN).toBeUndefined();
+  const check = (token: string) =>
+    vault.check({
+      token: `agent:${binding.id}:${token}`,
+      request: { url: new URL('https://api.test'), method: 'GET' },
+    });
+  expect(await check('wrong')).toMatchObject({ status: 401 });
+  expect(await check('bot-sub')).toMatchObject({ status: 403 });
+  await binding.revoke();
+  expect(await check('bot-sub')).toMatchObject({ status: 401 });
+});
+
+it('delivers a revocable proxy session outside the sandbox environment', async () => {
+  const vault = new Vault({ signer, onAudit: () => {} });
+  const binding = await vault.bindSandbox({
+    sandboxId: 'box',
+    orgId: 'org',
+    userId: 'user',
+    proxyUrl: 'https://vault.test',
+    delivery: { type: 'egressProxy', address: 'vault.test:1080' },
+  });
+  const { egressProxy, env } = binding.config;
+  expect(egressProxy).toMatchObject({ address: 'vault.test:1080', username: binding.id, tls: true });
+  expect(JSON.stringify(env)).not.toContain(egressProxy!.password);
+  const check = () =>
+    vault.check({ token: egressProxy!.password, request: { url: new URL('https://api.test'), method: 'GET' } });
+  expect(await check()).toMatchObject({ status: 403 });
+  await binding.renew();
+  expect(await check()).toMatchObject({ status: 401 });
 });

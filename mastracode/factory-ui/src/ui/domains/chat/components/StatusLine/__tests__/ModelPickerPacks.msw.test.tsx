@@ -237,7 +237,7 @@ async function openPacks(user: UserEvent) {
 function checkedModels(): string[] {
   return screen
     .getAllByRole('option')
-    .filter(option => option.lastElementChild?.tagName.toLowerCase() === 'svg')
+    .filter(option => option.getAttribute('aria-current') === 'true')
     .map(option => option.getAttribute('data-value') ?? '');
 }
 

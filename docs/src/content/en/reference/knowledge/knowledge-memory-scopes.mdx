@@ -62,6 +62,10 @@ export const knowledge = new Knowledge({
 | `resource:$resourceId` | `self` `owner` | `org:$orgId` | `1` |
 | `org:$orgId` | `self` `editor` | none | `0` |
 
+`resource:$resourceId` is also [exclusive](/reference/knowledge/scope-declarations#exclusive-scopes) by `$resourceId`: a run that reaches two resources is refused.
+
+If you grant another principal access to every `resource:` scope, for example `{ principal: 'org:$orgId', role: 'viewer' }` so org admins can read every user's memory, startup refuses it: the grant would reach every `$resourceId` at once. Keep that grant and add `exclusive: undefined` to your `resource:$resourceId` override.
+
 The tenant row uses the `org` and `orgRole` options. Stored pins aimed at a scope with a higher `pinnedContextPriority` come first. A run gets its thread pins, then its resource pins, then tenant pins.
 
 The thread and resource declarations set only `access`, `belongsTo` and `pinnedContextPriority`, with `self` as `owner`, so each scope is created by the first write into it rather than whenever a write run starts. A thread's first write creates its resource first and places the thread under it. The tenant, where `self` is `editor`, is still created when a write run starts. The resource is placed under the org of the run that first links it, which can be earlier than its first write when a run holds a scope that belongs to it. See [run scopes](/reference/knowledge/scope-declarations#run-scopes).

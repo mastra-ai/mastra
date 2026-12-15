@@ -27,6 +27,68 @@ export function createVaultTests({ storage }: { storage: MastraStorage }) {
       });
     });
 
+    it('recovers scoped grants without rotating and fences stale replicas after revoke', async () => {
+      const replica = () =>
+        new Vault({
+          store: new StorageVaultStore({ storage: domain, encryptionKey: KEY }),
+          signer: new HmacGrantSigner([{ id: 'k1', secret: KEY }]),
+          onAudit: () => {},
+        });
+      const options = {
+        target: { type: 'sandbox', id: 'box' },
+        delivery: { type: 'remote' },
+        proxyUrl: 'https://proxy.example.com',
+        orgId: 'org',
+        projectId: 'project',
+        environmentId: 'dev',
+        userId: 'user',
+      } as const;
+      const first = await replica().bind(options);
+      const lookup = { ...options, bindingId: first.id };
+      for (const key of ['userId', 'orgId', 'environmentId', 'projectId'])
+        await expect(replica().getBinding({ ...lookup, [key]: 'other' })).rejects.toThrow('unavailable');
+      const second = await replica().getBinding(lookup);
+      const grant = await second.grants.add({
+        label: 'api',
+        hosts: ['api.example.com'],
+        credential: { type: 'static', secret: 'key' },
+      });
+      const check = (token: string) =>
+        replica().check({ token, request: { method: 'GET', url: new URL('https://api.example.com') } });
+      const token = first.config.env.MASTRA_VAULT_TOKEN!;
+      expect(await check(token)).toMatchObject({ headers: { authorization: 'key' } });
+      await second.grants.revoke({ grantId: grant.id });
+      expect(await first.grants.list()).toEqual([]);
+      expect(await check(token)).not.toHaveProperty('headers.authorization');
+      await Promise.all([first.renew().catch(() => null), second.revoke()]);
+      await expect(first.renew()).rejects.toThrow('revoked');
+      await expect(replica().getBinding(lookup)).rejects.toThrow('revoked');
+    });
+
+    it('isolates the same owner and host across deployment scopes', async () => {
+      for (const environmentId of ['dev', 'prod']) {
+        await vault.addGrant({
+          orgId: 'org',
+          owner: user,
+          projectId: 'p',
+          environmentId,
+          label: 'api',
+          hosts: ['api.example.com'],
+          credential: { type: 'static', secret: environmentId },
+        });
+      }
+      const check = async (metadata: Record<string, string>) =>
+        vault.check({
+          token: await vault.startSession({ orgId: 'org', user, metadata }),
+          request: { method: 'GET', url: new URL('https://api.example.com') },
+        });
+      expect(await check({})).toMatchObject({ ok: false });
+      expect(await check({ projectId: 'other', environmentId: 'prod' })).toMatchObject({ ok: false });
+      expect(await check({ projectId: 'p', environmentId: 'prod' })).toMatchObject({
+        headers: { authorization: 'prod' },
+      });
+    });
+
     it('persists static secrets encrypted and attaches them on check', async () => {
       const grant = await vault.addGrant({
         orgId: 'org',

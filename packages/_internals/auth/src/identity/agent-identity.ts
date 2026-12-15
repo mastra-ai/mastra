@@ -37,13 +37,13 @@ export abstract class AgentIdentity extends MastraBase {
   abstract register(agent: { id: string; name?: string; description?: string }): Promise<AgentIdentityRecord>;
 
   /** Look up an existing identity. Returns null when the agent is not registered. */
-  abstract getIdentity(agentId: string): Promise<AgentIdentityRecord | null>;
+  abstract getIdentity(options: { agentId: string }): Promise<AgentIdentityRecord | null>;
 
   /** Issue a short-lived access token for the agent. */
   abstract getToken(request: AgentTokenRequest): Promise<AgentToken>;
 
   /** Verify an inbound agent token. Returns null when the token is invalid. */
-  abstract verifyToken(token: string, options?: AgentTokenVerifyOptions): Promise<VerifiedAgent | null>;
+  abstract verifyToken(options: AgentTokenVerifyOptions): Promise<VerifiedAgent | null>;
 
   /**
    * Revoke an agent. The guarantees are provider-specific.
@@ -52,5 +52,5 @@ export abstract class AgentIdentity extends MastraBase {
    * blueprint id and end another process's active sessions returned by that scan. The scan misses
    * sessions created after it.
    */
-  revoke?(agentId: string): Promise<void>;
+  revoke?(options: { agentId: string }): Promise<void>;
 }

@@ -78,15 +78,16 @@ function model(toolName: string, gate: { entered: () => void; hold?: Promise<voi
   }) as unknown as LanguageModelV2;
 }
 
-/** A chat thread shared by both processes, as Slack is. */
+/** A chat thread shared by both processes, as Slack is: either can edit or delete a message by id. */
 function slackThread() {
-  type Message = { host: string; text: string; streamed: boolean; deleted: boolean };
+  type Message = { host: string; text: string; streamed: boolean; deleted: boolean; edits: number };
   const messages: Message[] = [];
   const forHost = (host: string, { failPosts = false } = {}) => ({
     async post(content: { markdown: string } | AsyncIterable<string>) {
       if (failPosts) throw new Error('Slack is unreachable from this process');
-      const message: Message = { host, text: '', streamed: false, deleted: false };
+      const message: Message = { host, text: '', streamed: false, deleted: false, edits: 0 };
       messages.push(message);
+      const id = String(messages.length - 1);
       if (Symbol.asyncIterator in content) {
         message.streamed = true;
         for await (const chunk of content) message.text += chunk;
@@ -94,13 +95,24 @@ function slackThread() {
         message.text = content.markdown;
       }
       return {
+        id,
+        threadId: THREAD,
         delete: async () => {
           message.deleted = true;
         },
       };
     },
   });
-  return { messages, forHost };
+  const adapter = {
+    async editMessage(_threadId: string, id: string, { markdown }: { markdown: string }) {
+      messages[Number(id)]!.text = markdown;
+      messages[Number(id)]!.edits++;
+    },
+    async deleteMessage(_threadId: string, id: string) {
+      messages[Number(id)]!.deleted = true;
+    },
+  };
+  return { messages, forHost, adapter };
 }
 
 const THREAD = 'slack-thread';
@@ -116,7 +128,10 @@ const outcomes = (chunks: any[]) =>
       ]),
   );
 
-type Build = (host: string) => {
+type Build = (
+  host: string,
+  storage: InMemoryStore,
+) => {
   tools?: AgentConfig['tools'];
   inputProcessors: InputProcessor[];
   outputProcessors?: OutputProcessor[];
@@ -159,7 +174,7 @@ describe('evented run whose tool steps run on another process', () => {
     };
     const llm = script(toolName, gate, answer);
     const instance = (host: string) => {
-      const { tools, ...processors } = build(host);
+      const { tools, ...processors } = build(host, storage);
       const agent = new Agent({
         id: 'split-agent',
         name: 'Split Agent',
@@ -208,14 +223,15 @@ describe('evented run whose tool steps run on another process', () => {
       failPostsOn,
       agentTool = false,
       postsUnsentAnswer = false,
-      storage,
+      storage: reminderStorage,
     }: { failPostsOn?: string; agentTool?: boolean; postsUnsentAnswer?: boolean; storage?: InMemoryStore } = {},
   ): Build {
-    return host => {
+    return (host, storage) => {
       const render = {
         platform: 'slack',
         textDisplay: 'hidden',
         streaming: { enabled: true },
+        adapter: slack.adapter,
         chatThread: slack.forHost(host, { failPosts: host === failPostsOn }),
       } as unknown as ChatChannelRenderContext;
       const resolveRender = async () => render;
@@ -228,10 +244,16 @@ describe('evented run whose tool steps run on another process', () => {
           new ChannelReplyModeProcessor({
             resolveRender,
             adapter: () => ({ replyMode: 'tool' }),
-            ...(storage ? { memoryStore: async () => storage.getStore('memory') } : {}),
+            ...(reminderStorage ? { memoryStore: async () => reminderStorage.getStore('memory') } : {}),
           }),
         ],
-        outputProcessors: [new ChannelReplyStreamProcessor(resolveRender, () => postsUnsentAnswer)],
+        outputProcessors: [
+          new ChannelReplyStreamProcessor(
+            resolveRender,
+            () => postsUnsentAnswer,
+            async () => storage.getStore('memory'),
+          ),
+        ],
       };
     };
   }
@@ -244,7 +266,7 @@ describe('evented run whose tool steps run on another process', () => {
     const results = await run(replyMode(slack), REPLY_TOOL_NAME, { handOff: false });
 
     expect(results).toEqual(posted);
-    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false })));
+    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false, edits: 0 })));
   }, 30_000);
 
   it('finishes each streamed reply in place when the agent registers the reply tool itself', async () => {
@@ -253,7 +275,7 @@ describe('evented run whose tool steps run on another process', () => {
     const results = await run(replyMode(slack, { agentTool: true }), REPLY_TOOL_NAME, { handOff: false });
 
     expect(results).toEqual(posted);
-    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false })));
+    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false, edits: 0 })));
   }, 30_000);
 
   // The beta case: B can't run the call (COR-1688), so A's streamed post must not stay as if it went out.
@@ -264,42 +286,32 @@ describe('evented run whose tool steps run on another process', () => {
 
     expect(Object.keys(results).sort()).toEqual(texts);
     for (const text of texts) expect(results[text]).toHaveProperty('error', expect.stringContaining('not found'));
-    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: true })));
+    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: true, edits: 0 })));
   }, 30_000);
 
-  it('shows each reply once when the other process posts it, from the end of the step on', async () => {
+  // COR-1738: B's tool can't reach A's live streamed post, so it used to post every reply again. A
+  // now ends its post when the model has written the call and saves its message id; B adopts it.
+  it('shows each reply once, streamed by one process, when the other process runs the tool', async () => {
     const slack = slackThread();
-    let previewsAtStepEnd: boolean[] | undefined;
 
-    const results = await run(replyMode(slack, { agentTool: true }), REPLY_TOOL_NAME, {
+    const results = await run(replyMode(slack, { agentTool: true }), REPLY_TOOL_NAME, { handOff: true });
+
+    expect(results).toEqual(posted);
+    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false, edits: 0 })));
+  }, 30_000);
+
+  // With no streamed post saved, the tool on B posts the reply.
+  it('posts each reply whole from the other process when the streamed post fails', async () => {
+    const slack = slackThread();
+
+    const results = await run(replyMode(slack, { agentTool: true, failPostsOn: 'A' }), REPLY_TOOL_NAME, {
       handOff: true,
-      // A deletes its previews while processing the step's step-finish, before passing it on.
-      onChunk: chunk => {
-        if (chunk.type === 'step-finish' && !previewsAtStepEnd) {
-          previewsAtStepEnd = slack.messages.filter(message => message.host === 'A').map(message => message.deleted);
-        }
-      },
     });
 
     expect(results).toEqual(posted);
-    // Not only at the run's end: a long job after an "On it" reply must not show it twice.
-    expect(previewsAtStepEnd).toEqual(texts.map(() => true));
-    const byHost = (host: string) => slack.messages.filter(message => message.host === host);
-    expect(byHost('A')).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: true })));
-    expect(byHost('B').sort((x, y) => x.text.localeCompare(y.text))).toEqual(
-      texts.map(text => ({ host: 'B', text, streamed: false, deleted: false })),
+    expect(slack.messages.sort((x, y) => x.text.localeCompare(y.text))).toEqual(
+      texts.map(text => ({ host: 'B', text, streamed: false, deleted: false, edits: 0 })),
     );
-  }, 30_000);
-
-  it('leaves nothing in the thread when the other process fails to post', async () => {
-    const slack = slackThread();
-
-    const results = await run(replyMode(slack, { agentTool: true, failPostsOn: 'B' }), REPLY_TOOL_NAME, {
-      handOff: true,
-    });
-
-    for (const text of texts) expect(results[text]).toHaveProperty('error');
-    expect(slack.messages.filter(message => !message.deleted)).toEqual([]);
   }, 30_000);
 
   // The answer step runs on B and the run finishes on A; the answer is read from the run's steps.
@@ -358,8 +370,8 @@ describe('evented run whose tool steps run on another process', () => {
     const withReplyMode = replyMode(slack, { storage });
 
     await run(
-      host => ({
-        ...withReplyMode(host),
+      (host, shared) => ({
+        ...withReplyMode(host, shared),
         tools: {
           work: createTool({
             id: 'work',

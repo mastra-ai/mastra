@@ -35,6 +35,7 @@ import type {
   LegacyGetTracesResponse,
   LegacyTracesPaginatedArg,
   ListScoresBySpanParams,
+  GetTraceScoreParams,
   QuerySpansInput,
   QuerySpansResult,
   QueryTraceThreadsInput,
@@ -78,6 +79,7 @@ import type {
   DeleteTracesRequest,
   DeleteTracesResponse,
   ListScoresResponse,
+  GetTraceScoreResponse,
   Trajectory,
   ListLogsArgs,
   ListLogsResponse,
@@ -296,27 +298,6 @@ export class MastraClient extends BaseResource {
   public readonly conversations: Conversations;
   public readonly responses: Responses;
   public readonly channels: Channels;
-
-  readonly vault = {
-    grants: {
-      create: (body: Body<'POST /vault/grants'>) => this.addVaultGrant(body),
-      list: () => this.listVaultGrants(),
-      revoke: (input: { grantId: string }) => this.revokeVaultGrant(input),
-    },
-  };
-
-  listVaultGrants(): Promise<RouteResponse<'GET /vault/grants'>> {
-    return this.request('/vault/grants');
-  }
-
-  addVaultGrant(body: Body<'POST /vault/grants'>): Promise<RouteResponse<'POST /vault/grants'>> {
-    return this.request('/vault/grants', { method: 'POST', body });
-  }
-
-  revokeVaultGrant({ grantId }: { grantId: string }): Promise<RouteResponse<'DELETE /vault/grants/:grantId'>> {
-    return this.request(`/vault/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' });
-  }
-
   constructor(options: ClientOptions) {
     super(options);
     this.observability = new Observability(options);
@@ -328,6 +309,7 @@ export class MastraClient extends BaseResource {
   /**
    * Retrieves all available agents
    * @param requestContext - Optional request context to pass as query parameter
+   * @param partial - Leave the tool schemas out of the entries
    * @returns Promise containing map of agent IDs to agent details
    */
   public listAgents(
@@ -348,6 +330,34 @@ export class MastraClient extends BaseResource {
 
     const queryString = searchParams.toString();
     return this.request(`/agents${queryString ? `?${queryString}` : ''}`);
+  }
+
+  /**
+   * Retrieves every available agent as the list fields, without building any of them
+   *
+   * Answers with what a list, a picker or a sidebar reads — the id, name, description and metadata
+   * of every agent, code-defined and stored alike — and reads no instructions, tools, workflows,
+   * memory or model list to do it. A stored agent is reported from its latest version, the one
+   * `listAgents()` shows for it. `listAgents()` itself is unchanged.
+   *
+   * @param requestContext - Optional request context to pass as query parameter
+   * @returns Promise containing map of agent IDs to their list fields
+   */
+  public listAgentsLight(
+    requestContext?: RequestContext | Record<string, any>,
+  ): Promise<RouteResponse<'GET /agents/list/light'>> {
+    const requestContextParam = base64RequestContext(parseClientRequestContext(requestContext));
+
+    const searchParams = new URLSearchParams();
+
+    if (requestContextParam) {
+      searchParams.set('requestContext', requestContextParam);
+    }
+
+    const queryString = searchParams.toString();
+    return this.request<RouteResponse<'GET /agents/list/light'>>(
+      `/agents/list/light${queryString ? `?${queryString}` : ''}`,
+    );
   }
 
   public listAgentsModelProviders(): Promise<ListAgentsModelProvidersResponse> {
@@ -1463,6 +1473,10 @@ export class MastraClient extends BaseResource {
 
   listScoresBySpan(params: ListScoresBySpanParams): Promise<ListScoresResponse> {
     return this.observability.listScoresBySpan(params);
+  }
+
+  getTraceScore(params: GetTraceScoreParams): Promise<GetTraceScoreResponse> {
+    return this.observability.getTraceScore(params);
   }
 
   /**

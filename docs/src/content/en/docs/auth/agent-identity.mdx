@@ -16,7 +16,11 @@ Agent identity requires a Mastra Enterprise Edition (EE) license in production. 
 
 Agent identity gives each Mastra agent its own identity in an agent identity provider, such as [WorkOS](https://workos.com). Instead of sharing a static API key, an agent gets short-lived tokens that say which agent is calling and, optionally, which user it acts for.
 
-Use agent identity to:
+For example, a support agent needs to read invoices from a billing service. The agent requests a short-lived token from WorkOS. The billing service verifies the token and checks that the agent can read invoices for the requested organization.
+
+## When to use agent identity
+
+Use user authentication to identify a signed-in person. Use agent identity to:
 
 - Call other services, including other Mastra servers, as a specific agent.
 - Act for a signed-in user, so downstream services and audit logs see both the agent and the user.
@@ -36,7 +40,7 @@ export const mastra = new Mastra({
   agents: { support: supportAgent },
   identity: new WorkOSAgentIdentity({
     organizationId: 'org_123',
-    permissions: ['tickets:read', 'tickets:write'],
+    permissions: ['billing:read'],
   }),
 })
 ```
@@ -74,7 +78,7 @@ const { token } = await identity.getToken({
 
 `register()` is idempotent in one process. A deployment with more than one process must pass `blueprints` with ids created ahead of time. First use in one process creates a blueprint named `mastra:<agentId>`. If `blueprints` already names that agent, the first request uses that id. The provider can also find an existing `mastra:<agentId>` blueprint by name when no mapping is passed. Creation happens only when neither lookup finds one. WorkOS returns 409 when the name is already in use, and this process then looks up that blueprint. It uses the blueprint when the lookup finds it, and throws the 409 error when the lookup doesn't. A successful create in one process isn't merged with a successful create in another.
 
-Call `revoke(agentId)` to drop this process's cached token and wait for issuance already in flight here. Those two steps stay in this process. The session scan lists active sessions for the shared blueprint, so it can end a session another replica created. It still misses a session created after the scan. Ending a session isn't the same as rejecting an access token WorkOS already issued. WorkOS checks those JWTs locally, so the token is usable until `expiresAt` unless verification sets `checkForRevoked: true`.
+Call `revoke({ agentId })` to drop this process's cached token and wait for issuance already in flight here. Those two steps stay in this process. The session scan lists active sessions for the shared blueprint, so it can end a session another replica created. It still misses a session created after the scan. Ending a session isn't the same as rejecting an access token WorkOS already issued. WorkOS checks those JWTs locally, so the token is usable until `expiresAt` unless verification sets `checkForRevoked: true`.
 
 ```typescript
 const identity = new WorkOSAgentIdentity({
@@ -82,10 +86,14 @@ const identity = new WorkOSAgentIdentity({
   checkForRevoked: true,
 })
 
-const caller = await identity.verifyToken(token)
+const caller = await identity.verifyToken({ token, audience: 'client_123' })
 ```
 
+:::warning
+
 A receiver that must reject a revoked session sets `checkForRevoked`. The default is `false`, which skips a WorkOS API call on every verification. Another process can still create a session after `revoke()` returns. Call `revoke()` there too, or treat access-token expiry as the cross-process bound.
+
+:::
 
 ## Accept calls from other agents
 
@@ -97,22 +105,24 @@ import { CompositeAuth } from '@mastra/core/server'
 import { AgentIdentityAuth } from '@mastra/core/identity/ee'
 import { MastraAuthWorkos, WorkOSAgentIdentity } from '@mastra/auth-workos'
 
-const identity = new WorkOSAgentIdentity()
+const identity = new WorkOSAgentIdentity({ checkForRevoked: true })
 
 export const mastra = new Mastra({
   identity,
   server: {
     auth: new CompositeAuth([
       new MastraAuthWorkos(),
-      new AgentIdentityAuth({ identity, requiredScopes: ['tickets:read'] }),
+      new AgentIdentityAuth({ identity, audience: 'client_123', requiredScopes: ['billing:read'] }),
     ]),
   },
 })
 ```
 
-When an agent token is valid, the authenticated user is an `AgentCaller` with `kind: 'agent'`, the agent's `subject`, its `scopes`, and `actingFor` when the token was delegated by a user. Tokens missing a required scope are rejected.
+When an agent token is valid, the authenticated user is an `AgentCaller` with `kind: 'agent'`, the agent's `subject`, its `scopes`, and `actingFor` when the token was delegated by a user. The agent provider rejects tokens without `billing:read`.
 
-## Publish discovery documents
+The `organizationId` constructor option sets the default organization for autonomous token issuance. It also rejects incoming tokens from other organizations. Set `audience` to your WorkOS client ID for both `verifyToken` and `AgentIdentityAuth`. Before returning an invoice to an agent, compare the verified caller's `organizationId` with the organization that owns the invoice. Deny access if the organization is missing or doesn't match. Apply your user authorization policy separately to human callers.
+
+## Advanced: Publish discovery documents
 
 Agents that reach your server need to learn how to authenticate. `agentAuthDiscoveryRoutes()` returns API routes that serve:
 
@@ -131,7 +141,7 @@ export const mastra = new Mastra({
       baseUrl: 'https://api.example.com',
       serviceName: 'Example support API',
       authorizationServers: ['https://example.authkit.app'],
-      scopesSupported: ['tickets:read', 'tickets:write'],
+      scopesSupported: ['billing:read'],
       agents: [{ id: 'support', name: 'Support agent' }],
     }),
   },

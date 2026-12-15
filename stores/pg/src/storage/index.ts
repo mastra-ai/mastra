@@ -43,7 +43,6 @@ import { ScoresPG } from './domains/scores';
 import { SkillsPG } from './domains/skills';
 import { ThreadStatePG } from './domains/thread-state';
 import { ToolProviderConnectionsPG } from './domains/tool-provider-connections';
-import { VaultPG } from './domains/vault';
 import { WorkflowDefinitionsPG } from './domains/workflow-definitions';
 import { WorkflowsPG } from './domains/workflows';
 import { WorkspacesPG } from './domains/workspaces';
@@ -117,7 +116,6 @@ const ALL_DOMAINS = [
   SkillsPG,
   BlobsPG,
   ToolProviderConnectionsPG,
-  VaultPG,
   WorkflowsPG,
   WorkflowDefinitionsPG,
   DatasetsPG,
@@ -174,7 +172,6 @@ export {
   FavoritesPG,
   ThreadStatePG,
   ToolProviderConnectionsPG,
-  VaultPG,
   WorkflowsPG,
   WorkflowDefinitionsPG,
   WorkspacesPG,
@@ -296,7 +293,6 @@ export class PostgresStore extends MastraCompositeStore {
         channels: new ChannelsPG(domainConfig),
         schedules: new SchedulesPG(domainConfig),
         threadState: new ThreadStatePG(domainConfig),
-        vault: new VaultPG(domainConfig),
       };
     } catch (e) {
       throw new MastraError(

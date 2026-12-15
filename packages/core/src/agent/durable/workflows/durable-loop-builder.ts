@@ -12,13 +12,7 @@ import { pruneAgentLoopSnapshot } from '../../../loop/workflows/prune-snapshot';
 import type { StepResultReads } from '../../../loop/workflows/prune-snapshot';
 import type { Mastra } from '../../../mastra';
 import { InternalSpans } from '../../../observability';
-import type {
-  AIModelGenerationSpan,
-  ExportedSpan,
-  ObservabilityInstance,
-  Span,
-  SpanType,
-} from '../../../observability';
+import type { AIModelGenerationSpan, ObservabilityInstance, Span, SpanType } from '../../../observability';
 import { calculateObservedUsage, isUsageIncomplete, subtractReportedUsage } from '../../../observability/usage';
 import { currentRunGeneration } from '../../../storage/run-fencing';
 import { ChunkFrom } from '../../../stream/types';
@@ -50,7 +44,7 @@ import {
 } from '../execution-fence';
 import { withExecutionStreamProducer } from '../execution-stream-publisher';
 import { getRunRegistryEntry, globalRunRegistry, takeRunScorerInstances } from '../run-registry';
-import { liveSegmentSpan, segmentSpanData } from '../segment-spans';
+import { liveOrRebuiltAgentSpan, liveSegmentSpan, segmentSpanData } from '../segment-spans';
 import {
   CONSUMED_SIGNAL_IDS_KEY,
   closeStoredSignalRun,
@@ -66,7 +60,6 @@ import type {
   DurableAgenticExecutionOutput,
   DurableLLMStepOutput,
   DurableToolCallOutput,
-  RunRegistryEntry,
 } from '../types';
 import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
 import { createRunMessageList } from '../utils/run-message-list';
@@ -265,17 +258,6 @@ function runTopicReplays(rt: DurableLoopRuntime): boolean {
   // An agent not registered here leaves the engine's bus to go by.
   const agentBus = (agent as { pubsub?: Partial<PubSub> } | undefined)?.pubsub ?? agent?.__getStreamBus?.()?.pubsub;
   return agentBus?.__replaysTopic?.(topic) ?? true;
-}
-
-function liveOrRebuiltAgentSpan(
-  agentSpanData: ExportedSpan<SpanType.AGENT_RUN> | undefined,
-  reg: RunRegistryEntry | undefined,
-  observability: ObservabilityInstance | undefined,
-): Span<SpanType.AGENT_RUN> | undefined {
-  if (!agentSpanData) return undefined;
-  return (
-    liveSegmentSpan(agentSpanData, reg?.resumeAgentSpan, reg?.agentSpan) ?? observability?.rebuildSpan(agentSpanData)
-  );
 }
 
 /**

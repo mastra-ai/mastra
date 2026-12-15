@@ -86,6 +86,10 @@ async function callerReadScope(
     if (error instanceof Error && error.name === 'KnowledgeDeclarationError') {
       throw new HTTPException(500, { message: error.message, cause: error });
     }
+    // The caller holds scopes that must stay apart (two clients, two users of one agent): refuse the request.
+    if (error instanceof Error && error.name === 'KnowledgeExclusiveScopeError') {
+      throw new HTTPException(403, { message: error.message, cause: error });
+    }
     throw error;
   }
 }
@@ -167,6 +171,23 @@ async function graphGrants(
   return grants.map(grant => {
     const principalLabel = instance.scopeLabel?.(grant.principal);
     return principalLabel ? { ...grant, principalLabel } : grant;
+  });
+}
+
+/** The declared `none` rules between the graph's scopes. A core without them sends none. */
+async function graphDenials(
+  instance: Knowledge,
+  store: KnowledgeStorage,
+  pages: readonly coreKnowledge.KnowledgePage[],
+  read: KnowledgeReadScope,
+): Promise<Array<coreKnowledge.KnowledgeGraphScopeDenial & { principalLabel?: string }> | undefined> {
+  const readDenials = (coreKnowledge as Partial<typeof coreKnowledge>).readKnowledgeScopeDenials;
+  const scopeDenials = (instance as Partial<Knowledge>).scopeDenials?.bind(instance);
+  if (!readDenials || !scopeDenials) return undefined;
+  const denials = await readDenials(store, { pages, read, denialsFor: scopeDenials });
+  return denials.map(denial => {
+    const principalLabel = instance.scopeLabel?.(denial.principal);
+    return principalLabel ? { ...denial, principalLabel } : denial;
   });
 }
 
@@ -400,7 +421,7 @@ export const GET_KNOWLEDGE_GRAPH_ROUTE = createRoute({
   responseSchema: knowledgeGraphResponseSchema,
   summary: 'Get a bounded Knowledge page graph',
   description:
-    'Returns pages under rootId (or every root scope) breadth-first with parent and mention edges, bounded; truncated is true when a limit stopped it. grants lists the declared access grants onto the scopes shown, from principal scopes the caller can read. 404 when rootId does not exist.',
+    'Returns pages under rootId (or every root scope) breadth-first with parent and mention edges, bounded; truncated is true when a limit stopped it. grants lists the declared access grants onto the scopes shown, from principal scopes the caller can read; denials lists the declared none rules the same way. 404 when rootId does not exist.',
   tags: ['Knowledge'],
   requiresAuth: true,
   handler: async ({ mastra, requestContext, knowledgeKey, rootId, maxPages }) => {
@@ -413,10 +434,12 @@ export const GET_KNOWLEDGE_GRAPH_ROUTE = createRoute({
       });
       if (!graph) throw new HTTPException(404, { message: 'Knowledge page not found' });
       const grants = await graphGrants(instance, store, graph.pages, read);
+      const denials = await graphDenials(instance, store, graph.pages, read);
       return {
         ...graph,
         pages: graph.pages.map(page => withDisplayLabel(instance, page)),
         ...(grants ? { grants } : {}),
+        ...(denials?.length ? { denials } : {}),
       };
     } catch (error) {
       return handleError(error, 'Error reading Knowledge graph');

@@ -79,7 +79,7 @@ export const studioComponents: Components<StudioCatalog> = {
     );
   },
   Text: ({ props }) => (
-    <Txt variant="body" tone={props.tone === 'muted' ? 'muted' : 'ink'}>
+    <Txt variant="body-sm" tone={props.tone === 'muted' ? 'muted' : 'ink'}>
       {props.text}
     </Txt>
   ),
@@ -138,7 +138,7 @@ export const studioComponents: Components<StudioCatalog> = {
       <ListElement className={cn('flex flex-col gap-1 ps-6', props.ordered ? 'list-decimal' : 'list-disc')}>
         {props.items.map((item, index) => (
           <li key={index}>
-            <Txt as="span" variant="body" tone="ink">
+            <Txt as="span" variant="body-sm" tone="ink">
               {item}
             </Txt>
           </li>

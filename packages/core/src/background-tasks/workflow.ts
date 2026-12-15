@@ -124,6 +124,10 @@ export function buildBackgroundTaskWorkflow(manager: BackgroundTaskManager) {
         typeof progressThrottleMs === 'number' && Number.isFinite(progressThrottleMs) && progressThrottleMs > 0;
       let lastProgressEmitMs: number | undefined;
       const onProgress = async (chunk: any) => {
+        // An aborted run (cancelled, timed out, or taken over or ended by
+        // another worker) has nothing left to report. Its tool may ignore the
+        // abort and keep going; its output must not reach anyone.
+        if (abortController.signal.aborted) return;
         if (shouldThrottleProgress) {
           const now = Date.now();
           if (lastProgressEmitMs !== undefined && now - lastProgressEmitMs < progressThrottleMs) return;
