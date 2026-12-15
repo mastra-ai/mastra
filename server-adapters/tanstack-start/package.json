@@ -38,13 +38,14 @@
     "@mastra/server-adapters-test-suite": "workspace:*",
     "@types/node": "22.19.15",
     "hono": "^4.13.13",
+    "hono-v5": "npm:hono@^5.0.0",
     "tsdown": "0.23.1",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },
   "peerDependencies": {
     "@mastra/core": ">=1.86.0-0 <2.0.0-0",
-    "hono": "^4.13.5"
+    "hono": "^4.13.5 || ^5.0.0"
   },
   "engines": {
     "node": ">=22.13.0"

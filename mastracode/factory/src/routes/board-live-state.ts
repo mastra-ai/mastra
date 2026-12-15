@@ -30,7 +30,12 @@ export interface BoardLiveStateRoutesDeps extends RouteDependencies {
   workItems: WorkItemsStorage;
   audit: AuditEmitter;
   boards: ProjectBoardSource;
-  /** Run-slot usage; a host that runs no Factory work leaves it out and the queue reports no slots. */
+  /**
+   * This server's dispatcher slot usage, shown as detail beside the queue's counts. The counts come
+   * from storage and need no slots. Leave it out when slots do not bound the host's runs: with no
+   * dispatcher, or one whose `executePhaseKickoff` hands each run to the host, which frees the slot
+   * as soon as the run starts. The queue then reports no slots.
+   */
   runSlots?: () => Parameters<typeof readRunQueue>[0]['slots'];
 }
 
