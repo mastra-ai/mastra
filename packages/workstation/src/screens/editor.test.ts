@@ -1,11 +1,11 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EditorConnect } from '../editor/editor-session.js';
-import { NVIM_VERSION } from '../editor/editor-session.js';
+import type { EditorConnect, NvimRelease } from '../editor/editor-session.js';
 import { resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
@@ -59,7 +59,9 @@ async function type(app: TestApp, ...inputs: string[]) {
  * The Workstation with the editor's SSH replaced by a login to the fixture sandbox: the same command
  * runs under the pane's PTY, in the sandbox's home with its PATH, through `sh` instead of `ssh`.
  */
-async function openWorkstation(options: { connect?: (connect: EditorConnect) => EditorConnect } = {}) {
+async function openWorkstation(
+  options: { connect?: (connect: EditorConnect) => EditorConnect; nvim?: NvimRelease } = {},
+) {
   server = await startTestPlatform();
   const fixture = server.sandboxes;
   const logins: string[] = [];
@@ -73,7 +75,10 @@ async function openWorkstation(options: { connect?: (connect: EditorConnect) => 
       resourceId,
       assistant: {
         ...server.assistantGateway,
-        coding: { pollMs: 50, editor: { connect: options.connect?.(login) ?? login } },
+        coding: {
+          pollMs: 50,
+          editor: { connect: options.connect?.(login) ?? login, ...(options.nvim ? { nvim: options.nvim } : {}) },
+        },
       },
     },
     { columns: 120, rows: 40 },
@@ -91,7 +96,8 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     expect(frame(app)).toContain('Ctrl+E editor');
 
     await press(app, keys.ctrlE, /NVIM v\d/);
-    expect(frame(app)).toMatch(/Neovim · sbx-1 · …\S+\/sbx-1$/m);
+    // The sandbox's directory, its start cut short when the temp path is too long for the row.
+    expect(frame(app)).toMatch(/Neovim · sbx-1 · (?:…\S*|\/\S*)\/sbx-1$/m);
     expect(frame(app)).toContain('Ctrl+\\ back to thread');
     expect(fixture.ids()).toEqual(['sbx-1']);
 
@@ -186,21 +192,35 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     await press(app, '', /at 7$/m);
   });
 
-  it('installs Neovim in a sandbox without one, once', async () => {
-    const { app, fixture } = await openWorkstation();
-    fixture.state.noNvim = true;
-    // A release archive whose `nvim` runs this machine's, laid out like the real one.
+  /** A release archive whose `nvim` runs this machine's, laid out like the real one, served as `version`. */
+  function fakeRelease(fixture: Awaited<ReturnType<typeof openWorkstation>>['fixture'], version: string) {
     const release = mkdtempSync(join(tmpdir(), 'nvim-release-'));
     const local = execFileSync('sh', ['-c', 'command -v nvim'], { encoding: 'utf8' }).trim();
     mkdirSync(join(release, 'nvim-linux-x86_64', 'bin'), { recursive: true });
     writeFileSync(join(release, 'nvim-linux-x86_64', 'bin', 'nvim'), `#!/bin/sh\nexec '${local}' "$@"\n`, {
       mode: 0o755,
     });
-    execFileSync('tar', ['-czf', join(release, 'nvim.tar.gz'), '-C', release, 'nvim-linux-x86_64']);
+    const archive = join(release, 'nvim.tar.gz');
+    execFileSync('tar', ['-czf', archive, '-C', release, 'nvim-linux-x86_64']);
     for (const arch of ['x86_64', 'arm64'])
       fixture.state.downloads[
-        `https://github.com/neovim/neovim/releases/download/${NVIM_VERSION}/nvim-linux-${arch}.tar.gz`
-      ] = join(release, 'nvim.tar.gz');
+        `https://github.com/neovim/neovim/releases/download/${version}/nvim-linux-${arch}.tar.gz`
+      ] = archive;
+    return createHash('sha256').update(readFileSync(archive)).digest('hex');
+  }
+
+  it('installs Neovim in a sandbox without one, once, when the download matches its pinned digest', async () => {
+    let digest = '';
+    const { app, fixture } = await openWorkstation({
+      nvim: {
+        version: 'v0.0.0-fixture',
+        get sha256() {
+          return { x86_64: digest, arm64: digest };
+        },
+      },
+    });
+    fixture.state.noNvim = true;
+    digest = fakeRelease(fixture, 'v0.0.0-fixture');
 
     await press(app, keys.ctrlE, /NVIM v\d/);
     const home = fixture.home('sbx-1')!;
@@ -211,6 +231,23 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     await press(app, '', 'Neovim exited. Enter starts it again.');
     await press(app, keys.enter, /NVIM v\d/);
     expect(readFileSync(join(home, '.fixture-curl.log'), 'utf8').trim().split('\n')).toHaveLength(1);
+  });
+
+  it("installs nothing from a download that doesn't match its pinned digest", async () => {
+    const pinned = 'f'.repeat(64);
+    const { app, fixture } = await openWorkstation({
+      nvim: { version: 'v0.0.0-fixture', sha256: { x86_64: pinned, arm64: pinned } },
+    });
+    fixture.state.noNvim = true;
+    const actual = fakeRelease(fixture, 'v0.0.0-fixture');
+
+    await press(app, keys.ctrlE, 'not the pinned');
+    expect(frame(app)).toContain(`SHA-256 ${actual}`);
+    expect(frame(app)).toContain(pinned);
+    const home = fixture.home('sbx-1')!;
+    expect(existsSync(join(home, '.mastra-workstation/nvim'))).toBe(false);
+    expect(existsSync(join(home, '.mastra-workstation/nvim.partial'))).toBe(false);
+    expect(existsSync(join(home, '.mastra-workstation/nvim.partial.tar.gz'))).toBe(false);
   });
 
   it('says why the connection ended, and reconnects on Enter', async () => {

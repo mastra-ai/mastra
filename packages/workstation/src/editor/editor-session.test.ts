@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { localExec } from '../coding/run-bridge.js';
 import { EditorSession } from './editor-session.js';
+import { loadPty } from './terminal-pane.js';
 
 const hasNvim = spawnSync('nvim', ['--version']).status === 0;
 
@@ -18,6 +19,7 @@ async function open() {
   const home = mkdtempSync(join(tmpdir(), 'editor-session-'));
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
   const session = await EditorSession.open({
+    spawn: await loadPty(),
     sandboxId: 'sbx-local',
     cwd: home,
     exec: localExec(env),

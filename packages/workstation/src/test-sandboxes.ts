@@ -71,11 +71,16 @@ echo "added 1 package in 1s"
   writeFileSync(
     join(toolBin, 'curl'),
     `#!/bin/sh
-for url; do :; done
+out=
+while [ $# -gt 1 ]; do
+  case "$1" in -o) out=$2; shift ;; esac
+  shift
+done
+url=$1
 echo "$url" >> "$HOME/.fixture-curl.log"
 file=$(printf '%s' "$FIXTURE_DOWNLOADS" | tr ';' '\\n' | sed -n "s|^$url=||p" | head -n 1)
 [ -n "$file" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
-cat "$file"
+if [ -n "$out" ]; then cp "$file" "$out"; else cat "$file"; fi
 `,
   );
   chmodSync(join(toolBin, 'curl'), 0o755);

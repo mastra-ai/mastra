@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
-import { connect } from 'node:net';
+import { connect, createServer } from 'node:net';
+import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -65,6 +66,7 @@ async function open(
     lease?: (publicKey: string, signal?: AbortSignal) => Promise<SshLease>;
     command?: string;
     knownHosts?: string;
+    signal?: AbortSignal;
   } = {},
 ) {
   const connection = await connectSsh({
@@ -73,6 +75,7 @@ async function open(
     knownHosts: options.knownHosts ?? join(mkdtempSync(join(tmpdir(), 'workstation-known-')), 'known_hosts'),
     hostAlias: `mastra-sandbox-${sandboxId}`,
     command: options.command,
+    ...(options.signal ? { signal: options.signal } : {}),
   });
   connections.push(connection);
   return connection;
@@ -252,6 +255,42 @@ describe('connectSsh', () => {
     await received(2);
     connection.close();
     await closed;
+  });
+
+  it('ends a tunnel that is still opening when closed, instead of leaving it to time out', async () => {
+    // A sandbox that takes the connection and never answers the WebSocket handshake.
+    const stalled: Socket[] = [];
+    // Read what arrives (the handshake request), so the socket sees the other end hang up.
+    const silent = createServer(socket => stalled.push(socket.resume()));
+    await new Promise<void>(resolve => silent.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => {
+      for (const socket of stalled) socket.destroy();
+      silent.close();
+    });
+    const { port } = silent.address() as { port: number };
+    const connection = await open({
+      lease: async () => ({ url: `ws://127.0.0.1:${port}`, headers: {}, user: 'user', expiresAt: null }),
+    });
+    const { closed } = client(connection);
+    await vi.waitFor(() => expect(stalled).toHaveLength(1));
+
+    const started = Date.now();
+    connection.close();
+    await closed;
+    await new Promise<void>(resolve => (stalled[0]!.destroyed ? resolve() : stalled[0]!.once('close', resolve)));
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('ends the session when its signal aborts', async () => {
+    useBridge('echo');
+    const abort = new AbortController();
+    const connection = await open({ signal: abort.signal });
+    const { socket, received, closed } = client(connection);
+    socket.write('hi');
+    await received(2);
+    abort.abort();
+    await closed;
+    expect(bridge.open).toBe(0);
   });
 
   it("refuses a lease whose user could pass for one of ssh's options", async () => {

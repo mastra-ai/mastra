@@ -7,6 +7,7 @@ import { localExec } from '../coding/run-bridge.js';
 import type { CodingEvent } from '../coding/run-bridge.js';
 import { EditorSession } from './editor-session.js';
 import { EditedFiles, followEdit } from './follow.js';
+import { loadPty } from './terminal-pane.js';
 
 const start = (toolCallId: string, toolName: string, path?: unknown): CodingEvent => ({
   type: 'tool_start',
@@ -72,6 +73,7 @@ describe.skipIf(!hasNvim)('followEdit', () => {
   async function open() {
     const home = mkdtempSync(join(tmpdir(), 'follow-'));
     const session = await EditorSession.open({
+      spawn: await loadPty(),
       sandboxId: 'sbx-local',
       cwd: home,
       exec: localExec({ ...process.env, HOME: home }),

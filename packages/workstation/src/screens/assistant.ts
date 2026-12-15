@@ -10,7 +10,7 @@ import { block, fitLine } from '../components/style.js';
 import { TextField } from '../components/text-field.js';
 import { describeError, safeText, toolOutput } from '../conversation.js';
 import type { Entry } from '../conversation.js';
-import type { EditorConnect } from '../editor/editor-session.js';
+import type { EditorConnect, NvimRelease } from '../editor/editor-session.js';
 import {
   approvalPrompt,
   assistantMessage,
@@ -53,9 +53,10 @@ export interface AssistantGatewayOptions {
      * The editor (Neovim in the coding sandbox, over SSH): the directory holding the install's SSH key
      * and the host keys it has seen (the `mastra workstation` launcher uses `~/.mastra/workstation-ssh`;
      * without one, a per-user directory under the system temp directory), the Neovim release a
-     * sandbox without one installs, and a replacement for the SSH transport.
+     * sandbox without one installs (with each archive's SHA-256; the download must match), and a
+     * replacement for the SSH transport.
      */
-    editor?: { sshDir?: string; nvimVersion?: string; connect?: EditorConnect };
+    editor?: { sshDir?: string; nvim?: NvimRelease; connect?: EditorConnect };
   };
 }
 

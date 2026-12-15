@@ -20,7 +20,7 @@ import type { ThemeName } from './theme.js';
 export type { ThemeName } from './theme.js';
 
 export type { AssistantGatewayOptions } from './screens/assistant.js';
-export type { EditorConnect, EditorConnectRequest, EditorLaunch } from './editor/editor-session.js';
+export type { EditorConnect, EditorConnectRequest, EditorLaunch, NvimRelease } from './editor/editor-session.js';
 
 export interface WorkstationOptions {
   platform: MastraPlatform;

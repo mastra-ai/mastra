@@ -4,20 +4,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { afterEach, describe, expect, it } from 'vitest';
-import { TerminalPane } from './terminal-pane.js';
+import { loadPty, TerminalPane } from './terminal-pane.js';
 import type { TerminalPaneOptions } from './terminal-pane.js';
 
 const plain = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, '');
 /** Whether the lines paint a cursor: a cell drawn inverse. */
 const cursor = (lines: string[]) => /\x1b\[0(;\d+)*;7m|\x1b\[7m/.test(lines.join(''));
 
+const spawn = await loadPty();
 const panes: TerminalPane[] = [];
 afterEach(() => {
   for (const pane of panes.splice(0)) pane.dispose();
 });
 
 function open(script: string, options: Partial<TerminalPaneOptions> = {}) {
-  const pane = new TerminalPane({ file: '/bin/sh', args: ['-c', script], cols: 80, rows: 24, ...options });
+  const pane = new TerminalPane({ spawn, file: '/bin/sh', args: ['-c', script], cols: 80, rows: 24, ...options });
   panes.push(pane);
   const screen = () => pane.render(pane.cols, pane.rows);
   /** Resolves with the screen once `test` holds for it, re-checking on every change. */

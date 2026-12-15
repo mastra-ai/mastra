@@ -1,4 +1,3 @@
-import { spawn as spawnPty } from '@lydell/node-pty';
 import type { IPty } from '@lydell/node-pty';
 import xterm from '@xterm/headless';
 import type { IBufferCell } from '@xterm/headless';
@@ -10,8 +9,30 @@ export interface TerminalPaneOptions {
   env?: Record<string, string | undefined>;
   cols: number;
   rows: number;
-  /** Replaces the PTY spawn; same signature as node-pty's. */
-  spawn?: typeof spawnPty;
+  /** Starts the program under a PTY: node-pty's `spawn`, from `loadPty()` or a stand-in. */
+  spawn: PtySpawn;
+}
+
+export type PtySpawn = typeof import('@lydell/node-pty').spawn;
+
+let pty: Promise<PtySpawn> | undefined;
+
+/**
+ * The PTY binding, loaded on first use rather than with the Workstation: its native binary comes in a
+ * per-platform optional package, and without it only the editor is off.
+ */
+export function loadPty(): Promise<PtySpawn> {
+  pty ??= import('@lydell/node-pty').then(
+    module => module.spawn,
+    (error: unknown) => {
+      pty = undefined;
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `The editor needs a native terminal binding for ${process.platform}-${process.arch}, and @lydell/node-pty couldn't load one: ${reason}`,
+      );
+    },
+  );
+  return pty;
 }
 
 export interface TerminalExit {
@@ -88,7 +109,7 @@ export class TerminalPane {
       ...options.env,
     }))
       if (value !== undefined) env[key] = value;
-    this.#pty = (options.spawn ?? spawnPty)(options.file, options.args ?? [], {
+    this.#pty = options.spawn(options.file, options.args ?? [], {
       name: 'xterm-256color',
       cols: options.cols,
       rows: options.rows,

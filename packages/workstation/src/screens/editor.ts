@@ -8,9 +8,10 @@ import type { Env } from '../components/screen.js';
 import { fitLine, fitStart, paint } from '../components/style.js';
 import { describeError, safeText } from '../conversation.js';
 import { EditorSession } from '../editor/editor-session.js';
-import type { EditorConnect } from '../editor/editor-session.js';
+import type { EditorConnect, NvimRelease } from '../editor/editor-session.js';
 import { followEdit } from '../editor/follow.js';
 import { terminalInput } from '../editor/keys.js';
+import { loadPty } from '../editor/terminal-pane.js';
 import type { TerminalMouseEvent } from '../mastracode/sgr.js';
 
 /** Where the editor runs: the project's coding sandbox. */
@@ -21,7 +22,7 @@ export interface EditorSource {
   runDirectory(): string | undefined;
   exec(sandboxId: string): CodingExec;
   connect: EditorConnect;
-  nvimVersion?: string;
+  nvim?: NvimRelease;
   /** Calls `listener` with each file a coding run edits; returns the unsubscribe. */
   onFileEdited?: (listener: (path: string) => void) => () => void;
 }
@@ -157,6 +158,9 @@ export class EditorView extends Screen {
   }
 
   async #open(abort: AbortController, step: (text: string) => void) {
+    // Without the PTY binding there's nothing to show Neovim in, so find out before making a sandbox.
+    const spawn = await loadPty();
+    if (abort.signal.aborted) return;
     const workspace = await this.source.workspace(step);
     if (abort.signal.aborted) return;
     if (!workspace) {
@@ -172,9 +176,10 @@ export class EditorView extends Screen {
       cwd: workspace.cwd,
       exec: this.source.exec(workspace.sandboxId),
       connect: this.source.connect,
+      spawn,
       cols: this.#size.cols,
       rows: this.#size.rows,
-      ...(this.source.nvimVersion ? { nvimVersion: this.source.nvimVersion } : {}),
+      ...(this.source.nvim ? { nvim: this.source.nvim } : {}),
       onStep: step,
       signal: abort.signal,
     });

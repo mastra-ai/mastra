@@ -87,22 +87,32 @@ function expired(lease: SshLease): boolean {
 /** Node's WebSocket also takes handshake headers, which the DOM typing of it doesn't know. */
 const NodeWebSocket = WebSocket as unknown as new (url: string, init: { headers: Record<string, string> }) => WebSocket;
 
-function openTunnel(lease: SshLease): Promise<WebSocket> {
+function openTunnel(lease: SshLease, signal: AbortSignal): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error('The SSH connection was closed.'));
     const socket = new NodeWebSocket(lease.url, { headers: lease.headers });
     socket.binaryType = 'arraybuffer';
+    const stop = () => {
+      clearTimeout(timer);
+      socket.close();
+      reject(new Error('The SSH connection was closed.'));
+    };
+    signal.addEventListener('abort', stop, { once: true });
     const timer = setTimeout(() => {
+      signal.removeEventListener('abort', stop);
       socket.close();
       reject(new Error("The sandbox's SSH tunnel didn't open."));
     }, OPEN_TIMEOUT_MS);
     socket.onopen = () => {
       clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
       socket.onerror = null;
       resolve(socket);
     };
     // The handshake's status isn't exposed; a refused token and an unreachable sandbox look the same.
     socket.onerror = () => {
       clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
       reject(new Error('The sandbox refused the SSH tunnel.'));
     };
   });
@@ -174,18 +184,29 @@ export async function connectSsh(options: SshConnectOptions): Promise<SshConnect
   const user = lease.user;
   let failure: string | undefined;
   const tunnels = new Set<WebSocket>();
+  // Closing reaches a tunnel still opening, and ssh's side of it, as well as open ones.
+  const closing = new AbortController();
+  const locals = new Set<Socket>();
 
   const server = createServer({ pauseOnConnect: true }, async local => {
     // ssh is the only client; nothing else gets a second connection.
     server.close();
+    locals.add(local);
+    local.once('close', () => locals.delete(local));
     try {
       let tunnel: WebSocket;
       try {
         if (expired(lease)) lease = await options.lease(options.key.publicKey, options.signal);
-        tunnel = await openTunnel(lease);
-      } catch {
+        tunnel = await openTunnel(lease, closing.signal);
+      } catch (error) {
+        if (closing.signal.aborted) throw error;
         lease = await options.lease(options.key.publicKey, options.signal);
-        tunnel = await openTunnel(lease);
+        tunnel = await openTunnel(lease, closing.signal);
+      }
+      if (closing.signal.aborted) {
+        tunnel.close();
+        local.destroy();
+        return;
       }
       tunnels.add(tunnel);
       tunnel.addEventListener('close', () => tunnels.delete(tunnel));
@@ -201,6 +222,18 @@ export async function connectSsh(options: SshConnectOptions): Promise<SshConnect
     server.listen(0, '127.0.0.1', resolve);
   });
   const { port } = server.address() as AddressInfo;
+  const close = () => {
+    closing.abort();
+    server.close();
+    for (const tunnel of tunnels) tunnel.close();
+    tunnels.clear();
+    for (const local of locals) local.destroy();
+  };
+  if (options.signal?.aborted) {
+    close();
+    throw new Error('The SSH connection was closed.');
+  }
+  options.signal?.addEventListener('abort', close, { once: true });
 
   const args = [
     '-F',
@@ -235,11 +268,7 @@ export async function connectSsh(options: SshConnectOptions): Promise<SshConnect
     get failure() {
       return failure;
     },
-    close() {
-      server.close();
-      for (const tunnel of tunnels) tunnel.close();
-      tunnels.clear();
-    },
+    close,
   };
 }
 

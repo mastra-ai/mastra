@@ -1,6 +1,8 @@
 import { posix } from 'node:path';
 import type { CodingEvent } from '../coding/run-bridge.js';
-import { vimString } from './editor-session.js';
+
+/** A Vim string literal for any text. */
+export const vimString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
 /** Mastra Code's tools that write a file, each naming it in `path`. */
 const EDIT_TOOLS = new Set(['write_file', 'string_replace_lsp', 'ast_smart_edit']);

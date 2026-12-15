@@ -1,10 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { shellQuote, STEP_TIMEOUT_SECONDS } from '../coding/run-bridge.js';
 import type { CodingExec } from '../coding/run-bridge.js';
+import { vimString } from './follow.js';
 import { TerminalPane } from './terminal-pane.js';
+import type { PtySpawn } from './terminal-pane.js';
 
-/** The Neovim release installed in a sandbox that has none. */
-export const NVIM_VERSION = 'v0.13.0';
+/** A Neovim release for Linux, and the SHA-256 of each archive the editor may install from it. */
+export interface NvimRelease {
+  version: string;
+  sha256: { x86_64: string; arm64: string };
+}
+
+/** The release installed in a sandbox that has no Neovim, with the digests GitHub publishes for it. */
+export const NVIM_RELEASE: NvimRelease = {
+  version: 'v0.13.0',
+  sha256: {
+    x86_64: 'c5729f72f4e1928b5a986237f6b9e0751471724734389c3d6110dab857a805a0',
+    arm64: '2b7008f7f7dbf794b5d9e9a21422d629b4e46df98954b67eca1e0700c21f98b8',
+  },
+};
 
 export interface EditorConnectRequest {
   sandboxId: string;
@@ -31,8 +45,9 @@ const INSTALL_TIMEOUT_SECONDS = 300;
 const DIFF_FILES = 20;
 const REMOTE_READY_MS = 10_000;
 
-// The image's Neovim when it has one; otherwise an official release under ~/.mastra-workstation, staged
-// beside it and moved in whole so an interrupted download never looks installed.
+// The image's Neovim when it has one; otherwise an official release under ~/.mastra-workstation, checked
+// against its pinned digest and staged beside it, then moved in whole so an interrupted or tampered
+// download never looks installed.
 // Neovim and each `nvim --server` call create the log directory on start; in a fresh home they race, and
 // a loser either leaves the editor on a "Press ENTER" prompt or writes nvim.log into its working
 // directory. Made here, before any of them runs, it's never contended. This runs over exec, so it relies
@@ -42,16 +57,23 @@ if command -v nvim >/dev/null 2>&1; then printf 'nvim=%s\\n' "$(command -v nvim)
 dir="$HOME/.mastra-workstation/nvim"
 if [ ! -x "$dir/bin/nvim" ]; then
   case "$(uname -m)" in
-    x86_64|amd64) arch=x86_64 ;;
-    aarch64|arm64) arch=arm64 ;;
+    x86_64|amd64) arch=x86_64; want="$NVIM_SHA256_X86_64" ;;
+    aarch64|arm64) arch=arm64; want="$NVIM_SHA256_ARM64" ;;
     *) echo "No Neovim release for $(uname -m)" >&2; exit 3 ;;
   esac
   url="https://github.com/neovim/neovim/releases/download/$NVIM_VERSION/nvim-linux-$arch.tar.gz"
   stage="$dir.partial"
-  rm -rf "$stage" && mkdir -p "$stage" || exit 4
-  if ! curl -fsSL "$url" | tar -xz -C "$stage" --strip-components=1; then
-    rm -rf "$stage"; echo "Couldn't download $url" >&2; exit 4
+  rm -rf "$stage" "$stage.tar.gz" && mkdir -p "$stage" || exit 4
+  if ! curl -fsSL -o "$stage.tar.gz" "$url"; then
+    rm -rf "$stage" "$stage.tar.gz"; echo "Couldn't download $url" >&2; exit 4
   fi
+  if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$stage.tar.gz"); else got=$(shasum -a 256 "$stage.tar.gz"); fi
+  got=\${got%% *}
+  if [ "$got" != "$want" ]; then
+    rm -rf "$stage" "$stage.tar.gz"; echo "$url has SHA-256 $got, not the pinned $want" >&2; exit 4
+  fi
+  tar -xzf "$stage.tar.gz" -C "$stage" --strip-components=1 || { rm -rf "$stage" "$stage.tar.gz"; exit 4; }
+  rm -f "$stage.tar.gz"
   rm -rf "$dir" && mv "$stage" "$dir" || exit 4
   echo installed=1
 fi
@@ -76,7 +98,6 @@ n=0
 done`;
 
 /** A Vim single-quoted string. */
-export const vimString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
 export interface EditorSessionOptions {
   sandboxId: string;
@@ -84,9 +105,12 @@ export interface EditorSessionOptions {
   cwd: string;
   exec: CodingExec;
   connect: EditorConnect;
+  /** Starts the local `ssh` (or a stand-in) under a PTY; see `loadPty()`. */
+  spawn: PtySpawn;
   cols: number;
   rows: number;
-  nvimVersion?: string;
+  /** The release to install in a sandbox without Neovim; `NVIM_RELEASE` by default. */
+  nvim?: NvimRelease;
   /** What opening is doing, for a status line (an install takes a while). */
   onStep?: (step: string) => void;
   signal?: AbortSignal;
@@ -126,7 +150,11 @@ export class EditorSession {
   static async open(options: EditorSessionOptions): Promise<EditorSession> {
     options.onStep?.('Checking for Neovim in the coding sandbox…');
     const installed = await options.exec(INSTALL_NVIM, {
-      env: { NVIM_VERSION: options.nvimVersion ?? NVIM_VERSION },
+      env: {
+        NVIM_VERSION: (options.nvim ?? NVIM_RELEASE).version,
+        NVIM_SHA256_X86_64: (options.nvim ?? NVIM_RELEASE).sha256.x86_64,
+        NVIM_SHA256_ARM64: (options.nvim ?? NVIM_RELEASE).sha256.arm64,
+      },
       timeoutSeconds: INSTALL_TIMEOUT_SECONDS,
     });
     const nvim = /^nvim=(.+)$/m.exec(installed.stdout)?.[1];
@@ -141,6 +169,7 @@ export class EditorSession {
     let pane: TerminalPane;
     try {
       pane = new TerminalPane({
+        spawn: options.spawn,
         file: launch.file,
         args: launch.args,
         cwd: launch.cwd,

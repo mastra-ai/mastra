@@ -419,7 +419,7 @@ export class ProjectWorkspace extends Screen {
           lease: (sandboxId, publicKey, signal) =>
             sandboxes.createSshLease(sandboxId, { publicKey, ...(signal ? { signal } : {}) }),
         }),
-      ...(options.nvimVersion ? { nvimVersion: options.nvimVersion } : {}),
+      ...(options.nvim ? { nvim: options.nvim } : {}),
     });
     return this.#editor;
   }
