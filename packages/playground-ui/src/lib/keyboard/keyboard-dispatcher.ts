@@ -150,6 +150,9 @@ const isTypingInConsumer = (event: KeyboardEvent) =>
   (!(event.metaKey || event.ctrlKey || event.altKey) || isTypedWithAltGraph(event)) &&
   isKeyboardConsumer(event.target);
 
+const modifierCount = (combo: ParsedKeyCombo | undefined) =>
+  combo ? Number(combo.meta) + Number(combo.ctrl) + Number(combo.alt) + Number(combo.shift) : 0;
+
 const sameCombo = (a: ParsedKeyCombo, b: ParsedKeyCombo) =>
   a.key === b.key && a.meta === b.meta && a.ctrl === b.ctrl && a.shift === b.shift && a.alt === b.alt;
 
@@ -233,7 +236,8 @@ export const createKeyboardDispatcher = (): KeyboardDispatcher => {
         if (!resolved.has(key)) resolved.set(key, { steps, handler, layer });
       }
     }
-    return [...resolved.values()];
+    // A binding that names more modifiers is more specific: `ctrl+alt+[` wins over `[` typed with AltGr.
+    return [...resolved.values()].sort((a, b) => modifierCount(b.steps[0]) - modifierCount(a.steps[0]));
   };
 
   const accepts = (layer: KeyboardLayer, event: KeyboardEvent) =>

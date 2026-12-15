@@ -256,6 +256,18 @@ describe('useKeydown', () => {
       expect(onToggle).not.toHaveBeenCalled();
     });
 
+    it('when AltGr+[ also matches an explicit Ctrl+Alt binding, then the explicit binding wins', () => {
+      windows();
+      const onToggle = vi.fn();
+      const onCombo = vi.fn();
+      renderHook(() => useKeydown({ '[': onToggle, 'ctrl+alt+[': onCombo }));
+
+      pressKey('[', altGrEight);
+
+      expect(onCombo).toHaveBeenCalledTimes(1);
+      expect(onToggle).not.toHaveBeenCalled();
+    });
+
     it('does not relax Option for letter bindings', () => {
       mac();
       const onK = vi.fn();
