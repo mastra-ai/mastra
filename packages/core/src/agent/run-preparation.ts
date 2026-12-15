@@ -1,6 +1,8 @@
 import deepEqual from 'fast-deep-equal';
 import { MastraFGAPermissions } from '../auth/ee';
 import type { MastraFGAPermissionInput } from '../auth/ee';
+import type { MastraBrowser } from '../browser/browser';
+import type { BrowserContext } from '../browser/processor';
 import { ErrorCategory, ErrorDomain, MastraError } from '../error';
 import type { IMastraLogger } from '../logger';
 import type { Mastra } from '../mastra';
@@ -135,4 +137,65 @@ export async function saveRunThread({
     memoryConfig,
   });
   return { thread: saved, created: false };
+}
+
+/**
+ * Tells `BrowserContextProcessor` about the agent's browser: which provider, the run's session, and for a CLI
+ * provider the CDP URL its commands connect to. A browser the caller already put in the request context wins.
+ */
+export async function setBrowserContext({
+  requestContext,
+  browser,
+  threadId,
+}: {
+  requestContext: RequestContext;
+  browser: MastraBrowser | undefined;
+  threadId: string | undefined;
+}): Promise<void> {
+  if (!browser || requestContext.has('browser')) return;
+
+  // In thread scope only this thread's session counts, so another thread's browser state doesn't leak in.
+  const isRunning = () =>
+    threadId ? browser.hasThreadSession(threadId) && browser.isBrowserRunning(threadId) : browser.isBrowserRunning();
+
+  const getState = async (): Promise<Partial<BrowserContext> | undefined> => {
+    if (!isRunning()) {
+      const state = browser.getLastBrowserState(threadId);
+      const activeTab = state?.tabs[state.activeTabIndex];
+      return {
+        isOpen: false,
+        currentUrl: activeTab?.url,
+        pageTitle: activeTab?.title,
+        tabCount: state?.tabs.length,
+        closeReason: state?.closeReason,
+      };
+    }
+
+    try {
+      const state = await browser.getBrowserState(threadId);
+      const activeTab = state?.tabs[state.activeTabIndex];
+      return {
+        isOpen: true,
+        currentUrl: activeTab?.url ?? (await browser.getCurrentUrl(threadId)) ?? undefined,
+        pageTitle: activeTab?.title,
+        tabCount: state?.tabs.length,
+        activeUrlChangeSource: state?.activeUrlChangeSource,
+      };
+    } catch {
+      return { isOpen: false, closeReason: 'error' };
+    }
+  };
+
+  const isThreadRunning = isRunning();
+  const browserContext: BrowserContext = {
+    provider: browser.provider,
+    providerType: browser.providerType,
+    sessionId: browser.getSessionId(threadId),
+    headless: browser.headless,
+    ...(await getState()),
+    getState,
+    // Only a running session has a live CDP endpoint.
+    cdpUrl: browser.providerType === 'cli' && isThreadRunning ? (browser.getCdpUrl(threadId) ?? undefined) : undefined,
+  };
+  requestContext.set('browser', browserContext);
 }

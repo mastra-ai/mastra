@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import type { MastraBrowser } from '../../browser';
+import { BrowserContextProcessor } from '../../browser/processor';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
@@ -1242,6 +1243,9 @@ describe('durable preparation', () => {
         getInputProcessors: () => [
           { id: `browser-context-${tenant}`, processInput: async ({ messages }: { messages: any }) => messages },
         ],
+        isBrowserRunning: () => false,
+        getSessionId: () => undefined,
+        getLastBrowserState: () => undefined,
       }) as unknown as MastraBrowser;
     const workspaces: Record<string, Workspace> = {
       a: new Workspace({
@@ -1286,6 +1290,74 @@ describe('durable preparation', () => {
     const processorIds = registryEntry.llmRequestInputProcessors!.map(processor => processor.id);
     expect(processorIds).toContain('browser-context-a');
     expect(processorIds).not.toContain('browser-context-b');
+  });
+
+  it("tells the model about its own workspace's browser while another request resolves another one", async () => {
+    const createBrowser = (tenant: string) =>
+      ({
+        id: `browser-${tenant}`,
+        providerType: 'cli',
+        provider: `browser-${tenant}`,
+        headless: true,
+        getTools: () => ({}),
+        getInputProcessors: () => [new BrowserContextProcessor()],
+        isBrowserRunning: () => true,
+        hasThreadSession: () => true,
+        getSessionId: () => `session-${tenant}`,
+        getCdpUrl: () => `ws://127.0.0.1:9222/devtools/browser/${tenant}`,
+        getBrowserState: async () => ({ tabs: [], activeTabIndex: 0 }),
+        getCurrentUrl: async () => undefined,
+      }) as unknown as MastraBrowser;
+    const workspaces: Record<string, Workspace> = {
+      a: new Workspace({
+        id: 'workspace-a',
+        filesystem: new LocalFilesystem({ basePath }),
+        browser: createBrowser('a'),
+      }),
+      b: new Workspace({
+        id: 'workspace-b',
+        filesystem: new LocalFilesystem({ basePath }),
+        browser: createBrowser('b'),
+      }),
+    };
+    const otherRequest = new RequestContext();
+    otherRequest.set('tenant', 'b');
+    let ownWorkspaceResolving!: () => void;
+    const ownWorkspaceResolved = new Promise<void>(resolve => (ownWorkspaceResolving = resolve));
+    const memory = new MockMemory();
+
+    const agent: Agent = new Agent({
+      id: 'browser-context-agent',
+      name: 'Browser Context Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      workspace: ({ requestContext }) => {
+        if (requestContext.get('tenant') === 'a') ownWorkspaceResolving();
+        return workspaces[requestContext.get('tenant') as string];
+      },
+      // Resolves next to the workspace: once this run's workspace is in, another request on the
+      // same agent resolves its own and moves the agent's browser to it.
+      memory: async () => {
+        await ownWorkspaceResolved;
+        await new Promise(resolve => setTimeout(resolve, 0));
+        await agent.getWorkspace({ requestContext: otherRequest });
+        return memory;
+      },
+    });
+    const requestContext = new RequestContext();
+    requestContext.set('tenant', 'a');
+
+    const { workflowInput } = await prepareForDurableExecution({
+      agent,
+      messages: 'Hello',
+      requestContext,
+      options: { memory: memoryOptions },
+    });
+
+    const system = JSON.stringify(workflowInput.messageListState.systemMessages);
+    expect(system).toContain('You have access to a browser (browser-a).');
+    expect(system).toContain('ws://127.0.0.1:9222/devtools/browser/a');
+    expect(system).not.toContain('browser-b');
   });
 
   it('records tool assembly under the run span', async () => {

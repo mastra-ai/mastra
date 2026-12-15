@@ -3,6 +3,7 @@ import type { StandardSchemaWithJSON } from '@mastra/schema-compat/schema';
 import { MastraFGAPermissions } from '../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../auth/ee';
 import type { AgentBackgroundConfig } from '../../background-tasks/types';
+import type { MastraBrowser } from '../../browser/browser';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
 import { validateModelTimeoutSettings } from '../../llm/model/model-settings';
 import { mergeProviderOptions } from '../../llm/model/provider-options';
@@ -52,6 +53,7 @@ import {
   clearInheritedMemoryContext,
   createRunMessageList,
   saveRunThread,
+  setBrowserContext,
   throwMissingMemoryIds,
 } from '../run-preparation';
 import { openAgentRunSpan } from '../run-span';
@@ -124,6 +126,8 @@ interface DurablePreparationAgent {
   }>;
   getMemory(opts: { requestContext: RequestContext }): Promise<MastraMemory | undefined>;
   getWorkspace(opts: { requestContext: RequestContext }): Promise<Workspace | undefined>;
+  readonly browser?: MastraBrowser;
+  hasOwnBrowser(): boolean;
   listTools(opts: { requestContext: RequestContext; resolveWebSearch: false }): Promise<ToolsInput>;
   listScorers(opts: {
     requestContext: RequestContext;
@@ -466,6 +470,13 @@ async function prepareInScope<OUTPUT>(
         logger,
       }),
     ]);
+
+  await setBrowserContext({
+    requestContext,
+    // The agent's browser follows the workspace resolved last by any request, so take a derived one from this run's.
+    browser: typedAgent.hasOwnBrowser() ? typedAgent.browser : workspace?.browser,
+    threadId,
+  });
 
   // 5. Create MessageList
   const messageList = createRunMessageList({ mastra, threadId, resourceId, memoryConfig, logger });

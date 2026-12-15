@@ -11,7 +11,6 @@ import { MastraFGAPermissions } from '../auth/ee';
 import type { AgentBackgroundConfig, ToolBackgroundConfig } from '../background-tasks';
 import { MastraBase } from '../base';
 import type { MastraBrowser } from '../browser/browser';
-import type { BrowserContext } from '../browser/processor';
 import { AgentChannels } from '../channels/agent-channels';
 import type { ChannelConfig } from '../channels/types';
 import { MastraError, ErrorDomain, ErrorCategory } from '../error';
@@ -254,6 +253,7 @@ import type { PlainRunRuntime } from './plain-run-runtime';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
+import { setBrowserContext } from './run-preparation';
 import { finishGenerate } from './run-runtime';
 import type { AgentRunOptions, AgentRunRuntime, RunRuntimeHost, StartedAgentRun, ThreadAdmission } from './run-runtime';
 import { openAgentRunSpan } from './run-span';
@@ -9219,72 +9219,17 @@ export class Agent<
     // Resolve workspace early so we can get browser from it if needed
     const earlyWorkspace = await this.getWorkspace({ requestContext });
 
-    // Inject browser context for BrowserContextProcessor
-    // Check both agent's browser (SDK providers) and workspace's browser (CLI providers)
-    const browser = this.#browser ?? earlyWorkspace?.browser;
-    if (browser && !requestContext.has('browser')) {
-      // Get threadId early for browser context - can come from requestContext, options, or snapshot
-      // Normalize memory.thread which can be a string or { id, ... } object
-      const memoryThread = options.memory?.thread;
-      const memoryThreadId = typeof memoryThread === 'string' ? memoryThread : memoryThread?.id;
-      const browserThreadId =
+    // Normalize memory.thread which can be a string or { id, ... } object
+    const memoryThread = options.memory?.thread;
+    await setBrowserContext({
+      requestContext,
+      // `#browser` follows the workspace resolved last by any request, so take a derived one from this run's.
+      browser: this.#hasExplicitBrowser ? this.#browser : earlyWorkspace?.browser,
+      threadId:
         (requestContext.get(MASTRA_THREAD_ID_KEY) as string | undefined) ||
-        memoryThreadId ||
-        snapshotMemoryInfo?.threadId;
-
-      // Use thread-aware running check to avoid cross-thread state leakage
-      // In thread scope, only report running if this specific thread has a session
-      const isThreadRunning = browserThreadId
-        ? browser.hasThreadSession(browserThreadId) && browser.isBrowserRunning(browserThreadId)
-        : browser.isBrowserRunning();
-
-      const getBrowserContextState = async (): Promise<Partial<BrowserContext> | undefined> => {
-        const running = browserThreadId
-          ? browser.hasThreadSession(browserThreadId) && browser.isBrowserRunning(browserThreadId)
-          : browser.isBrowserRunning();
-        if (!running) {
-          const state = browser.getLastBrowserState(browserThreadId);
-          const activeTab = state?.tabs[state.activeTabIndex];
-          return {
-            isOpen: false,
-            currentUrl: activeTab?.url,
-            pageTitle: activeTab?.title,
-            tabCount: state?.tabs.length,
-            closeReason: state?.closeReason,
-          };
-        }
-
-        try {
-          const state = await browser.getBrowserState(browserThreadId);
-          const activeTab = state?.tabs[state.activeTabIndex];
-          return {
-            isOpen: true,
-            currentUrl: activeTab?.url ?? (await browser.getCurrentUrl(browserThreadId)) ?? undefined,
-            pageTitle: activeTab?.title,
-            tabCount: state?.tabs.length,
-            activeUrlChangeSource: state?.activeUrlChangeSource,
-          };
-        } catch {
-          return { isOpen: false, closeReason: 'error' };
-        }
-      };
-      const currentBrowserState = await getBrowserContextState();
-      const browserCtx: BrowserContext = {
-        provider: browser.provider,
-        providerType: browser.providerType,
-        sessionId: browser.getSessionId(browserThreadId),
-        headless: browser.headless,
-        ...currentBrowserState,
-        getState: getBrowserContextState,
-        // For CLI providers, include CDP URL so agent can pass it to CLI commands
-        // Only expose CDP URL if the thread is actually running to avoid stale endpoints
-        cdpUrl:
-          browser.providerType === 'cli' && isThreadRunning
-            ? (browser.getCdpUrl(browserThreadId) ?? undefined)
-            : undefined,
-      };
-      requestContext.set('browser', browserCtx);
-    }
+        (typeof memoryThread === 'string' ? memoryThread : memoryThread?.id) ||
+        snapshotMemoryInfo?.threadId,
+    });
 
     // Reserved keys from requestContext take precedence for security.
     // This allows middleware to securely set resourceId/threadId based on authenticated user,
