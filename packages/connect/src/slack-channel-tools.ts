@@ -143,6 +143,24 @@ function isSlackTokenSource(provider: unknown): provider is SlackTokenSource {
 }
 
 /**
+ * The two resolver outcomes that mean "this run is not linked to a channel
+ * thread" — the only failures allowed to fall through to the
+ * agent-installation path. Anything else (adapter not registered, channels
+ * not initialized, storage down) could hide a real Slack conversation whose
+ * scope must gate the call, so it fails closed. Connect's tests pin both
+ * messages; if core rewords them, calls fail loudly instead of fail-open.
+ */
+function isNotChannelLinkedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : '';
+  return (
+    // channelToolScopeResolver: the agent has no channels at all.
+    message.includes('Channel tools only work for an agent with channels') ||
+    // AgentChannels.getAdapterFromContext: the run carries no channel context.
+    message.includes('No channel context')
+  );
+}
+
+/**
  * Resolves the credentials of one tool call: the bot token, plus the Slack
  * conversation scope when the run is linked to one (its channel checks are
  * enforced before the tool executes). Never log or embed the token anywhere —
@@ -158,8 +176,9 @@ async function resolveCallAuth(
   try {
     const resolved = await scopeResolver.resolve(context);
     if (resolved.platform === 'slack') scope = resolved;
-  } catch {
-    // Not a channel-backed run (or channels not configured): fall through.
+  } catch (error) {
+    // Fail closed: only "not linked to a channel thread" may fall through.
+    if (!isNotChannelLinkedError(error)) throw error;
   }
   const conversationToken = scope && (scope.adapter as { webClient?: { token?: string } }).webClient?.token;
   if (scope && conversationToken) return { token: conversationToken, scope };

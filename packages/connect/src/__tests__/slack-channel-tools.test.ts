@@ -373,6 +373,63 @@ describe('slackChannelTools', () => {
       expect(provider.getAgentBotToken).toHaveBeenCalledWith('channel-agent');
       expect(fetch).not.toHaveBeenCalled();
     });
+
+    it('fails closed when scope resolution errors in a channel-linked run', async () => {
+      const fetch = noNetwork();
+      // The run has channels, but resolving its conversation fails (storage
+      // down, adapter missing, not initialized). Falling through to the
+      // agent-installation token here would grant unscoped access, so the
+      // call must reject even though a token is available.
+      const provider = { id: 'slack', getAgentBotToken: vi.fn(async () => 'xoxb-agent-install') };
+      const context = {
+        requestContext: undefined,
+        agent: { agentId: 'channel-agent' },
+        mastra: {
+          getAgentById: () => ({
+            getChannels: () => ({
+              __resolveToolScope: async () => {
+                throw new Error('storage down');
+              },
+            }),
+          }),
+          getChannelProviders: () => ({ 'slack-channels': provider }),
+        },
+      } as never;
+      const tools = slackChannelTools({ fetch });
+
+      await expect(exec(tools, 'slack_get_conversation_history')({ channel_id: 'D999' }, context)).rejects.toThrow(
+        /storage down/,
+      );
+      expect(provider.getAgentBotToken).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("falls through to the agent's installation only on the not-channel-linked outcome", async () => {
+      const fetch = fetchMock(async () => slackOk({ team: { id: 'T1', name: 'Acme', domain: 'acme' } }));
+      // The exact error __resolveToolScope throws for a run with no channel
+      // context (a workflow or Studio run of a channels-enabled agent).
+      const provider = { id: 'slack', getAgentBotToken: vi.fn(async () => 'xoxb-agent-install') };
+      const context = {
+        requestContext: undefined,
+        agent: { agentId: 'channel-agent' },
+        mastra: {
+          getAgentById: () => ({
+            getChannels: () => ({
+              __resolveToolScope: async () => {
+                throw new Error('No channel context — cannot determine platform or thread');
+              },
+            }),
+          }),
+          getChannelProviders: () => ({ 'slack-channels': provider }),
+        },
+      } as never;
+      const tools = slackChannelTools({ fetch });
+
+      await exec(tools, 'slack_get_team_info')({}, context);
+
+      expect(provider.getAgentBotToken).toHaveBeenCalledWith('channel-agent');
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('no-token failure', () => {
