@@ -10,8 +10,6 @@ export {
   deserializeDate,
 } from './serialize-state';
 
-export { createRunMessageList } from './run-message-list';
-
 export {
   resolveRuntimeDependencies,
   rebuildRunToolsFromMastra,

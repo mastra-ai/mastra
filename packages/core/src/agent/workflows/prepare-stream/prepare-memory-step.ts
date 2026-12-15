@@ -11,8 +11,7 @@ import type { RequestContext } from '../../../request-context';
 import { createStep } from '../../../workflows/workflow';
 import type { InnerAgentExecutionOptions } from '../../agent.types';
 import { addSystemMessage, getInitialSignalEchoes } from '../../helpers';
-import { MessageList } from '../../message-list';
-import { saveRunThread, throwMissingMemoryIds } from '../../run-preparation';
+import { createRunMessageList, saveRunThread, throwMissingMemoryIds } from '../../run-preparation';
 import type { AgentMethodType } from '../../types';
 import type { PrepareStreamRunScope } from './run-scope';
 import {
@@ -64,13 +63,12 @@ export function createPrepareMemoryStep<OUTPUT = undefined>({
     execute: async ({ tracing, tracingContext, loggerVNext, metrics }) => {
       const observabilityContext = resolveObservabilityContext({ tracing, tracingContext, loggerVNext, metrics });
       const thread = threadFromArgs;
-      const messageList = new MessageList({
+      const messageList = createRunMessageList({
+        mastra: capabilities.mastra,
         threadId: thread?.id,
         resourceId,
-        generateMessageId: capabilities.generateMessageId,
+        memoryConfig,
         logger: capabilities.logger,
-        filterIncompleteToolCalls: memoryConfig?.filterIncompleteToolCalls,
-        // @ts-expect-error Flag for agent network messages
         _agentNetworkAppend: capabilities._agentNetworkAppend,
       });
 

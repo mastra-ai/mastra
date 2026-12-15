@@ -725,6 +725,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       engine: this.resolveWorkflowEngine(options.logger),
       shouldPersistSnapshot: this.resolveShouldPersistSnapshot(options.shouldPersistSnapshot),
       autoStorageVersion: options.storesRunsInJournal,
+      getMastra: () => this.mastra,
     });
   }
 

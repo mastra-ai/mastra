@@ -3,13 +3,46 @@ import { MastraFGAPermissions } from '../auth/ee';
 import type { MastraFGAPermissionInput } from '../auth/ee';
 import { ErrorCategory, ErrorDomain, MastraError } from '../error';
 import type { IMastraLogger } from '../logger';
+import type { Mastra } from '../mastra';
 import type { MastraMemory } from '../memory/memory';
 import type { MemoryConfigInternal, StorageThreadType } from '../memory/types';
 import { assertThreadOwnedByResource } from './memory-thread-ownership';
+import { MessageList } from './message-list';
 
 /**
  * Steps every agent run takes while it is prepared, whichever runtime starts it.
  */
+
+/**
+ * A MessageList for a run: messages get ids from the Mastra id generator, and the prompt keeps or drops
+ * unfinished tool calls as the run's memory config says. Neither setting survives a serialize/deserialize
+ * round-trip, so a list rebuilt from saved state is created here too.
+ */
+export function createRunMessageList({
+  mastra,
+  threadId,
+  resourceId,
+  memoryConfig,
+  logger,
+  _agentNetworkAppend,
+}: {
+  mastra?: Mastra;
+  threadId?: string;
+  resourceId?: string;
+  memoryConfig?: MemoryConfigInternal;
+  logger?: IMastraLogger;
+  _agentNetworkAppend?: boolean;
+}): MessageList {
+  return new MessageList({
+    threadId,
+    resourceId,
+    generateMessageId: mastra?.generateId?.bind(mastra),
+    filterIncompleteToolCalls: memoryConfig?.filterIncompleteToolCalls,
+    logger,
+    // @ts-expect-error Flag for agent network messages
+    _agentNetworkAppend,
+  });
+}
 
 /** Memory stores and recalls a run's messages by thread and resource, so a run that uses memory needs both. */
 export function throwMissingMemoryIds({

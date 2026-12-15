@@ -4,13 +4,13 @@ import { evaluateGoal } from '../../../../loop/shared/steps/goal-core';
 import type { ChunkType } from '../../../../stream/types';
 import { PUBSUB_SYMBOL } from '../../../../workflows/constants';
 import { createStep } from '../../../../workflows/workflow';
+import { createRunMessageList } from '../../../run-preparation';
 import { getLiveRunRequestContext, getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
 import { emitChunkEvent } from '../../stream-adapter';
 import type { DurableAgenticWorkflowInput } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import { pipelineRequestContext, publishProcessedChunk, resolveOutputPipeline } from '../../utils/output-pipeline';
 import { DurableProcessorRebuildError, restoreCustomContext, restoreRequestContext } from '../../utils/resolve-runtime';
-import { createRunMessageList } from '../../utils/run-message-list';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';
 

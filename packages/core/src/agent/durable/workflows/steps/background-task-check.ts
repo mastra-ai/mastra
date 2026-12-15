@@ -3,12 +3,12 @@ import type { PubSub } from '../../../../events/pubsub';
 import { checkBackgroundTasks } from '../../../../loop/shared/steps/background-task-check-core';
 import { PUBSUB_SYMBOL } from '../../../../workflows/constants';
 import { createStep } from '../../../../workflows/workflow';
+import { createRunMessageList } from '../../../run-preparation';
 import { DurableStepIds } from '../../constants';
 import { getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
 import { emitChunkEvent } from '../../stream-adapter';
 import type { SerializableDurableOptions } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
-import { createRunMessageList } from '../../utils/run-message-list';
 import {
   awaitCompletionPublishes,
   foldBackgroundResults,

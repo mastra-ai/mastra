@@ -24,6 +24,7 @@ import type { ShouldPersistSnapshotFn } from '../../../workflows/types';
 import { createStep } from '../../../workflows/workflow';
 import type { SerializedMessageListState } from '../../message-list/state';
 import { normalizeToolOutput } from '../../message-list/utils/unwrap-legacy-tool-output';
+import { createRunMessageList } from '../../run-preparation';
 import { readDurableRunScopeGrant } from '../../scopes';
 import type { CreatedAgentSignal } from '../../signals';
 import { diffResponseMessages } from '../../streams/response-messages';
@@ -62,7 +63,6 @@ import type {
   DurableToolCallOutput,
 } from '../types';
 import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
-import { createRunMessageList } from '../utils/run-message-list';
 import { runDurableFinishSideEffects } from './finalize-run';
 import {
   modelConfigSchema,
@@ -152,6 +152,8 @@ export interface DurableAgenticWorkflowOptions {
    * iteration workflow's runs are nested, so they follow the outer run.
    */
   autoStorageVersion?: boolean;
+  /** The Mastra instance running the loop, read when a snapshot is persisted. */
+  getMastra?: () => Mastra | undefined;
 }
 
 /**
@@ -308,7 +310,8 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
    * (see `dehydrateSnapshotTranscripts`).
    */
   protected pruneSnapshotHook(stepResultReads: StepResultReads = {}): typeof pruneAgentLoopSnapshot {
-    return args => dehydrateSnapshotTranscripts(pruneAgentLoopSnapshot({ ...args, stepResultReads }));
+    return args =>
+      dehydrateSnapshotTranscripts(pruneAgentLoopSnapshot({ ...args, stepResultReads }), this.#options?.getMastra?.());
   }
 
   // ── Runtime hooks ──────────────────────────────────────────────────────
@@ -1170,8 +1173,8 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           // rows, so release them only once the run has persisted its result.
           // A suspended run releases too: it may wait indefinitely, and on
           // resume `hydrate` reloads the rows it references from storage.
-          onFinish: ({ getInitData }) => {
-            releaseMessageListState({ getInitData });
+          onFinish: ({ getInitData, mastra }) => {
+            releaseMessageListState({ getInitData, mastra });
           },
           validateInputs: false,
           // Engine step events off for the same reason as the iteration

@@ -44,12 +44,11 @@ import {
 } from '../helpers';
 import { getMcpServerGuidance } from '../mcp-guidance';
 import { assertThreadOwnedByResource } from '../memory-thread-ownership';
-import { MessageList } from '../message-list';
-import type { MessageListInput } from '../message-list';
+import type { MessageList, MessageListInput } from '../message-list';
 import { modelSpanAttributes } from '../model-span-attributes';
 import { snapshotRequestContextEntries } from '../request-context-snapshot';
 import { validateAgentRequestContext } from '../request-context-validation';
-import { saveRunThread, throwMissingMemoryIds } from '../run-preparation';
+import { createRunMessageList, saveRunThread, throwMissingMemoryIds } from '../run-preparation';
 import { openAgentRunSpan } from '../run-span';
 import type { AgentRunSpanSource } from '../run-span';
 import { SaveQueueManager } from '../save-queue';
@@ -464,10 +463,7 @@ async function prepareInScope<OUTPUT>(
     ]);
 
   // 5. Create MessageList
-  const messageList = new MessageList({
-    threadId,
-    resourceId,
-  });
+  const messageList = createRunMessageList({ mastra, threadId, resourceId, memoryConfig, logger });
 
   addSystemMessage(messageList, instructions);
   // MCP guidance is built from the tools resolved after input processors (step 7)
@@ -823,7 +819,7 @@ async function prepareInScope<OUTPUT>(
     ? new SaveQueueManager({
         logger,
         memory,
-        onSaved: recordRunSavedMessages(runId),
+        onSaved: recordRunSavedMessages(runId, mastra),
       })
     : undefined;
 
