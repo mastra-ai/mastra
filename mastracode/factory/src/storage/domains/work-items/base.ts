@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   FACTORY_DISPATCH_FAILURE_CODES,
   externalSourceForWorkItem,
@@ -1133,6 +1133,7 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
       created_at: { type: 'timestamp' },
       revoked_at: { type: 'timestamp', nullable: true },
       stop_requested_at: { type: 'timestamp', nullable: true },
+      stop_request_id: { type: 'text', nullable: true },
     },
     indexes: [
       // Exact-address lookups run on every processor message; status filter is
@@ -3717,25 +3718,36 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     await this.#db.updateMany(
       'factory_run_bindings',
       { org_id: input.orgId, session_id: input.sessionId, status: 'active' },
-      { stop_requested_at: input.at },
+      { stop_requested_at: input.at, stop_request_id: randomUUID() },
     );
   }
 
   /** One managed agent serves many cards. Only the first stop on this binding owns the abort. */
-  async requestRunBindingStopById(input: { orgId: string; bindingId: string; at: Date }): Promise<boolean> {
+  async requestRunBindingStopById(input: { orgId: string; bindingId: string; at: Date }) {
+    const requestId = randomUUID();
     const recorded = await this.#db.updateMany(
       'factory_run_bindings',
       { id: input.bindingId, org_id: input.orgId, status: 'active', stop_requested_at: null },
-      { stop_requested_at: input.at },
+      { stop_requested_at: input.at, stop_request_id: requestId },
     );
-    return recorded === 1;
+    return recorded === 1
+      ? { orgId: input.orgId, bindingId: input.bindingId, claim: { requestId, at: input.at } }
+      : undefined;
   }
 
   /** A failed stop rolls back only its own marker. A new kickoff clears any earlier stop. */
-  async clearRunBindingStopRequest(input: { orgId: string; bindingId: string; at?: Date }): Promise<void> {
+  async clearRunBindingStopRequest(input: {
+    orgId: string;
+    bindingId: string;
+    claim?: { requestId: string; at: Date };
+  }): Promise<void> {
     const where: CollectionWhere = { id: input.bindingId, org_id: input.orgId };
-    if (input.at) where.stop_requested_at = input.at;
-    await this.#db.updateMany('factory_run_bindings', where, { stop_requested_at: null });
+    if (input.claim) {
+      where.stop_request_id = input.claim.requestId;
+      // Older replicas only replace the timestamp during a rolling deploy.
+      where.stop_requested_at = input.claim.at;
+    }
+    await this.#db.updateMany('factory_run_bindings', where, { stop_requested_at: null, stop_request_id: null });
   }
 
   async runBindingStopRequested(input: { orgId: string; bindingId: string }): Promise<boolean> {

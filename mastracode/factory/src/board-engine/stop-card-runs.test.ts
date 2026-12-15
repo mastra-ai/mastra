@@ -252,13 +252,14 @@ describe('stopCardRuns', () => {
     await expect(storage.runBindingStopRequested({ orgId: 'org-1', bindingId: seat.bindingId })).resolves.toBe(false);
   });
 
-  it('keeps a newer chat stop when an earlier card stop rolls back', async () => {
+  it('keeps a chat stop made in the same millisecond when a card stop rolls back', async () => {
     const { storage } = await board();
     const seat = await seatOn(storage, { name: 'a' });
     const { orgId } = seat.card;
-    const request = { orgId, bindingId: seat.bindingId, at: new Date(1000) };
-    await storage.requestRunBindingStopById(request);
-    await storage.requestRunBindingStop({ orgId, sessionId: seat.sessionId, at: new Date(2000) });
+    const at = new Date(1000);
+    const request = await storage.requestRunBindingStopById({ orgId, bindingId: seat.bindingId, at });
+    if (!request) throw new Error('Expected the card move to claim the stop');
+    await storage.requestRunBindingStop({ orgId, sessionId: seat.sessionId, at });
 
     await storage.clearRunBindingStopRequest(request);
     await expect(storage.runBindingStopRequested({ orgId, bindingId: seat.bindingId })).resolves.toBe(true);
