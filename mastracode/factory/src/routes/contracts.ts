@@ -2,11 +2,14 @@ import type {
   BoardPhasesFilter,
   BoardPhasesResponse,
   CardChangeRequest,
+  FactoryToolCatalog,
+  PersonalModelDefaultsResponse,
   RunQueueResponse,
   WorkItemFilterOptionsResponse,
 } from '@internal/factory-contract';
 import {
   BOARD_PHASES_SORTS,
+  FACTORY_TOOL_GROUPS,
   boardPhasesResponseSchema,
   cardSchema,
   cardStampSchema,
@@ -596,6 +599,14 @@ export const modelPackSetSchema = z
     const problem = modelPackSetProblem(set);
     if (problem) ctx.addIssue({ code: 'custom', message: problem });
   });
+
+/** The caller's own model defaults: their default model, and the model packs they route on. */
+const personalModelDefaultsResponseSchema = z.object({
+  modelId: z.string().nullable(),
+  thinkingLevel: z.enum(THINKING_LEVELS).nullable(),
+  modelPacks: modelPacksSchema,
+  defaultModelPackId: defaultModelPackIdSchema,
+}) satisfies z.ZodType<PersonalModelDefaultsResponse>;
 
 const projectSchema = entitySchema;
 const projectResponseSchema = z.object({ project: projectSchema });
@@ -1354,6 +1365,25 @@ export const skillCreateBodySchema = z
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 
+const toolCatalogResponseSchema = z.object({
+  tools: z.array(
+    z.object({
+      id: z.string(),
+      label: z.string(),
+      description: z.string().nullable(),
+      group: z.enum(FACTORY_TOOL_GROUPS),
+      integrationId: z.string().optional(),
+      integrationName: z.string().optional(),
+    }),
+  ),
+  problem: z.string().optional(),
+});
+
+// The schema and the shared type must describe the same catalog: a field added to either fails to compile.
+type SameType<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+const toolCatalogSchemaMatchesType: SameType<z.infer<typeof toolCatalogResponseSchema>, FactoryToolCatalog> = true;
+void toolCatalogSchemaMatchesType;
+
 export const FACTORY_ROUTE_CONTRACTS = {
   projectList: {
     method: 'GET',
@@ -1882,6 +1912,33 @@ export const FACTORY_ROUTE_CONTRACTS = {
       "Revert a project's edited Factory skill to its original SKILL.md, or delete a skill the project created",
     pathSchema: skillPathSchema,
     responseSchema: skillRevertResponseSchema,
+  },
+  toolCatalog: {
+    method: 'GET',
+    path: '/web/factory/tools',
+    description:
+      'List every tool Factory sessions get, with the ids board phases use to grant them, and why any are missing',
+    responseSchema: toolCatalogResponseSchema,
+  },
+  defaultModelGet: {
+    method: 'GET',
+    path: '/web/config/default-model',
+    description: 'Get your own default model and model packs, which your new sessions start on',
+    responseSchema: personalModelDefaultsResponseSchema,
+  },
+  defaultModelUpdate: {
+    method: 'PUT',
+    path: '/web/config/default-model',
+    description: 'Set the model your own new sessions start on',
+    bodySchema: z.object({ modelId: modelIdSchema }),
+    responseSchema: z.object({ ok: z.literal(true), modelId: z.string() }),
+  },
+  modelPacksUpdate: {
+    method: 'PUT',
+    path: '/web/config/model-packs',
+    description: 'Replace your own model packs and pick which one your new sessions start on',
+    bodySchema: modelPackSetSchema,
+    responseSchema: personalModelDefaultsResponseSchema,
   },
 } as const satisfies Record<string, FactoryRouteContract>;
 

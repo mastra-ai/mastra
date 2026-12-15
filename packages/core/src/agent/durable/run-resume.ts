@@ -704,8 +704,18 @@ export async function resumeDurableRun<OUTPUT>(
   await threadRegistration;
 
   // Route the explicit cleanup through the shared performCleanup() so it and
-  // the auto-cleanup timer release the same resources.
-  const cleanup = performCleanup;
+  // the auto-cleanup timer release the same resources. As in stream(), a
+  // cleanup() that arrives while the resumed run is still going waits for it
+  // to settle: releasing the reader first drops the FINISH, so onFinish and
+  // title generation are skipped and the registry entry is left behind.
+  const cleanup = () => {
+    if (runCleanup.done || output.status !== 'running') return performCleanup();
+    void Promise.race([workflowExecution, executionFence.whenSettled])
+      .then(() => host.streamBus().forRun(agent.__usesSharedRunLog()).pubsub.flush())
+      .then(() => waitForEventDelivery())
+      .catch(() => {})
+      .finally(performCleanup);
+  };
 
   const abort = async (reason?: unknown) => {
     if (!abortController.signal.aborted) {

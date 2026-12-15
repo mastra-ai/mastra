@@ -2,7 +2,6 @@ import {
   EMPTY_MODEL_PACK_SET,
   FACTORY_MODEL_SELECTION_SETTING,
   followedModelRoute,
-  modelIdSchema,
   modelSelectionRequestSchema,
   parseStoredModelSelection,
   resolveModelSelection,
@@ -22,6 +21,9 @@ import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
 import { z } from 'zod';
 
+import { operationRoute } from '../api/http.js';
+import { defineOperation, json, OperationError } from '../api/operation.js';
+import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
 import { resolveRoutedModelDefaults } from '../session/routed-model-defaults.js';
 import type { RoutedModelDefaults } from '../session/routed-model-defaults.js';
 import type { ModelDefaultRecord, ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
@@ -31,7 +33,7 @@ import type {
   PersonalModelDefaultsResponse,
   SessionModelContextResolver,
 } from './config.js';
-import { modelPackSetSchema } from './contracts.js';
+import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import { tenantOrgId } from './provider-credentials.js';
 import type { RouteAuth } from './route.js';
 
@@ -59,39 +61,28 @@ const sessionModelBodySchema = sessionAddressFieldsSchema
 
 export type SessionAddress = z.output<typeof sessionAddressSchema>;
 
-async function resolveModelDefaultsContext({
-  c,
-  auth,
-  modelDefaults,
-}: {
-  c: Context;
-  auth: RouteAuth;
-  modelDefaults?: ModelDefaultsStorage;
-}): Promise<ModelDefaultsContext | { response: Response }> {
-  await auth.ensureUser(c);
-  const tenant = auth.tenant(c);
-  if (!tenant && auth.enabled()) return { response: c.json({ error: 'unauthorized' }, 401) };
-  if (modelDefaults) {
-    try {
-      await modelDefaults.ensureReady();
-      return tenant
-        ? { storage: modelDefaults, orgId: tenantOrgId(tenant), userId: tenant.userId }
-        : { storage: modelDefaults, orgId: 'local', userId: 'local' };
-    } catch {
-      return { response: modelDefaultsUnavailable(c) };
-    }
-  }
-  return { response: modelDefaultsUnavailable(c) };
-}
+const modelDefaultsUnavailable = () =>
+  new OperationError(503, {
+    error: 'model_defaults_unavailable',
+    message: 'Default model storage is unavailable — the app database is not configured or failed to start.',
+  });
 
-function modelDefaultsUnavailable(c: Context): Response {
-  return c.json(
-    {
-      error: 'model_defaults_unavailable',
-      message: 'Default model storage is unavailable — the app database is not configured or failed to start.',
-    },
-    503,
-  );
+/** Whose model defaults a request reads and writes: the signed-in caller's, or the one local user's without sign-in. */
+async function resolveModelDefaultsContext(
+  ctx: OperationContext,
+  modelDefaults: ModelDefaultsStorage | undefined,
+): Promise<ModelDefaultsContext> {
+  const { tenant } = ctx;
+  if (!tenant && ctx.authEnabled) throw new OperationError(401, { error: 'unauthorized' });
+  if (!modelDefaults) throw modelDefaultsUnavailable();
+  try {
+    await modelDefaults.ensureReady();
+  } catch {
+    throw modelDefaultsUnavailable();
+  }
+  return tenant
+    ? { storage: modelDefaults, orgId: tenantOrgId(tenant), userId: tenant.userId }
+    : { storage: modelDefaults, orgId: 'local', userId: 'local' };
 }
 
 export interface SessionModelTarget {
@@ -205,55 +196,59 @@ export function modelDefaultsRoutes({
   auth: RouteAuth;
   modelDefaults?: ModelDefaultsStorage;
 }): ApiRoute[] {
-  const defaultsContext = (c: Context) => resolveModelDefaultsContext({ c, auth, modelDefaults });
+  return modelDefaultsOperations(modelDefaults).map(operation => operationRoute(operation, { auth }));
+}
+
+function modelDefaultsOperations(modelDefaults: ModelDefaultsStorage | undefined): FactoryOperation[] {
+  const failed = (error: unknown) => json({ error: error instanceof Error ? error.message : String(error) }, 500);
+  const body = async (input: OperationInput) => {
+    try {
+      return await input.json();
+    } catch {
+      throw new OperationError(400, { error: 'Invalid JSON body' });
+    }
+  };
 
   return [
-    registerApiRoute('/web/config/default-model', {
-      method: 'GET',
-      requiresAuth: false,
-      handler: async c => {
-        const context = await defaultsContext(c);
-        if ('response' in context) return context.response;
+    defineOperation('defaultModelGet', {
+      access: 'read',
+      effect: 'read',
+      handle: async (_input, ctx) => {
+        const context = await resolveModelDefaultsContext(ctx, modelDefaults);
         try {
           const record = await context.storage.get({ orgId: context.orgId, userId: context.userId });
-          return c.json(personalModelDefaults(record));
+          return json(personalModelDefaults(record));
         } catch (error) {
-          return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+          return failed(error);
         }
       },
     }),
 
-    registerApiRoute('/web/config/default-model', {
-      method: 'PUT',
-      requiresAuth: false,
-      handler: async c => {
-        const context = await defaultsContext(c);
-        if ('response' in context) return context.response;
-        const json = await readJsonBody(c);
-        if ('response' in json) return json.response;
-        const parsed = z.object({ modelId: modelIdSchema }).safeParse(json.body);
-        if (!parsed.success) return c.json({ error: 'Invalid modelId' }, 400);
+    defineOperation('defaultModelUpdate', {
+      access: 'write',
+      effect: 'destructive',
+      handle: async (input, ctx) => {
+        const context = await resolveModelDefaultsContext(ctx, modelDefaults);
+        const parsed = FACTORY_ROUTE_CONTRACTS.defaultModelUpdate.bodySchema.safeParse(await body(input));
+        if (!parsed.success) return json({ error: 'Invalid modelId' }, 400);
         const { modelId } = parsed.data;
         try {
           await context.storage.set({ orgId: context.orgId, userId: context.userId, modelId });
-          return c.json({ ok: true, modelId });
+          return json({ ok: true, modelId });
         } catch (error) {
-          return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+          return failed(error);
         }
       },
     }),
 
-    registerApiRoute('/web/config/model-packs', {
-      method: 'PUT',
-      requiresAuth: false,
-      handler: async c => {
-        const context = await defaultsContext(c);
-        if ('response' in context) return context.response;
-        const json = await readJsonBody(c);
-        if ('response' in json) return json.response;
-        const parsed = modelPackSetSchema.safeParse(json.body);
+    defineOperation('modelPacksUpdate', {
+      access: 'write',
+      effect: 'destructive',
+      handle: async (input, ctx) => {
+        const context = await resolveModelDefaultsContext(ctx, modelDefaults);
+        const parsed = FACTORY_ROUTE_CONTRACTS.modelPacksUpdate.bodySchema.safeParse(await body(input));
         if (!parsed.success) {
-          return c.json({ error: 'invalid_model_packs', message: parsed.error.issues[0]?.message }, 400);
+          return json({ error: 'invalid_model_packs', message: parsed.error.issues[0]?.message }, 400);
         }
         try {
           const record = await context.storage.setModelPacks({
@@ -261,9 +256,9 @@ export function modelDefaultsRoutes({
             userId: context.userId,
             ...parsed.data,
           });
-          return c.json(personalModelDefaults(record));
+          return json(personalModelDefaults(record));
         } catch (error) {
-          return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+          return failed(error);
         }
       },
     }),

@@ -7,9 +7,9 @@
 //     [--force-packages <pkg1,pkg2,...>]
 //
 // Modes:
-//   playground  Versions only @mastra/playground-ui, @mastra/observability,
-//               @mastra/mcp-apps-components, and their non-private production
-//               workspace dependencies to a shared 0.0.0-<tag>-<timestamp>.
+//   playground  Versions only @mastra/playground-ui, @mastra/observability, and
+//               their non-private production workspace dependencies to a shared
+//               0.0.0-<tag>-<timestamp>.
 //               (Global Changesets versioning would also bump unrelated fixed
 //               groups and dependents.)
 //   full        Pins workspace dependencies to workspace:* across tracked
@@ -26,7 +26,7 @@ import { validateSnapshotTag } from './resolve-snapshot-tag.mjs';
 
 const DEP_SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
 
-export const PLAYGROUND_PACKAGES = ['@mastra/playground-ui', '@mastra/observability', '@mastra/mcp-apps-components'];
+export const PLAYGROUND_PACKAGES = ['@mastra/playground-ui', '@mastra/observability'];
 
 export const DEFAULT_FORCED_PACKAGES = ['@mastra/observability', '@mastra/auth-studio', '@mastra/core'];
 

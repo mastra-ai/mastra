@@ -34,6 +34,7 @@ export const threadQueryCapabilities: GetObservabilityCapabilitiesResponse = {
     spanQuery: true,
     spanQueryContextFields: true,
     feedback: true,
+    traceScores: true,
   },
 };
 
