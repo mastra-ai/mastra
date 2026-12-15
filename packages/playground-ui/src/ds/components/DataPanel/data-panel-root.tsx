@@ -75,6 +75,16 @@ const SIZE_PERCENT = { half: '50%', wide: '80%', full: '100%' } as const;
 // Each extra depth level trims a stacked non-`md` panel so the parent peeks out beneath it.
 const DEPTH_PEEK_REM = 1.5;
 
+/** The popup's width class, for a `size` (a host's own `width` replaces it). */
+function popupWidthClass(
+  size: NonNullable<DataPanelDrawerProps['size']>,
+  depth: NonNullable<DataPanelDrawerProps['depth']>,
+  width: string | undefined,
+) {
+  if (width) return undefined;
+  return size === 'md' ? DEPTH_WIDTH[depth] : SIZE_WIDTH[size];
+}
+
 /** The popup's inline width: the host's own, or a stacked non-`md` size trimmed so its parent peeks out. */
 function popupWidth(
   size: NonNullable<DataPanelDrawerProps['size']>,
@@ -149,10 +159,11 @@ function DataPanelDrawer({
             <DrawerPrimitive.Popup
               data-slot="data-panel-popup"
               data-depth={depth}
-              data-size={size}
+              // A host's own `width` replaces the size.
+              data-size={width ? undefined : size}
               className={cn(
                 'drawer-popup fixed inset-y-0 right-0 z-50 flex max-w-full p-4 outline-none',
-                size === 'md' ? DEPTH_WIDTH[depth] : SIZE_WIDTH[size],
+                popupWidthClass(size, depth, width),
               )}
               style={{ width: popupWidth(size, depth, width) }}
             >
