@@ -424,18 +424,14 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     return { pins, total };
   }
 
-  /**
-   * The scope declarations the instance supplies, such as the ones its importers write to, with their
-   * access rules. A service that doesn't have the operation yet answers 404 "Knowledge operation not
-   * found" and supplies none. Any other failure, including another 404 (a missing instance, a wrong
-   * URL), and anything but a declaration record is a broken response, not "none".
-   */
+  /** The links in and out of a set of items. Refused as unsupported by a service without it. */
   override listItemLinkWindow(
     input: Parameters<KnowledgeStorage['listItemLinkWindow']>[0],
   ): ReturnType<KnowledgeStorage['listItemLinkWindow']> {
     return this.#itemLinks('listItemLinkWindow', input) as ReturnType<KnowledgeStorage['listItemLinkWindow']>;
   }
 
+  /** The items that link to a page. Refused as unsupported by a service without it. */
   override listItemLinksTo(
     input: Parameters<KnowledgeStorage['listItemLinksTo']>[0],
   ): ReturnType<KnowledgeStorage['listItemLinksTo']> {
@@ -475,6 +471,12 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     return super.getSchemas();
   }
 
+  /**
+   * The scope declarations the instance supplies, such as the ones its importers write to, with their
+   * access rules. A service that doesn't have the operation yet answers 404 "Knowledge operation not
+   * found" and supplies none. Any other failure, including another 404 (a missing instance, a wrong
+   * URL), and anything but a declaration record is a broken response, not "none".
+   */
   override async getScopeDeclarations(): Promise<KnowledgeScopeDeclarations> {
     let result: unknown;
     try {
