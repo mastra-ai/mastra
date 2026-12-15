@@ -352,6 +352,25 @@ describe('Command', () => {
     expect(screen.getByRole('option', { selected: true }).textContent).toBe('second');
   });
 
+  it('scrolls the row the arrow keys moved to into view, not the one they left', () => {
+    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
+    render(
+      <Command>
+        <CommandInput placeholder="Search commands" />
+        <CommandList>
+          <CommandItem value="first">first</CommandItem>
+          <CommandItem value="second">second</CommandItem>
+          <CommandItem value="third">third</CommandItem>
+        </CommandList>
+      </Command>,
+    );
+
+    fireEvent.keyDown(screen.getByPlaceholderText('Search commands'), { key: 'ArrowDown', code: 'ArrowDown' });
+
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(screen.getByRole('option', { name: 'second' }));
+    scrollIntoView.mockRestore();
+  });
+
   it('keeps rows mounted while a search runs and remounts them only when it clears', async () => {
     const mounts: string[] = [];
     function Row({ name }: { name: string }) {
