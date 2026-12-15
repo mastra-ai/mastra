@@ -65,13 +65,27 @@ export class InMemoryVaultStore implements VaultStore {
     return true;
   }
 
-  async findGrant({ orgId, owners, host }: { orgId: string; owners: VaultSubject[]; host: string }) {
+  async findGrant({
+    orgId,
+    owners,
+    host,
+    projectId,
+    environmentId,
+  }: {
+    projectId?: string;
+    environmentId?: string;
+    orgId: string;
+    owners: VaultSubject[];
+    host: string;
+  }) {
     for (const owner of owners) {
       const hit = this.#grants.find(
         ({ grant }) =>
           !grant.revokedAt &&
           grant.orgId === orgId &&
           sameSubject(grant.owner, owner) &&
+          grant.projectId === projectId &&
+          grant.environmentId === environmentId &&
           grant.hosts.some(p => hostMatches(p, host)),
       );
       if (hit) return { grant: structuredClone(hit.grant), secret: hit.secret } satisfies VaultGrantMatch;

@@ -9,7 +9,7 @@ export interface StorageVaultGrant {
   ownerId: string;
   label: string;
   hosts: string[];
-  credential: VaultCredential;
+  credential: VaultCredential & { scope?: { projectId?: string; environmentId?: string } };
   secretCiphertext?: string;
   createdAt: Date;
   revokedAt?: Date;

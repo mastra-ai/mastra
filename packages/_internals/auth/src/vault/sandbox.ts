@@ -4,6 +4,8 @@ import type { Vault } from './vault';
 
 export interface VaultSandboxOptions {
   sandboxId: string;
+  passThroughHosts?: string[];
+  env?: Record<string, string>;
   projectId?: string;
   environmentId?: string;
   orgId: string;
@@ -36,7 +38,10 @@ export interface VaultSandboxConfig {
 
 export type VaultBindingOptions = Omit<VaultSandboxOptions, 'sandboxId' | 'delivery'> &
   (
-    | { target: { type: 'server'; id: string }; delivery?: { type: 'local' | 'remote' } }
+    | {
+        target: { type: 'server'; id: string };
+        delivery?: { type: 'local' | 'remote' } | { type: 'identity'; subject: string };
+      }
     | { target: { type: 'sandbox'; id: string }; delivery: VaultSandboxOptions['delivery'] }
   );
 
@@ -46,7 +51,7 @@ export interface VaultBinding {
   readonly refreshAtMs: number;
   readonly egress?: { allow: string[]; injectHeaders: Record<string, Record<string, string>> };
   grants: {
-    add(input: Omit<NewVaultGrant, 'orgId' | 'owner'>): Promise<VaultGrant>;
+    add(input: Omit<NewVaultGrant, 'orgId' | 'owner' | 'projectId' | 'environmentId'>): Promise<VaultGrant>;
     list(): Promise<VaultGrant[]>;
     revoke(input: { grantId: string }): Promise<boolean>;
     refresh(input: { grantId: string }): Promise<void>;
@@ -62,6 +67,8 @@ export async function bind(
   vault: Vault,
   {
     target,
+    passThroughHosts = [],
+    env = {},
     projectId,
     environmentId,
     orgId,
@@ -75,8 +82,17 @@ export async function bind(
 ): Promise<VaultBinding> {
   if (!orgId || !target.id || !(userId || agentId))
     throw new Error('Vault requires a target, organization and user or agent');
+  if (projectId === '' || environmentId === '') throw new Error('Empty Vault scope');
+  const subject = delivery.type === 'identity' ? delivery.subject : undefined;
+  if (delivery.type === 'identity' && (!subject || !agentId || userId || target.type !== 'server'))
+    throw new Error('Expected autonomous server identity');
   const url = new URL(proxyUrl);
   const host = url.hostname;
+  const allow = [host, ...new Set(passThroughHosts)];
+  for (const name of passThroughHosts) {
+    if (name === host || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(name) || new URL(`https://${name}`).hostname !== name)
+      throw new Error('Invalid pass-through host');
+  }
   const loopback = /^(localhost\.?|.*\.localhost\.?|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])$/i.test(host);
   if (
     url.username ||
@@ -88,6 +104,13 @@ export async function bind(
   )
     throw new Error('Remote bindings require a reachable HTTPS Vault proxy URL, not localhost');
   const proxy = url.href.replace(/\/$/, '');
+  const template = Object.fromEntries(
+    Object.entries(env).map(([key, value]) => {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || key.startsWith('MASTRA_VAULT_'))
+        throw new Error('Invalid Vault environment variable');
+      return [key, value.replaceAll('{{proxyUrl}}', () => proxy).replaceAll('{{proxyHost}}', () => url.host)];
+    }),
+  );
   let closed = false;
   let current: { sessionId: string; remove?: () => Promise<void> } | undefined;
   const owner = { kind: target.type, id: bindingId ?? crypto.randomUUID() } as const;
@@ -107,6 +130,8 @@ export async function bind(
     targetId: target.id,
     proxy,
     delivery: delivery.type,
+    subject,
+    passThroughHosts: allow.slice(1).sort(),
   });
   function encode(sessionId: string | null, reason?: string) {
     return JSON.stringify({ identity, sessionId, reason });
@@ -124,7 +149,7 @@ export async function bind(
     return record;
   }
   const targetMetadata = { [`${target.type}Id`]: target.id };
-  const scope = { orgId, owner };
+  const scope = { orgId, owner, projectId, environmentId };
   let queue = Promise.resolve();
   function run<T>(operation: () => Promise<T>) {
     const result = queue.then(async () => {
@@ -166,25 +191,29 @@ export async function bind(
           vaultBindingId: owner.id,
           vaultTarget: owner.kind,
           ...targetMetadata,
-          vaultExpiresAt: String(expires),
+          ...(subject ? { vaultAgentSubject: subject } : { vaultExpiresAt: String(expires) }),
         },
       });
-      const next: VaultSandboxConfig = { env: { MASTRA_VAULT_PROXY_URL: proxy }, onDestroy: revoke };
+      const next: VaultSandboxConfig = { env: { ...template, MASTRA_VAULT_PROXY_URL: proxy }, onDestroy: revoke };
       if (delivery.type === 'e2b') {
         const headers = { [header]: token };
-        egress = { allow: [host], injectHeaders: { [host]: headers } };
-        next.network = { denyOut: ['0.0.0.0/0'], allowOut: [host], rules: { [host]: [{ transform: { headers } }] } };
+        egress = { allow: [...allow], injectHeaders: { [host]: headers } };
+        next.network = {
+          denyOut: ['0.0.0.0/0'],
+          allowOut: [...allow],
+          rules: { [host]: [{ transform: { headers } }] },
+        };
       } else if (delivery.type === 'daytona') {
         const secret = await delivery.createSecret({ token, host, sessionId });
         current.remove = secret.remove;
         next.secrets = { MASTRA_VAULT_TOKEN: secret.name };
-        next.domainAllowList = host;
-      } else next.env.MASTRA_VAULT_TOKEN = token;
+        next.domainAllowList = allow.join(',');
+      } else if (!subject) next.env.MASTRA_VAULT_TOKEN = token;
       if (closed) throw new Error('Vault binding revoked');
       if (!(await write({ id, expected: previous?.raw ?? null, value: encode(sessionId) })))
         throw new Error('Vault binding changed');
       committed = true;
-      refreshAtMs = expires - 60_000;
+      refreshAtMs = subject ? Infinity : expires - 60_000;
       config = next;
       if (previous?.sessionId) await vault.endSession({ sessionId: previous.sessionId });
       await prior?.remove?.();

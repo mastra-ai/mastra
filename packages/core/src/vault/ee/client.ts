@@ -14,6 +14,23 @@ export interface VaultClient {
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
 }
 
+export function agentVaultGrant({
+  bindingId,
+  identity,
+  request,
+}: {
+  bindingId: string;
+  identity: Pick<import('../../identity/ee/index').AgentIdentity, 'getToken'>;
+  request: import('../../identity/ee/index').AgentTokenRequest;
+}) {
+  return async () => {
+    const token = await identity.getToken(request);
+    if (token.tokenType !== 'Bearer' || !(token.expiresAt.getTime() > Date.now()))
+      throw new Error('Expected active agent bearer token');
+    return `agent:${bindingId}:${token.token}`;
+  };
+}
+
 /** Fetch-only transport for an execution server outside the trusted broker. */
 export function createRemoteVaultClient({
   proxyUrl,

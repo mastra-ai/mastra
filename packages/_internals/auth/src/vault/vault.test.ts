@@ -435,3 +435,42 @@ describe('Vault', () => {
     expect(lookups).toBe(0);
   });
 });
+
+it('rechecks the agent on every server request and fences revoked bindings', async () => {
+  const vault = new Vault({
+    signer,
+    onAudit: () => {},
+    serverIdentity: {
+      audience: 'service',
+      identity: {
+        async verifyToken({ token, audience }) {
+          return {
+            provider: 'test',
+            subject: token,
+            organizationId: 'org',
+            scopes: [],
+            claims: {},
+            expiresAt: new Date(Date.now() + (audience === 'service' ? 30000 : -1)),
+          };
+        },
+      },
+    },
+  });
+  const binding = await vault.bind({
+    target: { type: 'server', id: 'app' },
+    orgId: 'org',
+    agentId: 'bot',
+    proxyUrl: 'https://proxy.test',
+    delivery: { type: 'identity', subject: 'bot-sub' },
+  });
+  expect(binding.config.env.MASTRA_VAULT_TOKEN).toBeUndefined();
+  const check = (token: string) =>
+    vault.check({
+      token: `agent:${binding.id}:${token}`,
+      request: { url: new URL('https://api.test'), method: 'GET' },
+    });
+  expect(await check('wrong')).toMatchObject({ status: 401 });
+  expect(await check('bot-sub')).toMatchObject({ status: 403 });
+  await binding.revoke();
+  expect(await check('bot-sub')).toMatchObject({ status: 401 });
+});
