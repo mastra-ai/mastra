@@ -1470,7 +1470,7 @@ The pattern uses:
     export const forecastAgent = new Agent({
       id: 'forecast-agent',
       instructions: 'Use the nested-agent-stream tool when asked about weather.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       tools: { nestedAgentTool },
     })
     ```

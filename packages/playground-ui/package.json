@@ -1,7 +1,7 @@
 {
   "name": "@mastra/playground-ui",
   "type": "module",
-  "version": "75.0.0-alpha.4",
+  "version": "75.0.0-alpha.11",
   "description": "Mastra Playground components",
   "sideEffects": [
     "**/*.css"
@@ -219,6 +219,7 @@
     "idb": "^8.0.4",
     "mdast-util-gfm": "^3.1.0",
     "mdast-util-to-markdown": "^2.2.0",
+    "micromark-util-decode-string": "2.0.1",
     "nanoid": "^5.1.16",
     "papaparse": "^5.7.0",
     "prettier": "^3.9.10",
@@ -249,6 +250,7 @@
   },
   "devDependencies": {
     "@internal/factory-contract": "workspace:*",
+    "@internal/icons": "workspace:*",
     "@internal/ai-sdk-v5": "workspace:*",
     "@internal/lint": "workspace:*",
     "@mastra/ai-sdk": "workspace:*",

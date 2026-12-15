@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { BoardStageIcon, phaseIconKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
 import { CARD_PORT, Port } from '../flow-links';
 import { passwordManagerOptOutProps } from '@/ds/primitives/password-manager-autofill';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
@@ -13,7 +13,6 @@ const FIELD = 'hover:bg-fill -mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px
  * follows the name until typed, and is fixed once added: cards and other phases refer to it.
  */
 export function NewPhaseCard({
-  boardId,
   takenKeys,
   linked,
   keyFromName,
@@ -21,7 +20,6 @@ export function NewPhaseCard({
   onAdd,
   onCancel,
 }: {
-  boardId: string;
   takenKeys: readonly string[];
   /** A phase follows, so the line runs on down to it. */
   linked: boolean;
@@ -73,7 +71,7 @@ export function NewPhaseCard({
     >
       <Port className={cn(CARD_PORT, '-top-1.25')} />
       <div className="flex min-w-0 items-center gap-2">
-        <BoardStageIcon stage={key} kind={phaseIconKind(boardId, 'resting')} decorative />
+        <PhaseIcon kind="resting" decorative />
         <input
           aria-label="New phase name"
           value={name}

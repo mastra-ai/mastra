@@ -76,6 +76,12 @@ function isRetryableModelError(error: unknown): boolean {
   if (APICallError.isInstance(error)) {
     return error.isRetryable;
   }
+  // Errors outside APICallError (e.g. AI Gateway's GatewayAuthenticationError) can still
+  // declare their retryability; only retry by default when they don't.
+  const isRetryable = (error as { isRetryable?: unknown } | null)?.isRetryable;
+  if (typeof isRetryable === 'boolean') {
+    return isRetryable;
+  }
   return true;
 }
 

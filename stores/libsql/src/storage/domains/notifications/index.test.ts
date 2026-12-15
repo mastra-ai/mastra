@@ -1,11 +1,16 @@
-import { createNotificationPaginationTests } from '@internal/storage-test-utils';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { createNotificationPaginationTests, createNotificationsTests } from '@internal/storage-test-utils';
 import type { Client } from '@libsql/client';
 import { createClient } from '@libsql/client';
 import { noopLogger } from '@mastra/core/logger';
 import { TABLE_NOTIFICATIONS, TABLE_SCHEMAS } from '@mastra/core/storage';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LibSQLDB } from '../../db';
+import { LibSQLStore } from '../../index';
 import { NotificationsLibSQL } from './index';
 
 const TEST_DB_URL = 'file::memory:?cache=shared';
@@ -413,6 +418,27 @@ describe('NotificationsLibSQL', () => {
   }
 });
 
+// The shared suite again on a file database, with its races split over a second store on the same
+// file. Each store has its own client and write lock, so the calls alternate between two
+// connections, and only an insert that leaves an existing row alone gives exactly one
+// `created: true`.
+describe('NotificationsLibSQL createNotificationOnce across two connections', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'libsql-notifications-'));
+  const url = `file:${join(dir, 'mastra.db')}`;
+  const storage = new LibSQLStore({ id: 'notifications-file', url });
+  const peerStorage = new LibSQLStore({ id: 'notifications-file-peer', url });
+  beforeAll(async () => {
+    await storage.init();
+    await peerStorage.init();
+  });
+  afterAll(async () => {
+    await peerStorage.close();
+    await storage.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  createNotificationsTests({ storage, peerStorage });
+});
+
 describe('NotificationsLibSQL primary key', () => {
   let client: Client;
 
@@ -487,5 +513,28 @@ describe('NotificationsLibSQL primary key', () => {
     await expect(new NotificationsLibSQL({ client }).init()).resolves.toBeUndefined();
     const count = await client.execute(`SELECT count(*) AS c FROM "${TABLE_NOTIFICATIONS}"`);
     expect(Number(count.rows[0]?.c)).toBe(2);
+  });
+
+  // The duplicates keep init from adding the unique key, so the insert-if-absent has no
+  // constraint to match and the store falls back to the base-class default.
+  it('stores a keyed notification once and warns once when the table has no unique key', async () => {
+    await createLegacyTable();
+    await insertRaw('dup', 't1');
+    await insertRaw('dup', 't1');
+    const store = new NotificationsLibSQL({ client });
+    const warn = vi.fn();
+    store.__setLogger({ warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() } as any);
+    await store.init();
+    warn.mockClear();
+    const input = { id: 'idem-1', threadId: 't2', source: 'jobs', kind: 'finished', summary: 'Export finished.' };
+
+    const first = await store.createNotificationOnce(input);
+    const second = await store.createNotificationOnce({ ...input, summary: 'Export finished again.' });
+
+    expect([first.created, second.created]).toEqual([true, false]);
+    expect(second.record.summary).toBe('Export finished.');
+    await expect(store.listNotifications({ threadId: 't2' })).resolves.toHaveLength(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('no unique key on ("threadId", "id")'));
   });
 });

@@ -1,5 +1,27 @@
 # @mastra/libsql
 
+## 1.35.0-alpha.5
+
+### Patch Changes
+
+- Fixed listing messages with more than 500 included message IDs in LibSQL. Requests that included 501 or more IDs, such as recovering many saved messages or recalling many related messages, failed with a "too many terms in compound SELECT" error. They now return all requested messages in chronological order. Fixes [#32480](https://github.com/mastra-ai/mastra/issues/32480). ([#33297](https://github.com/mastra-ai/mastra/pull/33297))
+
+- Updated dependencies [[`3e8793c`](https://github.com/mastra-ai/mastra/commit/3e8793c95ea4c9a4938732bde9247ff98cf5fddd), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c), [`134c9e8`](https://github.com/mastra-ai/mastra/commit/134c9e89c81ead194be5ed0e81c4f8c488dc3ce5), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`a5dbc7d`](https://github.com/mastra-ai/mastra/commit/a5dbc7d1068583370aa36dfabdbddf7ef93426de), [`be033b1`](https://github.com/mastra-ai/mastra/commit/be033b155fdd73daef0a7d7745a77443744af699), [`9c6d7f3`](https://github.com/mastra-ai/mastra/commit/9c6d7f33312ffe8b69a2bd42133a5b23bcb066fa), [`fe42ae2`](https://github.com/mastra-ai/mastra/commit/fe42ae285d037a9e41e5744a78fc823121ba1e7e)]:
+  - @mastra/core@1.90.0-alpha.8
+
+## 1.35.0-alpha.4
+
+### Patch Changes
+
+- Batched the latest-version reads `listResolved()` performs when it resolves each listed agent with its latest version: one query for the whole page instead of one per agent. ([#33145](https://github.com/mastra-ai/mastra/pull/33145))
+
+- The libSQL store now supports notifications sent with `idempotencyKey`: when several processes send the same key to a thread at the same moment, it stores one record and only one send handles it. Upgrade this store together with `@mastra/core` to get the guarantee. ([#33111](https://github.com/mastra-ai/mastra/pull/33111))
+
+  Some older tables have no unique key on `("threadId", "id")`, because they hold duplicate rows. On those tables, repeated keys are collapsed only when the sends don't race, a `failed` keyed notification is returned as a duplicate instead of being sent again, and the store logs a warning. To restore the guarantee, remove the duplicate rows and restart the store, which then adds the key. A store instance that found the key missing keeps using the fallback until it restarts.
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96)]:
+  - @mastra/core@1.90.0-alpha.5
+
 ## 1.35.0-alpha.3
 
 ### Minor Changes

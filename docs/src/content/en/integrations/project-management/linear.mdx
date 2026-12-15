@@ -40,7 +40,7 @@ export const linearAgent = new Agent({
   name: 'Linear agent',
   instructions:
     'You help people search, create, and update issues, and manage projects, cycles, comments, and labels in Linear.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['linear'] }),
 })
 ```

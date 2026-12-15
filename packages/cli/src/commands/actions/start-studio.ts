@@ -1,4 +1,4 @@
-import { analytics, origin } from '../..';
+import { analytics, origin } from '../../index';
 import { studio } from '../studio';
 
 interface StudioArgs {

@@ -1,5 +1,19 @@
 # @mastra/voice-xai-realtime
 
+## 0.2.22-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`155e55d`](https://github.com/mastra-ai/mastra/commit/155e55d1a2bef582030d44ba093354608583dc54)]:
+  - @mastra/schema-compat@1.4.4-alpha.1
+
+## 0.2.22-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354)]:
+  - @mastra/schema-compat@1.4.4-alpha.0
+
 ## 0.2.21
 
 ### Patch Changes

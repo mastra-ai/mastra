@@ -18,7 +18,7 @@ import { estimateModelCost } from '@mastra/observability'
 
 const estimate = estimateModelCost({
   provider: 'anthropic',
-  model: 'claude-opus-5-5',
+  model: '__AI_SDK_ANTHROPIC_MODEL_OPUS__',
   usage: { inputTokens: 1000, outputTokens: 500 },
 })
 
@@ -33,7 +33,7 @@ const result = await agent.generate('Summarize this report.')
 
 const cost = estimateModelCost({
   provider: 'anthropic',
-  model: 'claude-opus-5-5',
+  model: '__AI_SDK_ANTHROPIC_MODEL_OPUS__',
   usage: result.usage,
   providerMetadata: result.providerMetadata,
 })

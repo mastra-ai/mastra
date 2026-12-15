@@ -1,4 +1,4 @@
-import { extractTrajectoryFromTrace, listScoresResponseSchema } from '@mastra/core/evals';
+import { extractTrajectoryFromTrace, listScoresResponseSchema, scoreRowDataSchema } from '@mastra/core/evals';
 import { scoreTraces } from '@mastra/core/evals/scoreTraces';
 import {
   tracesFilterSchema,
@@ -507,6 +507,30 @@ export const LIST_SCORES_BY_SPAN_ROUTE = createRoute({
       });
     } catch (error) {
       return handleError(error, 'Error getting scores by span');
+    }
+  },
+});
+
+const getTraceScoreArgsSchema = z.object({ traceId: z.string().min(1), scoreId: z.string().min(1) });
+
+export const GET_TRACE_SCORE_ROUTE = createRoute({
+  method: 'GET',
+  path: '/observability/traces/:traceId/scores/:scoreId',
+  responseType: 'json',
+  pathParamSchema: getTraceScoreArgsSchema,
+  responseSchema: z.object({ score: scoreRowDataSchema.nullable() }),
+  summary: 'Get a trace score',
+  description: "Returns one of a trace's scores by ID, whichever of its spans it was saved on",
+  tags: ['Observability'],
+  requiresAuth: true,
+  handler: async ({ mastra, ...params }) => {
+    try {
+      const { traceId, scoreId } = pickParams(getTraceScoreArgsSchema, params);
+      const scoresStore = await getScoresStore(mastra);
+      const score = await scoresStore.getScoreById({ id: scoreId });
+      return { score: score?.traceId === traceId ? score : null };
+    } catch (error) {
+      return handleError(error, 'Error getting trace score');
     }
   },
 });

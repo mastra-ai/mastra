@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 
 import { PoolAdapter } from '../../client';
 import { connectionString as defaultConnectionString } from '../../test-utils';
-import { KnowledgePG, pgKnowledgeTransactionClient } from '.';
+import { KnowledgePG, pgKnowledgeTransactionClient } from './index';
 
 /**
  * One absolute deadline per transaction on Postgres (r347 O3 §C‴): connection, statements and lock

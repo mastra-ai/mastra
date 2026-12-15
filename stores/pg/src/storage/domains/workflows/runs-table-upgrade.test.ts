@@ -1,6 +1,6 @@
 import { createRunsTableUpgradeTests } from '@internal/storage-test-utils';
 import { afterAll, describe } from 'vitest';
-import { PostgresStore } from '../..';
+import { PostgresStore } from '../../index';
 import { TEST_CONFIG } from '../../test-utils';
 
 describe('Postgres storage v2 runs table from an earlier alpha', () => {

@@ -11,7 +11,7 @@ import type { MastraStorage } from '../../../storage';
 import { WorkflowsStorage } from '../../../storage/domains/workflows/base';
 import type { WorkflowRunHeader } from '../../../storage/domains/workflows/journal';
 import type { StepResult } from '../../types';
-import { createStep, createWorkflow } from '..';
+import { createStep, createWorkflow } from '../index';
 
 const Num = z.object({ n: z.number() });
 

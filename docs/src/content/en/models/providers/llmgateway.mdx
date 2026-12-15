@@ -406,6 +406,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 4.8
   },
   {
+    "model": "llmgateway/deepseek-v4.1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 384000,
+    "inputCost": 0.15,
+    "outputCost": 0.6
+  },
+  {
     "model": "llmgateway/deepseek-v4.1-flash-abliterated",
     "imageInput": true,
     "audioInput": false,
@@ -462,8 +474,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.8245,
-    "outputCost": 2.5705
+    "inputCost": 0.7566,
+    "outputCost": 2.2698
   },
   {
     "model": "llmgateway/ergo-1.0-abliterated",
@@ -941,7 +953,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 1000000,
+    "maxOutput": 131072,
     "inputCost": 0.37,
     "outputCost": 1.25
   },
@@ -1834,18 +1846,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.18
   },
   {
-    "model": "llmgateway/ling-3.0-flash-vl",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 131072,
-    "inputCost": 0.06,
-    "outputCost": 0.18
-  },
-  {
     "model": "llmgateway/ling-3.1-flash",
     "imageInput": false,
     "audioInput": false,
@@ -2079,7 +2079,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
-    "reasoning": false,
+    "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
     "inputCost": 0.7,
@@ -2319,7 +2319,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
-    "reasoning": false,
+    "reasoning": true,
     "contextWindow": 16384,
     "maxOutput": 16384,
     "inputCost": 0.0608,

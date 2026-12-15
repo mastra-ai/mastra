@@ -305,6 +305,19 @@ const sidebars = {
     },
     {
       type: 'category',
+      label: 'Coding agents',
+      collapsed: true,
+      items: [
+        {
+          type: 'doc',
+          id: 'coding-agents/opencode',
+          label: 'OpenCode',
+          customProps: { icon: 'https://models.dev/logos/opencode.svg', customCSS: 'dark:invert' },
+        },
+      ],
+    },
+    {
+      type: 'category',
       label: 'Sandboxes',
       collapsed: true,
       items: [
@@ -726,6 +739,15 @@ const sidebars = {
           id: 'deploy/netlify',
           label: 'Netlify',
           customProps: { icon: 'https://cdn.simpleicons.org/netlify?viewbox=auto&size=28' },
+        },
+        {
+          type: 'doc',
+          id: 'deploy/railway',
+          label: 'Railway',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/railway/black?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/railway/white?viewbox=auto&size=28',
+          },
         },
         {
           type: 'doc',

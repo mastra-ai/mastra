@@ -317,16 +317,20 @@ export class MemoryStorageCloudflare extends MemoryStorage {
     try {
       // List all threads to search for the message
       const prefix = this.#db.namespacePrefix ? `${this.#db.namespacePrefix}:` : '';
-      const threadKeys = await this.#db.listKV(TABLE_THREADS, { prefix: `${prefix}${TABLE_THREADS}` });
+      const threadKeyPrefix = `${prefix}${TABLE_THREADS}:`;
+      const threadKeys = await this.#db.listKV(TABLE_THREADS, { prefix: threadKeyPrefix });
 
       for (const { name: threadKey } of threadKeys) {
-        const threadId = threadKey.split(':').pop();
-        if (!threadId || threadId === 'messages') continue;
+        // Thread IDs may contain colons, so strip the known key prefix instead of splitting on ':'.
+        const threadId = threadKey.slice(threadKeyPrefix.length);
+        if (!threadId) continue;
 
         const messageKey = this.getMessageKey(threadId, messageId);
         const message = await this.#db.getKV(TABLE_MESSAGES, messageKey);
-        if (message) {
-          // Ensure the message has the correct threadId
+        // Colon-separated keys can overlap (thread "a" + message "b:m" vs thread "a:b" + message "m"),
+        // so only accept a record stored under exactly this message ID and, when it records one, this thread.
+        // Records written before partial updates kept their thread ID have none; the key names their thread.
+        if (message && message.id === messageId && (message.threadId === undefined || message.threadId === threadId)) {
           return { ...message, threadId };
         }
       }
@@ -367,6 +371,7 @@ export class MemoryStorageCloudflare extends MemoryStorage {
   private async updateSortedMessages(
     orderKey: string,
     newEntries: Array<{ id: string; score: number }>,
+    removeIds: string[] = [],
   ): Promise<void> {
     // Get the current promise chain or create a new one
     const currentPromise = this.updateQueue.get(orderKey) || Promise.resolve();
@@ -382,6 +387,9 @@ export class MemoryStorageCloudflare extends MemoryStorage {
         // Update or add new entries
         for (const entry of newEntries) {
           orderMap.set(entry.id, entry);
+        }
+        for (const id of removeIds) {
+          orderMap.delete(id);
         }
 
         // Convert back to array and sort
@@ -443,16 +451,11 @@ export class MemoryStorageCloudflare extends MemoryStorage {
 
       // Remove from old thread's sorted list
       const oldOrderKey = this.getThreadMessagesKey(fromThreadId);
-      const oldEntries = await this.getSortedMessages(oldOrderKey);
-      const filteredEntries = oldEntries.filter(entry => entry.id !== messageId);
-      await this.updateSortedMessages(oldOrderKey, filteredEntries);
+      await this.updateSortedMessages(oldOrderKey, [], [messageId]);
 
       // Add to new thread's sorted list
       const newOrderKey = this.getThreadMessagesKey(toThreadId);
-      const newEntries = await this.getSortedMessages(newOrderKey);
-      const newEntry = { id: messageId, score: Date.now() };
-      newEntries.push(newEntry);
-      await this.updateSortedMessages(newOrderKey, newEntries);
+      await this.updateSortedMessages(newOrderKey, [{ id: messageId, score: Date.now() }]);
 
       // Delete from old thread
       await this.#db.deleteKV(TABLE_MESSAGES, oldMessageKey);
@@ -490,6 +493,13 @@ export class MemoryStorageCloudflare extends MemoryStorage {
           };
         })
         .filter(m => !!m);
+
+      // Validate every destination thread before moving anything, so a failed save can't strand a migrated message.
+      for (const threadId of new Set(validatedMessages.map(message => message.threadId))) {
+        if (!(await this.getThreadById({ threadId: threadId! }))) {
+          throw new Error(`Thread ${threadId} not found`);
+        }
+      }
 
       // Check for existing messages and handle thread migration
       const messageMigrationTasks: Promise<void>[] = [];
@@ -1138,6 +1148,7 @@ export class MemoryStorageCloudflare extends MemoryStorage {
           ...existingMessage,
           ...otherFields,
           id,
+          threadId: messageUpdate.threadId ?? existingMessage.threadId,
         };
 
         // Handle content updates
@@ -1183,17 +1194,12 @@ export class MemoryStorageCloudflare extends MemoryStorage {
           if (existingMessage.threadId) {
             // Remove from source thread's order
             const sourceOrderKey = this.getThreadMessagesKey(existingMessage.threadId);
-            const sourceEntries = await this.getSortedMessages(sourceOrderKey);
-            const filteredEntries = sourceEntries.filter(entry => entry.id !== id);
-            await this.updateSortedMessages(sourceOrderKey, filteredEntries);
+            await this.updateSortedMessages(sourceOrderKey, [], [id]);
           }
 
           // Add to destination thread's order
           const destOrderKey = this.getThreadMessagesKey(messageUpdate.threadId);
-          const destEntries = await this.getSortedMessages(destOrderKey);
-          const newEntry = { id: id, score: Date.now() };
-          destEntries.push(newEntry);
-          await this.updateSortedMessages(destOrderKey, destEntries);
+          await this.updateSortedMessages(destOrderKey, [{ id: id, score: Date.now() }]);
         } else {
           // Save the updated message in place
           await this.#db.putKV({

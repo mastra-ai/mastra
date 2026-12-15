@@ -67,7 +67,7 @@ export const mastra = new Mastra({
 
 ### Bring your own client
 
-To control client construction yourself (TLS, credential providers, and so on), pass an unconnected `redis` client as `client`. The pubsub uses it as its writer and calls `client.duplicate()` for each subscription's blocking reader. Every connection stays distinct. The pubsub owns the client's lifecycle (it connects on first use and quits it on `close()`), so don't share it with the rest of your app.
+To control client construction yourself (TLS, credential providers, and so on), pass an unconnected `redis` client as `client`. The pubsub uses it as its writer and calls `client.duplicate()` for each blocking reader: one per fan-out topic, shared by every fan-out subscriber (one without a `group`) to that topic on the same pubsub instance, plus one per grouped subscription. A fan-out reader closes when the last fan-out subscriber to its topic unsubscribes. Every connection stays distinct. The pubsub owns the client's lifecycle (it connects on first use and quits it on `close()`), so don't share it with the rest of your app.
 
 ```typescript title="src/mastra/index.ts"
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
@@ -123,7 +123,7 @@ The client must come from `redis` 6, the version `@mastra/redis-streams` depends
     name: 'client',
     type: 'RedisClientType | RedisClusterType',
     description:
-      'A pre-configured, unconnected `redis` 6 client (standalone or cluster) used as the writer; readers are created with `client.duplicate()`. The pubsub owns its lifecycle (connects lazily, quits on `close()`). Mutually exclusive with `url`, `redisOptions`, and `cluster`.',
+      'A pre-configured, unconnected `redis` 6 client (standalone or cluster) used as the writer; readers are created with `client.duplicate()`, one per fan-out topic (shared by all fan-out subscribers to that topic on this instance) plus one per grouped subscription. The pubsub owns its lifecycle (connects lazily, quits on `close()`). Mutually exclusive with `url`, `redisOptions`, and `cluster`.',
     isOptional: true,
   },
   {
@@ -170,9 +170,17 @@ The client must come from `redis` 6, the version `@mastra/redis-streams` depends
     name: 'maxDeliveryAttempts',
     type: 'number',
     description:
-      'Maximum times an event is redelivered through `nack` before it is dropped. Pass `Infinity` to disable the cap.',
+      'Maximum times an event is delivered through `nack` redeliveries before it is dropped. Pass `Infinity` to disable the cap. Evented workflows read this cap and fail a run on its last delivery; with `Infinity` they fall back to failing it after 3 deliveries.',
     isOptional: true,
     defaultValue: '5',
+  },
+  {
+    name: 'redeliveryDelayMs',
+    type: 'number',
+    description:
+      "Base delay before an event a subscriber nacks is redelivered. The delay doubles with each delivery attempt, up to 30 seconds, so a handler that fails during a brief outage of something it depends on doesn't use up `maxDeliveryAttempts` within milliseconds. `unsubscribe()` and `close()` end a pending delay early. Events in `uncappedEventTypes` retry after 50 ms, doubling up to 1 second, instead. `0` redelivers immediately.",
+    isOptional: true,
+    defaultValue: '1000',
   },
   {
     name: 'inFlightTimeoutMs',
@@ -356,7 +364,7 @@ A `group` that nothing reads anymore, for example one left by a deployment that 
 
 ## Redelivery and reclaim
 
-When a subscriber calls `nack`, the event is republished with an incremented `deliveryAttempt` and the original is acknowledged. Once an event reaches `maxDeliveryAttempts`, it's dropped instead of redelivered. Separately, each subscription periodically reclaims events that an earlier consumer in the group read but never acknowledged, controlled by `reclaimIntervalMs` and `reclaimIdleMs`.
+When a subscriber calls `nack`, the event is republished with an incremented `deliveryAttempt` and the original is acknowledged. The republish waits for a backoff that starts at `redeliveryDelayMs` and doubles with each attempt. Once an event reaches `maxDeliveryAttempts`, it's dropped instead of redelivered. Separately, each subscription periodically reclaims events that an earlier consumer in the group read but never acknowledged, controlled by `reclaimIntervalMs` and `reclaimIdleMs`.
 
 A subscription never reclaims an event its own handler is still processing, so a slow handler isn't invoked twice for the same event. If a handler hangs, a different consumer in the group reclaims the event once it has been idle for `reclaimIdleMs`. A handler that runs longer than that calls `extend` to keep the event.
 
