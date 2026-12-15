@@ -1,6 +1,6 @@
 {
   "extends": "../../tsconfig.json",
-  "include": ["src", "scripts", "vitest.config.ts"],
+  "include": ["src", "scripts", "stories", ".storybook/*.ts", "e2e", "vitest.config.ts"],
   "compilerOptions": {
     "jsx": "react-jsx",
     "types": ["node", "vite/client"]
