@@ -90,6 +90,7 @@ import { handleError } from './error';
 import { exportPersistedEvent, persistedFeedbackEvent, persistedScoreEvent } from './observability-export';
 import { paginationArgsSchema } from './observability-list-query-schemas';
 import { withObservabilityReader } from './observability-reader';
+import type { ObservabilityReaderRules } from './observability-reader';
 import {
   isTraceQueryUnsupportedError,
   assertObservabilityDeltaSupported,
@@ -160,10 +161,12 @@ function createNewRoute<
     preserveHttpExceptions?: boolean;
     isCoreSupported?: () => boolean;
     onUnsupportedCore?: () => never;
+    /** Rules the route's handler enforces that an observability reader answering it must enforce too. */
+    reader?: ObservabilityReaderRules;
     handler: ServerRouteHandler<InferParams<TPathSchema, TQuerySchema, TBodySchema>>;
   },
 ) {
-  const { handler, preserveHttpExceptions, isCoreSupported, onUnsupportedCore, ...schemas } = config;
+  const { handler, preserveHttpExceptions, isCoreSupported, onUnsupportedCore, reader, ...schemas } = config;
   const route = createRoute({
     ...def,
     ...schemas,
@@ -190,7 +193,7 @@ function createNewRoute<
       'json'
     >,
   });
-  return withObservabilityReader(route);
+  return withObservabilityReader(route, reader);
 }
 
 // ============================================================================
@@ -326,6 +329,7 @@ function resolveTraceQueryScope(
 }
 
 export const QUERY_TRACES = createNewRoute(NEW_ROUTE_DEFS.QUERY_TRACES, {
+  reader: { organizationScopeCode: 'TRACE_QUERY_UNSUPPORTED' },
   mcp: {
     toolset: 'observability',
     name: 'query_traces',
@@ -520,6 +524,7 @@ const traceAggregateValidationError: ValidationErrorHook = error => ({
 });
 
 export const AGGREGATE_TRACES = createNewRoute(NEW_ROUTE_DEFS.AGGREGATE_TRACES, {
+  reader: { organizationScopeCode: 'TRACE_AGGREGATE_UNSUPPORTED' },
   mcp: {
     toolset: 'observability',
     name: 'aggregate_traces',
@@ -669,6 +674,7 @@ const spanAggregateValidationError: ValidationErrorHook = error => ({
 });
 
 export const AGGREGATE_SPANS = createNewRoute(NEW_ROUTE_DEFS.AGGREGATE_SPANS, {
+  reader: { organizationScopeCode: 'SPAN_AGGREGATE_UNSUPPORTED' },
   mcp: {
     toolset: 'observability',
     name: 'aggregate_spans',
@@ -809,6 +815,7 @@ const spanQueryValidationError: ValidationErrorHook = error => ({
 });
 
 export const QUERY_SPANS = createNewRoute(NEW_ROUTE_DEFS.QUERY_SPANS, {
+  reader: { organizationScopeCode: 'SPAN_QUERY_UNSUPPORTED' },
   mcp: {
     toolset: 'observability',
     name: 'query_spans',
@@ -939,6 +946,7 @@ if (QUERY_SPANS.openapi) {
 }
 
 export const GET_TRACE_QUERY_FIELDS = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QUERY_FIELDS, {
+  reader: { organizationScopeCode: 'TRACE_QUERY_DISCOVERY_UNSUPPORTED' },
   mcp: {
     toolset: 'observability',
     name: 'get_trace_query_fields',
@@ -1036,6 +1044,7 @@ export const GET_TRACE_QUERY_FIELDS = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QU
 });
 
 export const GET_TRACE_QUERY_VALUES = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QUERY_VALUES, {
+  reader: { organizationScopeCode: 'TRACE_QUERY_DISCOVERY_UNSUPPORTED' },
   mcp: {
     toolset: 'observability',
     name: 'get_trace_query_values',
@@ -1110,6 +1119,7 @@ for (const route of [GET_TRACE_QUERY_FIELDS, GET_TRACE_QUERY_VALUES]) {
 }
 
 export const QUERY_THREADS = createNewRoute(NEW_ROUTE_DEFS.QUERY_THREADS, {
+  reader: { organizationScopeCode: 'TRACE_QUERY_UNSUPPORTED' },
   mcp: {
     toolset: 'observability',
     name: 'query_threads',
@@ -1502,6 +1512,7 @@ export const LIST_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.LIST_FEEDBACK, {
 });
 
 export const CREATE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.CREATE_FEEDBACK, {
+  reader: { feedbackAuthor: true },
   bodySchema: createFeedbackBodySchema,
   responseSchema: createFeedbackResponseSchema,
   preserveHttpExceptions: true,
@@ -1554,6 +1565,7 @@ export const CREATE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.CREATE_FEEDBACK, {
 });
 
 export const REPLACE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.REPLACE_FEEDBACK, {
+  reader: { feedbackAuthor: true },
   pathParamSchema: z.object({ feedbackId: z.string() }),
   bodySchema: replaceFeedbackBodySchema,
   responseSchema: createFeedbackResponseSchema,
@@ -1654,6 +1666,7 @@ export const DELETE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.DELETE_FEEDBACK, {
 });
 
 export const UPDATE_FEEDBACK_REVIEW_STATUS = createNewRoute(NEW_ROUTE_DEFS.UPDATE_FEEDBACK_REVIEW_STATUS, {
+  reader: { resourceScoped: true },
   pathParamSchema: z.object({ feedbackId: z.string() }),
   bodySchema: z.object({ reviewStatus: feedbackReviewStatusSchema }),
   responseSchema: feedbackRecordSchema,

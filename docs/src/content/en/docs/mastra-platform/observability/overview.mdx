@@ -101,10 +101,11 @@ See [Mastra storage exporter](/docs/observability/integrations/exporters/mastra-
 
 ### View hosted data in Studio
 
-Studio reads observability from your app's `/api/observability` routes. To answer them from your project instead of local storage, pass `project.getObservabilityReader()` from `@mastra/platform` as the `reader`. You don't need `MastraStorageExporter` or an observability storage domain:
+Studio reads observability from your self-hosted app's `/api/observability` routes. To answer them from your project instead of local storage, pass `project.getObservabilityReader()` from `@mastra/platform` as the `reader`, and set `server.auth` so the routes work in a deployed app. You don't need `MastraStorageExporter` or an observability storage domain:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core/mastra'
+import { SimpleAuth } from '@mastra/core/server'
 import { MastraPlatformExporter, Observability } from '@mastra/observability'
 import { MastraProject } from '@mastra/platform'
 
@@ -120,13 +121,19 @@ export const mastra = new Mastra({
     },
     reader: project.getObservabilityReader(),
   }),
+  server: {
+    auth: new SimpleAuth({
+      tokens: { [process.env.STUDIO_TOKEN!]: { id: 'studio', name: 'Studio' } },
+    }),
+  },
 })
 ```
 
-This works under `mastra dev` and in a deployed app, on every server adapter. The reader uses the project's access token and the same host as the exporter: `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` if set, otherwise `https://observability.mastra.ai`. Studio shows a trace once the exporter sends its batch, up to five seconds after the run.
+This works under `mastra dev` and in a deployed app, on every server adapter. Any auth provider works; with `SimpleAuth`, Studio asks for the token to sign in. The reader uses the same `MASTRA_PLATFORM_ACCESS_TOKEN` API key and host as the exporter (`MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` if set, otherwise `https://observability.mastra.ai`), and always sends your project's ID. Apps deployed on Mastra Platform already show the project's observability in Studio, so they don't need a reader. Studio shows a trace once the exporter sends its batch, up to five seconds after the run.
 
 The server calls the reader only after its own auth and permission checks, so callers need `observability:read` to read and `observability:write` to add scores or feedback. Keep these in mind:
 
+- Requests scoped to a tenant with the reserved `organizationId` request-context key answer 501 on the trace, span and thread query routes, which filter by it in local storage. The project can't filter by your app's tenants.
 - Results default to the app's environment (`Mastra({ environment })`, `development` under `mastra dev`). Anyone who may read observability can still filter for any other environment in the project.
 - Scores and feedback you add or change in Studio change the project's data. Deleting traces isn't supported, and scoring traces from Studio isn't supported yet: the app answers 501.
 - Without `server.auth`, the server only uses the reader under `mastra dev`, for Studio at `localhost`. A built app without `server.auth` answers 403. `mastra dev` trusts anyone who can reach its port, so set `server.auth` when it runs on a shared network.

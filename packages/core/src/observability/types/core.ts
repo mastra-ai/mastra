@@ -337,7 +337,10 @@ export interface ObservabilityReader {
   /**
    * Answer one observability API request, or return `undefined` to let the app's own storage answer it.
    *
-   * @param request The request as the client sent it: method, headers, query and JSON body (before schema validation).
+   * @param request Rebuilt by the server from the route's validated params: the route's method and path; the caller's
+   *   query string, or for in-process calls (e.g. MCP tools) the params as the query on a GET; the validated JSON body
+   *   on other methods; the caller's headers without `authorization` and `cookie`. Not called for signed-out callers
+   *   outside `mastra dev`, or for requests scoped by `organizationId` on the routes that filter by it (they answer 501).
    * @param context.path The path below the app's `/observability` route prefix, e.g. `/traces/abc`.
    * @param context.environment The app's environment (`mastra.getEnvironment()`).
    */

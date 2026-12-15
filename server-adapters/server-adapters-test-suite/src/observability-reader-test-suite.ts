@@ -17,6 +17,7 @@ interface ReaderCall {
   url: string;
   path: string;
   environment?: string;
+  headers: Record<string, string>;
   body: string;
 }
 
@@ -30,7 +31,14 @@ function recordingReader() {
   let respond: (call: ReaderCall) => Response | undefined = call => Response.json({ from: 'reader', path: call.path });
   const reader: ObservabilityReader = {
     async handle(request, { path, environment }) {
-      const call = { method: request.method, url: request.url, path, environment, body: await request.text() };
+      const call = {
+        method: request.method,
+        url: request.url,
+        path,
+        environment,
+        headers: Object.fromEntries(request.headers),
+        body: await request.text(),
+      };
       calls.push(call);
       return respond(call);
     },
@@ -128,12 +136,15 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     it('lets a user who may read observability read it from the reader', async () => {
       const { url, calls } = await start({ auth: true });
       const response = await fetch(`${url}/api/observability/traces?page=0&perPage=3`, {
-        headers: { authorization: 'Bearer viewer' },
+        headers: { authorization: 'Bearer viewer', cookie: 'session=viewer' },
       });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ from: 'reader', path: '/traces' });
       expect(new URL(calls[0]!.url).search).toBe('?page=0&perPage=3');
       expect(calls[0]!.body).toBe('');
+      // The caller's credentials are for this app, not for wherever the reader reads from.
+      expect(calls[0]!.headers).not.toHaveProperty('authorization');
+      expect(calls[0]!.headers).not.toHaveProperty('cookie');
     });
 
     it('refuses a write from a user who may only read, without calling the reader', async () => {
@@ -157,6 +168,18 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
       expect(response.status).toBe(200);
       expect(calls).toMatchObject([{ method: 'POST', path: '/scores' }]);
       expect(JSON.parse(calls[0]!.body)).toEqual({ score: { scorerId: 'accuracy', score: 1, traceId: 't1' } });
+    });
+
+    it('records feedback as the signed-in user, like the route does', async () => {
+      const { url, calls } = await start({ auth: true });
+      const feedback = { traceId: 't1', feedbackType: 'thumbs', value: 1, feedbackUserId: 'someone-else' };
+      const response = await fetch(`${url}/api/observability/feedback`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer admin', 'content-type': 'application/json' },
+        body: JSON.stringify({ feedback }),
+      });
+      expect(response.status).toBe(200);
+      expect(JSON.parse(calls[0]!.body)).toMatchObject({ feedback: { ...feedback, feedbackUserId: 'user_admin' } });
     });
   });
 

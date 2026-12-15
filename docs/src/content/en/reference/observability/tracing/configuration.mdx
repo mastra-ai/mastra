@@ -54,7 +54,7 @@ interface ObservabilityRegistryConfig {
     name: 'reader',
     type: 'ObservabilityReader',
     description:
-      "Answers the app's observability API (`/api/observability/*`, which Studio reads) from somewhere other than the app's observability storage, such as a [Mastra Platform project](/docs/mastra-platform/observability/overview#view-hosted-data-in-studio). The server calls `reader.handle(request, { path, environment })` after its auth and permission checks; returning `undefined` leaves the request to the app's storage. Without `server.auth`, the server only uses the reader under `mastra dev`, for Studio at `localhost`; a built app without `server.auth` answers 403.",
+      "Answers the app's observability API (`/api/observability/*`, which Studio reads) from somewhere other than the app's observability storage, such as a [Mastra Platform project](/docs/mastra-platform/observability/overview#view-hosted-data-in-studio). The server calls `reader.handle(request, { path, environment })` after its auth and permission checks; returning `undefined` leaves the request to the app's storage. Requests scoped by the reserved `organizationId` request-context key answer 501 on the routes that filter by it, and the caller's `authorization` and `cookie` headers aren't passed to the reader. Without `server.auth`, the server only uses the reader under `mastra dev`, for Studio at `localhost`; a built app without `server.auth` answers 403.",
     required: false,
   },
 ]}
