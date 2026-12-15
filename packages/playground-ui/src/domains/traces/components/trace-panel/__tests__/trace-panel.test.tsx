@@ -903,6 +903,17 @@ describe('TracePanel', () => {
       expect(await screen.findByRole('status', { name: 'Loading trace metadata' })).toBeTruthy();
     });
 
+    it('holds the token and cost stats too when the host shows usage', () => {
+      const { rerender } = renderUI(<TracePanel.MetaSkeleton />);
+      const skeleton = screen.getByRole('status', { name: 'Loading trace metadata' });
+      // Entity and status, then started-at and duration.
+      expect(within(skeleton).getAllByRole('listitem')).toHaveLength(4);
+
+      rerender(<TracePanel.MetaSkeleton usage />);
+      // Plus input tokens, output tokens and cost.
+      expect(within(skeleton).getAllByRole('listitem')).toHaveLength(7);
+    });
+
     it('holds the spans', async () => {
       loading();
 
