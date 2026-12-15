@@ -1,6 +1,6 @@
-import type { Mastra } from '..';
 import type { PubSub } from '../events/pubsub';
 import type { Event, EventCallback } from '../events/types';
+import type { Mastra } from '../index';
 import type {
   BackgroundTask,
   BackgroundTaskManagerConfig,
@@ -16,6 +16,7 @@ import type {
   BackgroundTaskEvent,
   UpdateBackgroundTaskOptions,
 } from './types';
+import { BackgroundTaskWaitAbortedError } from './wait-aborted-error';
 import {
   BACKGROUND_TASK_WORKFLOW_ID,
   RUN_ATTEMPT_STEP_PATH,
@@ -942,7 +943,7 @@ export class BackgroundTaskManager {
       };
       const handleAbort = () => {
         cleanup();
-        reject(options?.abortSignal?.reason ?? new Error('Background task wait aborted'));
+        reject(options?.abortSignal?.reason ?? new BackgroundTaskWaitAbortedError());
       };
 
       if (options?.abortSignal?.aborted) {

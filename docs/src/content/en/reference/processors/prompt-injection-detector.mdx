@@ -155,7 +155,7 @@ export const agent = new Agent({
   id: 'secure-agent',
   name: 'secure-agent',
   instructions: 'You are a helpful assistant',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [
     new PromptInjectionDetector({
       model: 'openrouter/openai/gpt-oss-safeguard-20b',

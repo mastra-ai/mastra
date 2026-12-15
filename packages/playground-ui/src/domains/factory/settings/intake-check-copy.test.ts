@@ -9,7 +9,7 @@ import {
   notRoutedSummary,
   ruleCounts,
   ruleFiledLabel,
-} from '..';
+} from '../index';
 
 const boardName = (key: string) => ({ ship: 'Ship', platform: 'Platform', work: 'Work' })[key] ?? key;
 const keys = (count: number) => Array.from({ length: count }, (_, index) => `item-${index}`);

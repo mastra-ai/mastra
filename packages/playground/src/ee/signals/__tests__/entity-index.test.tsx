@@ -6,7 +6,7 @@ import { http, HttpResponse } from 'msw';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
-import SignalsOverviewPage from '..';
+import SignalsOverviewPage from '../index';
 import { populatedThemeEntitiesResponse } from './fixtures/theme-flow';
 import { server } from '@/test/msw-server';
 

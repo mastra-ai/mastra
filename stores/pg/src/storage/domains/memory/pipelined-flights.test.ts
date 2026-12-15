@@ -12,7 +12,7 @@ import { isRunFenceConflictError, setRunFenceContext, TABLE_MEMORY_RUN_FENCES } 
 import type { MemoryStorage, RunFence, RunFenceScope } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PostgresStore } from '../..';
+import { PostgresStore } from '../../index';
 import { connectionString, recordSent, roundTrips, TEST_CONFIG } from '../../test-utils';
 import type { Sent } from '../../test-utils';
 
@@ -347,22 +347,32 @@ describe.each([
       expect((await messageIdsOf(thread.id)).sort()).toEqual(messages.map(m => m.id).sort());
     });
 
-    it('updates each thread of a save across threads in the commit flight', async () => {
-      const first = await storedThread();
-      const second = await storedThread();
-
-      const { trips, error } = await tripsOf(() =>
-        memory.saveMessages({ messages: [message(first), message(second)] }),
+    it('updates every thread of a save across threads with one statement in the commit flight', async () => {
+      // Stored with an old updatedAt so the save's stamp is later on every thread.
+      const longAgo = new Date('2020-01-01T00:00:00.000Z');
+      const saved = await Promise.all(
+        [1, 2, 3].map(async () => {
+          const thread = createSampleThread({ date: longAgo });
+          await memory.saveThread({ thread });
+          return thread;
+        }),
       );
+      const savedAt = Date.now();
+
+      const { trips, error } = await tripsOf(() => memory.saveMessages({ messages: saved.map(t => message(t)) }));
 
       expect(error).toBeUndefined();
       expect(beforeBegin(sent)).toEqual([]);
       expect(trips).toEqual(
         expectedKinds([
           ['BEGIN', 'lock'],
-          ['upsert', 'update', 'update', 'COMMIT'],
+          ['upsert', 'update', 'COMMIT'],
         ]),
       );
+      for (const thread of saved) {
+        const stored = await memory.getThreadById({ threadId: thread.id });
+        expect(new Date(stored!.updatedAt).getTime()).toBeGreaterThanOrEqual(savedAt);
+      }
     });
 
     it("rejects a stale writer's fence once and saves nothing", async () => {

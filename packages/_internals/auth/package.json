@@ -70,6 +70,16 @@
         "default": "./dist/ee/capabilities.cjs"
       }
     },
+    "./identity": {
+      "import": {
+        "types": "./dist/identity/index.d.ts",
+        "default": "./dist/identity/index.js"
+      },
+      "require": {
+        "types": "./dist/identity/index.d.ts",
+        "default": "./dist/identity/index.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

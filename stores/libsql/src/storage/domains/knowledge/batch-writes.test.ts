@@ -7,7 +7,7 @@ import type { KnowledgePageWrite } from '@mastra/core/storage';
 import { createKnowledgeUlid } from '@mastra/core/storage';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { KnowledgeLibSQL } from '.';
+import { KnowledgeLibSQL } from './index';
 
 const dir = mkdtempSync(join(tmpdir(), 'knowledge-batch-writes-'));
 const client = createClient({ url: `file:${join(dir, 'knowledge.db')}` });

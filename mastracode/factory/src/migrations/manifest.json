@@ -31,6 +31,10 @@
     {
       "id": "0008_intake_routes",
       "sha256": "7ccea5dba3a0a68c846a59a92b6918664c0a2bdc28601d1b4fd9bf715e5346b9"
+    },
+    {
+      "id": "0009_work_phase_icons",
+      "sha256": "0214b3d6449b25f6c7e8c1c9fc09dc0f5e5b994e30b69090cec7cf76c686bd1e"
     }
   ]
 }

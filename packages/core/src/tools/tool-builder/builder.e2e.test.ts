@@ -1041,6 +1041,7 @@ describe('Tool Tracing Context Injection', () => {
       attributes: { success: false },
       errorInfo: {
         id: 'TOOL_RESULT_ERROR',
+        category: 'UNKNOWN',
         message: "Tool 'is-error-result-tool' returned an error result",
       },
     });
@@ -1082,7 +1083,7 @@ describe('Tool Tracing Context Injection', () => {
       outcome: 'error',
       stopReason: 'runtime_error',
       attributes: { success: false },
-      errorInfo: { id: 'TOOL_RESULT_ERROR' },
+      errorInfo: { id: 'TOOL_RESULT_ERROR', category: 'UNKNOWN' },
     });
   });
 

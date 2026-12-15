@@ -20,7 +20,7 @@ import type {
   WorkflowStateTracingContext,
   WorkflowStepResults,
 } from './types';
-import type { RestartExecutionParams, StepFlowEntry, TimeTravelExecutionParams } from '.';
+import type { RestartExecutionParams, StepFlowEntry, TimeTravelExecutionParams } from './index';
 
 /**
  * Represents an execution graph for a workflow

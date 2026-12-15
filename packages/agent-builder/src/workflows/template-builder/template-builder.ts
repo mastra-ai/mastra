@@ -15,8 +15,8 @@ import { createTool } from '@mastra/core/tools';
 import { createWorkflow, createStep } from '@mastra/core/workflows';
 import { standardSchemaToJSONSchema } from '@mastra/schema-compat/schema';
 import { z } from 'zod';
-import { AgentBuilder } from '../..';
 import { AgentBuilderDefaults } from '../../defaults';
+import { AgentBuilder } from '../../index';
 import type { TemplateUnit, UnitKind } from '../../types';
 import {
   ApplyResultSchema,

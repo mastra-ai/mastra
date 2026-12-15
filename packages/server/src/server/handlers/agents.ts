@@ -180,8 +180,7 @@ function toStoredModelList(
 ): StorageModelListEntry[] {
   return modelList.map(model => ({
     id: model.id,
-    provider: model.model.provider,
-    modelId: model.model.modelId,
+    ...getModelListEntryRef(model.model),
     enabled: model.enabled,
     maxRetries: model.maxRetries,
   }));
@@ -783,12 +782,12 @@ export interface SerializedAgentWithId extends SerializedAgent {
   id: string;
 }
 
-function getAgentModelRef(agentModel: Agent['model'], llm: Awaited<ReturnType<Agent['getLLM']>> | undefined) {
-  if (typeof agentModel === 'string') {
-    const { provider, modelId } = parseModelString(agentModel);
-    return { provider: provider ?? llm?.getProvider(), modelId };
-  }
-  const model = llm?.getModel();
+/**
+ * Custom gateways that route to several providers must stay in the reference, or
+ * `provider/modelId` re-resolves through the default gateway. Such models are reported as
+ * `provider: <gatewayId>` and `modelId: <provider>/<model>`.
+ */
+function getGatewayQualifiedModelRef(model: unknown): { provider: string; modelId: string } | undefined {
   if (
     model instanceof ModelRouterLanguageModel &&
     model.gatewayId !== 'models.dev' &&
@@ -796,7 +795,22 @@ function getAgentModelRef(agentModel: Agent['model'], llm: Awaited<ReturnType<Ag
   ) {
     return { provider: model.gatewayId, modelId: `${model.provider}/${model.modelId}` };
   }
-  return { provider: llm?.getProvider(), modelId: llm?.getModelId() };
+  return undefined;
+}
+
+function getModelListEntryRef(model: NonNullable<Awaited<ReturnType<Agent['getModelList']>>>[number]['model']): {
+  provider: string;
+  modelId: string;
+} {
+  return getGatewayQualifiedModelRef(model) ?? { provider: model.provider, modelId: model.modelId };
+}
+
+function getAgentModelRef(agentModel: Agent['model'], llm: Awaited<ReturnType<Agent['getLLM']>> | undefined) {
+  if (typeof agentModel === 'string') {
+    const { provider, modelId } = parseModelString(agentModel);
+    return { provider: provider ?? llm?.getProvider(), modelId };
+  }
+  return getGatewayQualifiedModelRef(llm?.getModel()) ?? { provider: llm?.getProvider(), modelId: llm?.getModelId() };
 }
 
 export async function getSerializedAgentTools(
@@ -1193,8 +1207,7 @@ async function formatAgentList({
   const modelList = models?.map(md => ({
     ...md,
     model: {
-      modelId: md.model.modelId,
-      provider: md.model.provider,
+      ...getModelListEntryRef(md.model),
       modelVersion: md.model.specificationVersion,
     },
   }));
@@ -1564,8 +1577,7 @@ async function formatAgent({
   const modelList = models?.map(md => ({
     ...md,
     model: {
-      modelId: md.model.modelId,
-      provider: md.model.provider,
+      ...getModelListEntryRef(md.model),
       modelVersion: md.model.specificationVersion,
     },
   }));

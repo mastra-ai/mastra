@@ -144,6 +144,12 @@ export const observabilityStorageCapabilitiesSchema = z.object({
     .describe(
       'Feedback endpoints (/observability/feedback and /observability/feedback/*). Unsupported feedback routes return 501.',
     ),
+  traceScoreById: z
+    .boolean()
+    .default(false)
+    .describe(
+      'One score of a trace by its ID (GET /observability/traces/:traceId/scores/:scoreId). Treat a missing value as unavailable.',
+    ),
 });
 
 export const editorSourceSchema = z.enum(['code', 'db']);
@@ -208,5 +214,6 @@ export const apiSchemaManifestResponseSchema = z.object({
   routes: z.array(apiSchemaManifestRouteSchema),
 });
 
+export type ApiSchemaManifestResponse = z.infer<typeof apiSchemaManifestResponseSchema>;
 export type MastraPackage = z.infer<typeof mastraPackageSchema>;
 export type SystemPackagesResponse = z.infer<typeof systemPackagesResponseSchema>;

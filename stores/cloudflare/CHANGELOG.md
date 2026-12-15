@@ -1,5 +1,11 @@
 # @mastra/cloudflare
 
+## 1.8.5-alpha.0
+
+### Patch Changes
+
+- Fixed message lookup by ID in Cloudflare KV storage returning nothing for threads whose ID contains a colon. The lookup now keeps the whole thread ID, so `listMessagesById` and the recall tool find messages in those threads. ([#33175](https://github.com/mastra-ai/mastra/pull/33175))
+
 ## 1.8.4
 
 ### Patch Changes
