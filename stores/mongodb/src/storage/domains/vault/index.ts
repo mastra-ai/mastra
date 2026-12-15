@@ -13,6 +13,7 @@ function docToSession(doc: Record<string, any>): VaultSession {
     user: doc.user ?? undefined,
     agent: doc.agent ?? undefined,
     active: doc.active,
+    inactiveReason: doc.inactiveReason ?? undefined,
     metadata: doc.metadata ?? undefined,
   };
 }
@@ -59,8 +60,13 @@ export class VaultMongoDB extends VaultStorage {
     const { id, expected, value } = input;
     const col = await this.#bindings();
     if (expected === null) {
-      await col.insertOne({ id, value });
-      return true;
+      try {
+        await col.insertOne({ id, value });
+        return true;
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 11000) return false;
+        throw error;
+      }
     }
     return (await col.updateOne({ id, value: expected }, { $set: { value } })).matchedCount === 1;
   }
