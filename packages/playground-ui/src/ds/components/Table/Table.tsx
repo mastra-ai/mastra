@@ -48,7 +48,8 @@ function InsetTable({ className, columnDividers, ...props }: Omit<TableProps, 'v
         <div className="group-data-column-dividers/table:-ml-px">
           <table
             data-slot="table"
-            className="w-full border-separate border-spacing-0 text-body-sm tabular-nums"
+            // The body is its own layer, so a raised cell (a tooltip trigger above the row link) passes under the header.
+            className="w-full border-separate border-spacing-0 text-body-sm tabular-nums [&>tbody]:isolate"
             tabIndex={0}
             {...props}
           />
@@ -71,7 +72,7 @@ export function Table({ variant = 'default', footer, ...props }: TableProps) {
   );
   if (!footer) return table;
   return (
-    <div className="flex flex-col gap-4">
+    <div className={cn('flex flex-col gap-4', variant === 'inset' && 'max-h-full min-h-0')}>
       {table}
       {footer}
     </div>

@@ -207,18 +207,21 @@ export const PageWithSectionsAndList: Story = {
     children: (
       <div className="flex flex-col gap-6">
         <Notice variant="info">Runs older than 30 days are archived.</Notice>
-        <DataList columns="1fr auto">
-          <DataList.Top>
-            <DataList.TopCell>Run</DataList.TopCell>
-            <DataList.TopCell>Status</DataList.TopCell>
-          </DataList.Top>
-          {Array.from({ length: 40 }, (_, index) => (
-            <DataList.RowStatic key={index}>
-              <DataList.NameCell>Run {index + 1}</DataList.NameCell>
-              <DataList.TextCell>Done</DataList.TextCell>
-            </DataList.RowStatic>
-          ))}
-        </DataList>
+        <div className="flex flex-col gap-4">
+          <Input placeholder="Filter runs" className="max-w-120" />
+          <DataList columns="1fr auto">
+            <DataList.Top>
+              <DataList.TopCell>Run</DataList.TopCell>
+              <DataList.TopCell>Status</DataList.TopCell>
+            </DataList.Top>
+            {Array.from({ length: 40 }, (_, index) => (
+              <DataList.RowStatic key={index}>
+                <DataList.NameCell>Run {index + 1}</DataList.NameCell>
+                <DataList.TextCell>Done</DataList.TextCell>
+              </DataList.RowStatic>
+            ))}
+          </DataList>
+        </div>
       </div>
     ),
   },
@@ -226,7 +229,7 @@ export const PageWithSectionsAndList: Story = {
     docs: {
       description: {
         story:
-          'A `DataList` that ends the page fills the rest of its height and scrolls its own rows under its header, also inside a wrapper that stacks it under other content.',
+          'A `DataList` that ends the page fills the rest of its height and scrolls its own rows under its header, also two wrappers down: the page sections (`gap-6`), then a toolbar over the list (`gap-4`).',
       },
     },
   },
