@@ -58,7 +58,7 @@ it('runs an assigned task in its own thread and brings the result back as the ta
   const events: ConversationEvent[] = [];
   room.subscribe(e => events.push(e));
 
-  const replies = await room.send({ sender: 'abhi', content: '@scout who owns the tagline?' });
+  const replies = await room.post({ sender: 'abhi', content: '@scout who owns the tagline?', wait: true });
   expect(replies.map(m => m.sender)).toEqual(['abhi', 'scout', 'writer']);
   expect(replies[2]!.content).toBe('Debug offline. Ship faster.');
 
@@ -146,7 +146,7 @@ it('does not run the assignee again in the main conversation when the creator al
     resourceId: 'team',
     agents: { scout, writer },
   });
-  const replies = await room.send({ sender: 'abhi', content: '@scout who owns the tagline?' });
+  const replies = await room.post({ sender: 'abhi', content: '@scout who owns the tagline?', wait: true });
   expect(replies.map(m => [m.sender, m.content])).toEqual([
     ['abhi', '@scout who owns the tagline?'],
     ['scout', 'Logged a task for @writer.'],
@@ -176,7 +176,7 @@ it('completes an assigned task with the final reply when the assignee never mark
     resourceId: 'team',
     agents: { scout, writer },
   });
-  const replies = await room.send({ sender: 'abhi', content: '@scout plan it' });
+  const replies = await room.post({ sender: 'abhi', content: '@scout plan it', wait: true });
   expect(replies.at(-1)).toMatchObject({ sender: 'writer', content: 'GDB, LLDB, WinDbg.' });
   expect(await room.listTasks()).toEqual([
     expect.objectContaining({ status: 'completed', result: 'GDB, LLDB, WinDbg.' }),
@@ -247,7 +247,7 @@ it("does not let a participant complete another participant's task", async () =>
     participation: { reviewer: 'observe' },
   });
 
-  const replies = await room.send({ sender: 'abhi', content: '@writer draft a tagline' });
+  const replies = await room.post({ sender: 'abhi', content: '@writer draft a tagline', wait: true });
 
   expect(replies.map(m => m.sender)).toEqual(['abhi', 'writer']);
   expect(await room.listTasks()).toMatchObject([{ createdBy: 'writer', status: 'pending' }]);

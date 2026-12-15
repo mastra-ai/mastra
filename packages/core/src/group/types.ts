@@ -48,7 +48,7 @@ export type Turn = {
   requestContext?: RequestContext;
   /** Parent span for this run. Without one, the conversation starts a root trace per post. */
   tracingContext?: TracingContext;
-  onDelta?: (handle: string, text: string, room: Conversation, replace?: boolean) => void;
+  onDelta?: (delta: { handle: string; text: string; conversation: Conversation; replace: boolean }) => void;
   onThread?: (child: Conversation) => void;
 };
 export type Action = {

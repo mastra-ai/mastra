@@ -36,7 +36,7 @@ it('traces a group post as one trace with each agent turn nested under it', asyn
     logger: false,
     observability,
     agents: {
-      writer: new Agent({ id: 'writer', name: 'Writer', instructions: 'Write', model: textModel('@scout check it') }),
+      writer: new Agent({ id: 'writer', name: 'Writer', instructions: 'Write', model: textModel('Drafted.') }),
       scout: new Agent({ id: 'scout', name: 'Scout', instructions: 'Research', model: textModel('Checked.') }),
     },
   });
@@ -46,21 +46,21 @@ it('traces a group post as one trace with each agent turn nested under it', asyn
     agents: { writer: mastra.getAgent('writer'), scout: mastra.getAgent('scout') },
   });
 
-  const [posted] = await room.send({ sender: 'abhi', content: '@writer draft it' });
+  const [posted] = await room.post({ sender: 'abhi', content: '@writer @scout draft and check it', wait: true });
 
   const ended = exporter.getByEventType(TracingEventType.SPAN_ENDED).map(event => event.exportedSpan);
-  const exchange = ended.find(span => span.type === SpanType.GENERIC && span.name === `conversation '${room.id}'`);
-  expect(exchange).toMatchObject({
+  const root = ended.find(span => span.type === SpanType.GENERIC && span.name === `conversation '${room.id}'`);
+  expect(root).toMatchObject({
     isRootSpan: true,
-    input: { sender: 'abhi', content: '@writer draft it' },
-    metadata: { conversationId: room.id, messageId: posted!.id, recipients: ['writer'] },
+    input: { sender: 'abhi', content: '@writer @scout draft and check it' },
+    metadata: { conversationId: room.id, messageId: posted!.id, recipients: ['writer', 'scout'] },
     output: [
-      { sender: 'writer', content: '@scout check it' },
+      { sender: 'writer', content: 'Drafted.' },
       { sender: 'scout', content: 'Checked.' },
     ],
   });
   const runs = ended.filter(span => span.type === SpanType.AGENT_RUN);
   expect(runs.map(span => span.entityId)).toEqual(['writer', 'scout']);
-  for (const run of runs) expect(run).toMatchObject({ traceId: exchange!.traceId, parentSpanId: exchange!.id });
+  for (const run of runs) expect(run).toMatchObject({ traceId: root!.traceId, parentSpanId: root!.id });
   expect(exporter.getIncompleteSpans()).toEqual([]);
 });

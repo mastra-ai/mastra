@@ -48,9 +48,10 @@ const group = await mastra.groups.create({
 
 const conversation = await group.createConversation({ title: 'Relay launch' })
 
-const messages = await conversation.send({
+const messages = await conversation.post({
   sender: 'abhi',
   content: 'Relay is offline-only. @writer draft a launch tagline.',
+  wait: true,
 })
 ```
 
@@ -172,10 +173,11 @@ Routing decides who answers. `stopWhen` decides when the agent turns a message t
 ```typescript
 import { maxTurns, textIncludes } from '@mastra/core/group'
 
-await room.send({
+await room.post({
   sender: 'abhi',
   content: 'Draft the launch post',
   stopWhen: [maxTurns(4), textIncludes('DONE')],
+  wait: true,
 })
 ```
 
@@ -248,16 +250,17 @@ Loading a conversation never resumes it. Call `resume()` explicitly. A turn that
 
 ## Stream replies
 
-Pass `onDelta` to receive reply text as it streams in, and `onBranch` to hear when a thread opens:
+Pass `onDelta` to receive reply text as it streams in, and `onThread` to hear when a thread opens:
 
 ```typescript
-await conversation.send({
+await conversation.post({
   sender: 'abhi',
   content: '@writer draft a launch tagline',
-  onDelta: (handle, text, room, replace) => {
-    // replace is true when text is the full reply so far
+  wait: true,
+  onDelta: ({ handle, text, replace }) => {
+    // replace is true when text is the full reply so far, not a new chunk
   },
-  onBranch: thread => console.log('thread opened', thread.id),
+  onThread: thread => console.log('thread opened', thread.id),
 })
 ```
 
@@ -347,7 +350,7 @@ const events = await conversation.subscribe()
 await conversation.post({ content: '@writer Draft the launch announcement.' })
 ```
 
-Use `conversation.send()` to wait for replies or `conversation.stream()` to stream a single run. `conversation.thread({ messageId })` returns another conversation handle.
+Pass `wait: true` to `conversation.post()` to wait for replies or `conversation.stream()` to stream a single run. `conversation.thread({ messageId })` returns another conversation handle.
 
 Studio has a **Groups** page where you can create groups, chat with agents, and open threads.
 

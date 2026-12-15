@@ -48,14 +48,14 @@ it('pauses for a human answer across a reload, then the asker and queued agents 
   const events: string[] = [];
   room.subscribe(e => e.type === 'human.requested' && events.push(`${e.handle}:${e.question}`));
 
-  await room.send({ sender: 'abhi', content: '@scout research, @writer draft after' });
+  await room.post({ sender: 'abhi', content: '@scout research, @writer draft after', wait: true });
   expect(events).toEqual(['scout:Is Relay offline-only?']);
   expect(writerModel.prompts).toHaveLength(0);
   expect((await room.interrupted())?.waiting?.handle).toBe('scout');
   expect(await room.resume()).toBeUndefined();
 
   const restored = await Conversation.load({ storage, resourceId: 'team', id: room.id, agents });
-  const replies = await restored.send({ sender: 'abhi', content: 'Yes, offline-only.' });
+  const replies = await restored.post({ sender: 'abhi', content: 'Yes, offline-only.', wait: true });
 
   expect(replies.map(m => [m.sender, m.content])).toEqual([
     ['abhi', 'Yes, offline-only.'],

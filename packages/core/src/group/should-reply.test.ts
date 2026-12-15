@@ -56,7 +56,7 @@ it('does not run an observer when the classifier says no', async () => {
     },
   });
 
-  await room.send({ sender: 'abhi', content: '@writer headline' });
+  await room.post({ sender: 'abhi', content: '@writer headline', wait: true });
 
   expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'writer']);
   expect(reviewer.doStream).not.toHaveBeenCalled();
@@ -85,7 +85,7 @@ it('runs an observer when the classifier flags a problem', async () => {
     },
   });
 
-  await room.send({ sender: 'abhi', content: 'Offline-only. @writer headline' });
+  await room.post({ sender: 'abhi', content: 'Offline-only. @writer headline', wait: true });
 
   expect(room.messages.map(m => [m.sender, m.content])).toEqual([
     ['abhi', 'Offline-only. @writer headline'],
@@ -115,7 +115,7 @@ it('maps answers from a classifier with its own questions', async () => {
     },
   });
 
-  await room.send({ sender: 'abhi', content: '@writer draft the pricing page' });
+  await room.post({ sender: 'abhi', content: '@writer draft the pricing page', wait: true });
 
   expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'writer', 'pricing']);
 });
@@ -140,7 +140,7 @@ it('emits the reply check result and keeps the run going when a check fails', as
   room.subscribe(e => void (e.type === 'participant.checked' && events.push(e)));
   const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-  await room.send({ sender: 'abhi', content: '@writer go' });
+  await room.post({ sender: 'abhi', content: '@writer go', wait: true });
 
   expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'writer']);
   expect(events.map(e => [e.handle, e.reply, e.error?.message])).toEqual([['reviewer', false, 'boom']]);
@@ -152,7 +152,7 @@ it('lets an addressed observer reply without running its reply check', async () 
   const check = vi.fn(() => false);
   const room = new Conversation({ participants: { reviewer: { agent: reviewer.agent, shouldReply: check } } });
 
-  await room.send({ sender: 'abhi', content: '@reviewer you there?' });
+  await room.post({ sender: 'abhi', content: '@reviewer you there?', wait: true });
 
   expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'reviewer']);
   expect(check).not.toHaveBeenCalled();
@@ -202,7 +202,7 @@ it('stores a reply check that references a registered classifier', async () => {
   });
 
   const room = await group.createConversation();
-  await room.send({ sender: 'abhi', content: '@writer headline' });
+  await room.post({ sender: 'abhi', content: '@writer headline', wait: true });
 
   expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'writer', 'reviewer']);
 });

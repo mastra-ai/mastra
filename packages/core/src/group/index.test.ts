@@ -7,11 +7,11 @@ import { maxTurns, Conversation } from './index';
 it('restores only the parent prefix and publishes only the selected result', async () => {
   const options = { storage: new InMemoryStore(), resourceId: 'team', agents: {} };
   const room = await Conversation.create(options);
-  const [anchor] = await room.send({ sender: 'abhi', content: 'Relay' });
-  await room.send({ sender: 'abhi', content: 'later' });
+  const [anchor] = await room.post({ sender: 'abhi', content: 'Relay', wait: true });
+  await room.post({ sender: 'abhi', content: 'later', wait: true });
   const child = await room.thread({ messageId: anchor!.id });
-  await child.send({ sender: 'saba', content: 'draft' });
-  const [result] = await child.send({ sender: 'saba', content: 'approved' });
+  await child.post({ sender: 'saba', content: 'draft', wait: true });
+  const [result] = await child.post({ sender: 'saba', content: 'approved', wait: true });
   const restored = await Conversation.load({ ...options, id: child.id });
   expect(restored.context.map(m => m.content)).toEqual(['Relay', 'draft', 'approved']);
   await room.report(restored, result!.id);
@@ -51,7 +51,7 @@ it('still answers a mention when the agent makes an invalid conversation action'
   });
   const writer = new Agent({ id: 'writer', name: 'Writer', instructions: 'Write', model });
   const room = await Conversation.create({ storage: new InMemoryStore(), resourceId: 'team', agents: { writer } });
-  const added = await room.send({ sender: 'abhi', content: '@writer headline with cloud sync' });
+  const added = await room.post({ sender: 'abhi', content: '@writer headline with cloud sync', wait: true });
   expect(added.map(m => [m.sender, m.content])).toEqual([
     ['abhi', '@writer headline with cloud sync'],
     ['writer', 'Offline-only, so no cloud sync headline.'],
@@ -104,7 +104,7 @@ it('closes an unresolved side discussion and brings its outcome back', async () 
     ...options,
     participants: { writer, reviewer: { agent: reviewer, participation: 'observe' } },
   });
-  await room.send({ sender: 'abhi', content: 'Offline-only. @writer headline' });
+  await room.post({ sender: 'abhi', content: 'Offline-only. @writer headline', wait: true });
   const parent = await Conversation.load({
     ...options,
     participants: { writer, reviewer: { agent: reviewer, participation: 'observe' } },
@@ -140,12 +140,12 @@ it('does not route mentions to removed agents after reloading a thread', async (
   });
   const options = { storage: new InMemoryStore(), resourceId: 'team', agents: { scout } };
   const room = await Conversation.create(options);
-  const [anchor] = await room.send({ sender: 'abhi', content: 'Relay' });
+  const [anchor] = await room.post({ sender: 'abhi', content: 'Relay', wait: true });
   const child = await room.thread({ messageId: anchor!.id });
   await child.remove('scout');
   const restored = await Conversation.load({ ...options, id: child.id });
   expect(restored.handles).toEqual([]);
-  expect(await restored.send({ sender: 'abhi', content: '@scout hello' })).toHaveLength(1);
+  expect(await restored.post({ sender: 'abhi', content: '@scout hello', wait: true })).toHaveLength(1);
   expect((await Conversation.load({ ...options, id: room.id })).handles).toEqual(['scout']);
 });
 
@@ -187,7 +187,7 @@ it('accepts overlapping posts, isolates replies and cancels without losing the p
   });
   const slow = await room.post({ sender: 'abhi', content: '@writer draft' });
   try {
-    const fast = await room.send({ sender: 'saba', content: '@scout check' });
+    const fast = await room.post({ sender: 'saba', content: '@scout check', wait: true });
     expect(fast.map(m => m.sender)).toEqual(['saba', 'scout']);
     expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'saba', 'scout']);
     slow.cancel();
@@ -222,9 +222,20 @@ it('answers unaddressed messages with the last agent who spoke, else the first n
     resourceId: 'team',
     agents: { writer, scout },
   });
-  expect((await room.send({ sender: 'abhi', content: 'yo' })).map(m => m.sender)).toEqual(['abhi', 'writer']);
-  await room.send({ sender: 'abhi', content: '@scout hi' });
-  expect((await room.send({ sender: 'abhi', content: 'and?' })).map(m => m.sender)).toEqual(['abhi', 'scout']);
+  expect((await room.post({ sender: 'abhi', content: 'yo', wait: true })).map(m => m.sender)).toEqual([
+    'abhi',
+    'writer',
+  ]);
+  await room.post({ sender: 'abhi', content: '@scout hi', wait: true });
+  expect((await room.post({ sender: 'abhi', content: 'and?', wait: true })).map(m => m.sender)).toEqual([
+    'abhi',
+    'scout',
+  ]);
+
+  await expect(room.post({ sender: 'writer', content: 'I approve' })).rejects.toThrow('"writer" is an agent');
+  const posted = await room.post({ sender: 'abhi', content: '@writer again' });
+  expect(posted.message.content).toBe('@writer again');
+  expect((await posted.done).map(m => m.sender)).toEqual(['abhi', 'writer']);
 });
 
 it('routes @everyone to every member and ignores @mentions in agent replies', async () => {
@@ -249,8 +260,13 @@ it('routes @everyone to every member and ignores @mentions in agent replies', as
     resourceId: 'team',
     agents: { writer, scout },
   });
-  const everyone = await room.send({ sender: 'abhi', content: '@everyone hello', stopWhen: maxTurns(2) });
+  const everyone = await room.post({ sender: 'abhi', content: '@everyone hello', stopWhen: maxTurns(2), wait: true });
   expect(everyone.map(m => m.sender)).toEqual(['abhi', 'writer', 'scout']);
-  const chain = await room.send({ sender: 'abhi', content: '@writer start telephone', stopWhen: maxTurns(8) });
+  const chain = await room.post({
+    sender: 'abhi',
+    content: '@writer start telephone',
+    stopWhen: maxTurns(8),
+    wait: true,
+  });
   expect(chain.map(m => m.sender)).toEqual(['abhi', 'writer']);
 });

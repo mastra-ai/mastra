@@ -81,14 +81,14 @@ it('lets a group router decide who answers, in threads and after reload', async 
   );
 
   const room = await group.createConversation();
-  const first = await room.send({ sender: 'abhi', content: '@scout what do competitors do?' });
+  const first = await room.post({ sender: 'abhi', content: '@scout what do competitors do?', wait: true });
   expect(first.map(m => m.sender)).toEqual(['abhi', 'lead', 'scout']);
   expect(seen).toEqual(['abhi:', 'lead:lead', 'scout:lead,scout']);
   expect(first[1]!.content).toBe('On it, scout will check competitors.');
 
   const restored = await group.getConversation(room.id);
   const thread = await restored.thread({ messageId: first[0]!.id });
-  const reply = await thread.send({ sender: 'abhi', content: 'scout, anything else?' });
+  const reply = await thread.post({ sender: 'abhi', content: 'scout, anything else?', wait: true });
   expect(reply.map(m => m.sender)).toEqual(['abhi', 'lead', 'scout']);
 });
 
@@ -98,7 +98,7 @@ it('drops unknown handles and the sender from routes', async () => {
     router: () => ['solo', 'ghost', 'solo'],
   });
   const room = await group.createConversation();
-  const messages = await room.send({ sender: 'abhi', content: 'hi' });
+  const messages = await room.post({ sender: 'abhi', content: 'hi', wait: true });
   expect(messages.map(m => m.sender)).toEqual(['abhi', 'solo']);
 });
 
@@ -109,7 +109,8 @@ it('rotates human posts through speakers with roundRobin', async () => {
   });
   const room = await group.createConversation();
   const senders = [];
-  for (let i = 0; i < 3; i++) senders.push((await room.send({ sender: 'abhi', content: 'next' }))[1]!.sender);
+  for (let i = 0; i < 3; i++)
+    senders.push((await room.post({ sender: 'abhi', content: 'next', wait: true }))[1]!.sender);
   // Agent replies don't hand off, so a's @b is ignored and c is never in the rotation.
   expect(senders).toEqual(['a', 'b', 'a']);
   expect(room.messages).toHaveLength(6);
@@ -121,15 +122,15 @@ it('runs a sequence and lets stopWhen cut it short', async () => {
     router: { type: 'sequence', order: ['draft', 'edit', 'ship'] },
   });
   const room = await group.createConversation();
-  expect((await room.send({ sender: 'abhi', content: 'go' })).map(m => m.sender)).toEqual([
+  expect((await room.post({ sender: 'abhi', content: 'go', wait: true })).map(m => m.sender)).toEqual([
     'abhi',
     'draft',
     'edit',
     'ship',
   ]);
-  const stopped = await room.send({ sender: 'abhi', content: 'again', stopWhen: textIncludes('DONE') });
+  const stopped = await room.post({ sender: 'abhi', content: 'again', stopWhen: textIncludes('DONE'), wait: true });
   expect(stopped.map(m => m.sender)).toEqual(['abhi', 'draft', 'edit']);
-  const one = await room.send({ sender: 'abhi', content: 'once', stopWhen: maxTurns(1) });
+  const one = await room.post({ sender: 'abhi', content: 'once', stopWhen: maxTurns(1), wait: true });
   expect(one.map(m => m.sender)).toEqual(['abhi', 'draft']);
 });
 
@@ -151,8 +152,8 @@ it('stores router specs with dynamic groups', async () => {
   const group = await manager.get(created.id, { resourceId: 'team' });
   expect(group.routerSpec).toEqual({ type: 'roundRobin' });
   const room = await group.createConversation();
-  await room.send({ sender: 'abhi', content: '@b first' });
-  const second = await room.send({ sender: 'abhi', content: '@b second' });
+  await room.post({ sender: 'abhi', content: '@b first', wait: true });
+  const second = await room.post({ sender: 'abhi', content: '@b second', wait: true });
   // roundRobin ignores mentions: the first post went to a, the second to b.
   expect(room.messages.filter(m => m.role === 'agent').map(m => m.sender)).toEqual(['a', 'b']);
   expect(second[1]!.sender).toBe('b');
@@ -194,8 +195,11 @@ it('treats @handles in agent replies as references and records tool handoffs', a
   room.subscribe(e => {
     if (e.type === 'handoff') events.push(e);
   });
-  expect((await room.send({ sender: 'abhi', content: '@lead wrap up' })).map(m => m.sender)).toEqual(['abhi', 'lead']);
-  expect((await room.send({ sender: 'abhi', content: '@writer go' })).map(m => m.sender)).toEqual([
+  expect((await room.post({ sender: 'abhi', content: '@lead wrap up', wait: true })).map(m => m.sender)).toEqual([
+    'abhi',
+    'lead',
+  ]);
+  expect((await room.post({ sender: 'abhi', content: '@writer go', wait: true })).map(m => m.sender)).toEqual([
     'abhi',
     'writer',
     'scout',

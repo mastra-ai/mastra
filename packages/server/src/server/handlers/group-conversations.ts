@@ -135,11 +135,12 @@ export const SEND_GROUP_MESSAGE_ROUTE = createRoute({
   handler: async ctx => {
     const room = await load(ctx);
     if (room.resolved) throw new HTTPException(409, { message: 'Conversation resolved' });
-    await room.send({
+    await room.post({
       sender: 'You',
       content: ctx.content,
       signal: ctx.abortSignal,
       requestContext: ctx.requestContext,
+      wait: true,
     });
     return snapshot(room);
   },
@@ -305,14 +306,15 @@ export const STREAM_GROUP_MESSAGE_ROUTE = createRoute({
     return new ReadableStream({
       async start(controller) {
         try {
-          await room.send({
+          await room.post({
             sender: 'You',
             content: ctx.content,
             signal: ctx.abortSignal,
             requestContext: ctx.requestContext,
-            onDelta: (sender, text, target, replace) =>
-              controller.enqueue({ type: 'delta', conversationId: target.id, sender, text, replace: !!replace }),
+            onDelta: ({ handle, text, conversation, replace }) =>
+              controller.enqueue({ type: 'delta', conversationId: conversation.id, sender: handle, text, replace }),
             onThread: child => controller.enqueue({ type: 'thread', conversation: snapshot(child) }),
+            wait: true,
           });
           controller.enqueue({ type: 'done', conversation: snapshot(room) });
         } catch (error) {

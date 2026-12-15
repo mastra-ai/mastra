@@ -57,18 +57,23 @@ export class GroupConversation extends BaseResource {
     return new GroupConversation(this.options, this.groupId, room.id);
   }
 
-  public send(
-    body: Body<'POST /groups/:groupId/conversations/:conversationId/messages'>,
-    signal?: AbortSignal,
-  ): Promise<RouteResponse<'POST /groups/:groupId/conversations/:conversationId/messages'>> {
-    return this.request(`${this.path}/messages`, { method: 'POST', body, signal });
-  }
-
+  /**
+   * Posts a message. Resolves once it is stored and replies arrive on `subscribe()`;
+   * pass `wait: true` to resolve with the replies instead.
+   */
   public post(
-    body: Body<'POST /groups/:groupId/conversations/:conversationId/posts'>,
+    body: Body<'POST /groups/:groupId/conversations/:conversationId/messages'> & { wait: true },
     signal?: AbortSignal,
-  ): Promise<RouteResponse<'POST /groups/:groupId/conversations/:conversationId/posts'>> {
-    return this.request(`${this.path}/posts`, { method: 'POST', body, signal });
+  ): Promise<RouteResponse<'POST /groups/:groupId/conversations/:conversationId/messages'>>;
+  public post(
+    body: Body<'POST /groups/:groupId/conversations/:conversationId/posts'> & { wait?: false },
+    signal?: AbortSignal,
+  ): Promise<RouteResponse<'POST /groups/:groupId/conversations/:conversationId/posts'>>;
+  public post(
+    { wait, ...body }: Body<'POST /groups/:groupId/conversations/:conversationId/posts'> & { wait?: boolean },
+    signal?: AbortSignal,
+  ) {
+    return this.request(`${this.path}/${wait ? 'messages' : 'posts'}`, { method: 'POST', body, signal });
   }
 
   /** Continues an run interrupted by a crash or failure. Replies arrive on `subscribe()`. */

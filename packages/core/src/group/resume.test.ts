@@ -51,7 +51,9 @@ it('resumes a run that failed mid-way from a freshly loaded conversation', async
       writer: writer(broken()),
     },
   });
-  await expect(room.send({ sender: 'abhi', content: '@scout research, then writer drafts' })).rejects.toThrow();
+  await expect(
+    room.post({ sender: 'abhi', content: '@scout research, then writer drafts', wait: true }),
+  ).rejects.toThrow();
 
   const pending = await room.interrupted();
   expect(pending).toMatchObject({ queue: ['writer'], turns: 1, spoke: ['scout'] });
@@ -84,7 +86,7 @@ it('clears the stored run when it finishes or is cancelled', async () => {
     resourceId: 'team',
     agents: { scout: new Agent({ id: 'scout', name: 'Scout', instructions: 'R', model: model([() => text('Hi.')]) }) },
   });
-  await room.send({ sender: 'abhi', content: '@scout hello' });
+  await room.post({ sender: 'abhi', content: '@scout hello', wait: true });
   expect(await room.interrupted()).toBeUndefined();
 
   const slow = new Agent({

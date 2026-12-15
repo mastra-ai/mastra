@@ -30,7 +30,7 @@ it('restores a group without mixing its conversations or exposing it to another 
     participants: { writer: { id: writer.id } },
   });
   const launch = await group.createConversation({ title: 'Launch' });
-  await launch.send({ sender: 'You', content: 'Private draft' });
+  await launch.post({ sender: 'You', content: 'Private draft', wait: true });
   const restored = await mastra.groups.get(group.id, scope);
   const brand = await restored.createConversation({ title: 'Brand' });
   expect(brand.handles).toEqual(['writer']);

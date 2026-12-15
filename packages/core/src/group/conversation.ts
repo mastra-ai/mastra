@@ -26,6 +26,7 @@ import type {
   Turn,
 } from './types';
 type PostOptions = { sender: string; content: string; stopWhen?: StopCondition | StopCondition[] } & Turn;
+type Posted = { message: ConversationMessage; done: Promise<ConversationMessage[]>; cancel: () => void };
 type Run = Turn & {
   messages: ConversationMessage[];
   turns: number;
@@ -540,15 +541,23 @@ export class Conversation {
     return message;
   }
 
-  async send(options: PostOptions) {
-    return (await this.post(options)).done;
+  /**
+   * Posts a human message. Resolves once storage accepts it, with `done` settling when the run finishes;
+   * pass `wait: true` to resolve with every message of the run instead. Keep the same instance for live subscriptions.
+   */
+  post(options: PostOptions & { wait: true }): Promise<ConversationMessage[]>;
+  post(options: PostOptions & { wait?: false }): Promise<Posted>;
+  async post({ wait, ...options }: PostOptions & { wait?: boolean }): Promise<Posted | ConversationMessage[]> {
+    const posted = await this.#post(options);
+    return wait ? posted.done : posted;
   }
 
-  /** Resolves after storage accepts the post. Keep the same room instance for live subscriptions. */
-  async post({ sender, content, stopWhen, ...callbacks }: PostOptions) {
+  async #post({ sender, content, stopWhen, ...callbacks }: PostOptions): Promise<Posted> {
     await this.#ready;
     if (this.#resolved) throw new Error('Conversation resolved');
     if (!sender.trim() || !content.trim()) throw new Error('Sender and content are required');
+    if (this.#agents.has(sender))
+      throw new Error(`"${sender}" is an agent in this conversation; humans post under their own name`);
     callbacks.signal?.throwIfAborted();
     const paused = (await this.interrupted())?.waiting ? await this.interrupted() : undefined;
     const message = await this.#append('human', sender, content);
@@ -804,7 +813,7 @@ export class Conversation {
                 }),
             onText: text => {
               if (requested) {
-                turn.onDelta?.(handle, text, this);
+                turn.onDelta?.({ handle, text, conversation: this, replace: false });
                 this.#events.emit({ type: 'message.delta', handle, text });
               }
             },
@@ -830,7 +839,7 @@ export class Conversation {
         }
         continue;
       }
-      if (delivered && requested) turn.onDelta?.(handle, text, this, true);
+      if (delivered && requested) turn.onDelta?.({ handle, text, conversation: this, replace: true });
       if (action?.kind === 'thread' && action.target) {
         const child = await this.thread({ messageId: latest.id, handles: [handle, action.target] });
         await this.#discuss(child, { author: handle, text, target: action.target }, turn, async last => {
@@ -838,7 +847,7 @@ export class Conversation {
         });
         continue;
       }
-      if (!requested || action) turn.onDelta?.(handle, text, this, true);
+      if (!requested || action) turn.onDelta?.({ handle, text, conversation: this, replace: true });
       const message = await this.#append('agent', handle, text, undefined, action ? undefined : taskId);
       latest = message;
       if (!owner) turn.messages.push(message);
