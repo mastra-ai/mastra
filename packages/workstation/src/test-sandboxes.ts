@@ -1,9 +1,20 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Hono } from 'hono';
+import { TRAFFIC_HEADER } from './test-ssh.js';
+import type { SshBridgeFixture } from './test-ssh.js';
 
 const runnerScript = fileURLToPath(new URL('./coding/test-runner.mjs', import.meta.url));
 
@@ -79,6 +90,15 @@ echo "added 1 package in 1s"
     failNextExec: undefined as number | undefined,
     /** Stops that never take: a command that kills a process group answers that it still runs. */
     failKill: false,
+    /**
+     * SSH: the bridge a lease points at, the user it names, and the file the stand-in sshd reads keys
+     * from (a lease adds the posted key, as the real route authorizes it). Unset, leases answer 501.
+     */
+    ssh: undefined as
+      | { bridge: SshBridgeFixture; user: string; authorizedKeys?: string; expiresInMs?: number }
+      | undefined,
+    /** Every lease asked for, with the key it carried. */
+    sshLeases: [] as { sandboxId: string; publicKey: string }[],
   };
 
   const sandbox = (id: string) => sandboxes.get(id);
@@ -102,6 +122,34 @@ echo "added 1 package in 1s"
     if (!record) return c.json({ error: 'Sandbox not found' }, 404);
     if (record.destroyed) return c.json({ error: 'Sandbox destroyed' }, 410);
     return c.json({ id: record.id, status: 'running', createdAt: record.createdAt, instanceUrl: null });
+  });
+
+  app.post('/v1/e2b/projects/:projectId/sandbox/:sandboxId/ssh-lease', async c => {
+    if (!authorized(c.req.header('authorization'))) return c.json({ error: 'Unauthorized' }, 401);
+    const record = sandbox(c.req.param('sandboxId'));
+    if (!record) return c.json({ error: 'Sandbox not found' }, 404);
+    if (record.destroyed) return c.json({ error: 'Sandbox destroyed' }, 410);
+    const { publicKey } = (await c.req.json()) as { publicKey?: unknown };
+    if (typeof publicKey !== 'string' || !/^ssh-ed25519 [A-Za-z0-9+/]+={0,3}( [^\r\n]*)?$/.test(publicKey))
+      return c.json(
+        { error: { type: 'invalid_request', message: 'publicKey must be one OpenSSH public key line' } },
+        400,
+      );
+    state.sshLeases.push({ sandboxId: record.id, publicKey });
+    if (!state.ssh)
+      return c.json({ error: { type: 'ssh_unsupported', message: 'SSH is not available for this sandbox' } }, 501);
+    const { bridge, user, authorizedKeys, expiresInMs } = state.ssh;
+    if (authorizedKeys && !readFileSync(authorizedKeys, 'utf8').split('\n').includes(publicKey))
+      appendFileSync(authorizedKeys, `${publicKey}\n`);
+    return c.json({
+      provider: 'e2b',
+      sandboxId: record.id,
+      providerResourceId: `e2b_${record.id}`,
+      url: bridge.url,
+      headers: { [TRAFFIC_HEADER]: bridge.mint() },
+      user,
+      expiresAt: expiresInMs === undefined ? null : new Date(Date.now() + expiresInMs).toISOString(),
+    });
   });
 
   app.post('/v1/e2b/projects/:projectId/sandbox/:sandboxId/exec', async c => {
