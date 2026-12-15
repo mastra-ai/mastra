@@ -255,7 +255,7 @@ export class Knowledge extends MastraBase {
     input: InstallKnowledgeTemplate,
     confirmedProvisioningId?: string,
   ): Promise<KnowledgeInstallation> {
-    return installKnowledgeTemplate(
+    const result = await installKnowledgeTemplate(
       {
         storage: await this.getStorage(),
         runtime: this.#runtime,
@@ -266,10 +266,12 @@ export class Knowledge extends MastraBase {
       input,
       confirmedProvisioningId,
     );
+    await this.#indexInstallation(result);
+    return result;
   }
 
   async upgradeTemplate(input: TemplateUpgrade, review?: TemplateReview) {
-    return upgradeTemplate(
+    const result = await upgradeTemplate(
       {
         storage: await this.getStorage(),
         runtime: this.#runtime,
@@ -280,6 +282,21 @@ export class Knowledge extends MastraBase {
       input,
       review,
     );
+    if ('receipt' in result) await this.#indexInstallation(result.receipt);
+    return result;
+  }
+
+  async #indexInstallation(receipt: KnowledgeInstallation) {
+    if (!this.#semantic) return;
+    // On receipt replay, refresh current content rather than restoring old vectors.
+    for (const { id } of receipt.pages) {
+      try {
+        const page = await (await this.getStorage()).getPage({ id, read: 'all' });
+        if (page && !page.deletedAt) await this.#semantic.indexPage(page);
+      } catch (error) {
+        this.logger.warn(`Knowledge template indexing failed for ${id}: ${String(error)}`);
+      }
+    }
   }
 
   async bindAction(input: BindKnowledgeAction) {

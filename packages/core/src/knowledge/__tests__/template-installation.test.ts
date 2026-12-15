@@ -7,7 +7,7 @@ import { Knowledge, KnowledgeImporter } from '../index';
 const parameters = z.strictObject({ title: z.string().min(1) });
 const ref = { definition: 'support/desk', revision: '1', instanceId: 'local' };
 const args = { title: 'Inbox' };
-async function fixture(child = 'desk', deferred = true) {
+async function fixture(child = 'desk', deferred = true, malformed = false) {
   class Support extends KnowledgeImporter({ id: 'support', label: 'Support' }) {
     actions = {
       open: {
@@ -28,9 +28,28 @@ async function fixture(child = 'desk', deferred = true) {
           schema: 'records',
           type: 'desk',
           properties: { title: parameters.parse(input).title },
-          actions: [{ ...ref, definition: 'open', minimumRole: 'viewer' }],
-          children: [{ ...ref, definition: child, deferred, key: 'next', parameters: args }],
+          actions: [{ ...ref, definition: 'open', minimumRole: malformed ? JSON.parse('"invalid"') : 'viewer' }],
+          children: [
+            {
+              ...ref,
+              definition: child,
+              instanceId: child.endsWith('foreign') ? 'external' : 'local',
+              deferred,
+              key: 'next',
+              parameters: args,
+            },
+          ],
         }),
+      },
+    };
+    async import() {}
+  }
+  class External extends KnowledgeImporter({ id: 'external', label: 'External' }) {
+    templates = {
+      foreign: {
+        revision: '1',
+        parameters,
+        build: () => ({ name: 'Foreign', schema: 'records', type: 'desk', properties: args }),
       },
     };
     async import() {}
@@ -41,7 +60,7 @@ async function fixture(child = 'desk', deferred = true) {
     storage: new InMemoryStore(),
     scopes: { 'org:$id': { access: [{ principal: 'self', role: 'owner' }] } },
     tools: true,
-    importers: [instance],
+    importers: [instance, new External({ id: 'external', target: 'org:test#root' })],
     propertySchemas: {
       records: {
         strict: true,
@@ -171,6 +190,7 @@ it('requires exact review and role delta, then replays the recorded receipt', as
   f.revise('owner');
   const before = await f.children();
   const review = await f.kb.upgradeTemplate(request);
+  expect(review).toMatchObject({ deferred: [{ key: 'next', revision: '2', parameters: args }] });
   expect(review.permissions).toEqual([{ pageId: install.pages[0]!.id, action: null, from: 'viewer', to: 'owner' }]);
   await expect(f.kb.upgradeTemplate(request, { ...review, permissions: [] })).rejects.toThrow(/review/);
   await expect(f.kb.upgradeTemplate(request, { ...review, digest: 'stale' })).rejects.toThrow(/review/);
@@ -193,4 +213,17 @@ it('blocks preview and apply after a local edit', async () => {
   await expect(f.kb.upgradeTemplate(request)).rejects.toThrow(/local edit/);
   await expect(f.kb.upgradeTemplate(request, review)).rejects.toThrow(/local edit/);
   expect((await f.children())[0]?.body).toBe('keep');
+});
+
+it('rolls back invalid action roles instead of substituting the floor', async () => {
+  const f = await fixture('desk', true, true);
+  f.enable();
+  await expect(f.kb.installTemplate(f.input)).rejects.toThrow(/minimum role/);
+  expect(await f.children()).toEqual([]);
+});
+it('installs the same foreign child only when qualified', async () => {
+  const f = await fixture('external/foreign', false);
+  f.enable();
+  const receipt = await f.kb.installTemplate(f.input);
+  expect(receipt.pages[1]?.definition).toBe('external/foreign');
 });

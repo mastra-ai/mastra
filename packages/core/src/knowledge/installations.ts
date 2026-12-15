@@ -15,7 +15,7 @@ import { KnowledgeRun } from './run';
 import type { KnowledgeSchemaRuntime } from './schema-runtime';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 
-interface TemplateRef {
+export interface TemplateRef {
   definition: string;
   revision: string;
   instanceId: string;
@@ -81,6 +81,21 @@ export function resolveTemplate(host: InstallationHost, ref: TemplateRef, namesp
   return { template, owner, definition };
 }
 
+export async function checkInstallationAccess(run: KnowledgeRun, receipt: KnowledgeInstallation, scopeId: string) {
+  for (const row of receipt.pages) {
+    const page = await run.storage.getPage({ id: row.id, read: run.directRead });
+    if (
+      !page ||
+      page.deletedAt ||
+      page.parentId !== row.parentId ||
+      page.scopeId !== scopeId ||
+      !(await run.canReadPage(page))
+    )
+      throw new KnowledgeConflictError('installation access');
+    await run.requirePageRole(await run.scopeOf(page), page, 'owner');
+  }
+}
+
 export async function installKnowledgeTemplate(
   host: InstallationHost,
   request: InstallKnowledgeTemplate,
@@ -119,7 +134,10 @@ export async function installKnowledgeTemplate(
     if (prior && prior.digest !== digest) throw new KnowledgeConflictError('installation key');
     if (confirmation !== undefined && (!pending || !input.provisioningId || confirmation !== input.provisioningId))
       throw new KnowledgeConflictError('provisioning confirmation');
-    if (prior && (saved || !confirmation)) return prior.receipt;
+    if (prior && (saved || !confirmation)) {
+      await checkInstallationAccess(run, prior.receipt, parent.scopeId);
+      return prior.receipt;
+    }
     if (parent.version !== input.expectedVersion) throw new KnowledgeConflictError('destination version');
     const receipt: KnowledgeInstallation = {
       id: prior?.receipt.id ?? randomUUID(),
@@ -179,6 +197,8 @@ export async function installKnowledgeTemplate(
         await tx.sequences.markSequence({ pageId: page.id, orderBy: spec.orderBy });
       }
       for (const action of spec.actions ?? []) {
+        if (!['viewer', 'contributor', 'editor', 'owner'].includes(action.minimumRole))
+          throw new TypeError('Invalid action minimum role.');
         const floor = input.minimumRole ?? 'viewer';
         page = await host.actions.bind(tx, schemas, {
           pageId: page.id,
@@ -227,6 +247,8 @@ export async function installKnowledgeTemplate(
       }
     } else {
       const { template } = resolveTemplate(host, input);
+      if (template.destination && template.destination !== scope.address)
+        throw new KnowledgeConflictError('template destination');
       if ((await toStandardSchema(template.parameters)['~standard'].validate(input.parameters)).issues)
         throw new TypeError('Invalid template parameters.');
       receipt.status = 'pending';

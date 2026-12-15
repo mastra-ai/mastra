@@ -4,7 +4,7 @@ import { KnowledgeConflictError, KnowledgeUnsupportedCapabilityError } from '../
 import { encodeCoordination } from './coordination';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
-import { resolveTemplate } from './installations';
+import { checkInstallationAccess, resolveTemplate } from './installations';
 import type { InstallationHost, InstallKnowledgeTemplate, KnowledgeInstallation } from './installations';
 import { syncKnowledgePageBodyLinks } from './links';
 import { pageRecord } from './page-record';
@@ -60,6 +60,7 @@ export async function upgradeTemplate(host: InstallationHost, request: TemplateU
         encodeCoordination(result.permissions) !== encodeCoordination(review.permissions)
       )
         throw new KnowledgeConflictError('superseded review');
+      await checkInstallationAccess(run, result.receipt, parent.scopeId);
       return result as {
         request: string;
         receipt: KnowledgeInstallation;
@@ -179,6 +180,7 @@ export async function upgradeTemplate(host: InstallationHost, request: TemplateU
       return {
         digest,
         permissions,
+        deferred: receipt.deferred,
         changes: changes.map(({ row, name, body, record, actions }) => ({
           row,
           name,
