@@ -78,7 +78,7 @@ export function NoticeRoot({
         </span>
       )}
       {(hasTitle || hasMessage) && (
-        <div data-slot="notice-content" className="flex min-w-0 flex-col gap-1 wrap-anywhere">
+        <div data-slot="notice-content" className="flex min-w-0 flex-col gap-1 text-pretty wrap-anywhere">
           {hasTitle && <div className="text-subheading">{title}</div>}
           {hasMessage && <div className="flex min-w-0 flex-col gap-2">{children}</div>}
         </div>

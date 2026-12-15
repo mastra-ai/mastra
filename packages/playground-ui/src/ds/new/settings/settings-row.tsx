@@ -103,7 +103,7 @@ export function SettingsRow({
           {label}
         </FieldLabel>
         {description != null && (
-          <FieldDescription render={<div />} className="mt-0 flex flex-col gap-0.5 text-pretty">
+          <FieldDescription render={<div />} className="mt-0 flex flex-col gap-0.5">
             {description}
           </FieldDescription>
         )}

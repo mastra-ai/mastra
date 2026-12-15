@@ -54,10 +54,12 @@ export function EmptyState({
   const split = layout === 'split';
   const text = (
     <>
-      <HeadingTag className={cn('text-foreground', split ? 'text-heading' : 'text-subheading')}>{titleSlot}</HeadingTag>
+      <HeadingTag className={cn('text-balance text-foreground', split ? 'text-heading' : 'text-subheading')}>
+        {titleSlot}
+      </HeadingTag>
       {descriptionSlot && (
         // 4px under the title, like every title over its description (`titleGap`).
-        <Txt variant={split ? 'body' : 'caption'} tone="muted" className="mt-1 max-w-md wrap-anywhere">
+        <Txt variant={split ? 'body' : 'caption'} tone="muted" wrap="pretty" className="mt-1 max-w-md wrap-anywhere">
           {descriptionSlot}
         </Txt>
       )}

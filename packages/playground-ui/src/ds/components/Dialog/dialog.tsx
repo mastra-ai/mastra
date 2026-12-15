@@ -287,7 +287,7 @@ type DialogDescriptionProps = Omit<DialogPrimitive.Description.Props, 'className
 function DialogDescription({ className, ...props }: DialogDescriptionProps) {
   return (
     <DialogPrimitive.Description
-      className={cn('text-body wrap-break-word text-muted-foreground', className)}
+      className={cn('text-body text-pretty wrap-break-word text-muted-foreground', className)}
       {...props}
     />
   );

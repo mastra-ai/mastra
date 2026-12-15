@@ -99,7 +99,7 @@ export function StatusDot<T>({
           />
         }
       />
-      <TooltipContent side="top" className="max-w-xs text-pretty">
+      <TooltipContent side="top" className="max-w-xs">
         {presented.description}
       </TooltipContent>
     </Tooltip>

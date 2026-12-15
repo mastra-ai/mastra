@@ -236,7 +236,7 @@ function FieldDescription({ className, ...props }: FieldDescriptionProps) {
     <FieldPrimitive.Description
       id={field?.descriptionId}
       data-slot="field-description"
-      className={cn('-mt-1 text-caption text-muted-foreground', className)}
+      className={cn('-mt-1 text-caption text-pretty text-muted-foreground', className)}
       {...props}
     />
   );

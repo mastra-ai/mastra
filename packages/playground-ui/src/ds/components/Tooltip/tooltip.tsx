@@ -125,7 +125,7 @@ const TooltipContent = React.forwardRef<HTMLDivElement, TooltipContentProps>(
             // Base UI omits the tooltip role queried by existing consumers.
             role="tooltip"
             className={cn(
-              'relative z-100 flex origin-(--transform-origin) flex-col rounded-lg px-3 py-1.5 text-caption text-foreground transition-[transform,scale,opacity] duration-150',
+              'relative z-100 flex origin-(--transform-origin) flex-col rounded-lg px-3 py-1.5 text-caption text-pretty text-foreground transition-[transform,scale,opacity] duration-150',
               overlaySurfaceStyle,
               'data-[starting-style]:scale-95 data-[starting-style]:opacity-0',
               'data-[ending-style]:scale-95 data-[ending-style]:opacity-0',

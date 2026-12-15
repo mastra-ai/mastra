@@ -108,5 +108,5 @@ function SettingsTitleInfo({ info, children }: { info: ReactNode; children: Reac
 }
 
 export function SettingsDescription({ className, ...props }: ComponentProps<'p'>) {
-  return <Txt as="p" variant="caption" tone="muted" className={className} {...props} />;
+  return <Txt as="p" variant="caption" tone="muted" wrap="pretty" className={className} {...props} />;
 }
