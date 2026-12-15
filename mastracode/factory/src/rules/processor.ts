@@ -379,6 +379,8 @@ export function reportMemorySettingsUnavailable(
   });
 }
 
+export type FactoryPhaseStateProcessorOptions = ConstructorParameters<typeof FactoryPhaseStateProcessor>[0];
+
 export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
   readonly id = STATE_ID;
   readonly stateId = STATE_ID;
