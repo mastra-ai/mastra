@@ -114,6 +114,7 @@ const sidebars = {
           label: 'Confluence',
           customProps: {
             icon: 'https://cdn.simpleicons.org/confluence?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/confluence/white?viewbox=auto&size=28',
           },
         },
         {
@@ -1328,6 +1329,7 @@ const sidebars = {
           label: 'Zendesk',
           customProps: {
             icon: 'https://cdn.simpleicons.org/zendesk?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/zendesk/white?viewbox=auto&size=28',
           },
         },
       ],
