@@ -951,6 +951,11 @@ Target:
     ],
   });
 
+  addAction(factory, 'tools', FACTORY_API_ROUTE_CATALOG.toolCatalog, {
+    description: 'List the tools Factory sessions get, with the ids board phases use to grant them',
+    routePlacement: 'origin',
+  });
+
   const factorySkill = factory
     .command('skill')
     .description("Create and edit a Factory project's skills; organization admins only");
@@ -981,6 +986,40 @@ Target:
     description:
       "Revert a Factory project's edit so the skill uses its original SKILL.md, or delete a skill the project created",
     routePlacement: 'origin',
+  });
+
+  const factoryDefaultModel = factory
+    .command('default-model')
+    .description('Read or set your own default model and model packs, which your new sessions start on');
+  addAction(factoryDefaultModel, 'get', FACTORY_API_ROUTE_CATALOG.defaultModelGet, {
+    description: 'Show your default model and your model packs',
+    routePlacement: 'origin',
+  });
+  addAction(factoryDefaultModel, 'update', FACTORY_API_ROUTE_CATALOG.defaultModelUpdate, {
+    description: 'Set the model your own new sessions start on',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Start your new sessions on one model',
+        command: `mastra api factory default-model update '{"modelId":"openai/gpt-6.2-sol"}'`,
+      },
+    ],
+  });
+
+  const factoryModelPacks = factory
+    .command('model-packs')
+    .description('Manage your own model packs: models a session falls back through, in order');
+  addAction(factoryModelPacks, 'update', FACTORY_API_ROUTE_CATALOG.modelPacksUpdate, {
+    description: 'Replace your model packs and pick which one your new sessions start on',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Keep one pack and start new sessions on it',
+        command: `mastra api factory model-packs update '{"modelPacks":[{"id":"quick","name":"Quick","models":[{"modelId":"openai/gpt-6-luna","thinkingLevel":"low"}]}],"defaultModelPackId":"quick"}'`,
+      },
+    ],
   });
 
   const factoryIntakeRoute = factory

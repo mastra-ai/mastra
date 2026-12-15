@@ -16,6 +16,12 @@
     "zai-org/glm-5.2"
   ],
   "reasoning": {
+    "openai/gpt-5.5": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
     "deepseek/deepseek-v4-pro": [
       {
         "type": "effort",
@@ -26,12 +32,6 @@
       {
         "type": "effort",
         "values": ["high", "max"]
-      }
-    ],
-    "openai/gpt-5.5": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
       }
     ],
     "anthropic/claude-opus-4.7": [

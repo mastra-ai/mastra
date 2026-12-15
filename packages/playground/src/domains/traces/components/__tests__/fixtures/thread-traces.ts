@@ -45,7 +45,7 @@ export const THREAD_ID = 'thread-1';
 /** A store that runs trace queries: the thread lists through `queryTraces`. */
 export const traceQueryCapabilities: GetObservabilityCapabilitiesResponse = {
   observabilityStorageType: 'ObservabilityStorageDuckDB',
-  capabilities: { traceQuery: true, feedback: true },
+  capabilities: { traceQuery: true, feedback: true, traceScores: true },
 };
 
 /** An older store without trace queries: the thread lists through `listTracesLight`. */

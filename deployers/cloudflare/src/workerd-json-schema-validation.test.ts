@@ -164,7 +164,9 @@ describe('JSON Schema validation in workerd', () => {
     expect(JSON.stringify(issues)).not.toContain(CODEGEN_ERROR);
 
     const missing = await validate('person', { name: 'Ada' });
-    expect(missing.output.result.issues).toEqual([{ message: expect.stringContaining('"age"'), path: [] }]);
+    expect(missing.output.result.issues).toEqual([
+      { message: expect.stringContaining('"age"'), path: [], code: 'required', missingProperty: 'age' },
+    ]);
   });
 
   it('rejects extra properties when additionalProperties is false', async () => {
@@ -178,13 +180,20 @@ describe('JSON Schema validation in workerd', () => {
   it('follows $ref through definitions and recursive $defs', async () => {
     expect((await validate('ref', { address: { city: 'Oslo' } })).output.result.issues).toBeUndefined();
     const badRef = await validate('ref', { address: { city: 7 } });
-    expect(badRef.output.result.issues).toEqual([{ message: expect.any(String), path: ['address', 'city'] }]);
+    expect(badRef.output.result.issues).toEqual([
+      { message: expect.any(String), path: ['address', 'city'], code: 'invalid_type', expected: 'string' },
+    ]);
 
     const tree = { root: { name: 'a', children: [{ name: 'b', children: [{ name: 'c' }] }] } };
     expect((await validate('recursive', tree)).output.result.issues).toBeUndefined();
     const badTree = await validate('recursive', { root: { name: 'a', children: [{ children: [] }] } });
     expect(badTree.output.result.issues).toEqual([
-      { message: expect.stringContaining('"name"'), path: ['root', 'children', 0] },
+      {
+        message: expect.stringContaining('"name"'),
+        path: ['root', 'children', 0],
+        code: 'required',
+        missingProperty: 'name',
+      },
     ]);
   });
 
