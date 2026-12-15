@@ -404,6 +404,42 @@ export async function startTestPlatform({
   });
   // The query service indexes a run under its run ID; remember the run each send started.
   const runsByThread = new Map<string, string>();
+  // Creating a managed agent: the Platform stores it and serves it like the code-defined ones.
+  const agentCreates: Array<{ name: string; instructions: unknown; model?: string }> = [];
+  let agentCreateFailure: number | undefined;
+  let agentCreateHold: Promise<void> | undefined;
+  let agentReadBackFailure = false;
+  app.use(`${prefix}/agents/:agentId`, async (c, next) => {
+    if (c.req.method !== 'GET' || !agentReadBackFailure || !c.req.param('agentId').startsWith('agent-')) return next();
+    agentReadBackFailure = false;
+    return c.json({ error: 'Agent not found' }, 404);
+  });
+  app.post(`${prefix}/agents`, async c => {
+    await agentCreateHold;
+    if (agentCreateFailure) {
+      const status = agentCreateFailure;
+      agentCreateFailure = undefined;
+      return c.json({ error: 'Agent limit reached' }, status as 403);
+    }
+    const body = (await c.req.json()) as { name: string; instructions: unknown; model?: { name?: string } };
+    const created = {
+      name: body.name,
+      instructions: body.instructions,
+      ...(body.model?.name ? { model: body.model.name } : {}),
+    };
+    agentCreates.push(created);
+    const id = `agent-${agentCreates.length}`;
+    const agent = new Agent({
+      id,
+      name: body.name,
+      instructions: typeof body.instructions === 'string' ? body.instructions : 'Help the user.',
+      model: model(false),
+      memory: new Memory({ storage }),
+    });
+    mastra.addAgent(agent, id);
+    (agents as Record<string, Agent>)[id] = agent;
+    return c.json({ id, name: body.name }, 201);
+  });
   app.use(`${prefix}/agents/:agentId/send-message`, async (c, next) => {
     const body = (await c.req.raw.clone().json()) as { threadId?: string };
     await next();
@@ -470,17 +506,21 @@ export async function startTestPlatform({
       const results = JSON.stringify(turnTools);
       turn = results.includes('declined')
         ? { text: 'Understood — I left it unchanged.' }
-        : results.includes('\\"started\\":true')
-          ? { text: 'Mastra Code is working on it in the coding sandbox.' }
-          : results.includes('\\"started\\":false')
-            ? { text: 'The coding run did not start; see the reason above.' }
-            : results.includes('\\"runs\\"')
-              ? { text: `Coding runs: ${/\\"reported\\":\\"([^"\\\\]*)/.exec(results)?.[1] ?? 'none'}` }
-              : results.includes('\\"stopped\\"')
-                ? { text: 'The coding run is stopped.' }
-                : results.includes('saved')
-                  ? { text: 'Done — I updated the Support agent description.' }
-                  : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
+        : results.includes('\\"delegated\\":true')
+          ? { text: 'Delegated; the agent is working on it.' }
+          : results.includes('\\"signalled\\":true')
+            ? { text: 'Signal sent.' }
+            : results.includes('\\"started\\":true')
+              ? { text: 'Mastra Code is working on it in the coding sandbox.' }
+              : results.includes('\\"started\\":false')
+                ? { text: 'The coding run did not start; see the reason above.' }
+                : results.includes('\\"runs\\"')
+                  ? { text: `Coding runs: ${/\\"reported\\":\\"([^"\\\\]*)/.exec(results)?.[1] ?? 'none'}` }
+                  : results.includes('\\"stopped\\"')
+                    ? { text: 'The coding run is stopped.' }
+                    : results.includes('saved')
+                      ? { text: 'Done — I updated the Support agent description.' }
+                      : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
     } else if (/^code:/i.test(asked)) {
       // Operator hands coding to Mastra Code: `code: <task> [repo <url>] [autonomously]`.
       // A bare name is a repository this fixture serves.
@@ -494,6 +534,19 @@ export async function startTestPlatform({
           autonomous: /autonomously/i.test(asked),
         },
       };
+    } else if (/^delegate to (\w+):/i.test(asked)) {
+      // `delegate to <agentId>: <task> [in thread <id>]` hands a managed agent a task.
+      const [, agentId, rest] = /^delegate to (\w+):\s*(.*)$/is.exec(asked)!;
+      const threadId = /\s+in thread (\S+)$/.exec(rest!)?.[1];
+      turn = {
+        tool: 'delegate_task',
+        args: { agentId, task: rest!.replace(/\s+in thread \S+$/, ''), ...(threadId ? { threadId } : {}) },
+      };
+    } else if (/^signal (\w+) in (\S+):/i.test(asked)) {
+      // `signal <agentId> in <threadId>: <text> [and wake it]` sends a note into a thread.
+      const [, agentId, threadId, rest] = /^signal (\w+) in (\S+):\s*(.*)$/is.exec(asked)!;
+      const wake = /\s+and wake it$/i.test(rest!);
+      turn = { tool: 'signal_agent', args: { agentId, threadId, text: rest!.replace(/\s+and wake it$/i, ''), wake } };
     } else if (/how did the coding run go/i.test(asked)) {
       turn = { tool: 'list_coding_runs', args: {} };
     } else if (/stop the coding run/i.test(asked)) {
@@ -597,6 +650,27 @@ export async function startTestPlatform({
     },
     /** Every project created through the API, with the organization it was created in. */
     projectCreates,
+    /** Every managed agent created through the API, in order; the nth is served as `agent-n`. */
+    agentCreates,
+    /** Fails the next agent creation with `status`. */
+    failNextAgentCreate: (status: number) => {
+      agentCreateFailure = status;
+    },
+    /** Fails the next read of a created agent, as when the Platform has stored it but can't serve it yet. */
+    failNextAgentReadBack: () => {
+      agentReadBackFailure = true;
+    },
+    /** Delays agent creations until the returned function is called. */
+    holdAgentCreates: () => {
+      let resume = () => {};
+      agentCreateHold = new Promise<void>(resolve => {
+        resume = resolve;
+      });
+      return () => {
+        agentCreateHold = undefined;
+        resume();
+      };
+    },
     /** Fails the next project creation with `status`. */
     failNextProjectCreate: (status: number) => {
       projectCreateFailure = status;

@@ -473,4 +473,63 @@ describe('Organizations and project creation', () => {
       { organizationId: 'local-org', body: { name: 'growth-eu', region: 'eu-west' } },
     ]);
   });
+
+  it('creates a managed agent from a dialog and opens a conversation with it; cancel and failure create nothing', async () => {
+    const { app } = await openProject();
+    await press(app, keys.ctrlN, 'New managed agent');
+    // Escape cancels: nothing was created.
+    app.stdin.write(keys.escape);
+    await gone(app, 'New managed agent');
+    expect(server!.agentCreates).toHaveLength(0);
+
+    // The palette opens the same dialog.
+    await jump(app, 'New managed', 'New managed agent');
+    await press(app, '\r', 'Name is required.');
+    await press(app, 'release-notes', 'release-notes');
+    app.stdin.write(keys.tab);
+    // Instructions are required too.
+    await press(app, '\r', 'Instructions is required.');
+    expect(server!.agentCreates).toHaveLength(0);
+    await press(app, 'Draft release notes from merged PRs.', 'merged PRs.');
+    app.stdin.write(keys.tab);
+    await press(app, 'openai/gpt-5-mini', 'gpt-5-mini');
+
+    server!.failNextAgentCreate(403);
+    await press(app, '\r', 'Agent limit reached');
+    expect(frame(app)).toContain('release-notes');
+
+    // A second Enter mid-flight cannot create a second agent.
+    const resume = server!.holdAgentCreates();
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(frame(app)).toContain('Working…'));
+    app.stdin.write('\r');
+    resume();
+    await gone(app, 'New managed agent');
+    // The new agent's conversation is open.
+    await vi.waitFor(() => expect(frame(app)).toMatch(/release-notes[\s\S]*● Ready/));
+    expect(server!.agentCreates).toEqual([
+      { name: 'release-notes', instructions: 'Draft release notes from merged PRs.', model: 'openai/gpt-5-mini' },
+    ]);
+
+    // Back in the list, it sits beside the others.
+    await press(app, keys.ctrlA, 'Managed agents');
+    await vi.waitFor(() => expect(frame(app)).toContain('release-notes'));
+    expect(frame(app)).toContain('Support');
+  });
+
+  it('closes the dialog instead of offering a retry when the agent was created but can’t be read back', async () => {
+    const { app } = await openProject();
+    await press(app, keys.ctrlN, 'New managed agent');
+    await press(app, 'triage', 'triage');
+    app.stdin.write(keys.tab);
+    await press(app, 'Label new issues.', 'Label new issues.');
+    server!.failNextAgentReadBack();
+    app.stdin.write('\r');
+    await gone(app, 'New managed agent');
+    // Retrying would make a second agent, so the list explains what happened and shows the first.
+    await vi.waitFor(() => expect(frame(app)).toContain('Created agent agent-1, but reading it back failed'));
+    await vi.waitFor(() => expect(frame(app)).toContain('triage'));
+    expect(frame(app)).toContain('Managed agents');
+    expect(server!.agentCreates).toHaveLength(1);
+  });
 });

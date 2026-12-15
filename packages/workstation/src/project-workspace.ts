@@ -1,9 +1,11 @@
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { visibleWidth } from '@earendil-works/pi-tui';
+import { MastraPlatformError } from '@mastra/platform';
 import type { MastraProject, PlatformEnvironment } from '@mastra/platform';
 import { errorState, footer, header, sectionTitle, stateView } from './components/chrome.js';
 import type { ViewState } from './components/chrome.js';
+import type { DialogOptions } from './components/dialog.js';
 import { isKey } from './components/keys.js';
 import { Palette } from './components/palette.js';
 import type { PaletteItem } from './components/palette.js';
@@ -12,7 +14,7 @@ import type { ProjectList, RailTarget } from './components/rail.js';
 import { Screen } from './components/screen.js';
 import type { Env, View } from './components/screen.js';
 import { block, columns, fitLine, paint, rule } from './components/style.js';
-import { safeText } from './conversation.js';
+import { describeError, safeText } from './conversation.js';
 import { sshEditorConnect } from './editor/ssh.js';
 import type { TerminalMouseEvent } from './mastracode/sgr.js';
 import { domains, railEntries, scopeLabel, scopeNote } from './navigation.js';
@@ -45,7 +47,7 @@ const keyHelp = [
   ['Ctrl+E', 'Editor: Neovim in the coding sandbox; Ctrl+\\ returns to the thread'],
   ['Ctrl+D', 'Diff what the latest coding run changed, in the editor'],
   ['Ctrl+A', 'Managed agents'],
-  ['Ctrl+N', 'New conversation in the open agent'],
+  ['Ctrl+N', 'New conversation in the open agent; in the agent list, a new agent'],
   ['Ctrl+R', 'Refresh the visible data'],
   ['Ctrl+P', 'Projects: ↑↓ then Enter switches; each keeps its place'],
   ['Ctrl+Q', 'Quit: agent runs keep going on Platform; a coding run is stopped'],
@@ -63,6 +65,8 @@ export interface ProjectWorkspaceHandlers {
   onSwitchOrganization: () => void;
   /** Opens the shell's new-project dialog. */
   onNewProject: () => void;
+  /** Opens a dialog over the whole app; the returned function closes it. */
+  openDialog: (options: Omit<DialogOptions, 'onCancel' | 'onChange'>) => () => void;
 }
 
 /**
@@ -119,8 +123,18 @@ export class ProjectWorkspace extends Screen {
     super(env);
     this.#agents = this.#agentsView();
     // The Workstation section is the default view, so it exists before the first render.
-    this.#assistant = new Assistant(this.env, this.project, this.projectId, this.assistantGateway);
+    this.#assistant = this.#assistantView();
     this.changed();
+  }
+
+  #assistantView(): Assistant {
+    return new Assistant(this.env, this.project, this.projectId, this.assistantGateway, {
+      resourceId: this.resourceId,
+      onOpenThread: (agentId, threadId) => {
+        this.#choose('agents');
+        this.#openAgent(agentId, { threadId });
+      },
+    });
   }
 
   protected override effects(): void {
@@ -156,11 +170,17 @@ export class ProjectWorkspace extends Screen {
       }
   }
 
-  #agentsView(options: { configure?: boolean } = {}): View {
+  #agentsView(options: { configure?: boolean; threadId?: string } = {}): View {
     const agentId = this.#agentId;
     if (!agentId) {
       if (this.#agentList) this.#agentList.reload();
-      else this.#agentList = new Agents(this.env, this.project, (id, options) => this.#openAgent(id, options));
+      else
+        this.#agentList = new Agents(
+          this.env,
+          this.project,
+          (id, options) => this.#openAgent(id, options),
+          () => this.#newAgent(),
+        );
       return this.#agentList;
     }
     return new Workspace(
@@ -177,12 +197,55 @@ export class ProjectWorkspace extends Screen {
     );
   }
 
-  #openAgent(agentId: string | undefined, options: { configure?: boolean } = {}) {
-    if (agentId === this.#agentId) return;
+  #openAgent(agentId: string | undefined, options: { configure?: boolean; threadId?: string } = {}) {
+    if (agentId === this.#agentId) {
+      if (options.threadId && this.#agents instanceof Workspace) this.#agents.openThread(options.threadId);
+      return;
+    }
     if (this.#agents !== this.#agentList) this.#agents?.dispose();
     this.#agentId = agentId;
     this.#agents = this.#agentsView(options);
     this.changed();
+  }
+
+  /** Creates a managed agent from a dialog and opens a conversation with it. */
+  #newAgent() {
+    const close = this.handlers.openDialog({
+      title: 'New managed agent',
+      note: `Created in ${safeText(this.projectName)}; it runs on the Platform.`,
+      fields: [
+        { id: 'name', label: 'Name', required: true, placeholder: 'release-notes' },
+        { id: 'instructions', label: 'Instructions', required: true, placeholder: 'What the agent does and how' },
+        { id: 'model', label: 'Model (optional)', placeholder: 'Platform default, or provider/model' },
+      ],
+      submitLabel: 'Create',
+      onSubmit: async ({ values }) => {
+        let agentId: string;
+        try {
+          const agent = await this.project.createAgent({
+            name: values.name!,
+            instructions: values.instructions!,
+            ...(values.model ? { model: values.model } : {}),
+          });
+          agentId = agent.id;
+        } catch (error) {
+          const created =
+            error instanceof MastraPlatformError ? (error.body as { id?: unknown } | undefined) : undefined;
+          // Created but unreadable: retrying the dialog would create a second agent.
+          if (typeof created?.id !== 'string') throw error;
+          close();
+          this.#choose('agents');
+          this.#openAgent(undefined);
+          this.#agentList?.reload();
+          this.#localNotice = `${describeError(error)} It is in the list once the Platform serves it.`;
+          this.changed();
+          return;
+        }
+        close();
+        this.#choose('agents');
+        this.#openAgent(agentId);
+      },
+    });
   }
 
   #openMemory(link: Omit<MemoryLink, 'id'>) {
@@ -263,8 +326,7 @@ export class ProjectWorkspace extends Screen {
     if (next === 'knowledge' && !this.#knowledge) this.#knowledge = new Knowledge(this.env, this.project);
     if (next === 'memory' && !this.#memory) this.#memory = new Memory(this.env, this.project);
     if (next === 'connections' && !this.#connections) this.#connections = new Connections(this.env, this.project);
-    if (next === 'assistant' && !this.#assistant)
-      this.#assistant = new Assistant(this.env, this.project, this.projectId, this.assistantGateway);
+    if (next === 'assistant' && !this.#assistant) this.#assistant = this.#assistantView();
     if (category && this.#infrastructure) this.#infrastructure.show(category);
     this.#sectionCursor = Math.max(0, currentEntryIndex(next, this.#infraCategory()));
     this.#syncVisible();
@@ -312,6 +374,15 @@ export class ProjectWorkspace extends Screen {
         run: () => {
           close();
           this.handlers.onSwitchOrganization();
+        },
+      },
+      {
+        id: 'agent:new',
+        label: 'New managed agent…',
+        hint: 'agents',
+        run: () => {
+          close();
+          this.#newAgent();
         },
       },
       {

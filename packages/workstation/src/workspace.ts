@@ -46,10 +46,11 @@ export class Workspace extends Screen {
     readonly agentId: string,
     private readonly resourceId: string,
     private readonly handlers: WorkspaceHandlers,
-    options: { configure?: boolean } = {},
+    options: { configure?: boolean; threadId?: string } = {},
   ) {
     super(env);
     this.#configOpen = options.configure ?? false;
+    if (options.threadId) this.#threadId = options.threadId;
     this.changed();
   }
 
@@ -142,6 +143,12 @@ export class Workspace extends Screen {
 
   #choices() {
     return [{ id: '', title: '+ New conversation' as string | undefined }, ...this.#threads];
+  }
+
+  /** Shows one of the agent's threads with the person, in the conversation rather than the configuration. */
+  openThread(threadId: string) {
+    this.#configOpen = false;
+    this.#open(threadId);
   }
 
   #open(threadId: string) {

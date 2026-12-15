@@ -68,6 +68,14 @@ const INTRO =
   'Operator reads this project with your credentials and asks before every change.\n' +
   'Coding tasks run Mastra Code in a sandbox; it asks before each edit and command.';
 
+/** How Operator's fleet tools reach the person's threads with managed agents. */
+export interface AssistantFleet {
+  /** The person's resource id, the one their conversations with agents are kept under. */
+  resourceId: string;
+  /** Shows one of those conversations. */
+  onOpenThread: (agentId: string, threadId: string) => void;
+}
+
 /** An approval waiting for y/n: Operator's own, or one a coding run asked for. */
 interface PendingApproval {
   action: WorkstationAssistantAction;
@@ -111,6 +119,8 @@ export class Assistant extends Screen {
   #viewport = 1;
   #maxScroll = 0;
   #ids = 0;
+  /** The thread the latest delegation went to; Ctrl+O opens it. */
+  #delegated?: { agentId: string; threadId: string };
   readonly #field: TextField;
 
   constructor(
@@ -118,6 +128,7 @@ export class Assistant extends Screen {
     private readonly project: MastraProject,
     private readonly projectId: string,
     private readonly gateway: AssistantGatewayOptions = {},
+    private readonly fleet?: AssistantFleet,
   ) {
     super(env);
     this.#field = new TextField({
@@ -205,6 +216,7 @@ export class Assistant extends Screen {
         ...this.gateway,
         gatewayApiKey: this.#key,
         coding,
+        ...(this.fleet ? { resourceId: this.fleet.resourceId } : {}),
       });
       this.#setup = undefined;
       return this.#assistant;
@@ -330,6 +342,15 @@ export class Assistant extends Screen {
             entry.tool.state = chunk.payload.isError ? 'error' : 'done';
             entry.tool.output = bound(toolOutput(chunk.payload.result));
           }
+          const delegated = delegation(chunk.payload.result);
+          if (delegated && this.fleet) {
+            this.#delegated = delegated;
+            this.#push({
+              id: `note:${++this.#ids}`,
+              role: 'note',
+              text: `${delegated.agentName} has the task in thread ${safeText(delegated.threadId)}. Ctrl+O opens it.`,
+            });
+          }
         } else if (chunk.type === 'error') {
           throw chunk.payload.error instanceof Error ? chunk.payload.error : new Error(String(chunk.payload.error));
         }
@@ -448,6 +469,10 @@ export class Assistant extends Screen {
   }
 
   handleKey(data: string): boolean {
+    if (isKey(data, 'ctrl+o') && this.#delegated && this.fleet) {
+      this.fleet.onOpenThread(this.#delegated.agentId, this.#delegated.threadId);
+      return true;
+    }
     const approval = this.#approvals[0];
     if (approval && !this.#field.value && (data === 'y' || data === 'n')) {
       this.#approvals.shift();
@@ -588,6 +613,18 @@ export class Assistant extends Screen {
       top,
     ].map(line => ` ${fitLine(line, inner)}`);
   }
+}
+
+/** A `delegate_task` result that went through: who has the task, and in which thread. */
+function delegation(result: unknown): { agentId: string; agentName: string; threadId: string } | undefined {
+  const value = result as { delegated?: unknown; agentId?: unknown; agentName?: unknown; threadId?: unknown };
+  if (value?.delegated !== true || typeof value.agentId !== 'string' || typeof value.threadId !== 'string')
+    return undefined;
+  return {
+    agentId: value.agentId,
+    agentName: safeText(typeof value.agentName === 'string' ? value.agentName : value.agentId),
+    threadId: value.threadId,
+  };
 }
 
 /** Model and tool text is unbounded; cap it before layout. */
