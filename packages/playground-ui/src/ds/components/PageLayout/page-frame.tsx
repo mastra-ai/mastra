@@ -14,9 +14,11 @@ export interface PageFrameProps {
 
 // `page-fill` (components.css): the body's last item ends on the 16px gutter instead of the 32px end space. A list
 // (`max-h-full`) shrinks to the space the items above it leave and stays as short as its rows; anything else, a
-// wrapper around a list included, grows into that space. A wrapper inside it (a toolbar over its list) may shrink.
+// wrapper around a list included, grows into that space. Only a list and the wrappers around it (a toolbar over its
+// list) may shrink: a fill `EmptyState` keeps its height under content taller than the page.
 const scrollBody = [
-  'flex h-full min-h-min flex-col page-fill:*:last:min-h-0 page-fill:*:last:*:last:min-h-0',
+  'flex h-full min-h-min flex-col',
+  'page-fill:*:last:[&:is(.max-h-full,:has(.max-h-full))]:min-h-0 page-fill:*:last:*:last:[&:has(>.max-h-full)]:min-h-0',
   'page-fill:*:last:not-[.max-h-full]:grow page-fill:*:last:not-[.max-h-full]:basis-0',
 ];
 

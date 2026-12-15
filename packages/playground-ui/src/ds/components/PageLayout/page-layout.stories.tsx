@@ -254,6 +254,47 @@ export const PageWithSectionsAndList: Story = {
   },
 };
 
+export const PageWithBlockWrapperAndList: Story = {
+  args: {
+    header: pageHeader,
+    children: (
+      <div className="space-y-6">
+        <Notice variant="info">Runs older than 30 days are archived.</Notice>
+        <DataList columns="1fr auto">
+          <DataList.Top>
+            <DataList.TopCell>Run</DataList.TopCell>
+            <DataList.TopCell>Status</DataList.TopCell>
+          </DataList.Top>
+          {Array.from({ length: 40 }, (_, index) => (
+            <DataList.RowStatic key={index}>
+              <DataList.NameCell>Run {index + 1}</DataList.NameCell>
+              <DataList.TextCell>Done</DataList.TextCell>
+            </DataList.RowStatic>
+          ))}
+        </DataList>
+      </div>
+    ),
+  },
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'A block wrapper (`space-y-*`) cannot hand its list the height left under the content above, so the page scrolls as a whole and the list keeps all its rows. Stack with `flex flex-col gap-*` for a list that fills the page.',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const lastRow = within(canvasElement).getByText('Run 40');
+    const body = lastRow
+      .closest<HTMLElement>('[data-slot=page-layout]')
+      ?.querySelector<HTMLElement>('main [style*="overflow"]');
+    const list = lastRow.closest<HTMLElement>('.max-h-full');
+    if (!body || !list) throw new Error('Missing the page parts');
+    await expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+    await expect(list.getBoundingClientRect().height).toBeGreaterThan(body.clientHeight);
+  },
+};
+
 export const PageWithActionRow: Story = {
   args: {
     actionRow: (
