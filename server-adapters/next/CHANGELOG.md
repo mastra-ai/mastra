@@ -1,5 +1,14 @@
 # @mastra/next
 
+## 0.2.48-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`21bf680`](https://github.com/mastra-ai/mastra/commit/21bf68014b233372a04e8e809edd86762e0067ac), [`26295ef`](https://github.com/mastra-ai/mastra/commit/26295ef1bcf50053c99e6d99bae27aadbc099d62)]:
+  - @mastra/core@1.90.0-alpha.11
+  - @mastra/hono@1.7.32-alpha.11
+  - @mastra/server@1.90.0-alpha.11
+
 ## 0.2.48-alpha.10
 
 ### Patch Changes
