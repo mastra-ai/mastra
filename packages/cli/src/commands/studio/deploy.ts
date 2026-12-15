@@ -139,6 +139,8 @@ export async function getDeployEnvFiles(projectDir: string): Promise<string[]> {
         (entry.isFile() || entry.isSymbolicLink()) &&
         (entry.name === '.env' || entry.name.startsWith('.env.')) &&
         !entry.name.endsWith('.example') &&
+        !entry.name.endsWith('.local') &&
+        entry.name !== '.env.test' &&
         entry.name !== '.env.schema',
     )
     .map(entry => entry.name)

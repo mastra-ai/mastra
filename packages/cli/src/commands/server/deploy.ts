@@ -116,7 +116,9 @@ async function getDeployEnvFiles(projectDir: string): Promise<string[]> {
       entry =>
         (entry.isFile() || entry.isSymbolicLink()) &&
         (entry.name === '.env' || entry.name.startsWith('.env.')) &&
-        !entry.name.endsWith('.example'),
+        !entry.name.endsWith('.example') &&
+        !entry.name.endsWith('.local') &&
+        entry.name !== '.env.test',
     )
     .map(entry => entry.name)
     .sort((a, b) => a.localeCompare(b));
