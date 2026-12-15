@@ -131,7 +131,7 @@ describe('KnowledgeStorage.writeSequenceItems', () => {
 
   const item = (externalId: string, writtenBy: string, title: string) => ({
     externalId,
-    occurredAt: null,
+    occurredAt: new Date('2025-11-15T09:30:00Z'),
     title,
     body: null,
     links: null,
@@ -183,7 +183,7 @@ describe('KnowledgeStorage.writeSequenceItems', () => {
         expect: { scopeId: 'elsewhere' },
         write: { op: 'upsert', items: [item('b', 'agent:sam', 'x')] },
       }),
-    ).rejects.toThrow(/moved or was removed/);
+    ).rejects.toMatchObject({ name: 'KnowledgeConflictError', message: expect.stringMatching(/moved or was removed/) });
     expect((await sequences.getItemsByExternalId({ sequenceId: pageId, externalIds: ['b'] })).size).toBe(0);
   });
 
@@ -195,19 +195,19 @@ describe('KnowledgeStorage.writeSequenceItems', () => {
         expect: { scopeId, itemSchema: 'deploys' },
         write: { op: 'upsert', items: [item('b', 'agent:sam', 'x')] },
       }),
-    ).rejects.toThrow(/item schema changed/);
+    ).rejects.toMatchObject({ name: 'KnowledgeConflictError', message: expect.stringMatching(/item schema changed/) });
   });
 
   it("refuses another writer's item unless any writer is accepted", async () => {
-    const remove = (writtenBy: string | null) =>
+    const remove = (writer: { writtenBy: string } | { anyWriter: true }) =>
       store.writeSequenceItems({
         pageId,
         read: 'all',
-        expect: { scopeId, item: { externalId: 'a', type: null, writtenBy } },
+        expect: { scopeId, item: { externalId: 'a', type: null, ...writer } },
         write: { op: 'remove', items: [{ externalId: 'a', writtenBy: 'agent:pat' }] },
       });
-    await expect(remove('agent:pat')).rejects.toBeInstanceOf(KnowledgeNotFoundError);
-    const removed = await remove(null);
+    await expect(remove({ writtenBy: 'agent:pat' })).rejects.toBeInstanceOf(KnowledgeNotFoundError);
+    const removed = await remove({ anyWriter: true });
     expect(removed.results[0]).toMatchObject({ status: 'removed' });
   });
 });

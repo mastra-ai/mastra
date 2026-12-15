@@ -80,8 +80,14 @@ export interface KnowledgeStorageCapabilities {
   supportsSequenceWrites?: boolean;
 }
 
-/** @experimental */
-export interface WriteKnowledgeSequenceItemsInput {
+/**
+ * The input to {@link KnowledgeStorage.writeSequenceItems}. `read` and `expect` are what the caller
+ * asserts it checked access against: a store rechecks them, it doesn't authorize them. A hosted
+ * service serving this to untrusted callers derives the read scope and writer from its own auth.
+ *
+ * @experimental
+ */
+export interface WriteKnowledgeSequenceItemsInput<Op extends 'upsert' | 'remove' = 'upsert' | 'remove'> {
   /** The sequence page. */
   pageId: string;
   /** The read scope the caller checked access under; the page must still be readable under it. */
@@ -92,12 +98,22 @@ export interface WriteKnowledgeSequenceItemsInput {
     scopeId: string;
     /** The sequence's item schema; left out, it isn't rechecked. */
     itemSchema?: string | null;
-    /** The item an edit or removal targets. `writtenBy: null` accepts any writer (a scope owner removing another's item). */
-    item?: { externalId: string; type: string | null; writtenBy: string | null };
+    /**
+     * The item an edit or removal targets: live, of `type`, and written by `writtenBy`, or by anyone
+     * with `anyWriter: true` (a scope owner removing another's item).
+     */
+    item?: { externalId: string; type: string | null } & ({ writtenBy: string } | { anyWriter: true });
   };
-  write:
-    | { op: 'upsert'; items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[]; activity?: KnowledgeProvenance }
-    | { op: 'remove'; items: KnowledgeSequenceItemRemoveInput[]; activity?: KnowledgeProvenance };
+  write: Op extends 'upsert'
+    ? { op: Op; items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[]; activity?: KnowledgeProvenance }
+    : { op: Op; items: KnowledgeSequenceItemRemoveInput[]; activity?: KnowledgeProvenance };
+}
+
+/** @experimental What {@link KnowledgeStorage.writeSequenceItems} returns for a write of `Op`. */
+export interface WriteKnowledgeSequenceItemsResult<Op extends 'upsert' | 'remove' = 'upsert' | 'remove'> {
+  results: Op extends 'upsert' ? KnowledgeSequenceItemUpsertResult[] : KnowledgeSequenceItemRemoveResult[];
+  /** The page's ref, read in the same transaction as the write. */
+  ref: string;
 }
 
 function requireSequences(storage: KnowledgeStorage): KnowledgeSequencesStorage {
@@ -164,17 +180,10 @@ export function inspectKnowledgeSchema(snapshot: KnowledgeSchemaSnapshot): Knowl
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgeConflictError extends Error {
-  constructor(id: string) {
-    super(`Knowledge record version conflict: ${id}`);
+  constructor(id: string, message = `Knowledge record version conflict: ${id}`) {
+    super(message);
     this.name = 'KnowledgeConflictError';
   }
-}
-
-/** A recheck in {@link KnowledgeStorage.writeSequenceItems} that failed; a conflict, so a remote store can name it. */
-function sequenceWriteConflict(message: string): KnowledgeConflictError {
-  const error = new KnowledgeConflictError('sequence write');
-  error.message = message;
-  return error;
 }
 
 export class KnowledgeNotFoundError extends Error {
@@ -406,18 +415,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    *
    * @experimental
    */
-  writeSequenceItems(input: WriteKnowledgeSequenceItemsInput & { write: { op: 'upsert' } }): Promise<{
-    results: KnowledgeSequenceItemUpsertResult[];
-    ref: string;
-  }>;
-  writeSequenceItems(input: WriteKnowledgeSequenceItemsInput & { write: { op: 'remove' } }): Promise<{
-    results: KnowledgeSequenceItemRemoveResult[];
-    ref: string;
-  }>;
-  writeSequenceItems(input: WriteKnowledgeSequenceItemsInput): Promise<{
-    results: KnowledgeSequenceItemUpsertResult[] | KnowledgeSequenceItemRemoveResult[];
-    ref: string;
-  }> {
+  writeSequenceItems<Op extends 'upsert' | 'remove'>(
+    input: WriteKnowledgeSequenceItemsInput<Op>,
+  ): Promise<WriteKnowledgeSequenceItemsResult<Op>> {
     const { pageId, read, expect, write } = input;
     return this.transaction(async tx => {
       const sequences = requireSequences(tx);
@@ -425,35 +425,47 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
       const now = await tx.getPage({ id: pageId, read });
       const locked = await sequences.lockSequence({ sequenceId: pageId });
       if (!now || now.deletedAt || now.scopeId !== expect.scopeId || !locked) {
-        throw sequenceWriteConflict(
+        throw new KnowledgeConflictError(
+          pageId,
           `Knowledge page "${pageId}" moved or was removed while writing to it; read it again.`,
         );
       }
       if (expect.item) {
-        const { externalId, type, writtenBy } = expect.item;
+        const { externalId, type } = expect.item;
         const stored = (await sequences.getItemsByExternalId({ sequenceId: pageId, externalIds: [externalId] })).get(
           externalId,
         );
         if (
           !stored ||
           stored.deletedAt ||
-          (writtenBy !== null && stored.writtenBy !== writtenBy) ||
+          ('writtenBy' in expect.item && stored.writtenBy !== expect.item.writtenBy) ||
           stored.type !== type
         ) {
           throw new KnowledgeNotFoundError('sequence item', externalId);
         }
       }
       if (expect.itemSchema !== undefined && locked.itemSchema !== expect.itemSchema) {
-        throw sequenceWriteConflict(
-          "knowledge_sequence: this sequence's item schema changed while writing to it; read it again.",
+        throw new KnowledgeConflictError(
+          pageId,
+          "This sequence's item schema changed while writing to it; read it again.",
         );
       }
+      // `write.items` is typed by `Op`, which `write.op` doesn't narrow; the op decides which it is.
+      const { items, activity } = write;
       const results =
         write.op === 'upsert'
-          ? await sequences.upsertItems({ sequenceId: pageId, items: write.items, activity: write.activity })
-          : await sequences.removeItems({ sequenceId: pageId, items: write.items, activity: write.activity });
+          ? await sequences.upsertItems({
+              sequenceId: pageId,
+              items: items as Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[],
+              activity,
+            })
+          : await sequences.removeItems({
+              sequenceId: pageId,
+              items: items as KnowledgeSequenceItemRemoveInput[],
+              activity,
+            });
       const { refs } = await knowledgePageRefs(tx, read, [now]);
-      return { results, ref: refs.get(now.id) ?? now.id };
+      return { results, ref: refs.get(now.id) ?? now.id } as WriteKnowledgeSequenceItemsResult<Op>;
     });
   }
 

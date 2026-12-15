@@ -824,20 +824,48 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           expect: { scopeId: scope.id, itemSchema: 'slack/message' },
           write: upsert('b'),
         }),
-      ).rejects.toThrow(/item schema changed/);
+      ).rejects.toMatchObject({
+        name: 'KnowledgeConflictError',
+        message: expect.stringMatching(/item schema changed/),
+      });
+      // A target whose type changed since the check, and one removed since, read as not found.
+      await expect(
+        store.writeSequenceItems({
+          pageId: page.id,
+          read: 'all',
+          expect: { scopeId: scope.id, item: { externalId: 'a', type: 'deploy', writtenBy: importer } },
+          write: upsert('a'),
+        }),
+      ).rejects.toBeInstanceOf(KnowledgeNotFoundError);
+      await item('d', 1);
+      await sequences.removeItems({ sequenceId: page.id, items: [{ externalId: 'd', writtenBy: importer }] });
+      await expect(
+        store.writeSequenceItems({
+          pageId: page.id,
+          read: 'all',
+          expect: { scopeId: scope.id, item: { externalId: 'd', type: null, writtenBy: importer } },
+          write: upsert('d'),
+        }),
+      ).rejects.toBeInstanceOf(KnowledgeNotFoundError);
+      const refused = await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: ['a', 'd'] });
+      expect(refused.get('a')).toMatchObject({ version: 2 });
+      expect(refused.get('d')?.deletedAt).toBeInstanceOf(Date);
 
       const live = (await store.getPage({ id: page.id, read: 'all' }))!;
       await store.movePage({ id: page.id, expectedVersion: live.version, parentId: other.id, provenance: host });
       await expect(
         store.writeSequenceItems({ pageId: page.id, read: 'all', expect: { scopeId: scope.id }, write: upsert('c') }),
-      ).rejects.toThrow(/moved or was removed/);
+      ).rejects.toMatchObject({
+        name: 'KnowledgeConflictError',
+        message: expect.stringMatching(/moved or was removed/),
+      });
       const stored = await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: ['b', 'c'] });
       expect(stored.size).toBe(0);
 
       const removed = await store.writeSequenceItems({
         pageId: page.id,
         read: 'all',
-        expect: { scopeId: other.id, item: { externalId: 'a', type: null, writtenBy: null } },
+        expect: { scopeId: other.id, item: { externalId: 'a', type: null, anyWriter: true } },
         write: { op: 'remove', items: [{ externalId: 'a', writtenBy: 'agent:owner' }] },
       });
       expect(removed).toMatchObject({ ref: 'org:other#general', results: [{ status: 'removed' }] });

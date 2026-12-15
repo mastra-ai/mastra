@@ -3130,7 +3130,11 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (args.op === 'edit' && (args.type ?? null) !== item.type) await run.requireItemWrite(home, args.type, verb);
       // Ownership and type again on the locked record: the write must change the item the checks passed.
       const { pageId, read, scopeId } = expected(page);
-      const target = { externalId: item.externalId, type: item.type, writtenBy: moderating ? null : writer };
+      const target = {
+        externalId: item.externalId,
+        type: item.type,
+        ...(moderating ? { anyWriter: true as const } : { writtenBy: writer }),
+      };
       // Unknown and no longer yours read the same.
       const asItemRef = (error: unknown): never => {
         if ((error as Error | undefined)?.name === 'KnowledgeNotFoundError') throw new KnowledgeNotFoundError(itemRef);
