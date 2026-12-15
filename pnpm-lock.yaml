@@ -3054,6 +3054,9 @@ importers:
       '@mastra/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@mastra/observability':
+        specifier: workspace:*
+        version: link:../mastra
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
