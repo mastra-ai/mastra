@@ -71,12 +71,14 @@ export interface BackgroundTask {
    * Which delivery the current attempt is on, starting at 1. A delivery is lost
    * when its worker dies, its lease lapses, or a pinned row's worker stops
    * renewing the pin; the worker that takes over runs the next one. A retry
-   * after a tool error starts again at 1. Unset reads as 1.
+   * after a tool error starts again at 1. Unset on tasks created before
+   * delivery counts were stored.
    */
   deliveryAttempts?: number;
   /**
-   * Deliveries an attempt may use before the task fails. Unset reads as the
-   * manager's `maxDeliveryAttempts`.
+   * Deliveries an attempt may use before the task fails. Unset on tasks
+   * created before delivery counts were stored; a lost attempt of such a task
+   * spends one of its `maxRetries` instead.
    */
   maxDeliveryAttempts?: number;
 
