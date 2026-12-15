@@ -82,7 +82,10 @@ async function holdRow(id: string) {
   const client = await store.pool.connect();
   await client.query('BEGIN');
   await client.query(`SELECT id FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
+  let released = false;
   return async () => {
+    if (released) return;
+    released = true;
     await client.query('COMMIT');
     client.release();
   };
@@ -126,17 +129,23 @@ describe.each([
     const writePending = () => {
       pending = engine.setPendingMessageTokens({ recordId: record.id, threadId, resourceId, pendingTokens: 4_321 });
     };
-    if (order === 'flag-first') {
-      startBuffer();
-      await waitForLockWaiters(1);
-      writePending();
-    } else {
-      writePending();
-      await waitForLockWaiters(1);
-      startBuffer();
+    try {
+      if (order === 'flag-first') {
+        startBuffer();
+        await waitForLockWaiters(1);
+        writePending();
+      } else {
+        writePending();
+        await waitForLockWaiters(1);
+        startBuffer();
+      }
+      await waitForLockWaiters(2);
+    } catch (error) {
+      observerGate.resolve();
+      throw error;
+    } finally {
+      await release();
     }
-    await waitForLockWaiters(2);
-    await release();
     await pending;
     await vi.waitFor(async () => expect((await read(threadId, resourceId)).isBufferingObservation).toBe(true));
     const startBoundary = (await read(threadId, resourceId)).lastBufferedAtTokens!;
@@ -203,17 +212,20 @@ describe.each([
     const clear = () => {
       engine.buffering.shouldTriggerAsyncObservation(0, key, structuredClone(stale), storage, MESSAGE_TOKENS);
     };
-    if (order === 'activation-first') {
-      activate();
-      await waitForLockWaiters(1);
-      clear();
-    } else {
-      clear();
-      await waitForLockWaiters(1);
-      activate();
+    try {
+      if (order === 'activation-first') {
+        activate();
+        await waitForLockWaiters(1);
+        clear();
+      } else {
+        clear();
+        await waitForLockWaiters(1);
+        activate();
+      }
+      await waitForLockWaiters(2);
+    } finally {
+      await release();
     }
-    await waitForLockWaiters(2);
-    await release();
     expect((await activating!).activated).toBe(true);
     await vi.waitFor(async () => expect((await read(threadId, resourceId)).isBufferingObservation).toBe(false));
 

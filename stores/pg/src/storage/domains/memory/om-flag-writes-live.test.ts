@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { MemoryStorage } from '@mastra/core/storage';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PostgresStore } from '../../index';
 import { TEST_CONFIG } from '../../test-utils';
 
 const schemaName = `om_flag_live_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
-const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /**
  * A pool on the test database that records every statement its connections send, and can hold a
@@ -126,19 +125,27 @@ describe('PostgreSQL buffering-flag and pending-token writes', () => {
     // The rollover has retired the old row and inserted the head, and holds both until it commits.
     await hold.held.promise;
 
-    let settled = false;
     const writes = writer.record(() =>
       Promise.all([
         memory.setBufferingObservationFlag(old.id, true, 2_000),
         memory.setPendingMessageTokens(old.id, 890),
-      ]).finally(() => {
-        settled = true;
-      }),
+      ]),
     );
-    await sleep(300);
-    expect(settled).toBe(false);
-
-    hold.release.resolve();
+    try {
+      // Both writes reach PostgreSQL and block on the rollover's row lock.
+      await vi.waitFor(
+        async () => {
+          const { rows } = await roller.pool.query(
+            `SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1`,
+            [`%${schemaName}%`],
+          );
+          expect(rows[0].n).toBe(2);
+        },
+        { timeout: 5_000, interval: 20 },
+      );
+    } finally {
+      hold.release.resolve();
+    }
     const head = await rollover;
     const statements = await writes;
 
