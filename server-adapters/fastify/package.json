@@ -47,7 +47,7 @@
     "@mastra/observability": "workspace:*",
     "@mastra/server-adapters-test-suite": "workspace:*",
     "@types/node": "22.19.15",
-    "fastify": "^5.12.7",
+    "fastify": "^5.12.9",
     "tsdown": "0.23.1",
     "typescript": "catalog:",
     "vitest": "catalog:",
