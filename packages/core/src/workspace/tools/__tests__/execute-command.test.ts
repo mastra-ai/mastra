@@ -9,7 +9,7 @@ import { browserCliHandler } from '../../../browser/cli-handler';
 import { RequestContext } from '../../../request-context';
 import type { ToolExecutionContext } from '../../../tools/types';
 import type { WorkspaceFilesystem } from '../../filesystem';
-import { SandboxError } from '../../sandbox/errors';
+import { SandboxError, SandboxNotReadyError } from '../../sandbox/errors';
 import { LocalSandbox } from '../../sandbox/local-sandbox';
 import type { LocalSandboxOptions } from '../../sandbox/local-sandbox';
 import type { CommandResult, ExecuteCommandOptions } from '../../sandbox/types';
@@ -156,6 +156,19 @@ describe('executeCommandTool data chunks', () => {
         await sandbox.destroy().catch(() => {});
         await rm(directory, { recursive: true, force: true });
       }
+    });
+
+    it("doesn't call a sandbox that isn't ready a failed start, since it may have been destroyed", async () => {
+      const { context, writerCustom } = createMockContext({
+        executeCommand: async () => {
+          throw new SandboxNotReadyError('destroyed');
+        },
+      });
+
+      const result = await execute({ command: 'echo', args: ['ok'], timeout: null, cwd: null }, context);
+
+      expect(getChunks(writerCustom, 'data-sandbox-exit')[0].data).toMatchObject({ reason: 'unknown' });
+      expect(result).not.toContain('failed to start');
     });
 
     it('records a code that only matches an inherited property name as unknown', async () => {

@@ -61,7 +61,6 @@ const FAILURE_REASON_BY_CODE = new Map<string, CommandFailureReason>([
   ['SANDBOX_GONE', 'sandbox_gone'],
   ['SANDBOX_CONNECTION_LOST', 'connection_lost'],
   ['START_FAILED', 'sandbox_start_failed'],
-  ['NOT_READY', 'sandbox_start_failed'],
 ]);
 
 /** The reason a command failed with `error`, read from the error's `code`. */
