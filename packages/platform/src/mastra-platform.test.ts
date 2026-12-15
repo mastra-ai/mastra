@@ -139,7 +139,15 @@ async function startPlatform() {
   };
   app.post(`${prefix}/agents/:agentId/:run{stream|generate}`, requireEndUser);
   app.post(`${prefix}/agents/:agentId/tools/:toolId/execute`, requireEndUser);
-  const setup: { memoryInstanceId?: string; observe?: 'turn' | 'mid-run' } = {};
+  const setup: { memoryInstanceId?: string; observe?: 'turn' | 'mid-run'; gatewayPaging?: boolean } = {};
+  // For a Gateway-backed agent, Mastra's messages route pages without saying whether more follow:
+  // it answers `{ messages, uiMessages }` only.
+  app.use(`${prefix}/memory/threads/:threadId/messages`, async (c, next) => {
+    await next();
+    if (!setup.gatewayPaging || !c.res.ok) return;
+    const { messages, uiMessages } = (await c.res.json()) as Record<string, unknown>;
+    c.res = c.json({ messages, uiMessages });
+  });
   app.get(`${prefix}/agents/setup`, c =>
     c.json({ status: 'ready', ...(setup.memoryInstanceId && { memoryInstanceId: setup.memoryInstanceId }) }),
   );
@@ -595,6 +603,58 @@ describe('MastraPlatform managed agents', () => {
       /404/,
     );
   });
+
+  it.each([
+    ['', false],
+    [' when pages say nothing of what follows', true],
+  ])(
+    'reads a whole long thread in order, so a reply pages away from its request still closes it%s',
+    async (_, gatewayPaging) => {
+      const agent = await platform().createAgent({ name: 'Long thread', instructions: 'Answer requests.' });
+      const memory = { thread: `thread-long-${gatewayPaging}`, resource: 'user-long' };
+      await agent.generate('Start.', { memory });
+      const at = (offset: number) => new Date(Date.now() + 1000 + offset * 10);
+      const message = (id: string, offset: number, role: string, content: object) => ({
+        id,
+        threadId: memory.thread,
+        resourceId: memory.resource,
+        role,
+        createdAt: at(offset),
+        content: { format: 2, parts: [], ...content },
+      });
+      await platformApi.storage.stores.memory!.saveMessages({
+        messages: [
+          message('req', 0, 'signal', {
+            metadata: { signal: { attributes: { requestId: 'r1', fromAgentId: 'planner', fromThreadId: 'p-1' } } },
+          }),
+          ...Array.from({ length: 150 }, (_, i) =>
+            message(`filler-${i}`, i + 1, 'assistant', { parts: [{ type: 'text', text: `Working, step ${i}.` }] }),
+          ),
+          message('reply', 151, 'assistant', {
+            parts: [
+              {
+                type: 'tool-invocation',
+                toolInvocation: { state: 'result', toolName: 'agent_signal_send', result: { inReplyTo: 'r1' } },
+              },
+            ],
+          }),
+        ] as never[],
+      });
+
+      platformApi.setup.gatewayPaging = gatewayPaging;
+      try {
+        const requests = await agent.listOpenRequests(memory.thread, { resourceId: memory.resource });
+        expect(requests).toEqual({ open: [], due: [] });
+        const activity = await agent.listSignalActivity(memory.thread, { resourceId: memory.resource });
+        expect(activity).toEqual([
+          { kind: 'received', fromAgentId: 'planner', fromThreadId: 'p-1', requestId: 'r1' },
+          { kind: 'sent', inReplyTo: 'r1' },
+        ]);
+      } finally {
+        platformApi.setup.gatewayPaging = false;
+      }
+    },
+  );
 });
 
 describe('agent schedules', () => {
