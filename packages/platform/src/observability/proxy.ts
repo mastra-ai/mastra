@@ -1,87 +1,7 @@
+import { proxy } from 'hono/proxy';
+
 /** Where the Platform serves Mastra's observability API. EU projects set `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`. */
 export const DEFAULT_OBSERVABILITY_URL = 'https://observability.mastra.ai';
-
-const PLATFORM_PREFIX = '/api/observability';
-
-// The routes below mirror what the Platform's edge router forwards to its observability query service for
-// deployed apps (`services/observability-routes` in the platform repo). Keep them in step with it.
-
-const EXACT_GETS = new Set([
-  '/branches',
-  '/capabilities',
-  '/traces',
-  '/logs',
-  '/metrics',
-  '/scores',
-  '/feedback',
-  '/annotation-fields',
-  '/review-items',
-  '/review-items/count',
-]);
-
-const GET_PREFIXES = ['/traces/', '/discovery/'];
-
-const READ_POSTS = new Set([
-  '/traces/query',
-  '/traces/query/fields',
-  '/traces/query/values',
-  '/traces/aggregate',
-  '/threads/query',
-  '/spans/query',
-  '/spans/aggregate',
-  '/scores/aggregate',
-  '/scores/breakdown',
-  '/scores/timeseries',
-  '/scores/percentiles',
-  '/feedback/aggregate',
-  '/feedback/breakdown',
-  '/feedback/timeseries',
-  '/feedback/percentiles',
-  '/metrics/aggregate',
-  '/metrics/breakdown',
-  '/metrics/timeseries',
-  '/metrics/percentiles',
-  '/annotations/query',
-  '/annotations/aggregate',
-]);
-
-const DELETE_PREFIXES = ['/scores/', '/feedback/', '/annotations/', '/annotation-fields/', '/review-items/'];
-
-/** `path` is relative to the observability prefix, for example `/traces`. */
-function isForwarded(method: string, path: string): boolean {
-  switch (method) {
-    case 'GET':
-      return (
-        EXACT_GETS.has(path) || /^\/(scores|feedback)\/[^/]+$/.test(path) || GET_PREFIXES.some(p => path.startsWith(p))
-      );
-    case 'POST':
-      return (
-        READ_POSTS.has(path) ||
-        path === '/scores' ||
-        path === '/feedback' ||
-        path === '/annotation-fields' ||
-        path === '/annotations/batch' ||
-        path === '/review-items' ||
-        path === '/review-items/bulk' ||
-        /^\/traces\/[^/]+\/(page|annotations)$/.test(path)
-      );
-    case 'PUT':
-      return /^\/feedback\/[^/]+$/.test(path);
-    case 'PATCH':
-      return (
-        /^\/feedback\/[^/]+\/review-status$/.test(path) ||
-        /^\/(annotations|annotation-fields|review-items)\/[^/]+$/.test(path)
-      );
-    case 'DELETE':
-      return path === '/scores' || path === '/feedback' || DELETE_PREFIXES.some(p => path.startsWith(p));
-    default:
-      return false;
-  }
-}
-
-function isTraceDelete(method: string, path: string): boolean {
-  return (method === 'DELETE' && path.startsWith('/traces/')) || (method === 'POST' && path === '/traces/delete');
-}
 
 export interface ObservabilityProxyOptions {
   /** Origin of the Platform's observability API. */
@@ -98,8 +18,9 @@ export interface ObservabilityProxyOptions {
 
 /**
  * Answers one of the app's observability API requests from the Platform project, or returns
- * `undefined` for a request it doesn't handle. Only the project's credentials are sent: the
- * caller's `authorization` and cookies are not.
+ * `undefined` for a request outside the observability API. Only the project's credentials are
+ * sent: the caller's `authorization` and cookies are not. Routes the Platform doesn't serve get
+ * its own 404.
  */
 export async function forwardObservabilityRequest(
   request: Request,
@@ -110,14 +31,17 @@ export async function forwardObservabilityRequest(
   if (!url.pathname.startsWith(`${prefix}/`)) return undefined;
   const path = url.pathname.slice(prefix.length);
 
-  if (isTraceDelete(request.method, path)) {
+  if (
+    (request.method === 'DELETE' && path.startsWith('/traces/')) ||
+    (request.method === 'POST' && path === '/traces/delete')
+  ) {
     return Response.json(
       { error: 'Traces stored on Mastra Platform cannot be deleted through this API.' },
       { status: 404 },
     );
   }
-  if (!isForwarded(request.method, path)) return undefined;
 
+  // These replace the caller's headers rather than adding to them.
   const headers = new Headers({
     authorization: `Bearer ${options.accessToken}`,
     'x-mastra-project-id': options.projectId,
@@ -129,13 +53,11 @@ export async function forwardObservabilityRequest(
     if (value) headers.set(name, value);
   }
 
-  const target = `${options.url}${PLATFORM_PREFIX}${path}${url.search}`;
-  let upstream: Response;
   try {
-    upstream = await (options.fetch ?? fetch)(target, {
-      method: request.method,
+    return await proxy(`${options.url}/api/observability${path}${url.search}`, {
+      raw: request,
       headers,
-      body: request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer(),
+      customFetch: options.fetch,
     });
   } catch (error) {
     return Response.json(
@@ -145,16 +67,14 @@ export async function forwardObservabilityRequest(
       { status: 502 },
     );
   }
-
-  // fetch has already decoded the body, so these no longer describe it.
-  const responseHeaders = new Headers(upstream.headers);
-  responseHeaders.delete('content-encoding');
-  responseHeaders.delete('content-length');
-  return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
 }
 
-/** The observability origin the exporter sends to: `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, else the US region. */
+/**
+ * The observability origin `MastraPlatformExporter` sends to, resolved the same way
+ * (`observability/mastra/src/exporters/mastra-platform.ts`): the legacy `MASTRA_CLOUD_TRACES_ENDPOINT`,
+ * then `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, else the US region.
+ */
 export function observabilityUrl(): string {
-  const configured = process.env.MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT;
+  const configured = process.env.MASTRA_CLOUD_TRACES_ENDPOINT || process.env.MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT;
   return configured ? new URL(configured).origin : DEFAULT_OBSERVABILITY_URL;
 }

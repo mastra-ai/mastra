@@ -76,6 +76,7 @@ afterAll(async () => {
 beforeEach(() => {
   vi.stubEnv('MASTRA_DEV', 'true');
   vi.stubEnv('MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT', upstream.url);
+  vi.stubEnv('MASTRA_CLOUD_TRACES_ENDPOINT', '');
 });
 
 afterEach(() => {
@@ -151,6 +152,20 @@ describe('getObservabilityMiddleware under mastra dev', () => {
     expect(upstream.received).toHaveLength(0);
   });
 
+  it("forwards observability routes the Platform adds, and passes on the Platform's answer", async () => {
+    const app = await startApp();
+
+    const response = await app.request('/api/observability/some/new-route?x=1', { method: 'PATCH', body: '{}' });
+
+    expect(await response.json()).toEqual({ from: 'platform', path: '/api/observability/some/new-route' });
+    expect(upstream.received[0]).toMatchObject({
+      method: 'PATCH',
+      path: '/api/observability/some/new-route?x=1',
+      body: '{}',
+      headers: { authorization: `Bearer ${ACCESS_TOKEN}`, 'x-mastra-project-id': PROJECT_ID },
+    });
+  });
+
   it("leaves other routes to the app's own handlers", async () => {
     const app = await startApp();
 
@@ -182,7 +197,7 @@ describe('getObservabilityMiddleware under mastra dev', () => {
     vi.stubEnv('MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT', '');
     const urls: string[] = [];
     const fetch = (async (input: RequestInfo | URL) => {
-      urls.push(String(input));
+      urls.push(input instanceof Request ? input.url : String(input));
       return Response.json({ ok: true });
     }) as typeof globalThis.fetch;
     const app = await startApp({
@@ -192,6 +207,17 @@ describe('getObservabilityMiddleware under mastra dev', () => {
     await app.request('/api/observability/logs?page=1');
 
     expect(urls).toEqual(['https://observability.mastra.ai/api/observability/logs?page=1']);
+  });
+
+  it('reads the legacy MASTRA_CLOUD_TRACES_ENDPOINT first, as the exporter does', async () => {
+    vi.stubEnv('MASTRA_CLOUD_TRACES_ENDPOINT', `${upstream.url}/projects/${PROJECT_ID}/ai/traces/publish`);
+    vi.stubEnv('MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT', 'http://127.0.0.1:9');
+    const app = await startApp();
+
+    const response = await app.request('/api/observability/traces');
+
+    expect(response.status).toBe(200);
+    expect(upstream.received.map(r => r.path)).toEqual(['/api/observability/traces']);
   });
 
   it("answers 502 naming the host when the Platform can't be reached", async () => {
