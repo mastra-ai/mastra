@@ -1373,7 +1373,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             );
 
             if (needsTrailingAssistantGuard(currentModel, stepInputProcessors)) {
-              const inputStepWriter = pubsub ? { custom: publishWrittenChunk } : undefined;
+              // Plain routes these writes through outputWriter under the step's message, so they are saved too.
+              const inputStepWriter = pubsub
+                ? { custom: (data: { type: string }) => publishAndSaveWrittenChunk(data, currentMessageId) }
+                : undefined;
               const runner = new ProcessorRunner({
                 lateSignalSink,
                 inputProcessors: stepInputProcessors,
@@ -2683,6 +2686,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           }
                           recordProcessedChunk(chunk);
                           trackOpenReasoning(chunk, openReasoningIds);
+                          // A data part here is one a processor held (from a tool or hook) and released
+                          // with this chunk; it was not saved when written, so save it as released.
+                          persistProcessorDataChunk(messageList, currentMessageId, chunk);
                           try {
                             // Processors may release held text here too, so build from what they emit.
                             const marks = await publishObjectFor(chunk);
