@@ -883,6 +883,10 @@ describe('managed observability', () => {
     await vi.waitFor(() => {
       expect(spinnerStart).toHaveBeenCalledWith('Cloning template and installing dependencies...');
     });
+    expect(prompts.log.info).toHaveBeenCalledWith(
+      'Preparing files in a temporary folder. Your project will appear at ./my-project when setup finishes.',
+    );
+    expect(prompts.log.info).toHaveBeenCalledBefore(spinnerStart);
     expect(spinnerStop).not.toHaveBeenCalled();
     finishInstall?.();
     await createPromise;
@@ -1129,6 +1133,22 @@ describe('create materialization lifecycle', () => {
       projectName: 'my-project',
     });
     expect(publishStagedProject).toHaveBeenCalledBefore(vi.mocked(cleanupOwnedStagingDirectory));
+  });
+
+  it('says where the project will appear before installing in a non-interactive empty run', async () => {
+    const { create } = await import('./create');
+    const prompts = await import('@clack/prompts');
+    const { installDependencies } = await import('../../utils/clone-template');
+    const { createOwnedStagingDirectory } = await import('./utils');
+
+    await create({ projectName: 'demo', empty: true, resolveVersionTag: vi.fn().mockResolvedValue('latest') });
+
+    const notice = 'Preparing files in a temporary folder. Your project will appear at ./demo when setup finishes.';
+    expect(prompts.log.info).toHaveBeenCalledWith(notice);
+    expect(prompts.log.info).toHaveBeenCalledAfter(vi.mocked(createOwnedStagingDirectory));
+    expect(prompts.log.info).toHaveBeenCalledBefore(vi.mocked(installDependencies));
+    expect(prompts.text).not.toHaveBeenCalled();
+    expect(prompts.select).not.toHaveBeenCalled();
   });
 
   it('warns once and continues install and publication after partial managed adaptation', async () => {

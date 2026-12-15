@@ -1014,12 +1014,15 @@ async function resolveMemorySettingsContext({
   memorySettings,
   factoryProjectId,
   factoryProjects,
+  write = false,
 }: {
   c: Context;
   auth: RouteAuth;
   memorySettings?: MemorySettingsStorage;
   factoryProjectId?: string;
   factoryProjects?: FactoryProjectsStorage;
+  /** A change, not a read: a Factory's shared row then takes an organization admin. */
+  write?: boolean;
 }): Promise<MemorySettingsContext | { response: Response }> {
   await auth.ensureUser(c);
   const tenant = auth.tenant(c);
@@ -1034,6 +1037,18 @@ async function resolveMemorySettingsContext({
       if (!project) return { response: c.json({ error: 'factory_project_not_found' }, 404) };
     } catch {
       return { response: c.json({ error: 'factory_unavailable' }, 503) };
+    }
+    // Sessions paid with the Factory's credentials all read its row, so changing it takes an admin.
+    if (write && !(await auth.isOrganizationAdmin(c, tenantOrgId(tenant)).catch(() => false))) {
+      return {
+        response: c.json(
+          {
+            error: 'organization_admin_required',
+            message: "Only organization admins can change a Factory's memory settings.",
+          },
+          403,
+        ),
+      };
     }
   }
   if (memorySettings) {
@@ -2037,6 +2052,7 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
             memorySettings: options.memorySettings,
             factoryProjectId,
             factoryProjects: options.factoryProjects,
+            write: true,
           });
           if ('response' in context) return context.response;
           // Resolve the response context before persisting: a provider-enumeration
@@ -2112,6 +2128,7 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
             memorySettings: options.memorySettings,
             factoryProjectId,
             factoryProjects: options.factoryProjects,
+            write: true,
           });
           if ('response' in context) return context.response;
           const responseContext = await resolveOMResponseContext(loose(c), {
@@ -2173,6 +2190,7 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
             memorySettings: options.memorySettings,
             factoryProjectId,
             factoryProjects: options.factoryProjects,
+            write: true,
           });
           if ('response' in context) return context.response;
           const responseContext = await resolveOMResponseContext(loose(c), {

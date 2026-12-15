@@ -134,15 +134,15 @@ This works with any [CDP-compatible](https://chromedevtools.github.io/devtools-p
 
 Browser providers stream a live video feed of the browser to the Mastra Studio UI. This lets you watch the agent interact with pages in real-time.
 
-Screencast requires WebSocket support. Install these packages in your project:
+Screencast requires WebSocket support. Install the `ws` package in your project:
 
 ```bash npm2yarn
-npm install ws @hono/node-ws
+npm install ws
 ```
 
 :::note
 
-These packages aren't included by default because they're incompatible with serverless environments like Cloudflare Workers. If they aren't installed, screencast is disabled but all other browser functionality works normally.
+This package isn't included by default because it's incompatible with serverless environments like Cloudflare Workers. If it isn't installed, screencast is disabled but all other browser functionality works normally.
 
 :::
 

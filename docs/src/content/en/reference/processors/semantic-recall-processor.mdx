@@ -112,7 +112,7 @@ const processor = new SemanticRecall({
             description:
               "Largest number of characters of message text sent to the embedder in one input. Longer messages are split into chunks, each stored as its own vector row. When unset, the limit comes from the embedder's `maxInputTokens` if it declares one (FastEmbed models do), otherwise 16,384 characters (about 4,096 English tokens).",
             isOptional: true,
-            default: '16384',
+            default: "Derived from the embedder's `maxInputTokens`, otherwise 16384",
           },
         ],
       },

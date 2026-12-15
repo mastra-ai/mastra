@@ -366,8 +366,18 @@ function isLearningPath(path?: string): boolean {
   return path?.startsWith('/learning/') || path === '/learning';
 }
 
+// Factory routes outside `/web/factory` that still read or write per-organization data.
+const FACTORY_ORGANIZATION_PATHS = ['/web/config/default-model', '/web/config/model-packs'];
+
 function isFactoryPath(path?: string): boolean {
-  return path?.startsWith('/web/factory/') || path === '/web/factory';
+  if (!path) return false;
+  // Session routes live outside `/web/factory` but still belong to one organization.
+  return (
+    path.startsWith('/web/factory/') ||
+    path === '/web/factory' ||
+    FACTORY_ORGANIZATION_PATHS.includes(path) ||
+    path.startsWith('/web/user-sessions/')
+  );
 }
 
 function loadDotenv(cwd: string): Record<string, string> {

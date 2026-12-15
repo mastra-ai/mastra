@@ -160,8 +160,9 @@ The script prints `Storage works`. If it throws, check `MONGODB_URI` and that th
   {
     name: 'uri',
     type: 'string',
-    description: 'MongoDB connection string (e.g., mongodb+srv://user:password@cluster.mongodb.net)',
-    isOptional: false,
+    description:
+      'MongoDB connection string (e.g., mongodb+srv://user:password@cluster.mongodb.net). Required unless you pass `url` or `connectorHandler`.',
+    isOptional: true,
   },
   {
     name: 'url',
@@ -172,8 +173,8 @@ The script prints `Storage works`. If it throws, check `MONGODB_URI` and that th
   {
     name: 'dbName',
     type: 'string',
-    description: 'The name of the database you want the storage to use.',
-    isOptional: false,
+    description: 'The name of the database you want the storage to use. Required unless you pass `connectorHandler`.',
+    isOptional: true,
   },
   {
     name: 'options',

@@ -169,6 +169,16 @@ export const FromName: Story = {
   },
 };
 
+export const InitialSizes: Story = {
+  render: () => (
+    <div className="flex items-center gap-6">
+      {(['xs', 'inline', 'sm', 'control', 'md', 'lg', 'xl'] as const).map(size => (
+        <Avatar key={size} name="Rhys Sullivan" size={size} />
+      ))}
+    </div>
+  ),
+};
+
 export const OnSurfaces: Story = {
   render: () => (
     <div className="flex gap-2">
