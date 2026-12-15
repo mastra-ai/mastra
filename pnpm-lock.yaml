@@ -6665,6 +6665,9 @@ importers:
       chalk:
         specifier: ^5.6.2
         version: 5.6.2
+      node-pty:
+        specifier: 1.2.0-beta.19
+        version: 1.2.0-beta.19
       wrap-ansi:
         specifier: ^9.0.2
         version: 9.0.2
@@ -28180,6 +28183,9 @@ packages:
     resolution: {integrity: sha512-s0KzNOWwOJJgPG6wxg6cKohnAl9Wk/oW1KrQaVzJBjQwVcUGPQCzpR46Ximygjqj/3KhOrtJXnYMp/xYAXp75g==}
     engines: {node: '>=16.0.0'}
     hasBin: true
+
+  node-pty@1.2.0-beta.19:
+    resolution: {integrity: sha512-0+5A9oLX4GYEaPTNAxhVKe8AF4yCnJWdR7V5l4LO9crYafPtJyU73pLDxNxpYvXVuT+4JxxRXZmq4fPTI6630A==}
 
   node-readfiles@0.2.0:
     resolution: {integrity: sha512-SU00ZarexNlE4Rjdm83vglt5Y9yiQ+XI1XpflWlb7q7UTN1JUItm69xMeiQCTxtTfnzt+83T8Cx+vI2ED++VDA==}
@@ -52967,6 +52973,10 @@ snapshots:
       node-addon-api: 8.9.2
       node-gyp-build: 4.8.4
     optional: true
+
+  node-pty@1.2.0-beta.19:
+    dependencies:
+      node-addon-api: 7.1.1
 
   node-readfiles@0.2.0:
     dependencies:
