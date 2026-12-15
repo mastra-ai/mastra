@@ -480,7 +480,7 @@ async function processChunkThroughOutputProcessors(
   messageList?: MessageList,
   observabilityContext?: ObservabilityContext,
   collectDataPart?: (part: { type: string; data?: unknown; messageId?: string }) => void,
-  onEmit?: (chunk: ChunkType) => void,
+  onEmit?: (chunk: ChunkType, savable: boolean) => void,
 ): Promise<ChunkType | null> {
   const runner =
     registryEntry?.outputProcessors?.length && registryEntry.processorStates
@@ -493,6 +493,9 @@ async function processChunkThroughOutputProcessors(
           processorStates: registryEntry.processorStates,
         })
       : undefined;
+  // Processors known to apply but without their states (entry evicted) run only on the reader's
+  // copy, so the emitted chunk is unprocessed and must not be saved: a processor may redact it.
+  const savable = !!runner || !registryEntry?.outputProcessors?.length;
 
   return processAndEmitChunk(chunk, {
     runner,
@@ -534,7 +537,7 @@ async function processChunkThroughOutputProcessors(
           throw new DurableChunkPublishError(error);
         }
       }
-      onEmit?.(c);
+      onEmit?.(c, savable);
     },
     onProcessorError: error => {
       // Publication failures keep the callers' non-fatal emission path.
@@ -2081,9 +2084,14 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               messageList,
               processorObservabilityContext,
               collectProcessorDataPart,
-              (emitted: any) => {
+              (emitted: any, savable: boolean) => {
                 const dataPart = emitted?.type === 'tool-output' ? emitted.payload?.output : emitted;
-                if (typeof dataPart?.type === 'string' && dataPart.type.startsWith('data-') && !dataPart.transient) {
+                if (
+                  savable &&
+                  typeof dataPart?.type === 'string' &&
+                  dataPart.type.startsWith('data-') &&
+                  !dataPart.transient
+                ) {
                   collectProcessorDataPart({
                     type: dataPart.type,
                     data: dataPart.data,
@@ -3384,8 +3392,9 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                         messageList,
                         processorObservabilityContext,
                         collectProcessorDataPart,
-                        (emitted: any) => {
+                        (emitted: any, savable: boolean) => {
                           if (
+                            savable &&
                             typeof emitted?.type === 'string' &&
                             emitted.type.startsWith('data-') &&
                             !emitted.transient

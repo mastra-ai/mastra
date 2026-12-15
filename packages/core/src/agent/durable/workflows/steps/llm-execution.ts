@@ -1358,7 +1358,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 });
                 return;
               }
-              if (saveTo) persistProcessorDataChunk(messageList, saveTo, data);
+              // Without their states (entry evicted mid-step) the processors only run on the reader's
+              // copy, so a part they might redact is not saved unprocessed.
+              if (saveTo && effectiveOutputProcessors.length === 0)
+                persistProcessorDataChunk(messageList, saveTo, data);
               await emitChunkEvent(pubsub, runId, data as ChunkType, publishesFinal || undefined);
             };
             const publishWrittenChunk = (data: { type: string }) => publishAndSaveWrittenChunk(data);
@@ -1658,7 +1661,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     processorStates: registryEntry?.processorStates,
                   })
                 : undefined;
-            const requestStepWriter = pubsub ? { custom: publishWrittenChunk } : undefined;
+            // Plain routes these writes through outputWriter under the step's message, so they are saved too.
+            const requestStepWriter = pubsub
+              ? { custom: (data: { type: string }) => publishAndSaveWrittenChunk(data, currentMessageId) }
+              : undefined;
             if (requestStepRunner) {
               try {
                 const requestStepResult = await requestStepRunner.runProcessLLMRequest({
