@@ -1,29 +1,8 @@
-import type { WorkItemActivity } from '../../../api/types';
+import type { WorkItemActivityResponse } from '@mastra/client-js';
 import type { RunStarts } from '@mastra/react/hooks/factory';
 
-export type { RunStarts } from '@mastra/react/hooks/factory';
-
-export {
-  ACTIVITY_KIND_ORDER,
-  ACTIVITY_PERIOD_LABELS,
-  DEFAULT_ACTIVITY_PERIOD,
-  PERIOD_DAYS,
-} from '@mastra/playground-ui/domains/factory';
-export type {
-  Activity,
-  ActivityCounts,
-  ActivityKind,
-  ActivityPeriod,
-  ActivitySlot,
-} from '@mastra/playground-ui/domains/factory';
-import { ACTIVITY_KIND_ORDER, PERIOD_DAYS } from '@mastra/playground-ui/domains/factory';
-import type {
-  Activity,
-  ActivityCounts,
-  ActivityKind,
-  ActivityPeriod,
-  ActivitySlot,
-} from '@mastra/playground-ui/domains/factory';
+import { ACTIVITY_KIND_ORDER, PERIOD_DAYS } from './activity-model';
+import type { Activity, ActivityCounts, ActivityKind, ActivityPeriod, ActivitySlot } from './activity-model';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -86,7 +65,7 @@ export function periodActivity({
   period: ActivityPeriod;
   now: number;
   /** When cards were created, and when the completed ones entered their board's completed phase. */
-  cardTimes: Pick<WorkItemActivity, 'createdAt' | 'doneAt'>;
+  cardTimes: Pick<WorkItemActivityResponse, 'createdAt' | 'doneAt'>;
   runStarts: RunStarts;
 }): Activity {
   const from = activityStart(period, now);
