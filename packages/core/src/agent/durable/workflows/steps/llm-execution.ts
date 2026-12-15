@@ -87,6 +87,7 @@ import { createSignal } from '../../../signals';
 import type { AgentSignalInput } from '../../../signals';
 import type { ChunkEventStructuredOutputMarks } from '../../../streams/events';
 import { TripWire } from '../../../trip-wire';
+import type { StructuredOutputOptions } from '../../../types';
 import { isSupportedLanguageModel } from '../../../utils';
 import { ensureRemoteAbortListener, publishSignalAvailable, readRunDeadline } from '../../abort-transport';
 import { DurableStepIds } from '../../constants';
@@ -2259,32 +2260,40 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // Elsewhere this process publishes text those processors still rewrite in the reader, so
             // the reader builds the object from the processed text, as before.
             const lacksCallOutputProcessors = leavesOutputToCaller;
+            // An input processor or prepareStep may give this step its own schema, live in this
+            // process. Plain validates the step with it as given (no null transform), so this does too.
+            const stepStructuredOutput =
+              structuredOutput?.schema && structuredOutput.schema !== structuredOutputConfig?.schema
+                ? (structuredOutput as StructuredOutputOptions<unknown>)
+                : undefined;
             const objectAccumulator =
               pubsub &&
-              structuredOutputConfig?.schema &&
-              !structuredOutputConfig.structuringModelConfig &&
-              !structuredOutputConfig.hasStructuringModel &&
+              structuredOutputConfig &&
+              structuredOutput?.schema &&
+              !stepStructuredOutput?.model &&
               !lacksCallOutputProcessors &&
-              // An input processor or prepareStep may give this step its own schema. Plain validates
-              // the step with it, but the producer only knows the run-level schema and must not fail
-              // the run with the wrong one, so the reader builds, as before this phase.
-              structuredOutput?.schema === structuredOutputConfig.schema &&
               (effectiveOutputProcessors.length === 0 || registryEntry?.processorStates)
                 ? new StructuredOutputAccumulator<unknown>({
-                    structuredOutput: {
-                      schema:
-                        liveStructuredOutput?.schema ??
-                        toLiveStructuredOutputSchema(
-                          structuredOutputConfig.schema,
-                          structuredOutputConfig.nullToUndefined,
-                        ),
-                      errorStrategy: liveStructuredOutput
-                        ? liveStructuredOutput.errorStrategy
-                        : structuredOutputConfig.errorStrategy,
-                      fallbackValue: liveStructuredOutput
-                        ? liveStructuredOutput.fallbackValue
-                        : structuredOutputConfig.fallbackValue,
-                    },
+                    structuredOutput: stepStructuredOutput
+                      ? {
+                          schema: stepStructuredOutput.schema,
+                          errorStrategy: stepStructuredOutput.errorStrategy,
+                          fallbackValue: stepStructuredOutput.fallbackValue,
+                        }
+                      : {
+                          schema:
+                            liveStructuredOutput?.schema ??
+                            toLiveStructuredOutputSchema(
+                              structuredOutputConfig.schema,
+                              structuredOutputConfig.nullToUndefined,
+                            ),
+                          errorStrategy: liveStructuredOutput
+                            ? liveStructuredOutput.errorStrategy
+                            : structuredOutputConfig.errorStrategy,
+                          fallbackValue: liveStructuredOutput
+                            ? liveStructuredOutput.fallbackValue
+                            : structuredOutputConfig.fallbackValue,
+                        },
                     logger: logger as any,
                   })
                 : undefined;

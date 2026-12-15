@@ -409,9 +409,9 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
   });
 
   // A per-step schema from an input processor is not what the run-level schema says. Plain
-  // validates such a step with the per-step schema; the producer only knows the run-level one, so
-  // it must not judge the step (and fail the run) with it. It leaves the build to the reader.
-  it('leaves the build to the reader when an input processor replaces the schema for a step', async () => {
+  // validates such a step with the per-step schema, and so does the producer, which has it live
+  // (COR-1760): otherwise a truncated tool call in the step would go unvalidated and run.
+  it('validates a step with the schema an input processor set for it', async () => {
     const answer = { name: 'Ada', age: 36 };
     const { tail, full } = await runTurn(engine, {
       model: answerModel(JSON.stringify(answer)),
@@ -426,12 +426,11 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
       ],
     });
 
-    // The producer built nothing and failed nothing: the step ends as the model ended it.
-    expect(tail.ofType('object-result')).toEqual([]);
+    // The step's schema accepts the answer, so the producer builds it and fails nothing.
+    expect(tail.ofType('object-result').map(event => event.data.object)).toEqual([answer]);
     expect(tail.ofType('error')).toEqual([]);
-    expect(tail.ofType('text-delta').some(event => event.structuredOutputBuilt)).toBe(false);
     expect(tail.ofType('step-finish').at(-1)!.data.payload.stepResult.reason).toBe('stop');
-    // The reader validates with the run-level schema, as before COR-1547.
+    // The reader validates the result again with the run-level schema, as before COR-1547.
     expect(full.object).toBeUndefined();
   });
 
