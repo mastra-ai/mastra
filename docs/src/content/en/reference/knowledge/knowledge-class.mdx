@@ -146,7 +146,7 @@ Set `acceptsDelegation: true` on a recipient with no write grant. On the issuing
 
 The child deadline bounds submission eligibility. The parent signal controls cancellation, so a handler must also observe the shorter deadline itself. The transaction rechecks both minimum roles.
 
-For a pending submission, the trusted host can read `execution:<invocationId>` and `receipt:<invocationId>` from the transaction's coordination ledger. These entries confirm the target version and committed outcome without rerunning the action. A missing entry while work is in flight leaves the outcome unknown. After binding resolution, `execution-refusal:<invocationId>` records scoped refusals without arguments or results. Keep ledger details private.
+To correlate a submission after a process interruption, persist the handler's `context.invocationId` in a trusted host journal before staging the edit. A caller that loses the entire response can't discover this ID through the tool. For a pending submission, the trusted host can read `execution:<invocationId>` and `receipt:<invocationId>` from the transaction's coordination ledger. These entries confirm the target version and committed outcome without rerunning the action. A missing entry during an outage or interruption leaves the outcome unknown. Reconcile against the host journal and the target before retrying. Dispatch waits for a started transaction to settle even after cancellation. After binding resolution, `execution-refusal:<invocationId>` records scoped refusals without arguments or results. Keep ledger details private.
 
 ### Host search
 

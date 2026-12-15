@@ -136,6 +136,7 @@ export async function dispatchKnowledgeAction(
       }
       if (!(await current())) return refuse('conflict');
       if (scoped) {
+        signal.throwIfAborted();
         committing = true;
         try {
           await scoped.commit(start, nested);
@@ -157,22 +158,37 @@ export async function dispatchKnowledgeAction(
           if (error instanceof KnowledgeConflictError) return refuse('conflict');
           return refuse(signal.aborted ? 'cancelled' : 'unavailable');
         }),
-        new Promise<ReturnType<typeof refuse | typeof pending>>(resolve =>
-          signal.addEventListener('abort', () => resolve(committing ? pending() : refuse('cancelled')), { once: true }),
+        new Promise<ReturnType<typeof refuse>>(resolve =>
+          signal.addEventListener(
+            'abort',
+            () => {
+              // Once a write starts, settle its transaction before deciding what to report.
+              if (!committing) resolve(refuse('cancelled'));
+            },
+            { once: true },
+          ),
         ),
       ]);
-      if (binding.execution && outcome.status === 'refused') {
-        await initial.run.storage.transaction(async tx => {
-          await tx.coordination?.insert(
-            `execution-refusal:${invocationId}`,
-            JSON.stringify({
-              caller: JSON.stringify(principals),
-              bindingId: binding.id,
-              executor: `binding:${binding.delegate?.bindingId ?? binding.id}`,
-              code: outcome.code,
-            }),
-          );
-        });
+      if (binding.execution && outcome.status !== 'success') {
+        const refusal = outcome.status === 'refused' ? outcome : refuse(signal.aborted ? 'cancelled' : 'unavailable');
+        try {
+          return await initial.run.storage.transaction(async tx => {
+            const ledger = tx.coordination;
+            if (!ledger || (await ledger.read(`receipt:${invocationId}`))) return pending();
+            const recorded = await ledger.insert(
+              `execution-refusal:${invocationId}`,
+              JSON.stringify({
+                caller: JSON.stringify(principals),
+                bindingId: binding.id,
+                executor: `binding:${binding.delegate?.bindingId ?? binding.id}`,
+                code: refusal.code,
+              }),
+            );
+            return recorded ? refusal : pending();
+          });
+        } catch {
+          return pending();
+        }
       }
       return outcome;
     } finally {
