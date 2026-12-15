@@ -360,6 +360,37 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
     expect(await output.object).toEqual({ title: 'Untitled' });
   });
 
+  // A step may keep the caller's schema and change only how a failed answer is handled. Plain uses
+  // the step's errorStrategy and fallbackValue; durable used the run's.
+  it("uses the error handling a step sets alongside the caller's schema", async () => {
+    const fallbackStep = {
+      prepareStep: async () => ({
+        structuredOutput: { schema: RUN_SCHEMA, errorStrategy: 'fallback', fallbackValue: { name: 'Anon' } },
+      }),
+    };
+    const failed = await runAnswer('{"title":"Dune"}', fallbackStep);
+    expect(await failed.output.finishReason).toBe('stop');
+    expect(await failed.output.object).toEqual({ name: 'Anon' });
+
+    const valid = await runAnswer('{"name":"Jo"}', fallbackStep);
+    expect(await valid.output.finishReason).toBe('stop');
+    expect(await valid.output.object).toEqual({ name: 'Jo' });
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      model: () => answerModel('{"title":"Dune"}'),
+      errorProcessors: [],
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema: RUN_SCHEMA, errorStrategy: 'fallback', fallbackValue: { name: 'Anon' } },
+      prepareStep: async () => ({ structuredOutput: { schema: RUN_SCHEMA, errorStrategy: 'strict' } }),
+      fixtures: () => {},
+    });
+    expect(await output.finishReason).toBe('error');
+    await expect(output.object).rejects.toThrow('Structured output validation failed');
+  });
+
   // With a structuring model the main model answers in prose and the structuring model builds the
   // object, so the producer must not validate the prose itself when a step sets its own schema.
   it('builds the object with the structuring model when a step sets its own schema', async () => {

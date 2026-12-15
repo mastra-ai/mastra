@@ -2270,6 +2270,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               structuredOutput.schema !== registryEntry?.callerStructuredOutputSchema
                 ? (structuredOutput as StructuredOutputOptions<unknown>)
                 : undefined;
+            // A step that keeps the caller's schema may still set how a failed answer is handled. The
+            // step's default options carry no errorStrategy or fallbackValue, so only a step that set
+            // them has them; plain applies the step's, so this does too.
+            const stepErrorHandling =
+              !stepStructuredOutput &&
+              structuredOutput &&
+              ('errorStrategy' in structuredOutput || 'fallbackValue' in structuredOutput)
+                ? (structuredOutput as StructuredOutputOptions<unknown>)
+                : undefined;
             const objectAccumulator =
               pubsub &&
               structuredOutputConfig &&
@@ -2293,12 +2302,18 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                               structuredOutputConfig.schema,
                               structuredOutputConfig.nullToUndefined,
                             ),
-                          errorStrategy: liveStructuredOutput
-                            ? liveStructuredOutput.errorStrategy
-                            : structuredOutputConfig.errorStrategy,
-                          fallbackValue: liveStructuredOutput
-                            ? liveStructuredOutput.fallbackValue
-                            : structuredOutputConfig.fallbackValue,
+                          errorStrategy:
+                            stepErrorHandling && 'errorStrategy' in stepErrorHandling
+                              ? stepErrorHandling.errorStrategy
+                              : liveStructuredOutput
+                                ? liveStructuredOutput.errorStrategy
+                                : structuredOutputConfig.errorStrategy,
+                          fallbackValue:
+                            stepErrorHandling && 'fallbackValue' in stepErrorHandling
+                              ? stepErrorHandling.fallbackValue
+                              : liveStructuredOutput
+                                ? liveStructuredOutput.fallbackValue
+                                : structuredOutputConfig.fallbackValue,
                         },
                     logger: logger as any,
                   })
@@ -3233,13 +3248,16 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       // Marked processed: the plain step forwards object chunks past the output processors.
                       // The raw value lets a reader with the live schema validate it again (see objectResultRaw).
                       // A step schema lives only here, so readers keep this object instead of
-                      // validating the raw value with the run schema, which plain never applies.
+                      // validating the raw value with the run schema, which plain never applies. So does
+                      // a fallback the step's own error handling chose: the reader applies the run's.
                       await emitChunkEvent(
                         pubsub,
                         runId,
                         { ...chunk, runId } as ChunkType,
                         true,
-                        stepStructuredOutput ? {} : { objectResultRaw: finalization?.raw ?? {} },
+                        stepStructuredOutput || (stepErrorHandling && chunk.metadata?.fallback)
+                          ? {}
+                          : { objectResultRaw: finalization?.raw ?? {} },
                       );
                     }
                   };
