@@ -103,11 +103,21 @@ describe('OrchestrationWorker', () => {
     await worker.start();
 
     expect(worker.isRunning).toBe(true);
-    // A transport without a cap gets the default budget of 5, plus 2
-    // deliveries to retry publishing a failed run's workflow.fail.
+    // A transport that reports no cap gets no per-subscription cap.
     expect(deps._pubsub.subscribe).toHaveBeenCalledWith('workflows', expect.any(Function), {
       group: 'mastra-orchestration',
-      maxDeliveryAttempts: 7,
+    });
+  });
+
+  it('leaves the subscription uncapped on a transport without a delivery cap', async () => {
+    Object.defineProperty(deps._pubsub, 'maxDeliveryAttempts', { value: Infinity });
+    worker = new OrchestrationWorker();
+    deps.mastra = mastraStub();
+    await worker.init(deps);
+    await worker.start();
+
+    expect(deps._pubsub.subscribe).toHaveBeenCalledWith('workflows', expect.any(Function), {
+      group: 'mastra-orchestration',
     });
   });
 
@@ -322,7 +332,6 @@ describe('OrchestrationWorker', () => {
 
     expect(deps._pubsub.subscribe).toHaveBeenCalledWith('workflows', expect.any(Function), {
       group: 'my-group',
-      maxDeliveryAttempts: 7,
     });
   });
 

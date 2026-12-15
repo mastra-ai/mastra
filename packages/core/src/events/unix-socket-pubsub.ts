@@ -144,9 +144,9 @@ function closeServer(server: net.Server): Promise<void> {
 /**
  * Max number of times a local subscriber callback may be redelivered after a
  * nack. The first delivery plus these MUST cover the deliveries the workflow
- * engine asks its subscription for (`WorkflowEventProcessor.subscriptionDeliveryCap`:
- * its default budget, since this transport reports no `maxDeliveryAttempts`,
- * plus the retries of publishing `workflow.fail`) — otherwise the transport
+ * engine spends on one event: its default budget, since this transport reports
+ * no `maxDeliveryAttempts`, plus the retries of publishing `workflow.fail` —
+ * otherwise the transport
  * gives up before the consumer can surface the terminal failure, which would
  * leave the run silently hung.
  *

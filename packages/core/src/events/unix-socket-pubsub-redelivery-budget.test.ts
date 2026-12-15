@@ -9,13 +9,12 @@
  * the consumer never publishes the terminal failure, leaving the run silently
  * hung.
  *
- * UnixSocketPubSub reports no `maxDeliveryAttempts` and ignores the
- * per-subscription cap, so this test compares its fixed redelivery count with
- * the cap the engine requests.
+ * UnixSocketPubSub reports no `maxDeliveryAttempts`, so the consumer uses its
+ * default budget, and the engine asks no per-subscription cap of it. This test
+ * reads the engine's constants via reflection so changing either side surfaces
+ * as a test failure rather than a runtime hang.
  */
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { WorkflowEventProcessor } from '../workflows/evented/workflow-event-processor';
 import { MAX_LOCAL_REDELIVERIES, UnixSocketPubSub } from './unix-socket-pubsub';
 
@@ -24,12 +23,19 @@ describe('UnixSocketPubSub local-redelivery budget', () => {
     expect(Reflect.get(UnixSocketPubSub.prototype, 'maxDeliveryAttempts')).toBeUndefined();
   });
 
-  it('delivers an event as many times as the workflows subscription asks for', async () => {
-    const pubsub = new UnixSocketPubSub(join(tmpdir(), `budget-${process.pid}.sock`));
-    onTestFinished(() => pubsub.close());
+  it('delivers an event through the default budget and every retry of publishing workflow.fail', () => {
+    // Both are `private static readonly` on the consumer. Reflection access is
+    // intentional: the goal is to pin the cross-layer ordering, not to expose
+    // the consumer constants publicly.
+    const { DEFAULT_MAX_DELIVERY_ATTEMPTS, MAX_FAIL_PUBLISH_ATTEMPTS } = WorkflowEventProcessor as unknown as {
+      DEFAULT_MAX_DELIVERY_ATTEMPTS: number;
+      MAX_FAIL_PUBLISH_ATTEMPTS: number;
+    };
+    expect(DEFAULT_MAX_DELIVERY_ATTEMPTS).toBeGreaterThan(0);
+    expect(MAX_FAIL_PUBLISH_ATTEMPTS).toBeGreaterThan(0);
 
     // The first delivery plus one per local redelivery.
     const deliveries = MAX_LOCAL_REDELIVERIES + 1;
-    expect(deliveries).toBeGreaterThanOrEqual(WorkflowEventProcessor.subscriptionDeliveryCap(pubsub));
+    expect(deliveries).toBeGreaterThanOrEqual(DEFAULT_MAX_DELIVERY_ATTEMPTS + MAX_FAIL_PUBLISH_ATTEMPTS - 1);
   });
 });

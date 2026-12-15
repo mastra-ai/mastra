@@ -5929,9 +5929,12 @@ export class WorkflowEventProcessor extends EventProcessor {
    * Delivery cap for a subscription that feeds this processor: the delivery
    * budget plus one delivery per retry of publishing a failed run's
    * `workflow.fail`, so the transport doesn't drop the event before the
-   * failure is published.
+   * failure is published. Undefined unless the transport reports a finite
+   * cap: an uncapped transport (`Infinity`) stays uncapped.
    */
-  static subscriptionDeliveryCap(pubsub: PubSub): number {
+  static subscriptionDeliveryCap(pubsub: PubSub): number | undefined {
+    const cap = pubsub.__rawBus().maxDeliveryAttempts;
+    if (typeof cap !== 'number' || !Number.isFinite(cap)) return undefined;
     return WorkflowEventProcessor.deliveryBudget(pubsub) + WorkflowEventProcessor.MAX_FAIL_PUBLISH_ATTEMPTS - 1;
   }
 
