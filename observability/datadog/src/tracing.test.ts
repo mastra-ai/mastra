@@ -1605,6 +1605,26 @@ describe('DatadogExporter', () => {
       expect(annotateCall.metadata.parameters).toMatchObject({ temperature: 0.7 });
     });
 
+    it('sends the provider-reported cost of a MODEL_INFERENCE span as total_cost', async () => {
+      const exporter = new DatadogExporter({ mlApp: 'test', apiKey: 'test-key' });
+      const span = createMockSpan({
+        type: SpanType.MODEL_INFERENCE,
+        attributes: {
+          usage: { inputTokens: 100, outputTokens: 50 },
+          costContext: { estimatedCost: 0.0012, costUnit: 'USD', costMetadata: { source: 'provider_reported' } },
+        },
+      });
+
+      await exporter.exportTracingEvent(createTracingEvent(TracingEventType.SPAN_ENDED, span));
+
+      expect(mockAnnotate).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          metrics: expect.objectContaining({ inputTokens: 100, outputTokens: 50, total_cost: 0.0012 }),
+        }),
+      );
+    });
+
     it('does not emit usage metrics on MODEL_STEP under the current hierarchy', async () => {
       const exporter = new DatadogExporter({ mlApp: 'test', apiKey: 'test-key' });
       const span = createMockSpan({
