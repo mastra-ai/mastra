@@ -68,6 +68,7 @@ export const KNOWLEDGE_PAGE_TABLES = {
   pins: '`mastra_knowledge_pins`',
   pinAudiences: '`mastra_knowledge_pin_audiences`',
   activity: '`mastra_knowledge_activity`',
+  routes: '`mastra_knowledge_page_routes`',
   links: '`mastra_knowledge_page_links`',
 } as const;
 
@@ -82,6 +83,8 @@ const JV = `(SELECT jv.v FROM JSON_TABLE(?, '$[*]' COLUMNS (v VARCHAR(512) ${BIN
 const LIVE_KEY_COLUMN = `VARCHAR(768) ${BIN} AS (IF(deletedAt IS NULL AND \`key\` IS NOT NULL, CONCAT(parentId, '#', \`key\`), NULL)) STORED`;
 
 const MISSING_PAGE_INDEX = `SELECT 1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'mastra_knowledge_pages' AND index_name = ?)`;
+
+export const pageRecordProbe = `SELECT 1 FROM ${T.pages} WHERE pageRecord IS NOT NULL LIMIT 1`;
 
 /** Upgrades for Knowledge databases created by an earlier alpha build; `needed` returns a row when `apply` must run. */
 export const KNOWLEDGE_PAGE_UPGRADES: ReadonlyArray<{ needed: string; args: string[]; apply: string[] }> = [
@@ -117,6 +120,11 @@ export const KNOWLEDGE_PAGE_UPGRADES: ReadonlyArray<{ needed: string; args: stri
     needed: `SELECT 1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'mastra_knowledge_pages' AND column_name = 'pageRecord')`,
     args: [],
     apply: ['ALTER TABLE `mastra_knowledge_pages` ADD COLUMN pageRecord LONGTEXT NULL'],
+  },
+  {
+    needed: MISSING_PAGE_INDEX,
+    args: ['idx_kpages_record'],
+    apply: ['ALTER TABLE `mastra_knowledge_pages` ADD KEY idx_kpages_record (pageRecord(1))'],
   },
   {
     needed: MISSING_PAGE_INDEX,
@@ -174,6 +182,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     UNIQUE KEY idx_kpages_live_key (liveKey),
     KEY idx_kpages_scope (scopeId),
     KEY idx_kpages_parent (parentId, position, id),
+    KEY idx_kpages_record (pageRecord(1)),
     KEY idx_kpages_path (path(255)),
     KEY idx_kpages_declaration_parent (declaration, parentId),
     KEY idx_kpages_canonical (canonicalName(255))
@@ -222,6 +231,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
   )`,
   // Body links arrived after schema 4 shipped: additive and idempotent, no version bump. `ref` is capped at
   // 512 characters so the primary key stays under InnoDB's 3,072-byte limit.
+  `CREATE TABLE IF NOT EXISTS ${T.routes} (id VARCHAR(191) BINARY PRIMARY KEY, source_id VARCHAR(191) BINARY NOT NULL, target_id VARCHAR(191) BINARY NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS ${T.links} (
     fromPageId VARCHAR(255) ${BIN} NOT NULL,
     ref VARCHAR(512) ${BIN} NOT NULL,
@@ -441,16 +451,21 @@ function readableScopes(read: KnowledgeReadScope): Fragment {
  */
 function pagesInReadableScopes(alias: string, read: KnowledgeReadScope): Fragment {
   const scopes = readableScopes(read);
+  const visible = read !== 'all' && read.visiblePageIds;
   return {
-    sql: `FROM (${scopes.sql}) rs STRAIGHT_JOIN ${T.pages} ${alias} FORCE INDEX (idx_kpages_scope) ON ${alias}.scopeId = rs.id`,
-    args: scopes.args,
+    sql: `FROM (${scopes.sql}) rs STRAIGHT_JOIN ${T.pages} ${alias} FORCE INDEX (idx_kpages_scope) ON ${alias}.scopeId = rs.id${visible ? ` AND ${alias}.id IN ${JV}` : ''}`,
+    args: visible ? [...scopes.args, jsonList(visible)] : scopes.args,
   };
 }
 
 /** `alias.scopeId` is readable. */
 function pageReadable(alias: string, read: KnowledgeReadScope): Fragment {
   const scopes = readableScopes(read);
-  return { sql: `${alias}.scopeId IN (SELECT rs.id FROM (${scopes.sql}) rs)`, args: scopes.args };
+  const visible = read !== 'all' && read.visiblePageIds;
+  return {
+    sql: `${alias}.scopeId IN (SELECT rs.id FROM (${scopes.sql}) rs)${visible ? ` AND (${alias}.isScope = 1 OR ${alias}.id IN ${JV})` : ''}`,
+    args: visible ? [...scopes.args, jsonList(visible)] : scopes.args,
+  };
 }
 
 /**
@@ -459,11 +474,13 @@ function pageReadable(alias: string, read: KnowledgeReadScope): Fragment {
  */
 function noteReadable(alias: string, read: KnowledgeReadScope): Fragment {
   const scopes = readableScopes(read);
+  const parent = pageReadable('vp', read);
+  const mentioned = pageReadable('vmp', read);
   return {
-    sql: `EXISTS (SELECT 1 FROM ${T.pages} vp WHERE vp.id = ${alias}.pageId AND vp.scopeId IN (${scopes.sql}))
+    sql: `EXISTS (SELECT 1 FROM ${T.pages} vp WHERE vp.id = ${alias}.pageId AND ${parent.sql})
       AND EXISTS (SELECT 1 FROM ${T.stamps} vs WHERE vs.noteId = ${alias}.id AND vs.scopeId IN (${scopes.sql}))
-      AND NOT EXISTS (SELECT 1 FROM ${T.mentions} vm JOIN ${T.pages} vmp ON vmp.id = vm.pageId WHERE vm.noteId = ${alias}.id AND vmp.scopeId NOT IN (${scopes.sql}))`,
-    args: [...scopes.args, ...scopes.args, ...scopes.args],
+      AND NOT EXISTS (SELECT 1 FROM ${T.mentions} vm JOIN ${T.pages} vmp ON vmp.id = vm.pageId WHERE vm.noteId = ${alias}.id AND NOT (${mentioned.sql}))`,
+    args: [...parent.args, ...scopes.args, ...mentioned.args],
   };
 }
 
@@ -483,7 +500,17 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity). */
   async clearAll(): Promise<void> {
     await this.#transaction(async tx => {
-      for (const table of [T.activity, T.pinAudiences, T.pins, T.mentions, T.stamps, T.notes, T.links, T.pages]) {
+      for (const table of [
+        T.activity,
+        T.pinAudiences,
+        T.pins,
+        T.mentions,
+        T.stamps,
+        T.notes,
+        T.routes,
+        T.links,
+        T.pages,
+      ]) {
         await tx.execute({ sql: `DELETE FROM ${table}`, args: [] });
       }
     });
@@ -744,6 +771,10 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
 
   // Pages
 
+  async hasPageRecords() {
+    return (await this.#query(this.#read, pageRecordProbe, [])).length > 0;
+  }
+
   async getPage(input: { id: string; read: KnowledgeReadScope }): Promise<KnowledgePage | null> {
     const readable = pageReadable('p', input.read);
     const rows = await this.#query(this.#read, `SELECT p.* FROM ${T.pages} p WHERE p.id = ? AND ${readable.sql}`, [
@@ -797,8 +828,13 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const readable = pageReadable('p', input.read);
     const args: InValue[] = [core.canonicalKnowledgeName(input.name), ...readable.args];
     let scope = '';
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      scope += ` AND (p.isScope = 0 OR p.id IN ${JV} OR p.address IN ${JV} OR (p.declaration NOT IN ${JV} AND p.address NOT IN ${JV}))`;
+      args.push(jsonList(published), jsonList(legacy), jsonList(routed), jsonList(routed));
+    }
     if (input.scopeId !== undefined) {
-      scope = ` AND p.scopeId = ?`;
+      scope += ` AND p.scopeId = ?`;
       args.push(input.scopeId);
     }
     args.push(limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT));
@@ -1026,9 +1062,37 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     return { moved: live.length, scopeId: newScopeId };
   }
 
+  async #checkGuard(tx: PageExecutor, guard: MoveKnowledgePageInput['guard'], root?: Row) {
+    if (!guard) return;
+    for (const expected of guard.rows) {
+      const [current] = await this.#query(
+        tx,
+        `SELECT version, parentId, scopeId FROM ${T.pages} WHERE id = ? AND deletedAt IS NULL FOR UPDATE`,
+        [expected.id],
+      );
+      if (
+        !current ||
+        Number(current.version) !== expected.version ||
+        current.parentId !== expected.parentId ||
+        current.scopeId !== expected.scopeId
+      )
+        throw new KnowledgeConflictError(expected.id);
+    }
+    if (root) {
+      const within = prefixRange('path', String(root.path));
+      const live = await this.#query(
+        tx,
+        `SELECT id FROM ${T.pages} WHERE ${within.sql} AND deletedAt IS NULL AND isScope = 0 FOR UPDATE`,
+        within.args,
+      );
+      if (live.length !== guard.descendants + 1) throw new KnowledgeConflictError(String(root.id));
+    }
+  }
+
   movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id);
+      await this.#checkGuard(tx, input.guard, row);
       if (Number(row.isScope) === 1) throw new Error(`Cannot move ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const parent = await this.#livePage(tx, input.parentId);
@@ -1055,6 +1119,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const core = await loadPagesCore();
     return this.#transaction(async tx => {
       const source = await this.#livePage(tx, input.sourceId);
+      await this.#checkGuard(tx, input.guard, source);
       const target = await this.#livePage(tx, input.targetId);
       checkPageRecordMerge(toPage(source), toPage(target));
       if (Number(source.isScope) === 1 || Number(target.isScope) === 1) {
@@ -1141,9 +1206,10 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     });
   }
 
-  async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
+  async deletePage(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#transaction(async tx => {
+      await this.#checkGuard(tx, input.guard);
       const row = await this.#livePage(tx, input.id);
       if (Number(row.isScope) === 1) throw new Error(`Cannot delete ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
@@ -1269,6 +1335,28 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     for (const row of rows) counts[String(row.parentId)] = Number(row.total);
     return counts;
   }
+
+  readonly routes: NonNullable<KnowledgePageStore['routes']> = {
+    publish: async edge => {
+      await this.#transaction(async tx => {
+        await tx.execute({
+          sql: `INSERT INTO ${T.routes} (id,source_id,target_id) VALUES (?,?,?)`,
+          args: [edge.id, edge.sourceId, edge.targetId],
+        });
+      });
+    },
+    remove: async id => {
+      await this.#transaction(async tx => {
+        await tx.execute({ sql: `DELETE FROM ${T.routes} WHERE id = ?`, args: [id] });
+      });
+    },
+    list: async () =>
+      (await this.#query(this.#read, `SELECT id,source_id,target_id FROM ${T.routes}`)).map(row => ({
+        id: String(row.id),
+        sourceId: String(row.source_id),
+        targetId: String(row.target_id),
+      })),
+  };
 
   async replacePageBodyLinks(input: { pageId: string; links: KnowledgePageBodyLink[] }): Promise<void> {
     await this.#transaction(async tx => {
@@ -1896,6 +1984,11 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     if (input.kind) {
       filters += ` AND pin.kind = ?`;
       args.push(input.kind);
+    }
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      filters += ` AND (p.isScope = 0 OR p.id IN ${JV} OR p.address IN ${JV} OR (p.declaration NOT IN ${JV} AND p.address NOT IN ${JV}))`;
+      args.push(jsonList(published), jsonList(legacy), jsonList(routed), jsonList(routed));
     }
     if (input.pageIds) {
       filters += ` AND pin.pageId IN ${JV}`;

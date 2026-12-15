@@ -1,6 +1,7 @@
 import { estimateTokenCount, sliceByTokens } from 'tokenx';
 import { MAX_KNOWLEDGE_PAGE_LIST_LIMIT, knowledgeScopeReadable } from '../storage/domains/knowledge';
 import type { KnowledgeListedPin, KnowledgePage } from '../storage/domains/knowledge';
+import { scopePublished } from '../storage/domains/knowledge/pages';
 import { knowledgePinTarget, knowledgeScopeAddress } from './declarations';
 import type { CompiledKnowledgeScopes, KnowledgePinnedList } from './declarations';
 import { knowledgePageRefs } from './page-refs';
@@ -187,7 +188,12 @@ async function configPins(
   for (const pin of bound) {
     const scope = scopeOf.get(pin.address);
     if (!scope) continue;
-    const page = pin.path.length === 0 ? (knowledgeScopeReadable(scope, run.read) ? scope : null) : found[next++];
+    const page =
+      pin.path.length === 0
+        ? scopePublished(scope, run.read) && knowledgeScopeReadable(scope, run.read)
+          ? scope
+          : null
+        : found[next++];
     if (!page || page.deletedAt) continue;
     if (pin.depth === undefined) pages.set(page.id, page);
     else if ((listings.get(page.id)?.depth ?? 0) < pin.depth) {

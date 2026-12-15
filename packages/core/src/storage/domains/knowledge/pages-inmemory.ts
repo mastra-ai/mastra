@@ -22,6 +22,7 @@ import {
   knowledgePinDepth,
   knowledgePositionBetween,
   knowledgeScopeReadable,
+  scopePublished,
   MAX_KNOWLEDGE_MOVE_PAGES,
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_LINKS,
@@ -44,12 +45,14 @@ import type {
   KnowledgePageLinkKind,
   KnowledgePageSearchHit,
   KnowledgePageStore,
+  KnowledgePageRoute,
   KnowledgePageWrite,
   KnowledgePin,
   KnowledgePinKind,
   KnowledgeProvenance,
   KnowledgeReadScope,
 } from './pages';
+import { stillPublished } from './publication';
 
 type Store = KnowledgePageStore;
 type Subtree = Array<{ page: KnowledgePage; relativeDepth: number }>;
@@ -107,6 +110,7 @@ export interface InMemoryKnowledgePageSnapshot {
   notes: Map<string, KnowledgeNote>;
   pins: Map<string, KnowledgePin>;
   activity: KnowledgePageActivityEvent[];
+  routes: Map<string, KnowledgePageRoute>;
   bodyLinks: Map<string, KnowledgePageBodyLink[]>;
 }
 
@@ -132,6 +136,17 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   #notes = new Map<string, KnowledgeNote>();
   #pins = new Map<string, KnowledgePin>();
   #activity: KnowledgePageActivityEvent[] = [];
+  #routes = new Map<string, KnowledgePageRoute>();
+  readonly routes: NonNullable<KnowledgePageStore['routes']> = {
+    publish: async edge => {
+      if (this.#routes.has(edge.id)) throw new Error('Duplicate discovery route');
+      this.#routes.set(edge.id, { ...edge });
+    },
+    remove: async id => {
+      this.#routes.delete(id);
+    },
+    list: async () => [...this.#routes.values()].map(edge => ({ ...edge })),
+  };
   #bodyLinks = new Map<string, KnowledgePageBodyLink[]>();
   #clock = 0;
   /** Insertion counter behind each event's `position`; never reset, so a held position can't be reused. */
@@ -144,6 +159,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       notes: this.#notes,
       pins: this.#pins,
       activity: this.#activity,
+      routes: this.#routes,
       bodyLinks: this.#bodyLinks,
     });
   }
@@ -152,9 +168,11 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   restore(snapshot: InMemoryKnowledgePageSnapshot): void {
     const copy = structuredClone(snapshot);
     this.#pages = copy.pages;
+    this.#containsTypedPages = [...this.#pages.values()].some(page => !!page.type);
     this.#notes = copy.notes;
     this.#pins = copy.pins;
     this.#activity = copy.activity;
+    this.#routes = copy.routes;
     this.#bodyLinks = copy.bodyLinks;
     // A snapshot where any event lacks a position (taken before positions existed) gets every event
     // renumbered in stored order, past every position issued so far: a held position then rereads
@@ -174,6 +192,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     this.#pages.clear();
     this.#notes.clear();
     this.#pins.clear();
+    this.#routes.clear();
     this.#bodyLinks.clear();
     this.#activity = [];
   }
@@ -214,13 +233,56 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return page;
   }
 
+  #containsTypedPages = false;
+
+  usePlainPageFilter(read: Exclude<KnowledgeReadScope, 'all'>): boolean {
+    if (this.#containsTypedPages) return false;
+    read.plainPagesOnly = true;
+    return true;
+  }
+
   #scopeReadable(scopeId: string, read: KnowledgeReadScope): boolean {
     if (read === 'all') return true;
+
     const scope = this.#pages.get(scopeId);
     return !!scope && knowledgeScopeReadable(scope, read);
   }
 
+  #checkPublications(read: KnowledgeReadScope) {
+    if (read !== 'all' && read.scopeDiscovery?.dependencies) {
+      if (read.scopeDiscovery.publications && !stillPublished(read.scopeDiscovery.publications, this.#routes))
+        throw new KnowledgeConflictError('route publication');
+      for (const id of read.scopeDiscovery.dependencies) {
+        const live = this.#pages.get(id);
+        const edge = read.projectionEdges?.[id];
+        if (!edge || !live || live.deletedAt || live.parentId !== edge.parentId || live.scopeId !== edge.scopeId)
+          throw new KnowledgeConflictError('route placement');
+      }
+    }
+  }
+
   #pageReadable(page: KnowledgePage, read: KnowledgeReadScope): boolean {
+    this.#checkPublications(read);
+    if (read !== 'all' && !page.isScope) {
+      if (read.visiblePageIds && !read.visiblePageIds.includes(page.id)) return false;
+      if (read.visiblePageIds || (read.plainPagesOnly && this.#containsTypedPages)) {
+        let current: KnowledgePage | undefined = page;
+        for (let depth = 0; current && !current.isScope; depth++) {
+          if (
+            depth > MAX_KNOWLEDGE_PAGE_DEPTH ||
+            current.deletedAt ||
+            !current.parentId ||
+            (read.projectionEdges
+              ? read.projectionEdges[current.id]?.parentId !== current.parentId ||
+                read.projectionEdges[current.id]?.scopeId !== current.scopeId
+              : read.plainPagesOnly && current.type)
+          )
+            return false;
+          current = this.#pages.get(current.parentId);
+        }
+        if (current?.id !== page.scopeId) return false;
+      }
+    }
     return this.#scopeReadable(page.scopeId, read);
   }
 
@@ -593,6 +655,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
         page =>
           !page.deletedAt &&
           canonicalKnowledgeName(page.name) === name &&
+          (!page.isScope || scopePublished(page, input.read)) &&
           (input.scopeId === undefined || page.scopeId === input.scopeId) &&
           this.#pageReadable(page, input.read),
       )
@@ -631,6 +694,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   }
 
   async countChildPages(input: Parameters<Store['countChildPages']>[0]) {
+    // Explorer roots can be routed even when no ordinary child reaches the page predicate.
+    this.#checkPublications(input.read);
     const counts: Record<string, number> = Object.fromEntries(input.parentIds.map(id => [id, 0]));
     for (const page of this.#pages.values()) {
       if (page.parentId === null || !(page.parentId in counts)) continue;
@@ -893,6 +958,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     const position = this.placement?.pagePosition(parent.id, id, input.position) ?? input.position;
     const page = this.#newPage({ ...input, id, scopeId, isScope: false, position });
     if (input.record) Object.assign(page, clone(input.record));
+    if (page.type) this.#containsTypedPages = true;
     this.placement?.pagePlaced(page, null);
     this.#log('page-created', page, input.provenance);
     return clone(page);
@@ -910,6 +976,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     assertKnowledgePageDescriptionWithinBound(input.description || undefined);
     checkPageRecordPlacement(input.record, page.parentId ? this.#livePage(page.parentId) : undefined, page);
     if (input.record) Object.assign(page, clone(input.record));
+    if (page.type) this.#containsTypedPages = true;
     if (input.name !== undefined) page.name = input.name;
     if (input.description !== undefined) {
       if (input.description) page.description = input.description;
@@ -952,6 +1019,17 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     }
   }
 
+  #guard(input: Parameters<Store['movePage']>[0]['guard'], subtree?: Subtree) {
+    if (!input) return;
+    for (const expected of input.rows) {
+      const row = this.#livePage(expected.id);
+      if (row.version !== expected.version || row.parentId !== expected.parentId || row.scopeId !== expected.scopeId)
+        throw new KnowledgeConflictError(expected.id);
+    }
+    if (subtree && subtree.filter(({ page }) => !page.deletedAt && !page.isScope).length !== input.descendants + 1)
+      throw new KnowledgeConflictError(subtree[0]!.page.id);
+  }
+
   async movePage(input: Parameters<Store['movePage']>[0]) {
     const from = this.#livePage(input.id).parentId;
     return (
@@ -969,6 +1047,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     }
     const parent = this.#livePage(input.parentId);
     const subtree = this.#subtree(page);
+    this.#guard(input.guard, subtree);
     this.#checkCarry(page.id, subtree, parent, true, input.key);
     checkPageRecordPlacement(input.record, parent, page);
     const placed = this.placement?.pagePosition(parent.id, page.id, input.position);
@@ -1000,6 +1079,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
     this.#checkVersion(source.id, source.version, input.sourceVersion);
     const subtree = this.#subtree(source);
+    this.#guard(input.guard, subtree);
     this.#checkCarry(source.id, subtree, target, false);
     checkPageRecordMerge(source, target);
 
@@ -1057,6 +1137,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
 
   #deletePage(input: Parameters<Store['deletePage']>[0], retire = false) {
     const page = this.#livePage(input.id);
+    this.#guard(input.guard);
     if (page.isScope !== retire) throw new Error(`Knowledge scope page ${page.id} can't be deleted`);
     this.#checkVersion(page.id, page.version, input.expectedVersion);
     if (this.#children(page.id).length) throw new KnowledgePageHasChildrenError(page.id);
@@ -1420,6 +1501,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       .filter(pin => {
         const page = this.#pages.get(pin.pageId);
         if (!page || page.deletedAt || !this.#pageReadable(page, input.read)) return false;
+        if (page.isScope && !scopePublished(page, input.read)) return false;
         if (input.kind && pin.kind !== input.kind) return false;
         if (input.pageIds && !input.pageIds.includes(pin.pageId)) return false;
         if (pin.kind === 'page' && input.excludePageIds?.includes(pin.pageId)) return false;

@@ -2,6 +2,7 @@ import { KNOWLEDGE_PAGES_TABLE_NAMES } from '@internal/core/knowledge-compat';
 import {
   createKnowledgeKeepApartTests,
   createKnowledgePageStoreTests,
+  createKnowledgePageAccessTests,
   createKnowledgeTypedPageTests,
   createKnowledgeSchemaResetTests,
 } from '@internal/storage-test-utils';
@@ -9,6 +10,7 @@ import { createPool } from 'mysql2/promise';
 import { afterAll, expect, vi } from 'vitest';
 
 import { StoreOperationsMySQL } from '../operations';
+import { pageRecordProbe } from './pages';
 import { KnowledgeMySQL } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -26,6 +28,14 @@ const operations = new StoreOperationsMySQL({ pool, database });
 const createStore = () => new KnowledgeMySQL({ pool, operations });
 afterAll(() => pool.end());
 
+createKnowledgePageAccessTests(
+  async () => {
+    const store = createStore();
+    await store.dangerouslyReset();
+    return store;
+  },
+  async () => JSON.stringify((await pool.query(`EXPLAIN ANALYZE ${pageRecordProbe}`))[0]),
+);
 createKnowledgeTypedPageTests(async () => {
   const store = createStore();
   await store.dangerouslyReset();
@@ -64,7 +74,12 @@ createKnowledgeSchemaResetTests(async () => {
         "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE 'mastra\\_knowledge\\_%'",
       );
       expect(new Set((tables as Array<{ name: string }>).map(row => row.name))).toEqual(
-        new Set([...KNOWLEDGE_PAGES_TABLE_NAMES, 'mastra_knowledge_pin_audiences', 'mastra_knowledge_page_links']),
+        new Set([
+          ...KNOWLEDGE_PAGES_TABLE_NAMES,
+          'mastra_knowledge_pin_audiences',
+          'mastra_knowledge_page_links',
+          'mastra_knowledge_page_routes',
+        ]),
       );
     },
     cleanup: async () => {

@@ -81,6 +81,8 @@ Each role can do everything the roles above it can:
 
 `belongsTo` puts a scope under another scope in the tree, like a folder inside a folder. It doesn't give any access on its own. Declarations can also add template pages, child scopes and a display label. [Scope declarations](/reference/knowledge/scope-declarations) lists every field and the errors Knowledge reports at startup.
 
+Use [page type access](/reference/knowledge/scope-declarations#page-type-access) to narrow these roles for specific page types. For example, let editors read support tickets while they edit ordinary pages.
+
 ## Set a run's scopes
 
 **Run scopes** are the scopes a run holds. They identify the user, team or conversation the run works for. Only your server code sets them. The model can't change them, and a client can't send them in a request body.
@@ -290,6 +292,47 @@ scopes: {
 A run holding `client:acme:a` works in client A. A run holding `client:acme:a` and `client:acme:b` throws `KnowledgeExclusiveScopeError`, and the server answers `403`. Built-in Memory and agent scopes are exclusive already: one run reaches one `resource:` scope and one agent ID. See [exclusive scopes](/reference/knowledge/scope-declarations#exclusive-scopes).
 
 Both rules control what a run can reach. Neither removes content that a run copied before you added the rule, and neither stops an agent from copying between scopes the same run still reaches. When content must never move between two scopes, ensure no run reaches both.
+
+## Page visibility
+
+A scoped reader needs access to the page and each ancestor in its home scope. If a private folder contains an untyped page, knowing the child ID or key path doesn't grant access. Reading it returns the same error as reading a missing page. The same check applies when a writer selects an existing page or a parent.
+
+After a grant change or a move, request the page again before using cached content. Each scoped request checks the current grants and ancestor chain.
+
+A separately granted scope starts a new visibility chain. Reading a page there reveals no parent path above the scope. Trusted storage reads with `read: 'all'` remain administrative operations.
+
+Typed pages and discovery routes require an adapter with `pageProjectionsV1`. Upgrade the service and every reader before enabling protected records. Older stores without page record support can still serve ordinary scopes with no page type rules or routes. Keep these stores separate from upgraded databases.
+
+Initialization adds an index for page record checks in LibSQL, PostgreSQL, MySQL and MongoDB. Allow time for the initial index build on large tables. Local stores check for records before using the ordinary read path and again before returning results. If another writer created a record during the read, retry with a fresh read scope. For protected reads, Knowledge computes the visible pages for each request. The adapter counts only visible children and fills each result page from the visible subtree. Use the returned cursor to continue. After an access change, start a fresh listing to see the new order.
+
+## Move protected pages
+
+Moving a page out of a restricted folder can expose the whole subtree. Scoped tools refuse to remove a typed ancestor or change a routed path. A trusted host can authorize that change after reviewing the source and destination:
+
+```ts
+await knowledge.movePage({
+  scope: 'docs:acme',
+  path: 'drafts/guide',
+  parent: 'public',
+  expected: { id: page.id, version: page.version },
+  allowVisibilityChange: true,
+})
+```
+
+Protected moves, merges and individual deletes require an adapter with `pagePlacementGuard`. A conflict means a checked page or its placement changed. Read the tree again before retrying. Delete protected pages individually, starting with the leaves. A bulk delete can span several transactions.
+
+## Publish discovery routes
+
+With the default `discovery: 'legacy'`, `knowledge_list` shows held scopes. Set `discovery: 'routes'` on a scope declaration to require a published entry for discovery. A trusted host supplies the publisher's authenticated principals and stable endpoint IDs. The publisher needs editor access at both ends, including permission to edit each page type.
+
+```ts
+const edge = await knowledge.publishRoute({ sourceId, targetId, principals })
+await knowledge.removeRoute({ id: edge.id, principals })
+```
+
+Start a route on a readable page in a scope with legacy discovery. A published target can lead to other entries through its visible descendants. Each listing checks the reader's current permissions. Prose links, reverse links and direct reads never publish entries. Removing one edge leaves other routes intact. A reader who already knows the page ID still needs access to the page and its ancestors.
+
+Search and pinned context follow published routes. Removing the last route removes its targets from discovery on the next request.
 
 ## Next steps
 

@@ -10,6 +10,7 @@ import {
   KnowledgePageDepthError,
   KnowledgePageHasChildrenError,
   KnowledgePageKeyConflictError,
+  KnowledgeUnsupportedCapabilityError,
 } from '@mastra/core/storage';
 import type { KnowledgeListedPin, KnowledgePageStore } from '@mastra/core/storage';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
@@ -103,7 +104,8 @@ const operations = [
 
 // Fails to compile when a page-store method is neither forwarded nor deliberately left to the base class.
 type UnforwardedOperation = Exclude<keyof KnowledgePageStore, (typeof operations)[number]>;
-type LeftToBase = 'renameScopeDeclaration' | 'listItemLinkWindow' | 'listItemLinksTo';
+// Routes are a separate optional domain; hosted clients refuse them until the service supports them.
+type LeftToBase = 'routes' | 'renameScopeDeclaration' | 'listItemLinkWindow' | 'listItemLinksTo';
 const operationsAreExhaustive: [UnforwardedOperation] extends [LeftToBase]
   ? [LeftToBase] extends [UnforwardedOperation]
     ? true
@@ -139,6 +141,7 @@ function decode<T>(text: string): T {
 
 class RemoteKnowledgeStorage extends KnowledgeStorage {
   #pageRecordsV1 = false;
+  #pageProjectionsV1 = false;
   readonly #unsupported = new Set<BatchOperation>();
 
   constructor(
@@ -173,6 +176,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         // the service leaves its read views as they are rather than widening them for older clients.
         'x-mastra-knowledge-store-declarations': 'merged',
         'x-mastra-knowledge-page-records': '1',
+        'x-mastra-knowledge-page-projections': '1',
       },
       body: encode({ input }),
       signal: AbortSignal.timeout(30_000),
@@ -241,6 +245,21 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     }
     const { result } = decode<{ result?: unknown }>(text);
     this.#pageRecordsV1 = response.headers.get('x-mastra-knowledge-page-records') === '1';
+    this.#pageProjectionsV1 =
+      this.#pageRecordsV1 && response.headers.get('x-mastra-knowledge-page-projections') === '1';
+    if (
+      !this.#pageProjectionsV1 &&
+      input &&
+      typeof input === 'object' &&
+      'read' in input &&
+      input.read &&
+      input.read !== 'all' &&
+      (this.#pageRecordsV1 ||
+        (typeof input.read === 'object' &&
+          ('visiblePageIds' in input.read || 'projectionEdges' in input.read || 'scopeDiscovery' in input.read)))
+    ) {
+      throw new KnowledgeUnsupportedCapabilityError('page projections');
+    }
     return result;
   }
 
@@ -322,6 +341,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.
       supportsPinKinds: true,
       pageRecordsV1: this.#pageRecordsV1,
+      pageProjectionsV1: this.#pageProjectionsV1,
     } as const;
   }
 

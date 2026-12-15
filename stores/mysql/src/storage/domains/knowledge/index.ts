@@ -8,14 +8,36 @@ import {
   TABLE_KNOWLEDGE_PAGES_STATE,
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
-import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
-import type { KnowledgePageStore } from '@mastra/core/storage';
+import { KnowledgeConflictError, KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
+import type { KnowledgePageStore, KnowledgeReadScope } from '@mastra/core/storage';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 import type { StoreOperationsMySQL } from '../operations';
 import { KNOWLEDGE_PAGE_DDL, KNOWLEDGE_PAGE_UPGRADES, MySQLKnowledgePages } from './pages';
 
 export class KnowledgeMySQL extends KnowledgeStorage {
+  override async usePlainPageFilter(read: Exclude<KnowledgeReadScope, 'all'>) {
+    if (await this.#pages.hasPageRecords()) return false;
+    read.plainPagesOnly = true;
+    return true;
+  }
+
+  protected override checkedProjection<T>(read: KnowledgeReadScope | undefined, result: Promise<T>): Promise<T> {
+    // Older core versions have no projection hook. Only ordinary reads can run without it.
+    if (!read || read === 'all') return result;
+    if (read.plainPagesOnly)
+      return result.then(async value => {
+        if (await this.#pages.hasPageRecords()) throw new KnowledgeConflictError('page placement');
+        return value;
+      });
+    if (!read.projectionEdges) return result;
+    if (!super.checkedProjection)
+      return result.then(() => {
+        throw new Error('Page projections require a compatible core version.');
+      });
+    return super.checkedProjection(read, result);
+  }
+
   static getExportDDL(): string[] {
     return KNOWLEDGE_PAGE_DDL.map(statement => `${statement};`);
   }
@@ -59,6 +81,8 @@ export class KnowledgeMySQL extends KnowledgeStorage {
       supportsExplicitReset: true,
       supportsPinKinds: true,
       pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
+      pagePlacementGuard: coreFeatures.has('knowledge-page-placement-guard'),
+      pageProjectionsV1: coreFeatures.has('knowledge-page-projections-v1'),
       supportsExpectedParent: true,
     } as const;
   }
@@ -133,6 +157,7 @@ export class KnowledgeMySQL extends KnowledgeStorage {
     for (const table of [
       ...KNOWLEDGE_RESETTABLE_TABLE_NAMES,
       'mastra_knowledge_pin_audiences',
+      'mastra_knowledge_page_routes',
       'mastra_knowledge_page_links',
     ])
       await this.#pool.query(`DROP TABLE IF EXISTS \`${table}\``);
@@ -164,41 +189,41 @@ export class KnowledgeMySQL extends KnowledgeStorage {
   override listChildScopes(
     input: Parameters<KnowledgePageStore['listChildScopes']>[0],
   ): ReturnType<KnowledgePageStore['listChildScopes']> {
-    return this.#pages.listChildScopes(input);
+    return this.checkedProjection(input.read, this.#pages.listChildScopes(input));
   }
 
   override countChildScopes(
     input: Parameters<KnowledgePageStore['countChildScopes']>[0],
   ): ReturnType<KnowledgePageStore['countChildScopes']> {
-    return this.#pages.countChildScopes(input);
+    return this.checkedProjection(input.read, this.#pages.countChildScopes(input));
   }
 
   override getPage(input: Parameters<KnowledgePageStore['getPage']>[0]): ReturnType<KnowledgePageStore['getPage']> {
-    return this.#pages.getPage(input);
+    return this.checkedProjection(input.read, this.#pages.getPage(input));
   }
 
   override getPageByPath(
     input: Parameters<KnowledgePageStore['getPageByPath']>[0],
   ): ReturnType<KnowledgePageStore['getPageByPath']> {
-    return this.#pages.getPageByPath(input);
+    return this.checkedProjection(input.read, this.#pages.getPageByPath(input));
   }
 
   override findPagesByName(
     input: Parameters<KnowledgePageStore['findPagesByName']>[0],
   ): ReturnType<KnowledgePageStore['findPagesByName']> {
-    return this.#pages.findPagesByName(input);
+    return this.checkedProjection(input.read, this.#pages.findPagesByName(input));
   }
 
   override listChildPages(
     input: Parameters<KnowledgePageStore['listChildPages']>[0],
   ): ReturnType<KnowledgePageStore['listChildPages']> {
-    return this.#pages.listChildPages(input);
+    return this.checkedProjection(input.read, this.#pages.listChildPages(input));
   }
 
   override listPages(
     input: Parameters<KnowledgePageStore['listPages']>[0],
   ): ReturnType<KnowledgePageStore['listPages']> {
-    return this.#pages.listPages(input);
+    return this.checkedProjection(input.read, this.#pages.listPages(input));
   }
 
   override createPage(
@@ -230,19 +255,23 @@ export class KnowledgeMySQL extends KnowledgeStorage {
   }
 
   override getNote(input: Parameters<KnowledgePageStore['getNote']>[0]): ReturnType<KnowledgePageStore['getNote']> {
-    return this.#pages.getNote(input);
+    return this.checkedProjection(input.read, this.#pages.getNote(input));
   }
 
   override listNotes(
     input: Parameters<KnowledgePageStore['listNotes']>[0],
   ): ReturnType<KnowledgePageStore['listNotes']> {
-    return this.#pages.listNotes(input);
+    return this.checkedProjection(input.read, this.#pages.listNotes(input));
   }
 
   override countChildPages(
     input: Parameters<KnowledgePageStore['countChildPages']>[0],
   ): ReturnType<KnowledgePageStore['countChildPages']> {
-    return this.#pages.countChildPages(input);
+    return this.checkedProjection(input.read, this.#pages.countChildPages(input));
+  }
+
+  override get routes() {
+    return this.#pages.routes;
   }
 
   override replacePageBodyLinks(
@@ -265,37 +294,37 @@ export class KnowledgeMySQL extends KnowledgeStorage {
   override countPageLinks(
     input: Parameters<KnowledgePageStore['countPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['countPageLinks']> {
-    return this.#pages.countPageLinks(input);
+    return this.checkedProjection(input.read, this.#pages.countPageLinks(input));
   }
 
   override listPageLinks(
     input: Parameters<KnowledgePageStore['listPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
-    return this.#pages.listPageLinks(input);
+    return this.checkedProjection(input.read, this.#pages.listPageLinks(input));
   }
 
   override listItemLinkWindow(
     input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
   ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
-    return this.#pages.listItemLinkWindow(input);
+    return this.checkedProjection(input.read, this.#pages.listItemLinkWindow(input));
   }
 
   override listItemLinksTo(
     input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
   ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
-    return this.#pages.listItemLinksTo(input);
+    return this.checkedProjection(input.read, this.#pages.listItemLinksTo(input));
   }
 
   override countNotes(
     input: Parameters<KnowledgePageStore['countNotes']>[0],
   ): ReturnType<KnowledgePageStore['countNotes']> {
-    return this.#pages.countNotes(input);
+    return this.checkedProjection(input.read, this.#pages.countNotes(input));
   }
 
   override listNotesMentioning(
     input: Parameters<KnowledgePageStore['listNotesMentioning']>[0],
   ): ReturnType<KnowledgePageStore['listNotesMentioning']> {
-    return this.#pages.listNotesMentioning(input);
+    return this.checkedProjection(input.read, this.#pages.listNotesMentioning(input));
   }
 
   override addNote(input: Parameters<KnowledgePageStore['addNote']>[0]): ReturnType<KnowledgePageStore['addNote']> {
@@ -323,13 +352,13 @@ export class KnowledgeMySQL extends KnowledgeStorage {
   override searchPages(
     input: Parameters<KnowledgePageStore['searchPages']>[0],
   ): ReturnType<KnowledgePageStore['searchPages']> {
-    return this.#pages.searchPages(input);
+    return this.checkedProjection(input.read, this.#pages.searchPages(input));
   }
 
   override listPageActivity(
     input: Parameters<KnowledgePageStore['listPageActivity']>[0],
   ): ReturnType<KnowledgePageStore['listPageActivity']> {
-    return this.#pages.listPageActivity(input);
+    return this.checkedProjection(input.read, this.#pages.listPageActivity(input));
   }
 
   override addPinAudience(
@@ -345,11 +374,11 @@ export class KnowledgeMySQL extends KnowledgeStorage {
   }
 
   override getPages(input: Parameters<KnowledgePageStore['getPages']>[0]): ReturnType<KnowledgePageStore['getPages']> {
-    return this.#pages.getPages(input);
+    return this.checkedProjection(input.read, this.#pages.getPages(input));
   }
 
   override listPins(input: Parameters<KnowledgePageStore['listPins']>[0]): ReturnType<KnowledgePageStore['listPins']> {
-    return this.#pages.listPins(input);
+    return this.checkedProjection(input.read, this.#pages.listPins(input));
   }
 
   override async dangerouslyClearAll(): Promise<void> {

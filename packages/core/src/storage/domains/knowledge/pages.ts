@@ -96,7 +96,32 @@ export type KnowledgeReadScope =
        * same query as the read, before any limit. Untyped items are never hidden by type.
        */
       hiddenItemTypes?: KnowledgeHiddenItemTypes[];
+      /** @internal Request-local page ceiling. An empty set admits no ordinary pages. */
+      visiblePageIds?: string[];
+      /** @internal Placement edges used to authorize this projection. */
+      projectionEdges?: Record<string, { parentId: string; scopeId: string }>;
+      /** @internal Only affects discovery of the scope itself, never the grant on its pages. */
+      scopeDiscovery?: {
+        routed: string[];
+        legacy: string[];
+        published: string[];
+        dependencies?: string[];
+        publications?: KnowledgePageRoute[][];
+        direct: string[];
+      };
+      /** @internal Plain-tree fast path; recheck on delivery. */
+      plainPagesOnly?: boolean;
     };
+
+export function scopePublished(scope: KnowledgePage, read: KnowledgeReadScope) {
+  if (read === 'all' || !read.scopeDiscovery) return true;
+  const { routed, legacy, published } = read.scopeDiscovery;
+  return (
+    published.includes(scope.id) ||
+    legacy.includes(scope.address!) ||
+    !(routed.includes(scope.address!) || routed.includes(scope.declaration!))
+  );
+}
 
 /**
  * Item types hidden in home scopes of one declaration: in every scope of `declaration`, or only the
@@ -748,8 +773,16 @@ export interface UpdateKnowledgePageInput {
   provenance: KnowledgeProvenance;
 }
 
+/** @internal Facts checked again inside the structural write. */
+export interface KnowledgePlacementGuard {
+  rows: Pick<KnowledgePage, 'id' | 'version' | 'parentId' | 'scopeId'>[];
+  descendants: number;
+}
+
 /** @experimental */
 export interface MoveKnowledgePageInput {
+  /** @internal */
+  guard?: KnowledgePlacementGuard;
   /** @internal Whole record validated by the Knowledge writer. */
   record?: KnowledgePageFacts;
   id: string;
@@ -769,6 +802,8 @@ export interface MoveKnowledgePageInput {
 
 /** @experimental */
 export interface MergeKnowledgePagesInput {
+  /** @internal */
+  guard?: KnowledgePlacementGuard;
   sourceId: string;
   sourceVersion: number;
   targetId: string;
@@ -948,6 +983,19 @@ export interface KnowledgeScopeDeclarationRename {
   to: string;
 }
 
+/** A host-published discovery edge, distinct from a citation. @experimental */
+export interface KnowledgePageRoute {
+  id: string;
+  sourceId: string;
+  targetId: string;
+}
+
+export interface KnowledgePageRoutes {
+  publish(edge: KnowledgePageRoute): Promise<void>;
+  remove(id: string): Promise<void>;
+  list(): Promise<KnowledgePageRoute[]>;
+}
+
 /**
  * The schema-4 store surface. Reads take a {@link KnowledgeReadScope} and return only what it can
  * see: a hidden page or note is indistinguishable from a missing one, and filtering happens before
@@ -958,6 +1006,7 @@ export interface KnowledgeScopeDeclarationRename {
  * @experimental
  */
 export interface KnowledgePageStore {
+  readonly routes?: KnowledgePageRoutes;
   // Scopes
   materializeScope(input: MaterializeKnowledgeScopeInput): Promise<MaterializeKnowledgeScopeResult>;
   /** Scope pages by address, unfiltered (names and descriptions are not secret to the host). */
@@ -1133,7 +1182,12 @@ export interface KnowledgePageStore {
    */
   mergePages(input: MergeKnowledgePagesInput): Promise<KnowledgePage>;
   /** Soft-deletes an ordinary page with no live children and drops its pin; refuses scope pages. */
-  deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage>;
+  deletePage(input: {
+    guard?: KnowledgePlacementGuard;
+    id: string;
+    expectedVersion: number;
+    deletedBy: string;
+  }): Promise<KnowledgePage>;
 
   // Notes
   getNote(input: { id: string; read: KnowledgeReadScope; includeDeleted?: boolean }): Promise<KnowledgeNote | null>;

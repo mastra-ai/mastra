@@ -62,6 +62,8 @@ import type { DbClient, TxClient } from '../../client';
 
 const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 
+export const pageRecordProbe = (table: string) => `SELECT 1 FROM ${table} WHERE "pageRecord" IS NOT NULL LIMIT 1`;
+
 /** Core's bound checks, loaded lazily by the adapter so an old core fails with a clear message. */
 export interface PgKnowledgePagesBounds {
   assertKnowledgePageDescriptionWithinBound(description: string | undefined): void;
@@ -82,6 +84,7 @@ export const PG_KNOWLEDGE_PAGES_TABLES = {
   pins: 'mastra_knowledge_pins',
   activity: 'mastra_knowledge_activity',
   state: 'mastra_knowledge_access_state',
+  routes: 'mastra_knowledge_page_routes',
   links: 'mastra_knowledge_page_links',
 } as const;
 
@@ -191,11 +194,13 @@ export function pgKnowledgePagesDDL(schemaName?: string): string[] {
     `ALTER TABLE ${q(t.pins)} ADD COLUMN IF NOT EXISTS "kind" text NOT NULL DEFAULT 'page'`,
     // Page times arrived after schema 4 shipped: additive, idempotent; older pages have none.
     `ALTER TABLE ${q(t.pages)} ADD COLUMN IF NOT EXISTS "pageRecord" text`,
+    index('idx_kpages_record', t.pages, '"id"', '"pageRecord" IS NOT NULL'),
     `ALTER TABLE ${q(t.pages)} ADD COLUMN IF NOT EXISTS "occurredAt" timestamptz`,
     `ALTER TABLE ${q(t.pins)} ADD COLUMN IF NOT EXISTS "depth" integer`,
     `ALTER TABLE ${q(t.pins)} DROP CONSTRAINT IF EXISTS "${t.pins}_pageId_key"`,
     index('mastra_knowledge_pins_page_kind_idx', t.pins, '"pageId","kind"', '', true),
     // Body links arrived after schema 4 shipped: additive, idempotent, no version bump.
+    `CREATE TABLE IF NOT EXISTS ${q(t.routes)} (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, target_id TEXT NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS ${q(t.links)} (
       "fromPageId" text NOT NULL,
       "ref" text COLLATE "C" NOT NULL,
@@ -257,12 +262,24 @@ export class ReadFilter {
   readonly #params: Params;
   readonly #hiddenItemTypes?: KnowledgeHiddenItemTypes[];
   #hiddenParam?: string;
+  readonly #visible?: string[];
+  #visibleParam?: string;
+  page(scope: string, alias: string) {
+    if (!this.#visible) return this.readable(scope);
+    return `(${this.readable(scope)} AND (${alias}."isScope" OR ${alias}."id" = ANY(${(this.#visibleParam ??= this.#params.add(this.#visible))}::text[])))`;
+  }
+  item(alias: string) {
+    return this.#visible
+      ? `(${alias}."pageId" IS NULL OR ${alias}."pageId" = ANY(${(this.#visibleParam ??= this.#params.add(this.#visible))}::text[]))`
+      : 'TRUE';
+  }
 
   constructor(read: KnowledgeReadScope, params: Params, pages: string) {
     this.#all = read === 'all';
     this.#pages = pages;
     this.#params = params;
     if (read === 'all') return;
+    this.#visible = read.visiblePageIds;
     if (read.hiddenItemTypes?.length) this.#hiddenItemTypes = read.hiddenItemTypes;
     if (read.addresses.length) this.#addresses = `${params.add(read.addresses)}::text[]`;
     const bounded = read.prefixes.filter(entry => prefixUpperBound(entry.prefix) !== null);
@@ -699,17 +716,17 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return `${this.#notes} ${alias}
       JOIN ${this.#pages} np ON np."id" = ${alias}."pageId"
       JOIN ${this.#pages} nps ON nps."id" = np."scopeId"
-      WHERE ${filter.readable('nps')}
+      WHERE ${filter.page('nps', 'np')}
         AND EXISTS (SELECT 1 FROM ${this.#stamps} st JOIN ${this.#pages} sts ON sts."id" = st."scopeId" WHERE st."noteId" = ${alias}."id" AND ${filter.readable('sts')})
-        AND NOT EXISTS (SELECT 1 FROM ${this.#mentions} mn JOIN ${this.#pages} mp ON mp."id" = mn."pageId" JOIN ${this.#pages} mps ON mps."id" = mp."scopeId" WHERE mn."noteId" = ${alias}."id" AND NOT ${filter.readable('mps')})`;
+        AND NOT EXISTS (SELECT 1 FROM ${this.#mentions} mn JOIN ${this.#pages} mp ON mp."id" = mn."pageId" JOIN ${this.#pages} mps ON mps."id" = mp."scopeId" WHERE mn."noteId" = ${alias}."id" AND NOT ${filter.page('mps', 'mp')})`;
   }
 
   /** Same note visibility as a bare predicate, for filters that start from another table. */
   #noteVisible(filter: ReadFilter, noteIdColumn: string): string {
     return `EXISTS (SELECT 1 FROM ${this.#notes} vn JOIN ${this.#pages} vp ON vp."id" = vn."pageId" JOIN ${this.#pages} vps ON vps."id" = vp."scopeId"
-        WHERE vn."id" = ${noteIdColumn} AND ${filter.readable('vps')}
+        WHERE vn."id" = ${noteIdColumn} AND ${filter.page('vps', 'vp')}
         AND EXISTS (SELECT 1 FROM ${this.#stamps} vst JOIN ${this.#pages} vsts ON vsts."id" = vst."scopeId" WHERE vst."noteId" = vn."id" AND ${filter.readable('vsts')})
-        AND NOT EXISTS (SELECT 1 FROM ${this.#mentions} vmn JOIN ${this.#pages} vmp ON vmp."id" = vmn."pageId" JOIN ${this.#pages} vmps ON vmps."id" = vmp."scopeId" WHERE vmn."noteId" = vn."id" AND NOT ${filter.readable('vmps')}))`;
+        AND NOT EXISTS (SELECT 1 FROM ${this.#mentions} vmn JOIN ${this.#pages} vmp ON vmp."id" = vmn."pageId" JOIN ${this.#pages} vmps ON vmps."id" = vmp."scopeId" WHERE vmn."noteId" = vn."id" AND NOT ${filter.page('vmps', 'vmp')}))`;
   }
 
   #noteColumns(alias = 'n'): string {
@@ -1173,13 +1190,17 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#lockStableSubtree(this.#client, rootId, core.MAX_KNOWLEDGE_MOVE_PAGES);
   }
 
+  async hasPageRecords() {
+    return (await this.#rows(this.#client, pageRecordProbe(this.#pages), [])).length > 0;
+  }
+
   async getPage(input: { id: string; read: KnowledgeReadScope }): Promise<KnowledgePage | null> {
     const params = new Params();
     const id = params.add(input.id);
     const filter = new ReadFilter(input.read, params, this.#pages);
     const rows = await this.#rows(
       this.#client,
-      `SELECT p.* FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId" WHERE p."id" = ${id} AND ${filter.readable('s')}`,
+      `SELECT p.* FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId" WHERE p."id" = ${id} AND ${filter.page('s', 'p')}`,
       params.values,
     );
     return rows[0] ? toPage(rows[0]) : null;
@@ -1195,11 +1216,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
       this.#client,
       `WITH RECURSIVE chain AS (
          SELECT p.*, 1 AS "__depth" FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId"
-         WHERE p."id" = ${id} AND ${filter.readable('s')}
+         WHERE p."id" = ${id} AND ${filter.page('s', 'p')}
          UNION ALL
          SELECT p.*, c."__depth" + 1 FROM chain c
          JOIN ${this.#pages} p ON p."id" = c."parentId" JOIN ${this.#pages} s ON s."id" = p."scopeId"
-         WHERE NOT c."isScope" AND c."__depth" <= ${core.MAX_KNOWLEDGE_PAGE_DEPTH} AND ${filter.readable('s')}
+         WHERE NOT c."isScope" AND c."__depth" <= ${core.MAX_KNOWLEDGE_PAGE_DEPTH} AND ${filter.page('s', 'p')}
        )
        SELECT * FROM chain ORDER BY "__depth"`,
       params.values,
@@ -1220,11 +1241,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
       this.#client,
       `WITH RECURSIVE chain AS (
          SELECT p.*, p."id" AS "__seed", 1 AS "__depth" FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId"
-         WHERE p."id" = ANY(${ids}::text[]) AND ${filter.readable('s')}
+         WHERE p."id" = ANY(${ids}::text[]) AND ${filter.page('s', 'p')}
          UNION ALL
          SELECT p.*, c."__seed", c."__depth" + 1 FROM chain c
          JOIN ${this.#pages} p ON p."id" = c."parentId" JOIN ${this.#pages} s ON s."id" = p."scopeId"
-         WHERE NOT c."isScope" AND c."__depth" <= ${core.MAX_KNOWLEDGE_PAGE_DEPTH} AND ${filter.readable('s')}
+         WHERE NOT c."isScope" AND c."__depth" <= ${core.MAX_KNOWLEDGE_PAGE_DEPTH} AND ${filter.page('s', 'p')}
        )
        SELECT * FROM chain ORDER BY "__seed", "__depth"`,
       params.values,
@@ -1256,7 +1277,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const lookups = params.add(JSON.stringify(input.lookups.map(lookup => [lookup.scopeId, lookup.path])));
     const filter = new ReadFilter(input.read, params, this.#pages);
     // The scope test can't fail (scope rows carry no key); kept to match getPageByPath.
-    const live = `p."deletedAt" IS NULL AND NOT p."isScope" AND ${filter.readable('s')}`;
+    const live = `p."deletedAt" IS NULL AND NOT p."isScope" AND ${filter.page('s', 'p')}`;
     const rows = await this.#rows(
       this.#client,
       `WITH RECURSIVE input AS (
@@ -1356,7 +1377,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const rows = await this.#rows(
         this.#client,
         `SELECT p.* FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId"
-         WHERE p."parentId" = ${params.add(parentId)} AND p."key" = ${params.add(key)} AND p."deletedAt" IS NULL AND NOT p."isScope" AND ${filter.readable('s')}`,
+         WHERE p."parentId" = ${params.add(parentId)} AND p."key" = ${params.add(key)} AND p."deletedAt" IS NULL AND NOT p."isScope" AND ${filter.page('s', 'p')}`,
         params.values,
       );
       if (!rows[0]) return null;
@@ -1381,7 +1402,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
     ];
     if (input.scopeId) where.push(`p."scopeId" = ${params.add(input.scopeId)}`);
     const filter = new ReadFilter(input.read, params, this.#pages);
-    where.push(filter.readable('s'));
+    where.push(filter.page('s', 'p'));
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      const routes = params.add(routed);
+      where.push(
+        `(NOT p."isScope" OR p."id" = ANY(${params.add(published)}::text[]) OR p."address" = ANY(${params.add(legacy)}::text[]) OR (p."declaration" <> ALL(${routes}::text[]) AND p."address" <> ALL(${routes}::text[])))`,
+      );
+    }
     const rows = await this.#rows(
       this.#client,
       `SELECT p.* FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId"
@@ -1408,7 +1436,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const where = [`p."deletedAt" IS NULL`];
     if (input.scopeId) where.push(`p."scopeId" = ${params.add(input.scopeId)}`);
     const filter = new ReadFilter(input.read, params, this.#pages);
-    where.push(filter.readable('s'));
+    where.push(filter.page('s', 'p'));
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      const routes = params.add(routed);
+      where.push(
+        `(NOT p."isScope" OR p."id" = ANY(${params.add(published)}::text[]) OR p."address" = ANY(${params.add(legacy)}::text[]) OR (p."declaration" <> ALL(${routes}::text[]) AND p."address" <> ALL(${routes}::text[])))`,
+      );
+    }
     const rows = await this.#rows(
       this.#client,
       `SELECT * FROM (
@@ -1435,7 +1470,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const params = new Params();
     const where = [`p."parentId" = ${params.add(input.parentId)}`, `NOT p."isScope"`, `p."deletedAt" IS NULL`];
     const filter = new ReadFilter(input.read, params, this.#pages);
-    where.push(filter.readable('s'));
+    where.push(filter.page('s', 'p'));
     if (input.cursor) {
       const [position, id] = decodeCursor(input.cursor, 2);
       where.push(`(p."position", p."id") > (${params.add(position)}, ${params.add(id)})`);
@@ -1476,6 +1511,9 @@ export class PgKnowledgePages implements KnowledgePageStore {
         params.values,
       );
       return this.#pageOutput(rows, limit, page => [page.name, page.id]);
+    }
+    if (input.read !== 'all' && input.read.visiblePageIds) {
+      where.push(`p."id" = ANY(${params.add(input.read.visiblePageIds)}::text[])`);
     }
     const scopes = input.scopeId
       ? `SELECT "id" FROM (${filter.readableIds()}) ri WHERE "id" = ${params.add(input.scopeId)}`
@@ -1639,6 +1677,15 @@ export class PgKnowledgePages implements KnowledgePageStore {
     });
   }
 
+  async #checkGuard(tx: Queryable, guard: MoveKnowledgePageInput['guard']) {
+    if (!guard) return;
+    for (const expected of guard.rows) {
+      const row = await this.#requireLivePage(tx, expected.id);
+      if (row.version !== expected.version || row.parentId !== expected.parentId || row.scopeId !== expected.scopeId)
+        throw new KnowledgeConflictError(expected.id);
+    }
+  }
+
   async movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#tx(async tx => {
@@ -1646,6 +1693,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       }
       await this.#structuralFence(tx);
+      await this.#checkGuard(tx, input.guard);
       const [parent, page] = await this.#lockPair(tx, input.parentId, input.id);
       checkPageRecordPlacement(input.record, parent, page);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
@@ -1658,6 +1706,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       }
       const live = await this.#lockStableSubtree(tx, input.id, core.MAX_KNOWLEDGE_MOVE_PAGES);
+      if (input.guard && live.length !== input.guard.descendants) throw new KnowledgeConflictError(input.id);
       const stats = await this.#subtreeStats(tx, input.id);
       if (stats.live + 1 > core.MAX_KNOWLEDGE_MOVE_PAGES) {
         throw new core.KnowledgeMoveTooLargeError(input.id, stats.live + 1);
@@ -1733,6 +1782,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (input.sourceId === input.targetId)
         throw new Error(`Knowledge page ${input.sourceId} can't merge into itself or its own subtree`);
       await this.#structuralFence(tx);
+      await this.#checkGuard(tx, input.guard);
       const [target, source] = await this.#lockPair(tx, input.targetId, input.sourceId);
       checkPageRecordMerge(source, target);
       if (source.version !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
@@ -1740,6 +1790,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (await this.#isInSubtree(tx, source.id, target.id)) {
         throw new Error(`Knowledge page ${source.id} can't merge into itself or its own subtree`);
       }
+      if (
+        input.guard &&
+        (await this.#lockStableSubtree(tx, source.id, core.MAX_KNOWLEDGE_MOVE_PAGES)).length !== input.guard.descendants
+      )
+        throw new KnowledgeConflictError(source.id);
       const stats = await this.#subtreeStats(tx, source.id);
       if (stats.live > core.MAX_KNOWLEDGE_MOVE_PAGES) throw new core.KnowledgeMoveTooLargeError(source.id, stats.live);
       // Source's children become target's children, one level below the target.
@@ -1817,13 +1872,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#deletePage(input, true);
   }
 
-  async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
+  async deletePage(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
     return this.#deletePage(input, false);
   }
 
   async #deletePage(input: Parameters<KnowledgePageStore['deletePage']>[0], retire: boolean): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#tx(async tx => {
+      await this.#checkGuard(tx, input.guard);
       const page = await this.#requireLivePage(tx, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (page.isScope !== retire) throw new Error(`Knowledge scope page ${input.id} can't be deleted`);
@@ -1941,7 +1997,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const rows = await this.#rows(
       this.#client,
       `SELECT p."parentId" AS "parentId", count(*)::int AS "count" FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId"
-       WHERE p."parentId" = ANY(${params.add(ids)}::text[]) AND NOT p."isScope" AND p."deletedAt" IS NULL AND ${filter.readable('s')}
+       WHERE p."parentId" = ANY(${params.add(ids)}::text[]) AND NOT p."isScope" AND p."deletedAt" IS NULL AND ${filter.page('s', 'p')}
        GROUP BY p."parentId"`,
       params.values,
     );
@@ -2285,6 +2341,25 @@ export class PgKnowledgePages implements KnowledgePageStore {
     });
   }
 
+  readonly routes: NonNullable<KnowledgePageStore['routes']> = {
+    publish: async edge => {
+      await this.#client.query(
+        `INSERT INTO ${this.#q(PG_KNOWLEDGE_PAGES_TABLES.routes)} (id,source_id,target_id) VALUES ($1,$2,$3)`,
+        [edge.id, edge.sourceId, edge.targetId],
+      );
+    },
+    remove: async id => {
+      await this.#client.query(`DELETE FROM ${this.#q(PG_KNOWLEDGE_PAGES_TABLES.routes)} WHERE id = $1`, [id]);
+    },
+    list: async () =>
+      (
+        await this.#rows(
+          this.#client,
+          `SELECT id,source_id,target_id FROM ${this.#q(PG_KNOWLEDGE_PAGES_TABLES.routes)}`,
+        )
+      ).map(row => ({ id: String(row.id), sourceId: String(row.source_id), targetId: String(row.target_id) })),
+  };
+
   async replacePageBodyLinks(input: { pageId: string; links: KnowledgePageBodyLink[] }): Promise<void> {
     await this.#tx(async tx => {
       await tx.query(`DELETE FROM ${this.#links} WHERE "fromPageId" = $1`, [input.pageId]);
@@ -2423,7 +2498,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         JOIN ${this.#pages} tp ON tp."id" = l."toPageId" AND tp."deletedAt" IS NULL
         JOIN ${this.#pages} ts ON ts."id" = tp."scopeId"
         WHERE l."toPageId" IS NOT NULL AND l."fromPageId" <> l."toPageId" AND ${touch('l."fromPageId"', 'l."toPageId"')}
-          AND ${filter.readable('fs')} AND ${filter.readable('ts')}
+          AND ${filter.page('fs', 'fp')} AND ${filter.page('ts', 'tp')}
         GROUP BY l."fromPageId", l."toPageId"`);
     }
     if (wanted.has('note')) {
@@ -2434,7 +2509,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         JOIN ${this.#mentions} mn ON mn."noteId" = vn."id"
         JOIN ${this.#pages} tp ON tp."id" = mn."pageId" AND tp."deletedAt" IS NULL
         JOIN ${this.#pages} ts ON ts."id" = tp."scopeId"
-        WHERE mn."pageId" <> vn."pageId" AND ${touch('vn."pageId"', 'mn."pageId"')} AND ${filter.readable('ts')}
+        WHERE mn."pageId" <> vn."pageId" AND ${touch('vn."pageId"', 'mn."pageId"')} AND ${filter.page('ts', 'tp')}
         GROUP BY vn."pageId", mn."pageId"`);
     }
     return branches.length
@@ -2530,7 +2605,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const order = (pageCol: string, itemCol: string) =>
       `${pageCol} COLLATE "C", ${itemCol} IS NOT NULL, ${itemCol} COLLATE "C"`;
     const livePage = (alias: string, id: string) =>
-      `EXISTS (SELECT 1 FROM ${this.#pages} ${alias} JOIN ${this.#pages} ${alias}s ON ${alias}s."id" = ${alias}."scopeId" WHERE ${alias}."id" = ${id} AND ${alias}."deletedAt" IS NULL AND ${filter.readable(`${alias}s`)})`;
+      `EXISTS (SELECT 1 FROM ${this.#pages} ${alias} JOIN ${this.#pages} ${alias}s ON ${alias}s."id" = ${alias}."scopeId" WHERE ${alias}."id" = ${id} AND ${alias}."deletedAt" IS NULL AND ${filter.page(`${alias}s`, alias)})`;
     const liveItem = (alias: string, pageCol: string, itemCol: string) =>
       `EXISTS (SELECT 1 FROM ${items} ${alias} JOIN ${sequences} ${alias}q ON ${alias}q."pageId" = ${alias}."sequenceId" WHERE ${alias}."sequenceId" = ${pageCol} AND ${alias}."id" = ${itemCol} AND ${alias}."deletedAt" IS NULL AND ${this.#itemStampReadable(alias, filter)})`;
     // Each wanted item that is live and readable on a live, readable timeline, with its cursors.
@@ -2561,7 +2636,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
                  GROUP BY il."sequenceId", il."itemId" ORDER BY il."sequenceId", il."itemId"
              ) g
              WHERE (SELECT TRUE FROM ${items} si WHERE si."sequenceId" = g."sequenceId" AND si."id" = g."itemId" AND si."deletedAt" IS NULL AND ${this.#itemStampReadable('si', filter)} LIMIT 1)
-               AND (SELECT TRUE FROM ${this.#pages} fp JOIN ${this.#pages} fps ON fps."id" = fp."scopeId" WHERE fp."id" = g."sequenceId" AND fp."deletedAt" IS NULL AND ${filter.readable('fps')} LIMIT 1)
+               AND (SELECT TRUE FROM ${this.#pages} fp JOIN ${this.#pages} fps ON fps."id" = fp."scopeId" WHERE fp."id" = g."sequenceId" AND fp."deletedAt" IS NULL AND ${filter.page('fps', 'fp')} LIMIT 1)
              ORDER BY g."sequenceId", g."itemId" LIMIT ${limit})
          ) s
          ORDER BY ${order('s."pageId"', 's."itemId"')} LIMIT ${limit}
@@ -2612,7 +2687,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const items = this.#q(this.#itemLinks.items);
     const sequences = this.#q(this.#itemLinks.sequences);
     const livePage = (alias: string, id: string) =>
-      `EXISTS (SELECT 1 FROM ${this.#pages} ${alias} JOIN ${this.#pages} ${alias}s ON ${alias}s."id" = ${alias}."scopeId" WHERE ${alias}."id" = ${id} AND ${alias}."deletedAt" IS NULL AND ${filter.readable(`${alias}s`)})`;
+      `EXISTS (SELECT 1 FROM ${this.#pages} ${alias} JOIN ${this.#pages} ${alias}s ON ${alias}s."id" = ${alias}."scopeId" WHERE ${alias}."id" = ${id} AND ${alias}."deletedAt" IS NULL AND ${filter.page(`${alias}s`, alias)})`;
     let past = 'TRUE';
     if (input.after) {
       const afterPage = `${params.add(input.after.pageId)}::text`;
@@ -2850,7 +2925,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const params = new Params();
       const filter = new ReadFilter(input.read, params, this.#pages);
       const patterns = words.map(word => params.add(knowledgeSearchRegex(word)));
-      const where = [`p."deletedAt" IS NULL`, `NOT p."isScope"`, filter.readable('s')];
+      const where = [`p."deletedAt" IS NULL`, `NOT p."isScope"`, filter.page('s', 'p')];
       if (input.scopeIds?.length) where.push(`p."scopeId" = ANY(${params.add(input.scopeIds)}::text[])`);
       const has = patterns.map(
         pattern =>
@@ -2974,7 +3049,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const params = new Params();
     const filter = new ReadFilter(input.read, params, this.#pages);
-    const where = [filter.readable('s'), `(a."noteId" IS NULL OR ${this.#noteVisible(filter, 'a."noteId"')})`];
+    const where = [filter.page('s', 'p'), `(a."noteId" IS NULL OR ${this.#noteVisible(filter, 'a."noteId"')})`];
     if (input.scopeId) where.push(`s."id" = ${params.add(input.scopeId)}`);
     if (input.pageId) where.push(`a."pageId" = ${params.add(input.pageId)}`);
     if (input.since) where.push(`a."createdAt" >= ${params.add(iso(input.since))}::timestamptz`);
@@ -3185,7 +3260,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const t = PG_KNOWLEDGE_PAGES_TABLES;
     const tables = [
       ...alsoClear,
-      ...[t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages].map(name => this.#q(name)),
+      ...[t.activity, t.pins, t.mentions, t.stamps, t.notes, t.routes, t.links, t.pages].map(name => this.#q(name)),
     ].join(', ');
     await this.#client.query(`TRUNCATE ${tables}`);
   }
@@ -3198,7 +3273,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const rows = await this.#rows(
       this.#client,
       `SELECT p.* FROM ${this.#pages} p JOIN ${this.#pages} s ON s."id" = p."scopeId"
-       WHERE p."id" = ANY(${ids}::text[]) AND p."deletedAt" IS NULL AND ${filter.readable('s')}`,
+       WHERE p."id" = ANY(${ids}::text[]) AND p."deletedAt" IS NULL AND ${filter.page('s', 'p')}`,
       params.values,
     );
     return rows.map(toPage);
@@ -3221,9 +3296,16 @@ export class PgKnowledgePages implements KnowledgePageStore {
     params: Params,
   ): string[] {
     const filter = new ReadFilter(input.read, params, this.#pages);
-    const where = [`p."deletedAt" IS NULL`, filter.readable('s')];
+    const where = [`p."deletedAt" IS NULL`, filter.page('s', 'p')];
     if (input.audience !== 'all') where.push(`pn."audience" && ${params.add(input.audience)}::text[]`);
     if (input.kind) where.push(`pn."kind" = ${params.add(input.kind)}`);
+    if (input.read !== 'all' && input.read.scopeDiscovery) {
+      const { routed, legacy, published } = input.read.scopeDiscovery;
+      const routes = params.add(routed);
+      where.push(
+        `(NOT p."isScope" OR p."id" = ANY(${params.add(published)}::text[]) OR p."address" = ANY(${params.add(legacy)}::text[]) OR (p."declaration" <> ALL(${routes}::text[]) AND p."address" <> ALL(${routes}::text[])))`,
+      );
+    }
     if (input.pageIds) where.push(`pn."pageId" = ANY(${params.add(input.pageIds)}::text[])`);
     // Page exclusions and the body check concern page pins; a listing pin stands for the tree below.
     if (input.excludePageIds?.length) {

@@ -18,6 +18,7 @@ import {
   createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
   createKnowledgePageStoreTests,
+  createKnowledgePageAccessTests,
   createKnowledgeTypedPageTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
@@ -40,6 +41,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { withClientWriteLock } from '../../db/write-lock';
 import { LibSQLStore } from '../../index';
+import { pageRecordProbe } from './pages';
 import { LIBSQL_KNOWLEDGE_SEQUENCE_TABLES } from './sequences';
 import { getLibSQLKnowledgeIsolationKey, KnowledgeLibSQL, libsqlKnowledgeTransaction } from './index';
 
@@ -66,6 +68,12 @@ describe('Knowledge Core compatibility', () => {
   });
 });
 
+const probeClient = createClient({ url: 'file::memory:' });
+afterAll(() => probeClient.close());
+createKnowledgePageAccessTests(
+  () => new KnowledgeLibSQL({ client: probeClient }),
+  async () => JSON.stringify((await probeClient.execute(`EXPLAIN QUERY PLAN ${pageRecordProbe}`)).rows),
+);
 createKnowledgeTypedPageTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgePageStoreTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgeHostWriteTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
@@ -254,6 +262,7 @@ createKnowledgeSchemaResetTests(async () => {
           ...KNOWLEDGE_PAGES_TABLE_NAMES,
           'mastra_knowledge_pin_audiences',
           'mastra_knowledge_page_links',
+          'mastra_knowledge_page_routes',
           ...Object.values(LIBSQL_KNOWLEDGE_SEQUENCE_TABLES),
         ]),
       );

@@ -1,7 +1,12 @@
 import { createKnowledgePagesCoreLoader, KNOWLEDGE_PAGES_SCHEMA_VERSION } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
-import { KnowledgeStorage } from '@mastra/core/storage';
-import type { KnowledgePage, KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
+import { KnowledgeConflictError, KnowledgeStorage } from '@mastra/core/storage';
+import type {
+  KnowledgePage,
+  KnowledgePageStore,
+  KnowledgeTransactionOptions,
+  KnowledgeReadScope,
+} from '@mastra/core/storage';
 import { defaults as pgDefaults } from 'pg';
 
 import { TransactionClient, TransactionDeadlineError, trustedTransactionClient } from '../../client';
@@ -168,6 +173,28 @@ type PageStoreMethod = {
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgePG extends KnowledgeStorage {
+  override async usePlainPageFilter(read: Exclude<KnowledgeReadScope, 'all'>) {
+    if (await this.#pages.hasPageRecords()) return false;
+    read.plainPagesOnly = true;
+    return true;
+  }
+
+  protected override checkedProjection<T>(read: KnowledgeReadScope | undefined, result: Promise<T>): Promise<T> {
+    // Older core versions have no projection hook. Only ordinary reads can run without it.
+    if (!read || read === 'all') return result;
+    if (read.plainPagesOnly)
+      return result.then(async value => {
+        if (await this.#pages.hasPageRecords()) throw new KnowledgeConflictError('page placement');
+        return value;
+      });
+    if (!read.projectionEdges) return result;
+    if (!super.checkedProjection)
+      return result.then(() => {
+        throw new Error('Page projections require a compatible core version.');
+      });
+    return super.checkedProjection(read, result);
+  }
+
   static getExportDDL(schemaName?: string): string[] {
     return [...pgKnowledgePagesDDL(schemaName), ...pgKnowledgeSequencesDDL(schemaName)].map(
       statement => `${statement};`,
@@ -220,6 +247,7 @@ export class KnowledgePG extends KnowledgeStorage {
     });
     if (coreFeatures.has('knowledge-sequences')) {
       this.#sequences = new PgKnowledgeSequences({
+        checkedProjection: this.checkedProjection.bind(this),
         client,
         schemaName,
       });
@@ -234,6 +262,8 @@ export class KnowledgePG extends KnowledgeStorage {
       supportsExplicitReset: true,
       supportsPinKinds: true,
       pageRecordsV1: coreFeatures.has('knowledge-page-records-v1'),
+      pagePlacementGuard: coreFeatures.has('knowledge-page-placement-guard'),
+      pageProjectionsV1: coreFeatures.has('knowledge-page-projections-v1'),
       supportsExpectedParent: true,
       supportsTransactions: true,
       enforcesTransactionDeadline: true,
@@ -300,7 +330,11 @@ export class KnowledgePG extends KnowledgeStorage {
       const client = new TransactionDbClient(tx);
       if (this.#importers) await new PgKnowledgeImporters({ client, schemaName: this.#schemaName }).clearOnReset();
       const sequences = this.#sequences
-        ? new PgKnowledgeSequences({ client, schemaName: this.#schemaName }).sharesTablesWith(this.#sequences)
+        ? new PgKnowledgeSequences({
+            checkedProjection: this.checkedProjection.bind(this),
+            client,
+            schemaName: this.#schemaName,
+          }).sharesTablesWith(this.#sequences)
         : undefined;
       await sequences?.dropOnReset();
       await resetPgKnowledgePagesSchema(client, this.#schemaName);
@@ -349,17 +383,17 @@ export class KnowledgePG extends KnowledgeStorage {
   override listChildScopes(
     input: Parameters<KnowledgePageStore['listChildScopes']>[0],
   ): ReturnType<KnowledgePageStore['listChildScopes']> {
-    return this.#pages.listChildScopes(input);
+    return this.checkedProjection(input.read, this.#pages.listChildScopes(input));
   }
 
   override countChildScopes(
     input: Parameters<KnowledgePageStore['countChildScopes']>[0],
   ): ReturnType<KnowledgePageStore['countChildScopes']> {
-    return this.#pages.countChildScopes(input);
+    return this.checkedProjection(input.read, this.#pages.countChildScopes(input));
   }
 
   override getPages(input: Parameters<KnowledgePageStore['getPages']>[0]): ReturnType<KnowledgePageStore['getPages']> {
-    return this.#pages.getPages(input);
+    return this.checkedProjection(input.read, this.#pages.getPages(input));
   }
 
   override lockPages(ids: string[]): Promise<{ id: string; version: number }[]> {
@@ -371,37 +405,37 @@ export class KnowledgePG extends KnowledgeStorage {
   }
 
   override getPage(input: Parameters<KnowledgePageStore['getPage']>[0]): ReturnType<KnowledgePageStore['getPage']> {
-    return this.#pages.getPage(input);
+    return this.checkedProjection(input.read, this.#pages.getPage(input));
   }
 
   override getPageParents(
     input: Parameters<KnowledgeStorage['getPageParents']>[0],
   ): ReturnType<KnowledgeStorage['getPageParents']> {
-    return this.#pages.getPageParents(input);
+    return this.checkedProjection(input.read, this.#pages.getPageParents(input));
   }
 
   override getPageChains(
     input: Parameters<NonNullable<KnowledgeStorage['getPageChains']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['getPageChains']>> {
-    return this.#pages.getPageChains(input);
+    return this.checkedProjection(input.read, this.#pages.getPageChains(input));
   }
 
   override getPagesByPaths(
     input: Parameters<NonNullable<KnowledgeStorage['getPagesByPaths']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['getPagesByPaths']>> {
-    return this.#pages.getPagesByPaths(input);
+    return this.checkedProjection(input.read, this.#pages.getPagesByPaths(input));
   }
 
   override getPagesAtPaths(
     input: Parameters<NonNullable<KnowledgeStorage['getPagesAtPaths']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['getPagesAtPaths']>> {
-    return this.#pages.getPagesAtPaths(input);
+    return this.checkedProjection(input.read, this.#pages.getPagesAtPaths(input));
   }
 
   override listPinsByTier(
     input: Parameters<NonNullable<KnowledgeStorage['listPinsByTier']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['listPinsByTier']>> {
-    return this.#pages.listPinsByTier(input);
+    return this.checkedProjection(input.read, this.#pages.listPinsByTier(input));
   }
 
   override getLastChildPositions(
@@ -413,7 +447,7 @@ export class KnowledgePG extends KnowledgeStorage {
   override findPagesByNames(
     input: Parameters<NonNullable<KnowledgeStorage['findPagesByNames']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['findPagesByNames']>> {
-    return this.#pages.findPagesByNames(input);
+    return this.checkedProjection(input.read, this.#pages.findPagesByNames(input));
   }
 
   override getPageSubtrees(
@@ -425,7 +459,7 @@ export class KnowledgePG extends KnowledgeStorage {
   override listNotesByPages(
     input: Parameters<NonNullable<KnowledgeStorage['listNotesByPages']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {
-    return this.#pages.listNotesByPages(input);
+    return this.checkedProjection(input.read, this.#pages.listNotesByPages(input));
   }
 
   override applyPageWrites(
@@ -437,25 +471,25 @@ export class KnowledgePG extends KnowledgeStorage {
   override getPageByPath(
     input: Parameters<KnowledgePageStore['getPageByPath']>[0],
   ): ReturnType<KnowledgePageStore['getPageByPath']> {
-    return this.#pages.getPageByPath(input);
+    return this.checkedProjection(input.read, this.#pages.getPageByPath(input));
   }
 
   override findPagesByName(
     input: Parameters<KnowledgePageStore['findPagesByName']>[0],
   ): ReturnType<KnowledgePageStore['findPagesByName']> {
-    return this.#pages.findPagesByName(input);
+    return this.checkedProjection(input.read, this.#pages.findPagesByName(input));
   }
 
   override listChildPages(
     input: Parameters<KnowledgePageStore['listChildPages']>[0],
   ): ReturnType<KnowledgePageStore['listChildPages']> {
-    return this.#pages.listChildPages(input);
+    return this.checkedProjection(input.read, this.#pages.listChildPages(input));
   }
 
   override listPages(
     input: Parameters<KnowledgePageStore['listPages']>[0],
   ): ReturnType<KnowledgePageStore['listPages']> {
-    return this.#pages.listPages(input);
+    return this.checkedProjection(input.read, this.#pages.listPages(input));
   }
 
   override createPage(
@@ -499,19 +533,23 @@ export class KnowledgePG extends KnowledgeStorage {
   }
 
   override getNote(input: Parameters<KnowledgePageStore['getNote']>[0]): ReturnType<KnowledgePageStore['getNote']> {
-    return this.#pages.getNote(input);
+    return this.checkedProjection(input.read, this.#pages.getNote(input));
   }
 
   override listNotes(
     input: Parameters<KnowledgePageStore['listNotes']>[0],
   ): ReturnType<KnowledgePageStore['listNotes']> {
-    return this.#pages.listNotes(input);
+    return this.checkedProjection(input.read, this.#pages.listNotes(input));
   }
 
   override countChildPages(
     input: Parameters<KnowledgePageStore['countChildPages']>[0],
   ): ReturnType<KnowledgePageStore['countChildPages']> {
-    return this.#pages.countChildPages(input);
+    return this.checkedProjection(input.read, this.#pages.countChildPages(input));
+  }
+
+  override get routes() {
+    return this.#pages.routes;
   }
 
   override replacePageBodyLinks(
@@ -534,37 +572,37 @@ export class KnowledgePG extends KnowledgeStorage {
   override countPageLinks(
     input: Parameters<KnowledgePageStore['countPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['countPageLinks']> {
-    return this.#pages.countPageLinks(input);
+    return this.checkedProjection(input.read, this.#pages.countPageLinks(input));
   }
 
   override listPageLinks(
     input: Parameters<KnowledgePageStore['listPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
-    return this.#pages.listPageLinks(input);
+    return this.checkedProjection(input.read, this.#pages.listPageLinks(input));
   }
 
   override listItemLinkWindow(
     input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
   ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
-    return this.#pages.listItemLinkWindow(input);
+    return this.checkedProjection(input.read, this.#pages.listItemLinkWindow(input));
   }
 
   override listItemLinksTo(
     input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
   ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
-    return this.#pages.listItemLinksTo(input);
+    return this.checkedProjection(input.read, this.#pages.listItemLinksTo(input));
   }
 
   override countNotes(
     input: Parameters<KnowledgePageStore['countNotes']>[0],
   ): ReturnType<KnowledgePageStore['countNotes']> {
-    return this.#pages.countNotes(input);
+    return this.checkedProjection(input.read, this.#pages.countNotes(input));
   }
 
   override listNotesMentioning(
     input: Parameters<KnowledgePageStore['listNotesMentioning']>[0],
   ): ReturnType<KnowledgePageStore['listNotesMentioning']> {
-    return this.#pages.listNotesMentioning(input);
+    return this.checkedProjection(input.read, this.#pages.listNotesMentioning(input));
   }
 
   override addNote(input: Parameters<KnowledgePageStore['addNote']>[0]): ReturnType<KnowledgePageStore['addNote']> {
@@ -592,13 +630,13 @@ export class KnowledgePG extends KnowledgeStorage {
   override searchPages(
     input: Parameters<KnowledgePageStore['searchPages']>[0],
   ): ReturnType<KnowledgePageStore['searchPages']> {
-    return this.#pages.searchPages(input);
+    return this.checkedProjection(input.read, this.#pages.searchPages(input));
   }
 
   override listPageActivity(
     input: Parameters<KnowledgePageStore['listPageActivity']>[0],
   ): ReturnType<KnowledgePageStore['listPageActivity']> {
-    return this.#pages.listPageActivity(input);
+    return this.checkedProjection(input.read, this.#pages.listPageActivity(input));
   }
 
   override addPinAudience(
@@ -614,6 +652,6 @@ export class KnowledgePG extends KnowledgeStorage {
   }
 
   override listPins(input: Parameters<KnowledgePageStore['listPins']>[0]): ReturnType<KnowledgePageStore['listPins']> {
-    return this.#pages.listPins(input);
+    return this.checkedProjection(input.read, this.#pages.listPins(input));
   }
 }

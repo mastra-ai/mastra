@@ -25,6 +25,7 @@ import { hasPageFacts, pageRecord } from './page-record';
 import type { PageFactsInput } from './page-record';
 import { knowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
+import { placementGuard } from './page-visibility';
 import type { KnowledgeSchemaRuntime } from './schema-runtime';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 import { knowledgeEmbedFailedWarning } from './semantic';
@@ -105,6 +106,8 @@ export type KnowledgeRemovePageInput = (
 
 /** @experimental */
 export interface KnowledgeMovePageInput {
+  /** Trusted host only. Allow a change in visibility with an explicit expected page identity and version. */
+  allowVisibilityChange?: boolean;
   /** Position in a position sequence. Requires expected identity and version. */
   position?: string;
   /** Scope address and key path of the page to move, as in {@link KnowledgeUpsertPageInput}. */
@@ -479,7 +482,12 @@ export async function removeKnowledgePage(
   }
   let deleted: KnowledgePage;
   try {
-    deleted = await storage.deletePage({ id: page.id, expectedVersion: page.version, deletedBy });
+    deleted = await storage.deletePage({
+      guard: await placementGuard(storage, host.runtime, page),
+      id: page.id,
+      expectedVersion: page.version,
+      deletedBy,
+    });
   } catch (error) {
     // Removed after the read: a lost race when the caller named the page it read.
     if (expected && (error as Error | undefined)?.name === 'KnowledgeNotFoundError') {
@@ -574,6 +582,7 @@ export async function moveKnowledgePage(
   if (toAddress === input.scope && keys.every((key, i) => parentKeys[i] === key)) {
     throw new Error(`"${ref}" can't move under itself or its own subtree.`);
   }
+  if (input.allowVisibilityChange && !expected) throw new Error('Visibility changes require expected id and version.');
   if (toAddress !== input.scope) await pageRecord(storage, host.schemas, {}, { current: page });
   const destination =
     toAddress === input.scope
@@ -594,7 +603,12 @@ export async function moveKnowledgePage(
       const sequence = await store.sequences?.getSequence({ pageId: parent.id });
       if (sequence?.orderBy !== 'position') throw new Error('An explicit position requires a position sequence.');
     }
+    const guard = await placementGuard(store, host.runtime, page, {
+      destination: parent,
+      allowVisibilityChange: input.allowVisibilityChange,
+    });
     return store.movePage({
+      guard,
       ...(input.position !== undefined && { position: input.position }),
       ...(record && { record }),
       id: page.id,

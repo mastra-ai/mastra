@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { MastraBase } from '../base';
 import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
-import { checkKnowledgeSchemas, MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../storage/domains/knowledge';
+import {
+  checkKnowledgeSchemas,
+  KnowledgeUnsupportedCapabilityError,
+  MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
+} from '../storage/domains/knowledge';
 import type { KnowledgePropertySchema, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
 import type {
   KnowledgePageSearchHit,
@@ -60,11 +64,10 @@ let hostWriterOf: (knowledge: Knowledge) => KnowledgeHostWriter;
 import { buildKnowledgeInstructions } from './instructions';
 import type { KnowledgeInstructionsOption } from './instructions';
 import { knowledgeListedItemTypes } from './item-types';
-import { reindexKnowledgeLinks } from './links';
+import { authorizeRoute, reindexKnowledgeLinks } from './links';
 import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
-import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
 import { reembedKnowledge } from './reembed';
 import type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed';
 import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from './run';
@@ -206,6 +209,7 @@ export class Knowledge extends MastraBase {
       () => this.getStorage(),
       message => this.logger.warn(message),
       () => this.#schemas.sensitiveItemTypes(),
+      this.#schemas,
     );
     if (this.#pins) this.#warnOnPinOvercommit(this.#pins);
     this.hasOwnStorage = config.storage !== undefined;
@@ -240,9 +244,29 @@ export class Knowledge extends MastraBase {
     return this.#schemas.itemSchema(name);
   }
 
+  async publishRoute(input: { sourceId: string; targetId: string; principals: readonly string[] }) {
+    const store = await this.getStorage();
+    if (!store.routes) throw new KnowledgeUnsupportedCapabilityError('discovery routes');
+    const run = await KnowledgeRun.start(this.#runtime, store, undefined, { principals: input.principals });
+    await authorizeRoute(run, input.sourceId, input.targetId);
+    const edge = { id: randomUUID(), sourceId: input.sourceId, targetId: input.targetId };
+    await store.routes.publish(edge);
+    return edge;
+  }
+
+  async removeRoute(input: { id: string; principals: readonly string[] }) {
+    const store = await this.getStorage();
+    if (!store.routes) throw new KnowledgeUnsupportedCapabilityError('discovery routes');
+    const edge = (await store.routes.list()).find(edge => edge.id === input.id);
+    if (!edge) throw new Error('Discovery route not found.');
+    const run = await KnowledgeRun.start(this.#runtime, store, undefined, { principals: input.principals });
+    await authorizeRoute(run, edge.sourceId, edge.targetId);
+    await store.routes.remove(edge.id);
+  }
+
   async readScopeFor(principals: readonly string[]): Promise<KnowledgeReadScope> {
-    await this.#runtime.resolve();
-    return this.#runtime.readScopeFor(principals);
+    const { read } = await KnowledgeRun.start(this.#runtime, await this.getStorage(), undefined, { principals });
+    return read;
   }
 
   /**
@@ -351,18 +375,13 @@ export class Knowledge extends MastraBase {
         ...(options?.requireExpectedVersion ? { requireExpectedVersion: true } : {}),
       },
       this.#groups(options),
-      // A pin write changes what the pins lane shows; drop the turn's memoized read.
-      context =>
-        (
-          context as KnowledgeRunContext & { requestContext?: { delete?(key: string): void } }
-        )?.requestContext?.delete?.(PINNED_READ_MEMO_KEY),
     );
   }
 
   /**
    * Host-only page and note search under the caller's trusted read scope.
    * Uses hybrid ranking when vector and embedder are configured, otherwise keyword search.
-   * Semantic failures warn and return keyword results. Defaults to 20 results, at most 100.
+   * Provider failures warn and return keyword results. Defaults to 20 results, at most 100.
    * @experimental
    */
   async searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]> {
@@ -376,12 +395,12 @@ export class Knowledge extends MastraBase {
       searchKnowledgeExplorerPages(store, { ...input, limit: max }),
       !input.query.trim()
         ? Promise.resolve([])
-        : this.#semantic
-            .search(input.query, max, candidate => readSemanticPageHit(store, candidate, input.read, input.scopeIds))
-            .catch(error => {
-              this.logger.warn(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
-              return [];
-            }),
+        : this.#semantic.search(
+            input.query,
+            max,
+            candidate => readSemanticPageHit(store, candidate, input.read, input.scopeIds),
+            message => this.logger.warn(message),
+          ),
     ]);
     return fuse([lexical, semantic], max);
   }

@@ -259,23 +259,39 @@ export class KnowledgeSemanticIndex {
     query: string,
     limit: number,
     accept: (candidate: KnowledgeSemanticCandidate) => Promise<T | null>,
+    warn: (message: string) => void,
   ): Promise<T[]> {
-    const embedding = await this.#embed(query);
-    const indexName = this.#indexName(embedding.length);
-    const indexes = await this.#indexes();
-    if (!indexes.includes(indexName)) {
-      if (!indexes.length) return [];
-      // Content was embedded by an embedder of another size: say so rather than find nothing.
-      const sizes = indexes.map(index => index.slice(this.#prefix().length)).join(', ');
-      throw new Error(
-        `the embedder returns ${embedding.length} numbers but the semantic index holds embeddings of ${sizes}; run knowledge.reembed() to re-embed with the current embedder`,
-      );
+    // Only provider failures permit fallback. A failed candidate read invalidates keyword hits too.
+    const fallback = (error: unknown) => {
+      warn(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
+      return [];
+    };
+    let embedding: number[];
+    let indexName: string;
+    try {
+      embedding = await this.#embed(query);
+      indexName = this.#indexName(embedding.length);
+      const indexes = await this.#indexes();
+      if (!indexes.includes(indexName)) {
+        if (!indexes.length) return [];
+        // Content was embedded by an embedder of another size: say so rather than find nothing.
+        const sizes = indexes.map(index => index.slice(this.#prefix().length)).join(', ');
+        throw new Error(
+          `the embedder returns ${embedding.length} numbers but the semantic index holds embeddings of ${sizes}; run knowledge.reembed() to re-embed with the current embedder`,
+        );
+      }
+    } catch (error) {
+      return fallback(error);
     }
-
     const accepted: T[] = [];
     const seen = new Set<string>();
     for (let topK = limit * OVERFETCH; ; topK = Math.min(topK * OVERFETCH, MAX_TOP_K)) {
-      const results = await this.vector.query({ indexName, queryVector: embedding, topK });
+      let results;
+      try {
+        results = await this.vector.query({ indexName, queryVector: embedding, topK });
+      } catch (error) {
+        return fallback(error);
+      }
       for (const result of results) {
         // A page's chunks share one candidate, ranked at the best of them (the first to come back).
         const candidate = result.id.replace(/#\d+$/, '');

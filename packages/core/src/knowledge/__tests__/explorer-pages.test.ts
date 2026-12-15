@@ -14,6 +14,8 @@ import {
   readKnowledgePageLinkCounts,
   readKnowledgePageLinks,
   searchKnowledgeExplorerPages,
+  readKnowledgeScopeGrants,
+  readKnowledgeScopeDenials,
 } from '../explorer-pages';
 
 const host = { author: 'host' };
@@ -211,6 +213,15 @@ describe('readKnowledgePage', () => {
     expect(view?.pin?.audience).toEqual(['team:acme:support']);
     expect(view?.mentionedBy.map(note => note.id)).toEqual([publicNote.id]);
     expect(names(view?.related ?? [])).toContain('Billing');
+  });
+
+  it('stops scoped breadcrumbs at home even when the caller can read both scopes', async () => {
+    const { store, policy, support } = await seed();
+    const read = { addresses: ['org:acme', 'team:acme:support'], prefixes: [], children: [] };
+    const view = await readKnowledgePage(store, { pageId: policy.id, read });
+    expect(names(view?.ancestors ?? [])).toEqual(['Support', 'Refunds']);
+    expect(view?.ancestors[0]?.parentId).toBeNull();
+    expect((await readKnowledgePage(store, { pageId: support.id, read: supportOnly }))?.page.parentId).toBeNull();
   });
 
   it('skips unreadable ancestors and returns null for a page the caller cannot read', async () => {
@@ -433,6 +444,35 @@ describe('readKnowledgePageGraph', () => {
 });
 
 describe('search and activity', () => {
+  it('redacts scope parents on search and links but resolves parent-dependent graph rules', async () => {
+    const { store, support, refunds, acme } = await seed();
+    await store.addNote({
+      pageId: support.id,
+      text: 'Escalation',
+      stampScopeIds: [support.id],
+      mentions: [],
+      provenance: { author: 'host' },
+    });
+    const hits = await searchKnowledgeExplorerPages(store, { query: 'Escalation', read: supportOnly });
+    expect(hits.map(hit => [hit.page.id, hit.page.parentId])).toEqual([[support.id, null]]);
+    await store.replacePageBodyLinks({
+      pageId: refunds.id,
+      links: [{ ref: 'Support', toPageId: support.id, count: 1 }],
+    });
+    const links = await readKnowledgePageLinks(store, { pageId: refunds.id, read: supportOnly });
+    expect(links?.pages.find(page => page.id === support.id)?.parentId).toBeNull();
+    const read = { addresses: [acme.address!, support.address!], prefixes: [], children: [] };
+    const pages = [acme, hits[0]!.page];
+    const observed: string[] = [];
+    const observe = ({ parentAddress }: { parentAddress?: string | null }) => {
+      if (parentAddress) observed.push(parentAddress);
+      return [];
+    };
+    await readKnowledgeScopeGrants(store, { pages, read, grantsFor: observe });
+    await readKnowledgeScopeDenials(store, { pages, read, denialsFor: observe });
+    expect(observed).toEqual([acme.address, acme.address]);
+  });
+
   it('filters search hits and activity by the read scope', async () => {
     const { store, roadmap, refunds } = await seed();
     const owner = await searchKnowledgeExplorerPages(store, { query: 'roadmap', read: 'all' });

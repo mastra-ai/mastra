@@ -10,6 +10,7 @@ import type {
   KnowledgePageWrite,
   KnowledgeReadScope,
 } from './pages';
+import { stillPublished } from './publication';
 import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError, planKnowledgeImporterSchemas } from './schemas';
 import type { KnowledgePropertySchema } from './schemas';
 import type { KnowledgeSequencesStorage } from './sequences';
@@ -23,6 +24,9 @@ export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 export interface KnowledgeStorageCapabilities {
   /** Persists validated page records and enforces collection requirements at placement. */
   pageRecordsV1?: boolean;
+  pageProjectionsV1?: boolean;
+  /** Checks structural write preconditions at placement. */
+  pagePlacementGuard?: boolean;
   contractVersion: typeof KNOWLEDGE_STORAGE_CONTRACT_VERSION;
   schemaVersion: 1 | typeof KNOWLEDGE_STORAGE_SCHEMA_VERSION;
   supportsSchemaInspection: boolean;
@@ -232,6 +236,9 @@ export function createKnowledgeUlid(now = Date.now()): string {
 }
 
 export abstract class KnowledgeStorage extends StorageDomain implements KnowledgePageStore {
+  get routes(): KnowledgePageStore['routes'] {
+    return undefined;
+  }
   readonly #storageIsolationKey: unknown;
 
   constructor(config: { storageIsolationKey?: unknown } = {}) {
@@ -243,6 +250,32 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   getStorageIsolationKey(): unknown {
     return this.#storageIsolationKey;
   }
+
+  /** Check placement after the read so a narrowing move during the query also invalidates its result. */
+  protected async checkedProjection<T>(read: KnowledgeReadScope | undefined, result: Promise<T>): Promise<T> {
+    const value = await result;
+    if (!read || read === 'all' || !read.projectionEdges) return value;
+    const ids = Object.keys(read.projectionEdges);
+    const pages = ids.length ? await this.getPages({ ids, read: 'all' }) : [];
+    if (
+      pages.length !== ids.length ||
+      pages.some(page => {
+        const edge = read.projectionEdges?.[page.id];
+        return !edge || page.deletedAt || page.parentId !== edge.parentId || page.scopeId !== edge.scopeId;
+      })
+    )
+      throw new KnowledgeConflictError('page placement');
+    const publications = read.scopeDiscovery?.publications;
+    if (publications?.length) {
+      const live = await this.routes?.list();
+      if (!live || !stillPublished(publications, new Map(live.map(edge => [edge.id, edge]))))
+        throw new KnowledgeConflictError('route publication');
+    }
+    return value;
+  }
+
+  /** @internal Install the live plain-tree fast path when no typed page exists. */
+  usePlainPageFilter?(read: Exclude<KnowledgeReadScope, 'all'>): boolean | Promise<boolean>;
 
   getCapabilities(): KnowledgeStorageCapabilities {
     return {

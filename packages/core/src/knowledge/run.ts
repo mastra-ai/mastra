@@ -1,6 +1,7 @@
 import { getRunAgentScopes, withoutIdentityAgentScopes } from '../agent/scopes';
 import type {
   KnowledgePage,
+  KnowledgePageRoute,
   KnowledgeProvenance,
   KnowledgeReadScope,
   KnowledgeStorage,
@@ -11,6 +12,7 @@ import {
   knowledgeScopeReadable,
   parseKnowledgePageRef,
 } from '../storage/domains/knowledge';
+import type { KnowledgePageFacts } from '../storage/domains/knowledge/pages';
 import { knowledgeRoleOn } from './access';
 import { mintKnowledgeAgentScopes } from './agent-scopes';
 import {
@@ -21,6 +23,7 @@ import {
 } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { knowledgePageRefs } from './page-refs';
+import { canReadKnowledgePage, discoverable, projectKnowledgePages } from './page-visibility';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 
 /** What tools receive as their second argument. */
@@ -111,7 +114,9 @@ export class KnowledgeRun {
     // `defersOnWrite` and doesn't exist yet is left to `targetScope`/`page(ref, createAt)` when a write lands there.
     if (options.write) await runtime.materializeScopes(principals, principals, provenance, { deferOnWrite: true });
     const read = (await runtime.readScopeFor(principals)) as Exclude<KnowledgeReadScope, 'all'>;
-    return new KnowledgeRun(runtime, storage, principals, read, provenance, !!options.write);
+    const run = new KnowledgeRun(runtime, storage, principals, { ...read }, provenance, !!options.write);
+    await projectKnowledgePages(run);
+    return run;
   }
 
   /** The strongest role on a scope page, or null. */
@@ -127,6 +132,22 @@ export class KnowledgeRun {
     return scope;
   }
 
+  async requirePageRole(scope: KnowledgePage, page: KnowledgePageFacts, min: KnowledgeRole) {
+    if (page.type && !knowledgeRoleAtLeast(await this.runtime.pageRoleOn(this.principals, scope, page), min))
+      throw new Error('Insufficient access to this page type.');
+  }
+  async canReadPage(page: KnowledgePage) {
+    return canReadKnowledgePage(this, page);
+  }
+
+  entries?: Map<string, KnowledgePage>;
+  readonly publications: KnowledgePageRoute[][] = [];
+  readonly routeDependencies = new Map<string, KnowledgePage>();
+  readonly authorizedParents = new WeakMap<KnowledgePage, KnowledgePage[]>();
+  get directRead() {
+    const { visiblePageIds, projectionEdges, plainPagesOnly, scopeDiscovery, ...scope } = this.read;
+    return scope;
+  }
   /** Throws unless the run holds at least `min` on `scope`. */
   async require(scope: KnowledgePage, min: KnowledgeRole, action: string): Promise<void> {
     const role = await this.roleOn(scope);
@@ -216,8 +237,8 @@ export class KnowledgeRun {
     options: { refusesScope?: boolean; createsNothing?: boolean } = {},
   ): Promise<KnowledgePage> {
     const writes = this.writes && !options.createsNothing;
-    const byId = await this.storage.getPage({ id: ref, read: this.read });
-    if (byId && !byId.deletedAt) return byId;
+    const byId = await this.storage.getPage({ id: ref, read: this.directRead });
+    if (byId && !byId.deletedAt && (await this.canReadPage(byId))) return byId;
 
     if (ref.indexOf('#') > 0) {
       const parsed = parseKnowledgePageRef(ref);
@@ -226,11 +247,15 @@ export class KnowledgeRun {
         parsed && scope
           ? await this.storage.getPageByPath({ scopeId: scope.id, path: parsed.path, read: this.read })
           : null;
-      if (!page) throw new KnowledgeNotFoundError(ref);
+      if (!page || !(await discoverable(this, page))) throw new KnowledgeNotFoundError(ref);
       return page;
     }
 
     if (this.runtime.compiled.match(ref)) {
+      if (this.runtime.requiresRoute(ref)) {
+        const [scope] = await this.storage.getScopesByAddress([ref]);
+        if (!scope || !(await discoverable(this, scope))) throw new KnowledgeNotFoundError(ref);
+      }
       // A held scope start left for its first write keeps scope precedence for its address: a write run
       // creates it, as start would have, unless the caller refuses scope pages, and a read run finds nothing;
       // none falls back to a page with that name.
@@ -252,7 +277,11 @@ export class KnowledgeRun {
     // names list newest first, and the scope may now be newer than a page that took its name earlier.
     const name = canonicalKnowledgeName(ref);
     const variants = this.principals.filter(
-      address => address !== ref && canonicalKnowledgeName(address) === name && this.runtime.defersOnWrite(address),
+      address =>
+        !this.runtime.requiresRoute(address) &&
+        address !== ref &&
+        canonicalKnowledgeName(address) === name &&
+        this.runtime.defersOnWrite(address),
     );
     let absent: string[] = [];
     if (writes && !options.refusesScope) for (const address of variants) await this.#readableScope(address, 'viewer');
@@ -261,10 +290,13 @@ export class KnowledgeRun {
       absent = variants.filter(address => !existing.has(address));
     }
 
-    const named = await this.storage.findPagesByName({ name: ref, read: this.read, limit: NAME_CANDIDATES });
+    const named: KnowledgePage[] = [];
+    const candidates = await this.storage.findPagesByName({ name: ref, read: this.read, limit: NAME_CANDIDATES });
+
+    for (const page of candidates) if (await discoverable(this, page)) named.push(page);
     if (named.length === 1 && !absent.length) return named[0]!;
     if (named.length + absent.length > 1) {
-      const { refs } = await knowledgePageRefs(this.storage, this.read, named);
+      const { refs } = await knowledgePageRefs(this.storage, this.read, named, this.authorizedParents);
       throw new KnowledgeAmbiguousNameError(ref, [...named.map(page => refs.get(page.id) ?? page.id), ...absent]);
     }
     // The name would have found only the scope page, which the caller refuses.
@@ -290,14 +322,16 @@ export class KnowledgeRun {
       const hits = await this.storage.searchPages({
         query,
         read: this.read,
-        ...(scope && knowledgeScopeReadable(scope, this.read) ? { scopeIds: [scope.id] } : {}),
+        ...(scope && (await discoverable(this, scope)) ? { scopeIds: [scope.id] } : {}),
         limit: CLOSE_MATCHES * 2,
       });
-      const pages = [...new Map(hits.map(hit => [hit.page.id, hit.page])).values()]
-        .filter(page => !page.isScope)
-        .slice(0, CLOSE_MATCHES);
+      const pages: KnowledgePage[] = [];
+      for (const page of new Map(hits.map(hit => [hit.page.id, hit.page])).values()) {
+        if (!page.isScope && (await this.canReadPage(page))) pages.push(page);
+        if (pages.length === CLOSE_MATCHES) break;
+      }
       if (pages.length === 0) throw error;
-      const { refs } = await knowledgePageRefs(this.storage, this.read, pages);
+      const { refs } = await knowledgePageRefs(this.storage, this.read, pages, this.authorizedParents);
       throw new KnowledgeNotFoundError(
         ref,
         pages.map(page => `${refs.get(page.id) ?? page.id} (${page.name})`),

@@ -184,6 +184,10 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   ): ReturnType<KnowledgePageStore['countChildPages']> {
     return this.#pageStore.countChildPages(input);
   }
+  override get routes() {
+    return this.#pageStore.routes;
+  }
+
   override replacePageBodyLinks(
     input: Parameters<KnowledgePageStore['replacePageBodyLinks']>[0],
   ): ReturnType<KnowledgePageStore['replacePageBodyLinks']> {
@@ -322,6 +326,10 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     });
   }
 
+  override usePlainPageFilter(read: Exclude<Parameters<KnowledgePageStore['getPage']>[0]['read'], 'all'>) {
+    return this.#pageStore.usePlainPageFilter(read);
+  }
+
   override getCapabilities() {
     return {
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,
@@ -334,6 +342,8 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
       pageRecordsV1: true,
+      pageProjectionsV1: true,
+      pagePlacementGuard: true,
       supportsPageRekey: true,
       // Transactions run one at a time. A write made on the store outside any transaction runs at
       // once and is seen by an open one (see `transaction`); `lockPages` doesn't hold it off either,

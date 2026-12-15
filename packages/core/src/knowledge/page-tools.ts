@@ -24,6 +24,7 @@ import {
   knowledgeLinkRefKey,
   knowledgeSequenceTypeFilter,
   knowledgeSequenceTypeMatches,
+  KnowledgeConflictError,
   KnowledgeUnsupportedCapabilityError,
   MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
@@ -32,6 +33,7 @@ import {
   parseKnowledgeSequenceTime,
 } from '../storage/domains/knowledge';
 import { KNOWLEDGE_SEQUENCE_TIME_PATTERN } from '../storage/domains/knowledge/json';
+import { scopePublished } from '../storage/domains/knowledge/pages';
 import type { ToolAction } from '../tools';
 import { createTool } from '../tools';
 import { knowledgeRoleOn } from './access';
@@ -73,6 +75,7 @@ import { hasPageFacts, pageRecord } from './page-record';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
+import { placementGuard, publishedEntries } from './page-visibility';
 import {
   KnowledgeAmbiguousNameError,
   KnowledgeNotFoundError,
@@ -186,7 +189,7 @@ async function start(host: KnowledgePageToolHost, context: unknown, write = fals
 
 /** Full refs and scope addresses for pages a response shows. */
 function pageRefs(run: KnowledgeRun, pages: KnowledgePage[]): Promise<KnowledgePageRefs> {
-  return knowledgePageRefs(run.storage, run.read, pages);
+  return knowledgePageRefs(run.storage, run.read, pages, run.authorizedParents);
 }
 
 /** A page as tools show it; `ref` is the full ref `knowledge_read` takes (scope address, `<scope>#<key>/<key>…`, or id). */
@@ -495,8 +498,13 @@ type HeldScope = { address: string; page?: KnowledgePage; role: KnowledgeRole | 
  */
 export async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
   const stored = await run.storage.getScopesByAddress(run.principals);
+  const entries = await publishedEntries(run);
+  const principals = run.principals.filter(
+    address =>
+      !run.runtime.requiresRoute(address) || stored.some(page => page.address === address && entries.has(page.id)),
+  );
   return Promise.all(
-    run.principals.map(async address => {
+    principals.map(async address => {
       const found = stored.find(scope => scope.address === address);
       const page = found && knowledgeScopeReadable(found, run.read) ? found : undefined;
       const role = found
@@ -930,8 +938,10 @@ function searchTool(host: KnowledgePageToolHost) {
           (!until || (!!item.occurredAt && item.occurredAt < until)) &&
           knowledgeSequenceTypeMatches(typeFilter, item.type);
         // Every vector hit is re-read under the run's read scope before it can take a slot.
-        const semantic = await host.semantic
-          .search<SearchHit>(query, max, async candidate => {
+        const semantic = await host.semantic.search<SearchHit>(
+          query,
+          max,
+          async candidate => {
             if (candidate.kind === 'item') {
               if (!sequences) return null;
               const item = await sequences.getItem({
@@ -945,12 +955,9 @@ function searchTool(host: KnowledgePageToolHost) {
             }
             if (itemsOnly) return null;
             return readSemanticPageHit(run.storage, candidate, run.read, scopeIds);
-          })
-          // Keyword results still answer when the embedder or vector store is down.
-          .catch(error => {
-            host.warn?.(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
-            return [] as SearchHit[];
-          });
+          },
+          message => host.warn?.(message),
+        );
         hits = fuse([lexical, semantic.filter(hit => hit.type !== 'item')], max);
         itemList = fuse([itemHits, semantic.filter(hit => hit.type === 'item')], max);
       }
@@ -1518,9 +1525,20 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       let childScopes: Array<{ address?: string; name: string; description?: string; restricted?: true }> = [];
       if (page.isScope) {
         const ownsParent = (await run.roleOn(page)) === 'owner';
-        const { pages, nextCursor } = await run.storage.listChildScopes({ parentId: page.id, limit });
-        childScopesCut = !!nextCursor;
-        childScopes = pages.flatMap(scope => {
+        const published: KnowledgePage[] = [];
+        let cursor: string | undefined;
+        do {
+          const batch = await run.storage.listChildScopes({
+            parentId: page.id,
+            limit,
+            cursor,
+            ...(ownsParent ? {} : { read: run.read }),
+          });
+          published.push(...batch.pages.filter(scope => scopePublished(scope, run.read)));
+          cursor = batch.nextCursor;
+        } while (cursor && published.length <= limit);
+        childScopesCut = published.length > limit;
+        childScopes = published.slice(0, limit).flatMap(scope => {
           const readable = knowledgeScopeReadable(scope, run.read);
           if (!readable && !ownsParent) return [];
           return [
@@ -1692,7 +1710,7 @@ export async function listKnowledgeTree(
         cursor: next,
         limit: Math.min(max - out.length, LIST_MAX_LIMIT),
       });
-      out.push(...pages.filter(scope => knowledgeScopeReadable(scope, run.read)));
+      out.push(...pages.filter(scope => scopePublished(scope, run.read) && knowledgeScopeReadable(scope, run.read)));
       next = nextCursor;
     } while (next && out.length < max);
     return out;
@@ -1726,6 +1744,10 @@ export async function listKnowledgeTree(
   if (!origin) {
     if (cursor?.startsWith('p')) throw new Error('knowledge_list: a page cursor needs the `from` it came from.');
     scopes = (await heldScopes(run)).map(held => ({ ...(held.page ? { page: held.page } : {}), held }));
+    const heldIds = new Set(scopes.map(scope => scope.page?.id));
+    for (const page of (await publishedEntries(run)).values()) {
+      if (!heldIds.has(page.id)) scopes.push({ page });
+    }
   } else {
     originRef = (await pageRefs(run, [origin])).refs.get(origin.id) ?? origin.id;
     if (origin.isScope && !cursor?.startsWith('p')) scopes = (await childScopes(origin.id)).map(page => ({ page }));
@@ -1772,7 +1794,11 @@ export async function listKnowledgeTree(
     const [pageCounts, scopeCounts] = await Promise.all([
       run.storage.countChildPages({ parentIds, read: run.read }),
       scopeParents.length
-        ? run.storage.countChildScopes({ parentIds: scopeParents, read: run.read })
+        ? run.read.scopeDiscovery
+          ? Promise.all(scopeParents.map(async id => [id, (await childScopes(id)).length] as const)).then(
+              Object.fromEntries,
+            )
+          : run.storage.countChildScopes({ parentIds: scopeParents, read: run.read })
         : Promise.resolve({} as Record<string, number>),
     ]);
     for (const node of level) {
@@ -2172,6 +2198,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (separatorProblem) throw new Error(separatorProblem);
       const run = await start(host, context, true);
       const { storage, provenance } = run;
+      const directOnly = hasPageFacts(args);
       // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
       let links: KnowledgeWrittenBodyLinks | undefined;
       const linkBody = async (
@@ -2181,7 +2208,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         self?: { id?: string; key?: string; name: string; was?: string },
       ) => {
         const { body, span } = written;
-        if (body === undefined) return body;
+        if (body === undefined || directOnly) return body;
         links = await resolveKnowledgeBodyKeyRefs(storage, run.read, {
           body,
           scopeId,
@@ -2193,7 +2220,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       };
       // Checks the body as saved, so a range edit's links are read in the context around them (a code fence, say).
       const bodyLinks = (page: KnowledgePage) =>
-        bestEffort(host, 'link', () => checkBodyLinks(run, page.body, page.scopeId));
+        directOnly ? undefined : bestEffort(host, 'link', () => checkBodyLinks(run, page.body, page.scopeId));
       const done = async (
         page: KnowledgePage,
         feedback?: { links?: Awaited<ReturnType<typeof checkLinks>>; madeParents?: KnowledgePage[] },
@@ -2209,7 +2236,12 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           unresolved: feedback.links.unresolved.map(entry => keyRefs.get(entry.ref) ?? entry),
         };
         const made = feedback?.madeParents ?? [];
-        const refs = await pageRefs(run, [page, ...made]);
+        const refs = directOnly
+          ? { refs: new Map<string, string>(), scopes: new Map<string, string>() }
+          : await pageRefs(args.op === 'move' || args.op === 'merge' ? await start(host, context) : run, [
+              page,
+              ...made,
+            ]);
         return {
           page: { ...pageSummary(page, refs), version: page.version },
           // Parents a path in name created, empty, so the caller can fill or remove them.
@@ -2242,7 +2274,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
           const page = await run.page(args.page, 'editor');
-          await run.require(await run.scopeOf(page), 'editor', 'Editing a page');
+          const home = await run.scopeOf(page);
+          await run.require(home, 'editor', 'Editing a page');
+          await run.requirePageRole(home, page, 'editor');
           if (
             page.isScope &&
             (hasPageFacts(args) ||
@@ -2287,12 +2321,14 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         // path leaves no empty scope behind.
         const record = await pageRecord(storage, host.schemas, args);
         const deferredHome =
+          !record?.type &&
           isPath &&
           (!args.parent || args.parent === args.scope) &&
           (await run.defersScopeToWrite(args.scope, 'contributor'));
         let parent: KnowledgePage | undefined;
         if (!deferredHome) {
           const scope = await run.targetScope(args.scope, 'contributor', 'Creating a page');
+          if (record) await run.requirePageRole(scope, record, 'contributor');
           parent = args.parent ? await run.page(args.parent) : scope;
           if (parent.id !== scope.id && parent.scopeId !== scope.id) {
             throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
@@ -2370,12 +2406,16 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'delete') {
         await run.require(home, 'owner', 'Deleting a page');
+        await run.requirePageRole(home, page, 'owner');
+        if (args.expectedVersion !== undefined && args.expectedVersion !== page.version)
+          throw new KnowledgeConflictError(page.id);
         if (args.withChildren) {
           const pages = await deleteKnowledgePageTree(
             { runtime: host.runtime, getStorage: async () => storage, semantic: host.semantic, warn: host.warn },
             {
               page,
               expectedVersion: args.expectedVersion ?? page.version,
+              run,
               expectedPages: args.expectedPages!,
               deletedBy: provenance.author,
             },
@@ -2389,6 +2429,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         let deleted: KnowledgePage;
         try {
           deleted = await storage.deletePage({
+            guard: await placementGuard(storage, run.runtime, page, { run }),
             id: page.id,
             expectedVersion: args.expectedVersion ?? page.version,
             deletedBy: provenance.author,
@@ -2397,7 +2438,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           if (error instanceof KnowledgePageHasChildrenError) {
             throw new Error(
               host.allowBulkEdits
-                ? await knowledgePageHasChildrenMessage(storage, page)
+                ? await knowledgePageHasChildrenMessage(storage, page, undefined, run)
                 : `"${page.name}" has child pages; move or delete them first.`,
             );
           }
@@ -2418,12 +2459,15 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           ? await run.targetScope(args.scope, 'owner', 'Moving a page across scopes')
           : home;
         await run.require(home, crossScope ? 'owner' : 'editor', 'Moving a page');
+        await run.requirePageRole(home, page, crossScope ? 'owner' : 'editor');
+        if (crossScope) await run.requirePageRole(destination, page, 'owner');
         const parent = args.parent ? await run.page(args.parent) : destination;
         if (parent.id !== destination.id && parent.scopeId !== destination.id) {
           throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
         }
         const record = await pageRecord(storage, host.schemas, {}, { current: page, parent });
         const moved = await moveKnowledgePageAndRelink(storage, host.warn, {
+          guard: await placementGuard(storage, run.runtime, page, { run, destination: parent }),
           ...(record && { record }),
           id: page.id,
           expectedVersion: args.expectedVersion ?? page.version,
@@ -2436,7 +2480,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (!args.into) throw new Error('Merging needs into: the page that remains.');
       const target = await run.page(args.into, 'editor', { refusesScope: true });
       await run.require(home, 'owner', 'Merging a page away');
+      await run.requirePageRole(home, page, 'owner');
       const targetHome = await run.scopeOf(target);
+      await run.requirePageRole(targetHome, target, targetHome.id === home.id ? 'editor' : 'owner');
       // Merging carries the source's child pages into the target's scope, so across scopes it is a move.
       await run.require(
         targetHome,
@@ -2444,8 +2490,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         targetHome.id === home.id ? 'Merging into a page' : 'Merging a page across scopes',
       );
       // Only the pages the merge carries change paths; the target's own subtree stays where it was.
-      const carried = (await knowledgeSubtree(storage, page)).slice(1).map(child => child.id);
+      const tree = await knowledgeSubtree(storage, page);
+      const carried = tree.slice(1).map(child => child.id);
       const merged = await storage.mergePages({
+        guard: await placementGuard(storage, run.runtime, page, { run, destination: target, merge: true, tree }),
         sourceId: page.id,
         sourceVersion: args.expectedVersion ?? page.version,
         targetId: target.id,
@@ -2529,6 +2577,7 @@ function noteTool(host: KnowledgePageToolHost) {
         const page = await run.page(args.page, 'contributor');
         const home = await run.scopeOf(page);
         await run.require(home, 'contributor', 'Adding a note');
+        await run.requirePageRole(home, page, 'contributor');
         const stampScopeIds = await stamps('Adding a note', home);
         const mentions = await resolveMentions(run, args.text);
         const note = await storage.addNote({
@@ -2570,7 +2619,7 @@ function noteTool(host: KnowledgePageToolHost) {
   });
 }
 
-function pinTool(host: KnowledgePageToolHost, canRead: boolean, onChange?: (context: unknown) => void) {
+function pinTool(host: KnowledgePageToolHost, canRead: boolean) {
   return createTool({
     id: 'knowledge_pin',
     description:
@@ -2617,6 +2666,7 @@ function pinTool(host: KnowledgePageToolHost, canRead: boolean, onChange?: (cont
       const run = await start(host, context, true);
       const page = await run.page(ref, 'editor');
       const what = kind === 'list' ? 'a page listing' : 'a page';
+      await run.requirePageRole(await run.scopeOf(page), page, 'editor');
       await run.require(await run.scopeOf(page), 'editor', op === 'pin' ? `Pinning ${what}` : `Unpinning ${what}`);
       await requireAudienceAuthority(run, audience);
       const author = run.provenance.author;
@@ -2624,7 +2674,6 @@ function pinTool(host: KnowledgePageToolHost, canRead: boolean, onChange?: (cont
         op === 'pin'
           ? await run.storage.addPinAudience({ pageId: page.id, kind, depth, audience, createdBy: author })
           : await run.storage.removePinAudience({ pageId: page.id, kind, audience, removedBy: author });
-      onChange?.(context);
       return {
         page: page.id,
         kind,
@@ -3259,11 +3308,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
 }
 
 /** The schema-4 Knowledge tools. @internal */
-export function buildKnowledgePageTools(
-  host: KnowledgePageToolHost,
-  groups: KnowledgePageToolGroups,
-  onPinChange?: (context: unknown) => void,
-): Tools {
+export function buildKnowledgePageTools(host: KnowledgePageToolHost, groups: KnowledgePageToolGroups): Tools {
   const tools: Tools = {};
   if (groups.read) {
     tools.knowledge_list = listTool(host);
@@ -3276,7 +3321,7 @@ export function buildKnowledgePageTools(
     tools.knowledge_note = noteTool(host);
     tools.knowledge_sequence = sequenceTool(host, groups.read);
   }
-  if (groups.pins) tools.knowledge_pin = pinTool(host, groups.read, onPinChange);
+  if (groups.pins) tools.knowledge_pin = pinTool(host, groups.read);
   if (groups.read) {
     for (const tool of Object.values(tools)) {
       const execute = tool.execute;

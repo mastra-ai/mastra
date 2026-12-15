@@ -43,22 +43,23 @@ const ownersOnly = (rules: CompiledKnowledgeRule[]) => rules.filter(rule => rule
  * The rules that decide the role on items of `type` in the scope at `address`, or null when the
  * type isn't listed there and isn't `sensitive` (the scope's own rules apply).
  */
-export function knowledgeItemTypeRules(
+export function knowledgeTypeRules(
   compiled: CompiledKnowledgeScopes,
   address: string,
   type: string,
   sensitiveTypes: readonly string[],
+  field: 'itemTypeAccess' | 'pageTypeAccess' = 'itemTypeAccess',
 ): KnowledgeScopeRules | null {
   const match = compiled.match(address);
   if (!match) return null;
-  const listed = match.compiled.itemTypeAccess.get(type);
+  const listed = match.compiled[field].get(type);
   if (listed) {
     return {
       rules: [...inherited(match.compiled.rules, listed, match.params), ...listed.rules],
       concreteRules: inherited(match.concreteRules, listed, match.params),
     };
   }
-  const added = compiled.concrete.get(address)?.itemTypeAccess.get(type);
+  const added = compiled.concrete.get(address)?.[field].get(type);
   if (added) {
     return {
       rules: inherited(match.compiled.rules, added, match.params),

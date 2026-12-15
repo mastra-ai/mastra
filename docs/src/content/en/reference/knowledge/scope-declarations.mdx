@@ -87,6 +87,19 @@ export const knowledge = new Knowledge({
     isOptional: true,
   },
   {
+    name: 'discovery',
+    type: "'legacy' | 'routes'",
+    description:
+      'Use `legacy` (default) to list held scopes. Use `routes` to require a [published entry](/docs/knowledge/scopes-and-access#publish-discovery-routes) for discovery.',
+    isOptional: true,
+  },
+  {
+    name: 'pageTypeAccess',
+    type: 'Record<string, { access: KnowledgeAccessRule[]; inheritAccess?: boolean }>',
+    description: 'Restrict scoped page access by exact schema and type. See [Page type access](#page-type-access).',
+    isOptional: true,
+  },
+  {
     name: 'itemTypeAccess',
     type: 'Record<string, { access: KnowledgeAccessRule[]; inheritAccess?: boolean }>',
     description:
@@ -355,11 +368,32 @@ Declare the pattern first. A concrete address with no matching pattern fails at 
 Knowledge scope "feature:acme:a" doesn't match a declared pattern; declare its pattern first.
 ```
 
-A concrete address can add `description`, `displayLabel`, `access`, `itemTypeAccess`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children` and `pages` on the pattern.
+A concrete address can add `description`, `displayLabel`, `access`, `discovery`, `itemTypeAccess`, `pageTypeAccess`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children` and `pages` on the pattern.
+
+## Page type access
+
+Each scoped request checks current grants and same-scope ancestors. Moving a page can change who can read it.
+
+Use `pageTypeAccess` to restrict a scoped tool's role on a page. Keys take the form `schema:type` or `importer/schema:type`. Knowledge rejects bare types, wildcards and undeclared principals. Trusted administrative calls use the host's authority.
+
+```ts
+const scopes = {
+  'org:$orgId': {
+    access: [{ principal: 'self', role: 'editor' }],
+    pageTypeAccess: {
+      'support/records:ticket': { access: [{ principal: 'self', role: 'viewer' }] },
+    },
+  },
+} as const
+```
+
+Here an editor can read a support ticket but can't edit it. The rule leaves `sales/records:ticket` unchanged. A type inherits scope rules by default and replaces rules for the principals it names. Set `inheritAccess: false` to start with an empty list. The scope role always caps the resulting role. Declare `none` on the scope. Exclusive scope checks still apply.
+
+Only scope owners can read or write an unlisted `sensitive` type. If Knowledge can't resolve the stored type and its pinned schema, scoped tools refuse access.
 
 ## Item type access with `itemTypeAccess`
 
-Items on a [sequence page](/reference/knowledge/knowledge-tools#knowledge_sequence) follow the rules of the page's scope. `itemTypeAccess` sets other rules for named item types. Each entry has its own `access` list, in the same shape as the scope's `access`, with `$params` bound the same way. Pages have no type yet, so `itemTypeAccess` applies to sequence items only.
+Items on a [sequence page](/reference/knowledge/knowledge-tools#knowledge_sequence) follow the rules of the page's scope. `itemTypeAccess` sets other rules for named item types. Each entry has its own `access` list, in the same shape as the scope's `access`, with `$params` bound the same way. `itemTypeAccess` applies only to sequence items.
 
 ```typescript oxfmt:false
 scopes: {

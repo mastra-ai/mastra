@@ -289,6 +289,24 @@ A `target.scope` with no declaration throws `Knowledge scope "project:x" does no
 
 :::
 
+#### `publishRoute()`
+
+Publish a discovery route between two distinct pages using stable IDs. Call this method from a trusted host. Derive `principals` from the authenticated publisher. Both endpoints require editor access to the scope and page type. Readers need access to both endpoints.
+
+```ts
+const { id } = await knowledge.publishRoute({ sourceId, targetId, principals })
+```
+
+The result contains `id`, `sourceId` and `targetId`. Save `id` to revoke this route. Each publication has its own ID, even for the same endpoints.
+
+#### `removeRoute()`
+
+```ts
+await knowledge.removeRoute({ id, principals })
+```
+
+Removal checks the publisher's current editor access at both endpoints. An unknown route ID fails. Other routes and existing read grants remain in place. Both methods throw `KnowledgeUnsupportedCapabilityError` if the store lacks route support. See [Publish discovery routes](/docs/knowledge/scopes-and-access#publish-discovery-routes).
+
 #### `readScopeFor()`
 
 ```typescript oxfmt:false
@@ -416,6 +434,7 @@ movePage(input: {
   scope: string
   path: string
   position?: string
+  allowVisibilityChange?: boolean
   parent?: string
   toScope?: string
   expectedVersion?: number
@@ -423,6 +442,8 @@ movePage(input: {
   expected?: { id: string; version: number }
 }): Promise<KnowledgePage>
 ```
+
+Set `allowVisibilityChange: true` with `expected` only after reviewing who can read the subtree at its new location. Guarded moves check the placement snapshot at write time. Changes to a guarded parent can cause a conflict. The ordinary move guarantees below apply to unguarded moves.
 
 Moves the page at `path` in `scope`, with its child pages, under the page at `parent` and resolves to the moved page. `parent` is a key path in the destination scope. Leave it out to move the page to the top of the scope. `toScope` moves the page to another scope, creating that scope on first write like `upsertPage()`. The page keeps its ID, notes, pins and embeddings, so use it instead of removing and re-creating a page when its source moves. Paths below the page change, and links by path are re-resolved.
 

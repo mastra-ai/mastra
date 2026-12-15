@@ -277,11 +277,14 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   /** Whether the sequence tables exist; shared by a store and its transaction views, cleared on reset. */
   readonly #provisioned: { sequences: boolean };
 
+  readonly #checkedProjection: <T>(read: KnowledgeReadScope, result: Promise<T>) => Promise<T>;
   constructor(config: {
+    checkedProjection: <T>(read: KnowledgeReadScope, result: Promise<T>) => Promise<T>;
     read: Executor;
     transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
     provisioned?: { sequences: boolean };
   }) {
+    this.#checkedProjection = config.checkedProjection;
     this.#read = config.read;
     this.#transaction = config.transaction;
     this.#provisioned = config.provisioned ?? { sequences: false };
@@ -650,7 +653,11 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return rows[0] ? toSequence(rows[0]) : null;
   }
 
-  async listSequenceSummaries({
+  listSequenceSummaries(input: Parameters<KnowledgeSequencesStorage['listSequenceSummaries']>[0]) {
+    return this.#checkedProjection(input.read, this.#listSequenceSummaries(input));
+  }
+
+  async #listSequenceSummaries({
     pageIds,
     read,
   }: {
@@ -662,9 +669,12 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const readable = read === 'all' ? { sql: '', args: [] } : readableSequence('s', read);
     // Hidden unstamped items are in the stored count; take them back out through the type index.
     const hidden = typeHidden('u', read, 's.pageId');
-    const unstamped = hidden
-      ? `s.unstampedItemCount - (SELECT COUNT(*) FROM "${T.items}" u WHERE u.sequenceId = s.pageId AND u.deletedAt IS NULL AND u.type IS NOT NULL AND u.stampScopeIds IS NULL AND ${hidden.sql})`
-      : 's.unstampedItemCount';
+    const visible = read !== 'all' && read.visiblePageIds;
+    const unstamped = visible
+      ? `(SELECT COUNT(*) FROM "${T.items}" u WHERE u.sequenceId = s.pageId AND u.deletedAt IS NULL AND u.stampScopeIds IS NULL AND (u.pageId IS NULL OR u.pageId IN (SELECT value FROM json_each(?)))${hidden ? ` AND NOT ${hidden.sql}` : ''})`
+      : hidden
+        ? `s.unstampedItemCount - (SELECT COUNT(*) FROM "${T.items}" u WHERE u.sequenceId = s.pageId AND u.deletedAt IS NULL AND u.type IS NOT NULL AND u.stampScopeIds IS NULL AND ${hidden.sql})`
+        : 's.unstampedItemCount';
     const rows = await withoutSequenceTables(
       async () =>
         (
@@ -672,7 +682,13 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
             sql: `SELECT s.pageId, s.orderBy,
         ${unstamped} + (SELECT COUNT(*) FROM "${T.items}" i WHERE i.sequenceId = s.pageId AND i.stampScopeIds IS NOT NULL AND i.deletedAt IS NULL AND ${stamped.sql}) AS itemCount
       FROM "${T.sequences}" s ${readable.sql} WHERE s.pageId IN (SELECT value FROM json_each(?))`,
-            args: [...(hidden?.args ?? []), ...stamped.args, ...readable.args, JSON.stringify(pageIds)],
+            args: [
+              ...(visible ? [JSON.stringify(visible)] : []),
+              ...(hidden?.args ?? []),
+              ...stamped.args,
+              ...readable.args,
+              JSON.stringify(pageIds),
+            ],
           })
         ).rows,
       [],
@@ -890,7 +906,11 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return new Map(items.map(item => [item.externalId, item]));
   }
 
-  async getItem(input: {
+  getItem(input: Parameters<KnowledgeSequencesStorage['getItem']>[0]) {
+    return this.#checkedProjection(input.read, this.#getItem(input));
+  }
+
+  async #getItem(input: {
     sequenceId: string;
     id: string;
     read: KnowledgeReadScope;
@@ -904,7 +924,11 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return rows[0] ? toItem(rows[0]) : null;
   }
 
-  async listItems(input: ListKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemsPage> {
+  listItems(input: Parameters<KnowledgeSequencesStorage['listItems']>[0]) {
+    return this.#checkedProjection(input.read, this.#listItems(input));
+  }
+
+  async #listItems(input: ListKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemsPage> {
     const {
       checkKnowledgeSequenceReadLimit,
       decodeKnowledgeSequenceCursor,
@@ -962,7 +986,11 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return { items, nextCursor: rows.length > input.limit && last ? encodeKnowledgeSequenceCursor(last) : null };
   }
 
-  async searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]> {
+  searchItems(input: Parameters<KnowledgeSequencesStorage['searchItems']>[0]) {
+    return this.#checkedProjection(input.read, this.#searchItems(input));
+  }
+
+  async #searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]> {
     const { checkKnowledgeSequenceReadLimit, knowledgeSequenceTypeFilter } = await loadCore();
     checkKnowledgeSequenceReadLimit(input.limit);
     const typeFilter = knowledgeSequenceTypeFilter(input);

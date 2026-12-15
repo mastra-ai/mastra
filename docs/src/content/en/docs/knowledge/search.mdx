@@ -8,6 +8,8 @@ packages:
 
 # Search
 
+Scoped search checks page types, ancestor visibility and discovery routes before filling the result limit. A search cursor carries no access rights. Each continuation checks current grants and page ancestry, including moves since the previous request. Restart the search after changing the reader’s grants. When restoring history, refresh the page and its discovery route before displaying content. Keep the view empty if the check fails or times out.
+
 Agents find pages with `knowledge_search`, which matches words out of the box. This page explains how keyword search finds pages, and how to add search by meaning.
 
 :::alpha
@@ -73,7 +75,7 @@ If embedding or the vector write fails when a page or note is written, Knowledge
 
 If every attempt fails, the write still succeeds and Mastra logs a warning. A new page or note stays keyword-only. An updated one keeps its previous vectors, so meaning search matches its old content. Both last until it's written again with a change, or until [`reembed()`](/reference/knowledge/knowledge-class#reembed) embeds it. An `upsertPage()` call that comes back `unchanged` writes nothing, so it doesn't embed the page either.
 
-If the embedder or vector store fails during a search, the search returns keyword results and logs a warning.
+If the embedder or vector store fails during a search, the search returns keyword results and logs a warning. If Knowledge can’t confirm access to a candidate, the search fails instead. Retry with a fresh read scope.
 
 ## Next steps
 
