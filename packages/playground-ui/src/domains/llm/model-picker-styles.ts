@@ -31,10 +31,10 @@ export const modelPickerStyles = {
   header: 'shrink-0 border-b border-border',
   searchWrapper: cn(menuSearchClasses.container, 'gap-0'),
   searchInput: cn(menuSearchClasses.input, 'rounded-none py-0'),
-  /** The list scrolls in a ScrollArea, like a Combobox's: its edges fade as rows pass under them. */
+  /** The list scrolls in a ScrollArea, like a Combobox's. */
   list: 'p-1',
   listScrollArea: 'flex min-h-0 flex-col',
-  listViewport: 'max-h-dropdown min-h-0 overscroll-contain scroll-py-8',
+  listViewport: 'max-h-dropdown min-h-0 overscroll-contain scroll-py-1',
   empty: cn(menuEmptyClass, 'm-1'),
   note: 'px-[calc(var(--spacing)*2+1px)] py-1.5',
   /** The phone sheet: touch-sized search and rows, with body-size text to match. */

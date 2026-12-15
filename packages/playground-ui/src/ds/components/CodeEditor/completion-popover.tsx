@@ -7,7 +7,7 @@ import type { Root } from 'react-dom/client';
 import { Popover, PopoverContent } from '@/ds/components/Popover';
 import { MenuScrollArea } from '@/ds/primitives/menu-scroll-area';
 
-/** Scrolls `row` into `viewport` by the least distance, clear of the viewport's scroll padding (its edge fades). */
+/** Scrolls `row` into `viewport` by the least distance, clear of the viewport's scroll padding. */
 function reveal(viewport: HTMLElement, row: Element) {
   const area = viewport.getBoundingClientRect();
   const box = row.getBoundingClientRect();

@@ -44,7 +44,7 @@ export function JumpToFile({ workspacePath, scope, visible, repositoryProviders,
         <span className="tabular-nums">{fileCount}</span>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-[min(24rem,calc(100vw-1.5rem))] p-0">
-        <ScrollArea maxHeight="min(28rem,60vh)">
+        <ScrollArea maxHeight="min(28rem,60vh)" mask={false}>
           <ChangeTree
             changes={patches.data}
             repositoryProviders={repositoryProviders}

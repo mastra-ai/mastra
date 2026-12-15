@@ -438,10 +438,10 @@ export function IconPickerGrid({
 
   return (
     // Fills the popover, so its padding scrolls with the icons. The header floats over the top 2.25rem:
-    // the content starts below it, and the mask hides icons under it and fades them over the 0.75rem gap.
-    <ScrollArea maxHeight="min(20.5rem, var(--available-height))" mask={{ top: false }} className={className}>
+    // the content starts 0.75rem below it, and the mask cuts icons off at that line so none pass under the header.
+    <ScrollArea maxHeight="min(20.5rem, var(--available-height))" mask={false} className={className}>
       <ScrollAreaViewport
-        className="mask-t-from-[calc(100%-3rem)] mask-t-to-[calc(100%-2.25rem)]"
+        className="mask-t-from-[calc(100%-3rem)] mask-t-to-[calc(100%-3rem)]"
         contentClassName="px-2 pt-12 pb-2"
       >
         {/* Always mounted, so a screen reader hears the message when the last match goes, not a region that arrived full. */}

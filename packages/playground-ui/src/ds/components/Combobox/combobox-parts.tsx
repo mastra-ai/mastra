@@ -290,8 +290,8 @@ function ComboboxContent({
 /** The scrolling list. Children: a render function per item (or per group), like Base UI's List. */
 function ComboboxList({ className, ...props }: BaseCombobox.List.Props) {
   return (
-    <ScrollArea maxHeight="var(--spacing-dropdown)">
-      <ScrollAreaViewport className="scroll-py-8">
+    <ScrollArea maxHeight="var(--spacing-dropdown)" mask={false}>
+      <ScrollAreaViewport className="scroll-py-1">
         <BaseCombobox.List data-slot="combobox-list" className={cn(comboboxStyles.list, className)} {...props} />
       </ScrollAreaViewport>
     </ScrollArea>

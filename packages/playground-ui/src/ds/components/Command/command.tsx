@@ -312,6 +312,7 @@ type CommandListProps = React.ComponentPropsWithoutRef<typeof CommandPrimitive.L
   scrollArea?: boolean;
   scrollAreaClassName?: string;
   scrollAreaViewportClassName?: string;
+  /** Popup lists don't fade their edges; a list that sits on a page or in a dialog can ask for it. */
   scrollAreaMask?: ScrollAreaMask;
 };
 
@@ -324,7 +325,7 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
       scrollArea = false,
       scrollAreaClassName,
       scrollAreaViewportClassName,
-      scrollAreaMask,
+      scrollAreaMask = false,
       ...props
     },
     ref,

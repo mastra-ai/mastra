@@ -943,7 +943,7 @@ function SearchBox({ source, onSelect }: { source: KnowledgeExplorerSource; onSe
       />
       {pages.length > 0 ? (
         <div className={`absolute z-20 mt-1 w-full overflow-hidden rounded-xl ${overlaySurfaceStyle}`}>
-          <ScrollArea maxHeight="18rem">
+          <ScrollArea maxHeight="18rem" mask={false}>
             <ul role="listbox" aria-label="Search results" className="p-1">
               {pages.map(page => (
                 <li key={page.id} role="option" aria-selected={false}>
