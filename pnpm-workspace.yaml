@@ -367,6 +367,9 @@ overrides:
   # Dependabot #3589 / CVE-2026-137199 (cross-spawn >=7.0.0 <7.1.0, Critical). @hey-api/shared pins cross-spawn 7.0.6
   # exactly (also in its latest release), so a lockfile bump can't reach it; 7.1.2 is the same-major fix.
   'cross-spawn@>=7.0.0 <7.1.0': 7.1.2
+  # CVE-2026-140003, CVE-2026-140004, CVE-2026-140005, and CVE-2026-144295.
+  # sockjs still requires ^0.7.4, so a lockfile refresh alone cannot reach the fix.
+  'websocket-driver@<0.8.3': 0.8.3
   # Vanta 2026-11-13: hono <4.13.16 advisories; 4.13.18 is the latest 4.x
   hono@<4.13.18: 4.13.18
   # The Lance adapter supplies vectors; its optional embedding providers are unused here.
