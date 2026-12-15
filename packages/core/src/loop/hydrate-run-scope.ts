@@ -30,6 +30,7 @@ import {
   THREAD_EXISTS_KEY,
   THREAD_ID_KEY,
   TOOL_PAYLOAD_TRANSFORM_KEY,
+  TOOL_SCHEMA_COMPAT_KEY,
   TRANSPORT_REF_KEY,
 } from './run-scope-keys';
 import type { StreamInternal } from './types';
@@ -67,4 +68,5 @@ export function hydrateRunScopeFromInternal(mastra: Mastra, runId: string, inter
   if (internal.subscribePendingSignals) scope.set(SUBSCRIBE_PENDING_SIGNALS_KEY, internal.subscribePendingSignals);
   if (internal.initialSignalEchoes) scope.set(INITIAL_SIGNAL_ECHOES_KEY, internal.initialSignalEchoes);
   if (internal.toolPayloadTransform) scope.set(TOOL_PAYLOAD_TRANSFORM_KEY, internal.toolPayloadTransform);
+  if (internal.toolSchemaCompat !== undefined) scope.set(TOOL_SCHEMA_COMPAT_KEY, internal.toolSchemaCompat);
 }
