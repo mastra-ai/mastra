@@ -438,10 +438,10 @@ export interface RedisStreamsPubSubConfig {
   /**
    * A pre-configured, UNCONNECTED `redis` client (standalone or cluster) to
    * use as the shared writer. Blocking readers are created from it with
-   * `client.duplicate()`: one per fan-out topic, shared by every subscriber
-   * to that topic on this instance and closed when the last one unsubscribes,
-   * plus one per grouped subscription. The client's options are reused but
-   * every connection is distinct. The pubsub owns the client's lifecycle
+   * `client.duplicate()`: one per fan-out topic, shared by every fan-out
+   * subscriber to that topic on this instance and closed when the last one
+   * unsubscribes, plus one per grouped subscription. The client's options
+   * are reused but every connection is distinct. The pubsub owns the client's lifecycle
    * (connects on first use, quits on `close()`), so do not share it with the
    * rest of your app. Mutually exclusive with `url`/`redisOptions`/`cluster`.
    *

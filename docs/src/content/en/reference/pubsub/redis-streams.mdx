@@ -67,7 +67,7 @@ export const mastra = new Mastra({
 
 ### Bring your own client
 
-To control client construction yourself (TLS, credential providers, and so on), pass an unconnected `redis` client as `client`. The pubsub uses it as its writer and calls `client.duplicate()` for each blocking reader: one per fan-out topic, shared by every subscriber to that topic on the same pubsub instance, plus one per grouped subscription. A fan-out reader closes when the last subscriber to its topic unsubscribes. Every connection stays distinct. The pubsub owns the client's lifecycle (it connects on first use and quits it on `close()`), so don't share it with the rest of your app.
+To control client construction yourself (TLS, credential providers, and so on), pass an unconnected `redis` client as `client`. The pubsub uses it as its writer and calls `client.duplicate()` for each blocking reader: one per fan-out topic, shared by every fan-out subscriber (one without a `group`) to that topic on the same pubsub instance, plus one per grouped subscription. A fan-out reader closes when the last fan-out subscriber to its topic unsubscribes. Every connection stays distinct. The pubsub owns the client's lifecycle (it connects on first use and quits it on `close()`), so don't share it with the rest of your app.
 
 ```typescript title="src/mastra/index.ts"
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
@@ -123,7 +123,7 @@ The client must come from `redis` 6, the version `@mastra/redis-streams` depends
     name: 'client',
     type: 'RedisClientType | RedisClusterType',
     description:
-      'A pre-configured, unconnected `redis` 6 client (standalone or cluster) used as the writer; readers are created with `client.duplicate()`, one per fan-out topic (shared by all subscribers to that topic on this instance) plus one per grouped subscription. The pubsub owns its lifecycle (connects lazily, quits on `close()`). Mutually exclusive with `url`, `redisOptions`, and `cluster`.',
+      'A pre-configured, unconnected `redis` 6 client (standalone or cluster) used as the writer; readers are created with `client.duplicate()`, one per fan-out topic (shared by all fan-out subscribers to that topic on this instance) plus one per grouped subscription. The pubsub owns its lifecycle (connects lazily, quits on `close()`). Mutually exclusive with `url`, `redisOptions`, and `cluster`.',
     isOptional: true,
   },
   {
