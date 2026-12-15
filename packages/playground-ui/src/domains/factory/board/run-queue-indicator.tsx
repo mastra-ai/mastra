@@ -10,8 +10,6 @@ type QueuedRun = RunQueueResponse['queued'][number];
 function runLabel(run: QueueRun): string {
   if (run.lane === 'interactive') return 'Reply from a person';
   if (run.skillName) return run.skillName;
-  // A host running the phase's agent on its own runtime.
-  if (run.source === 'kickoff') return 'Agent run';
   if (run.type === 'sendMessage') return 'Message to the session';
   if (run.type === 'signalActivity') return 'Pull request activity';
   return 'Prompt run';

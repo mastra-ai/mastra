@@ -13141,6 +13141,7 @@ describe("the board's run queue on a host that runs phase agents itself", () => 
       updated_at: now,
     });
     const { item, transitionService } = await queueDecision(storage, PHASE_RUN, { armed: true });
+    const queuesAtHandoff: RunQueueResponse[] = [];
     const dispatcher = new FactoryDecisionDispatcher({
       controller: { getSession: vi.fn(), listActiveThreadRuns: () => [] },
       transitionService,
@@ -13159,6 +13160,7 @@ describe("the board's run queue on a host that runs phase agents itself", () => 
           kickoffKey: record.idempotencyKey,
           kickoffMessage: decision.prompt!,
         });
+        queuesAtHandoff.push(await readQueue());
       },
       executePhaseKickoff: async () => ({ runId: 'hosted-run-1' }),
     });
@@ -13182,8 +13184,18 @@ describe("the board's run queue on a host that runs phase agents itself", () => 
       expect(response.status).toBe(200);
       return (await response.json()) as RunQueueResponse;
     };
-    return { storage, item, dispatcher, readQueue };
+    return { storage, item, dispatcher, readQueue, queuesAtHandoff };
   }
+
+  // The kickoff is written while the dispatcher still leases the decision that hands it over.
+  it('counts the phase run once while its decision hands it to the kickoff', async () => {
+    const { dispatcher, queuesAtHandoff } = await hostedBoard();
+
+    await dispatcher.runOnce();
+
+    expect(queuesAtHandoff).toEqual([expect.objectContaining({ running: 0, claimed: [], queuedCount: 1 })]);
+    expect(queuesAtHandoff[0]!.queued).toEqual([expect.objectContaining({ decisionId: null, state: 'waiting' })]);
+  });
 
   it('shows the phase run waiting, then running while the host runs it, then gone once it ends', async () => {
     const { storage, item, dispatcher, readQueue } = await hostedBoard();
@@ -13196,7 +13208,6 @@ describe("the board's run queue on a host that runs phase agents itself", () => 
     expect(waiting.queuedByLane).toEqual({ automated: 1, interactive: 0 });
     expect(waiting.queued).toEqual([
       expect.objectContaining({
-        source: 'kickoff',
         decisionId: null,
         state: 'waiting',
         lane: 'automated',
@@ -13214,7 +13225,7 @@ describe("the board's run queue on a host that runs phase agents itself", () => 
     const running = await readQueue();
     expect(running).toMatchObject({ slots: null, running: 1, queuedCount: 0, queued: [] });
     expect(running.claimed).toEqual([
-      expect.objectContaining({ source: 'kickoff', decisionId: null, state: 'claimed', role: 'work', workItem: card }),
+      expect.objectContaining({ decisionId: null, state: 'claimed', role: 'work', workItem: card }),
     ]);
     expect(running.claimed[0]!.id).toBe(waiting.queued[0]!.id);
 

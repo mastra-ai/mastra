@@ -29,14 +29,12 @@ export const cardSchema = z
   .passthrough();
 
 const runQueueEntrySchema = z.object({
-  /** The entry's own id: its decision's, or its kickoff's. Unique within one response. */
+  /** The entry's own id. Unique within one response. */
   id: z.string(),
   /**
-   * `decision`: a rule decision that starts or wakes a run.
-   * `kickoff`: a phase run a host starts on its own runtime once a decision handed it over.
+   * The rule decision that starts or wakes the run; `null` for a phase run a host runs on its own
+   * runtime, whose decision already handed it over.
    */
-  source: z.enum(['decision', 'kickoff']),
-  /** The decision; `null` for a kickoff, whose decision is already settled. */
   decisionId: z.string().nullable(),
   /**
    * `waiting`: not started yet.

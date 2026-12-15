@@ -42,7 +42,7 @@ import {
   BoardScopes,
   bumpBoardVersions,
   CARD_TABLES,
-  DECISION_TABLES,
+  QUEUE_TABLES,
   FACTORY_BOARD_VERSIONS_SCHEMA,
   readBoardVersion,
   trackBoardWrites,
@@ -1852,7 +1852,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       this.#announceBoard(scope);
     });
     return trackClaimableWrites(
-      trackBoardWrites(cards, DECISION_TABLES, scope => this.#announceBoard(scope)),
+      trackBoardWrites(cards, QUEUE_TABLES, scope => this.#announceBoard(scope)),
       scope => this.#claimableWork(scope),
     );
   }
@@ -1881,7 +1881,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         ops =>
           fn(
             trackClaimableWrites(
-              trackBoardWrites(trackBoardWrites(ops, CARD_TABLES, cardWritten), DECISION_TABLES, touched.add),
+              trackBoardWrites(trackBoardWrites(ops, CARD_TABLES, cardWritten), QUEUE_TABLES, touched.add),
               scope => queued.set(`${scope.orgId}\u0000${scope.factoryProjectId}`, scope),
             ),
           ),

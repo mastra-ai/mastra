@@ -4811,37 +4811,33 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "id": {
                 "$ref": "#/$defs/__schema0"
               },
-              "source": {
+              "decisionId": {
                 "$ref": "#/$defs/__schema1"
               },
-              "decisionId": {
+              "state": {
                 "$ref": "#/$defs/__schema2"
               },
-              "state": {
+              "type": {
                 "$ref": "#/$defs/__schema3"
               },
-              "type": {
+              "lane": {
                 "$ref": "#/$defs/__schema4"
               },
-              "lane": {
+              "role": {
                 "$ref": "#/$defs/__schema5"
               },
-              "role": {
+              "skillName": {
                 "$ref": "#/$defs/__schema6"
               },
-              "skillName": {
+              "queuedSince": {
                 "$ref": "#/$defs/__schema7"
               },
-              "queuedSince": {
-                "$ref": "#/$defs/__schema8"
-              },
               "workItem": {
-                "$ref": "#/$defs/__schema9"
+                "$ref": "#/$defs/__schema8"
               }
             },
             "required": [
               "id",
-              "source",
               "decisionId",
               "state",
               "type",
@@ -4885,32 +4881,29 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "id": {
                 "$ref": "#/$defs/__schema0"
               },
-              "source": {
+              "decisionId": {
                 "$ref": "#/$defs/__schema1"
               },
-              "decisionId": {
+              "state": {
                 "$ref": "#/$defs/__schema2"
               },
-              "state": {
+              "type": {
                 "$ref": "#/$defs/__schema3"
               },
-              "type": {
+              "lane": {
                 "$ref": "#/$defs/__schema4"
               },
-              "lane": {
+              "role": {
                 "$ref": "#/$defs/__schema5"
               },
-              "role": {
+              "skillName": {
                 "$ref": "#/$defs/__schema6"
               },
-              "skillName": {
+              "queuedSince": {
                 "$ref": "#/$defs/__schema7"
               },
-              "queuedSince": {
-                "$ref": "#/$defs/__schema8"
-              },
               "workItem": {
-                "$ref": "#/$defs/__schema9"
+                "$ref": "#/$defs/__schema8"
               },
               "position": {
                 "type": "integer",
@@ -4920,7 +4913,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             },
             "required": [
               "id",
-              "source",
               "decisionId",
               "state",
               "type",
@@ -4947,26 +4939,19 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "type": "string"
         },
         "__schema1": {
-          "type": "string",
-          "enum": [
-            "decision",
-            "kickoff"
-          ]
-        },
-        "__schema2": {
           "type": [
             "string",
             "null"
           ]
         },
-        "__schema3": {
+        "__schema2": {
           "type": "string",
           "enum": [
             "waiting",
             "claimed"
           ]
         },
-        "__schema4": {
+        "__schema3": {
           "type": "string",
           "enum": [
             "invokeSkill",
@@ -4974,11 +4959,17 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "signalActivity"
           ]
         },
-        "__schema5": {
+        "__schema4": {
           "type": "string",
           "enum": [
             "automated",
             "interactive"
+          ]
+        },
+        "__schema5": {
+          "type": [
+            "string",
+            "null"
           ]
         },
         "__schema6": {
@@ -4988,15 +4979,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           ]
         },
         "__schema7": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "__schema8": {
           "type": "string"
         },
-        "__schema9": {
+        "__schema8": {
           "anyOf": [
             {
               "type": "object",

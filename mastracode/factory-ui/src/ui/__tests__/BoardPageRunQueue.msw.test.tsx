@@ -38,7 +38,6 @@ type QueueEntry = RunQueueResponse['queued'][number];
 function queued(position: number, decisionId: string, workItem: QueueEntry['workItem']): QueueEntry {
   return {
     id: decisionId,
-    source: 'decision',
     decisionId,
     state: 'waiting',
     position,
@@ -91,7 +90,6 @@ describe('Board run queue', () => {
     stubWorkBoard();
     const going: RunQueueResponse['claimed'][number] = {
       id: 'kickoff-a',
-      source: 'kickoff',
       decisionId: null,
       state: 'claimed',
       type: 'invokeSkill',
@@ -125,7 +123,7 @@ describe('Board run queue', () => {
     expect(menu).not.toHaveTextContent('slots');
     const [row] = await screen.findAllByRole('menuitem');
     expect(row).toHaveTextContent('ACME-1');
-    expect(row).toHaveTextContent('Agent run');
+    expect(row).toHaveTextContent('Prompt run');
     expect(row).not.toHaveTextContent('#');
     await user.click(row);
     expect(router.state.location.search).toBe('?item=other-a');

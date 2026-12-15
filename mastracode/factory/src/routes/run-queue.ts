@@ -24,6 +24,8 @@ type QueuedRun =
   | { source: 'decision'; record: FactoryDeferredDecisionRecord }
   | { source: 'kickoff'; record: FactoryPendingStartRecord; binding: FactoryRunBindingRecord };
 
+type KickoffRun = Extract<QueuedRun, { source: 'kickoff' }>;
+
 function laneOf(run: QueuedRun): RunQueueEntry['lane'] {
   if (run.source === 'kickoff') return 'automated';
   return isInteractiveDecision(run.record.decision, run.record) ? 'interactive' : 'automated';
@@ -61,7 +63,6 @@ function entry(run: QueuedRun, state: RunQueueEntry['state'], cards: ReadonlyMap
   const payload = run.source === 'decision' ? run.record.decision : undefined;
   return {
     id: record.id,
-    source: run.source,
     decisionId: run.source === 'decision' ? record.id : null,
     state,
     // A kickoff is the run of the phase decision that handed it over.
@@ -90,7 +91,7 @@ async function openKickoffs(
   workItems: WorkItemsStorage,
   orgId: string,
   factoryProjectId: string,
-): Promise<QueuedRun[]> {
+): Promise<KickoffRun[]> {
   const kickoffs = (
     await workItems.listPendingStarts(orgId, factoryProjectId, { statuses: ['pending', 'retry', 'leased', 'running'] })
   ).filter(kickoff => kickoff.message !== null);
@@ -103,6 +104,21 @@ async function openKickoffs(
     const binding = bindings.get(record.bindingId);
     return binding?.status === 'active' ? [{ source: 'kickoff' as const, record, binding }] : [];
   });
+}
+
+/**
+ * Run-bearing decisions whose run no kickoff holds yet. A host that runs phase agents itself writes
+ * the kickoff, keyed by the decision's idempotency key, before the decision settles: from then on
+ * the kickoff is the run, and counting the decision too would show it both going and waiting.
+ */
+function decisionRunsNotHandedOff(
+  decisions: readonly FactoryDeferredDecisionRecord[],
+  kickoffs: readonly KickoffRun[],
+): QueuedRun[] {
+  const handedOff = new Set(kickoffs.map(kickoff => kickoff.record.kickoffKey));
+  return decisions
+    .filter(record => isRunBearingDecision(record.decision) && !handedOff.has(record.idempotencyKey))
+    .map(record => ({ source: 'decision', record }));
 }
 
 /**
@@ -124,9 +140,7 @@ export async function readRunQueue(input: {
     workItems.listDeferredDecisions(orgId, factoryProjectId, { statuses: ['pending', 'retry', 'leased'] }),
     openKickoffs(workItems, orgId, factoryProjectId),
   ]);
-  const decisionRuns: QueuedRun[] = decisions
-    .filter(record => isRunBearingDecision(record.decision))
-    .map(record => ({ source: 'decision', record }));
+  const decisionRuns = decisionRunsNotHandedOff(decisions, kickoffs);
 
   const going = [...kickoffs, ...decisionRuns]
     .filter(run => isGoing(run, now))
