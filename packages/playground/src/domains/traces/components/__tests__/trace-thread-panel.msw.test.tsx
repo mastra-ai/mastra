@@ -119,12 +119,12 @@ describe('TraceThreadPanel', () => {
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     });
 
-    it('when the host names the close button, then clicking it calls onClose', async () => {
+    it('when the drawer is dismissed with close, then clicking "Close thread" calls onClose', async () => {
       installHandlers();
       const onClose = vi.fn();
-      const { queryClient } = renderPanel({ onClose, closeLabel: 'Close' });
+      const { queryClient } = renderPanel({ onClose, dismiss: 'close' });
 
-      fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Close thread' }));
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(screen.queryByRole('button', { name: 'Back to trace' })).toBeNull();
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));

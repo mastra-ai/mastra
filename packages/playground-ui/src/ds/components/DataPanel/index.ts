@@ -5,6 +5,7 @@ export type { DataPanelHeaderContentProps } from './data-panel-header-content';
 export type { DataPanelHeaderActionsProps } from './data-panel-header-actions';
 export type { DataPanelHeadingProps } from './data-panel-heading';
 export type { DataPanelMetadataProps, DataPanelMetaProps } from './data-panel-metadata';
+export type { DataPanelBackButtonProps } from './data-panel-back-button';
 export type { DataPanelCloseButtonProps } from './data-panel-close-button';
 export type { DataPanelNextPrevNavProps } from './data-panel-next-prev-nav';
 export type { DataPanelLoadingDataProps } from './data-panel-loading-data';

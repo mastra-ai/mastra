@@ -37,7 +37,7 @@ export function McpTaskDrawer({ serverId }: { serverId: string }) {
           <span className="truncate">{task ? `${task.surface} task` : 'Task'}</span>
         </DataPanel.Heading>
         <DataPanel.HeaderActions>
-          <DataPanel.CloseButton icon="x" tooltip="Close task" onClick={close} />
+          <DataPanel.CloseButton tooltip="Close task" onClick={close} />
         </DataPanel.HeaderActions>
       </DataPanel.Header>
       <DataPanel.Content blocks>

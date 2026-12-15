@@ -20,7 +20,7 @@ export function ExperimentResultPanelPendingItem({
           <DataPanel.CopyId id={itemId} />
         </DataPanel.Heading>
         <DataPanel.HeaderActions>
-          <DataPanel.CloseButton icon="x" onClick={onClose} />
+          <DataPanel.CloseButton onClick={onClose} />
         </DataPanel.HeaderActions>
       </DataPanel.Header>
       {fallback}

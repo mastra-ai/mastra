@@ -1893,7 +1893,6 @@ export function KnowledgePageExplorer({
                             <IconSquareArrowTopRight />
                           </Button>
                           <DataPanel.CloseButton
-                            icon="x"
                             label="Close page details"
                             tooltip="Close"
                             onClick={() => {
@@ -1936,7 +1935,6 @@ export function KnowledgePageExplorer({
                       <DataPanel.Heading>Page</DataPanel.Heading>
                       <DataPanel.HeaderActions>
                         <DataPanel.CloseButton
-                          icon="x"
                           label="Close page"
                           tooltip="Close"
                           onClick={() => {

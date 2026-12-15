@@ -1,3 +1,4 @@
+import { DataPanelBackButton } from './data-panel-back-button';
 import { DataPanelCloseButton } from './data-panel-close-button';
 import { DataPanelContent } from './data-panel-content';
 import { DataPanelCopyId } from './data-panel-copy-id';
@@ -20,6 +21,7 @@ export const DataPanel = Object.assign(DataPanelRoot, {
   Heading: DataPanelHeading,
   Metadata: DataPanelMetadata,
   Meta: DataPanelMeta,
+  BackButton: DataPanelBackButton,
   CloseButton: DataPanelCloseButton,
   CopyId: DataPanelCopyId,
   NextPrevNav: DataPanelNextPrevNav,

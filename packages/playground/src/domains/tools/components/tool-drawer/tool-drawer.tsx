@@ -24,7 +24,7 @@ export function ToolDrawer({ children }: ToolDrawerProps) {
           <span className="truncate">{toolId}</span>
         </DataPanel.Heading>
         <DataPanel.HeaderActions>
-          <DataPanel.CloseButton icon="x" tooltip="Close tool" onClick={close} />
+          <DataPanel.CloseButton tooltip="Close tool" onClick={close} />
         </DataPanel.HeaderActions>
       </DataPanel.Header>
       <DataPanel.Content blocks>
