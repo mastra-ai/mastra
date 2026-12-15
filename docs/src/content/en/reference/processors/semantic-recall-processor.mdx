@@ -19,7 +19,7 @@ import { openai } from '@ai-sdk/openai'
 const processor = new SemanticRecall({
   storage: memoryStorage,
   vector: vectorStore,
-  embedder: openai.embedding('text-embedding-3-small'),
+  embedder: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
   topK: 5,
   messageRange: 2,
   scope: 'resource',
@@ -173,7 +173,7 @@ const vector = new PgVector({
 const semanticRecall = new SemanticRecall({
   storage,
   vector,
-  embedder: openai.embedding('text-embedding-3-small'),
+  embedder: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
   topK: 5,
   messageRange: { before: 2, after: 1 },
   scope: 'resource',
@@ -184,7 +184,7 @@ export const agent = new Agent({
   id: 'semantic-memory-agent',
   name: 'semantic-memory-agent',
   instructions: 'You are a helpful assistant with semantic memory recall',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [semanticRecall, new MessageHistory({ storage, lastMessages: 50 })],
   outputProcessors: [semanticRecall, new MessageHistory({ storage })],
 })

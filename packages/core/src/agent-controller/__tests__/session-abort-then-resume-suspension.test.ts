@@ -3,6 +3,9 @@
  * must still stream to the Session when it is resumed. The resume reuses the
  * aborted run id, which the live subscription used to drop as trailing chunks
  * of the aborted run, so `respondToToolSuspension()` never resolved.
+ *
+ * The call parks after the abort because it was already inside `execute` when
+ * the run was aborted; a queued call never starts after an abort (#31160).
  */
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
@@ -12,7 +15,6 @@ import { MockMemory } from '../../memory/mock';
 import { InMemoryStore } from '../../storage';
 import { MastraLanguageModelV2Mock } from '../../test-utils/llm-mock';
 import { createTool } from '../../tools';
-import { askUserTool } from '../../tools/builtin/ask-user';
 import { AgentController } from '../agent-controller';
 import { createMockWorkspace } from '../test-utils';
 import type { AgentControllerEvent } from '../types';
@@ -32,13 +34,12 @@ function stream(chunks: unknown[]) {
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 
-function slowAndAskStream() {
+function askStream() {
   return stream([
-    { type: 'tool-call', toolCallId: 'slow-1', toolName: 'slow_tool', input: '{}', providerExecuted: false },
     {
       type: 'tool-call',
       toolCallId: 'ask-1',
-      toolName: 'ask_user',
+      toolName: 'slow_ask',
       input: JSON.stringify({ question: 'Which one?' }),
       providerExecuted: false,
     },
@@ -56,16 +57,23 @@ function textStream(text: string) {
 }
 
 async function createHarness(id: string, streams: Array<() => ReadableStream>) {
-  const slowStarted = Promise.withResolvers<void>();
-  const releaseSlow = Promise.withResolvers<void>();
-  const slowTool = createTool({
-    id: 'slow_tool',
-    description: 'Takes a while.',
-    inputSchema: z.object({}),
-    execute: async () => {
-      slowStarted.resolve();
-      await releaseSlow.promise;
-      return { ok: true };
+  const askStarted = Promise.withResolvers<void>();
+  const releaseAsk = Promise.withResolvers<void>();
+  // Asks the user only once released, so it is still in flight when the run is aborted.
+  // The controller replaces an agent tool named ask_user with its built-in one.
+  const slowAsk = createTool({
+    id: 'slow_ask',
+    description: 'Asks the user, after a while.',
+    inputSchema: z.object({ question: z.string() }),
+    suspendSchema: z.object({ question: z.string() }),
+    resumeSchema: z.string(),
+    execute: async ({ question }, context) => {
+      const answer = context?.agent?.resumeData;
+      if (answer !== undefined) return { answer };
+      askStarted.resolve();
+      await releaseAsk.promise;
+      await context?.agent?.suspend?.({ question });
+      return { answer: undefined };
     },
   });
 
@@ -83,7 +91,7 @@ async function createHarness(id: string, streams: Array<() => ReadableStream>) {
         return { stream: next() };
       },
     }),
-    tools: { slow_tool: slowTool, ask_user: askUserTool },
+    tools: { slow_ask: slowAsk },
   });
   const mastra = new Mastra({ agents: { [`${id}-agent`]: agent }, logger: false, storage });
   const registeredAgent = mastra.getAgent(`${id}-agent`);
@@ -103,16 +111,16 @@ async function createHarness(id: string, streams: Array<() => ReadableStream>) {
     events.push(event);
   });
 
-  return { session, agent: registeredAgent, events, slowStarted, releaseSlow, modelCalls: () => modelCalls };
+  return { session, agent: registeredAgent, events, askStarted, releaseAsk, modelCalls: () => modelCalls };
 }
 
-/** Abort while `slow_tool` runs so `ask_user` parks after the abort. */
-async function abortWhileSlowToolRuns(harness: Awaited<ReturnType<typeof createHarness>>) {
-  const { session, agent, events, slowStarted, releaseSlow } = harness;
+/** Abort while `slow_ask` runs so it parks after the abort. */
+async function abortWhileAskRuns(harness: Awaited<ReturnType<typeof createHarness>>) {
+  const { session, agent, events, askStarted, releaseAsk } = harness;
   const sending = session.sendMessage({ content: 'do both' }).catch(() => {});
-  await slowStarted.promise;
+  await askStarted.promise;
   session.abort();
-  releaseSlow.resolve();
+  releaseAsk.resolve();
   await vi.waitFor(() => expect(events.some(e => e.type === 'agent_end' && e.reason === 'aborted')).toBe(true));
   await sending;
 
@@ -126,7 +134,7 @@ async function abortWhileSlowToolRuns(harness: Awaited<ReturnType<typeof createH
     parked = { runId: run!.runId, toolCallId: 'ask-1' };
   });
   if (!session.suspensions.has({ toolCallId: 'ask-1' })) {
-    session.suspensions.register({ ...parked!, toolName: 'ask_user', threadId, resourceId });
+    session.suspensions.register({ ...parked!, toolName: 'slow_ask', threadId, resourceId });
   }
   return parked!;
 }
@@ -139,10 +147,10 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 describe('resuming a tool call parked after an abort (#26871)', () => {
-  it('Given ask_user parked after an abort, When the user answers, Then the resumed run streams to completion on the Session', async () => {
-    const harness = await createHarness('abort-resume', [slowAndAskStream, () => textStream('thanks')]);
+  it('Given a question parked after an abort, When the user answers, Then the resumed run streams to completion on the Session', async () => {
+    const harness = await createHarness('abort-resume', [askStream, () => textStream('thanks')]);
     const { session, events } = harness;
-    const parked = await abortWhileSlowToolRuns(harness);
+    const parked = await abortWhileAskRuns(harness);
     const callsBeforeResume = harness.modelCalls();
     const resumeStart = events.length;
 
@@ -163,9 +171,9 @@ describe('resuming a tool call parked after an abort (#26871)', () => {
   });
 
   it('Given an aborted run that is not resumed, When a new message is sent, Then only the new run streams', async () => {
-    const harness = await createHarness('abort-new-message', [slowAndAskStream, () => textStream('fresh')]);
+    const harness = await createHarness('abort-new-message', [askStream, () => textStream('fresh')]);
     const { session, events } = harness;
-    await abortWhileSlowToolRuns(harness);
+    await abortWhileAskRuns(harness);
     const nextStart = events.length;
 
     await session.sendMessage({ content: 'something else' });
@@ -178,10 +186,10 @@ describe('resuming a tool call parked after an abort (#26871)', () => {
   });
 
   it('Given a resume that fails to dispatch, When it fails, Then the aborted run stays filtered and a retry still completes', async () => {
-    const harness = await createHarness('abort-resume-fails', [slowAndAskStream, () => textStream('thanks')]);
+    const harness = await createHarness('abort-resume-fails', [askStream, () => textStream('thanks')]);
     const { session, agent, events } = harness;
     const markAbortedRun = vi.spyOn(session.stream, 'markAbortedRun');
-    const parked = await abortWhileSlowToolRuns(harness);
+    const parked = await abortWhileAskRuns(harness);
     const subscription = markAbortedRun.mock.calls.find(([arg]) => arg.runId === parked.runId)![0].subscription;
     expect(session.stream.abortedRunId({ subscription })).toBe(parked.runId);
 

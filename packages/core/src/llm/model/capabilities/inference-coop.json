@@ -24,16 +24,16 @@
     "tinfoil/gpt-oss-120b"
   ],
   "reasoning": {
-    "tinfoil/glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "tinfoil/gpt-oss-120b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
+      }
+    ],
+    "tinfoil/glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "tinfoil/deepseek-v4-1-flash": [
@@ -47,12 +47,6 @@
         "type": "toggle"
       }
     ],
-    "greenpt/glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high"]
-      }
-    ],
     "greenpt/glm-5.3-flash": [
       {
         "type": "effort",
@@ -60,6 +54,12 @@
       }
     ],
     "greenpt/deepseek-v4.1-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high"]
+      }
+    ],
+    "greenpt/glm-5.3": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high"]

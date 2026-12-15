@@ -90,6 +90,7 @@ export class BoardRoutes extends Route<BoardRoutesDeps> {
           key: row.key,
           name: row.name,
           description: row.description,
+          icon: row.icon,
           // Retired phase tools stay on the stored row for board migrations only.
           phases: row.phases.map(({ position: _position, tools, ...phase }) => {
             const granted = grantedTools(tools);

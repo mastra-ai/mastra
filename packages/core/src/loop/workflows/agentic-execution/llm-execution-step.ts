@@ -13,6 +13,7 @@ import { createSignal } from '../../../agent/signals';
 import { TripWire } from '../../../agent/trip-wire';
 import { isSupportedLanguageModel, supportedLanguageModelSpecifications } from '../../../agent/utils';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
+import { providerErrorLogLine, providerModelId, singleLineLogText } from '../../../error/provider-error';
 import { getErrorFromUnknown } from '../../../error/utils.js';
 import type { MastraModelSettings } from '../../../llm/model/model-settings';
 import { validateModelTimeoutSettings } from '../../../llm/model/model-settings';
@@ -99,6 +100,7 @@ import {
   THREAD_ID_KEY,
   TOOL_PAYLOAD_TRANSFORM_KEY,
   TRANSPORT_REF_KEY,
+  UPSTREAM_ERROR_MODEL_KEY,
 } from '../../run-scope-keys';
 import { applyAutoResumeSystemMessage } from '../../shared/auto-resume-system-message';
 import { backgroundOutcomesInPrompt, snapshotBackgroundOutcomes } from '../../shared/background-outcomes';
@@ -1280,6 +1282,8 @@ function executeStreamWithFallbackModels<T>(
   startIndex = 0,
   throwIfInterrupted?: () => void,
   tryEntriesBeforeStart = false,
+  // prepareStep/processInputStep can replace modelConfig.model for an attempt; name the model that ran.
+  executedModel?: () => MastraLanguageModel | undefined,
 ): ExecuteStreamModelManager<T> {
   return async callback => {
     const order = [...models.slice(startIndex), ...(tryEntriesBeforeStart ? models.slice(0, startIndex) : [])];
@@ -1308,26 +1312,49 @@ function executeStreamWithFallbackModels<T>(
         lastError = err;
 
         const nextModel = order[attempt + 1];
-        if (nextModel) {
-          logger?.warn(`Model ${modelConfig.model.modelId} failed; falling back to ${nextModel.model.modelId}`, {
+        const failedModel = executedModel?.() ?? modelConfig.model;
+        if (APICallError.isInstance(err)) {
+          const modelId = modelLogLabel(failedModel);
+          if (nextModel) {
+            const nextModelId = modelLogLabel(nextModel.model);
+            logger?.warn(
+              providerErrorLogLine(
+                `Model ${modelId} failed; falling back to ${nextModelId} (attempt ${attempt + 1}/${order.length})`,
+                err,
+              ),
+            );
+          } else {
+            logger?.error(providerErrorLogLine(`Error executing model ${modelId}`, err));
+          }
+          logger?.debug('Upstream LLM API error details', { error: err });
+        } else if (nextModel) {
+          logger?.warn(`Model ${failedModel.modelId} failed; falling back to ${nextModel.model.modelId}`, {
             error: err,
-            modelId: modelConfig.model.modelId,
+            modelId: failedModel.modelId,
             nextModelId: nextModel.model.modelId,
             attempt: attempt + 1,
             totalModels: order.length,
           });
         } else {
-          logger?.error(`Error executing model ${modelConfig.model.modelId}`, err);
+          logger?.error(`Error executing model ${failedModel.modelId}`, err);
         }
       }
     }
     if (typeof finalResult === 'undefined') {
       const fatalError = lastError ?? new Error('Exhausted all fallback models without receiving a result.');
-      logger?.error('Exhausted all fallback models.', fatalError);
+      // The last attempt already logged an upstream API error at ERROR.
+      if (!APICallError.isInstance(fatalError)) {
+        logger?.error('Exhausted all fallback models.', fatalError);
+      }
       throw fatalError;
     }
     return finalResult;
   };
+}
+
+function modelLogLabel(model: { provider?: string; modelId: string }): string {
+  const modelId = singleLineLogText(model.modelId, 100);
+  return model.provider ? `${singleLineLogText(model.provider, 100)}/${modelId}` : modelId;
 }
 
 export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT = undefined>({
@@ -1368,6 +1395,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
   workspace,
   outputWriter,
   mastra,
+  tracingScope,
   rotateResponseMessageId: rotateLoopResponseMessageId,
   eagerCoordinator,
   eagerToolCallStep,
@@ -1771,6 +1799,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       const triesEarlierEntries =
         inputData.fallbackModelTriesEarlierEntries === true || resumedInAnotherOrder(models, inputData);
       let executedStepModel: string | undefined;
+      let executedStepLanguageModel: MastraLanguageModel | undefined;
       // Set when the last model's input step processors throw. The turn ends in that
       // error instead of failing the run, so it is saved like any other failed turn.
       let terminalInputStepFailure: { error: unknown; attemptMessageId: string } | undefined;
@@ -1801,10 +1830,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         activeFallbackModelIndex,
         throwIfInterrupted,
         triesEarlierEntries,
+        () => executedStepLanguageModel,
       )(async (modelConfig, isLastModel) => {
         // The entry itself, not its id: two entries can share an id.
         activeFallbackModelIndex = models.indexOf(modelConfig);
         materializeFailedAttempt = undefined;
+        executedStepLanguageModel = undefined;
         settleRequest();
         settleRequest = startRunStep(options?.stepOwner ?? options?.abortSignal);
         const model = modelConfig.model;
@@ -2025,6 +2056,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
               currentStep.model.provider && currentStep.model.modelId
                 ? `${currentStep.model.provider}/${currentStep.model.modelId}`
                 : undefined;
+            executedStepLanguageModel = currentStep.model;
 
             // Update MODEL_GENERATION span if processor actually changed model or modelSettings
             const modelChanged = processInputStepResult.model && processInputStepResult.model !== model;
@@ -2288,7 +2320,10 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                 _internal: _internal,
               });
             }
-            logger?.error('Error in processLLMRequest processors:', error);
+            // The fallback runner logs upstream API errors once, with the model and provider.
+            if (!APICallError.isInstance(error)) {
+              logger?.error('Error in processLLMRequest processors:', error);
+            }
             throw error;
           }
 
@@ -2911,14 +2946,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
 
           // Non-terminal failures are rethrown and logged once as a failover warning by the fallback runner.
           if (isTerminalAttempt && isUpstreamError) {
-            const providerInfo = provider ? ` from ${provider}` : '';
-            const modelInfo = modelIdStr ? ` (model: ${modelIdStr})` : '';
-            logger?.error(`Upstream LLM API error${providerInfo}${modelInfo}`, {
-              error,
-              runId,
-              ...(provider && { provider }),
-              ...(modelIdStr && { modelId: modelIdStr }),
-            });
+            const activeProvider = currentStep.model.provider;
+            const providerInfo = activeProvider ? ` from ${singleLineLogText(activeProvider, 100)}` : '';
+            const requestedModelId = providerModelId(error) ?? currentStep.model.modelId;
+            const modelInfo = requestedModelId ? ` (model: ${singleLineLogText(requestedModelId, 100)})` : '';
+            logger?.error(providerErrorLogLine(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId));
+            logger?.debug('Upstream LLM API error details', { error, runId });
           } else if (isTerminalAttempt) {
             logger?.error('Error in LLM execution', {
               error,
@@ -3049,6 +3082,16 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           safeEnqueue(controller, { type: 'abort', runId, from: ChunkFrom.AGENT, payload: {} });
 
           return { callBail: true, bailReason: 'abort' as const, outputStream, runState, stepTools: currentStep.tools };
+        }
+
+        // An upstream failure may reach onFinish as a streamed error instead of a throw.
+        const attemptError = runState.state.apiError;
+        if (APICallError.isInstance(attemptError)) {
+          tracingScope?.set(UPSTREAM_ERROR_MODEL_KEY, {
+            error: attemptError,
+            provider: currentStep.model.provider,
+            modelId: currentStep.model.modelId,
+          });
         }
 
         return {

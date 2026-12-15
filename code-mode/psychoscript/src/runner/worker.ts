@@ -14,7 +14,7 @@ import type {
   RunnerOptions,
   RunOutcome,
   SuspendOutcome,
-} from '.';
+} from './index';
 
 /** How often the worker checks its memory and signals it is responsive, in milliseconds. */
 export const HEARTBEAT_MS = 20;

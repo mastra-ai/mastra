@@ -9,7 +9,6 @@ import { KnowledgeSchemaRuntime } from '../schema-runtime';
 import { agentRunContext } from './agent-run-context';
 
 type Result = Record<string, any>;
-const minutes = (n: number) => new Date(Date.now() + n * 60_000).toISOString();
 
 describe('knowledge_sequence: agents write their own items', () => {
   let storage: InMemoryStore;
@@ -70,6 +69,23 @@ describe('knowledge_sequence: agents write their own items', () => {
 
     const read = await sam()('knowledge_read', { page: appended.item.ref });
     expect(read.item).toMatchObject({ ref: appended.item.ref, title: 'Shipped v2', version: 1 });
+  });
+
+  it('attributes activity to each host caller without transferring agent ownership', async () => {
+    const log = await sequence('Deploys');
+    const write = async (author: string, input: Record<string, unknown>) => {
+      const tool = knowledge.createTools({ author }).knowledge_sequence!;
+      return (await tool.execute!(input as never, agentRunContext('sam', ['org:acme']) as never)) as Result;
+    };
+    const first = 'user:alex via client:one';
+    const second = 'user:lee via client:two';
+    const { item } = await write(first, { op: 'append', in: log.ref, body: 'first' });
+    const edited = await write(second, { op: 'edit', item: item.ref, version: item.version, body: 'second' });
+    const [stored] = (await sequences.listItems({ sequenceId: log.id, read: 'all' as never, limit: 10 })).items;
+    expect(stored!.writtenBy).toBe('agent:sam');
+    expect(stored!.externalId).toMatch(/^agent:sam\//);
+    await write(first, { op: 'remove', item: item.ref, version: edited.item.version });
+    expect((await events(log.id)).map(event => event.provenance.author).sort()).toEqual([first, first, second]);
   });
 
   it('edits and removes an item with only the version a read returned', async () => {
@@ -356,22 +372,36 @@ describe('knowledge_sequence: agents write their own items', () => {
     await expect(sam()('knowledge_sequence', { op: 'remove', item: ref, version: 1 })).rejects.toThrow(/not found/i);
   });
 
-  it('keeps occurredAt within a minute ahead and a day back', async () => {
-    const log = await sequence('Deploys');
-    await expect(
-      sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'future', occurredAt: minutes(2) }),
-    ).rejects.toThrow(/occurredAt/);
-    await expect(
-      sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'old', occurredAt: minutes(-25 * 60) }),
-    ).rejects.toThrow(/occurredAt/);
-    const inside = await sam()('knowledge_sequence', {
-      op: 'append',
-      in: log.ref,
-      body: 'ok',
-      occurredAt: minutes(-60),
-    });
-    expect(inside.item.body).toBe('ok');
-  });
+  it.each(['2026-10-01T00:00:00Z', '2100-01-01T00:00:00Z'])(
+    'accepts occurredAt %s and preserves it through edits and timeline reads',
+    async occurredAt => {
+      const log = await sequence('Deploys');
+      const dates = [occurredAt, '2026-12-01T00:00:00Z'];
+      for (const date of dates) {
+        const { item } = await sam()('knowledge_sequence', {
+          op: 'append',
+          in: log.ref,
+          body: 'event',
+          occurredAt: date,
+        });
+        expect(item.occurredAt).toBe(new Date(date).toISOString());
+        const edited = await sam()('knowledge_sequence', {
+          op: 'edit',
+          item: item.ref,
+          version: item.version,
+          body: 'edited',
+        });
+        expect(edited.item.occurredAt).toBe(item.occurredAt);
+      }
+      const read = await sam()('knowledge_read', { page: log.ref });
+      expect(read.sequence.items.map((item: Result) => item.occurredAt)).toEqual(
+        dates
+          .map(date => new Date(date).toISOString())
+          .sort()
+          .reverse(),
+      );
+    },
+  );
 
   it('preserves metadata from the version being edited after the preflight read goes stale', async () => {
     const log = await sequence('Deploys');

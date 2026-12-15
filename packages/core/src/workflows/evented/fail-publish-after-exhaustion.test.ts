@@ -9,7 +9,7 @@ import { Mastra } from '../../mastra';
 import { RequestContext } from '../../request-context';
 import { MockStore } from '../../storage/mock';
 import { createFlakyPublishPubSub } from './test-utils/flaky-publish-pubsub';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 const PUBLISHER_CAP_BYTES = 48 * 1024;
 

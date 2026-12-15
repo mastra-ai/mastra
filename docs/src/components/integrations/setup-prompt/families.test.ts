@@ -124,7 +124,7 @@ describe('connectMode', () => {
 
   it('is "only" on every Connect-generated page', () => {
     const generated = INTEGRATION_PAGES.filter(page => page.source.includes(GENERATED_MARKER))
-    expect(generated).toHaveLength(31)
+    expect(generated).toHaveLength(33)
     for (const page of generated) {
       expect(connectMode(page.setupPrompt), page.file).toBe('only')
     }

@@ -160,6 +160,18 @@ export interface ValkeyStreamsPubSubConfig {
    */
   maxDeliveryAttempts?: number;
   /**
+   * Base delay (in ms) before a nacked event is redelivered. The delay
+   * doubles with each delivery attempt (base, 2×base, 4×base, …) up to 30
+   * seconds, so a handler failing on a brief outage of something it depends
+   * on does not spend its `maxDeliveryAttempts` budget within milliseconds.
+   * Defaults to 1000. `0` redelivers immediately.
+   *
+   * Does not apply to `uncappedEventTypes`, which retry from 50ms up to 1s.
+   * `unsubscribe()` and `close()` cut a pending delay short and redeliver
+   * right away.
+   */
+  redeliveryDelayMs?: number;
+  /**
    * How long (in ms) a handler may hold a message in-flight (neither acked nor
    * nacked) before the reclaim loop gives up on it and nacks it on the
    * handler's behalf. The nack republishes the event with an incremented
@@ -202,6 +214,14 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     return this.#reclaimIntervalMs > 0;
   }
 
+  /**
+   * The configured `maxDeliveryAttempts` (default 5, `Infinity` when the cap
+   * is disabled). Evented workflows fail a run on this delivery.
+   */
+  override get maxDeliveryAttempts(): number {
+    return this.#maxDeliveryAttempts;
+  }
+
   protected override onUnsupportedOffset(offset: number): void {
     this.#logger?.warn?.(`valkey-streams: numeric replay offset ${offset} is unsupported; falling back to full replay`);
   }
@@ -216,6 +236,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   #reclaimIdleMs: number;
   #maxDeliveryAttempts: number;
   #inFlightTimeoutMs: number;
+  #redeliveryDelayMs: number;
   #logger?: ValkeyStreamsPubSubConfig['logger'];
   // Keyed by `${topic}::${cbId}` so the same callback can be subscribed to
   // multiple topics independently. Without the topic in the key,
@@ -233,6 +254,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   #pendingFanoutReaders: Map<string, Promise<Subscription>> = new Map();
   #cbIds: WeakMap<EventCallback, string> = new WeakMap();
   #pendingPublishes: Set<Promise<unknown>> = new Set();
+  // Stream nacks waiting out their redelivery backoff. close() wakes them and
+  // waits for their republish before releasing the writer.
+  #pendingRedeliveries: Set<Promise<void>> = new Set();
   // `localOnly` publishes bypass Valkey entirely so values carrying live
   // methods (e.g. `MastraModelOutput` returned from an evented agent run via
   // `workflows-finish`) survive intact. Mirrors the same contract honored by
@@ -284,6 +308,13 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       );
     }
     this.#inFlightTimeoutMs = inFlightTimeout;
+    const redeliveryDelay = options.redeliveryDelayMs ?? 1_000;
+    if (!Number.isFinite(redeliveryDelay) || redeliveryDelay < 0) {
+      throw new Error(
+        `valkey-streams: redeliveryDelayMs must be a non-negative number (milliseconds), got ${redeliveryDelay}`,
+      );
+    }
+    this.#redeliveryDelayMs = redeliveryDelay;
   }
 
   /**
@@ -297,8 +328,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
    *
    * Logged at warn so operators can see connection churn, throttled to one line
    * per 30s per client: node-redis re-emits `'error'` roughly every 500ms while
-   * a server is unreachable, and with one reader client per subscription an
-   * outage would otherwise flood the logs with thousands of identical lines.
+   * a server is unreachable, and with one reader client per fan-out topic and
+   * per grouped subscription an outage would otherwise flood the logs with
+   * thousands of identical lines.
    */
   #attachErrorLogger(client: ValkeyClientType, role: 'write' | 'read', extra: Record<string, unknown> = {}): void {
     let lastWarnAt = 0;
@@ -646,6 +678,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     return {
       members: new Map([[cb, {}]]),
       settling: new Map(),
+      backoffs: new Set(),
       topic,
       streamKey,
       group,
@@ -822,6 +855,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // arriving from now on opens a fresh reader rather than join this one.
     if (this.#fanoutReaders.get(topic) === sub) this.#fanoutReaders.delete(topic);
     sub.stopped = true;
+    // Nacks waiting out a redelivery backoff republish now rather than hold
+    // up shutdown; close() waits for those republishes before the writer goes.
+    for (const wake of [...sub.backoffs]) wake();
     if (sub.reclaimTimer) {
       clearTimeout(sub.reclaimTimer);
       sub.reclaimTimer = undefined;
@@ -1180,6 +1216,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // unsubscribing each of its members.
     const subs = new Set(this.#subscriptions.values());
     await Promise.all([...subs].flatMap(sub => [...sub.members.keys()].map(cb => this.unsubscribe(sub.topic, cb))));
+    if (this.#pendingRedeliveries.size > 0) {
+      await Promise.allSettled([...this.#pendingRedeliveries]);
+    }
     this.#localCallbacks.clear();
 
     // Let publishes that were accepted before close() reach the stream. A
@@ -1346,35 +1385,56 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         }
         return;
       }
-      if (sub.uncappedEventTypes?.includes(event.type)) {
-        const delay = Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5));
-        await new Promise<void>(resolve => setTimeout(resolve, delay * (0.75 + Math.random() * 0.25)));
+      // Back off before redelivering so a handler failing on a brief outage
+      // of something it depends on does not burn its delivery budget in a
+      // few milliseconds. unsubscribe()/close() wake the wait early.
+      const delay = this.#redeliveryDelay(attempt, !!sub.uncappedEventTypes?.includes(event.type));
+      if (delay > 0 && !sub.stopped) {
+        const backoff = new Promise<void>(resolve => {
+          const wake = () => {
+            clearTimeout(timer);
+            sub.backoffs.delete(wake);
+            resolve();
+          };
+          const timer = setTimeout(wake, delay);
+          sub.backoffs.add(wake);
+        });
+        const redelivery = backoff.then(() => republish());
+        this.#pendingRedeliveries.add(redelivery);
+        try {
+          await redelivery;
+        } finally {
+          this.#pendingRedeliveries.delete(redelivery);
+        }
+        return;
       }
-      // Republish with incremented deliveryAttempt FIRST, then ack the
-      // original entry. If the republish fails we deliberately leave the
-      // original message pending so the reclaim loop (or another consumer) can
-      // pick it up on a future tick — acking first would silently drop it.
+      await republish();
+    };
+    const republish = async () => {
+      const attempt = event.deliveryAttempt ?? 1;
+      // One script republishes with the incremented deliveryAttempt, refreshes
+      // the TTL and acks the original, and only while this consumer still owns
+      // it: during the backoff a sibling may have reclaimed (and acked) the
+      // entry, and a late republish would then re-run work it already did and
+      // xAck its entry out from under it. If the script fails, the original
+      // stays pending so the reclaim loop (or another consumer) picks it up.
       const next: Event = {
         ...event,
         deliveryAttempt: attempt + 1,
       };
-      const republishTtlMs = this.#idleTtlFor(sub.topic);
+      let owned: unknown;
       try {
-        if (republishTtlMs > 0) {
-          // A nack republish is a write that keeps this stream in use, so it
-          // must refresh the TTL too — otherwise a retry near the end of the
-          // original window inherits the old expiry and the stream can be
-          // deleted while the retry is still being processed. Same MULTI as
-          // the write for the same reason as publish(): the republish may be
-          // the stream's final write.
-          await this.#writeClient
-            .multi()
-            .xAdd(sub.streamKey, '*', { event: JSON.stringify(next) }, this.#xaddTrimOptions())
-            .pExpire(sub.streamKey, republishTtlMs)
-            .exec();
-        } else {
-          await this.#writeClient.xAdd(sub.streamKey, '*', { event: JSON.stringify(next) }, this.#xaddTrimOptions());
-        }
+        owned = await this.#writeClient.eval(NACK_IF_OWNED_SCRIPT, {
+          keys: [sub.streamKey],
+          arguments: [
+            sub.group,
+            sub.consumer,
+            streamId,
+            JSON.stringify(next),
+            String(this.#idleTtlFor(sub.topic)),
+            String(this.#maxStreamLength > 0 ? this.#maxStreamLength : 0),
+          ],
+        });
       } catch (err) {
         this.#logger?.warn?.('valkey-streams: nack republish failed; leaving original pending for reclaim', {
           topic: sub.topic,
@@ -1389,21 +1449,19 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         sub.inFlight.delete(streamId);
         return;
       }
-      try {
-        await this.#writeClient.xAck(sub.streamKey, sub.group, streamId);
-      } catch (err) {
-        this.#logger?.debug?.('valkey-streams: xAck after nack failed', {
+      // Cleared only after settlement — see ack() for the reclaim-window
+      // rationale.
+      sub.inFlight.delete(streamId);
+      if (owned !== 1) {
+        this.#logger?.debug?.('valkey-streams: nacked entry no longer owned (reclaimed or already settled); ignored', {
           topic: sub.topic,
-          err: err instanceof Error ? err.message : err,
+          group: sub.group,
+          streamId,
         });
-      } finally {
-        // Cleared only after settlement — see ack() for the reclaim-window
-        // rationale.
-        sub.inFlight.delete(streamId);
       }
     };
 
-    // Timeout-driven nack, used by #expireInFlight. Unlike `nack` above this
+    // Timeout-driven nack, used by #expireInFlight. Like `nack` above this
     // can run while a sibling may have reclaimed the entry, so the ownership
     // check and the republish+xAck must be one atomic server-side step: a
     // read-then-nack would let a sibling XCLAIM land in between, and we'd
@@ -1628,6 +1686,17 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     );
   }
 
+  /**
+   * How long to wait before redelivering a nacked event. Uncapped events
+   * (workflow terminal events) retry quickly with jitter; the rest back off
+   * exponentially from `redeliveryDelayMs` up to 30 seconds.
+   */
+  #redeliveryDelay(attempt: number, uncapped: boolean): number {
+    if (uncapped) return Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5)) * (0.75 + Math.random() * 0.25);
+    if (this.#redeliveryDelayMs === 0) return 0;
+    return Math.min(this.#redeliveryDelayMs * 2 ** (attempt - 1), 30_000);
+  }
+
   #deliverLocal(topic: string, event: Event): void {
     const callbacks = this.#localCallbacks.get(topic);
     if (!callbacks || callbacks.size === 0) return;
@@ -1699,6 +1768,8 @@ interface Subscription {
   members: Map<EventCallback, FanoutMember>;
   // Per in-flight entry: marks a member settled-with-ack when it leaves early.
   settling: Map<string, (cb: EventCallback) => Promise<void>>;
+  // Wakers for nacks waiting out their redelivery backoff.
+  backoffs: Set<() => void>;
   topic: string;
   streamKey: string;
   group: string;

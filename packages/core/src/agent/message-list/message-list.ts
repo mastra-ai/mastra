@@ -40,6 +40,7 @@ import { isPersistedCopy } from './conversion/utils';
 import { TypeDetector } from './detection/TypeDetector';
 import type { StoredMessageLoader } from './memory-message-refs';
 import { MessageMerger } from './merge';
+import { startProcessorCall } from './processor-writes';
 import { convertImageFilePart } from './prompt/convert-file';
 import { convertToV1Messages } from './prompt/convert-to-mastra-v1';
 import { downloadAssetsFromMessages, getAssetUrl } from './prompt/download-assets';
@@ -66,6 +67,7 @@ import type {
 import type { MastraToolInvocation, MastraToolInvocationPart } from './state/types';
 import type { AIV5Type, AIV5ResponseMessage, AIV6Type, MessageInput, MessageListInput } from './types';
 import { dropCrossProviderExecutedParts, pruneOpenAICompactionHistory } from './utils/provider-compat';
+import { repairStoredToolModelOutput } from './utils/repair-stored-tool-model-output';
 import { preserveResponseItemIdsOnMerge } from './utils/response-item-metadata';
 import { stampPart, stampToolPartUpdate } from './utils/stamp-part';
 import {
@@ -862,7 +864,9 @@ export class MessageList {
     context: Set<string>;
     getSource: (message: MastraDBMessage) => MessageSource | null;
   } {
-    return this.stateManager.createSourceChecker();
+    const checker = this.stateManager.createSourceChecker();
+    startProcessorCall(this, checker, this.messages);
+    return checker;
   }
 
   /**
@@ -1394,10 +1398,39 @@ export class MessageList {
                 // internal `mastra.modelOutput` marker stays on the part: input
                 // processors read it to tell a toModelOutput-mapped result apart
                 // from a raw fallback (see ToolCallFilter).
-                modelMsg.content[i] = {
-                  ...part,
-                  output: storedModelOutputs.get(part.toolCallId) as any,
-                };
+                //
+                // Only a valid tool-result output is substituted. Threads stored
+                // before core 1.81.0 can hold an untagged `{ error }` from a hook
+                // block; that becomes error-text, and any other untagged object
+                // keeps the raw-result output so the request stays valid (#33027).
+                // The marker then must not claim the raw fallback was mapped.
+                const repaired = repairStoredToolModelOutput(storedModelOutputs.get(part.toolCallId));
+                const mastraOptions = part.providerOptions?.mastra;
+                if (repaired !== undefined) {
+                  modelMsg.content[i] = {
+                    ...part,
+                    output: repaired as any,
+                    ...(mastraOptions
+                      ? {
+                          providerOptions: {
+                            ...part.providerOptions,
+                            mastra: { ...mastraOptions, modelOutput: repaired as any },
+                          },
+                        }
+                      : {}),
+                  };
+                } else if (mastraOptions && Object.hasOwn(mastraOptions, 'modelOutput')) {
+                  const { modelOutput: _rejected, ...restMastra } = mastraOptions;
+                  const { mastra: _mastra, ...restOptions } = part.providerOptions!;
+                  const providerOptions = Object.keys(restMastra).length
+                    ? { ...restOptions, mastra: restMastra }
+                    : restOptions;
+                  const { providerOptions: _old, ...restPart } = part;
+                  modelMsg.content[i] = {
+                    ...restPart,
+                    ...(Object.keys(providerOptions).length ? { providerOptions } : {}),
+                  };
+                }
               }
             }
           }
@@ -2630,6 +2663,16 @@ export class MessageList {
     } else {
       this.systemMessages = [];
     }
+    return this;
+  }
+
+  /**
+   * Hold `tag`'s place in the system message order, so messages added under it later come before
+   * the tags added in between. An empty slot adds no message.
+   * @internal
+   */
+  public reserveSystemSlot(tag: string): this {
+    this.taggedSystemMessages[tag] ||= [];
     return this;
   }
 

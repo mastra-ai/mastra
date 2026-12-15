@@ -1,7 +1,12 @@
 import { createHmac } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
 import { Agent } from '@mastra/core/agent';
+import { AgentController } from '@mastra/core/agent-controller';
+import type { ResolveResourceIdContext } from '@mastra/core/channels';
 import { Mastra } from '@mastra/core/mastra';
+import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import type { ChannelInstallation, MastraCompositeStore } from '@mastra/core/storage';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
@@ -9,7 +14,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 
 import { SlackManifestClient } from './client';
 import { SlackProvider, stripTrailingSlash, resolveSlackAdapterConfig, hashConfig } from './provider';
-import type { SlackConnectOptions } from './types';
+import type { SlackConnectOptions, SlackProviderConfig } from './types';
 
 describe('connect object form', () => {
   it('requires a name when connecting without an agent id', async () => {
@@ -584,5 +589,291 @@ describe('listInstallationsFromStorage', () => {
     } as unknown as MastraCompositeStore;
 
     await expect(new SlackProvider().listInstallationsFromStorage(storage)).rejects.toThrow(/No storage available/);
+  });
+});
+
+describe('memory owner resolvers', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  type ResolverOptions = Pick<SlackProviderConfig, 'resolveResourceId' | 'resolveThreadId'>;
+
+  async function installedOwner(owner: 'agent' | 'controller', options: ResolverOptions = {}) {
+    vi.spyOn(SlackManifestClient.prototype, 'createApp').mockResolvedValue({
+      appId: 'A1',
+      clientId: 'client-id',
+      clientSecret: 'client-secret',
+      signingSecret: 'signing-secret',
+      oauthAuthorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=client-id',
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.endsWith('/oauth.v2.access')) {
+          return Response.json({
+            ok: true,
+            access_token: 'xoxb-1',
+            bot_user_id: 'U1',
+            team: { id: 'T1', name: 'Team' },
+          });
+        }
+        throw new Error(`Unexpected Slack call: ${url}`);
+      }),
+    );
+
+    const store = new InMemoryStore();
+    const worker = (config: ResolverOptions = {}) => {
+      const provider = new SlackProvider({
+        baseUrl: 'https://example.com',
+        tokenResolver: async () => 'token',
+        encryptionKey: 'k'.repeat(32),
+        ...config,
+      });
+      const agent = new Agent({ id: 'agent-1', name: 'Helper', instructions: 'Helps', model: 'openai/gpt-4o' });
+      const mastra =
+        owner === 'agent'
+          ? new Mastra({ storage: store, agents: { agent }, logger: false })
+          : new Mastra({
+              storage: store,
+              agentControllers: {
+                ctrl: new AgentController({
+                  id: 'ctrl-1',
+                  storage: store,
+                  modes: [{ id: 'build', agent, defaultModelId: 'openai/gpt-4o' }],
+                  defaultModeId: 'build',
+                }),
+              },
+              logger: false,
+            });
+      provider.__attach(mastra);
+      return { provider, mastra };
+    };
+    // One worker installs the app; the worker under test restores it on boot.
+    const { provider, mastra: installMastra } = worker();
+
+    const connected =
+      owner === 'agent' ? await provider.connect('agent-1') : await provider.connect({ id: 'ctrl-1', name: 'Ctrl' });
+    if (connected.type !== 'oauth') throw new Error(`expected an OAuth connect, got ${connected.type}`);
+    const route = provider.getRoutes().find(r => r.path === '/slack/oauth/callback')!;
+    const handler = await route.createHandler!({ mastra: installMastra });
+    // SAFETY: the OAuth callback only reads req.url, json and redirect, which this stub provides.
+    const oauth = await handler({
+      req: { url: `https://example.com/slack/oauth/callback?code=code-1&state=${connected.installationId}` },
+      json: (body: Record<string, string>, status?: number) => Response.json(body, { status }),
+      redirect: (location: string) => new Response(null, { status: 302, headers: { location } }),
+    } as never);
+    expect(oauth.status).toBe(302);
+
+    // Restoring the installation is what builds the owner's channels with the Slack adapter.
+    const { provider: serving, mastra } = worker(options);
+    await serving.initialize();
+    const channels =
+      owner === 'agent'
+        ? mastra.getAgentById('agent-1').getChannels()
+        : mastra.getAgentControllerById('ctrl-1').getChannels();
+    if (!channels?.adapters.slack) throw new Error(`expected SlackProvider to attach a Slack adapter to the ${owner}`);
+
+    // Slack's Web API is an unrunnable edge: skip the best-effort sender profile lookup.
+    vi.spyOn(channels.adapters.slack as { getUser: () => Promise<null> }, 'getUser').mockResolvedValue(null);
+
+    if (owner === 'controller') {
+      // The controller session run (and its model) is the unrunnable edge; the thread is stored before dispatch.
+      vi.spyOn(channels as any, 'dispatchInboundMessage').mockResolvedValue(undefined);
+      return { mastra, channels };
+    }
+    const agent = mastra.getAgentById('agent-1');
+    // The model is the unrunnable edge: accept the message without calling a provider.
+    vi.spyOn(agent, 'sendMessage').mockReturnValue({
+      accepted: Promise.resolve({ action: 'deliver', runId: 'run-1' }),
+    } as never);
+    vi.spyOn(agent, 'subscribeToThread').mockResolvedValue({
+      stream: (async function* () {})(),
+      activeRunId: () => null,
+      abort: () => false,
+      unsubscribe: vi.fn(),
+    } as never);
+
+    return { mastra, channels };
+  }
+
+  /** Delivers one Slack DM through the agent's channels, as the webhook handler does. */
+  async function receiveSlackMessage(channels: NonNullable<ReturnType<Agent['getChannels']>>, mastra: Mastra) {
+    const thread = {
+      id: 'slack:D1:1700000000.000100',
+      channelId: 'slack:D1',
+      isDM: true,
+      adapter: channels.adapters.slack,
+      isSubscribed: vi.fn().mockResolvedValue(true),
+      subscribe: vi.fn().mockResolvedValue(undefined),
+      mentionUser: vi.fn((userId: string) => `<@${userId}>`),
+      messages: (async function* () {})(),
+    };
+    const message = {
+      id: '1700000000.000100',
+      text: 'hi',
+      author: { userId: 'U-SLACK-42', userName: 'ada', fullName: 'Ada Lovelace' },
+      attachments: [],
+    };
+    // processChatMessage is the per-message entry the Slack webhook dispatch reaches after the adapter parses the event.
+    await (channels as any).processChatMessage(thread, message, mastra, new RequestContext());
+    const memory = (await mastra.getStorage()!.getStore('memory'))!;
+    const { threads } = await memory.listThreads({ perPage: 10 });
+    return threads;
+  }
+
+  it('stores new Slack threads under the ids the provider resolvers return', async () => {
+    const resolveResourceId = vi.fn(async ({ message }: { message: { author: { userId: string } } }) => {
+      return `app-user-for-${message.author.userId}`;
+    });
+    const resolveThreadId = vi.fn(async ({ resourceId }: { resourceId: string }) => `${resourceId}:slack-dm`);
+    const { mastra, channels } = await installedOwner('agent', { resolveResourceId, resolveThreadId });
+
+    const threads = await receiveSlackMessage(channels, mastra);
+
+    expect(resolveResourceId).toHaveBeenCalledWith(
+      expect.objectContaining({ platform: 'slack', defaultResourceId: 'slack:U-SLACK-42' }),
+    );
+    expect(threads).toEqual([
+      expect.objectContaining({ id: 'app-user-for-U-SLACK-42:slack-dm', resourceId: 'app-user-for-U-SLACK-42' }),
+    ]);
+  });
+
+  it('keeps the slack:<user id> owner when no resolver is configured', async () => {
+    const { mastra, channels } = await installedOwner('agent');
+
+    const threads = await receiveSlackMessage(channels, mastra);
+
+    expect(threads).toEqual([expect.objectContaining({ resourceId: 'slack:U-SLACK-42' })]);
+  });
+
+  it('stores new Slack threads for a connected agent controller under the ids the provider resolvers return', async () => {
+    const resolveResourceId = vi.fn(async ({ message }: { message: { author: { userId: string } } }) => {
+      return `app-user-for-${message.author.userId}`;
+    });
+    const resolveThreadId = vi.fn(async ({ resourceId }: { resourceId: string }) => `${resourceId}:slack-dm`);
+    const { mastra, channels } = await installedOwner('controller', { resolveResourceId, resolveThreadId });
+
+    const threads = await receiveSlackMessage(channels, mastra);
+
+    expect(threads).toEqual([
+      expect.objectContaining({ id: 'app-user-for-U-SLACK-42:slack-dm', resourceId: 'app-user-for-U-SLACK-42' }),
+    ]);
+  });
+
+  it('keeps the channel-thread owner for a connected agent controller when no resolver is configured', async () => {
+    const { mastra, channels } = await installedOwner('controller');
+
+    const threads = await receiveSlackMessage(channels, mastra);
+
+    expect(threads).toEqual([expect.objectContaining({ resourceId: 'channel:slack:D1:1700000000.000100' })]);
+  });
+});
+
+describe('resolveResourceId', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('gives a thread a Slack DM starts the memory owner the hook picks', async () => {
+    // The adapter calls the Slack Web API over its own HTTP client: answer every method locally.
+    const slackApi = createServer((_req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ ok: true, ts: '200.1', channel: 'D1', user: { id: 'U_ASKER', name: 'asker' } }));
+    });
+    await new Promise<void>(resolve => slackApi.listen(0, '127.0.0.1', resolve));
+    // SAFETY: a server listening on a TCP port reports an AddressInfo.
+    const { port } = slackApi.address() as AddressInfo;
+    vi.stubEnv('SLACK_API_URL', `http://127.0.0.1:${port}/api/`);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        throw new Error(`Unexpected fetch: ${String(input)}`);
+      }),
+    );
+
+    try {
+      const store = new InMemoryStore();
+      await store.getStore('channels').then(channels =>
+        channels!.saveInstallation({
+          id: 'inst-1',
+          platform: 'slack',
+          agentId: 'agent-1',
+          status: 'active',
+          webhookId: 'hook-1',
+          data: {
+            appId: 'A1',
+            clientId: 'client-id',
+            clientSecret: 'client-secret',
+            signingSecret: 'signing-secret',
+            teamId: 'T1',
+            botToken: 'xoxb-1',
+            botUserId: 'U_BOT',
+          },
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }),
+      );
+      const resolveResourceId = vi.fn(
+        async ({ message }: ResolveResourceIdContext) => `mastra-user-of:${message.author.userId}`,
+      );
+      const provider = new SlackProvider({ baseUrl: 'https://example.com', resolveResourceId });
+      const agent = new Agent({
+        id: 'agent-1',
+        name: 'Helper',
+        instructions: 'Helps',
+        model: createMockModel({ mockText: 'Hi' }),
+      });
+      const mastra = new Mastra({ storage: store, agents: { agent }, logger: false });
+      provider.__attach(mastra);
+
+      const body = JSON.stringify({
+        type: 'event_callback',
+        team_id: 'T1',
+        api_app_id: 'A1',
+        event_id: 'Ev-1',
+        event_time: 1,
+        event: { type: 'message', channel_type: 'im', user: 'U_ASKER', text: 'hello', channel: 'D1', ts: '100.1' },
+      });
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const signature = `v0=${createHmac('sha256', 'signing-secret').update(`v0:${timestamp}:${body}`).digest('hex')}`;
+      const headers = new Headers({
+        'content-type': 'application/json',
+        'x-slack-request-timestamp': timestamp,
+        'x-slack-signature': signature,
+      });
+      const route = provider.getRoutes().find(r => r.path === '/slack/events/:webhookId')!;
+      const handler = await route.createHandler!({ mastra });
+      // SAFETY: the events handler only reads the req members this stub provides.
+      const response = await handler({
+        req: {
+          url: 'https://example.com/slack/events/hook-1',
+          method: 'POST',
+          param: () => 'hook-1',
+          text: async () => body,
+          header: (name: string) => headers.get(name) ?? undefined,
+          raw: { headers },
+        },
+        json: (payload: Record<string, string>, status?: number) => Response.json(payload, { status }),
+      } as never);
+      expect(response.status).toBe(200);
+
+      const memory = (await store.getStore('memory'))!;
+      await vi.waitFor(async () =>
+        expect((await memory.listThreads({ perPage: false })).threads.map(t => t.resourceId)).toEqual([
+          'mastra-user-of:U_ASKER',
+        ]),
+      );
+      expect(resolveResourceId).toHaveBeenCalledOnce();
+      expect(resolveResourceId).toHaveBeenCalledWith(
+        expect.objectContaining({ platform: 'slack', defaultResourceId: 'slack:U_ASKER' }),
+      );
+    } finally {
+      await new Promise(resolve => slackApi.close(resolve));
+    }
   });
 });

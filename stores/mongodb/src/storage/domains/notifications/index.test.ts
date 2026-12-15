@@ -3,8 +3,8 @@ import { TABLE_NOTIFICATIONS } from '@mastra/core/storage';
 import { MongoClient } from 'mongodb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { MongoDBStore } from '../..';
 import type { ConnectorHandler } from '../../connectors/base';
+import { MongoDBStore } from '../../index';
 import { NotificationsMongoDB } from './index';
 
 const TEST_URI = process.env.MONGODB_URL || 'mongodb://localhost:27017';
