@@ -6,8 +6,10 @@ import { ActionRow } from '../ActionRow';
 import { BrandLoader } from '../BrandLoader';
 import { Breadcrumb, Crumb } from '../Breadcrumb';
 import { Button } from '../Button';
+import { DataList } from '../DataList';
 import { EmptyState } from '../EmptyState';
 import { Input } from '../Input';
+import { Notice } from '../Notice';
 import { Txt } from '../Txt';
 import { PageLayout } from './index';
 import type { PageLayoutPageProps } from './index';
@@ -195,6 +197,45 @@ export const PageWithFullHeightList: Story = {
     // The side gutter is the body's padding: on wide screens the content also centers, which is not part of it.
     const gutter = parseFloat(getComputedStyle(body).paddingLeft);
     await expect(body.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom).toBeCloseTo(gutter, 0);
+    await expect(body.scrollHeight).toBeLessThanOrEqual(body.clientHeight);
+  },
+};
+
+export const PageWithSectionsAndList: Story = {
+  args: {
+    header: pageHeader,
+    children: (
+      <div className="flex flex-col gap-6">
+        <Notice variant="info">Runs older than 30 days are archived.</Notice>
+        <DataList columns="1fr auto">
+          <DataList.Top>
+            <DataList.TopCell>Run</DataList.TopCell>
+            <DataList.TopCell>Status</DataList.TopCell>
+          </DataList.Top>
+          {Array.from({ length: 40 }, (_, index) => (
+            <DataList.RowStatic key={index}>
+              <DataList.NameCell>Run {index + 1}</DataList.NameCell>
+              <DataList.TextCell>Done</DataList.TextCell>
+            </DataList.RowStatic>
+          ))}
+        </DataList>
+      </div>
+    ),
+  },
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'A `DataList` that ends the page fills the rest of its height and scrolls its own rows under its header, also inside a wrapper that stacks it under other content.',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const header = within(canvasElement).getByText('Run');
+    const body = header
+      .closest<HTMLElement>('[data-slot=page-layout]')
+      ?.querySelector<HTMLElement>('main [style*="overflow"]');
+    if (!body) throw new Error('Missing the page parts');
     await expect(body.scrollHeight).toBeLessThanOrEqual(body.clientHeight);
   },
 };

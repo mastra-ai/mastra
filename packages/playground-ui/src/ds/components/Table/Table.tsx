@@ -37,9 +37,14 @@ function InsetTable({ className, columnDividers, ...props }: Omit<TableProps, 'v
     <div
       data-slot="table-container"
       data-column-dividers={columnDividers || undefined}
-      className={cn('group/table w-full rounded-xl p-1', raisedSurfaceStyle, className)}
+      // No taller than its parent: past that, the rows scroll under the sticky header, like a `DataList`.
+      className={cn(
+        'group/table flex max-h-full min-h-0 w-full flex-col rounded-xl p-1',
+        raisedSurfaceStyle,
+        className,
+      )}
     >
-      <div data-slot="table-scroll" className="overflow-x-auto rounded-lg">
+      <div data-slot="table-scroll" className="min-h-0 overflow-auto rounded-lg">
         <div className="group-data-column-dividers/table:-ml-px">
           <table
             data-slot="table"
@@ -92,6 +97,8 @@ function TableHeader({ className, placement = 'above', ...props }: TableHeaderPr
       data-placement={headerPlacement}
       className={cn(
         variant === 'default' && '[&>tr]:h-table-header [&>tr]:border-b [&>tr]:border-border [&>tr]:bg-card',
+        // Opaque, so the rows scrolling under it don't show through.
+        variant === 'inset' && 'sticky top-0 z-10 [&>tr>th]:bg-card',
         inside && insideHeaderStyles,
         className,
       )}

@@ -456,6 +456,31 @@ function CreditSearch({ search, onSearch }: CreditSearchProps) {
   );
 }
 
+export const InsetFillsItsParent: Story = {
+  parameters: {
+    layout: 'padded',
+    docs: {
+      description: {
+        story:
+          'A table no taller than its parent: past that, its rows scroll under the sticky header, so the column names stay in view.',
+      },
+    },
+  },
+  render: () => (
+    <div className="flex h-96 max-w-5xl flex-col gap-3">
+      <CreditHistoryTitle id="credit-history-fill" />
+      <Table variant="inset" aria-labelledby="credit-history-fill">
+        <CreditHeader />
+        <Table.Body>
+          <CreditRows
+            credits={[...CREDITS, ...CREDITS].map((credit, index) => ({ ...credit, id: `${credit.id}-${index}` }))}
+          />
+        </Table.Body>
+      </Table>
+    </div>
+  ),
+};
+
 export const InsetSearchAndFilter: Story = {
   parameters: {
     layout: 'padded',

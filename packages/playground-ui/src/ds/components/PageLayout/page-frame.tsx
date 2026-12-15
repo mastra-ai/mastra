@@ -12,9 +12,13 @@ export interface PageFrameProps {
   body?: 'scroll' | 'fixed';
 }
 
-// `page-fill` (components.css): the body's last item fills the rest of the page. With a header above it, it grows
-// into the space left; either way it ends on the 16px gutter instead of the 32px end space.
-const scrollBodyWithHeader = 'flex h-full min-h-min flex-col page-fill:*:last:grow page-fill:*:last:basis-0';
+// `page-fill` (components.css): the body's last item ends on the 16px gutter instead of the 32px end space. A list
+// (`max-h-full`) shrinks to the space the items above it leave and stays as short as its rows; anything else, a
+// wrapper around a list included, grows into that space.
+const scrollBody = [
+  'flex h-full min-h-min flex-col page-fill:*:last:min-h-0',
+  'page-fill:*:last:not-[.max-h-full]:grow page-fill:*:last:not-[.max-h-full]:basis-0',
+];
 
 // A page's `BrandLoader` centers on the whole frame, header included: where the route's loader sat before the frame
 // mounted. The scroll area around it steps aside as the containing block.
@@ -57,12 +61,7 @@ export function PageFrame({
               fixed
                 ? // Locked to the viewport height, so the panels inside scroll on their own instead of the page.
                   cn('grid size-full min-h-0 grid-cols-1', header ? 'grid-rows-[auto_minmax(0,1fr)]' : 'grid-rows-1')
-                : cn(
-                    'mx-auto w-full max-w-(--breakpoint-2xl) pb-8',
-                    header ? scrollBodyWithHeader : 'h-full min-h-min',
-                    'page-fill:pb-0',
-                    pageLoader,
-                  )
+                : cn('mx-auto w-full max-w-(--breakpoint-2xl) pb-8', scrollBody, 'page-fill:pb-0', pageLoader)
             }
           >
             {header && (

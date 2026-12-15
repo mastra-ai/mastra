@@ -366,7 +366,7 @@ function DataListBase({
       // compact and long ones shrink the viewport and scroll. `self-start` stops
       // a grid/flex parent from stretching the root to the full row height.
       className={cn(
-        'flex max-h-full w-full flex-col self-start rounded-xl p-1',
+        'flex max-h-full min-h-0 w-full flex-col self-start rounded-xl p-1',
         dataListVariantClasses[variant],
         variant === 'default' && dataListWellStyles,
         dataListScrollbarStyles,
