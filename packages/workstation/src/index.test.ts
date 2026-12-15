@@ -16,7 +16,9 @@ afterEach(async () => {
 async function openAgent(name: string) {
   server = await startTestPlatform();
   const app = track(renderApp({ platform: server.platform, resourceId }));
-  // Opens straight into the first project, with every project in the rail.
+  // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Ask in plain language'));
+  app.stdin.write('\x01');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Support'));
   app.stdin.write(name);
   await vi.waitFor(() => expect(app.lastFrame()).toContain('1 of 2'));

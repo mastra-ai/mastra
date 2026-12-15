@@ -6,7 +6,7 @@ export const domains = [
   { id: 'memory', label: 'Memory' },
   { id: 'connections', label: 'Connect' },
   { id: 'development', label: 'Datasets' },
-  { id: 'assistant', label: 'Assistant' },
+  { id: 'assistant', label: 'Workstation' },
 ] as const;
 
 export type DomainId = (typeof domains)[number]['id'];
@@ -36,7 +36,7 @@ export interface RailEntry {
 }
 
 export const railEntries: readonly RailEntry[] = [
-  { domain: 'assistant', label: 'Assistant' },
+  { domain: 'assistant', label: 'Workstation' },
   { domain: 'agents', label: 'Agents' },
   { domain: 'traces', label: 'Traces', group: 'Observability' },
   { domain: 'development', label: 'Datasets', group: 'Evaluation' },

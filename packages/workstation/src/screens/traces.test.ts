@@ -66,8 +66,9 @@ async function jump(app: App, query: string, expected: string | RegExp) {
 async function openProject(options: Parameters<typeof startTestPlatform>[0] = {}) {
   server = await startTestPlatform(options);
   const app = track(renderApp({ platform: server.platform, resourceId }));
-  // Opens straight into the first project, with every project in the rail.
-  await press(app, '', 'Managed agents');
+  // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
+  await press(app, '', 'Ask in plain language');
+  await press(app, '\x01', 'Managed agents');
   await vi.waitFor(() => expect(frame(app)).toContain('Support'));
   return app;
 }

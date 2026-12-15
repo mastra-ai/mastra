@@ -29,7 +29,7 @@ async function press(app: TestApp, input: string, expected: string | RegExp) {
   await see(app, () => expect(frame(app)).toMatch(expected));
 }
 
-/** Opens the Assistant section: Escape to the rail (cursor on Agents), up to Assistant, Enter. */
+/** The Workstation section is the default view, so the app opens on it. */
 async function openAssistant(options: { gateway?: boolean } = {}) {
   server = await startTestPlatform();
   const app = renderApp(
@@ -41,10 +41,7 @@ async function openAssistant(options: { gateway?: boolean } = {}) {
     { columns: 120, rows: 40 },
   );
   apps.push(app);
-  await press(app, '', 'Managed agents');
-  await press(app, keys.escape, '↑↓ move');
-  app.stdin.write(keys.up);
-  await press(app, '\r', 'Ask in plain language');
+  await press(app, '', 'Ask in plain language');
   return { app, server };
 }
 
@@ -57,6 +54,10 @@ async function ask(app: TestApp, prompt: string, expected: string | RegExp) {
 describe('Assistant', () => {
   it('answers a question by calling a read tool through the scripted Gateway', async () => {
     const { app, server } = await openAssistant();
+
+    // The Workstation section is the default view, under its Platform-style name.
+    expect(frame(app)).toContain('▸ Workstation');
+    expect(frame(app)).not.toContain('Assistant');
 
     await ask(app, 'Which agents does this project have?', 'This project has 2 agents: Support and Publisher.');
     // The read ran as a tool, visible as its pill, and inference carried the Gateway key.

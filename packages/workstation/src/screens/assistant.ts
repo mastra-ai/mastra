@@ -275,7 +275,7 @@ export class Assistant extends Screen {
           : (['success', 'Ready'] as const);
     const hint = (offset ? `${offset} lines below · ` : '') + 'PgUp/PgDn · every change asks first';
     const top = statusLine(
-      [theme.bold(theme.fg('accent', 'Assistant')), theme.fg(status[0] as 'accent', `● ${status[1]}`)],
+      [theme.bold(theme.fg('accent', 'Workstation')), theme.fg(status[0] as 'accent', `● ${status[1]}`)],
       theme.fg('muted', hint),
       inner,
     );

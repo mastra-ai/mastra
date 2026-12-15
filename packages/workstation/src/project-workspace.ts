@@ -8,7 +8,7 @@ import { currentEntryIndex, rail, railWidth } from './components/rail.js';
 import type { ProjectList, RailTarget } from './components/rail.js';
 import { Screen } from './components/screen.js';
 import type { Env, View } from './components/screen.js';
-import { block, columns, fitLine, paint } from './components/style.js';
+import { block, columns, fitLine, paint, rule } from './components/style.js';
 import type { TerminalMouseEvent } from './mastracode/sgr.js';
 import { domains, railEntries, scopeLabel, scopeNote } from './navigation.js';
 import type { DomainId, InfrastructureCategory, MemoryLink, TraceLink, WorkspaceScope } from './navigation.js';
@@ -55,7 +55,7 @@ export interface ProjectWorkspaceHandlers {
 export class ProjectWorkspace extends Screen {
   /** Shown in the footer while a guarded action waits for confirmation. */
   notice?: string;
-  #domain: DomainId = 'agents';
+  #domain: DomainId = 'assistant';
   #focus: Focus = 'content';
   #railPart: 'projects' | 'sections' = 'sections';
   #projectCursor = 0;
@@ -98,6 +98,8 @@ export class ProjectWorkspace extends Screen {
   ) {
     super(env);
     this.#agents = this.#agentsView();
+    // The Workstation section is the default view, so it exists before the first render.
+    this.#assistant = new Assistant(this.env, this.project, this.assistantGateway);
     this.changed();
   }
 
@@ -521,7 +523,8 @@ export class ProjectWorkspace extends Screen {
           }).slice(1);
       content = [
         ...block(sectionTitle(theme, inner, domain.label, scopeNote(this.#domain, this.#scope)), 2),
-        '',
+        // A rule closes the page header, the way the Platform separates a page title from its content.
+        rule(inner, theme.borderMuted),
         ...section,
       ];
     }

@@ -16,7 +16,9 @@ async function openSupport() {
   server = await startTestPlatform();
   const app = renderApp({ platform: server.platform, resourceId });
   apps.push(app);
-  // Opens straight into the first project, with every project in the rail.
+  // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Ask in plain language'));
+  app.stdin.write('\x01');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Support'));
   app.stdin.write('Support');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('1 of 2'));

@@ -45,8 +45,9 @@ async function openProject(options: { hold?: string } = {}) {
   server = await startTestPlatform();
   const resume = options.hold ? server.holdEnvironments(options.hold) : undefined;
   const app = track(renderApp({ platform: server.platform, resourceId }));
-  // Opens straight into the first project, with every project in the rail.
-  await press(app, '', 'Managed agents');
+  // Opens on the Workstation section of the first project; Ctrl+A moves to Agents.
+  await press(app, '', 'Ask in plain language');
+  await press(app, '\x01', 'Managed agents');
   await vi.waitFor(() => expect(frame(app)).toContain('Support'));
   return { app, resume };
 }
@@ -174,7 +175,8 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).not.toContain('Threads');
     expect(frame(app)).toContain('Support');
     // The list is kept between agents but opens afresh: the earlier filter is gone.
-    expect(frame(app)).toContain('Filter, or /help');
+    expect(frame(app)).toContain('type to filter');
+    expect(frame(app)).not.toContain('of 2');
   });
 
   it('cycles chat → threads → rail with Tab and backtracks with Escape in order', async () => {
@@ -211,7 +213,7 @@ describe('Project workspace navigation', () => {
     await press(app, keys.escape, 'Managed agents');
     await press(app, keys.ctrlP, 'Enter switch project');
     app.stdin.write(keys.down);
-    await press(app, '\r', 'Managed agents are not set up (none)');
+    await press(app, '\r', '▸ Second project');
     expect(frame(app)).toContain('▸ Second project');
     await press(app, keys.ctrlK, 'Environment: preview-two');
     resume!();
@@ -252,7 +254,7 @@ describe('Project workspace navigation', () => {
 
     // A click on another project in the rail switches to it.
     click(app, rowOf(app, 'Second project', true), 4);
-    await vi.waitFor(() => expect(frame(app)).toContain('Managed agents are not set up (none)'));
+    await vi.waitFor(() => expect(frame(app)).toContain('▸ Second project'));
   });
 
   it('lists every project in the rail and finds each project as it was left', async () => {
@@ -270,7 +272,7 @@ describe('Project workspace navigation', () => {
 
     await press(app, keys.ctrlP, 'Enter switch project');
     app.stdin.write(keys.down);
-    await press(app, '\r', 'Managed agents are not set up (none)');
+    await press(app, '\r', '▸ Second project');
     expect(frame(app)).toContain('▸ Second project');
     expect(frame(app)).not.toContain('keep me');
     // The other project's unsent draft still counts when quitting, and says where it is.
@@ -302,7 +304,7 @@ describe('Project workspace navigation', () => {
     await vi.waitFor(() => expect(server!.environmentReads(projectId)).toBe(1));
     await press(app, keys.ctrlP, 'Enter switch project');
     app.stdin.write(keys.down);
-    await press(app, '\r', 'Managed agents are not set up (none)');
+    await press(app, '\r', '▸ Second project');
     await vi.waitFor(() => expect(server!.environmentReads(secondProjectId)).toBe(1));
 
     app.stdin.write('\x12');
@@ -320,8 +322,7 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).not.toContain('No projects');
 
     server.failProjects(undefined);
-    await press(app, '\x12', 'Managed agents');
-    expect(frame(app)).toContain('Second project');
+    await press(app, '\x12', 'Second project');
     server.failProjects(403);
     app.stdin.write('\x12');
     // The rail marks the list as refused but keeps both projects and the open one.

@@ -1,4 +1,4 @@
-import { composer, stateView } from './components/chrome.js';
+import { stateView } from './components/chrome.js';
 import type { ViewState } from './components/chrome.js';
 import { isKey } from './components/keys.js';
 import { block, fitLine, paint } from './components/style.js';
@@ -33,7 +33,6 @@ export class Picker {
     this.notice = notice;
     this.#handlers = handlers;
     this.#field = new TextField({
-      placeholder: 'Filter, or /help',
       onChange: () => (this.#cursor = 0),
       onSubmit: value => {
         if (value.startsWith('/')) {
@@ -96,7 +95,7 @@ export class Picker {
   render(theme: Theme, width: number, height: number, active: boolean): string[] {
     const matches = this.#matches();
     const selected = this.#selected();
-    const listHeight = Math.max(1, height - 7);
+    const listHeight = Math.max(1, height - 5);
     const visibleCount = Math.max(1, listHeight);
     const start = Math.max(0, selected - visibleCount + 1);
     const body: string[] = [];
@@ -121,6 +120,16 @@ export class Picker {
       });
     if (this.items.length > 0 && matches.length === 0)
       body.push(paint(fitLine(`No matches for “${safeText(this.#field.value)}”.`, width), { color: theme.muted }));
+    // The line only exists while something is typed; there is no standing input chrome.
+    const filter = this.#field.value
+      ? ` ${paint('› ', { color: active ? theme.accent : theme.muted })}${fitLine(
+          this.#field.render(width - 14, active, theme) +
+            (this.#field.value.startsWith('/')
+              ? ''
+              : paint(`  ${matches.length} of ${this.items.length}`, { color: theme.muted })),
+          width - 4,
+        )}`
+      : '';
     return [
       paint(fitLine(this.items.length ? `${this.title} · ${this.items.length}` : this.title, width), {
         color: theme.text,
@@ -129,16 +138,8 @@ export class Picker {
       paint(fitLine(safeText(this.notice), width), { color: theme.muted }),
       '',
       ...block(body, listHeight),
-      ...composer(theme, width, active, this.#field.render(width - 4, active, theme)),
-      paint(
-        fitLine(
-          `↑↓ select · Enter open${this.#field.value ? ` · ${matches.length} of ${this.items.length}` : ''}`,
-          width,
-        ),
-        {
-          color: theme.muted,
-        },
-      ),
+      filter,
+      paint(fitLine('↑↓ select · Enter open · type to filter', width), { color: theme.muted }),
     ];
   }
 }
