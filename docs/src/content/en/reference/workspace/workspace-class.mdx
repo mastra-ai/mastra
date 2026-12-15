@@ -273,7 +273,7 @@ import { Workspace, WORKSPACE_TOOLS } from '@mastra/core/workspace'
 const workspace = new Workspace({
   id: 'my-workspace',
   tools: {
-    enabled: ({ requestContext }) => requestContext.get('workspace-tools') === true,
+    enabled: ({ requestContext }) => requestContext['workspace-tools'] === true,
     [WORKSPACE_TOOLS.FILESYSTEM.WRITE_FILE]: {
       requireApproval: ({ args }) => (args.path as string).startsWith('/protected'),
       requireReadBeforeWrite: true,
