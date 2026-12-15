@@ -28,8 +28,24 @@ async function main() {
 
   const { formatCliUsage, isHelpRequest } = await import('./help.js');
   if (isHelpRequest(process.argv)) {
-    process.stdout.write(formatCliUsage());
-    return;
+    const { takeInitialPrompt, takePackFlag } = await import('./initial-prompt.js');
+    const packFlag = takePackFlag(process.argv);
+    if (packFlag.error) {
+      process.stderr.write(`${packFlag.error}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    const initialPrompt = takeInitialPrompt(packFlag.argv, process.env);
+    if (initialPrompt.error) {
+      process.stderr.write(`${initialPrompt.error}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    // A prompt flag consumes the next argument even when it is `--help`.
+    if (!initialPrompt.flag || isHelpRequest(initialPrompt.argv)) {
+      process.stdout.write(formatCliUsage());
+      return;
+    }
   }
 
   const { runTui } = await import('./run-tui.js');
@@ -37,6 +53,8 @@ async function main() {
 }
 
 main().catch(error => {
-  console.error(error);
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`Fatal error: ${message}`);
+  if (error instanceof Error && error.stack) console.error(error.stack);
   process.exitCode = 1;
 });
