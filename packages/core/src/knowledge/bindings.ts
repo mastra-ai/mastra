@@ -31,6 +31,8 @@ export interface BindKnowledgeAction {
   action?: string;
   replaceBindingId?: string;
   writeTargetId?: string;
+  acceptsDelegation?: boolean;
+  delegate?: KnowledgeActionBinding['delegate'];
   minimumRole: KnowledgeRole;
   config?: Record<string, unknown>;
 }
@@ -139,7 +141,24 @@ export class KnowledgeActions {
         targetParent: target.parentId,
       };
     }
+    if (input.acceptsDelegation && execution) throw new TypeError('A delegate cannot have an independent write grant.');
+    if (input.delegate !== undefined) {
+      const recipient = bindings.find(b => b.id === input.delegate?.bindingId);
+      if (
+        !execution ||
+        !recipient?.acceptsDelegation ||
+        recipient.id === previous?.id ||
+        recipient.pageId !== pageId ||
+        recipient.execution ||
+        recipient.delegate ||
+        !Number.isSafeInteger(input.delegate.expiresAt) ||
+        input.delegate.expiresAt <= Date.now()
+      )
+        throw new TypeError('Expected an eligible delegate and future expiry.');
+    }
     const binding = {
+      ...(input.acceptsDelegation === true && { acceptsDelegation: true }),
+      ...(input.delegate && { delegate: { bindingId: input.delegate.bindingId, expiresAt: input.delegate.expiresAt } }),
       ...(execution && { execution }),
       id: randomUUID(),
       pageId,

@@ -5,6 +5,7 @@ import { KnowledgeConflictError } from '../storage/domains/knowledge';
 import { isJsonValue } from '../storage/domains/knowledge/json';
 import type { KnowledgeActions } from './bindings';
 import { knowledgeRoleAtLeast } from './declarations';
+import { boundedDelegation } from './delegation';
 import { executionScope } from './execution-scope';
 import { KnowledgeNotFoundError } from './run';
 import type { KnowledgeRun, KnowledgeRunContext } from './run';
@@ -18,6 +19,7 @@ export interface KnowledgeCallInput {
 }
 
 export interface KnowledgeActionContext {
+  delegate?: (args: Record<string, unknown>) => Promise<void>;
   args: unknown;
   reason: string;
   pageId: string;
@@ -87,8 +89,7 @@ export async function dispatchKnowledgeAction(
       const scoped =
         binding.execution &&
         executionScope(initial.run, binding, binding.execution, page, invocationId, signal, schemas);
-      const output = await action.execute({
-        ...(scoped && { submission: scoped.submission }),
+      const actionContext: KnowledgeActionContext = {
         args: parsed.value,
         reason: input.reason.trim(),
         pageId: page.id,
@@ -109,8 +110,17 @@ export async function dispatchKnowledgeAction(
             return value;
           },
         },
+      };
+      const nested =
+        binding.delegate && scoped
+          ? boundedDelegation(binding.delegate, registry, page, actionContext, scoped.submission, current)
+          : undefined;
+      const output = await action.execute({
+        ...actionContext,
+        ...(nested ? { delegate: nested.invoke } : scoped ? { submission: scoped.submission } : {}),
       });
       scoped?.seal();
+      nested?.check();
       const result = await toStandardSchema(action.outputSchema)['~standard'].validate(output);
       if (result.issues || isJsonValue(result.value, 32) !== true) return refuse('invalid_output');
       for (const { ref, value } of inputs) {
@@ -124,7 +134,7 @@ export async function dispatchKnowledgeAction(
       }
       if (!(await current())) return refuse('conflict');
       if (scoped) {
-        await scoped.commit(current);
+        await scoped.commit(current, nested);
         if (!(await current())) return refuse('conflict');
       }
       return { status: 'success' as const, invocationId, result: result.value };

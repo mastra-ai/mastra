@@ -4,11 +4,24 @@ import { InMemoryStore } from '../../storage/mock';
 import type { KnowledgeActionContext } from '../index';
 import { Knowledge, KnowledgeImporter } from '../index';
 
-async function setup() {
+async function setup(afterStage?: () => Promise<void>, repeat = false) {
   const scope = 'org:test';
   let captured: KnowledgeActionContext['submission'];
   class Source extends KnowledgeImporter({ id: 'cases', label: 'Cases' }) {
     actions = {
+      forward: {
+        description: 'Forward',
+        revision: '1',
+        timeoutMs: 3000,
+        inputSchema: z.object({ target: z.string(), version: z.number() }),
+        outputSchema: z.string(),
+        execute: async ({ args, delegate }: KnowledgeActionContext) => {
+          const input = z.object({ target: z.string(), version: z.number() }).parse(args);
+          await delegate!(input);
+          if (repeat) await delegate!(input);
+          return 'accepted';
+        },
+      },
       submit: {
         description: 'Submit',
         revision: '1',
@@ -19,7 +32,8 @@ async function setup() {
           captured = submission;
           const { target, version } = z.object({ target: z.string(), version: z.number() }).parse(args);
           submission?.stage(target, version, 'submitted');
-          return 'ok';
+          await afterStage?.();
+          return 'private reply';
         },
       },
     };
@@ -84,6 +98,33 @@ async function setup() {
     );
   }
   return {
+    async issue(expiresAt = Date.now() + 60000, minimumRole: 'viewer' | 'owner' = 'viewer') {
+      const recipient = await kb.bindAction({
+        pageId: source.id,
+        expectedVersion: 1,
+        action: 'child',
+        acceptsDelegation: true,
+        instanceId: 'local',
+        definition: 'cases/submit',
+        revision: '1',
+        minimumRole,
+      });
+      const input = {
+        pageId: source.id,
+        instanceId: 'local',
+        definition: 'cases/forward',
+        revision: '1',
+        minimumRole: 'viewer' as const,
+      };
+      const issuer = await kb.bindAction({
+        ...input,
+        expectedVersion: recipient.version,
+        writeTargetId: target.id,
+        delegate: { bindingId: recipient.actionBindings![0]!.id, expiresAt },
+      });
+      return () =>
+        kb.bindAction({ ...input, expectedVersion: issuer.version, replaceBindingId: issuer.actionBindings![1]!.id });
+    },
     fixture,
     bind,
     call,
@@ -103,7 +144,7 @@ it('accepts one scoped proposal, records both identities and expires the capabil
   f.fixture();
   const page = await f.bind();
   const binding = page.actionBindings![0]!;
-  expect(await f.call()).toMatchObject({ status: 'success', result: 'ok' });
+  expect(await f.call()).toMatchObject({ status: 'success', result: 'private reply' });
   expect(await f.read(f.target.id)).toMatchObject({ body: 'submitted', version: 2 });
   const audit = [...f.ledger].find(([key]) => key.startsWith('execution:'))!;
   expect(JSON.parse(audit[1])).toMatchObject({
@@ -122,3 +163,35 @@ it('rejects forged authority, stale versions and other targets', async () => {
     expect(await f.call(extra)).toMatchObject({ status: 'refused' });
   for (const page of [f.target, f.review]) expect(await f.read(page.id)).toEqual(page);
 });
+it('delegates one edit but does not forward the private child response', async () => {
+  const f = await setup();
+  f.fixture();
+  await f.issue();
+  expect(await f.call()).toMatchObject({ status: 'success', result: 'accepted' });
+  expect(await f.read(f.target.id)).toMatchObject({ version: 2, body: 'submitted' });
+});
+it.each(['role', 'scope', 'cost', 'expiry', 'revocation'])(
+  'refuses nested %s violations without committing a proposal',
+  async mode => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      let revoke: () => Promise<unknown>;
+      const f = await setup(async () => {
+        if (mode === 'revocation') await revoke();
+        if (mode === 'expiry') clock.mockReturnValue(now + 1000);
+      }, mode === 'cost');
+      f.fixture();
+      revoke = await f.issue(now + 1000, mode === 'role' ? 'owner' : 'viewer');
+      expect(await f.call(mode === 'scope' ? { target: f.review.id } : {})).toMatchObject({
+        status: 'refused',
+        code: 'conflict',
+      });
+      expect(await f.read(f.target.id)).toEqual(f.target);
+      expect(await f.read(f.review.id)).toEqual(f.review);
+      expect([...f.ledger.keys()].some(k => k.startsWith('execution:'))).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);

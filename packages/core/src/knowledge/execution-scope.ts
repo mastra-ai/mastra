@@ -17,7 +17,7 @@ export function executionScope(
 ) {
   let sealed = false;
   let pending: { version: number; body: string } | undefined;
-  const executor = `binding:${binding.id}`;
+  const executor = `binding:${binding.delegate?.bindingId ?? binding.id}`;
   const caller = JSON.stringify(run.principals);
   return {
     submission: Object.freeze({
@@ -38,7 +38,7 @@ export function executionScope(
     seal() {
       sealed = true;
     },
-    async commit(current: () => Promise<{ page: KnowledgePage } | undefined>) {
+    async commit(current: () => Promise<{ page: KnowledgePage } | undefined>, nested?: { check(): void }) {
       const edit = pending;
       if (!edit) throw new KnowledgeConflictError('missing submission');
       await coordinateKnowledge(
@@ -55,6 +55,7 @@ export function executionScope(
           policyRevision: binding.id,
           authorize: async tx => {
             if (signal.aborted || (await current())?.page.version !== source.version) return false;
+            nested?.check();
             const live = await KnowledgeRun.start(run.runtime, tx, undefined, { principals: run.principals });
             const origin = await tx.getPage({ id: source.id, read: live.directRead });
             const target = await tx.getPage({ id: grant.targetId, read: live.directRead });
@@ -64,6 +65,11 @@ export function executionScope(
               origin.scopeId === grant.scopeId &&
               origin.parentId === grant.sourceParent &&
               !!origin.actionBindings?.some(b => b.id === binding.id) &&
+              (!binding.delegate ||
+                (!!nested &&
+                  origin.actionBindings.some(
+                    b => b.id === binding.delegate?.bindingId && b.acceptsDelegation && b.pageId === origin.id,
+                  ))) &&
               !!target &&
               target.scopeId === grant.scopeId &&
               target.parentId === grant.targetParent &&
@@ -98,6 +104,7 @@ export function executionScope(
             )
               throw new KnowledgeConflictError('audit');
             signal.throwIfAborted();
+            nested?.check();
             return updated.version;
           },
         },
