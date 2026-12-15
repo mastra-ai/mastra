@@ -308,6 +308,81 @@ describe('workstation assistant', () => {
     expect(stored.description).toBe('Writes release notes.');
   });
 
+  it('runs coding tasks through the coding host, asking before it starts or stops one', async () => {
+    const started: unknown[] = [];
+    let stopped = 0;
+    const host = {
+      describe: () => 'sandbox sb-1',
+      start: async (task: unknown) => {
+        started.push(task);
+        return { runId: 'run-1', sandboxId: 'sb-1' };
+      },
+      list: async () => ({ runs: [{ runId: 'run-1', status: 'running', credential: GATEWAY_KEY }] }),
+      stop: async () => {
+        stopped++;
+        return { stopped: 'run-1' };
+      },
+    };
+    const asked: WorkstationAssistantAction[] = [];
+    const answers = [false, true, true];
+    const who = project().getAssistant({
+      confirm: action => {
+        asked.push(action);
+        return Promise.resolve(answers.shift() ?? false);
+      },
+      gatewayUrl: gateway.url,
+      gatewayApiKey: GATEWAY_KEY,
+      coding: host,
+    });
+    const script = (call: { name: string; arguments: Record<string, unknown> }) =>
+      gateway.setScript(messages => (messages.at(-1)?.role === 'tool' ? { text: 'Done.' } : { toolCall: call }));
+    const task = { task: 'Fix the failing sum test', repoUrl: 'https://github.com/acme/app' };
+
+    // Declined: nothing starts, and the model hears it was declined.
+    script({ name: 'start_coding_task', arguments: task });
+    await run(who, 'Fix the sum test in acme/app');
+    expect(started).toHaveLength(0);
+    expect(asked[0]).toMatchObject({ tool: 'start_coding_task', details: { ...task, autonomous: false } });
+    expect(asked[0]!.summary).toBe(
+      'Run Mastra Code in sandbox sb-1 on https://github.com/acme/app, asking before each edit and command',
+    );
+    expect(JSON.stringify(gateway.calls.at(-1)!.messages)).toContain('declined');
+
+    // Approved: the host starts it, and its result reaches the model redacted.
+    script({ name: 'start_coding_task', arguments: { ...task, autonomous: true } });
+    await run(who, 'Fix it, no need to ask');
+    expect(started).toEqual([{ ...task, autonomous: true }]);
+    expect(asked[1]!.summary).toContain('approving every tool itself (inside the sandbox only)');
+    expect(JSON.stringify(gateway.calls.at(-1)!.messages)).toContain('run-1');
+
+    // Listing is a read: it doesn't ask. A credential field in what the host reports is masked.
+    script({ name: 'list_coding_runs', arguments: {} });
+    await run(who, 'How did it go?');
+    expect(asked).toHaveLength(2);
+    script({ name: 'stop_coding_task', arguments: {} });
+    await run(who, 'Stop it');
+    expect(asked[2]).toMatchObject({ tool: 'stop_coding_task', summary: 'Stop the coding run in sandbox sb-1' });
+    expect(stopped).toBe(1);
+    for (const call of gateway.calls) {
+      expect(call.toolNames).toEqual(
+        expect.arrayContaining(['start_coding_task', 'list_coding_runs', 'stop_coding_task']),
+      );
+      const wire = JSON.stringify(call.messages);
+      expect(wire).toContain('You are Operator');
+      // The key only travels as the bearer; no tool result carries it.
+      expect(wire.split(GATEWAY_KEY)).toHaveLength(1);
+    }
+  });
+
+  it('offers no coding tools without a coding host', async () => {
+    gateway.setScript(() => ({ text: 'Hi.' }));
+    await run(
+      assistant(() => Promise.resolve(true)),
+      'Hello',
+    );
+    expect(gateway.calls[0]!.toolNames).not.toContain('start_coding_task');
+  });
+
   it('needs a Gateway API key and says how to get one', () => {
     const saved = process.env.MASTRA_GATEWAY_API_KEY;
     delete process.env.MASTRA_GATEWAY_API_KEY;

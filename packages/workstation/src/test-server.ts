@@ -470,9 +470,32 @@ export async function startTestPlatform({
       const results = JSON.stringify(turnTools);
       turn = results.includes('declined')
         ? { text: 'Understood — I left it unchanged.' }
-        : results.includes('saved')
-          ? { text: 'Done — I updated the Support agent description.' }
-          : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
+        : results.includes('\\"started\\":true')
+          ? { text: 'Mastra Code is working on it in the coding sandbox.' }
+          : results.includes('\\"started\\":false')
+            ? { text: 'The coding run did not start; see the reason above.' }
+            : results.includes('\\"runs\\"')
+              ? { text: `Coding runs: ${/\\"reported\\":\\"([^"\\\\]*)/.exec(results)?.[1] ?? 'none'}` }
+              : results.includes('\\"stopped\\"')
+                ? { text: 'The coding run is stopped.' }
+                : results.includes('saved')
+                  ? { text: 'Done — I updated the Support agent description.' }
+                  : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
+    } else if (/^code:/i.test(asked)) {
+      // Operator hands coding to Mastra Code: `code: <task> [repo <url>] [autonomously]`.
+      const repoUrl = /\brepo (\S+)/.exec(asked)?.[1];
+      turn = {
+        tool: 'start_coding_task',
+        args: {
+          task: asked.replace(/^code:\s*/i, '').replace(/\s*\brepo \S+/, ''),
+          ...(repoUrl ? { repoUrl } : {}),
+          autonomous: /autonomously/i.test(asked),
+        },
+      };
+    } else if (/how did the coding run go/i.test(asked)) {
+      turn = { tool: 'list_coding_runs', args: {} };
+    } else if (/stop the coding run/i.test(asked)) {
+      turn = { tool: 'stop_coding_task', args: {} };
     } else if (/description/i.test(asked)) {
       const description = /[“"]([^”"]+)[”"]/.exec(asked)?.[1] ?? 'Updated by the assistant.';
       turn = { tool: 'update_agent_config', args: { agentId: 'support', changes: { description } } };

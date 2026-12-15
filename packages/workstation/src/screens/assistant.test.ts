@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, resourceId, startTestPlatform } from '../test-server.js';
@@ -16,26 +17,30 @@ afterEach(async () => {
 
 const frame = (app: TestApp) => stripVTControlCharacters(app.lastFrame() ?? '');
 
-async function see(app: TestApp, check: () => void) {
+async function see(app: TestApp, check: () => void, timeout?: number) {
   try {
-    await vi.waitFor(check);
+    await vi.waitFor(check, timeout ? { timeout } : undefined);
   } catch (error) {
     throw new Error(`${(error as Error).message}\n\nLast frame:\n${frame(app)}`);
   }
 }
 
-async function press(app: TestApp, input: string, expected: string | RegExp) {
+async function press(app: TestApp, input: string, expected: string | RegExp, timeout?: number) {
   app.stdin.write(input);
-  await see(app, () => expect(frame(app)).toMatch(expected));
+  await see(app, () => expect(frame(app)).toMatch(expected), timeout);
 }
+
+/** Coding steps run real processes in a fixture sandbox: install, clone, run. */
+const SANDBOX_STEP_MS = 20_000;
 
 /** The Workstation section is the default view, so the app opens on it. */
 async function openAssistant(options: { gateway?: 'full' | 'url-only'; keyStore?: AssistantKeyStore } = {}) {
   server = await startTestPlatform();
+  const coding = { pollMs: 50 };
   const gateway =
     options.gateway === 'url-only'
-      ? { gatewayUrl: server.assistantGateway.gatewayUrl, keyStore: options.keyStore }
-      : { ...server.assistantGateway, keyStore: options.keyStore };
+      ? { gatewayUrl: server.assistantGateway.gatewayUrl, keyStore: options.keyStore, coding }
+      : { ...server.assistantGateway, keyStore: options.keyStore, coding };
   const app = renderApp({ platform: server.platform, resourceId, assistant: gateway }, { columns: 120, rows: 40 });
   apps.push(app);
   await press(app, '', 'Ask in plain language');
@@ -169,6 +174,130 @@ describe('Assistant', () => {
       expect(server.gatewayKeys.created).toHaveLength(0);
       expect(server.gatewayCalls).toHaveLength(0);
     }));
+
+  describe('coding tasks', { timeout: 60_000 }, () => {
+    async function openWithRepo(scenario: string) {
+      const opened = await openAssistant();
+      opened.server.sandboxes.state.scenario = scenario;
+      opened.server.sandboxes.createRepo('demo', { 'src/sum.ts': 'export const sum = (a, b) => a - b;\n' });
+      const repo = `${process.env.MASTRA_WORKSPACE_PROXY_URL}/git/demo`;
+      return { ...opened, repo };
+    }
+
+    it('asks before starting, then answers the edit Mastra Code asks for in the same thread', async () => {
+      const { app, server, repo } = await openWithRepo('approval');
+
+      await ask(app, `code: write the fix repo ${repo}`, 'Allow?');
+      expect(frame(app)).toContain('start_coding_task');
+      expect(frame(app)).toContain('asking before each edit and');
+      // Nothing exists in the Platform until it's approved.
+      expect(server.sandboxes.ids()).toHaveLength(0);
+
+      // Approved: the sandbox comes up, the repo is cloned, and the run's own approval arrives.
+      await press(app, 'y', 'Mastra Code wants to run write_file in the coding sandbox', SANDBOX_STEP_MS);
+      expect(frame(app)).toContain('Mastra Code is working on it in the coding sandbox.');
+      expect(frame(app)).toContain('● Approval required');
+      expect(frame(app)).toMatch(/Mastra Code · run \w{8} · asks before each edit and command/);
+      const [sandboxId] = server.sandboxes.ids();
+      const fix = `${server.sandboxes.home(sandboxId!)}/workspace/demo/fix.txt`;
+      expect(existsSync(fix)).toBe(false);
+
+      await press(app, 'y', /Run \w{8} finished\./, SANDBOX_STEP_MS);
+      expect(readFileSync(fix, 'utf8')).toBe('fixed\n');
+      expect(frame(app)).toContain('Wrote the fix.');
+      expect(frame(app)).toContain('● Ready');
+
+      // Operator reports the run from what it recorded.
+      await ask(app, 'How did the coding run go?', 'Coding runs: Wrote the fix.');
+    });
+
+    it('declining the run’s edit leaves the repository untouched', async () => {
+      const { app, server, repo } = await openWithRepo('approval');
+
+      await ask(app, `code: write the fix repo ${repo}`, 'Allow?');
+      await press(app, 'y', 'Mastra Code wants to run write_file', SANDBOX_STEP_MS);
+      await press(app, 'n', /Run \w{8} finished\./, SANDBOX_STEP_MS);
+      expect(frame(app)).toContain('Declined');
+      expect(frame(app)).toContain('Left it alone.');
+      const [sandboxId] = server.sandboxes.ids();
+      expect(existsSync(`${server.sandboxes.home(sandboxId!)}/workspace/demo/fix.txt`)).toBe(false);
+    });
+
+    it('queues approvals: Operator’s own waits behind the coding run’s, answered oldest first', async () => {
+      const { app, server, repo } = await openWithRepo('approval');
+
+      await ask(app, `code: write the fix repo ${repo}`, 'Allow?');
+      await press(app, 'y', 'Mastra Code wants to run write_file', SANDBOX_STEP_MS);
+      // Asking Operator for a change while the run waits queues a second approval.
+      await ask(app, 'Set the Support agent description to "Queued"', '1 more waiting');
+      expect(frame(app)).toContain('Mastra Code wants to run write_file');
+
+      await press(app, 'y', 'Change description of agent "Support"');
+      expect(frame(app)).not.toContain('more waiting');
+      await press(app, 'n', 'Understood — I left it unchanged.');
+      await see(app, () => expect(frame(app)).toMatch(/Run \w{8} finished\./), SANDBOX_STEP_MS);
+      const [sandboxId] = server.sandboxes.ids();
+      expect(readFileSync(`${server.sandboxes.home(sandboxId!)}/workspace/demo/fix.txt`, 'utf8')).toBe('fixed\n');
+      expect(server.agentConfig.patches()).toHaveLength(0);
+    });
+
+    it('declining the run itself creates nothing', async () => {
+      const { app, server, repo } = await openWithRepo('happy');
+
+      await ask(app, `code: fix it repo ${repo}`, 'Allow?');
+      await press(app, 'n', 'Understood — I left it unchanged.', SANDBOX_STEP_MS);
+      expect(server.sandboxes.ids()).toHaveLength(0);
+      expect(server.sandboxes.state.creates).toHaveLength(0);
+    });
+
+    it('Esc stops a running coding task and everything it started', async () => {
+      const { app, server } = await openWithRepo('hang');
+
+      await ask(app, 'code: think forever autonomously', 'Allow?');
+      expect(frame(app)).toContain('approving every tool');
+      await press(app, 'y', '● Coding', SANDBOX_STEP_MS);
+      expect(frame(app)).toContain('Esc stops the coding run');
+      expect(frame(app)).toContain('approving its own tools, inside the sandbox');
+      const [sandboxId] = server.sandboxes.ids();
+      const pidFile = `${server.sandboxes.home(sandboxId!)}/child.pid`;
+      await see(app, () => expect(existsSync(pidFile)).toBe(true), SANDBOX_STEP_MS);
+      const child = Number(readFileSync(pidFile, 'utf8'));
+
+      await press(app, keys.escape, /Stopped run \w{8}\. Changes it finished stay in the sandbox\./, SANDBOX_STEP_MS);
+      expect(frame(app)).toContain('● Ready');
+      expect(() => process.kill(child, 0)).toThrow();
+      // Esc with nothing running goes back to the rail, as before.
+      await press(app, keys.escape, '↑↓ move');
+    });
+
+    it('never shows the Gateway key the run was given, nor sends it back to the model', async () => {
+      const { app, server } = await openWithRepo('leak');
+
+      await ask(app, 'code: print your environment autonomously', 'Allow?');
+      await press(app, 'y', /Run \w{8} finished\./, SANDBOX_STEP_MS);
+      await ask(app, 'How did the coding run go?', 'Coding runs:');
+      expect(frame(app)).toContain('key=[redacted]');
+      // The fixture runner printed the real injected key; it reaches neither the screen nor the wire.
+      const key = server.assistantGateway.gatewayApiKey;
+      expect(frame(app)).not.toContain(key);
+      for (const call of server.gatewayCalls) expect(call.wire).not.toContain(key);
+      // The runner itself did get it, through the run's environment only.
+      const launch = server.sandboxes.state.execs.find(exec => exec.env?.MASTRA_GATEWAY_API_KEY);
+      expect(launch?.env?.MASTRA_GATEWAY_API_KEY).toBe(key);
+      expect(launch?.command).not.toContain(key);
+    });
+
+    it('reports a repository it cannot reach instead of starting', async () => {
+      const { app, server } = await openWithRepo('happy');
+
+      await ask(app, `code: fix it repo ${process.env.MASTRA_WORKSPACE_PROXY_URL}/git/missing`, 'Allow?');
+      await press(app, 'y', 'The coding run did not start; see the reason above.', SANDBOX_STEP_MS);
+      expect(frame(app)).toContain('not_found');
+      // The setup notice is gone once setup is.
+      expect(frame(app)).not.toMatch(/Preparing the coding sandbox|Fetching/);
+      expect(server.sandboxes.state.execs.some(exec => exec.env?.MASTRA_GATEWAY_API_KEY)).toBe(false);
+    });
+  });
 
   it('keeps the prompt draft when switching sections and back', async () => {
     const { app } = await openAssistant();
