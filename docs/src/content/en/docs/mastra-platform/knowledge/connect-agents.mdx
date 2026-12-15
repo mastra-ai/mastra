@@ -45,7 +45,7 @@ export const supportAgent = new Agent({
 })
 ```
 
-`org:<orgId>` lets the agent read your organization's pages, and `org:<orgId>:edit` lets it edit them. `tools: true` gives the agent tools to search and read pages (`knowledge_search`, `knowledge_read`) and to write them (`knowledge_page`, `knowledge_note`).
+`org:<orgId>` lets the agent read your organization's pages, and `org:<orgId>:edit` lets it edit them. `tools: true` gives the agent the read tools (`knowledge_list`, `knowledge_search`, `knowledge_read`, `knowledge_activity`) and write tools (`knowledge_page`, `knowledge_note`, `knowledge_sequence`).
 
 For a read-only agent, leave `tools` out and give it only `org:<orgId>`. `PlatformKnowledge` gives agents the read tools by default.
 

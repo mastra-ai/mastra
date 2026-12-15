@@ -17,7 +17,7 @@ Knowledge is in alpha. Its API may change between releases.
 
 ## Turn on the tools
 
-The read tools let an agent browse, search and read pages. The write tools let it create and change pages and notes. Each tool is described in the [Knowledge tools reference](/reference/knowledge/knowledge-tools).
+The read tools let an agent browse, search and read pages. The write tools let it create and change pages, notes and sequence items. Each tool is described in the [Knowledge tools reference](/reference/knowledge/knowledge-tools).
 
 Tools are off by default. Set `tools: true` to turn on the read and write tools:
 
@@ -114,6 +114,7 @@ With the write tools, an agent can:
 
 - Create and edit pages, and move, merge or delete them.
 - Add and remove notes. A note is a short fact on a page, attributed to its author. It can link to other pages, and its [stamps](/docs/knowledge/scopes-and-access#note-visibility) decide who sees it.
+- Append, edit and remove sequence items on [sequence pages](/docs/knowledge/sequences).
 
 The agent puts each page in the scope that matches its audience. A fact for the whole team goes in the team's scope. A fact for one user goes in that user's `resource:` scope.
 
