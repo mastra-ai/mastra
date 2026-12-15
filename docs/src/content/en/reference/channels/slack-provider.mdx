@@ -142,6 +142,14 @@ await slack.configure({
       '**Experimental.** Gives the agent a `render_card` tool that posts structured cards to Slack as Block Kit. Requires the optional `@json-render/chat` package. With Mastra Connect, pass it through `providerOptions`. See [Generative UI cards](/reference/agents/channels#generative-ui-cards).',
   },
   {
+    name: 'nativeCards',
+    type: 'boolean',
+    isOptional: true,
+    defaultValue: 'true',
+    description:
+      "Posts cards that fit as Slack's native [card block](https://docs.slack.dev/reference/block-kit/blocks/card-block): a bordered card with a title, subtitle, body, and up to three buttons, like tool approval cards and cards from `render_card`. Other cards, and native cards Slack refuses, are posted as header and section blocks. Button action IDs and notification text stay the same. Set `false` to post every card as header and section blocks. An approval card saved with [`setApprovalCard`](#slack-tools) is used either way.",
+  },
+  {
     name: 'waitUntil',
     type: 'WaitUntilFn',
     isOptional: true,
@@ -447,6 +455,27 @@ const agent = new Agent({
   tools: { ...(await createChannelTools(limits)), ...createSlackTools(limits) },
 })
 ```
+
+### Tools that post
+
+`createSlackBlockKitTools()` returns two tools that post to Slack, so you add them on purpose: `postBlocks` (post a message built from [Block Kit](https://docs.slack.dev/reference/block-kit/blocks) blocks) and `setApprovalCard` (change how tool approval cards look). They take the same options as `createChannelTools()`, and `postBlocks` only posts where those options allow.
+
+```typescript title="src/mastra/agents/slack-block-kit.ts"
+import { Agent } from '@mastra/core/agent'
+import { createSlackBlockKitTools, createSlackTools } from '@mastra/slack'
+
+const agent = new Agent({
+  id: 'slack-block-kit-agent',
+  name: 'Slack Block Kit Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  tools: { ...createSlackTools(), ...createSlackBlockKitTools() },
+})
+```
+
+With `postBlocks`, the agent writes the blocks itself, such as a container with a code block or a carousel of cards. If Slack rejects them, the tool returns Slack's error so the agent can fix the blocks and try again.
+
+With `setApprovalCard`, someone can ask the agent to change its tool approval cards, for example "show approvals as one line with the amount first". The agent saves Block Kit blocks where `{{tool}}` is the tool name, `{{args}}` its arguments, and buttons with the action IDs `approve` and `deny` answer the approval. Mastra adds a plain text line with the tool and its arguments below every saved card, so the approver always sees what they're approving. Mastra rebuilds the Approve and Deny buttons with their own labels, so a template's accessibility label, confirm dialog, or link on them is dropped. The tool posts a preview in the thread and saves the card only if Slack accepts it. The card applies to every approval this Slack app posts. It's saved with the app's installation in your Mastra storage, so it survives restarts and every server sees it. Saving a card needs a Slack app connected through `SlackProvider`. If Slack later rejects it, the approval posts with the default card. Ask the agent to go back to the default card to remove it. Anyone who can message the agent can change the card, and a card can include misleading text or links, so give `setApprovalCard` only to agents whose users you trust.
 
 A call made outside a Slack conversation fails with an error. `findChannel` and `findUser` use the `channels:read`, `groups:read` and `users:read` scopes, which are in the [default manifest](#default-manifest).
 
