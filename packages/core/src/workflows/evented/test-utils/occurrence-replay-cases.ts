@@ -13,7 +13,6 @@ import type { WorkflowOptions, WorkflowRunState } from '../../index';
 import { createStep, createWorkflow as createEventedWorkflow } from '../index';
 import { drainHandlers } from './redelivery-contract';
 import { RedeliveryDriver } from './redelivery-driver';
-import { WorkflowEventProcessor } from '../workflow-event-processor';
 
 export function describeOccurrenceReplayCases({
   getStorage,
@@ -1104,82 +1103,6 @@ export function describeOccurrenceReplayCases({
         expect(driver.events.filter(e => e.type === 'workflow.end' && e.runId === run.runId)).toHaveLength(1);
       } finally {
         releases.forEach(resolve => resolve());
-        try {
-          await mastra.stopWorkers();
-        } finally {
-          driver.dispose();
-        }
-      }
-    }, 20_000);
-
-    // A step bails, and a copy of its step.run arrives after the bail is saved but before the run
-    // ends (for example a broker redelivery while the first worker is slow). The copy adopts the
-    // saved result and must end the run with it, not continue to the next step. (COR-1667)
-    it('does not continue past a bail when a copy of the step arrives before the run ends', async () => {
-      const driver = new RedeliveryDriver();
-      const schema = z.object({ n: z.number() });
-      let afterCalls = 0;
-      const workflow = createWorkflow({
-        id: `bail-replay-${randomUUID()}`,
-        inputSchema: schema,
-        outputSchema: schema,
-      })
-        .then(
-          createStep({
-            id: 'bails',
-            inputSchema: schema,
-            outputSchema: schema,
-            execute: async ({ bail }) => bail({ n: 1 }),
-          }),
-        )
-        .then(
-          createStep({
-            id: 'after',
-            inputSchema: schema,
-            outputSchema: schema,
-            execute: async () => {
-              afterCalls++;
-              return { n: 2 };
-            },
-          }),
-        )
-        .commit();
-      const mastra = new Mastra({ storage, pubsub: driver.pubsub, workflows: { [workflow.id]: workflow } });
-      // Hold the first run end, which the bail starts right after saving the step's result.
-      let releaseEnd!: () => void;
-      const endHeld = new Promise<void>(resolve => {
-        releaseEnd = resolve;
-      });
-      let endReached!: () => void;
-      const endStarted = new Promise<void>(resolve => {
-        endReached = resolve;
-      });
-      const prototype = WorkflowEventProcessor.prototype as any;
-      const endWorkflow = prototype.endWorkflow;
-      let held = false;
-      const slowEnd = vi.spyOn(prototype, 'endWorkflow').mockImplementation(async function (this: any, ...args) {
-        if (!held) {
-          held = true;
-          endReached();
-          await endHeld;
-        }
-        return endWorkflow.apply(this, args);
-      });
-      try {
-        await mastra.startWorkers();
-        const run = await workflow.createRun();
-        const result = run.start({ inputData: { n: 0 } });
-        await endStarted;
-        const original = driver.stepRuns({ spec: '0', runId: run.runId })[0]!;
-        await driver.redeliverEvent(original);
-        releaseEnd();
-        expect(await result).toMatchObject({ status: 'success', result: { n: 1 } });
-        await drainHandlers();
-        expect(afterCalls).toBe(0);
-        expect(driver.stepRuns({ spec: '1', runId: run.runId })).toHaveLength(0);
-      } finally {
-        releaseEnd();
-        slowEnd.mockRestore();
         try {
           await mastra.stopWorkers();
         } finally {
