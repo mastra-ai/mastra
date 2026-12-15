@@ -280,9 +280,12 @@ export class Vault extends MastraBase {
     }
 
     const bindingId = session.metadata?.vaultBindingId;
+    let revisions: Record<string, string> | undefined;
     if (bindingId) {
       const raw = await this.store.getBinding?.({ id: bindingId });
-      if (!raw || JSON.parse(raw).sessionId !== sessionId) return deny(401, 'inactive');
+      const record = raw && JSON.parse(raw);
+      if (!record || record.sessionId !== sessionId) return deny(401, 'inactive');
+      revisions = record.revisions;
     }
     const owners: VaultSubject[] = bindingId
       ? [{ kind: session.metadata?.vaultTarget === 'server' ? 'server' : 'sandbox', id: bindingId }]
@@ -310,11 +313,11 @@ export class Vault extends MastraBase {
 
     const source = this.#sources.get(grant.credential.source);
     if (!source) return deny(502, 'source_failed');
-    const revision = session.metadata?.[`refresh:${grant.id}`];
-    const cacheKey = `${grant.id}:${url.host}:${revision ?? ''}:${session.sessionId}`;
+    const revision = revisions?.[grant.id];
+    const cacheKey = `${grant.id}:${JSON.stringify([request.method, url.href])}:${revision ?? ''}:${session.sessionId}`;
     const cached = this.#cache.get(cacheKey);
     if (!forceRefresh && cached?.expiresAt && cached.expiresAt.getTime() - REFRESH_MARGIN_MS > Date.now()) {
-      return { ok: true, session, grant, headers: cached.headers };
+      return { ok: true, session, grant, headers: { ...cached.headers } };
     }
     try {
       const resolved = await source.resolve({
@@ -323,8 +326,18 @@ export class Vault extends MastraBase {
         request,
         forceRefresh: forceRefresh || (!!revision && !cached),
       });
-      if (resolved.expiresAt) this.#cache.set(cacheKey, resolved);
-      else this.#cache.delete(cacheKey);
+      const ttl = (resolved.expiresAt?.getTime() ?? 0) - Date.now() - REFRESH_MARGIN_MS;
+      if (ttl > 0) {
+        const entry = structuredClone(resolved);
+        this.#cache.set(cacheKey, entry);
+        const timer = setTimeout(
+          () => {
+            if (this.#cache.get(cacheKey) === entry) this.#cache.delete(cacheKey);
+          },
+          Math.min(ttl, 2_147_483_647),
+        );
+        timer.unref?.();
+      } else this.#cache.delete(cacheKey);
       return { ok: true, session, grant, headers: resolved.headers };
     } catch (err) {
       this.logger.warn(`Vault credential source "${source.id}" failed`, { error: err });

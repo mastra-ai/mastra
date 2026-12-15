@@ -187,6 +187,7 @@ export async function bind(
   async function rotate() {
     const previous = bindingId || config ? await active() : null;
     const prior = current;
+    let nextEgress: typeof egress;
     const sessionId = crypto.randomUUID();
     const expires = Date.now() + 300_000;
     let committed = false;
@@ -212,7 +213,7 @@ export async function bind(
         next.egressProxy = { address: delivery.address, username: id, password: token, tls: true };
       } else if (delivery.type === 'e2b') {
         const headers = { [header]: token };
-        egress = { allow: [...allow], injectHeaders: { [host]: headers } };
+        nextEgress = { allow: [...allow], injectHeaders: { [host]: headers } };
         next.network = {
           denyOut: ['0.0.0.0/0'],
           allowOut: [...allow],
@@ -230,13 +231,17 @@ export async function bind(
       committed = true;
       refreshAtMs = subject ? Infinity : expires - 60_000;
       config = next;
+      egress = nextEgress;
       if (previous?.sessionId) await vault.endSession({ sessionId: previous.sessionId });
       await prior?.remove?.();
       return next;
     } catch (error) {
       if (committed) throw error;
-      await retire();
-      current = prior;
+      try {
+        await retire();
+      } finally {
+        current = prior;
+      }
       throw error;
     }
   }
@@ -274,19 +279,28 @@ export async function bind(
       return egress;
     },
     grants: {
-      add: input => run(() => vault.addGrant({ ...input, ...scope })),
+      add: input =>
+        run(async () => {
+          const grant = await vault.addGrant({ ...input, ...scope });
+          try {
+            await active();
+            return grant;
+          } catch (error) {
+            await vault.revokeGrant({ ...scope, grantId: grant.id });
+            throw error;
+          }
+        }),
       list: () => run(() => vault.store.listGrants(scope)),
       revoke: ({ grantId }) => run(() => vault.revokeGrant({ ...scope, grantId })),
       refresh: ({ grantId }) =>
         run(async () => {
           const grant = (await vault.store.listGrants(scope)).find(g => g.id === grantId);
           if (!grant || grant.credential.type !== 'source') throw new Error('Expected an active binding source grant');
-          const session = await vault.store.getSession({ sessionId: (await active()).sessionId! });
-          if (!session?.active || !vault.store.saveSession) throw new Error('Inactive Vault binding');
-          await vault.store.saveSession({
-            ...session,
-            metadata: { ...session.metadata, [`refresh:${grantId}`]: crypto.randomUUID() },
-          });
+          const { raw } = await active();
+          const record = JSON.parse(raw);
+          record.revisions = { ...record.revisions, [grantId]: crypto.randomUUID() };
+          if (!(await write({ id, expected: raw, value: JSON.stringify(record) })))
+            throw new Error('Vault binding changed');
         }),
     },
     taint: ({ reason }) => close(`tainted: ${reason}`),

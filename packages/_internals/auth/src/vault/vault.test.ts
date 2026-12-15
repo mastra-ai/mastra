@@ -172,23 +172,26 @@ describe('Vault', () => {
     const token = await vault.startSession(session);
 
     await vault.fetch({ token, request: new Request('https://api.x.com/a') });
-    await vault.fetch({ token, request: new Request('https://api.x.com/b') });
+    await vault.fetch({ token, request: new Request('https://api.x.com/a') });
     expect(calls).toBe(1);
+    await vault.fetch({ token, request: new Request('https://api.x.com/b') });
+    expect(calls).toBe(2);
 
     setStatus(401);
     const res = await vault.fetch({
       token,
-      request: new Request('https://api.x.com/c', { method: 'POST', body: 'hi' }),
+      request: new Request('https://api.x.com/b', { method: 'POST', body: 'hi' }),
     });
     expect(res.status).toBe(401);
-    expect(calls).toBe(2);
+    expect(calls).toBe(4);
     expect(upstream.map(r => r.headers.get('authorization'))).toEqual([
       'Bearer t1',
       'Bearer t1',
-      'Bearer t1',
-      'Bearer t2r',
+      'Bearer t2',
+      'Bearer t3',
+      'Bearer t4r',
     ]);
-    expect(await upstream[3]!.text()).toBe('hi');
+    expect(await upstream[4]!.text()).toBe('hi');
   });
 
   it('returns 502 when a source throws', async () => {
@@ -498,4 +501,44 @@ it('delivers a revocable proxy session outside the sandbox environment', async (
   expect(await check()).toMatchObject({ status: 403 });
   await binding.renew();
   expect(await check()).toMatchObject({ status: 401 });
+});
+
+it('preserves committed egress when another replica wins rotation', async () => {
+  const store = new InMemoryVaultStore();
+  const vault = new Vault({ store, signer, onAudit: () => {} });
+  const write = store.compareAndSetBinding.bind(store);
+  store.compareAndSetBinding = async input => input.expected === null && write(input);
+  const binding = await vault.bindSandbox({
+    sandboxId: 'box',
+    orgId: 'org',
+    userId: 'user',
+    proxyUrl: 'https://vault.test',
+    delivery: { type: 'e2b' },
+  });
+  const previous = binding.egress;
+  await expect(binding.renew()).rejects.toThrow('binding changed');
+  expect(binding.egress).toBe(previous);
+});
+
+it('compensates a late grant insert after a second host closes the binding', async () => {
+  const store = new InMemoryVaultStore();
+  const vault = new Vault({ store, signer, onAudit: () => {} });
+  const options = {
+    target: { type: 'sandbox', id: 'box' },
+    orgId: 'org',
+    userId: 'user',
+    proxyUrl: 'https://vault.test',
+    delivery: { type: 'local' },
+  } as const;
+  const binding = await vault.bind(options);
+  const replica = await vault.getBinding({ ...options, bindingId: binding.id });
+  const add = store.addGrant.bind(store);
+  store.addGrant = async input => {
+    await replica.revoke();
+    return add(input);
+  };
+  await expect(
+    binding.grants.add({ label: 'test', hosts: ['api.test'], credential: { type: 'static', secret: 'secret' } }),
+  ).rejects.toThrow('binding revoked');
+  expect(await store.listGrants({ orgId: 'org', owner: { kind: 'sandbox', id: binding.id } })).toEqual([]);
 });
