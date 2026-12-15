@@ -1,12 +1,12 @@
-import type { GithubIntegration } from '../integrations/github/integration.js';
 import { recordFactoryPullRequestProvenance } from '../integrations/github/provenance.js';
+import type { FactoryPullRequestProvenanceGithub } from '../integrations/github/provenance.js';
 import type { IntegrationStorage } from '../storage/domains/integrations/base.js';
 import type { SourceControlStorage } from '../storage/domains/source-control/base.js';
 import { FactoryPhaseStateProcessor } from './processor.js';
 import type { FactoryPhaseStateProcessorOptions } from './processor.js';
 
 export interface FactoryPhaseGithub {
-  integration: GithubIntegration;
+  integration: FactoryPullRequestProvenanceGithub;
   sourceControl: SourceControlStorage;
   integrations: IntegrationStorage;
 }

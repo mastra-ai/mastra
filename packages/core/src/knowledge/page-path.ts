@@ -3,12 +3,13 @@ import { MAX_KNOWLEDGE_PAGE_DEPTH, MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH } from '..
 import type { KnowledgePage, KnowledgeReadScope } from '../storage/domains/knowledge/pages';
 
 /**
- * Why a new page key or name, or a page's new name, can't be used: a `|` in it would read as the start
- * of a label in a `[[link]]`. Pages saved with one before keep it. Undefined when it can be used.
+ * Why a new page key can't be used: a `|` in it would read as the start of a label in a `[[ref]]`
+ * path. Pages saved with one before keep it. A page name may hold `|`; a link escapes it as `\|`.
+ * Undefined when the key can be used.
  */
-export function knowledgePageLabelSeparatorProblem(field: 'key' | 'name', value: string): string | undefined {
-  if (!value.includes('|')) return undefined;
-  return `Knowledge page ${field} "${value}" must not contain "|"; a [[link]] reads the text after "|" as its label.`;
+export function knowledgePageKeySeparatorProblem(key: string): string | undefined {
+  if (!key.includes('|')) return undefined;
+  return `Knowledge page key "${key}" must not contain "|"; a [[link]] reads the text after "|" as its label.`;
 }
 
 /**

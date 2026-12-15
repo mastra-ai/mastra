@@ -69,10 +69,10 @@ describe('MessageText Knowledge references', () => {
     expect(screen.getAllByRole('link')).toHaveLength(1);
   });
 
-  it('opens the page named by the whole [[a|b]] text when one exists, over page a labeled b', () => {
+  it('opens page a labeled b from [[a|b]], even when a page answers to the whole text', () => {
     renderText('See [[org:acme#Holder/a|b]].');
-    const link = screen.getByRole('link', { name: 'org:acme#Holder/a|b' });
-    expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa%7Cb');
+    const link = screen.getByRole('link', { name: 'b' });
+    expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa');
   });
 
   it('keeps an escaped \\| as part of the page it names, through markdown', () => {
@@ -81,7 +81,7 @@ describe('MessageText Knowledge references', () => {
     expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa%7Cb');
   });
 
-  it('opens page a under label b when no page answers to the whole text', () => {
+  it('opens page a under label b from an unescaped |', () => {
     renderText('See [[org:acme#Holder/a|the holder]] and keep a\\|b in prose.');
     const link = screen.getByRole('link', { name: 'the holder' });
     expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa');
