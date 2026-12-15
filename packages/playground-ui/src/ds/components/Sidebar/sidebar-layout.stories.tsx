@@ -210,11 +210,8 @@ const StudioSidebarBody = () => {
   return (
     <Sidebar>
       {/* As Studio composes it: the brand, search and the collapse trigger; collapsed, the logo and the account. */}
-      <Sidebar.Header
-        collapsedLogo={<LogoWithoutText className="size-6" />}
-        actions={<Avatar name="Ada Lovelace" size="sm" />}
-      >
-        <Sidebar.Brand logo={<LogoWithoutText className="size-6" />} title="Mastra Studio" />
+      <Sidebar.Header collapsedLogo={<LogoWithoutText />} actions={<Avatar name="Ada Lovelace" size="sm" />}>
+        <Sidebar.Brand logo={<LogoWithoutText />} title="Mastra Studio" />
         {!isMobile && <Sidebar.SearchTrigger aria-label="Search and navigate" shortcut="⌘K" />}
         <Sidebar.Trigger />
       </Sidebar.Header>

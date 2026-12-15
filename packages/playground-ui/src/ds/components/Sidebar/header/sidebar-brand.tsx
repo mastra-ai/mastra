@@ -13,8 +13,8 @@ export function SidebarBrand({ logo, title, className, ...props }: SidebarBrandP
   const { state } = useSidebar();
 
   return (
-    <div data-slot="sidebar-brand" className={cn('flex min-w-0 flex-1 items-center gap-2', className)} {...props}>
-      {logo ? <span className="shrink-0">{logo}</span> : null}
+    <div data-slot="sidebar-brand" className={cn('flex min-w-0 flex-1 items-center gap-1', className)} {...props}>
+      {logo ? <span className="flex shrink-0 [&_svg]:size-5">{logo}</span> : null}
       {state === 'collapsed' ? (
         <VisuallyHidden>{title}</VisuallyHidden>
       ) : (

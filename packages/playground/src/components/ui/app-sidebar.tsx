@@ -109,11 +109,8 @@ export function AppSidebar() {
 
   return (
     <Sidebar aria-label="Sidebar">
-      <Sidebar.Header
-        collapsedLogo={<LogoWithoutText className="size-6" />}
-        actions={isUserAuthenticated && <AuthStatus />}
-      >
-        <Sidebar.Brand logo={<LogoWithoutText className="size-6" />} title="Mastra Studio" />
+      <Sidebar.Header collapsedLogo={<LogoWithoutText />} actions={isUserAuthenticated && <AuthStatus />}>
+        <Sidebar.Brand logo={<LogoWithoutText />} title="Mastra Studio" />
         {!isMobile && (
           <Sidebar.SearchTrigger
             aria-label="Search and navigate"

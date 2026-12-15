@@ -21,8 +21,8 @@ import { cn } from '@/lib/utils';
 function DemoSidebar() {
   return (
     <Sidebar>
-      <Sidebar.Header collapsedLogo={<LogoWithoutText className="size-6" />}>
-        <Sidebar.Brand logo={<LogoWithoutText className="size-6" />} title="Workspace" />
+      <Sidebar.Header collapsedLogo={<LogoWithoutText />}>
+        <Sidebar.Brand logo={<LogoWithoutText />} title="Workspace" />
         <Sidebar.Trigger />
       </Sidebar.Header>
       <Sidebar.Nav>

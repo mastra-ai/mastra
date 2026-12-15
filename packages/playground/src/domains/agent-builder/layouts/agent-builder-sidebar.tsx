@@ -67,7 +67,7 @@ export function AgentBuilderSidebar({ forceExpanded = false }: AgentBuilderSideb
   links.push(libraryLink);
   const backToStudio = (
     <Link href="/agents" aria-label="Back to Mastra Studio">
-      <LogoWithoutText className="size-6" />
+      <LogoWithoutText />
     </Link>
   );
 
@@ -76,7 +76,7 @@ export function AgentBuilderSidebar({ forceExpanded = false }: AgentBuilderSideb
       {!forceExpanded && (
         <Sidebar.Header collapsedLogo={backToStudio} actions={isUserAuthenticated && <AuthStatus />}>
           <Link href="/agents" aria-label="Back to Mastra Studio" className="min-w-0 flex-1">
-            <Sidebar.Brand logo={<LogoWithoutText className="size-6" />} title="Mastra Studio" />
+            <Sidebar.Brand logo={<LogoWithoutText />} title="Mastra Studio" />
           </Link>
           {!isMobile && <Sidebar.Trigger />}
         </Sidebar.Header>

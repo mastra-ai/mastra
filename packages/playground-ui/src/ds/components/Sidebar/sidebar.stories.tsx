@@ -140,7 +140,7 @@ function SidebarStory({
           <Sidebar.CommandHeader>
             <a href="/projects" aria-label="Project list" className={cn('flex min-w-0 flex-1 rounded-md', focusRing)}>
               <Sidebar.Brand
-                logo={<LogoWithoutText className="size-6" />}
+                logo={<LogoWithoutText />}
                 title={
                   <span className="flex min-w-0 items-center gap-2">
                     <span className="truncate">Mastra</span>
@@ -152,9 +152,9 @@ function SidebarStory({
             <SidebarSearchDialog />
           </Sidebar.CommandHeader>
         ) : (
-          <Sidebar.Header collapsedLogo={<LogoWithoutText className="size-6" />}>
+          <Sidebar.Header collapsedLogo={<LogoWithoutText />}>
             <a href="/projects" aria-label="Project list" className={cn('flex min-w-0 flex-1 rounded-md', focusRing)}>
-              <Sidebar.Brand logo={<LogoWithoutText className="size-6" />} title="Mastra Platform" />
+              <Sidebar.Brand logo={<LogoWithoutText />} title="Mastra Platform" />
             </a>
             <Sidebar.Badge>Staging</Sidebar.Badge>
             <Sidebar.Trigger />
