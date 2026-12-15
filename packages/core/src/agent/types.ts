@@ -535,7 +535,8 @@ export type StructuredOutputOptions<OUTPUT = {}> = StructuredOutputOptionsBase<O
 };
 
 export type PublicStructuredOutputOptions<OUTPUT = {}> = StructuredOutputOptionsBase<OUTPUT> & {
-  schema: PublicSchema<OUTPUT>;
+  // Input is left open so OUTPUT is inferred from the schema's output type (after `.default()` / `.transform()`).
+  schema: PublicSchema<OUTPUT, any>;
 };
 
 export type SerializableStructuredOutputOptions<OUTPUT = {}> = Omit<StructuredOutputOptionsBase<OUTPUT>, 'model'> & {
