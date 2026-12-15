@@ -163,6 +163,28 @@ export function runOMCommit<T>(
   });
 }
 
+/**
+ * Runs a write of the observation-buffering flag (`setBufferingObservationFlag`) for the thread or
+ * resource `key`. Flag writes run in order among themselves, on a queue of their own, so the commits
+ * a step waits on (saving pending tokens, appending a chunk, activating) never queue behind one.
+ *
+ * Nothing else writes the flag or `lastBufferedAtTokens` after a record is created, and storage
+ * redirects a write to a retired record onto its head, so a flag write landing between another
+ * commit's writes is the same race a flag write from another process already makes.
+ */
+export function runOMFlagWrite<T>(
+  key: string,
+  op: () => Promise<T>,
+  options?: { abortSignal?: AbortSignal },
+): Promise<T> {
+  return runOMCommit(getOMFlagWriteKey(key), op, options);
+}
+
+/** The queue key `runOMFlagWrite` uses for the thread or resource `key`. */
+export function getOMFlagWriteKey(key: string): string {
+  return `${key}:buffering-flag`;
+}
+
 /** Whether the current async context runs inside an op holding `key`. Test-only. */
 export function isInOMCommit(key: string): boolean {
   return holdsKey(key);

@@ -17,7 +17,7 @@ import { InMemoryStore, InMemoryMemory, InMemoryDB } from '@mastra/core/storage'
 import { describe, it, expect } from 'vitest';
 
 import { Memory } from '../../../index';
-import { runOMCommit, waitingOMCommits } from '../commit-queue';
+import { getOMFlagWriteKey, runOMCommit, waitingOMCommits } from '../commit-queue';
 import { Extractor } from '../extractor';
 import { ObservationalMemoryProcessor } from '../processor';
 
@@ -1317,7 +1317,8 @@ it.each(['stale boundary reset', 'post-commit buffering reset'] as const)(
       createdAt: new Date(),
       content: { format: 2, parts: [{ type: 'text', text: 'Short request.' }] },
     };
-    const key = engine.buffering.getLockKey(threadId, resourceId);
+    // A stale boundary reset is a flag write, so it waits on the flag queue.
+    const key = getOMFlagWriteKey(engine.buffering.getLockKey(threadId, resourceId));
     const release = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
     const blocker = runOMCommit(key, async () => {

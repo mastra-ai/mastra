@@ -1,6 +1,6 @@
 import type { ObservationalMemoryRecord } from '@mastra/core/storage';
 
-import { getOMLockKey, runOMCommit } from './commit-queue';
+import { getOMLockKey, runOMFlagWrite } from './commit-queue';
 import { omDebug } from './debug';
 import { isOpActiveInProcess } from './operation-registry';
 import type { ResolvedObservationConfig, ResolvedReflectionConfig } from './types';
@@ -262,8 +262,10 @@ export class BufferingCoordinator {
       if (isOpActiveInProcess(record.id, 'bufferingObservation')) return false;
       omDebug(`[OM:shouldTriggerAsyncObs] isBufferingObservation=true but stale, clearing`);
       if (storage) {
-        void runOMCommit(lockKey, () => storage.setBufferingObservationFlag(record.id, false)).catch(() => {});
+        void runOMFlagWrite(lockKey, () => storage.setBufferingObservationFlag(record.id, false)).catch(() => {});
       }
+      // The clear is queued; later checks on this record must not queue it again.
+      record.isBufferingObservation = false;
     }
 
     const bufferKey = this.getObservationBufferKey(lockKey);

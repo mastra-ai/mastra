@@ -34,7 +34,7 @@ import { getMarkerActivationTTL, resolveActivationTTL } from './activation-ttl';
 import { resolveAutoModelId } from './auto-model';
 import { BufferingCoordinator } from './buffering-coordinator';
 import { composeObservationExtractors, composeReflectionExtractors } from './built-in-extractors';
-import { runOMCommit } from './commit-queue';
+import { runOMCommit, runOMFlagWrite } from './commit-queue';
 import {
   OBSERVATIONAL_MEMORY_DEFAULTS,
   getObservationContextPrompt,
@@ -2744,9 +2744,11 @@ ${formattedMessages}
 
     // Set persistent flag so new instances (created per request) know buffering is in progress
     registerOp(record.id, 'bufferingObservation');
-    runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(record.id, true, currentTokens)).catch(err => {
-      omError('[OM] Failed to set buffering observation flag', err);
-    });
+    runOMFlagWrite(lockKey, () => this.storage.setBufferingObservationFlag(record.id, true, currentTokens)).catch(
+      err => {
+        omError('[OM] Failed to set buffering observation flag', err);
+      },
+    );
 
     // Start the async operation - waits for any existing op to complete first
     const asyncOp = this.runAsyncBufferedObservation(
@@ -2768,7 +2770,7 @@ ${formattedMessages}
         }
         // Clear persistent flag
         unregisterOp(record.id, 'bufferingObservation');
-        return runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false)).catch(err => {
+        return runOMFlagWrite(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false)).catch(err => {
           omError('[OM] Failed to clear buffering observation flag', err);
         });
       });
@@ -3296,7 +3298,7 @@ ${formattedMessages}
       // The activation or observation already committed, so the reset still runs if the owner
       // cancels while it waits for the commit queue.
       const reset = this.trackBackgroundWork(
-        runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(recordId, false, 0)).catch(() => {}),
+        runOMFlagWrite(lockKey, () => this.storage.setBufferingObservationFlag(recordId, false, 0)).catch(() => {}),
         lockKey,
       );
       await waitWithAbort(reset, abortSignal);
@@ -3822,9 +3824,14 @@ ${formattedMessages}
    * hasn't been observed yet (e.g. in a stateless gateway proxy that
    * only receives the latest message from the HTTP request).
    */
-  async loadUnobservedMessages(opts: { threadId: string; resourceId?: string }): Promise<MastraDBMessage[]> {
+  async loadUnobservedMessages(opts: {
+    threadId: string;
+    resourceId?: string;
+    /** The record the caller just read, to skip reading it again. */
+    record?: ObservationalMemoryRecord;
+  }): Promise<MastraDBMessage[]> {
     const { threadId, resourceId } = opts;
-    const record = await this.getOrCreateRecord(threadId, resourceId);
+    const record = opts.record ?? (await this.getOrCreateRecord(threadId, resourceId));
     const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record);
     return this.getUnobservedMessages(rawMessages, record);
   }
@@ -3915,11 +3922,6 @@ ${formattedMessages}
     });
     BufferingCoordinator.asyncBufferingOps.set(bufferKey, opPromise);
 
-    // Clear stale flag if it was set by a crashed process (non-blocking)
-    if (record.isBufferingObservation) {
-      await runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false)).catch(() => {});
-    }
-
     if (existingOp) {
       try {
         await existingOp;
@@ -3928,7 +3930,8 @@ ${formattedMessages}
       }
     }
 
-    // Set persistent flag and register op. Unregister under the same id: `record` is replaced by the
+    // Set persistent flag and register op. A stale flag left by a crashed process needs no clear
+    // first: this write sets it. Unregister under the same id: `record` is replaced by the
     // fresh head below, which a rollover may have given a new id.
     const opRecordId = record.id;
     registerOp(opRecordId, 'bufferingObservation');
@@ -3938,7 +3941,7 @@ ${formattedMessages}
     const ownsStartBoundary = BufferingCoordinator.ownsObservationBoundary(bufferKey, boundaryOwner);
     inMemoryRecord.isBufferingObservation = true;
     if (ownsStartBoundary) inMemoryRecord.lastBufferedAtTokens = currentTokens;
-    runOMCommit(lockKey, () =>
+    runOMFlagWrite(lockKey, () =>
       this.storage.setBufferingObservationFlag(record.id, true, ownsStartBoundary ? currentTokens : undefined),
     ).catch(err => {
       omError('[OM] Failed to set buffering observation flag', err);
@@ -4049,7 +4052,7 @@ ${formattedMessages}
         chunkRecorded = true;
         const ownsBoundary = BufferingCoordinator.ownsObservationBoundary(bufferKey, boundaryOwner);
         if (ownsBoundary) BufferingCoordinator.setObservationBoundary(bufferKey, bufferedBoundary, boundaryOwner);
-        await runOMCommit(lockKey, () =>
+        await runOMFlagWrite(lockKey, () =>
           this.storage.setBufferingObservationFlag(record.id, false, ownsBoundary ? bufferedBoundary : undefined),
         ).catch(() => {});
         flagCleared = true;
@@ -4127,7 +4130,7 @@ ${formattedMessages}
       // Only clear the flag if the success path didn't already clear it (with token count)
       if (!flagCleared) {
         setBufferingState(false);
-        await runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false)).catch(() => {});
+        await runOMFlagWrite(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false)).catch(() => {});
       }
     }
   }
@@ -4200,7 +4203,7 @@ ${formattedMessages}
             `[OM:activate] resetting stale lastBufferedBoundary: dbBoundary=${dbBoundary}, currentContextTokens=${currentContextTokens}`,
           );
           BufferingCoordinator.setObservationBoundary(bufKey, 0);
-          await runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false, 0), {
+          await runOMFlagWrite(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false, 0), {
             abortSignal: opts.abortSignal,
           }).catch(() => {});
           opts.abortSignal?.throwIfAborted();
@@ -4360,7 +4363,7 @@ ${formattedMessages}
     // Clear buffering flag
     const swappedRecordId = freshRecord.id;
     const flagCleanup = this.trackBackgroundWork(
-      runOMCommit(commitKey, () => this.storage.setBufferingObservationFlag(swappedRecordId, false)).catch(() => {}),
+      runOMFlagWrite(commitKey, () => this.storage.setBufferingObservationFlag(swappedRecordId, false)).catch(() => {}),
       commitKey,
     );
     await waitWithAbort(flagCleanup, opts.abortSignal).catch(() => {});
