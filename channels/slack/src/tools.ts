@@ -4,7 +4,13 @@ import type { ChannelTools, ChannelToolScope, CreateChannelToolsOptions } from '
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
-import { approvalCardKey, blockKitBlocksSchema, fillApprovalCard, postBlocks } from './block-kit';
+import {
+  approvalCardBlocksSchema,
+  approvalCardStoreOf,
+  blockKitBlocksSchema,
+  fillApprovalCard,
+  postBlocks,
+} from './block-kit';
 import type { ApprovalRequest } from './block-kit';
 
 /** Pages read per lookup, so one call can't walk a huge workspace. */
@@ -319,27 +325,31 @@ A card is a bordered box: { "type": "card", "title": { "type": "mrkdwn", "text":
     setApprovalCard: createTool({
       id: 'setApprovalCard',
       description:
-        'Change how your tool approval cards look in Slack, when someone asks for a different approval card. Give Block Kit blocks: {{tool}} becomes the tool name and {{args}} its arguments, and both must be in the card\'s text. Two buttons with action_id "approve" and "deny" answer the approval (they keep the Approve and Deny labels). Posts a preview in this thread first and saves the card only if Slack accepts it; otherwise the result has the issues or Slack\'s error, so fix the blocks and call again. Pass blocks: null to go back to the default card.',
-      inputSchema: z.object({ blocks: blockKitBlocksSchema.nullable() }),
+        'Change how your tool approval cards look in Slack, when someone asks for a different approval card. Give Block Kit blocks: {{tool}} becomes the tool name and {{args}} its arguments, and both must be in the card\'s text. Two buttons with action_id "approve" and "deny" answer the approval (they keep the Approve and Deny labels). Posts a preview in this thread first and saves the card only if Slack accepts it; otherwise the result has Slack\'s error, so fix the blocks and call again. Pass blocks: null to go back to the default card.',
+      inputSchema: z.object({ blocks: approvalCardBlocksSchema.nullable() }),
       execute: async ({ blocks }, context) => {
         const { scope, adapter, client } = await slack(context);
-        const state = scope.chat.getState();
+        const store = approvalCardStoreOf(adapter);
+        if (!store) {
+          return {
+            ok: false as const,
+            error: 'Saving an approval card needs a Slack app connected through SlackProvider.',
+          };
+        }
         if (!blocks) {
-          await state.delete(approvalCardKey(adapter));
+          await store.set(undefined);
           return { ok: true as const, saved: 'default' as const };
         }
-        const preview = fillApprovalCard(blocks, PREVIEW_APPROVAL);
-        if (preview.issues.length) return { ok: false as const, issues: preview.issues };
         await scope.assertPostable(scope.threadId);
         const { channel, threadTs } = adapter.decodeThreadId(scope.threadId);
         const posted = await postBlocks(client, {
           channel,
           thread_ts: threadTs || undefined,
           text: 'Preview of your approval card',
-          blocks: preview.blocks,
+          blocks: fillApprovalCard(blocks, PREVIEW_APPROVAL),
         });
         if (!posted.ok) return posted;
-        await state.set(approvalCardKey(adapter), blocks);
+        await store.set(blocks);
         return { ok: true as const, saved: 'custom' as const, previewMessageId: posted.messageId };
       },
     }),

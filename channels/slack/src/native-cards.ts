@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { cardToBlockKit } from '@chat-adapter/slack';
 import type { SlackAdapter, SlackBlock } from '@chat-adapter/slack';
 
-import { approvalCardKey, approvalRequestOf, fillApprovalCard } from './block-kit';
+import { approvalRequestOf, fillApprovalCard, setApprovalCardStore } from './block-kit';
+import type { ApprovalCardStore } from './block-kit';
 
 type Card = Parameters<typeof cardToBlockKit>[0];
 type PostableMessage = Parameters<SlackAdapter['postMessage']>[1];
@@ -87,26 +88,30 @@ const cardBlocks = new AsyncLocalStorage<SlackBlock[]>();
 
 type AdapterInternals = {
   withToken: <T extends Record<string, unknown>>(options: T) => Promise<T>;
-  chat: { getState(): { get<T>(key: string): Promise<T | null> } } | null;
   logger: SlackAdapter['logger'];
 };
 
 /**
  * Make the adapter send cards as native Block Kit. An approval card uses the
- * approval card the agent saved with `setApprovalCard`, if there is one.
+ * approval card saved in `approvalCards` with `setApprovalCard`, if there is one.
  * With `nativeCards`, any other card that fits becomes one native `card` block.
  * Everything else, and every other field of the request (fallback `text`,
  * thread, token, team), is still built by the adapter.
  */
-export function withNativeCards(adapter: SlackAdapter, nativeCards: boolean): SlackAdapter {
+export function withNativeCards(
+  adapter: SlackAdapter,
+  nativeCards: boolean,
+  approvalCards?: ApprovalCardStore,
+): SlackAdapter {
   // SAFETY: `withToken` is the protected step every card send passes its final chat.* arguments
-  // through, and the adapter has no public hook for it (@chat-adapter/slack 4.44). `chat` and
-  // `logger` are its protected Chat instance and logger.
+  // through, and the adapter has no public hook for it (@chat-adapter/slack 4.44). `logger` is
+  // its protected logger.
   const internals = adapter as unknown as AdapterInternals;
   if (!(internals.withToken instanceof Function)) {
     internals.logger?.warn('This Slack adapter has no withToken step, posting cards as header and section blocks');
     return adapter;
   }
+  if (approvalCards) setApprovalCardStore(adapter, approvalCards);
   const withToken = internals.withToken.bind(adapter);
   internals.withToken = options => {
     const blocks = cardBlocks.getStore();
@@ -114,12 +119,12 @@ export function withNativeCards(adapter: SlackAdapter, nativeCards: boolean): Sl
   };
 
   /** The saved approval card. It's optional, so a state store that fails means none. */
-  async function savedApprovalCard(): Promise<SlackBlock[] | null | undefined> {
+  async function savedApprovalCard(): Promise<SlackBlock[] | undefined> {
     try {
-      return await internals.chat?.getState().get<SlackBlock[]>(approvalCardKey(adapter));
+      return await approvalCards?.get();
     } catch (error) {
       internals.logger.warn('Could not read the saved approval card, posting the default card', { error });
-      return null;
+      return undefined;
     }
   }
 
@@ -141,9 +146,7 @@ export function withNativeCards(adapter: SlackAdapter, nativeCards: boolean): Sl
     const request = approvalRequestOf(card);
     const saved = request && (await savedApprovalCard());
     const custom =
-      request &&
-      saved &&
-      (await sendWithBlocks(fillApprovalCard(saved, request).blocks, 'saved approval card', sendMessage));
+      request && saved && (await sendWithBlocks(fillApprovalCard(saved, request), 'saved approval card', sendMessage));
     if (custom) return custom.sent;
     const block = nativeCards ? toNativeCardBlock(card) : undefined;
     const native = block && (await sendWithBlocks([block], 'native card', sendMessage));

@@ -5,9 +5,10 @@ import type { AddressInfo } from 'node:net';
 import { cardToBlockKit, createSlackAdapter } from '@chat-adapter/slack';
 import type { SlackBlock } from '@chat-adapter/slack';
 import { Agent } from '@mastra/core/agent';
-import { MastraStateAdapter, formatToolApproval } from '@mastra/core/channels';
+import { formatToolApproval } from '@mastra/core/channels';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
+import type { ChannelsStorage } from '@mastra/core/storage';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -81,9 +82,12 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+/** The channels storage of the last connected adapter, where its installation and saved approval card live. */
+let channels: ChannelsStorage;
+
 async function connectedAdapter(config: SlackProviderConfig = {}) {
   const store = new InMemoryStore();
-  const channels = (await store.getStore('channels'))!;
+  channels = (await store.getStore('channels'))!;
   await channels.saveInstallation({
     id: 'inst-1',
     platform: 'slack',
@@ -230,9 +234,8 @@ describe('Slack cards by default', () => {
   });
 
   it('posts an approval when the saved approval card cannot be read', async () => {
-    const state = new MastraStateAdapter((await new InMemoryStore().getStore('memory'))!);
-    vi.spyOn(state, 'get').mockRejectedValue(new Error('state store is down'));
-    const adapter = await connectedAdapter({ state });
+    const adapter = await connectedAdapter();
+    vi.spyOn(channels, 'getInstallation').mockRejectedValue(new Error('storage is down'));
 
     await adapter.postMessage('slack:C1:100.1', formatToolApproval('refund', 'order 42', 'call-1', true));
 

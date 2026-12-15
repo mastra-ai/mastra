@@ -14,6 +14,55 @@ export const blockKitBlocksSchema = z
   .max(50)
   .describe('Slack Block Kit blocks, as in a chat.postMessage `blocks` field');
 
+/**
+ * An approval card template: buttons with action_id `approve` and `deny`, and
+ * `{{tool}}` and `{{args}}` in its text outside those buttons, whose text is
+ * replaced, so the approver always sees what they approve.
+ */
+export const approvalCardBlocksSchema = blockKitBlocksSchema.superRefine((blocks, ctx) => {
+  const buttons = new Set<string>();
+  const texts: string[] = [];
+  JSON.stringify(blocks, (key, value) => {
+    const answer = answerButtonId(value);
+    if (answer) {
+      buttons.add(answer);
+      return undefined;
+    }
+    const text = key === 'text' ? z.string().safeParse(value) : undefined;
+    if (text?.success) texts.push(text.data);
+    return value;
+  });
+  const shown = texts.join('\n');
+  for (const id of ['approve', 'deny']) {
+    if (!buttons.has(id)) ctx.addIssue({ code: 'custom', message: `Add a button with action_id "${id}".` });
+  }
+  for (const placeholder of ['{{tool}}', '{{args}}']) {
+    if (!shown.includes(placeholder)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Show ${placeholder} in the card's text, outside the approve and deny buttons.`,
+      });
+    }
+  }
+});
+
+/** Where a Slack app keeps its saved approval card, so it outlives a restart and every server sees it. */
+export interface ApprovalCardStore {
+  get(): Promise<SlackBlock[] | undefined>;
+  set(blocks: SlackBlock[] | undefined): Promise<void>;
+}
+
+const approvalCardStores = new WeakMap<SlackAdapter, ApprovalCardStore>();
+
+/** The saved approval card store of an adapter `SlackProvider` created, if it did. */
+export function approvalCardStoreOf(adapter: SlackAdapter): ApprovalCardStore | undefined {
+  return approvalCardStores.get(adapter);
+}
+
+export function setApprovalCardStore(adapter: SlackAdapter, store: ApprovalCardStore): void {
+  approvalCardStores.set(adapter, store);
+}
+
 /** The approval a card from core asks for, read off its Approve and Deny buttons. */
 export interface ApprovalRequest {
   toolName: string;
@@ -40,31 +89,24 @@ export function approvalRequestOf(card: Card): ApprovalRequest | undefined {
   return { toolName: tool.toolName, args: tool.argsSummary, approve, deny };
 }
 
-/** Where a saved approval card lives in the Chat state: one per Slack app, so per agent and workspace. */
-export function approvalCardKey(adapter: SlackAdapter): string {
-  return `slack:approval-card:${adapter.botUserId ?? adapter.userName}`;
-}
-
 /**
  * Fill a saved approval card for one request: `{{tool}}` and `{{args}}` become
  * the tool and its arguments, and the buttons with action_id `approve` and
  * `deny` get the request's action ids and values. The buttons keep Mastra's
  * labels and styles, so a template can't make Deny look like Approve.
- * `{{tool}}` and `{{args}}` must be in the card's text outside those buttons,
- * so the approver always sees what they approve.
+ * Check a template with {@link approvalCardBlocksSchema} before saving it.
  */
-export function fillApprovalCard(blocks: SlackBlock[], request: ApprovalRequest) {
+export function fillApprovalCard(blocks: SlackBlock[], request: ApprovalRequest): SlackBlock[] {
   // A value JSON-encoded without its quotes can go anywhere inside a JSON string.
   const inJson = (text: string) => JSON.stringify(text).slice(1, -1);
   // A replacer function, so `$` in the arguments stays literal, and one pass, so a filled value is never refilled.
   const json = JSON.stringify(blocks).replace(/\{\{(tool|args)\}\}/g, (_match, name) =>
     inJson(name === 'tool' ? request.toolName : request.args),
   );
-  const found = new Set<string>();
-  const filled: SlackBlock[] = JSON.parse(json, (_key, value) => {
-    const button = answerButton(value, request);
-    if (!button) return value;
-    found.add(value.action_id);
+  return JSON.parse(json, (_key, value) => {
+    const answer = answerButtonId(value);
+    if (!answer) return value;
+    const button = request[answer];
     const { style: _style, ...rest } = value;
     return {
       ...rest,
@@ -74,32 +116,12 @@ export function fillApprovalCard(blocks: SlackBlock[], request: ApprovalRequest)
       ...(button.style && { style: button.style }),
     };
   });
-  const issues = [
-    ...(found.has('approve') ? [] : ['Add a button with action_id "approve".']),
-    ...(found.has('deny') ? [] : ['Add a button with action_id "deny".']),
-    ...(['{{tool}}', '{{args}}'] as const)
-      .filter(placeholder => !shownText(blocks, request).includes(placeholder))
-      .map(placeholder => `Show ${placeholder} in the card's text, outside the approve and deny buttons.`),
-  ];
-  return { blocks: filled, issues };
 }
 
-/** The approval's Approve or Deny button a template button stands for, if it is one. */
-function answerButton(value: { type?: unknown; action_id?: unknown } | null, request: ApprovalRequest) {
+/** Whether a template value is the approve or deny button, whose text and ids Mastra fills in. */
+function answerButtonId(value: { type?: unknown; action_id?: unknown } | null): 'approve' | 'deny' | undefined {
   if (value?.type !== 'button') return undefined;
-  return value.action_id === 'approve' ? request.approve : value.action_id === 'deny' ? request.deny : undefined;
-}
-
-/** The `text` strings a template shows, leaving out the Approve and Deny buttons, whose text is replaced. */
-function shownText(blocks: SlackBlock[], request: ApprovalRequest): string {
-  const texts: string[] = [];
-  JSON.stringify(blocks, (key, value) => {
-    if (answerButton(value, request)) return undefined;
-    const text = key === 'text' ? z.string().safeParse(value) : undefined;
-    if (text?.success) texts.push(text.data);
-    return value;
-  });
-  return texts.join('\n');
+  return value.action_id === 'approve' || value.action_id === 'deny' ? value.action_id : undefined;
 }
 
 type PostResult = { ok: true; messageId: string } | { ok: false; error: string; details?: string[] };

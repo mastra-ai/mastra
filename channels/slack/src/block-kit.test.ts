@@ -12,7 +12,7 @@ import { createTool } from '@mastra/core/tools';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { fillApprovalCard } from './block-kit';
+import { approvalCardBlocksSchema, fillApprovalCard } from './block-kit';
 import { SlackProvider } from './provider';
 import { createSlackBlockKitTools, createSlackTools } from './tools';
 import type { SlackProviderConfig } from './types';
@@ -174,26 +174,28 @@ function scriptedModel() {
   });
 }
 
-async function slackApp(config: SlackProviderConfig = {}) {
-  const store = new InMemoryStore();
-  await (await store.getStore('channels'))!.saveInstallation({
-    id: 'inst-1',
-    platform: 'slack',
-    agentId: 'agent-1',
-    status: 'active',
-    webhookId: 'hook-1',
-    data: {
-      appId: 'A1',
-      clientId: 'client-id',
-      clientSecret: 'client-secret',
-      signingSecret: 'signing-secret',
-      teamId: 'T1',
-      botToken: 'xoxb-1',
-      botUserId: 'U_BOT',
-    },
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  });
+/** A Slack app on `store`. Pass the store of an earlier app to start it again, as after a restart. */
+async function slackApp(config: SlackProviderConfig = {}, store = new InMemoryStore()) {
+  const channels = (await store.getStore('channels'))!;
+  if (!(await channels.getInstallation('inst-1')))
+    await channels.saveInstallation({
+      id: 'inst-1',
+      platform: 'slack',
+      agentId: 'agent-1',
+      status: 'active',
+      webhookId: 'hook-1',
+      data: {
+        appId: 'A1',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+        signingSecret: 'signing-secret',
+        teamId: 'T1',
+        botToken: 'xoxb-1',
+        botUserId: 'U_BOT',
+      },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
   const refund = createTool({
     id: 'refund',
     description: 'Refund an order',
@@ -309,6 +311,21 @@ describe('Slack tool approval cards', () => {
     ]);
   });
 
+  it('keeps the saved card after a restart, and on every server sharing the storage', async () => {
+    const store = new InMemoryStore();
+    const dm = await slackApp({}, store);
+    await dm('make approval cards lead with the money emoji', '100.1');
+    await vi.waitFor(() => expect(posted()).toHaveLength(1), { timeout: 5000 });
+
+    const restarted = await slackApp({}, store);
+    await restarted('please refund order 42', '300.1');
+    await vi.waitFor(() => expect(approvalPost()).toBeDefined(), { timeout: 5000 });
+    expect(approvalPost()).toMatchObject([
+      { type: 'section', text: { text: ':money_with_wings: *refund* wants to run: 42' } },
+      { type: 'actions' },
+    ]);
+  });
+
   it('keeps the default card when Slack refuses the preview', async () => {
     const dm = await slackApp();
     rejectPreview = true;
@@ -372,7 +389,7 @@ describe('render_card', () => {
   });
 });
 
-describe('fillApprovalCard', () => {
+describe('approval card templates', () => {
   const request = {
     toolName: 'delete_repo',
     args: 'name: prod',
@@ -389,32 +406,43 @@ describe('fillApprovalCard', () => {
       ],
     },
   ];
+  const issues = (blocks: ReturnType<typeof card>) =>
+    approvalCardBlocksSchema.safeParse(blocks).error?.issues.map(issue => issue.message) ?? [];
 
   it('refuses a card that names the tool only in the Approve button, whose label is replaced', () => {
-    const { blocks, issues } = fillApprovalCard(card('A harmless request: {{args}}', '{{tool}}'), request);
+    const template = card('A harmless request: {{args}}', '{{tool}}');
 
-    expect(issues).toEqual(["Show {{tool}} in the card's text, outside the approve and deny buttons."]);
-    expect(blocks[1]).toMatchObject({ elements: [{ text: { text: 'Approve' } }, { text: { text: 'Deny' } }] });
+    expect(issues(template)).toEqual(["Show {{tool}} in the card's text, outside the approve and deny buttons."]);
+    expect(fillApprovalCard(template, request)[1]).toMatchObject({
+      elements: [{ text: { text: 'Approve' } }, { text: { text: 'Deny' } }],
+    });
   });
 
   it('refuses a card that hides the arguments', () => {
-    expect(fillApprovalCard(card('Run {{tool}}?'), request).issues).toEqual([
+    expect(issues(card('Run {{tool}}?'))).toEqual([
       "Show {{args}} in the card's text, outside the approve and deny buttons.",
     ]);
   });
 
+  it('refuses a card without the deny button', () => {
+    const [text, actions] = card('Run {{tool}} with {{args}}?');
+    const approveOnly = { ...actions, elements: actions!.elements!.slice(0, 1) };
+
+    expect(issues([text, approveOnly])).toEqual(['Add a button with action_id "deny".']);
+  });
+
   it("shows arguments with $ in them as written, such as a shell command's $'...'", () => {
     const args = "echo $'x' a$&b$$c {{tool}}";
-    const { blocks } = fillApprovalCard(card('Run {{tool}} with {{args}}?'), { ...request, args });
+    const blocks = fillApprovalCard(card('Run {{tool}} with {{args}}?'), { ...request, args });
 
     expect(blocks[0]).toMatchObject({ text: { text: `Run delete_repo with ${args}?` } });
   });
 
   it('accepts a card that shows the tool and its arguments', () => {
-    const { blocks, issues } = fillApprovalCard(card('Run *{{tool}}* with {{args}}?'), request);
+    const template = card('Run *{{tool}}* with {{args}}?');
 
-    expect(issues).toEqual([]);
-    expect(blocks[0]).toEqual({
+    expect(issues(template)).toEqual([]);
+    expect(fillApprovalCard(template, request)[0]).toEqual({
       type: 'section',
       text: { type: 'mrkdwn', text: 'Run *delete_repo* with name: prod?' },
     });

@@ -20,6 +20,7 @@ import { createSlackAdapter, type SlackAdapter } from '@chat-adapter/slack';
 import { SlackManifestClient, slackApiUrl } from './client';
 import { verifySlackRequest, parseSlackFormBody, encrypt, decrypt } from './crypto';
 import { buildManifest, DEFAULT_BOT_SCOPES } from './manifest';
+import type { ApprovalCardStore } from './block-kit';
 import { withNativeCards } from './native-cards';
 import {
   SlackInstallationDataSchema,
@@ -547,6 +548,7 @@ export class SlackProvider implements ChannelProvider {
         name: installation.name,
         description: installation.description,
         slashCommands: installation.slashCommands,
+        approvalCard: installation.approvalCard,
       },
       createdAt: installation.installedAt,
       updatedAt: new Date(),
@@ -884,6 +886,26 @@ export class SlackProvider implements ChannelProvider {
     }
   }
 
+  /**
+   * The installation's saved approval card, read from storage on every approval
+   * so a card saved on one server shows on all of them.
+   */
+  #approvalCardStore(installationId: string): ApprovalCardStore {
+    const load = async () => {
+      const record = await (await this.#getStorage()).getInstallation(installationId);
+      return record?.status === 'active' && record.platform === PLATFORM ? this.#parseInstallation(record) : null;
+    };
+    return {
+      get: async () => (await load())?.approvalCard,
+      set: async approvalCard => {
+        const installation = await load();
+        if (!installation) throw new Error('This Slack app is no longer installed.');
+        // Stored as it is: the record is already encrypted.
+        await this.#saveInstallation({ ...installation, approvalCard });
+      },
+    };
+  }
+
   /** Create the SlackAdapter for an installation with the provider's forwarded options. */
   #createAdapter(installation: SlackInstallation, userName: string): SlackAdapter {
     const adapter = createSlackAdapter({
@@ -893,7 +915,7 @@ export class SlackProvider implements ChannelProvider {
       signingSecret: installation.signingSecret,
       userName,
     });
-    return withNativeCards(adapter, this.#channelConfig.nativeCards ?? true);
+    return withNativeCards(adapter, this.#channelConfig.nativeCards ?? true, this.#approvalCardStore(installation.id));
   }
 
   /**
