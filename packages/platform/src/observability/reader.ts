@@ -23,9 +23,14 @@ export function createObservabilityReader(options: ObservabilityReaderOptions): 
   return {
     async handle(request, { path, environment }) {
       // The app's scorers load the trace from local storage, which doesn't have the Platform's traces.
+      // Temporary: once scoring loads traces through the reader and sends scores through the exporter,
+      // drop this 501 and let the app score.
       if (request.method === 'POST' && path === '/traces/score') {
         return Response.json(
-          { error: "Scoring traces stored on Mastra Platform isn't supported from the app yet." },
+          {
+            error:
+              "Trace scoring isn't supported yet when observability is read from Mastra Platform: the app's scorers can't load traces stored there.",
+          },
           { status: 501 },
         );
       }

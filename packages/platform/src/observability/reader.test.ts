@@ -173,7 +173,8 @@ describe('getObservabilityReader', () => {
 
     expect(response.status).toBe(501);
     expect(await response.json()).toEqual({
-      error: "Scoring traces stored on Mastra Platform isn't supported from the app yet.",
+      error:
+        "Trace scoring isn't supported yet when observability is read from Mastra Platform: the app's scorers can't load traces stored there.",
     });
     expect(upstream.received).toHaveLength(0);
   });
