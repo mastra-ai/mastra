@@ -1,7 +1,7 @@
 import type { InstalledBoardInfo, InstalledPhaseInfo, IntakeRouteInfo } from '@mastra/client-js';
 import { Fragment, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { BoardPhaseSetup, PhaseSetupHoverCard, phaseArrivals } from '..';
+import { BoardPhaseSetup, PhaseSetupHoverCard, phaseArrivals } from '../index';
 
 import type { BoardChromeData } from './board-content-types';
 import { createHoverCardHandle } from '@/ds/components/HoverCard';

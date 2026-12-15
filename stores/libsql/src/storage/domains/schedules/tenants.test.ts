@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createClient } from '@libsql/client';
 import { runScheduleTick } from '@mastra/core/workflows';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SchedulesLibSQL } from '.';
+import { SchedulesLibSQL } from './index';
 
 const NOW = Date.UTC(2026, 10, 30, 12, 0, 0);
 

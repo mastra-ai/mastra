@@ -103,10 +103,7 @@ import {
   linkedGithubSlugsByOrg,
 } from './integrations/github/issue-intake.js';
 import { getGithubPatStrict } from './integrations/github/pat.js';
-import {
-  recordFactoryPullRequestProvenance,
-  resolveFactoryPullRequestParentWorkItemId,
-} from './integrations/github/provenance.js';
+import { resolveFactoryPullRequestParentWorkItemId } from './integrations/github/provenance.js';
 import type { FactoryPullRequestProvenanceData } from './integrations/github/provenance.js';
 import {
   createGithubReviewStatusReporter,
@@ -135,6 +132,7 @@ import {
 } from './integrations/platform/foundation/connect-event-poller.js';
 import { isPlatformConnectEventSource } from './integrations/platform/foundation/connect-events.js';
 import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
+import { postedRunErrorReset, withRunErrorsPostedOnce } from './integrations/posted-run-error.js';
 import { runIntegrationHook } from './integrations/run-hook.js';
 import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
 import { integrationDisplayName, logIntegrationSummary } from './integrations/startup-summary.js';
@@ -196,7 +194,9 @@ import { assertNoRuleOverrides } from './rules/event-rules.js';
 import type { FactoryRuleActor } from './rules/index.js';
 import { createPhaseGoalEnder } from './rules/phase-goal.js';
 import { observeSessionPhaseOutcome } from './rules/phase-outcome-move.js';
-import { FactoryPhaseStateProcessor, reportMemorySettingsUnavailable } from './rules/processor.js';
+import { createFactoryPhaseStateProcessor } from './rules/phase-processor.js';
+import type { FactoryPhaseStateProcessor } from './rules/processor.js';
+import { reportMemorySettingsUnavailable } from './rules/processor.js';
 import { openChangeRequestWith } from './rules/self-review-tool.js';
 import { createTerminalStageCleanup } from './rules/terminal-cleanup.js';
 import { createFactoryOutcomeTools } from './rules/tools.js';
@@ -2078,7 +2078,7 @@ export class MastraFactory {
     const resolveRoutedDefaults = (requestContext: RequestContext | undefined) =>
       resolveRoutedModelDefaults(requestContext, routedDefaultsDeps);
     const factoryProcessor = workItemsReady
-      ? new FactoryPhaseStateProcessor({
+      ? createFactoryPhaseStateProcessor({
           configVersion,
           storage: workItemsStorage,
           boards: boards,
@@ -2094,18 +2094,9 @@ export class MastraFactory {
           isThreadRunning: threadId =>
             this.#prepared?.base.controller.listActiveThreadRuns().some(run => run.threadId === threadId) ?? false,
           ...(boardEngine ? { boardEngine } : {}),
-          ...(githubIntegration
-            ? {
-                recordPullRequestProvenance: (input: Parameters<typeof recordFactoryPullRequestProvenance>[4]) =>
-                  recordFactoryPullRequestProvenance(
-                    githubIntegration,
-                    sourceControlStorage.forIntegration('github'),
-                    integrationStorage.forIntegration('github'),
-                    workItemsStorage,
-                    input,
-                  ),
-              }
-            : {}),
+          github: githubIntegration
+            ? { integration: githubIntegration, sourceControl: sourceControlStorage, integrations: integrationStorage }
+            : undefined,
           messageReader: {
             listMessages: async input => {
               const memory = await storage.getMastraStorage().getStore('memory');
@@ -2410,6 +2401,7 @@ export class MastraFactory {
         outputProcessors: [
           ...integrations.flatMap(integration => integration.processors?.output ?? []),
           new FactoryReplyCredentialProcessor(),
+          postedRunErrorReset,
         ],
         ...(vector ? { vector, ...embedding } : {}),
         extraTools: async ({ requestContext }: { requestContext: RequestContext }) => {
@@ -3185,7 +3177,7 @@ export class MastraFactory {
         integration.id,
       );
       // Integrations return a channels CONFIG; the factory owns construction and teardown.
-      const channels = new AgentControllerChannels(integration.channels!(context));
+      const channels = new AgentControllerChannels(withRunErrorsPostedOnce(integration.channels!(context)));
       prepared.base.controller.setChannels(channels);
       for (const adapter of Object.values(channels.adapters)) {
         const disconnect = (adapter as unknown as { disconnect?: () => Promise<void> }).disconnect;

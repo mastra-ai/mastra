@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { TABLE_WORKFLOW_SNAPSHOT } from '@mastra/core/storage';
 import type { WorkflowRunState } from '@mastra/core/workflows';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GlideValkeyClient } from '../../../client';
 import type { ValkeyClient, ValkeyMulti } from '../../../client';
 import { getKey } from '../utils';
-import { WorkflowsValkey } from '.';
+import { WorkflowsValkey } from './index';
 
 const snapshot = (runId: string, status: WorkflowRunState['status'] = 'suspended'): WorkflowRunState =>
   ({
@@ -299,6 +299,24 @@ describe('WorkflowsValkey resourceId keying', () => {
     expect(run!.updatedAt.getTime()).toBeGreaterThan(createdAt.getTime());
     // Re-persisting writes canonical from now on.
     expect(await runKeys(runId)).toContain(canonicalKey(runId));
+  });
+
+  it('reads a named run by its canonical key without scanning the keyspace', async () => {
+    const runId = randomUUID();
+    await store.persistWorkflowSnapshot({ workflowName, runId, resourceId: 'r1', snapshot: snapshot(runId) });
+
+    const scan = vi.spyOn(client, 'scan');
+    try {
+      const run = await store.getWorkflowRunById({ workflowName, runId });
+      expect(run?.runId).toBe(runId);
+      expect(run?.resourceId).toBe('r1');
+      expect(scan).not.toHaveBeenCalled();
+    } finally {
+      scan.mockRestore();
+    }
+
+    // Lookups that cannot name the key still discover the run.
+    expect((await store.getWorkflowRunById({ runId }))?.runId).toBe(runId);
   });
 
   it('filters listWorkflowRuns by the stored resourceId across key generations', async () => {

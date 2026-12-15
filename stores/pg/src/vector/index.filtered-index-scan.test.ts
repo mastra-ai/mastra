@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { PgVector } from '.';
+import { PgVector } from './index';
 
 // Memory searches always filter by resource_id, and before #28949 any filter kept PgVector.query off the HNSW index.
 describe('PgVector filtered search on vector indexes (#28949)', () => {

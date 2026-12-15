@@ -583,6 +583,15 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     expect(audits.map(audit => audit.action)).toEqual(['factory.board.created']);
   });
 
+  it("drops an icon the app's next definition leaves out, which a replace from the API would keep", async () => {
+    const { writes, writer, scope, storage } = await setup();
+    const flagged = { ...bugs, icon: { name: 'bug', hue: 24 } };
+    expect(await writes.upsert(scope, flagged, writer)).toBe('inserted');
+
+    expect(await writes.upsert(scope, bugs, writer)).toBe('updated');
+    expect((await storage.get(scope, 'bugs'))!.icon).toBeNull();
+  });
+
   it('writes a board under the key `review` like any other key', async () => {
     const { writes, writer, scope, storage, served } = await setup();
     await served('work');

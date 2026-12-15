@@ -2091,7 +2091,7 @@ export class MemoryPG extends MemoryStorage {
           if (!locked.has(threadIdToCheck)) throw threadNotFound(threadIdToCheck);
         }
         if (sendsFlightsTogether(t) && messagesToSave.length <= MAX_MESSAGES_PER_INSERT) {
-          const writes = [this.#messageUpsert(tableName, messagesToSave), ...this.#threadTouches(threadIds)];
+          const writes = [this.#messageUpsert(tableName, messagesToSave), this.#threadTouch(threadIds)];
           await runFlight(t, () => this.#sendStatements(t, writes), { commit: true });
         } else {
           // Building ahead pays off only for one batch travelling together; several would all be held at
@@ -2131,7 +2131,7 @@ export class MemoryPG extends MemoryStorage {
     }
   }
 
-  /** The writes of a message save sent one at a time: each upsert batch, then the `updatedAt` of each thread. */
+  /** The writes of a message save sent one at a time: each upsert batch, then the threads' `updatedAt`. */
   async #saveMessagesInTurn(
     t: Queryable,
     tableName: string,
@@ -2145,9 +2145,8 @@ export class MemoryPG extends MemoryStorage {
       );
       await t.none(query, values);
     }
-    for (const { query, values } of this.#threadTouches(threadIds)) {
-      await t.none(query, values);
-    }
+    const { query, values } = this.#threadTouch(threadIds);
+    await t.none(query, values);
   }
 
   /** The upsert of one batch of messages. */
@@ -2193,18 +2192,18 @@ export class MemoryPG extends MemoryStorage {
     };
   }
 
-  /** Sets the `updatedAt` of each thread a message save wrote to, stamped now. */
-  #threadTouches(threadIds: Set<string>): SqlStatement[] {
+  /** Sets the `updatedAt` of every thread a message save wrote to, stamped now, in one statement. */
+  #threadTouch(threadIds: Set<string>): SqlStatement {
     const threadTableName = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
     const now = toUtcISOString(new Date());
-    return [...threadIds].map(threadIdToUpdate => ({
+    return {
       query: `UPDATE ${threadTableName}
               SET
                 "updatedAt" = $1,
                 "updatedAtZ" = $2
-              WHERE id = $3`,
-      values: [now, now, threadIdToUpdate],
-    }));
+              WHERE id = ANY($3::text[])`,
+      values: [now, now, [...threadIds]],
+    };
   }
 
   /** Issues `statements` on `t` in order and returns their promises, one per statement, for a commit flight. */

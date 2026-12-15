@@ -1,5 +1,107 @@
 # mastra
 
+## 1.43.1-alpha.12
+
+### Patch Changes
+
+- Updated dependencies [[`21bf680`](https://github.com/mastra-ai/mastra/commit/21bf68014b233372a04e8e809edd86762e0067ac), [`26295ef`](https://github.com/mastra-ai/mastra/commit/26295ef1bcf50053c99e6d99bae27aadbc099d62)]:
+  - @mastra/core@1.90.0-alpha.11
+  - @mastra/platform@0.5.0-alpha.12
+  - @mastra/deployer@1.90.0-alpha.11
+
+## 1.43.1-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7)]:
+  - @mastra/core@1.90.0-alpha.10
+  - @mastra/platform@0.5.0-alpha.11
+  - @mastra/deployer@1.90.0-alpha.10
+
+## 1.43.1-alpha.10
+
+### Patch Changes
+
+- Updated dependencies [[`8995f47`](https://github.com/mastra-ai/mastra/commit/8995f4738eb62f5162e4ae5d3fe60c1aa44a8667), [`7790e0d`](https://github.com/mastra-ai/mastra/commit/7790e0dc9d5d7cf5a01f7274a8bfb199e1242487), [`8e97bc9`](https://github.com/mastra-ai/mastra/commit/8e97bc9e21658c9cbb997aeb147585786156debb), [`460082d`](https://github.com/mastra-ai/mastra/commit/460082dfc918ab9c1070e92e51c8e7e6e5b42c92), [`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`57dd621`](https://github.com/mastra-ai/mastra/commit/57dd621ec829848148b1d405535a115f757b4332), [`e55902d`](https://github.com/mastra-ai/mastra/commit/e55902d4f350d289430176940ba767f488c796d7), [`2b42f55`](https://github.com/mastra-ai/mastra/commit/2b42f5526da1c7baf8a3f788347d796cee58cc26), [`1c071cc`](https://github.com/mastra-ai/mastra/commit/1c071ccc8febdcea6437670bb2c840b357ad14a4), [`c5b8f4d`](https://github.com/mastra-ai/mastra/commit/c5b8f4d960ff8e9eb03cfbac57353b0fc75ba065), [`b72f7f2`](https://github.com/mastra-ai/mastra/commit/b72f7f2921547ca9f1ba66cb02836c18d7db123e), [`c23eaca`](https://github.com/mastra-ai/mastra/commit/c23eacacf81370bab96cdc1942a04bdfb54919f2), [`3e3ea86`](https://github.com/mastra-ai/mastra/commit/3e3ea86f2da9e962fcd3f667d74d74b6043514ad), [`84002dc`](https://github.com/mastra-ai/mastra/commit/84002dc33039206e128123570cfe4d059634af60)]:
+  - @mastra/core@1.90.0-alpha.9
+  - @mastra/deployer@1.90.0-alpha.9
+  - @mastra/platform@0.5.0-alpha.10
+
+## 1.43.1-alpha.9
+
+### Patch Changes
+
+- Factory setup now lets you pick one or more repositories in the Codebase step instead of just one. Your picks stay selected while you search, refresh or manage access. The factory name defaults to the account the repositories share, and creating the factory links every repository you picked. ([#33312](https://github.com/mastra-ai/mastra/pull/33312))
+
+- Raised the `@mastra/core` peer dependency to `>=1.90.0`, which `project.getDatasetsStorage()` and `project.getExperimentsStorage()` in `@mastra/platform` require. ([#33314](https://github.com/mastra-ai/mastra/pull/33314))
+
+- Fixed the score drawer in Studio opening empty for a score picked on the second or later page of a trace's **Scores** popover or of a thread turn's Scores view. The drawer now loads the picked score by ID instead of looking it up on the first page. ([#33238](https://github.com/mastra-ai/mastra/pull/33238))
+
+- Updated dependencies [[`3e8793c`](https://github.com/mastra-ai/mastra/commit/3e8793c95ea4c9a4938732bde9247ff98cf5fddd), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c), [`134c9e8`](https://github.com/mastra-ai/mastra/commit/134c9e89c81ead194be5ed0e81c4f8c488dc3ce5), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`a5dbc7d`](https://github.com/mastra-ai/mastra/commit/a5dbc7d1068583370aa36dfabdbddf7ef93426de), [`be033b1`](https://github.com/mastra-ai/mastra/commit/be033b155fdd73daef0a7d7745a77443744af699), [`9c6d7f3`](https://github.com/mastra-ai/mastra/commit/9c6d7f33312ffe8b69a2bd42133a5b23bcb066fa), [`fe42ae2`](https://github.com/mastra-ai/mastra/commit/fe42ae285d037a9e41e5744a78fc823121ba1e7e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c)]:
+  - @mastra/core@1.90.0-alpha.8
+  - @mastra/platform@0.5.0-alpha.9
+  - @mastra/deployer@1.90.0-alpha.8
+
+## 1.43.1-alpha.8
+
+### Patch Changes
+
+- Clarified `mastra deploy --workers` in `--help`. It now says the flag only applies when the build enables workers, that `dedicated` requires `REDIS_URL`, and which mode is used when the flag is omitted: in-process without `REDIS_URL`, dedicated when the environment already has a worker service or with `--yes`/headless deploys, and a prompt otherwise. ([#33270](https://github.com/mastra-ai/mastra/pull/33270))
+
+- `mastra init` and `create-mastra` now use the same newer default models: `openai/gpt-6.2-sol` for OpenAI and `google/gemini-4-neon` for Google. The Anthropic default stays `anthropic/claude-sonnet-5-5`. ([#33279](https://github.com/mastra-ai/mastra/pull/33279))
+
+- New projects from `create-mastra` and `mastra create` now include a short `AGENTS.md`. It tells coding agents not to write Mastra code from memory, and to load the `mastra` skill and the docs bundled in `node_modules/@mastra/<package>/dist/docs/` first. An `AGENTS.md` that a template already has is kept. ([#33285](https://github.com/mastra-ai/mastra/pull/33285))
+
+- `mastra api` observability commands (`trace`, `span`, `log`, `score`, `metric`, `feedback`) now query your local `mastra dev` server at http://localhost:4111 when it is running and the project has no hosted configuration. Projects linked with `.mastra-project.json`, or with `MASTRA_PROJECT_ID`, `MASTRA_PLATFORM_ACCESS_TOKEN`, or `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` set (in the environment or `.env`), or called with an `X-Mastra-Project-Id` header, still use hosted observability. When hosted observability returns 401 or 403, the error now suggests retrying with `--url http://localhost:4111` or logging in and linking the project. ([#33272](https://github.com/mastra-ai/mastra/pull/33272))
+
+  For example, in an unlinked project with `mastra dev` running, this now lists local traces:
+
+  ```bash
+  mastra api trace list
+  ```
+
+- `mastra api factory boards` and the board create and replace commands now carry each board's and phase's `icon`, `{ name, hue }` or `null`. ([#32583](https://github.com/mastra-ai/mastra/pull/32583))
+
+- Clarified what `--no-skills` costs in `create-mastra --help` and `mastra create --help`. Mastra skills give coding agents current Mastra APIs and model IDs, so the option now says to keep them unless you install skills another way. ([#33286](https://github.com/mastra-ai/mastra/pull/33286))
+
+- Fixed three rough edges in projects created with `create-mastra --empty`: ([#33273](https://github.com/mastra-ai/mastra/pull/33273))
+
+  - `process.env` now type-checks out of the box. The generated `tsconfig.json` sets `"types": ["node"]`, which TypeScript 6 needs to load `@types/node`.
+  - `.env.example` is no longer ignored by the generated `.gitignore`, so it can be committed.
+  - When Mastra skills are installed, the final message now tells coding agents where to find them, for example `Coding agents: read my-app/.agents/skills/mastra/SKILL.md before writing Mastra code.`
+
+- Updated dependencies [[`7f57c26`](https://github.com/mastra-ai/mastra/commit/7f57c2671c02f5055f562cea8d332bd88d01ef3d), [`2167f81`](https://github.com/mastra-ai/mastra/commit/2167f813bb648336efb57ebc4ddffa81df061631), [`7da21fc`](https://github.com/mastra-ai/mastra/commit/7da21fc083f8be6472816e3caab3c73a9f192bd2), [`d6483bc`](https://github.com/mastra-ai/mastra/commit/d6483bc2c32112007fb3e6f5a84ac82fdee57220), [`b2f4b89`](https://github.com/mastra-ai/mastra/commit/b2f4b89f356cc08b43293a7f3a7d81e75356b4b2), [`08ec05d`](https://github.com/mastra-ai/mastra/commit/08ec05d69615a3bc504a67adcdef2c5a7ccc6b70), [`d4fcb2a`](https://github.com/mastra-ai/mastra/commit/d4fcb2a05ed8ee1e186a1ba73c970d58f3a8fbeb), [`d4fcb2a`](https://github.com/mastra-ai/mastra/commit/d4fcb2a05ed8ee1e186a1ba73c970d58f3a8fbeb), [`eb84c03`](https://github.com/mastra-ai/mastra/commit/eb84c033fe240967e4747baa0a3749476b8a154e), [`5eb5334`](https://github.com/mastra-ai/mastra/commit/5eb5334bfc17f95cb18e99221009595042182aab), [`23d7c9b`](https://github.com/mastra-ai/mastra/commit/23d7c9bea3d38fb48aa1a2046fd241c8031ae94f), [`b1c9192`](https://github.com/mastra-ai/mastra/commit/b1c9192a46e60607dfdebe3673ef8683ece1a4e7), [`6dac62a`](https://github.com/mastra-ai/mastra/commit/6dac62a9c74245674ae3f3e83e879ea802fb69ad), [`1675a24`](https://github.com/mastra-ai/mastra/commit/1675a240d52f3e522d10fef40cb4d65f88fc6a30), [`5414420`](https://github.com/mastra-ai/mastra/commit/5414420b0c735fd82f419feb084e5a5a07356612)]:
+  - @mastra/core@1.90.0-alpha.7
+  - @mastra/deployer@1.90.0-alpha.7
+  - @mastra/platform@0.5.0-alpha.8
+
+## 1.43.1-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`07f43bd`](https://github.com/mastra-ai/mastra/commit/07f43bd7e84e57101d84143b5cdbefef8a87dedf), [`70dd38b`](https://github.com/mastra-ai/mastra/commit/70dd38bdb75a819155a1b4c49ba99612a1a56113), [`24530f7`](https://github.com/mastra-ai/mastra/commit/24530f77f6bacc91ad64409ac4cdd166574c9354), [`c1e3d38`](https://github.com/mastra-ai/mastra/commit/c1e3d3865d59b8204998e94cc0e01c6280320c2c)]:
+  - @mastra/core@1.90.0-alpha.6
+  - @mastra/platform@0.5.0-alpha.7
+  - @mastra/deployer@1.90.0-alpha.6
+
+## 1.43.1-alpha.6
+
+### Patch Changes
+
+- Share browser login, token verification and exchange, and organization listing through `@mastra/platform/auth`. Hosts own credential storage. The CLI continues using `~/.mastra/credentials.json`. ([#33187](https://github.com/mastra-ai/mastra/pull/33187))
+
+  ```ts
+  import { startBrowserLogin, listOrganizations } from '@mastra/platform/auth';
+
+  const login = await startBrowserLogin({ openBrowser: false });
+  console.log('Sign in at', login.url);
+  const { token } = await login.credentials;
+  const organizations = await listOrganizations(token);
+  ```
+
+- Updated dependencies [[`fe6df1c`](https://github.com/mastra-ai/mastra/commit/fe6df1caa405da5bd2b7e5f837b8bd74894ee4c0)]:
+  - @mastra/platform@0.5.0-alpha.6
+
 ## 1.43.1-alpha.5
 
 ### Patch Changes

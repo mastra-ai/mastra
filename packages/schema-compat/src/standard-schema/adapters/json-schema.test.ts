@@ -401,6 +401,45 @@ describe('json-schema standard-schema adapter', () => {
   });
 });
 
+describe('issue codes for missing and mistyped properties (#32643)', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      orders: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { 'order/id': { type: 'string' }, count: { type: 'integer' } },
+          required: ['order/id'],
+        },
+      },
+    },
+    required: ['orders'],
+  } as const;
+
+  it.each([false, true])('reports the missing property and the expected type ($async: %s)', async $async => {
+    const result = await toStandardSchema({ ...schema, $async } as JSONSchema7)['~standard'].validate({
+      orders: [{ count: 'many' }],
+    });
+    expect(result.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'required', path: ['orders', 0], missingProperty: 'order/id' }),
+        expect.objectContaining({ code: 'invalid_type', path: ['orders', 0, 'count'], expected: 'integer' }),
+      ]),
+    );
+  });
+
+  it('keeps the path at the parent object, so null handling still sees the original location', async () => {
+    const result = await toStandardSchema(schema as JSONSchema7)['~standard'].validate({});
+    expect(result.issues).toEqual([expect.objectContaining({ code: 'required', path: [], missingProperty: 'orders' })]);
+  });
+
+  it('adds no code to other keywords', async () => {
+    const result = await toStandardSchema({ type: 'string', minLength: 3 })['~standard'].validate('a');
+    expect(result.issues?.[0]).not.toHaveProperty('code');
+  });
+});
+
 // On Cloudflare Workers the `workerd` export condition swaps Ajv for an interpreter (see
 // validation-runtime.test.ts and deployers/cloudflare/src/workerd-json-schema-validation.test.ts).
 // Everywhere else Ajv must stay the validator.

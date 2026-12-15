@@ -40,7 +40,7 @@ export const jiraAgent = new Agent({
   name: 'Jira agent',
   instructions:
     'You help people search, create, update, and transition issues, and manage comments, worklogs, and issue links in Jira.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['jira'] }),
 })
 ```

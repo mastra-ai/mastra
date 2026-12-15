@@ -2,8 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
-import { LibSQLStore } from '../..';
 import { describeFinishedOccurrenceCases } from '../../../../../../packages/core/src/workflows/evented/test-utils/finished-occurrence-cases';
+import { LibSQLStore } from '../../index';
 
 // LibSQL arbitrates some late deliveries through its workflow step guards (#28712, COR-1596).
 describe('LibSQL evented finished step deliveries', () => {

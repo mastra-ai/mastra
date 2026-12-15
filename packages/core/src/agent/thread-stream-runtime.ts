@@ -9628,9 +9628,10 @@ export class AgentThreadStreamRuntime {
           const sweptAt = state.sweptLeasedRunIds.get(data.runId)!;
           if (registeredAt !== undefined && registeredAt > sweptAt) state.sweptLeasedRunIds.delete(data.runId);
         }
-        // A history subscriber reads registrations published before its
-        // history load as backlog: only a held lease makes those runs live.
-        const backlog = historyReadAt !== undefined && registeredAt !== undefined && registeredAt <= historyReadAt;
+        // Backlog can arrive inside subscribe(), before the history load starts.
+        // Use the subscription boundary until the history read establishes its cutoff.
+        const backlogCutoff = historyReadAt ?? (options.withInitialHistory ? subscribedAt : undefined);
+        const backlog = backlogCutoff !== undefined && registeredAt !== undefined && registeredAt <= backlogCutoff;
         // A registration published by this very runtime instance is always a
         // live delivery — a restarted process gets a fresh source id, so a
         // matching id can never be a stale replay of a dead run. This also
@@ -10109,7 +10110,10 @@ export class AgentThreadStreamRuntime {
     control.observers++;
     try {
       await control.ready;
-      await resolvedPubSub.subscribe(topic, onEvent);
+      // Initial history can't cover a remote run's unsaved output, so read it
+      // back from the event cache; history filtering drops what storage holds.
+      if (options.withInitialHistory) await resolvedPubSub.subscribeWithReplay(topic, onEvent);
+      else await resolvedPubSub.subscribe(topic, onEvent);
     } catch (error) {
       control.references--;
       control.observers--;

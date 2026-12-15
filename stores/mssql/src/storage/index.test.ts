@@ -13,8 +13,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { MemoryMSSQL } from './domains/memory';
 import { ScoresMSSQL } from './domains/scores';
 import { WorkflowsMSSQL } from './domains/workflows';
-import { MSSQLStore } from '.';
-import type { MSSQLConfig } from '.';
+import { MSSQLStore } from './index';
+import type { MSSQLConfig } from './index';
 
 const TEST_CONFIG: MSSQLConfig = {
   id: process.env.MSSQL_STORE_ID || 'test-mssql-store',

@@ -1583,7 +1583,9 @@ export const useChat = ({
         liveApprovalIds.current.add(toolCallId);
         pendingToolApprovalIdsRef.current.delete(toolCallId);
         setIsAwaitingToolApproval(pendingToolApprovalIdsRef.current.size > 0);
-        setIsRunning(false);
+        // The acknowledgement only means the decision was accepted. Once no approvals are pending the run resumes,
+        // and its stream settles running; a restarted server may not stream a new `start` for it.
+        if (pendingToolApprovalIdsRef.current.size > 0) setIsRunning(false);
       } catch (error) {
         setToolCallApprovals(prev => {
           const next = { ...prev };
@@ -1652,7 +1654,7 @@ export const useChat = ({
         liveApprovalIds.current.add(toolCallId);
         pendingToolApprovalIdsRef.current.delete(toolCallId);
         setIsAwaitingToolApproval(pendingToolApprovalIdsRef.current.size > 0);
-        setIsRunning(false);
+        if (pendingToolApprovalIdsRef.current.size > 0) setIsRunning(false);
       } catch (error) {
         setToolCallApprovals(prev => {
           const next = { ...prev };
