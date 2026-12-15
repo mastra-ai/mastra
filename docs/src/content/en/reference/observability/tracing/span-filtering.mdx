@@ -102,6 +102,40 @@ spanFilter: span => span.metadata?.environment === 'production'
 spanFilter: span => span.entityId !== 'noisy-agent'
 ```
 
+## Per-exporter filtering
+
+Both options are also available on each exporter, so one destination can receive the full trace while another receives a filtered view of the same run:
+
+```ts title="src/mastra/index.ts"
+import { SpanType } from '@mastra/core/observability'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+import { LangfuseExporter } from '@mastra/langfuse'
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-app',
+        exporters: [
+          new MastraStorageExporter(),
+          new LangfuseExporter({ excludeSpanTypes: [SpanType.MODEL_CHUNK] }),
+        ],
+      },
+    },
+  }),
+})
+```
+
+An exporter's filtering runs after the instance-level filtering and before that exporter processes the event, and it applies to any of the two options just like the instance-level config.
+
+Dropping spans for one exporter doesn't break the tree that exporter stores:
+
+- Children of a dropped span are attached to the closest ancestor that exporter kept.
+- If an exporter dropped every ancestor, the span starts the trace there and carries the external parent ID of the highest dropped ancestor.
+- When an exporter drops the end of a span whose start it already stored, it closes that span with the end time instead of leaving it open. Destinations that only write a span when it ends, such as Langfuse and PostHog, don't receive the dropped end at all.
+
+If an exporter's `spanFilter` throws, Mastra keeps the span for that exporter and logs the error.
+
 ## Processing order
 
 Span filtering happens at export time in this order:
@@ -110,8 +144,11 @@ Span filtering happens at export time in this order:
 1. `excludeSpanTypes` removes matching span types.
 1. `spanOutputProcessors` transform the remaining spans.
 1. `spanFilter` decides whether to keep the final exported span.
+1. Each exporter's own `excludeSpanTypes` and `spanFilter`, if set, decide what that exporter receives.
 
 If `spanFilter` throws an error, Mastra keeps the span and logs the error to avoid silent data loss.
+
+Filtering a span out doesn't strand its children: they are attached to the closest span that was exported, and when no ancestor was exported they start the trace themselves. If a filter rejects the end of a span whose start was exported, the exporters holding that span close it with the end time instead of leaving it open.
 
 ## Related
 

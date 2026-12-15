@@ -1260,6 +1260,80 @@ describe('MastraStorageExporter', () => {
       });
     });
 
+    describe('Filtered span closes', () => {
+      it('closes a stored span whose end was filtered out with an end-time update', async () => {
+        const exporter = new MastraStorageExporter({
+          strategy: 'batch-with-updates',
+          maxBatchWaitMs: 100,
+          maxBatchSize: 10,
+          logger: mockLogger,
+        });
+        await exporter.init({ mastra: mockMastra });
+
+        await exporter.exportTracingEvent(createMockEvent(TracingEventType.SPAN_STARTED, 'trace-1', 'span-1'));
+        await exporter.flush();
+        expect(mockObservabilityStore.batchCreateSpans).toHaveBeenCalledTimes(1);
+        mockObservabilityStore.batchUpdateSpans.mockClear();
+
+        const endTime = new Date('2026-01-01T00:00:02Z');
+        await exporter.onSpanFilteredEvent({ type: 'span_filtered', traceId: 'trace-1', spanId: 'span-1', endTime });
+
+        const records = mockObservabilityStore.batchUpdateSpans.mock.calls.flatMap((call: any) => call[0].records);
+        expect(records).toEqual([{ traceId: 'trace-1', spanId: 'span-1', updates: { endedAt: endTime } }]);
+
+        await exporter.shutdown();
+      });
+
+      it('closes a stored span under the realtime strategy too', async () => {
+        mockObservabilityStore.observabilityStrategy = { preferred: 'realtime', supported: ['realtime'] };
+        const exporter = new MastraStorageExporter({
+          strategy: 'realtime',
+          maxBatchSize: 10,
+          logger: mockLogger,
+        });
+        await exporter.init({ mastra: mockMastra });
+
+        await exporter.exportTracingEvent(createMockEvent(TracingEventType.SPAN_STARTED, 'trace-1', 'span-1'));
+        await exporter.flush();
+        mockObservabilityStore.batchUpdateSpans.mockClear();
+
+        const endTime = new Date('2026-01-01T00:00:02Z');
+        await exporter.onSpanFilteredEvent({ type: 'span_filtered', traceId: 'trace-1', spanId: 'span-1', endTime });
+
+        const records = mockObservabilityStore.batchUpdateSpans.mock.calls.flatMap((call: any) => call[0].records);
+        expect(records).toEqual([{ traceId: 'trace-1', spanId: 'span-1', updates: { endedAt: endTime } }]);
+
+        await exporter.shutdown();
+      });
+
+      it('does not close spans when the strategy writes them whole at their end', async () => {
+        mockObservabilityStore.observabilityStrategy = { preferred: 'event-sourced', supported: ['event-sourced'] };
+        const exporter = new MastraStorageExporter({
+          strategy: 'event-sourced',
+          maxBatchSize: 10,
+          logger: mockLogger,
+        });
+        await exporter.init({ mastra: mockMastra });
+
+        await exporter.exportTracingEvent(createMockEvent(TracingEventType.SPAN_STARTED, 'trace-1', 'span-1'));
+        await exporter.flush();
+        mockObservabilityStore.batchUpdateSpans.mockClear();
+
+        // A dropped end writes no row at all for this strategy, so there is nothing to close.
+        await exporter.onSpanFilteredEvent({
+          type: 'span_filtered',
+          traceId: 'trace-1',
+          spanId: 'span-1',
+          endTime: new Date('2026-01-01T00:00:02Z'),
+        });
+
+        expect(mockObservabilityStore.batchUpdateSpans).not.toHaveBeenCalled();
+        expect(mockObservabilityStore.updateSpan).not.toHaveBeenCalled();
+
+        await exporter.shutdown();
+      });
+    });
+
     describe('Event-sourced strategy', () => {
       it('should route SPAN_STARTED to creates (batchCreateSpans)', async () => {
         mockObservabilityStore.observabilityStrategy = {

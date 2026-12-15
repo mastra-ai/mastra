@@ -1290,4 +1290,73 @@ describe('TrackingExporter', () => {
       expect(finishCalls('tool')).toHaveLength(1);
     });
   });
+
+  describe('Filtered span ends', () => {
+    const t = new Date('2026-01-01T00:00:00Z');
+    let traceId: string;
+
+    function span(id: string, parentSpanId?: string, endTime?: Date): AnyExportedSpan {
+      return createExportedSpan({
+        id,
+        traceId,
+        parentSpanId,
+        name: id,
+        type: parentSpanId ? SpanType.TOOL_CALL : SpanType.AGENT_RUN,
+        isRootSpan: !parentSpanId,
+        isEvent: false,
+        startTime: t,
+        endTime,
+      });
+    }
+
+    function finishCalls(spanId: string): MethodCall[] {
+      return exporter.calls.filter(c => c.method === '_finishSpan' && c.spanId === spanId);
+    }
+
+    beforeEach(() => {
+      exporter = new TestTrackingExporter({ traceCleanupDelayMs: 60 * 60 * 1000 });
+      traceId = generateTraceId();
+    });
+
+    it('closes a span whose end was filtered out without finishing it', async () => {
+      await exporter.exportTracingEvent(createTracingEvent('span_started', span('root')));
+      await exporter.exportTracingEvent(createTracingEvent('span_started', span('tool', 'root')));
+      await flushAsync();
+
+      await exporter.onSpanFilteredEvent({ type: 'span_filtered', traceId, spanId: 'tool', endTime: t });
+      await flushAsync();
+
+      // The dropped end held the payload a vendor span is built from, so only bookkeeping closes.
+      expect(finishCalls('tool')).toHaveLength(0);
+
+      await exporter.exportTracingEvent(createTracingEvent('span_ended', span('root', undefined, t)));
+      await exporter.shutdown();
+      // Closed already, so shutdown does not report it as an aborted open span.
+      expect(exporter.abortedSpans.has('tool')).toBe(false);
+    });
+
+    it('applies a filtered end that arrives while its start is still queued', async () => {
+      await exporter.exportTracingEvent(createTracingEvent('span_started', span('root')));
+      await flushAsync();
+      await exporter.exportTracingEvent(createTracingEvent('span_started', span('child', 'parent')));
+      await exporter.onSpanFilteredEvent({ type: 'span_filtered', traceId, spanId: 'child', endTime: t });
+      await flushAsync();
+
+      await exporter.exportTracingEvent(createTracingEvent('span_started', span('parent', 'root')));
+      await flushAsync();
+
+      await exporter.exportTracingEvent(createTracingEvent('span_ended', span('parent', 'root', t)));
+      await exporter.exportTracingEvent(createTracingEvent('span_ended', span('root', undefined, t)));
+      await exporter.shutdown();
+
+      expect(finishCalls('child')).toHaveLength(0);
+      expect(exporter.abortedSpans.has('child')).toBe(false);
+    });
+
+    it('ignores a filtered end for a trace it never saw', async () => {
+      await expect(
+        exporter.onSpanFilteredEvent({ type: 'span_filtered', traceId: generateTraceId(), spanId: 'tool', endTime: t }),
+      ).resolves.toBeUndefined();
+    });
+  });
 });

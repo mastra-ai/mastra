@@ -545,7 +545,7 @@ Processors are executed in the order they're defined, allowing you to chain mult
 
 ## Span filtering
 
-Span filtering lets you reduce noise and per-span costs before data reaches your observability platform. Configure it per observability instance, so different exporters or environments can keep different levels of detail.
+Span filtering lets you reduce noise and per-span costs before data reaches your observability platform. Configure it on an observability instance, or on a single exporter when only some destinations need the reduced view.
 
 - Use `excludeSpanTypes` to drop entire categories of spans with minimal configuration.
 - Use `spanFilter` when you need custom logic based on the exported span data.
@@ -586,6 +586,19 @@ Filtering happens at export time in this order:
 1. `spanFilter` decides whether to keep the final exported span.
 
 If `spanFilter` throws, Mastra keeps the span and logs the error to avoid silent data loss. For the full span type list and more examples, see the [Span filtering reference](/reference/observability/tracing/span-filtering).
+
+### Filtering per exporter
+
+Both options are also available on an individual exporter, so one destination can receive the full trace while another receives a cheaper view of the same run:
+
+```ts title="src/mastra/index.ts"
+exporters: [
+  new MastraStorageExporter(),
+  new LangfuseExporter({ excludeSpanTypes: [SpanType.MODEL_CHUNK] }),
+]
+```
+
+Filtering per exporter doesn't leave gaps in the trace tree that exporter stores: children of a span it dropped are attached to the closest ancestor it kept, and a span whose end it drops after storing the start is closed instead of staying open.
 
 ### Custom span formatters
 

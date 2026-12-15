@@ -897,9 +897,9 @@ export abstract class TrackingExporter<
     spanId: string,
     traceData: TraceData<TRootData, TSpanData, TEventData, TMetadata>,
   ): Promise<void> {
-    const closes = this.#pendingFilteredCloses(traceData);
-    const endTime = closes.get(spanId);
-    if (endTime === undefined) return;
+    const closes = traceData.getExtraValue(FILTERED_CLOSES) as Map<string, Date> | undefined;
+    const endTime = closes?.get(spanId);
+    if (!closes || endTime === undefined) return;
     closes.delete(spanId);
     await this._closeFilteredSpan({ traceId, spanId, endTime, traceData });
   }
