@@ -1,4 +1,5 @@
 import { boardIdOf } from '@internal/factory-contract';
+import { FactoryRequestError } from '@mastra/client-js';
 import type {
   BoardPhasesRequest,
   BoardSnapshot,
@@ -204,6 +205,11 @@ async function readBoardPhases(
   return { ...sharedListing, workItems: sameCards ? previousCards : workItems };
 }
 
+// A failed refresh hides the whole board. Give a transient server error one retry before that happens.
+function retryBoardRead(failureCount: number, error: Error) {
+  return failureCount === 0 && error instanceof FactoryRequestError && [500, 502, 503, 504].includes(error.status);
+}
+
 /** One view of a board: its phases, and the cards they list. */
 export function boardPhasesQueryOptions(
   factory: Factory | undefined,
@@ -213,6 +219,7 @@ export function boardPhasesQueryOptions(
     queryKey: factoryKeys.boardPhasesView(factory?.factoryProjectId, request),
     // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
     queryFn: factory ? ({ client }) => readBoardPhases(factory, request, client) : skipToken,
+    retry: retryBoardRead,
     staleTime: FEED_STALE_TIME,
     // The feed provider refreshes this. A hidden tab holds no stream and polls nothing, so refresh immediately on return.
     refetchOnWindowFocus: true,

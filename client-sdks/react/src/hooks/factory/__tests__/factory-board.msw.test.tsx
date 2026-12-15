@@ -73,7 +73,7 @@ function phasesAnswer(stage: string, version: string, withBodies: boolean) {
 }
 
 function setup(basePath?: string) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
   const wrapper = ({ children }: { children: ReactNode }) => {
     const inner = <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
     return (
@@ -86,6 +86,49 @@ function setup(basePath?: string) {
 }
 
 describe('Factory board hooks', () => {
+  describe('when a board read fails', () => {
+    it('recovers from a single 500 while refreshing a changed card without a manual retry', async () => {
+      server.use(
+        http.get(`${API}/boards/work/phases`, () => HttpResponse.json(phasesAnswer('backlog', 'v1', true)), {
+          once: true,
+        }),
+        http.get(`${API}/boards/work/phases`, () => HttpResponse.json(phasesAnswer('build', 'v2', false))),
+        http.get(`${API}/work-items`, () => new HttpResponse(null, { status: 500 }), { once: true }),
+        http.get(`${API}/work-items`, () =>
+          HttpResponse.json({ workItems: [{ ...wireCard('build', 2), version: 'v2' }] }),
+        ),
+      );
+      const { wrapper, queryClient } = setup();
+      const { result } = renderHook(() => useBoardPhasesQuery(FP, request), { wrapper });
+      await waitFor(() => expect(result.current.data?.workItems[0]?.stages).toEqual(['backlog']));
+
+      await act(() => queryClient.invalidateQueries({ queryKey: factoryKeys.workItems(FP) }));
+      await waitFor(() => expect(result.current.data?.workItems[0]?.stages).toEqual(['build']));
+    });
+
+    it.each([
+      { status: 500, reads: 2 },
+      { status: 502, reads: 2 },
+      { status: 503, reads: 2 },
+      { status: 504, reads: 2 },
+      { status: 403, reads: 1 },
+      { status: 429, reads: 1 },
+      { status: 501, reads: 1 },
+    ])('reports a persistent $status with a request count of $reads', async ({ status, reads }) => {
+      let attempts = 0;
+      server.use(
+        http.get(`${API}/boards/work/phases`, () => {
+          attempts++;
+          return new HttpResponse(null, { status });
+        }),
+      );
+      const { result } = renderHook(() => useBoardPhasesQuery(FP, request), { wrapper: setup().wrapper });
+
+      await waitFor(() => expect(result.current.error).toMatchObject({ status }));
+      expect(attempts).toBe(reads);
+    });
+  });
+
   describe('when the board is read again', () => {
     it('downloads card bodies on the first read, then only cards whose version changed', async () => {
       const reads: string[] = [];
