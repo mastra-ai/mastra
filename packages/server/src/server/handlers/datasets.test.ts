@@ -1,6 +1,7 @@
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
+import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { createScorer } from '@mastra/core/evals';
 import { EventEmitterPubSub } from '@mastra/core/events';
 import type { Event } from '@mastra/core/events';
@@ -2562,6 +2563,88 @@ describe('Datasets Handlers', () => {
       expect(error).toBeInstanceOf(HTTPException);
       expect((error as HTTPException).status).toBe(400);
       expect((error as HTTPException).cause).toEqual({ field: 'externalId' });
+    });
+  });
+
+  describe('item version preconditions', () => {
+    it('applies an update whose expectedItemVersion matches the current item version', async () => {
+      const dataset = await mastra.datasets.create({ name: 'Item Version DS' });
+      const added = await dataset.addItem({ input: { q: 'v1' } });
+
+      const updated = (await UPDATE_ITEM_ROUTE.handler({
+        ...createTestServerContext({ mastra }),
+        datasetId: dataset.id,
+        itemId: added.id,
+        input: { q: 'v2' },
+        expectedItemVersion: added.datasetVersion,
+      } as any)) as any;
+
+      expect(updated).toMatchObject({ input: { q: 'v2' }, datasetVersion: added.datasetVersion + 1 });
+      expect(updated.expectedItemVersion).toBeUndefined();
+    });
+
+    it('rejects a stale expectedItemVersion with 409 and leaves the item untouched', async () => {
+      const dataset = await mastra.datasets.create({ name: 'Stale Item Version DS' });
+      const added = await dataset.addItem({ input: { q: 'v1' } });
+      await UPDATE_ITEM_ROUTE.handler({
+        ...createTestServerContext({ mastra }),
+        datasetId: dataset.id,
+        itemId: added.id,
+        input: { q: 'v2' },
+      } as any);
+
+      const error = await UPDATE_ITEM_ROUTE.handler({
+        ...createTestServerContext({ mastra }),
+        datasetId: dataset.id,
+        itemId: added.id,
+        groundTruth: { answer: 'stale' },
+        expectedItemVersion: added.datasetVersion,
+      } as any).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(HTTPException);
+      expect((error as HTTPException).status).toBe(409);
+
+      const current = (await GET_ITEM_ROUTE.handler({
+        ...createTestServerContext({ mastra }),
+        datasetId: dataset.id,
+        itemId: added.id,
+      } as any)) as any;
+      expect(current).toMatchObject({ input: { q: 'v2' }, datasetVersion: added.datasetVersion + 1 });
+      expect(current.groundTruth).toBeUndefined();
+    });
+
+    it('maps a store that cannot enforce the precondition to 400 rather than 409', async () => {
+      const dataset = await mastra.datasets.create({ name: 'Standalone Mongo DS' });
+      const added = await dataset.addItem({ input: { q: 'v1' } });
+      vi.spyOn(mastra.datasets, 'get').mockResolvedValue({
+        getItem: vi.fn().mockResolvedValue({ id: added.id, datasetId: dataset.id }),
+        updateItem: vi.fn().mockRejectedValue(
+          new MastraError({
+            id: 'MONGODB_DATASET_ITEM_VERSION_PRECONDITION_REQUIRES_TRANSACTIONS',
+            domain: ErrorDomain.STORAGE,
+            category: ErrorCategory.USER,
+            text: 'Dataset item version preconditions require a MongoDB replica set or sharded deployment with transaction support.',
+            details: { datasetId: dataset.id, itemId: added.id },
+          }),
+        ),
+      } as any);
+
+      const error = await UPDATE_ITEM_ROUTE.handler({
+        ...createTestServerContext({ mastra }),
+        datasetId: dataset.id,
+        itemId: added.id,
+        input: { q: 'v2' },
+        expectedItemVersion: 1,
+      } as any).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(HTTPException);
+      expect((error as HTTPException).status).toBe(400);
     });
   });
 

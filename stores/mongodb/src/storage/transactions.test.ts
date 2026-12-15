@@ -97,6 +97,38 @@ describe('MongoDB storage — topology-aware transactions', () => {
     }
   });
 
+  test('dataset item version preconditions are refused on standalone MongoDB', async () => {
+    const store = new MongoDBStore({ id: 'tx-version-precondition-standalone', uri: STANDALONE_URI, dbName: DB });
+    try {
+      await store.init();
+      const datasets = await store.getStore('datasets');
+      if (!datasets) throw new Error('Datasets storage not found');
+      await datasets.dangerouslyClearAll();
+      const dataset = await datasets.createDataset({ name: 'version-precondition-standalone' });
+      const item = await datasets.addItem({ datasetId: dataset.id, input: { question: 'q1' } });
+      const historyBefore = await datasets.getItemHistory(item.id);
+
+      const expected = { id: 'MONGODB_DATASET_ITEM_VERSION_PRECONDITION_REQUIRES_TRANSACTIONS' };
+
+      await expect(
+        datasets.updateItem({ id: item.id, datasetId: dataset.id, input: { question: 'q2' }, expectedItemVersion: 1 }),
+      ).rejects.toMatchObject(expected);
+
+      await expect(
+        datasets.updateItem({ id: item.id, datasetId: dataset.id, expectedItemVersion: 1 }),
+      ).rejects.toMatchObject(expected);
+
+      expect(await datasets.getItemById({ id: item.id })).toMatchObject({ input: { question: 'q1' } });
+      expect((await datasets.getDatasetById({ id: dataset.id }))!.version).toBe(item.datasetVersion);
+      expect(await datasets.getItemHistory(item.id)).toEqual(historyBefore);
+
+      const updated = await datasets.updateItem({ id: item.id, datasetId: dataset.id, input: { question: 'q3' } });
+      expect(updated).toMatchObject({ input: { question: 'q3' } });
+    } finally {
+      await store.close();
+    }
+  });
+
   test('supportsTransactions() returns true on a replica set', async () => {
     const connector = MongoDBConnector.fromDatabaseConfig({ id: 'tx-rs', url: REPLICA_SET_URI, dbName: DB });
     try {

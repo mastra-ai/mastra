@@ -1626,4 +1626,34 @@ describe('MastraClient', () => {
       expect(JSON.parse(init.body)).toEqual({ scorerIds: null });
     });
   });
+
+  describe('Dataset Item Version Preconditions', () => {
+    let client: MastraClient;
+
+    beforeEach(() => {
+      vi.resetAllMocks();
+      client = new MastraClient({ baseUrl: 'http://localhost:4111', retries: 0 });
+    });
+
+    it('updateDatasetItem posts expectedItemVersion in the request body', async () => {
+      (global.fetch as any).mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'item-1', datasetVersion: 5 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+
+      await client.updateDatasetItem({
+        datasetId: 'ds-1',
+        itemId: 'item-1',
+        input: { q: 'y' },
+        expectedItemVersion: 4,
+      });
+
+      const [url, init] = (global.fetch as any).mock.calls[0];
+      expect(url).toBe('http://localhost:4111/api/datasets/ds-1/items/item-1');
+      expect(init.method).toBe('PATCH');
+      expect(JSON.parse(init.body)).toEqual({ input: { q: 'y' }, expectedItemVersion: 4 });
+    });
+  });
 });

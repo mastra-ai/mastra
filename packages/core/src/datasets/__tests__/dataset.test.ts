@@ -258,6 +258,60 @@ describe('Dataset', () => {
     expect(cleared.scorerIds).toBeUndefined();
   });
 
+  // 16b. updateItem expectedItemVersion compare-and-set through the public API
+  it('updateItem forwards expectedItemVersion and rejects a stale value without changing the item', async () => {
+    const added = await ds.addItem({ input: { x: 1 } });
+
+    const matched = await ds.updateItem({
+      itemId: added.id,
+      input: { x: 2 },
+      expectedItemVersion: added.datasetVersion,
+    });
+    expect(matched.input).toEqual({ x: 2 });
+    expect(matched.datasetVersion).toBe(2);
+
+    await expect(
+      ds.updateItem({ itemId: added.id, input: { x: 3 }, expectedItemVersion: added.datasetVersion }),
+    ).rejects.toMatchObject({ id: 'DATASET_ITEM_VERSION_CONFLICT' });
+
+    const current = await ds.getItem({ itemId: added.id });
+    expect(current?.input).toEqual({ x: 2 });
+    expect(current?.datasetVersion).toBe(2);
+  });
+
+  // 16c. concurrent editors on the same item version through the public API
+  it('lets only one of two concurrent edits that share an item version through', async () => {
+    const added = await ds.addItem({ input: { x: 1 }, groundTruth: { answer: 1 } });
+
+    const results = await Promise.allSettled([
+      ds.updateItem({ itemId: added.id, input: { x: 2 }, expectedItemVersion: added.datasetVersion }),
+      ds.updateItem({ itemId: added.id, groundTruth: { answer: 2 }, expectedItemVersion: added.datasetVersion }),
+    ]);
+
+    const winner = results.findIndex(result => result.status === 'fulfilled');
+    const rejected = results.filter(result => result.status === 'rejected');
+    expect(winner).toBeGreaterThanOrEqual(0);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({ id: 'DATASET_ITEM_VERSION_CONFLICT' });
+
+    // The loser wrote nothing, so the surviving item never mixes one editor's input with the
+    // other's answer, and the dataset moved forward exactly once.
+    const current = (await ds.getItem({ itemId: added.id }))!;
+    expect(current.datasetVersion).toBe(added.datasetVersion + 1);
+    if (winner === 0) {
+      expect(current.input).toEqual({ x: 2 });
+      expect(current.groundTruth).toEqual({ answer: 1 });
+    } else {
+      expect(current.input).toEqual({ x: 1 });
+      expect(current.groundTruth).toEqual({ answer: 2 });
+    }
+
+    const history = await ds.getItemHistory({ itemId: added.id });
+    expect(history).toHaveLength(2);
+    const { versions } = await ds.listVersions({ perPage: 100 });
+    expect(versions).toHaveLength(2);
+  });
+
   // 17. deleteItem
   it('deleteItem removes the item', async () => {
     const added = await ds.addItem({ input: { x: 1 } });

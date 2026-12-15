@@ -515,6 +515,166 @@ describe('DatasetsInMemory', () => {
     });
   });
 
+  // ------------- expectedItemVersion compare-and-set -------------
+  describe('updateItem expectedItemVersion (CAS)', () => {
+    it('omitting the option preserves unconditional update behavior', async () => {
+      const dataset = await storage.createDataset({ name: 'test' });
+      const item = await storage.addItem({ datasetId: dataset.id, input: { n: 1 } });
+
+      const updated = await storage.updateItem({ id: item.id, datasetId: dataset.id, input: { n: 2 } });
+      expect(updated.input).toEqual({ n: 2 });
+      expect(updated.datasetVersion).toBe(2);
+    });
+
+    it('accepts a matching expectedItemVersion', async () => {
+      const dataset = await storage.createDataset({ name: 'test' });
+      const item = await storage.addItem({ datasetId: dataset.id, input: { n: 1 } });
+
+      const updated = await storage.updateItem({
+        id: item.id,
+        datasetId: dataset.id,
+        expectedItemVersion: item.datasetVersion,
+        input: { n: 2 },
+      });
+      expect(updated.input).toEqual({ n: 2 });
+      expect(updated.datasetVersion).toBe(2);
+    });
+
+    it('rejects a stale expectedItemVersion with the stable conflict error and details', async () => {
+      const dataset = await storage.createDataset({ name: 'test' });
+      const item = await storage.addItem({ datasetId: dataset.id, input: { n: 1 } });
+
+      await storage.updateItem({ id: item.id, datasetId: dataset.id, input: { n: 2 } });
+
+      await expect(
+        storage.updateItem({
+          id: item.id,
+          datasetId: dataset.id,
+          expectedItemVersion: item.datasetVersion,
+          groundTruth: { ok: true },
+        }),
+      ).rejects.toMatchObject({
+        id: 'DATASET_ITEM_VERSION_CONFLICT',
+        domain: 'STORAGE',
+        category: 'USER',
+        details: {
+          datasetId: dataset.id,
+          itemId: item.id,
+          expectedItemVersion: 1,
+          actualItemVersion: 2,
+        },
+      });
+    });
+
+    it('leaves the item, dataset version, history, and version rows unchanged on conflict', async () => {
+      const dataset = await storage.createDataset({ name: 'test' });
+      const item = await storage.addItem({ datasetId: dataset.id, input: { n: 1 } });
+      await storage.updateItem({ id: item.id, datasetId: dataset.id, input: { n: 2 } });
+
+      const beforeItem = await storage.getItemById({ id: item.id });
+      const beforeDataset = await storage.getDatasetById({ id: dataset.id });
+      const beforeHistory = await storage.getItemHistory(item.id);
+      const beforeVersions = await storage.listDatasetVersions({
+        datasetId: dataset.id,
+        pagination: { page: 0, perPage: false },
+      });
+
+      await expect(
+        storage.updateItem({ id: item.id, datasetId: dataset.id, expectedItemVersion: 1, input: { n: 99 } }),
+      ).rejects.toMatchObject({ id: 'DATASET_ITEM_VERSION_CONFLICT' });
+
+      await expect(storage.getItemById({ id: item.id })).resolves.toEqual(beforeItem);
+      const afterDataset = await storage.getDatasetById({ id: dataset.id });
+      expect(afterDataset?.version).toBe(beforeDataset?.version);
+      await expect(storage.getItemHistory(item.id)).resolves.toEqual(beforeHistory);
+      const afterVersions = await storage.listDatasetVersions({
+        datasetId: dataset.id,
+        pagination: { page: 0, perPage: false },
+      });
+      expect(afterVersions.versions).toHaveLength(beforeVersions.versions.length);
+    });
+
+    it('an unrelated item edit does not invalidate the original item expectation', async () => {
+      const dataset = await storage.createDataset({ name: 'test' });
+      const a = await storage.addItem({ datasetId: dataset.id, input: { who: 'a' } });
+      const b = await storage.addItem({ datasetId: dataset.id, input: { who: 'b' } });
+
+      // Edit item B; the dataset-global version advances but item A's own version does not.
+      await storage.updateItem({ id: b.id, datasetId: dataset.id, input: { who: 'b2' } });
+
+      const updatedA = await storage.updateItem({
+        id: a.id,
+        datasetId: dataset.id,
+        expectedItemVersion: a.datasetVersion,
+        input: { who: 'a2' },
+      });
+      expect(updatedA.input).toEqual({ who: 'a2' });
+    });
+
+    it('two concurrent writers with the same expectation yield one winner and one conflict', async () => {
+      const dataset = await storage.createDataset({ name: 'test' });
+      const item = await storage.addItem({ datasetId: dataset.id, input: { n: 1 } });
+      const expected = item.datasetVersion;
+
+      const results = await Promise.allSettled([
+        storage.updateItem({ id: item.id, datasetId: dataset.id, expectedItemVersion: expected, input: { n: 2 } }),
+        storage.updateItem({
+          id: item.id,
+          datasetId: dataset.id,
+          expectedItemVersion: expected,
+          groundTruth: { answer: 4 },
+        }),
+      ]);
+
+      const fulfilled = results.filter(r => r.status === 'fulfilled');
+      const rejected = results.filter(r => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+        id: 'DATASET_ITEM_VERSION_CONFLICT',
+      });
+
+      // The winning write produced a coherent item — never a mix of both payloads.
+      const current = await storage.getItemById({ id: item.id });
+      expect(current?.datasetVersion).toBe(2);
+      const inputWon =
+        JSON.stringify(current?.input) === JSON.stringify({ n: 2 }) && current?.groundTruth === undefined;
+      const groundTruthWon =
+        JSON.stringify(current?.input) === JSON.stringify({ n: 1 }) &&
+        JSON.stringify(current?.groundTruth) === JSON.stringify({ answer: 4 });
+      expect(inputWon || groundTruthWon).toBe(true);
+
+      // Exactly one SCD-2 row appended and one dataset-version increment.
+      await expect(storage.getItemHistory(item.id)).resolves.toHaveLength(2);
+      const versions = await storage.listDatasetVersions({
+        datasetId: dataset.id,
+        pagination: { page: 0, perPage: false },
+      });
+      expect(versions.versions).toHaveLength(2);
+      const datasetAfter = await storage.getDatasetById({ id: dataset.id });
+      expect(datasetAfter?.version).toBe(2);
+    });
+
+    it('never stores expectedItemVersion as item data', async () => {
+      const dataset = await storage.createDataset({ name: 'test' });
+      const item = await storage.addItem({ datasetId: dataset.id, input: { n: 1 } });
+
+      const updated = await storage.updateItem({
+        id: item.id,
+        datasetId: dataset.id,
+        expectedItemVersion: item.datasetVersion,
+        input: { n: 2 },
+      });
+      expect(updated).not.toHaveProperty('expectedItemVersion');
+
+      const current = await storage.getItemById({ id: item.id });
+      expect(current).not.toHaveProperty('expectedItemVersion');
+
+      const history = await storage.getItemHistory(item.id);
+      for (const row of history) expect(row).not.toHaveProperty('expectedItemVersion');
+    });
+  });
+
   // ------------- SCD-2 Versioning -------------
   describe('SCD-2 versioning', () => {
     it('addItem increments dataset.version by 1 (T3.7)', async () => {

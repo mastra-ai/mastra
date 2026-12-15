@@ -302,4 +302,112 @@ export function createDatasetFidelityTests(getStorage: () => DatasetsStorage) {
       expectedTrajectory: null,
     });
   });
+
+  it('rejects an update whose expectedItemVersion is stale without writing anything', async () => {
+    const storage = getStorage();
+    const dataset = await storage.createDataset({ name: 'cas' });
+    const item = await storage.addItem({ datasetId: dataset.id, input: 'q1', groundTruth: 'a1' });
+    expect(item.datasetVersion).toBe(1);
+
+    const unconditional = await storage.updateItem({ id: item.id, datasetId: dataset.id, input: 'q2' });
+    expect(unconditional.datasetVersion).toBe(2);
+    expect(JSON.parse(JSON.stringify(unconditional))).not.toHaveProperty('expectedItemVersion');
+
+    const matched = await storage.updateItem({
+      id: item.id,
+      datasetId: dataset.id,
+      groundTruth: 'a2',
+      expectedItemVersion: unconditional.datasetVersion,
+    });
+    expect(matched.datasetVersion).toBe(3);
+    expect(matched).toMatchObject({ input: 'q2', groundTruth: 'a2' });
+
+    const before = await storage.getItemById({ id: item.id });
+    const versionsBefore = await storage.listDatasetVersions({
+      datasetId: dataset.id,
+      pagination: { page: 0, perPage: false },
+    });
+    await expect(
+      storage.updateItem({ id: item.id, datasetId: dataset.id, input: 'q3', expectedItemVersion: 1 }),
+    ).rejects.toMatchObject({
+      id: 'DATASET_ITEM_VERSION_CONFLICT',
+      domain: 'STORAGE',
+      category: 'USER',
+      details: { datasetId: dataset.id, itemId: item.id, expectedItemVersion: 1, actualItemVersion: 3 },
+    });
+    expect(await storage.getItemById({ id: item.id })).toEqual(before);
+    expect((await storage.getDatasetById({ id: dataset.id }))?.version).toBe(3);
+    expect(await storage.getItemHistory(item.id)).toHaveLength(3);
+    expect(
+      await storage.listDatasetVersions({ datasetId: dataset.id, pagination: { page: 0, perPage: false } }),
+    ).toEqual(versionsBefore);
+  });
+
+  it('applies the expectedItemVersion precondition to updates that carry no mutable fields', async () => {
+    const storage = getStorage();
+    const dataset = await storage.createDataset({ name: 'cas-no-fields' });
+    const item = await storage.addItem({ datasetId: dataset.id, input: 'q1' });
+    const current = await storage.getItemById({ id: item.id });
+    expect(current).toEqual(item);
+
+    const matching = await storage.updateItem({
+      id: item.id,
+      datasetId: dataset.id,
+      expectedItemVersion: current!.datasetVersion,
+    });
+    expect(matching).toMatchObject({ input: 'q1' });
+    expect(JSON.parse(JSON.stringify(matching))).not.toHaveProperty('expectedItemVersion');
+
+    const settled = await storage.getItemById({ id: item.id });
+    const historyBeforeStale = await storage.getItemHistory(item.id);
+    await expect(
+      storage.updateItem({ id: item.id, datasetId: dataset.id, expectedItemVersion: settled!.datasetVersion + 1 }),
+    ).rejects.toMatchObject({ id: 'DATASET_ITEM_VERSION_CONFLICT' });
+    expect(await storage.getItemById({ id: item.id })).toEqual(settled);
+    expect((await storage.getDatasetById({ id: dataset.id }))?.version).toBe(settled!.datasetVersion);
+    expect(await storage.getItemHistory(item.id)).toEqual(historyBeforeStale);
+  });
+
+  it('scopes the expectedItemVersion precondition to the item it is sent for', async () => {
+    const storage = getStorage();
+    const dataset = await storage.createDataset({ name: 'cas-scoped' });
+    const first = await storage.addItem({ datasetId: dataset.id, input: 'a1' });
+    const second = await storage.addItem({ datasetId: dataset.id, input: 'b1' });
+
+    await storage.updateItem({ id: second.id, datasetId: dataset.id, input: 'b2' });
+
+    const updated = await storage.updateItem({
+      id: first.id,
+      datasetId: dataset.id,
+      input: 'a2',
+      expectedItemVersion: first.datasetVersion,
+    });
+    expect(updated).toMatchObject({ input: 'a2' });
+    expect(await storage.getItemById({ id: second.id })).toMatchObject({ input: 'b2' });
+  });
+
+  it('lets exactly one of two writers holding the same item version commit', async () => {
+    const storage = getStorage();
+    const dataset = await storage.createDataset({ name: 'cas-race' });
+    const item = await storage.addItem({ datasetId: dataset.id, input: 'q1' });
+    const expected = item.datasetVersion;
+
+    const results = await Promise.allSettled([
+      storage.updateItem({ id: item.id, datasetId: dataset.id, input: 'q2', expectedItemVersion: expected }),
+      storage.updateItem({ id: item.id, datasetId: dataset.id, groundTruth: 'a2', expectedItemVersion: expected }),
+    ]);
+    const fulfilled = results.filter(result => result.status === 'fulfilled');
+    const rejected = results.filter(result => result.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({ id: 'DATASET_ITEM_VERSION_CONFLICT' });
+
+    const current = await storage.getItemById({ id: item.id });
+    const inputWriterWon = current?.input === 'q2' && current?.groundTruth === undefined;
+    const groundTruthWriterWon = current?.input === 'q1' && current?.groundTruth === 'a2';
+    expect(inputWriterWon || groundTruthWriterWon).toBe(true);
+    expect(current?.datasetVersion).toBe(expected + 1);
+    expect((await storage.getDatasetById({ id: dataset.id }))?.version).toBe(expected + 1);
+    expect(await storage.getItemHistory(item.id)).toHaveLength(2);
+  });
 }

@@ -269,6 +269,35 @@ describe('PlatformDatasets', () => {
     await project.datasets.delete({ id: dataset.id });
   });
 
+  it('applies an item edit only while its expectedItemVersion is current', async () => {
+    const dataset = await project.datasets.create({ name: 'stale edits' });
+    const item = await dataset.addItem({ input: { question: 'Where is my invoice?' }, groundTruth: 'Billing' });
+
+    const updated = await dataset.updateItem({
+      itemId: item.id,
+      groundTruth: 'Billing > Invoices',
+      expectedItemVersion: item.datasetVersion,
+    });
+    expect(updated).toMatchObject({ groundTruth: 'Billing > Invoices', datasetVersion: item.datasetVersion + 1 });
+
+    // A second editor that read the item before the edit above is refused, and its own edit is dropped.
+    const stale = await dataset
+      .updateItem({
+        itemId: item.id,
+        input: { question: 'Where is my invoice, please?' },
+        expectedItemVersion: item.datasetVersion,
+      })
+      .catch((error: unknown) => error);
+    expect(stale).toBeInstanceOf(MastraPlatformError);
+    expect(stale).toMatchObject({ status: 409 });
+    expect(await dataset.getItem({ itemId: item.id })).toMatchObject({
+      input: { question: 'Where is my invoice?' },
+      groundTruth: 'Billing > Invoices',
+    });
+
+    await project.datasets.delete({ id: dataset.id });
+  });
+
   it('compares experiments of a dataset item by item, against the baseline', async () => {
     const dataset = await project.datasets.create({ name: 'passwords' });
     const [reset, refund] = await dataset.addItems({
