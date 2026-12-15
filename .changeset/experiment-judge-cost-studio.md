@@ -1,6 +1,6 @@
 ---
-'@mastra/react': patch
-'@mastra/playground-ui': patch
+'@mastra/react': minor
+'@mastra/playground-ui': minor
 'mastra': patch
 ---
 

@@ -25,9 +25,9 @@ function HostKpis({
     <ExperimentKpis>
       {supportsMetrics &&
         (settledUsage ? (
-          <ExperimentKpis.Cost usage={settledUsage} targetType={experiment.targetType} />
+          <ExperimentKpis.Cost usage={settledUsage} targetType={experiment.targetType ?? undefined} />
         ) : (
-          <ExperimentKpis.CostSkeleton targetType={experiment.targetType} />
+          <ExperimentKpis.CostSkeleton targetType={experiment.targetType ?? undefined} />
         ))}
       <ExperimentKpis.RunDuration experiment={experiment} />
       {supportsMetrics &&

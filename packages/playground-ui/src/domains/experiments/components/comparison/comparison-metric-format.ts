@@ -1,5 +1,5 @@
-import { isDatasetTargetType } from '@/domains/datasets/components/target-type-options';
-import { TARGET_TYPE_LABELS } from '@/domains/datasets/hooks/target-filter-items';
+import type { ExperimentTargetType } from '@mastra/client-js';
+import { TARGET_LABEL } from '@/domains/experiments/utils/target-name';
 import { formatDuration } from '@/utils/duration';
 
 export const formatScore = (value: number | null) => (value != null ? value.toFixed(2) : '-');
@@ -24,8 +24,8 @@ export const formatCostValue = (value?: number, unit?: string): string => {
 };
 
 /** Names the cost after what the experiment runs ("Agent cost"): it leaves the LLM judges out, so it is not a total. */
-export const formatCostLabel = (targetType?: string | null) =>
-  `${isDatasetTargetType(targetType) ? TARGET_TYPE_LABELS[targetType] : 'Target'} cost`;
+export const formatCostLabel = (targetType?: ExperimentTargetType) =>
+  `${targetType ? TARGET_LABEL[targetType] : 'Target'} cost`;
 
 export const costDeltaFormatter = (unit?: string) => (absDelta: number) => formatCostValue(absDelta, unit);
 

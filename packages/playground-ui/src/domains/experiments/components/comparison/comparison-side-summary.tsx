@@ -125,7 +125,7 @@ export function ComparisonSideSummary({
           {
             id: 'total-cost',
             icon: <IconCoins />,
-            label: formatCostLabel(experiment?.targetType),
+            label: formatCostLabel(experiment?.targetType ?? undefined),
             value: formatCostValue(usage.cost, usage.costUnit),
             rawValue: usage.cost,
             delta: usage.costUnit === baselineMetrics?.costUnit ? trend(usage.cost, baselineMetrics?.cost) : null,

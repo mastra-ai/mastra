@@ -97,6 +97,19 @@ describe('Experiment page — usage and scores', () => {
       await expectKpi('Agent cost', '$0.002');
     });
 
+    it('shows the cost, judge cost and token cards as failed when the usage cannot load', async () => {
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/metrics/breakdown`, () =>
+          HttpResponse.json({ error: 'metrics unavailable' }, { status: 500 }),
+        ),
+      );
+      renderExperimentPage();
+
+      await expectKpi('Agent cost', "Couldn't load");
+      await expectKpi('Judge cost', "Couldn't load");
+      await expectKpi('Total tokens', "Couldn't load");
+    });
+
     it('marks the cost and tokens of each result as loading while the usage loads', async () => {
       server.use(http.post(`${TEST_BASE_URL}/api/observability/metrics/breakdown`, () => new Promise<never>(() => {})));
       renderExperimentPage();
