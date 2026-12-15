@@ -486,6 +486,58 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
       expect(total).toBe(1);
     });
 
+    // More than one batch of runs within a millisecond or two can't be bounded by `createdAt`, so the scan pages by
+    // offset there; a listed run finishing must not shift a still-running one past the next offset.
+    it.each([
+      // [label, runs created per millisecond, running batch after which a listed run finishes]
+      ['one millisecond', [101], 1],
+      ['two adjacent milliseconds', [51, 50], 2],
+    ])(
+      'still lists every run that stays running when a listed run finishes, with runs created within %s',
+      async (_, counts, finishAfter) => {
+        const stillRunning: string[] = [];
+        for (const [ms, count] of counts.entries()) {
+          for (let i = 0; i < count; i++) {
+            const runId = `run-${ms}-${i}`;
+            await seed(
+              store,
+              makeSnapshot(runId, 'running', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+              'r',
+              new Date(base + ms),
+            );
+            stillRunning.push(runId);
+          }
+        }
+        const workflows = (await store.getStore('workflows'))!;
+        const original = workflows.listWorkflowRuns.bind(workflows);
+        const listed = new Set<string>();
+        let finished: string | undefined;
+        let batches = 0;
+        vi.spyOn(workflows, 'listWorkflowRuns').mockImplementation(async args => {
+          const result = await original(args);
+          if (args?.status === 'running') {
+            for (const run of result.runs) listed.add(run.runId);
+            if (++batches === finishAfter) {
+              finished = [...listed][0]!;
+              await seed(
+                store,
+                makeSnapshot(finished, 'success', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+                'r',
+              );
+            }
+          }
+          return result;
+        });
+
+        const { runs } = await agent.listActiveRuns();
+        const ids = runs.map(run => run.runId);
+        expect(finished).toBeDefined();
+        expect(new Set(ids).size).toBe(ids.length);
+        // The finished run may be listed or not, depending on when it was read; every other run must be.
+        expect(ids.filter(id => id !== finished).sort()).toEqual(stillRunning.filter(id => id !== finished).sort());
+      },
+    );
+
     it('lists every run when more than one batch shares a creation time', async () => {
       for (let i = 0; i < 250; i++) {
         await seed(
