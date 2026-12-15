@@ -1,4 +1,7 @@
 import type { WorkItemActivity } from '../../../api/types';
+import type { RunStarts } from '@mastra/react/hooks/factory';
+
+export type { RunStarts } from '@mastra/react/hooks/factory';
 
 export {
   ACTIVITY_KIND_ORDER,
@@ -21,11 +24,6 @@ import type {
   ActivityPeriod,
   ActivitySlot,
 } from '@mastra/playground-ui/domains/factory';
-
-export interface RunStarts {
-  starts: readonly number[];
-  completeAfter: number;
-}
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
