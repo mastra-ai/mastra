@@ -78,6 +78,51 @@ describeForAllEngines('AIMock loop scenario: tools flush the current invocation 
     expect(invocationIds(messages)).toEqual(['call_export']);
   });
 
+  it('keeps data parts the tool wrote before flushing', async () => {
+    const memory = new MockMemory();
+    const threadId = `tool-flush-data-${engine}`;
+    const resourceId = 'resource-tool-flush-data';
+    const exportThread = createTool({
+      id: 'exportThread',
+      description: 'Exports the current thread.',
+      inputSchema: z.object({}),
+      outputSchema: z.object({ ok: z.boolean() }),
+      execute: async (_input, context) => {
+        await context?.writer?.custom({ type: 'data-export-progress', data: { step: 'before-flush' } });
+        await context?.agent?.flushMessages?.();
+        await context?.agent?.flushMessages?.();
+        return { ok: true };
+      },
+    });
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Export this thread.',
+      tools: { exportThread },
+      memory,
+      threadId,
+      resourceId,
+      savePerStep: false,
+      stopWhen: stepCountIs(3),
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', sequenceIndex: 0 },
+          { toolCalls: [{ id: 'call_export', name: 'exportThread', arguments: {} }] },
+        );
+        llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'Exported.' });
+      },
+    });
+
+    expect(await output.text).toBe('Exported.');
+    const { messages } = await memory.recall({ threadId, resourceId });
+    for (const message of messages) assertNoDuplicateParts(message.content.parts);
+    const dataParts = messages
+      .flatMap(message => message.content.parts)
+      .filter(part => part.type === 'data-export-progress');
+    expect(dataParts).toHaveLength(1);
+  });
+
   it('supplies no flush when memory is read-only', async () => {
     const memory = new MockMemory();
     const threadId = `tool-flush-read-only-${engine}`;
