@@ -402,6 +402,7 @@ export class ProjectWorkspace extends Screen {
     this.#editor = new EditorView(this.env, {
       workspace: onStep => host.workspace(onStep),
       runDirectory: () => host.runDirectory,
+      onFileEdited: listener => host.onFileEdited(listener),
       exec: sandboxId => async (command, execOptions) => {
         const { exitCode, stdout, stderr } = await sandboxes.exec(sandboxId, command, execOptions);
         return { exitCode, stdout, stderr };

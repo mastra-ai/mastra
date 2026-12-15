@@ -70,7 +70,7 @@ n=0
 done`;
 
 /** A Vim single-quoted string. */
-const vimString = (value: string) => `'${value.replaceAll("'", "''")}'`;
+export const vimString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
 export interface EditorSessionOptions {
   sandboxId: string;
@@ -130,7 +130,10 @@ export class EditorSession {
     }
     options.onStep?.('Connecting over SSH…');
     const socket = `/tmp/mastra-editor-${randomUUID().slice(0, 8)}.sock`;
-    const command = `cd ${shellQuote(options.cwd)} 2>/dev/null || cd; exec ${shellQuote(nvim)} --listen ${shellQuote(socket)}`;
+    // Neovim and each `nvim --server` call create the log directory on start; in a fresh home they race,
+    // and the loser leaves the editor on a "Press ENTER" prompt. Made first, it's never contended.
+    const logs = '"${XDG_STATE_HOME:-$HOME/.local/state}/nvim/logs"';
+    const command = `mkdir -p ${logs} 2>/dev/null; cd ${shellQuote(options.cwd)} 2>/dev/null || cd; exec ${shellQuote(nvim)} --listen ${shellQuote(socket)}`;
     const launch = await options.connect({ sandboxId: options.sandboxId, command, signal: options.signal });
     let pane: TerminalPane;
     try {

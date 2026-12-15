@@ -9,6 +9,7 @@ import { fitLine, fitStart, paint } from '../components/style.js';
 import { describeError, safeText } from '../conversation.js';
 import { EditorSession } from '../editor/editor-session.js';
 import type { EditorConnect } from '../editor/editor-session.js';
+import { followEdit } from '../editor/follow.js';
 import { terminalInput } from '../editor/keys.js';
 import type { TerminalMouseEvent } from '../mastracode/sgr.js';
 
@@ -21,6 +22,8 @@ export interface EditorSource {
   exec(sandboxId: string): CodingExec;
   connect: EditorConnect;
   nvimVersion?: string;
+  /** Calls `listener` with each file a coding run edits; returns the unsubscribe. */
+  onFileEdited?: (listener: (path: string) => void) => () => void;
 }
 
 type EditorState =
@@ -28,6 +31,9 @@ type EditorState =
   | { kind: 'opening'; step: string; abort: AbortController }
   | { kind: 'open'; session: EditorSession; unsubscribe: () => void }
   | { kind: 'ended'; state: ViewState };
+
+const FOLLOW_ON = 'Follow on';
+const FOLLOW_OFF = 'Follow off';
 
 const MOUSE_BUTTONS: Record<string, number> = { wheelUp: 64, wheelDown: 65, wheelLeft: 66, wheelRight: 67 };
 
@@ -41,12 +47,76 @@ export class EditorView extends Screen {
   #size = { cols: 80, rows: 24 };
   /** A diff asked for while the editor was still opening. */
   #pendingDiff = false;
+  /** Whether the editor jumps to each file a coding run edits. */
+  #follow = true;
+  /** The latest edit not yet followed, and whether one is being followed now. */
+  #nextEdit?: string;
+  #following = false;
+  readonly #unfollow: () => void;
 
   constructor(
     env: Env,
     private readonly source: EditorSource,
   ) {
     super(env);
+    this.#unfollow = source.onFileEdited?.(path => this.#edited(path)) ?? (() => {});
+  }
+
+  /** Whether the editor follows coding runs' edits. */
+  get following(): boolean {
+    return this.#follow;
+  }
+
+  /** Turns following coding runs' edits on or off. */
+  setFollowing(on: boolean): void {
+    this.#follow = on;
+    if (!on) this.#nextEdit = undefined;
+    this.#notice = on ? "Following Mastra Code's edits." : "Not following Mastra Code's edits.";
+    this.changed();
+  }
+
+  #edited(path: string) {
+    const state = this.#state;
+    if (state.kind !== 'open') return;
+    if (!this.#follow) {
+      this.#notice = `Mastra Code edited ${this.#shortPath(path, state.session.cwd)}; Follow is off.`;
+      this.changed();
+      return;
+    }
+    // Only the newest edit matters; ones that arrive while a jump is in flight replace each other.
+    this.#nextEdit = path;
+    if (!this.#following) void this.#followEdits();
+  }
+
+  async #followEdits() {
+    this.#following = true;
+    try {
+      for (let path = this.#nextEdit; path; path = this.#nextEdit) {
+        this.#nextEdit = undefined;
+        const state = this.#state;
+        if (!this.#follow || state.kind !== 'open') return;
+        const name = this.#shortPath(path, state.session.cwd);
+        try {
+          const result = await followEdit(expression => state.session.remote(expression), path);
+          this.#notice =
+            result === 'opened'
+              ? `Mastra Code edited ${name}.`
+              : result === 'modified'
+                ? `Mastra Code edited ${name}; your unsaved buffer stays open.`
+                : `Mastra Code edited ${name} while you typed; :e ${name} shows it.`;
+        } catch (error) {
+          this.#notice = `Couldn't follow Mastra Code to ${name}: ${describeError(error)}`;
+        }
+        this.changed();
+      }
+    } finally {
+      this.#following = false;
+    }
+  }
+
+  #shortPath(path: string, cwd: string) {
+    const base = cwd.endsWith('/') ? cwd : `${cwd}/`;
+    return path.startsWith(base) ? path.slice(base.length) : path;
   }
 
   /** Whether Neovim is running in the pane. */
@@ -162,15 +232,19 @@ export class EditorView extends Screen {
   render(width: number, height: number, focused: boolean): string[] {
     const { theme } = this.env;
     const state = this.#state;
+    // The row keeps, in order: the Follow toggle, the notice, which sandbox, and the directory (its end,
+    // which names the repository).
+    const follow = this.#follow ? FOLLOW_ON : FOLLOW_OFF;
     const notice = this.#notice ? ` · ${safeText(this.#notice)}` : '';
-    let where = 'Neovim · coding sandbox';
-    if (state.kind === 'open') {
-      // A long working directory keeps its end, which names the repository.
-      where = `Neovim · ${state.session.sandboxId} · `;
-      where += fitStart(state.session.cwd, Math.max(12, width - visibleWidth(where) - visibleWidth(notice)));
-    }
+    let where = state.kind === 'open' ? ` · Neovim · ${state.session.sandboxId}` : ' · Neovim · coding sandbox';
+    let room = width - visibleWidth(`${follow}${where}${notice}`);
+    if (room < 0 && notice) where = '';
+    room = width - visibleWidth(`${follow}${where} · ${notice}`);
+    if (where && state.kind === 'open' && room >= 16) where += ` · ${fitStart(state.session.cwd, room)}`;
     const status = fitLine(
-      paint(where, { color: theme.muted }) + (notice ? paint(notice, { color: theme.secondary }) : ''),
+      paint(follow, { color: this.#follow ? theme.accent : theme.muted, bold: this.#follow }) +
+        paint(where, { color: theme.muted }) +
+        (notice ? paint(notice, { color: theme.secondary }) : ''),
       width,
     );
     const rows = Math.max(1, height - 1);
@@ -198,6 +272,11 @@ export class EditorView extends Screen {
 
   /** Forwards a mouse report over the pane, when Neovim asked for them. Rows count from the status line. */
   mouse(event: TerminalMouseEvent, row: number, col: number): boolean {
+    const label = this.#follow ? FOLLOW_ON : FOLLOW_OFF;
+    if (row === 0 && event.kind === 'press' && event.button === 0 && col < visibleWidth(label)) {
+      this.setFollowing(!this.#follow);
+      return true;
+    }
     const state = this.#state;
     if (state.kind !== 'open' || row < 1 || state.session.pane.mouseTracking === 'none') return false;
     const button = MOUSE_BUTTONS[event.kind] ?? event.button;
@@ -209,6 +288,7 @@ export class EditorView extends Screen {
   }
 
   override dispose(): void {
+    this.#unfollow();
     const state = this.#state;
     if (state.kind === 'opening') state.abort.abort();
     if (state.kind === 'open') {

@@ -1,4 +1,5 @@
 import type { MastraProject, WorkstationCodingHost, WorkstationCodingTask } from '@mastra/platform';
+import { EditedFiles } from '../editor/follow.js';
 import type { CodingEvent, CodingRun } from './run-bridge.js';
 import { CodingSession } from './session.js';
 import type { CodingGateway, CodingSandbox, CodingSessionOptions } from './session.js';
@@ -42,6 +43,7 @@ export class CodingHost implements WorkstationCodingHost {
   /** Where the latest run worked. */
   #cwd?: string;
   readonly #runs: CodingRunRecord[] = [];
+  readonly #edited = new Set<(path: string) => void>();
 
   constructor(private readonly options: CodingHostOptions) {}
 
@@ -70,6 +72,12 @@ export class CodingHost implements WorkstationCodingHost {
     const sandbox = await session.ensure();
     this.#sandbox = sandbox;
     return { sandboxId: sandbox.sandboxId, cwd: this.#cwd ?? sandbox.home };
+  }
+
+  /** Calls `listener` with each file a run edits (an absolute path in the sandbox); returns the unsubscribe. */
+  onFileEdited(listener: (path: string) => void): () => void {
+    this.#edited.add(listener);
+    return () => this.#edited.delete(listener);
   }
 
   describe(): string {
@@ -120,7 +128,7 @@ export class CodingHost implements WorkstationCodingHost {
     };
     this.#runs.unshift(record);
     this.#active = { record, run };
-    void this.#follow(record, run);
+    void this.#follow(record, run, new EditedFiles(cwd));
     return {
       started: true,
       runId: run.runId,
@@ -202,7 +210,7 @@ export class CodingHost implements WorkstationCodingHost {
     return this.#session;
   }
 
-  async #follow(record: CodingRunRecord, run: CodingRun) {
+  async #follow(record: CodingRunRecord, run: CodingRun, edits: EditedFiles) {
     try {
       for await (const event of run) {
         // The run is only over once its directory is gone; until then a new one can't start.
@@ -229,6 +237,8 @@ export class CodingHost implements WorkstationCodingHost {
           };
         }
         this.options.onEvent(record, event);
+        const edited = edits.next(event);
+        if (edited) for (const listener of this.#edited) listener(edited);
       }
     } finally {
       await run.ended.catch(() => undefined);
