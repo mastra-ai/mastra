@@ -152,42 +152,60 @@ describe('Knowledge page link index', () => {
     expect(await out(unresolved.id)).toEqual([]);
   });
 
-  it('refuses a "|" key or new name before touching the store', async () => {
+  it('refuses a "|" key before touching the store', async () => {
     const { write, countCalls } = setup();
-    for (const attempt of [() => write('Plain', 'x', { key: 'a|b' }), () => write('A | B', 'x')]) {
-      const { total } = await countCalls(() => expect(attempt()).rejects.toThrow('must not contain "|"'));
-      expect(total).toBe(0);
-    }
+    const { total } = await countCalls(() =>
+      expect(write('Plain', 'x', { key: 'a|b' })).rejects.toThrow('Knowledge page key "a|b" must not contain "|"'),
+    );
+    expect(total).toBe(0);
   });
 
-  it('refuses "|" in the key or name of a new or renamed page', async () => {
-    const { knowledge, write, edit } = setup();
-    await expect(write('A | B', 'x')).rejects.toThrow('must not contain "|"');
+  it('lets an agent create and rename pages whose name holds "|", and links them with \\|', async () => {
+    const { write, edit, out } = setup();
+    const piped = await write('A | B', 'x');
+    expect(piped).toMatchObject({ name: 'A | B' });
+    const hub = await write('Hub', 'See [[A \\| B]].');
+    expect(await out(hub.id)).toEqual([piped.id]);
+
+    const plain = await write('Plain', 'x');
+    const renamed = await edit(plain, { name: 'C | D' });
+    expect(renamed).toMatchObject({ name: 'C | D' });
+  });
+
+  it('refuses a "|" in the key of a page an agent creates, keeping names free', async () => {
+    const { write } = setup();
     await expect(write('Plain', 'x', { key: 'a|b' })).rejects.toThrow('must not contain "|"');
-    await expect(write('Folder/A | B', 'x')).rejects.toThrow('must not contain "|"');
-    const page = await write('Plain', 'x');
-    await expect(edit(page, { name: 'A | B' })).rejects.toThrow('must not contain "|"');
-    await expect(knowledge.upsertPage({ scope: 'org:acme', path: 'a|b', name: 'A', body: 'x' })).rejects.toThrow(
-      'must not contain "|"',
-    );
-    await expect(knowledge.upsertPage({ scope: 'org:acme', path: 'host', name: 'A | B', body: 'x' })).rejects.toThrow(
-      'must not contain "|"',
-    );
+    // A path's titles become keys, so a title holding "|" needs a key for the leaf and can't name a new folder.
+    await expect(write('Folder/A | B', 'x')).rejects.toThrow('Knowledge page key "A | B" must not contain "|"');
+    await expect(write('F | G/Leaf', 'x')).rejects.toThrow('Knowledge page key "F | G" must not contain "|"');
+    const leaf = await write('Folder/A | B', 'x', { key: 'a-or-b' });
+    expect(leaf).toMatchObject({ name: 'A | B', key: 'a-or-b' });
   });
 
-  it('keeps a page whose existing name holds "|" editable when the edit keeps that name', async () => {
+  it('lets upsertPage write a name holding "|" but not a new key holding it', async () => {
+    const { knowledge } = setup();
+    await expect(knowledge.upsertPage({ scope: 'org:acme', path: 'a|b', name: 'A', body: 'x' })).rejects.toThrow(
+      'Knowledge page key "a|b" must not contain "|"',
+    );
+    const created = await knowledge.upsertPage({ scope: 'org:acme', path: 'host', name: 'A | B', body: 'x' });
+    expect(created).toMatchObject({ status: 'created', page: { name: 'A | B' } });
+    const renamed = await knowledge.upsertPage({ scope: 'org:acme', path: 'host', name: 'C | D', body: 'x' });
+    expect(renamed.page).toMatchObject({ name: 'C | D' });
+  });
+
+  it('keeps a page whose existing key holds "|" editable and renamable', async () => {
     const { write, edit, store } = setup();
     await write('Seed', 'Makes the scope.');
     const scope = (await (await store()).getScopesByAddress(['org:acme']))[0]!;
-    // Saved before new names refused "|".
+    // Saved before new keys refused "|".
     const legacy = await (
       await store()
-    ).createPage({ parentId: scope.id, key: 'legacy', name: 'A | B', body: 'Old.', provenance: { author: 'test' } });
+    ).createPage({ parentId: scope.id, key: 'a|b', name: 'A | B', body: 'Old.', provenance: { author: 'test' } });
 
     await edit(legacy, { name: 'A | B', body: 'New.' });
     const saved = (await (await store()).getPage({ id: legacy.id, read: 'all' }))!;
-    expect(saved).toMatchObject({ name: 'A | B', body: 'New.' });
-    await expect(edit(saved, { name: 'C | D' })).rejects.toThrow('must not contain "|"');
+    expect(saved).toMatchObject({ key: 'a|b', name: 'A | B', body: 'New.' });
+    expect(await edit(saved, { name: 'C | D' })).toMatchObject({ key: 'a|b', name: 'C | D' });
   });
 
   it('indexes body links by id, path, scope address and name, and skips code', async () => {

@@ -40,7 +40,7 @@ import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
 import { KNOWLEDGE_LINK_INSTRUCTION } from './instructions';
 import {
-  knowledgeBodyLinkTargets,
+  knowledgeBodyLinkRefs,
   knowledgeItemBodyLinks,
   knowledgeSubtree,
   refreshKnowledgeItemLinks,
@@ -66,7 +66,7 @@ import type { KnowledgeLinePosition, KnowledgeLineRange } from './page-body';
 import {
   ensureKnowledgePagePath,
   knowledgeImportKey,
-  knowledgePageLabelSeparatorProblem,
+  knowledgePageKeySeparatorProblem,
   knowledgePagePathProblem,
 } from './page-path';
 import { knowledgePageRefs } from './page-refs';
@@ -574,29 +574,21 @@ async function checkLinks(
   return { ids: [...ids], unresolved, unchecked };
 }
 
-/**
- * {@link checkLinks} for body `[[links]]`, each as its {@link knowledgeBodyLinkTargets}: the first target
- * that resolves answers for the link, as the link index reads it; a link none resolve is reported by
- * the ref it is indexed under, its last.
- */
+/** {@link checkLinks} for body `[[links]]`, each by the ref it names (the text before its label). */
 async function checkBodyLinks(run: KnowledgeRun, body: string | undefined, homeScopeId: string) {
   const ids = new Set<string>();
   const unresolved = new Map<string, UnresolvedLink>();
   let unchecked = 0;
   let looked = 0;
-  for (const targets of knowledgeBodyLinkTargets(body).keys()) {
+  for (const ref of knowledgeBodyLinkRefs(body).keys()) {
     if (looked >= MAX_FEEDBACK_LINKS) {
       unchecked++;
       continue;
     }
     looked++;
-    let result: Awaited<ReturnType<typeof checkLinks>> | undefined;
-    for (const ref of targets) {
-      result = await checkLinks(run, [ref], 1, homeScopeId);
-      if (result.ids.length) break;
-    }
-    for (const id of result!.ids) ids.add(id);
-    for (const entry of result!.unresolved) unresolved.set(entry.ref, entry);
+    const result = await checkLinks(run, [ref], 1, homeScopeId);
+    for (const id of result.ids) ids.add(id);
+    for (const entry of result.unresolved) unresolved.set(entry.ref, entry);
   }
   return { ids: [...ids], unresolved: [...unresolved.values()], unchecked };
 }
@@ -723,12 +715,19 @@ async function createKnowledgePageAtPath(
     [...from, ...keys.slice(0, -1), leafKey],
   ];
   // A scope not created yet has no pages; one another write creates meanwhile is checked in the write.
+  let found = 0;
   for (const path of chain.length ? paths : []) {
     if (!(await run.storage.getPageByPath({ scopeId: chain.at(-1)!.id, path, read: run.read }))) break;
     // A page under an existing parent with the leaf's key: only possible when every parent exists.
     if (path === paths.at(-1)) {
       throw new Error(`"${name}" already exists at that path; edit it, or pick another name or key.`);
     }
+    found++;
+  }
+  // A title may hold "|", but a page this creates may not take it into its key; existing parents keep theirs.
+  for (const path of paths.slice(found)) {
+    const separatorProblem = knowledgePageKeySeparatorProblem(path.at(-1)!);
+    if (separatorProblem) throw new Error(`Page name "${name}" is a path, but ${separatorProblem}`);
   }
   const changed = (segments: string[]) =>
     new Error(`"${segments.join('/')}" changed while "${name}" was being created; try again.`);
@@ -2143,9 +2142,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         args.occurredAt === null ? null : sequenceTime('knowledge_page', 'occurredAt', args.occurredAt);
       // Checked before the run starts, which can create held scope pages.
       const separatorProblem =
-        args.op === 'write' &&
-        ((args.key !== undefined && knowledgePageLabelSeparatorProblem('key', args.key)) ||
-          (!args.page && args.name !== undefined && knowledgePageLabelSeparatorProblem('name', args.name)));
+        args.op === 'write' && args.key !== undefined && knowledgePageKeySeparatorProblem(args.key);
       if (separatorProblem) throw new Error(separatorProblem);
       const run = await start(host, context, true);
       const { storage, provenance } = run;
@@ -2218,10 +2215,6 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
           const page = await run.page(args.page, 'editor');
-          // A page saved with "|" in its name before such names were refused keeps it; only a new name is checked.
-          const renamed = args.name !== undefined && args.name !== page.name;
-          const nameProblem = renamed && knowledgePageLabelSeparatorProblem('name', args.name!);
-          if (nameProblem) throw new Error(nameProblem);
           await run.require(await run.scopeOf(page), 'editor', 'Editing a page');
           if (page.isScope && (args.name !== undefined || args.description !== undefined || occurredAt !== undefined)) {
             throw new Error(

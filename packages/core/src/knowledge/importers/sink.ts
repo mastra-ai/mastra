@@ -35,7 +35,7 @@ import {
 import {
   ensureKnowledgePagePath,
   knowledgeImportKey,
-  knowledgePageLabelSeparatorProblem,
+  knowledgePageKeySeparatorProblem,
   knowledgePagePathProblem,
 } from '../page-path';
 import {
@@ -626,7 +626,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         // Containers along the way are ordinary pages; only the last key is the binding's own.
         for (let depth = locked.length + 1; depth <= target.path.length; depth++) {
           const key = target.path[depth - 1]!;
-          if (knowledgePageLabelSeparatorProblem('key', key)) throw new KnowledgeImportRefusalError('invalid');
+          if (knowledgePageKeySeparatorProblem(key)) throw new KnowledgeImportRefusalError('invalid');
           parent = await tx.createPage({ parentId: parent.id, key, name: key, provenance });
           result.embeds.push({ kind: 'index', pageId: parent.id });
         }
@@ -786,7 +786,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         holderOf = page;
       },
       create: async (parent, key, segment, keys) => {
-        if (knowledgePageLabelSeparatorProblem('key', key)) throw new KnowledgeImportRefusalError('invalid');
+        if (knowledgePageKeySeparatorProblem(key)) throw new KnowledgeImportRefusalError('invalid');
         await readHolder();
         const sourceId = KNOWLEDGE_IMPORT_PATH_STUB_PREFIX + keys.slice(anchor!.keys.length).join('/');
         const page = await storage.createPage({ parentId: parent.id, key, name: segment, body: '', provenance });
@@ -1206,7 +1206,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     } else if (!existing) {
       // A key taken from sourceId or the path is checked only for a new page: one saved before keeps
       // it. A title may hold "|"; links to the page go by key.
-      if (knowledgePageLabelSeparatorProblem('key', key)) throw new KnowledgeImportRefusalError('invalid');
+      if (knowledgePageKeySeparatorProblem(key)) throw new KnowledgeImportRefusalError('invalid');
       const { occurredAt: time, ...created } = fields;
       page = await storage.createPage({
         parentId: destination.page.id,
@@ -1229,7 +1229,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       // a merged-away parent.
       const rekey = (item.path !== undefined || item.key !== undefined) && !current.outside && page.key !== key;
       // A page saved with a "|" key keeps it; a new one from a later path is refused.
-      if (rekey && knowledgePageLabelSeparatorProblem('key', key)) throw new KnowledgeImportRefusalError('invalid');
+      if (rekey && knowledgePageKeySeparatorProblem(key)) throw new KnowledgeImportRefusalError('invalid');
       if (!current.outside && !parentMerged && (page.parentId !== destination.page.id || rekey)) {
         // A page can't move under its own subtree.
         if (

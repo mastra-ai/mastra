@@ -17,7 +17,7 @@ import {
   syncKnowledgePageBodyLinks,
   updateKnowledgeLinks,
 } from './links';
-import { knowledgePageLabelSeparatorProblem } from './page-path';
+import { knowledgePageKeySeparatorProblem } from './page-path';
 import { knowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
@@ -249,10 +249,7 @@ async function upsertAt(
 ): Promise<KnowledgeUpsertPageResult & { renamed?: boolean }> {
   for (let attempt = 1; ; attempt++) {
     const existing = await storage.getPageByPath({ scopeId, path, read: 'all' });
-    const problem =
-      (!existing && knowledgePageLabelSeparatorProblem('key', path.at(-1)!)) ||
-      ((!existing || (overwrite && existing.name !== fields.name)) &&
-        knowledgePageLabelSeparatorProblem('name', fields.name));
+    const problem = !existing && knowledgePageKeySeparatorProblem(path.at(-1)!);
     if (problem) throw new Error(problem);
     try {
       if (!existing) {
@@ -351,8 +348,6 @@ async function updateExpectedPage(
   if (page?.id !== expected.id || page.version !== expected.version) throw new KnowledgeConflictError(expected.id);
   const fields = { name: input.name, description: input.description, body: input.body };
   if (unchanged(fields, page)) return { page, status: 'unchanged' };
-  const problem = page.name !== fields.name && knowledgePageLabelSeparatorProblem('name', fields.name);
-  if (problem) throw new Error(problem);
   let updated: KnowledgePage;
   try {
     updated = await storage.updatePage({ id: page.id, expectedVersion: expected.version, ...fields, provenance });
