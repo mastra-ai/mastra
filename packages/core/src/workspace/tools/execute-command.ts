@@ -583,7 +583,15 @@ async function executeCommand(input: Record<string, any>, context: any) {
       },
     });
 
-    span.end({ success: result.success }, { exitCode: result.exitCode });
+    span.end(
+      { success: result.success },
+      {
+        exitCode: result.exitCode,
+        killed: result.killed,
+        timedOut: result.timedOut,
+        ...(failureReason && { reason: failureReason }),
+      },
+    );
 
     const stdoutForModel = noteDroppedOutput(
       await truncateOutput(result.stdout, tail, tokenLimit, tokenFrom),
@@ -619,7 +627,7 @@ async function executeCommand(input: Record<string, any>, context: any) {
         toolCallId,
       },
     });
-    span.end({ success: false }, { exitCode: -1 });
+    span.error(error, { success: false }, { exitCode: -1, reason });
     const parts = formatCommandOutput(
       noteDroppedOutput(await truncateOutput(stdout.toString(), tail, tokenLimit, tokenFrom), stdout.dropped, 'stdout'),
       noteDroppedOutput(await truncateOutput(stderr.toString(), tail, tokenLimit, tokenFrom), stderr.dropped, 'stderr'),
