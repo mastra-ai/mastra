@@ -694,7 +694,8 @@ describe('TracePanel', () => {
       expect(onSpanSelect).toHaveBeenLastCalledWith(undefined);
     });
 
-    it('keeps the closed span in the column while it collapses, out of reach, then lets it go', async () => {
+    /** A span detail open in the span column, with the button that closes it. */
+    const openSpanDetail = async () => {
       render(
         <Panel
           initialSpanId="child1"
@@ -716,6 +717,11 @@ describe('TracePanel', () => {
       const spanDetail = () => document.querySelector('[data-slot="span-data-panel"]');
       const column = spanDetail()?.closest<HTMLElement>('[data-trace-column="span"]');
       if (!column) throw new Error('the span detail is not in the span column');
+      return { closeSpan, spanDetail, column };
+    };
+
+    it('keeps the closed span in the column while it collapses, out of reach, then lets it go', async () => {
+      const { closeSpan, spanDetail, column } = await openSpanDetail();
 
       fireEvent.click(closeSpan);
 
@@ -726,6 +732,39 @@ describe('TracePanel', () => {
       fireEvent.transitionEnd(column, { propertyName: 'width' });
 
       expect(spanDetail()).toBeNull();
+    });
+
+    it('lets the closed span go when the collapse is cancelled', async () => {
+      const { closeSpan, spanDetail, column } = await openSpanDetail();
+      fireEvent.click(closeSpan);
+
+      fireEvent.transitionCancel(column, { propertyName: 'width' });
+
+      expect(spanDetail()).toBeNull();
+    });
+
+    it('drops the closed span at once when the reader prefers reduced motion', async () => {
+      const reducedMotion = (query: string): MediaQueryList => ({
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      });
+      const matchMedia = vi.spyOn(window, 'matchMedia').mockImplementation(reducedMotion);
+      try {
+        const { closeSpan, spanDetail } = await openSpanDetail();
+
+        // The column collapses at once, with no transition to end: nothing is kept for it.
+        fireEvent.click(closeSpan);
+
+        expect(spanDetail()).toBeNull();
+      } finally {
+        matchMedia.mockRestore();
+      }
     });
   });
 

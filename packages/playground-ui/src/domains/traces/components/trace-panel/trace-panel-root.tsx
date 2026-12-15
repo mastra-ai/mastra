@@ -69,6 +69,10 @@ export interface TracePanelRootProps {
   children?: ReactNode;
 }
 
+// With reduced motion the span column collapses at once: there is nothing to fade out, so no closed span is kept.
+const prefersReducedMotion = () =>
+  typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 /** A host that passes `selectedSpanId` (`null` for none) holds the open span; otherwise the root's own one is open. */
 function resolveSelectedSpanId(controlled: string | null | undefined, own: string | undefined): string | undefined {
   if (controlled === undefined) return own;
@@ -124,7 +128,8 @@ export function TracePanelRoot({
     selectedSpanId: resolvedSpanId,
     keepSpan,
     selectSpan: spanId => {
-      setClosedSpan(!spanId && resolvedSpanId ? { traceId, spanId: resolvedSpanId } : undefined);
+      const fadesOut = !spanId && !!resolvedSpanId && !prefersReducedMotion();
+      setClosedSpan(fadesOut && resolvedSpanId ? { traceId, spanId: resolvedSpanId } : undefined);
       setOwnSelectedSpanId(spanId);
       onSpanSelect?.(spanId);
     },

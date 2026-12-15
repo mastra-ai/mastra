@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, ReactNode, TransitionEvent } from 'react';
 
 import { TracePanelContext, useTracePanel } from './trace-panel-context';
 import { useSpanColumnWidth } from './use-span-column-width';
@@ -35,6 +35,10 @@ export function TracePanelSpanColumn({ children }: TracePanelSpanColumnProps) {
   const style: SpanColumnStyle = { '--trace-span-width': `${width}px` };
   // While the column collapses, its content still draws the span the reader closed, so it fades out with it.
   const shownPanel = open || !closedSpanId ? panel : { ...panel, selectedSpanId: closedSpanId };
+  // React wraps `transitioncancel` in a plain synthetic event, without `propertyName`: read it from the native event.
+  const releaseClosedSpan = (event: TransitionEvent<HTMLDivElement>) => {
+    if (!open && event.target === event.currentTarget && event.nativeEvent.propertyName === 'width') clearClosedSpan();
+  };
 
   return (
     <>
@@ -59,9 +63,9 @@ export function TracePanelSpanColumn({ children }: TracePanelSpanColumnProps) {
         inert={!open}
         aria-hidden={!open || undefined}
         style={style}
-        onTransitionEnd={event => {
-          if (!open && event.target === event.currentTarget && event.propertyName === 'width') clearClosedSpan();
-        }}
+        // The collapse ended, or never will (its transition was cancelled): the closed span can go.
+        onTransitionEnd={releaseClosedSpan}
+        onTransitionCancel={releaseClosedSpan}
         className={cn(
           // Shrinks past the room the main column leaves it (`min-w-96` there).
           'flex min-h-0 overflow-hidden',
