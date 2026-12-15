@@ -1,4 +1,4 @@
 ---
 ---
 
-Raised the workspace hono floor to 4.13.27 and updated the examples, templates and scripts that pinned hono 4.13.18. Published packages are unchanged.
+Updated hono to 4.13.27 across the workspace, examples, templates and scripts. Hono's `validator('json')` and `validator('form')` now reject requests whose `Content-Type` lists more than one media type. Published packages are unchanged.
