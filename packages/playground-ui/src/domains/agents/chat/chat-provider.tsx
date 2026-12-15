@@ -20,6 +20,7 @@ import { useChatSendHandler } from './use-chat-send-handler';
 import {
   ChatAgentContext,
   ChatMessagesContext,
+  ChatPromptSuggestionContext,
   ChatRunningContext,
   ChatSendContext,
   ChatTasksContext,
@@ -64,6 +65,7 @@ export function ChatProvider({
   modelVersion,
   agentVersionId,
   supportsMemory,
+  initialPromptSuggestion,
 }: Readonly<{ children: ReactNode }> & ChatProps) {
   const [tracingOptions] = useEntityTracingOptions('agent', agentId);
   const features = useAgentChatFeatures();
@@ -110,6 +112,7 @@ export function ChatProvider({
     isRunning: isRunningStream,
     activeRunId,
     isAwaitingToolApproval,
+    promptSuggestion,
     setMessages,
     approveToolCall,
     declineToolCall,
@@ -125,6 +128,7 @@ export function ChatProvider({
     initialMessages,
     requestContext: chatRequestContext,
     enableThreadSignals: threadSignalsEnabled,
+    initialPromptSuggestion,
     onSignalSent: () => {
       refreshThreadList?.();
     },
@@ -364,20 +368,22 @@ export function ChatProvider({
         <ChatMessagesContext.Provider value={messagesValue}>
           <ChatTasksContext.Provider value={tasksValue}>
             <ChatSendContext.Provider value={sendValue}>
-              <ToolCallProvider
-                approveToolcall={approveToolCall}
-                declineToolcall={declineToolCall}
-                approveToolcallGenerate={approveToolCallGenerate}
-                declineToolcallGenerate={declineToolCallGenerate}
-                approveNetworkToolcall={approveNetworkToolCall}
-                declineNetworkToolcall={declineNetworkToolCall}
-                isRunning={isRunningStream}
-                toolCallApprovals={toolCallApprovals}
-                networkToolCallApprovals={networkToolCallApprovals}
-                approvalOptions={features.toolApproval}
-              >
-                {children}
-              </ToolCallProvider>
+              <ChatPromptSuggestionContext.Provider value={promptSuggestion}>
+                <ToolCallProvider
+                  approveToolcall={approveToolCall}
+                  declineToolcall={declineToolCall}
+                  approveToolcallGenerate={approveToolCallGenerate}
+                  declineToolcallGenerate={declineToolCallGenerate}
+                  approveNetworkToolcall={approveNetworkToolCall}
+                  declineNetworkToolcall={declineNetworkToolCall}
+                  isRunning={isRunningStream}
+                  toolCallApprovals={toolCallApprovals}
+                  networkToolCallApprovals={networkToolCallApprovals}
+                  approvalOptions={features.toolApproval}
+                >
+                  {children}
+                </ToolCallProvider>
+              </ChatPromptSuggestionContext.Provider>
             </ChatSendContext.Provider>
           </ChatTasksContext.Provider>
         </ChatMessagesContext.Provider>

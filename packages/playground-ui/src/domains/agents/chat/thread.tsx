@@ -14,7 +14,12 @@ import { TaskPanel } from './task-panel';
 import { useComposerAutofocus } from './use-composer-autofocus';
 import { startViewTransition } from './view-transition';
 import { SaveFullConversationAction } from '@/domains/chat';
-import { useChatMessages, useChatRunning, useChatSend } from '@/domains/chat/context/chat-context';
+import {
+  useChatMessages,
+  useChatPromptSuggestion,
+  useChatRunning,
+  useChatSend,
+} from '@/domains/chat/context/chat-context';
 import { MessageRow } from '@/domains/chat/messages/message-row';
 import { ActivityAppearanceProvider } from '@/ds/components/ai/activity';
 
@@ -373,6 +378,7 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
   const send = useChatSend();
   const { attachments, toCoreUserMessages, clear, restore, isAddingAttachments } = useComposerAttachments();
   const { isRunning, canSendWhileStreaming, cancelRun } = useChatRunning();
+  const promptSuggestion = useChatPromptSuggestion();
   const [sendPulseKey, setSendPulseKey] = useState(0);
   const canExecuteAgent = features.canExecute !== false;
   const inputDisabled = !canExecuteAgent || Boolean(draftStatus?.restoring);
@@ -470,8 +476,12 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
               <ChatComposerAttachments />
               <ComposerInput
                 ref={textareaRef}
+                aria-label="Message"
                 value={text}
                 placeholder={canExecuteAgent ? 'Enter your message' : "You don't have permission to execute agents"}
+                // Only an empty composer offers it: attachments or annotations already start a message.
+                suggestion={isEmpty ? promptSuggestion : undefined}
+                onAcceptSuggestion={setThreadInput}
                 onChange={event => {
                   setThreadInput(event.target.value);
                 }}
