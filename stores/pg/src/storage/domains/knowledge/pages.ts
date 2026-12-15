@@ -691,8 +691,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   /** The read-side `FROM` for notes: the note, its page, and the page's home scope. */
-  #visibleNotes(filter: ReadFilter, alias = 'n'): string {
-    return `${this.#notes} ${alias}
+  #visibleNotes(filter: ReadFilter, alias = 'n', source = this.#notes): string {
+    return `${source} ${alias}
       JOIN ${this.#pages} np ON np."id" = ${alias}."pageId"
       JOIN ${this.#pages} nps ON nps."id" = np."scopeId"
       WHERE ${filter.readable('nps')}
@@ -2642,27 +2642,27 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }): Promise<KnowledgeNoteListOutput> {
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const after = input.cursor ? decodeCursor(input.cursor, 2) : undefined;
     // Start from the page's mention rows: a correlated mention check on the visible notes lets the
-    // planner walk every readable note and probe the mentions once per note.
+    // planner walk every readable note and probe the mentions once per note. A plain id filter is
+    // not enough: Postgres 16 still walks the readable pages' notes and filters them by id, so the
+    // mentioning notes are read first in a materialized CTE that the visibility joins then check.
     const mentioning = await this.#rows(this.#client, `SELECT "noteId" FROM ${this.#mentions} WHERE "pageId" = $1`, [
       input.pageId,
     ]);
     if (!mentioning.length) return { notes: [] };
     const params = new Params();
     const filter = new ReadFilter(input.read, params, this.#pages);
-    const extra = [
-      `n."id" = ANY(${params.add(mentioning.map(row => String(row.noteId)))}::text[])`,
-      `n."deletedAt" IS NULL`,
-      `n."pageId" <> ${params.add(input.pageId)}`,
-      `np."deletedAt" IS NULL`,
-    ];
-    if (input.cursor) {
-      const [createdAt, id] = decodeCursor(input.cursor, 2);
+    const ids = params.add(mentioning.map(row => String(row.noteId)));
+    const extra = [`n."deletedAt" IS NULL`, `n."pageId" <> ${params.add(input.pageId)}`, `np."deletedAt" IS NULL`];
+    if (after) {
+      const [createdAt, id] = after;
       extra.push(`(n."createdAt", n."id") < (${params.add(createdAt)}::timestamptz, ${params.add(id)})`);
     }
     const rows = await this.#rows(
       this.#client,
-      `SELECT ${this.#noteColumns()} FROM ${this.#visibleNotes(filter)} AND ${extra.join(' AND ')} ORDER BY n."createdAt" DESC, n."id" DESC LIMIT ${limit + 1}`,
+      `WITH mentioning AS MATERIALIZED (SELECT * FROM ${this.#notes} WHERE "id" = ANY(${ids}::text[]))
+        SELECT ${this.#noteColumns()} FROM ${this.#visibleNotes(filter, 'n', 'mentioning')} AND ${extra.join(' AND ')} ORDER BY n."createdAt" DESC, n."id" DESC LIMIT ${limit + 1}`,
       params.values,
     );
     return this.#noteOutput(rows, limit);

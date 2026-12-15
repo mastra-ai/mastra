@@ -1,3 +1,4 @@
+import { KnowledgeInvalidCursorError } from '@internal/core/knowledge-compat';
 import type { KnowledgeReadScope } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -114,6 +115,9 @@ it('lists the notes mentioning a page with visibility, self-exclusion, deletion 
   ]);
   expect(await store.listNotesMentioning({ pageId: ids.quiet, read: readOf('org:acme') })).toEqual({ notes: [] });
   expect(await store.listNotesMentioning({ pageId: ids.target, read: readOf('team:b') })).toEqual({ notes: [] });
+  await expect(
+    store.listNotesMentioning({ pageId: ids.quiet, read: readOf('org:acme'), cursor: 'not-a-cursor' }),
+  ).rejects.toBeInstanceOf(KnowledgeInvalidCursorError);
 });
 
 // A page read lists the notes mentioning it. Driving that from every readable note probes the
