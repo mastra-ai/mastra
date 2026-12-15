@@ -208,6 +208,20 @@ await dataset.deleteItem({ itemId: 'item-abc-123' })
 await dataset.deleteItems({ itemIds: ['item-1', 'item-2'] })
 ```
 
+Two people editing the same item can otherwise overwrite each other: one saves an answer while the other changes the question, and the new dataset version pairs the new question with the previous answer's ground truth. Pass the version you read as `expectedItemVersion` to make the edit conditional on the item not having moved on:
+
+```typescript title="src/mastra/datasets/conditional-update.ts"
+const item = await dataset.getItem({ itemId: 'item-abc-123' })
+
+await dataset.updateItem({
+  itemId: item.id,
+  groundTruth: { translation: '¡Hola!' },
+  expectedItemVersion: item.datasetVersion,
+})
+```
+
+The precondition compares against that item's own version inside the storage write transaction. When the item has changed, the call rejects with `DATASET_ITEM_VERSION_CONFLICT` and leaves the item, the dataset version, and the item history untouched, so the caller can re-read and decide. Updates that don't pass the field keep working unconditionally. MongoDB storage enforces the precondition on replica set or sharded deployments; standalone MongoDB has no transactions, so it rejects the option before changing data.
+
 Deleting an item hides it from the current dataset version but retains its content in historical rows and the deletion tombstone. Use [`purgeItem()`](/reference/datasets/purgeItem) to redact the item's stored content across its existing history:
 
 ```typescript title="src/mastra/datasets/purge-item.ts"

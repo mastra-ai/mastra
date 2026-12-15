@@ -418,6 +418,7 @@ export const updateItemBodySchema = z.object({
     .optional()
     .describe('Reject the update unless the item is still at this version'),
 });
+
 export const updateExperimentBodySchema = z
   .object({
     name: z.string().optional().describe('New name of the experiment'),

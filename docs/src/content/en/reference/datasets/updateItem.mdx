@@ -29,6 +29,19 @@ const updated = await dataset.updateItem({
 })
 ```
 
+Only commit an edit while the item is still at the version it was read from:
+
+```typescript
+const item = await dataset.getItem({ itemId: 'item-id' })
+
+// Rejected with DATASET_ITEM_VERSION_CONFLICT if anyone edited the item since it was read.
+await dataset.updateItem({
+  itemId: item.id,
+  groundTruth: { answer: 'A typed superset of JavaScript' },
+  expectedItemVersion: item.datasetVersion,
+})
+```
+
 ## Parameters
 
 <PropertiesTable
@@ -94,8 +107,23 @@ const updated = await dataset.updateItem({
     isOptional: true,
     description: 'Updated provenance of the item.',
   },
+  {
+    name: 'expectedItemVersion',
+    type: 'number',
+    isOptional: true,
+    description:
+      'Reject the update unless the item is still at this `datasetVersion`, as returned by `addItem()`, `getItem()` or the last successful update. The check runs inside the storage transaction. On a mismatch the call rejects with `DATASET_ITEM_VERSION_CONFLICT` and the item, the dataset version and the item history are left unchanged. Omit the field to update unconditionally.',
+  },
 ]}
 />
+
+## Behavior
+
+`updateItem()` closes the item's current row and writes a new version of it, so the whole dataset moves to its next dataset version. Passing `expectedItemVersion` pins the edit to the item version it was prepared from: the storage adapter compares it against the item's own current `datasetVersion` inside the same write transaction that applies the update, and rejects the call when another writer already moved the item on. Nothing is written when the check fails: the item, the dataset version and the item history stay as they were, and the rejection is `DATASET_ITEM_VERSION_CONFLICT` with the expected and actual versions in its details. The precondition applies to the item it was sent for, so edits to other items aren't affected.
+
+Requiring the precondition isn't automatic. Callers pass the version they read, and updates that omit it behave exactly as before.
+
+PostgreSQL, MySQL, LibSQL, Spanner, and MongoDB deployments with transactions enforce the check in their existing write transaction. Standalone MongoDB has no transactions, so it rejects the option with `MONGODB_DATASET_ITEM_VERSION_PRECONDITION_REQUIRES_TRANSACTIONS` before writing instead of accepting an edit it can't check atomically. `updateItem()` isn't idempotent and doesn't retry a conflict, so re-read the item and retry only if the newer version is still an acceptable base.
 
 ## Returns
 

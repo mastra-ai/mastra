@@ -21810,6 +21810,8 @@ export type PatchDatasetsDatasetIdItemsItemId_Body = {
     | undefined;
   /** Source/provenance of this dataset item */
   source?: InputShared_Type_113 | undefined;
+  /** Reject the update unless the item is still at this version */
+  expectedItemVersion?: number | undefined;
 };
 
 export type PatchDatasetsDatasetIdItemsItemId_Response = PostDatasetsDatasetIdItems_Response;
