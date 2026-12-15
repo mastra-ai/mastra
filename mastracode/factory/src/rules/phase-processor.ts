@@ -12,9 +12,9 @@ export interface FactoryPhaseGithub {
 }
 
 /**
- * Builds the phase processor the way every Factory host must: OSS and Platform both call this,
- * so a behaviour added here reaches both. `github` is required (pass `undefined` without one)
- * so a host can't drop pull request provenance by leaving it out.
+ * Builds the phase processor the way every Factory host must: OSS calls this, and Platform is
+ * meant to, so a behaviour added here reaches every host that uses it. `github` is required
+ * (pass `undefined` without one) so a host can't drop pull request provenance by leaving it out.
  */
 export function createFactoryPhaseStateProcessor({
   github,
