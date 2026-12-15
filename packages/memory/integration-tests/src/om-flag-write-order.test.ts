@@ -82,9 +82,16 @@ async function holdRow(id: string) {
   const client = await store.pool.connect();
   await client.query('BEGIN');
   await client.query(`SELECT id FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
+  let released = false;
+  // Safe to call more than once, so a test can always release in `finally`.
   return async () => {
-    await client.query('COMMIT');
-    client.release();
+    if (released) return;
+    released = true;
+    try {
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
   };
 }
 
@@ -120,54 +127,66 @@ describe.each([
     const release = await holdRow(record.id);
     let buffering: ReturnType<typeof engine.buffer> | undefined;
     let pending: Promise<void> | undefined;
-    const startBuffer = () => {
-      buffering = engine.buffer({ threadId, resourceId, messages, record, pendingTokens: 1_000 });
-    };
-    const writePending = () => {
-      pending = engine.setPendingMessageTokens({ recordId: record.id, threadId, resourceId, pendingTokens: 4_321 });
-    };
-    if (order === 'flag-first') {
-      startBuffer();
-      await waitForLockWaiters(1);
-      writePending();
-    } else {
-      writePending();
-      await waitForLockWaiters(1);
-      startBuffer();
+    try {
+      const startBuffer = () => {
+        buffering = engine.buffer({ threadId, resourceId, messages, record, pendingTokens: 1_000 });
+      };
+      const writePending = () => {
+        pending = engine.setPendingMessageTokens({ recordId: record.id, threadId, resourceId, pendingTokens: 4_321 });
+      };
+      if (order === 'flag-first') {
+        startBuffer();
+        await waitForLockWaiters(1);
+        writePending();
+      } else {
+        writePending();
+        await waitForLockWaiters(1);
+        startBuffer();
+      }
+      await waitForLockWaiters(2);
+      await release();
+      await pending;
+      await vi.waitFor(async () => expect((await read(threadId, resourceId)).isBufferingObservation).toBe(true));
+      const startBoundary = (await read(threadId, resourceId)).lastBufferedAtTokens!;
+
+      const during = await read(threadId, resourceId);
+      expect(during).toMatchObject({ pendingMessageTokens: 4_321, isBufferingObservation: true });
+      expect(startBoundary).toBeGreaterThan(BUFFER_TOKENS);
+      // The buffer is still running in this process, so however far the context has grown, no second one starts.
+      expect(
+        engine.buffering.shouldTriggerAsyncObservation(startBoundary * 4, key, during, storage, MESSAGE_TOKENS),
+      ).toBe(false);
+
+      observerGate.resolve();
+      expect((await buffering!).buffered).toBe(true);
+      const after = await read(threadId, resourceId);
+      expect(after).toMatchObject({ pendingMessageTokens: 4_321, isBufferingObservation: false });
+      expect(after.lastBufferedAtTokens).toBeGreaterThanOrEqual(startBoundary);
+      // Next interval not reached yet: no new buffer; one interval later: one.
+      expect(
+        engine.buffering.shouldTriggerAsyncObservation(
+          after.lastBufferedAtTokens!,
+          key,
+          after,
+          storage,
+          MESSAGE_TOKENS,
+        ),
+      ).toBe(false);
+      expect(
+        engine.buffering.shouldTriggerAsyncObservation(
+          after.lastBufferedAtTokens! + BUFFER_TOKENS,
+          key,
+          after,
+          storage,
+          MESSAGE_TOKENS,
+        ),
+      ).toBe(true);
+      expect(observe).toHaveBeenCalledTimes(1);
+    } finally {
+      observerGate.resolve();
+      await release();
+      await Promise.allSettled([buffering, pending]);
     }
-    await waitForLockWaiters(2);
-    await release();
-    await pending;
-    await vi.waitFor(async () => expect((await read(threadId, resourceId)).isBufferingObservation).toBe(true));
-    const startBoundary = (await read(threadId, resourceId)).lastBufferedAtTokens!;
-
-    const during = await read(threadId, resourceId);
-    expect(during).toMatchObject({ pendingMessageTokens: 4_321, isBufferingObservation: true });
-    expect(startBoundary).toBeGreaterThan(BUFFER_TOKENS);
-    // The buffer is still running in this process, so however far the context has grown, no second one starts.
-    expect(
-      engine.buffering.shouldTriggerAsyncObservation(startBoundary * 4, key, during, storage, MESSAGE_TOKENS),
-    ).toBe(false);
-
-    observerGate.resolve();
-    expect((await buffering!).buffered).toBe(true);
-    const after = await read(threadId, resourceId);
-    expect(after).toMatchObject({ pendingMessageTokens: 4_321, isBufferingObservation: false });
-    expect(after.lastBufferedAtTokens).toBeGreaterThanOrEqual(startBoundary);
-    // Next interval not reached yet: no new buffer; one interval later: one.
-    expect(
-      engine.buffering.shouldTriggerAsyncObservation(after.lastBufferedAtTokens!, key, after, storage, MESSAGE_TOKENS),
-    ).toBe(false);
-    expect(
-      engine.buffering.shouldTriggerAsyncObservation(
-        after.lastBufferedAtTokens! + BUFFER_TOKENS,
-        key,
-        after,
-        storage,
-        MESSAGE_TOKENS,
-      ),
-    ).toBe(true);
-    expect(observe).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -197,31 +216,36 @@ describe.each([
 
     const release = await holdRow(record.id);
     let activating: ReturnType<typeof engine.activate> | undefined;
-    const activate = () => {
-      activating = engine.activate({ threadId, resourceId, record: stale });
-    };
-    const clear = () => {
-      engine.buffering.shouldTriggerAsyncObservation(0, key, structuredClone(stale), storage, MESSAGE_TOKENS);
-    };
-    if (order === 'activation-first') {
-      activate();
-      await waitForLockWaiters(1);
-      clear();
-    } else {
-      clear();
-      await waitForLockWaiters(1);
-      activate();
-    }
-    await waitForLockWaiters(2);
-    await release();
-    expect((await activating!).activated).toBe(true);
-    await vi.waitFor(async () => expect((await read(threadId, resourceId)).isBufferingObservation).toBe(false));
+    try {
+      const activate = () => {
+        activating = engine.activate({ threadId, resourceId, record: stale });
+      };
+      const clear = () => {
+        engine.buffering.shouldTriggerAsyncObservation(0, key, structuredClone(stale), storage, MESSAGE_TOKENS);
+      };
+      if (order === 'activation-first') {
+        activate();
+        await waitForLockWaiters(1);
+        clear();
+      } else {
+        clear();
+        await waitForLockWaiters(1);
+        activate();
+      }
+      await waitForLockWaiters(2);
+      await release();
+      expect((await activating!).activated).toBe(true);
+      await vi.waitFor(async () => expect((await read(threadId, resourceId)).isBufferingObservation).toBe(false));
 
-    // Activation and the clear write different columns, so neither order loses the other's write.
-    const after = await read(threadId, resourceId);
-    expect(after.activeObservations).toContain('warehouse code noted');
-    expect(after.bufferedObservationChunks ?? []).toEqual([]);
-    expect(after.isBufferingObservation).toBe(false);
-    expect(after.lastBufferedAtTokens).toBe(300);
+      // Activation and the clear write different columns, so neither order loses the other's write.
+      const after = await read(threadId, resourceId);
+      expect(after.activeObservations).toContain('warehouse code noted');
+      expect(after.bufferedObservationChunks ?? []).toEqual([]);
+      expect(after.isBufferingObservation).toBe(false);
+      expect(after.lastBufferedAtTokens).toBe(300);
+    } finally {
+      await release();
+      await Promise.allSettled([activating]);
+    }
   });
 });

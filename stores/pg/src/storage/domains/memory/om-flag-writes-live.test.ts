@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { MemoryStorage } from '@mastra/core/storage';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PostgresStore } from '../../index';
 import { TEST_CONFIG } from '../../test-utils';
 
 const schemaName = `om_flag_live_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
-const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /**
  * A pool on the test database that records every statement its connections send, and can hold a
@@ -89,6 +88,19 @@ describe('PostgreSQL buffering-flag and pending-token writes', () => {
     await Promise.all([writer.pool.end().catch(() => {}), roller.pool.end().catch(() => {})]);
   });
 
+  /** Waits until `count` statements are blocked on a lock in the test schema. */
+  const waitForLockWaiters = (count: number) =>
+    vi.waitFor(
+      async () => {
+        const { rows } = await roller.pool.query(
+          `SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1`,
+          [`%${schemaName}%`],
+        );
+        expect(rows[0].n).toBeGreaterThanOrEqual(count);
+      },
+      { timeout: 5_000, interval: 20 },
+    );
+
   const newRecord = () =>
     memory.initializeObservationalMemory({
       threadId: `t-${randomUUID()}`,
@@ -123,24 +135,24 @@ describe('PostgreSQL buffering-flag and pending-token writes', () => {
       reflection: '- reflected',
       tokenCount: 1,
     });
-    // The rollover has retired the old row and inserted the head, and holds both until it commits.
-    await hold.held.promise;
-
-    let settled = false;
-    const writes = writer.record(() =>
-      Promise.all([
-        memory.setBufferingObservationFlag(old.id, true, 2_000),
-        memory.setPendingMessageTokens(old.id, 890),
-      ]).finally(() => {
-        settled = true;
-      }),
-    );
-    await sleep(300);
-    expect(settled).toBe(false);
-
-    hold.release.resolve();
+    let writes: Promise<string[]> | undefined;
+    try {
+      // The rollover has retired the old row and inserted the head, and holds both until it commits.
+      await hold.held.promise;
+      writes = writer.record(() =>
+        Promise.all([
+          memory.setBufferingObservationFlag(old.id, true, 2_000),
+          memory.setPendingMessageTokens(old.id, 890),
+        ]),
+      );
+      // Both writes reach the database and wait on the rollover's row lock.
+      await waitForLockWaiters(2);
+    } finally {
+      hold.release.resolve();
+      await Promise.allSettled([rollover, writes]);
+    }
     const head = await rollover;
-    const statements = await writes;
+    const statements = await writes!;
 
     const history = await memory.getObservationalMemoryHistory(old.threadId!, old.resourceId, 10);
     const stored = Object.fromEntries(history.map(row => [row.id, row]));

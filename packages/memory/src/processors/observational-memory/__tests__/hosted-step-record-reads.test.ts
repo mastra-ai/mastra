@@ -1,6 +1,8 @@
 import { MockLanguageModelV3, simulateReadableStream } from '@internal/ai-v6/test';
-import { Agent } from '@mastra/core/agent';
+import { Agent, MessageList } from '@mastra/core/agent';
+import type { MastraDBMessage } from '@mastra/core/agent';
 import { RequestContext } from '@mastra/core/di';
+import { MemoryRunState } from '@mastra/core/memory';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
 import { expect, it, vi } from 'vitest';
@@ -92,4 +94,64 @@ it('a step with no run state reads the OM record once to start its turn', async 
 
   // Index i counts the reads made before model call i + 1; step 0 also creates the record.
   expect(readsPerStep.slice(1, toolCalls + 1)).toEqual([1, 1, 1]);
+});
+
+/**
+ * The context load reuses the record the turn start just read. A run's state outlives a turn, so a
+ * turn that starts after an observation commits must load messages from the committed boundary,
+ * not from a record cached by an earlier turn.
+ */
+it('a turn started after an observation commits loads messages past the committed boundary', async () => {
+  const store = new InMemoryStore();
+  const storage = (await store.getStore('memory'))!;
+  const memory = new Memory({
+    storage: store,
+    options: {
+      observationalMemory: {
+        model: 'openai/gpt-4o-mini',
+        observation: { messageTokens: 100_000, bufferTokens: false },
+        reflection: { observationTokens: 200_000 },
+      },
+    },
+  });
+  await storage.saveThread({
+    thread: { id: 't1', resourceId: 'r1', title: 't', createdAt: new Date(0), updatedAt: new Date(0) },
+  });
+  const message = (n: number): MastraDBMessage => ({
+    id: `m${n}`,
+    role: 'user',
+    threadId: 't1',
+    resourceId: 'r1',
+    createdAt: new Date(n * 1_000),
+    content: { format: 2, parts: [{ type: 'text', text: `message ${n}` }] },
+  });
+  await storage.saveMessages({ messages: [1, 2, 3, 4].map(message) });
+  // Like a database, return a copy: the in-memory store hands out the stored object itself.
+  const read = storage.getObservationalMemory.bind(storage);
+  vi.spyOn(storage, 'getObservationalMemory').mockImplementation(async (...args) =>
+    structuredClone(await read(...args)),
+  );
+
+  const engine = (await memory.omEngine)!;
+  const runState = new MemoryRunState({ memory, threadId: 't1', resourceId: 'r1' });
+  const startTurn = async () => {
+    const turn = engine.beginTurn({ threadId: 't1', resourceId: 'r1', messageList: new MessageList() });
+    const context = await turn.start(memory, runState);
+    return context.messages.map(m => m.id);
+  };
+
+  const record = await engine.getOrCreateRecord('t1', 'r1');
+  expect(await startTurn()).toEqual(['m1', 'm2', 'm3', 'm4']);
+
+  await storage.updateActiveObservations({
+    id: record.id,
+    observations: 'observed messages 1 and 2',
+    tokenCount: 10,
+    lastObservedAt: new Date(2_000),
+    observedMessageIds: ['m1', 'm2'],
+  });
+  await storage.saveMessages({ messages: [5, 6].map(message) });
+
+  // A record cached by the first turn would have no boundary and load the observed messages again.
+  expect(await startTurn()).toEqual(['m3', 'm4', 'm5', 'm6']);
 });
