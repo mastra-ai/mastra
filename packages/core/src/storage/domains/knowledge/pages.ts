@@ -138,7 +138,20 @@ export interface KnowledgeHiddenItemTypes {
   except?: { addresses: string[]; prefixes: string[]; parentIds: string[] };
 }
 
+export interface KnowledgeActionBinding {
+  id: string;
+  pageId: string;
+  instanceId: string;
+  definition: string;
+  revision: string;
+  action: string | null;
+  minimumRole: 'viewer' | 'contributor' | 'editor' | 'owner';
+  config: Record<string, unknown>;
+}
+
 export interface KnowledgePageFacts {
+  /** @internal Host-managed metadata, never accepted from scoped page inputs. */
+  actionBindings?: KnowledgeActionBinding[];
   schema?: string;
   type?: string;
   properties?: Record<string, unknown>;

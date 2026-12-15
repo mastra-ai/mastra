@@ -18,6 +18,8 @@ import { augmentWithInit, getStorageSource } from '../storage/storageWithInit';
 import type { ToolAction } from '../tools';
 import { knowledgeAccessGrants, knowledgeScopeDenials } from './access';
 import type { KnowledgeScopeDenial } from './access';
+import { KnowledgeActions } from './bindings';
+import type { BindKnowledgeAction } from './bindings';
 import { emitKnowledgeChanges } from './changes';
 import type { KnowledgeChangeEvent, KnowledgeChangeListener } from './changes';
 import type { KnowledgeConfig } from './config';
@@ -131,6 +133,7 @@ export class Knowledge extends MastraBase {
   #tools: { read: boolean; write: boolean; maxTokens?: number; allowBulkEdits?: boolean };
   #pins: false | PinBudget;
   #instructions?: KnowledgeInstructionsOption;
+  #actions: KnowledgeActions;
   #importers?: KnowledgeConfig['importers'];
   #semantic?: KnowledgeSemanticIndex;
   #listeners = new Set<KnowledgeChangeListener>();
@@ -193,6 +196,7 @@ export class Knowledge extends MastraBase {
       }
     }
     this.#importers = config.importers;
+    this.#actions = new KnowledgeActions(config.importers);
     if (Boolean(config.vector) !== Boolean(config.embedder)) {
       throw new Error('Knowledge semantic search needs both `vector` and `embedder`; pass both or neither.');
     }
@@ -242,6 +246,12 @@ export class Knowledge extends MastraBase {
    */
   async itemSchema(name: string | null): Promise<KnowledgeResolvedItemSchema | null> {
     return this.#schemas.itemSchema(name);
+  }
+
+  async bindAction(input: BindKnowledgeAction) {
+    const storage = await this.getStorage();
+    if (!storage.getCapabilities().pageRecordsV1) throw new KnowledgeUnsupportedCapabilityError('pageRecordsV1');
+    return this.#actions.bind(storage, this.#schemas, input);
   }
 
   async publishRoute(input: { sourceId: string; targetId: string; principals: readonly string[] }) {
@@ -364,6 +374,7 @@ export class Knowledge extends MastraBase {
     return buildKnowledgePageTools(
       {
         runtime: this.#runtime,
+        actions: this.#actions,
         getStorage: () => this.getStorage(),
         semantic: this.#semantic,
         schemas: this.#schemas,
@@ -891,6 +902,8 @@ export type {
   KnowledgeUpsertPageInput,
   KnowledgeUpsertPageResult,
 } from './host-writes';
+export type { BindKnowledgeAction, KnowledgeAction } from './bindings';
+export type { KnowledgeActionContext, KnowledgeCallInput } from './dispatch';
 export * from './importers';
 
 /** @experimental */

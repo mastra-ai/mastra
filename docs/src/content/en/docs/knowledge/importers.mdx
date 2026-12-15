@@ -274,6 +274,55 @@ When someone merges an imported page into another page, the importer leaves it a
 
 An item is refused when it can't be written, for example when someone changes the page at the same moment. A binding whose folder was deleted still removes the items it tracks. Its next write makes the folder again. Refused items are counted in `counts.refused`, and the run result lists them in `refused`, each with its `sourceId` and a `reason`. The list holds the first 100. Send the item again. An importer that reads from a cursor may already have saved a cursor past the refused item, so a normal next run doesn't always send it. Reset that cursor, or have your importer send the item again some other way.
 
+## Bind an action to a page
+
+An importer instance can implement local actions. Register the instance in `importers` and enable both read and write tools. The host binds each action to an existing page using its ID and version.
+
+```typescript
+import { KnowledgeImporter, type KnowledgeActionContext } from '@mastra/core/knowledge'
+import { z } from 'zod'
+
+const input = z.object({ text: z.string().trim().min(1) })
+
+class Inbox extends KnowledgeImporter({ id: 'inbox', label: 'Inbox' }) {
+  readonly actions = {
+    preview: {
+      description: 'Preview a message with the channel prefix',
+      revision: 'v1',
+      inputSchema: input,
+      outputSchema: z.string(),
+      timeoutMs: 2000,
+      execute: async ({ args, config }: KnowledgeActionContext) =>
+        `${config.channel}: ${input.parse(args).text}`,
+    },
+  }
+  async import() {}
+}
+
+const inbox = new Inbox({ id: 'local-inbox', target: 'org:acme#messages' })
+```
+
+After registering `inbox`, use the page returned by `knowledge.upsertPage()`:
+
+```typescript
+await knowledge.bindAction({
+  pageId: page.id,
+  expectedVersion: page.version,
+  instanceId: 'local-inbox',
+  definition: 'inbox/preview',
+  revision: 'v1',
+  action: 'preview',
+  minimumRole: 'viewer',
+  config: { channel: 'support' },
+})
+```
+
+To upgrade `preview` to a new revision, register the updated implementation and read the current page as the host. Call [`knowledge.bindAction()`](/reference/knowledge/knowledge-class) with the complete settings above, the new `revision`, the current page version as `expectedVersion`, and the existing binding's `id` from `page.actionBindings` as `replaceBindingId`. The replacement gets a new ID. If the version or binding ID changed, read the page again and review the change before retrying.
+
+A binding adds no sequence entry. Bind to a child page to give that entry an action. Reading or reordering entries never runs actions. A replacement page at the same path starts without bindings.
+
+Register the same instance ID and revision after a restart. Use page record storage and upgrade every writer before binding actions. Older writers may discard the metadata. Keep configuration free of secrets. Implementations run as trusted local code and must return only information the caller can see. Hosted dispatch and elevated permissions are outside this API.
+
 ## Next steps
 
 To check what an import wrote, [open Knowledge in Studio](/docs/studio/knowledge). For the methods importers use, see the [`Knowledge` class reference](/reference/knowledge/knowledge-class).

@@ -220,8 +220,12 @@ async function withChildCounts(
   return { pages: counted, truncated };
 }
 
-function scopedPage<T extends KnowledgePage>(page: T, read: KnowledgeReadScope): T {
+export function scopedPage<T extends KnowledgePage>(page: T, read: KnowledgeReadScope): T {
   if (read === 'all') return page;
+  if (page.actionBindings) {
+    page = { ...page };
+    delete page.actionBindings;
+  }
   if (page.isScope || (page.parentId && read.scopeDiscovery && !read.visiblePageIds?.includes(page.parentId))) {
     return { ...page, parentId: null };
   }

@@ -255,6 +255,23 @@ A `range` is `{ start: { line, col? }, end: { line, col? } }`. Lines start at 1.
 knowledge_read: read notes or mentionedIn on their own, without outline, section, match or from.
 ```
 
+## `knowledge_call`
+
+Available with both read and write tools enabled and at least one registered action. `knowledge_read` lists available actions with their stable `ref`, binding ID, name, definition, revision, description and schemas. Read-only tool sets omit actions. Discovery doesn't invoke code.
+
+Pass a `KnowledgeCallInput` with that `ref`, an `args` object and a nonempty `reason`. Supply `action` for a named binding. An unknown name never falls back to the default.
+
+```json
+{
+  "ref": "page-id-from-discovery",
+  "action": "preview",
+  "args": { "text": "Hello" },
+  "reason": "Check the channel prefix"
+}
+```
+
+Dispatch checks the caller's current page access and minimum role. The response includes `invocationId` and either `status: 'success'` with `result` or `status: 'refused'` with `code`. Hidden targets and unknown actions return `not_found`. Other codes are `invalid_input`, `invalid_output`, `unavailable`, `cancelled` and `conflict`. A refusal after execution doesn't establish whether an external effect occurred.
+
 ## `knowledge_activity`
 
 Lists what changed in Knowledge over a period, newest first by default, so an agent can answer questions like "what changed since Q3?". It covers page creates, edits, moves, merges and deletes, and notes added, restamped, removed or restored. It shows only changes to pages and notes the run can read now.
