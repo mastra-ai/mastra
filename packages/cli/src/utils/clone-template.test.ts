@@ -142,11 +142,16 @@ describe('clone-template', () => {
       );
     });
 
-    it('does not start the git fallback when degit is aborted', async () => {
+    it('waits for an aborted degit clone to settle and keeps its late output removed', async () => {
       const controller = new AbortController();
+      let finishClone: (() => void) | undefined;
       degitState.clone.mockImplementation(
         () =>
-          new Promise(() => {
+          new Promise<void>(resolve => {
+            finishClone = () => {
+              vol.fromJSON({ '/test-project/late.txt': 'cloned after abort' });
+              resolve();
+            };
             queueMicrotask(() => controller.abort());
           }),
       );
@@ -154,16 +159,21 @@ describe('clone-template', () => {
       vi.mocked(execa).mockImplementation(mockExec as never);
 
       const { cloneTemplate } = await import('./clone-template');
-      await expect(
-        cloneTemplate({
-          template: mockTemplate,
-          projectName: 'test-project',
-          signal: controller.signal,
-        }),
-      ).rejects.toMatchObject({ name: 'AbortError' });
+      const clonePromise = cloneTemplate({
+        template: mockTemplate,
+        projectName: 'test-project',
+        signal: controller.signal,
+      });
+      const rejection = expect(clonePromise).rejects.toMatchObject({ name: 'AbortError' });
 
+      await vi.waitFor(() => expect(controller.signal.aborted).toBe(true));
+      expect(finishClone).toBeTypeOf('function');
+      finishClone!();
+
+      await rejection;
       expect(degitState.degit).toHaveBeenCalledTimes(1);
       expect(mockExec).not.toHaveBeenCalled();
+      expect(vol.existsSync('/test-project')).toBe(false);
     });
 
     it('cleans partial degit output before falling back to git clone', async () => {

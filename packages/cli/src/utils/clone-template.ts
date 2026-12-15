@@ -87,28 +87,16 @@ async function directoryExists(dirPath: string): Promise<boolean> {
 
 async function cloneWithDegit(source: string, targetPath: string, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
-  if (!signal) {
-    await degit(source).clone(targetPath);
-    return;
-  }
-
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => {
-      try {
-        signal.throwIfAborted();
-      } catch (error) {
-        reject(error);
-      }
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
 
   try {
-    await Promise.race([degit(source).clone(targetPath), aborted]);
-  } finally {
-    if (onAbort) signal.removeEventListener('abort', onAbort);
+    // Let an in-flight clone settle before reporting abort: returning early would
+    // let cleanup delete targetPath and degit recreate it afterwards.
+    await degit(source).clone(targetPath);
+  } catch (error) {
+    if (!signal?.aborted) throw error;
   }
+
+  signal?.throwIfAborted();
 }
 
 async function cloneRepositoryWithoutGit(
