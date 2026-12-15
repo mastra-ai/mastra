@@ -3317,6 +3317,7 @@ export function buildKnowledgePageTools(host: KnowledgePageToolHost, groups: Kno
             input as KnowledgeCallInput,
             () => start(host, context),
             async ref => reader.execute!({ page: ref }, context),
+            host.schemas,
             context,
           ),
       });

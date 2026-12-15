@@ -139,6 +139,7 @@ export interface KnowledgeHiddenItemTypes {
 }
 
 export interface KnowledgeActionBinding {
+  execution?: { targetId: string; scopeId: string; sourceParent: string; targetParent: string };
   id: string;
   pageId: string;
   instanceId: string;

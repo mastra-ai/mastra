@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { toStandardSchema } from '../schema';
+import { KnowledgeConflictError } from '../storage/domains/knowledge';
 import { isJsonValue } from '../storage/domains/knowledge/json';
 import type { KnowledgeActions } from './bindings';
 import { knowledgeRoleAtLeast } from './declarations';
+import { executionScope } from './execution-scope';
 import { KnowledgeNotFoundError } from './run';
 import type { KnowledgeRun, KnowledgeRunContext } from './run';
+import type { KnowledgeSchemaRuntime } from './schema-runtime';
 
 export interface KnowledgeCallInput {
   ref: string;
@@ -24,6 +27,7 @@ export interface KnowledgeActionContext {
   config: Record<string, unknown>;
   signal: AbortSignal;
   deadline: number;
+  submission?: { stage(targetId: string, expectedVersion: number, body: string): void };
   knowledge: { read(ref: string): Promise<unknown> };
 }
 
@@ -34,6 +38,7 @@ export async function dispatchKnowledgeAction(
   input: KnowledgeCallInput,
   start: () => Promise<KnowledgeRun>,
   read: (ref: string) => Promise<unknown>,
+  schemas: KnowledgeSchemaRuntime | undefined,
   context?: KnowledgeRunContext & { abortSignal?: AbortSignal; agent?: { runId?: string } },
 ) {
   const invocationId = randomUUID();
@@ -47,7 +52,7 @@ export async function dispatchKnowledgeAction(
     if (!binding) return;
     const role = await run.runtime.pageRoleOn(run.principals, await run.scopeOf(page), page);
     if (!knowledgeRoleAtLeast(role, binding.minimumRole)) return;
-    return { binding, page, principals: run.principals };
+    return { binding, page, principals: run.principals, run };
   };
   if (!input.reason.trim() || isJsonValue(input.args, 32) !== true) return refuse('invalid_input');
   if (context?.abortSignal?.aborted) return refuse('cancelled');
@@ -79,7 +84,11 @@ export async function dispatchKnowledgeAction(
       signal.throwIfAborted();
       const { agentId, resourceId, threadId, runId } = context?.agent ?? {};
       const inputs: { ref: string; value: unknown }[] = [];
+      const scoped =
+        binding.execution &&
+        executionScope(initial.run, binding, binding.execution, page, invocationId, signal, schemas);
       const output = await action.execute({
+        ...(scoped && { submission: scoped.submission }),
         args: parsed.value,
         reason: input.reason.trim(),
         pageId: page.id,
@@ -101,6 +110,7 @@ export async function dispatchKnowledgeAction(
           },
         },
       });
+      scoped?.seal();
       const result = await toStandardSchema(action.outputSchema)['~standard'].validate(output);
       if (result.issues || isJsonValue(result.value, 32) !== true) return refuse('invalid_output');
       for (const { ref, value } of inputs) {
@@ -113,6 +123,10 @@ export async function dispatchKnowledgeAction(
         }
       }
       if (!(await current())) return refuse('conflict');
+      if (scoped) {
+        await scoped.commit(current);
+        if (!(await current())) return refuse('conflict');
+      }
       return { status: 'success' as const, invocationId, result: result.value };
     };
     const timer = setTimeout(() => controller.abort(), action.timeoutMs);
@@ -128,7 +142,8 @@ export async function dispatchKnowledgeAction(
       clearTimeout(timer);
       controller.abort();
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof KnowledgeConflictError) return refuse('conflict');
     return refuse(context?.abortSignal?.aborted ? 'cancelled' : 'unavailable');
   }
 }

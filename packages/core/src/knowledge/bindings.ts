@@ -30,6 +30,7 @@ export interface BindKnowledgeAction {
   revision: string;
   action?: string;
   replaceBindingId?: string;
+  writeTargetId?: string;
   minimumRole: KnowledgeRole;
   config?: Record<string, unknown>;
 }
@@ -116,7 +117,30 @@ export class KnowledgeActions {
     } else if (!previous || previous.id !== input.replaceBindingId) {
       throw new Error('Expected the current action binding.');
     }
+    let execution: KnowledgeActionBinding['execution'];
+    if (input.writeTargetId !== undefined) {
+      if (!storage.getCapabilities().coordinationV1) throw new Error('Scoped execution requires coordination.');
+      const target = await storage.getPage({ id: input.writeTargetId, read: 'all' });
+      if (
+        !target ||
+        target.deletedAt ||
+        target.isScope ||
+        !target.parentId ||
+        !page.parentId ||
+        target.id === page.id ||
+        target.scopeId !== page.scopeId ||
+        !(target.parentId === page.id || page.parentId === target.id || page.parentId === target.parentId)
+      )
+        throw new Error('Expected an ordinary relative in the same scope.');
+      execution = {
+        targetId: target.id,
+        scopeId: page.scopeId,
+        sourceParent: page.parentId,
+        targetParent: target.parentId,
+      };
+    }
     const binding = {
+      ...(execution && { execution }),
       id: randomUUID(),
       pageId,
       instanceId,
