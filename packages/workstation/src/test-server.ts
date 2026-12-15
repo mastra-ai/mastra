@@ -232,6 +232,14 @@ export async function startTestPlatform({
     }),
   };
   const mastra = new Mastra({ agents, storage, logger: false });
+  const threadStore = (await storage.getStore('memory'))!;
+  const bindThread = async (threadId: string, resourceId: string, agentId: string) => {
+    if (await threadStore.getThreadById({ threadId })) return;
+    const now = new Date();
+    await threadStore.saveThread({
+      thread: { id: threadId, resourceId, title: '', metadata: { agentId }, createdAt: now, updatedAt: now },
+    });
+  };
   // As a deployment does, so schedules created here get the scheduler and the worker that runs fires.
   await mastra.startWorkers();
   await seedTeamThread(storage);
@@ -416,6 +424,12 @@ export async function startTestPlatform({
     agentReadBackFailure = false;
     return c.json({ error: 'Agent not found' }, 404);
   });
+  /** Agents whose thread lists fail, and how. */
+  const threadListFailures = new Map<string, number>();
+  app.use(`${prefix}/memory/threads`, async (c, next) => {
+    const status = c.req.method === 'GET' ? threadListFailures.get(c.req.query('agentId') ?? '') : undefined;
+    return status ? c.json({ error: 'Memory is unavailable' }, status as 503) : next();
+  });
   let threadCreateFailure: number | undefined;
   app.use(`${prefix}/memory/threads`, async (c, next) => {
     if (c.req.method !== 'POST' || !threadCreateFailure) return next();
@@ -450,7 +464,9 @@ export async function startTestPlatform({
     return c.json({ id, name: body.name }, 201);
   });
   app.use(`${prefix}/agents/:agentId/send-message`, async (c, next) => {
-    const body = (await c.req.raw.clone().json()) as { threadId?: string };
+    const body = (await c.req.raw.clone().json()) as { threadId?: string; resourceId?: string };
+    // The Platform binds a managed agent's new thread to it with `metadata.agentId`.
+    if (body.threadId && body.resourceId) await bindThread(body.threadId, body.resourceId, c.req.param('agentId'));
     await next();
     const result = (await c.res.clone().json()) as { runId?: string };
     if (body.threadId && result.runId) runsByThread.set(body.threadId, result.runId);
@@ -664,6 +680,49 @@ export async function startTestPlatform({
     /** Fails the next agent creation with `status`. */
     failNextAgentCreate: (status: number) => {
       agentCreateFailure = status;
+    },
+    /**
+     * Writes a thread of `agentId`'s with the signed-in person, bound to the agent as the Platform binds
+     * it, holding `messages` as stored (`role: 'signal'` for signals), one second apart from `at`.
+     */
+    seedThread: async (options: {
+      agentId: string;
+      threadId: string;
+      title?: string;
+      at: Date;
+      messages: Array<{ role: 'user' | 'assistant' | 'signal'; text?: string; parts?: unknown[]; metadata?: unknown }>;
+    }) => {
+      const { agentId, threadId, at } = options;
+      const last = new Date(at.getTime() + options.messages.length * 1000);
+      await threadStore.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: options.title ?? '',
+          metadata: { agentId },
+          createdAt: at,
+          updatedAt: last,
+        },
+      });
+      await threadStore.saveMessages({
+        messages: options.messages.map((message, index) => ({
+          id: `${threadId}-${index + 1}`,
+          threadId,
+          resourceId,
+          role: message.role as 'user',
+          createdAt: new Date(at.getTime() + index * 1000),
+          content: {
+            format: 2 as const,
+            parts: (message.parts ?? [{ type: 'text', text: message.text ?? '' }]) as never,
+            ...(message.metadata ? { metadata: message.metadata as never } : {}),
+          },
+        })),
+      });
+    },
+    /** Fails every thread list for `agentId` with `status` until called with `undefined`. */
+    failThreadLists: (agentId: string, status: number | undefined) => {
+      if (status) threadListFailures.set(agentId, status);
+      else threadListFailures.delete(agentId);
     },
     /** Fails the next thread creation with `status`. */
     failNextThreadCreate: (status: number) => {

@@ -11,6 +11,9 @@ export interface CodingRunRecord {
   repoUrl?: string;
   autonomous: boolean;
   status: 'running' | 'ended';
+  /** Epoch milliseconds. */
+  startedAt: number;
+  endedAt?: number;
   /** The tail of what Mastra Code wrote, for the model and the transcript. */
   reported: string;
   /** Mastra Code's own verdict, once it gave one. */
@@ -51,6 +54,11 @@ export class CodingHost implements WorkstationCodingHost {
 
   get active(): CodingRunRecord | undefined {
     return this.#active?.record;
+  }
+
+  /** This session's runs, newest first. */
+  get runs(): readonly CodingRunRecord[] {
+    return this.#runs;
   }
 
   /** The coding sandbox, once a run has created or found it. */
@@ -129,6 +137,7 @@ export class CodingHost implements WorkstationCodingHost {
       ...(task.repoUrl ? { repoUrl: task.repoUrl } : {}),
       autonomous: task.autonomous,
       status: 'running',
+      startedAt: Date.now(),
       reported: '',
     };
     this.#runs.unshift(record);
@@ -245,6 +254,7 @@ export class CodingHost implements WorkstationCodingHost {
           if (!record.reported) record.reported = event.text.slice(-REPORTED_CHARACTERS);
         } else if (event.type === 'ended') {
           record.status = 'ended';
+          record.endedAt = Date.now();
           // The next task creates a new sandbox; until then there is none to name.
           if (event.reason === 'sandbox_lost') {
             this.#sandbox = undefined;
@@ -262,7 +272,10 @@ export class CodingHost implements WorkstationCodingHost {
       }
     } finally {
       await run.ended.catch(() => undefined);
-      if (record.status !== 'ended') record.status = 'ended';
+      if (record.status !== 'ended') {
+        record.status = 'ended';
+        record.endedAt = Date.now();
+      }
       if (this.#active?.record === record) this.#active = undefined;
     }
   }

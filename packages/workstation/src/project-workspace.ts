@@ -25,6 +25,7 @@ import type { AssistantGatewayOptions } from './screens/assistant.js';
 import { Connections } from './screens/connections.js';
 import { Development } from './screens/development.js';
 import { EditorView } from './screens/editor.js';
+import { FleetView } from './screens/fleet.js';
 import { Infrastructure } from './screens/infrastructure.js';
 import { Knowledge } from './screens/knowledge.js';
 import { Memory } from './screens/memory.js';
@@ -105,6 +106,7 @@ export class ProjectWorkspace extends Screen {
   #connections?: Connections;
   #memory?: Memory;
   #assistant?: Assistant;
+  #fleet?: FleetView;
   #editor?: EditorView;
   /** The Workstation section shows the editor instead of the thread. */
   #editing = false;
@@ -303,6 +305,7 @@ export class ProjectWorkspace extends Screen {
     if (this.#knowledge) this.#knowledge.visible = shown('knowledge');
     if (this.#memory) this.#memory.visible = shown('memory');
     if (this.#connections) this.#connections.visible = shown('connections');
+    if (this.#fleet) this.#fleet.visible = shown('fleet');
   }
 
   /** The infrastructure category on screen, used to highlight the matching rail entry. */
@@ -329,6 +332,20 @@ export class ProjectWorkspace extends Screen {
     if (next === 'memory' && !this.#memory) this.#memory = new Memory(this.env, this.project);
     if (next === 'connections' && !this.#connections) this.#connections = new Connections(this.env, this.project);
     if (next === 'assistant' && !this.#assistant) this.#assistant = this.#assistantView();
+    if (next === 'fleet' && !this.#fleet)
+      this.#fleet = new FleetView(this.env, this.project, this.resourceId, {
+        onOpenAgent: agentId => {
+          this.#choose('agents');
+          this.#openAgent(agentId);
+        },
+        onOpenThread: (agentId, threadId) => {
+          this.#choose('agents');
+          this.#openAgent(agentId, { threadId });
+        },
+        onOpenOperator: () => this.#choose('assistant'),
+        openDialog: options => this.handlers.openDialog(options),
+        codingRuns: () => this.#assistant?.codingRuns ?? [],
+      });
     if (category && this.#infrastructure) this.#infrastructure.show(category);
     this.#sectionCursor = Math.max(0, currentEntryIndex(next, this.#infraCategory()));
     this.#syncVisible();
@@ -447,6 +464,7 @@ export class ProjectWorkspace extends Screen {
     if (this.#domain === 'knowledge') return this.#knowledge;
     if (this.#domain === 'memory') return this.#memory;
     if (this.#domain === 'connections') return this.#connections;
+    if (this.#domain === 'fleet') return this.#fleet;
     if (this.#domain === 'assistant') return this.#editing ? this.#editor : this.#assistant;
     return undefined;
   }
@@ -626,6 +644,8 @@ export class ProjectWorkspace extends Screen {
       return 'Enter send · Tab threads · Ctrl+N new thread · Ctrl+T schedules · Ctrl+A agents · Esc navigation';
     if (this.#domain === 'agents')
       return 'Type to filter · Enter open · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
+    if (this.#domain === 'fleet')
+      return '↑↓ move · Tab agents/activity · Enter open · d delegate · Esc back · Ctrl+R refresh · Ctrl+Q quit';
     if (['traces', 'infrastructure', 'development', 'knowledge', 'memory', 'connections'].includes(this.#domain))
       return 'Esc back · Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit';
     if (this.#editing) return `${EDITOR_LEAVE} · Ctrl+Q quit`;

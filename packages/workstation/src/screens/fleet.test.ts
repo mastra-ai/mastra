@@ -1,0 +1,237 @@
+import { stripVTControlCharacters } from 'node:util';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { projectId, reply, resourceId, startTestPlatform } from '../test-server.js';
+import { renderApp } from '../test-terminal.js';
+import type { TestApp } from '../test-terminal.js';
+import { FLEET_AGENTS } from './fleet.js';
+
+const keys = { escape: '\x1b', tab: '\t', down: '\x1b[B', ctrlK: '\x0b' };
+
+const apps: TestApp[] = [];
+let server: Awaited<ReturnType<typeof startTestPlatform>> | undefined;
+afterEach(async () => {
+  for (const app of apps.splice(0)) app.unmount();
+  await server?.close();
+  server = undefined;
+});
+
+const frame = (app: TestApp) => stripVTControlCharacters(app.lastFrame() ?? '');
+
+async function press(app: TestApp, input: string, expected: string | RegExp, timeout = 5_000) {
+  app.stdin.write(input);
+  await vi.waitFor(() => expect(frame(app)).toMatch(expected), { timeout });
+}
+
+/** The line of the frame that contains `text`. */
+const line = (app: TestApp, text: string) =>
+  frame(app)
+    .split('\n')
+    .find(row => row.includes(text)) ?? '';
+
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+
+/**
+ * Support owes a planner an answer; Publisher got a release-notes task from the person and asked
+ * Support for a reply. Publisher is on a schedule. One signal is malformed.
+ */
+async function seedFleet() {
+  server = await startTestPlatform();
+  await server.seedThread({
+    agentId: 'support',
+    threadId: 'support-1',
+    at: minutesAgo(30),
+    messages: [
+      {
+        role: 'signal',
+        text: 'Which refunds are stuck?',
+        metadata: {
+          signal: {
+            type: 'user-message',
+            attributes: { fromAgentId: 'planner', fromThreadId: 'plan-1', requestId: 'req-7' },
+          },
+        },
+      },
+      { role: 'assistant', text: 'Looking into the stuck refunds now.' },
+      // Malformed: attributes of the wrong type count as nothing, not as a request.
+      { role: 'signal', text: 'noise', metadata: { signal: { type: 'notification', attributes: { requestId: 7 } } } },
+    ],
+  });
+  await server.seedThread({
+    agentId: 'publisher',
+    threadId: 'publisher-1',
+    at: minutesAgo(2),
+    messages: [
+      { role: 'signal', text: 'Draft the release notes for 1.4.', metadata: { signal: { type: 'user' } } },
+      {
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-invocation',
+            toolInvocation: { state: 'result', toolName: 'agent_signal_send', result: { requestId: 'req-9' } },
+          },
+          { type: 'text', text: 'Asked Support for the refund changes.' },
+        ],
+      },
+    ],
+  });
+  await server.platform
+    .getProject(projectId)
+    .schedules.create({ agentId: 'publisher', cron: '0 9 * * 1', prompt: 'Weekly release notes.' });
+  return server;
+}
+
+async function openFleet(options: { columns?: number } = {}) {
+  const app = renderApp({ platform: server!.platform, resourceId }, { columns: options.columns ?? 140, rows: 40 });
+  apps.push(app);
+  await press(app, '', 'Ask in plain language');
+  await press(app, keys.ctrlK, 'Go to');
+  await press(app, 'Fleet', 'Fleet');
+  await press(app, '\r', /\d+ agents?\b/);
+  return app;
+}
+
+describe('fleet overview', { timeout: 30_000 }, () => {
+  it('shows each agent with what it owes, its schedules and model, over activity newest first', async () => {
+    await seedFleet();
+    const app = await openFleet();
+    await press(app, '', '2 agents · 1 owe a reply · 1 on a schedule');
+
+    const support = line(app, '▸ Support');
+    expect(support).toMatch(/owes 1/);
+    expect(support).toMatch(/1 open, 1 due/);
+    expect(support).toMatch(/mock-provider\/mock-model-id/);
+    expect(support).toMatch(/29m \d+s ago/);
+    const publisher = line(app, '  Publisher');
+    expect(publisher).toMatch(/active/);
+    expect(publisher).toMatch(/1 active$/);
+    expect(publisher).not.toMatch(/open/);
+
+    const feed = frame(app).slice(frame(app).indexOf('Activity')).split('\n');
+    const order = [
+      /Publisher\s+replied Asked Support for the refund changes\./,
+      /Publisher\s+asked for a reply \(request req-9\)/,
+      /Publisher\s+you → Draft the release notes for 1\.4\./,
+      /Support\s+got a signal — noise/,
+      /Support\s+replied Looking into the stuck refunds now\./,
+      /Support\s+was asked for a reply from planner \(request req-7\) — Which refunds are stuck\?/,
+    ].map(pattern => feed.findIndex(row => pattern.test(row)));
+    expect(
+      order.every(index => index >= 0),
+      String(order),
+    ).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it('opens the agent from its row, and an event’s thread from the feed, by key and by click', async () => {
+    await seedFleet();
+    const app = await openFleet();
+    await press(app, '', 'owes 1');
+
+    await press(app, '\r', '● Ready');
+    expect(frame(app)).toContain('▸ Agents');
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, 'Fleet', 'Fleet');
+    await press(app, '\r', 'owes 1');
+
+    // Tab moves to the activity; Enter opens the newest event's thread.
+    await press(app, keys.tab, /▸ [\dms ]+ago\s+Publisher/);
+    await press(app, '\r', 'Asked Support for the refund changes.');
+    expect(frame(app)).toContain('▸ Agents');
+    expect(frame(app)).toContain('Draft the release notes for 1.4.');
+
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, 'Fleet', 'Fleet');
+    await press(app, '\r', 'owes 1');
+    const rows = frame(app).split('\n');
+    const row = rows.findIndex(text => text.includes('Which refunds are stuck?'));
+    const col = rows[row]!.indexOf('Support') + 1;
+    app.stdin.write(`\x1b[<0;${col};${row + 1}M\x1b[<0;${col};${row + 1}m`);
+    await vi.waitFor(() => expect(frame(app)).toContain('Looking into the stuck refunds now.'));
+    expect(frame(app)).toContain('▸ Agents');
+    expect(frame(app)).not.toContain('Draft the release notes for 1.4.');
+  });
+
+  it('delegates to the selected agent after the form is sent; cancelling sends nothing', async () => {
+    const platform = await seedFleet();
+    const app = await openFleet();
+    await press(app, '', 'owes 1');
+    const sent = async () => {
+      const agent = await platform.platform.getProject(projectId).getAgent('support');
+      const { threads } = await agent.listThreads({ resourceId });
+      return threads.filter(thread => thread.id.startsWith('delegation-'));
+    };
+
+    await press(app, 'd', 'Delegate to Support');
+    expect(frame(app)).toContain('Sends the task as your message in a new thread with');
+    await press(app, 'Close the stuck refunds', 'Close the stuck refunds');
+    await press(app, keys.escape, 'owes 1');
+    expect(await sent()).toEqual([]);
+
+    await press(app, 'd', 'Delegate to Support');
+    await press(app, 'Close the stuck refunds', 'Close the stuck refunds');
+    await press(app, '\r', /Sent to Support in thread delegation-/);
+    expect(await sent()).toHaveLength(1);
+    // The next read shows the task and the agent's answer in the feed.
+    await vi.waitFor(() => expect(frame(app)).toContain('you → Close the stuck refunds'), { timeout: 10_000 });
+    await vi.waitFor(() => expect(frame(app)).toContain(`replied ${reply}`), { timeout: 10_000 });
+  });
+
+  it("marks an agent whose threads can't be read and keeps the rest of the fleet", async () => {
+    const platform = await seedFleet();
+    platform.failThreadLists('support', 503);
+    const app = await openFleet();
+    await press(app, '', /▸ Support\s+unread/);
+    expect(frame(app)).toContain('Support: Memory is unavailable (503)');
+    expect(line(app, '  Publisher')).toMatch(/active/);
+    expect(frame(app)).toContain('you → Draft the release notes for 1.4.');
+    expect(frame(app)).not.toContain('Which refunds are stuck?');
+  });
+
+  it(`reads at most ${FLEET_AGENTS} agents and says so`, async () => {
+    server = await startTestPlatform();
+    const project = server.platform.getProject(projectId);
+    for (let n = 1; n <= FLEET_AGENTS; n++) await project.createAgent({ name: `worker-${n}`, instructions: 'Work.' });
+    const app = await openFleet();
+    await press(app, '', `${FLEET_AGENTS + 2} agents · reading the first ${FLEET_AGENTS}`, 10_000);
+  });
+
+  it("lists Operator's coding run while it runs and after, and its row opens the Workstation", async () => {
+    server = await startTestPlatform();
+    server.sandboxes.state.scenario = 'approval';
+    server.sandboxes.createRepo('demo', { 'src/sum.ts': 'export const sum = (a, b) => a - b;\n' });
+    const repo = `${process.env.MASTRA_WORKSPACE_PROXY_URL}/git/demo`;
+    const app = renderApp(
+      { platform: server.platform, resourceId, assistant: { ...server.assistantGateway, coding: { pollMs: 50 } } },
+      { columns: 140, rows: 40 },
+    );
+    apps.push(app);
+    await press(app, '', 'Ask in plain language');
+    app.stdin.write(`code: write the fix repo ${repo}`);
+    await vi.waitFor(() => expect(frame(app)).toContain('code: write the fix'));
+    await press(app, '\r', 'Allow?');
+    await press(app, 'y', 'Mastra Code wants to run write_file', 20_000);
+
+    const toFleet = async (expected: RegExp) => {
+      await press(app, keys.ctrlK, 'Go to');
+      await press(app, 'Fleet', 'Fleet');
+      await press(app, '\r', expected);
+    };
+    await toFleet(/Operator\s+running\s+Mastra Code/);
+    expect(frame(app)).toMatch(/Operator\s+started a coding run: write the fix/);
+
+    // Operator's row is the Workstation section, where the run is waiting on its approval.
+    await press(app, keys.down + keys.down, /▸ Operator/);
+    await press(app, '\r', 'Mastra Code wants to run write_file');
+    await press(app, 'y', /Run \w{8} finished\./, 20_000);
+
+    await toFleet(/Operator\s+idle\s+Mastra Code/);
+    expect(frame(app)).toMatch(/Operator\s+coding run \w+ · \w+: write the fix/);
+  });
+
+  it('says the fleet is empty of activity rather than showing nothing', async () => {
+    server = await startTestPlatform();
+    const app = await openFleet();
+    await press(app, '', 'Nothing yet in your threads with these agents.');
+    expect(line(app, '▸ Support')).toMatch(/idle/);
+  });
+});

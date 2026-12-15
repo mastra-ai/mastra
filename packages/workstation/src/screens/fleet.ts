@@ -1,0 +1,573 @@
+import { randomUUID } from 'node:crypto';
+import type { MastraProject, PlatformSignalEvent } from '@mastra/platform';
+import { signalActivityIn, signalRequestsIn } from '@mastra/platform';
+import type { CodingRunRecord } from '../coding/host.js';
+import { errorState, stateView } from '../components/chrome.js';
+import type { ViewState } from '../components/chrome.js';
+import type { DialogOptions } from '../components/dialog.js';
+import { isKey } from '../components/keys.js';
+import { Screen } from '../components/screen.js';
+import type { Env } from '../components/screen.js';
+import { fitLine, paint } from '../components/style.js';
+import { describeError, messageText, safeText } from '../conversation.js';
+import { fit, formatAgo } from '../format.js';
+
+/** Agents read per load; a larger fleet is named in the title, not read. */
+export const FLEET_AGENTS = 30;
+/** Each agent's most recent threads with the person that are read. */
+export const FLEET_THREADS = 2;
+/** The newest messages of each of those threads that are read. */
+export const FLEET_MESSAGES = 30;
+/** Reads in flight at once, across the fleet. */
+const CONCURRENCY = 4;
+const POLL_MS = 15_000;
+const FEED_LIMIT = 200;
+/** Activity this recent counts as the agent being active. */
+const ACTIVE_MS = 10 * 60_000;
+const OPERATOR = 'operator';
+
+export interface FleetHandlers {
+  onOpenAgent: (agentId: string) => void;
+  onOpenThread: (agentId: string, threadId: string) => void;
+  /** The Operator row: the Workstation section, where coding runs report. */
+  onOpenOperator: () => void;
+  openDialog: (options: Omit<DialogOptions, 'onCancel' | 'onChange'>) => () => void;
+  /** This session's coding runs, newest first. */
+  codingRuns: () => readonly CodingRunRecord[];
+}
+
+interface FleetAgent {
+  id: string;
+  name: string;
+  model: string;
+  lastActivity?: number;
+  /** Requests the agent owes an answer to, in the threads read. */
+  open: number;
+  due: number;
+  schedules: { active: number; paused: number };
+  /** Set when the agent's threads couldn't be read. */
+  error?: string;
+}
+
+interface FleetEvent {
+  key: string;
+  at: number;
+  agentId: string;
+  agentName: string;
+  threadId?: string;
+  kind: 'you' | 'agent' | 'signal' | 'run';
+  text: string;
+}
+
+interface Fleet {
+  agents: FleetAgent[];
+  /** How many agents the project has; more than `agents` when the fleet is larger than one read covers. */
+  total: number;
+  events: FleetEvent[];
+  /** Why the schedules column is empty, when the read failed. */
+  schedulesError?: string;
+}
+
+type Pane = 'agents' | 'feed';
+type Message = { id?: unknown; role?: unknown; createdAt?: unknown; content?: unknown };
+
+/** Runs `work` over `items` with at most `limit` in flight, in order. */
+async function pool<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const lanes = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await work(items[index]!);
+    }
+  });
+  await Promise.all(lanes);
+  return results;
+}
+
+const firstLine = (text: string) =>
+  text
+    .split('\n')
+    .find(line => line.trim())
+    ?.trim() ?? '';
+
+function signalText(event: PlatformSignalEvent): string {
+  if (event.kind === 'replied') return `answered request ${event.inReplyTo} as its run ended`;
+  if (event.kind === 'sent') {
+    if (event.handedOff) return `passed request ${event.handedOff} on`;
+    if (event.inReplyTo) return `answered request ${event.inReplyTo}`;
+    return event.requestId ? `asked for a reply (request ${event.requestId})` : 'sent a signal';
+  }
+  const from = event.fromAgentId ? ` from ${event.fromAgentId}` : '';
+  if (event.inReplyTo) return `got the answer to request ${event.inReplyTo}${from}`;
+  if (event.requestId) return `was asked for a reply${from} (request ${event.requestId})`;
+  return `got a signal${from}`;
+}
+
+type SignalMeta = { type?: unknown; tagName?: unknown; attributes?: Record<string, unknown> };
+
+/** A stored signal's own metadata: its type, tag and attributes. */
+function signalMeta(message: Message): SignalMeta {
+  const content = message.content as { metadata?: { signal?: SignalMeta } } | undefined;
+  return content?.metadata?.signal ?? {};
+}
+
+/**
+ * The activity one thread's messages show, each event timed by its message. Messages the person
+ * sends are stored as `user` signals; a schedule's fire as a signal tagged `schedule`; signals
+ * between agents carry who sent them and the request they open or answer.
+ */
+function threadEvents(agent: FleetAgent, threadId: string, messages: readonly Message[]): FleetEvent[] {
+  const events: FleetEvent[] = [];
+  messages.forEach((message, index) => {
+    const at = Date.parse(String(message.createdAt));
+    if (!Number.isFinite(at)) return;
+    const id = typeof message.id === 'string' ? message.id : `${threadId}:${index}`;
+    const base = { at, agentId: agent.id, agentName: agent.name, threadId };
+    const text = firstLine(messageText(message.content));
+    if (message.role === 'signal') {
+      const meta = signalMeta(message);
+      const attributes = meta.attributes ?? {};
+      const fromAgent = ['fromAgentId', 'requestId', 'inReplyTo'].some(key => typeof attributes[key] === 'string');
+      if (fromAgent)
+        signalActivityIn([message]).forEach((event, n) =>
+          events.push({
+            ...base,
+            key: `${id}:${n}`,
+            kind: 'signal',
+            text: `${signalText(event)}${text ? ` — ${text}` : ''}`,
+          }),
+        );
+      else if (meta.type === 'user' || meta.type === 'user-message') {
+        if (text) events.push({ ...base, key: id, kind: 'you', text });
+      } else if (meta.tagName === 'schedule')
+        events.push({ ...base, key: id, kind: 'signal', text: `schedule fired${text ? ` — ${text}` : ''}` });
+      else events.push({ ...base, key: id, kind: 'signal', text: `got a signal${text ? ` — ${text}` : ''}` });
+      return;
+    }
+    if (message.role === 'user' && text) events.push({ ...base, key: id, kind: 'you', text });
+    if (message.role !== 'assistant') return;
+    const said = firstLine(
+      messageText({
+        parts: ((message.content as { parts?: { type?: unknown }[] } | undefined)?.parts ?? []).filter(
+          part => part.type === 'text',
+        ),
+      }),
+    );
+    // Listed newest first, so the answer comes before the signals the agent sent on the way to it.
+    if (said) events.push({ ...base, key: id, kind: 'agent', text: said });
+    // An assistant message carries the signals the agent sent through its signal tool.
+    signalActivityIn([message]).forEach((event, n) =>
+      events.push({ ...base, key: `${id}:${n}`, kind: 'signal', text: signalText(event) }),
+    );
+  });
+  return events;
+}
+
+/**
+ * Reads the fleet: each agent's model, its most recent threads with the person, the requests those
+ * threads leave open, and their activity. Reads are bounded: `FLEET_AGENTS` agents, `FLEET_THREADS`
+ * threads each, the newest `FLEET_MESSAGES` messages of each — so a request opened before that window
+ * isn't counted. One agent's failed read marks its row and leaves the rest.
+ */
+export async function readFleet(project: MastraProject, resourceId: string, signal: AbortSignal): Promise<Fleet> {
+  const [listed, schedules] = await Promise.all([
+    project.listAgents(),
+    project.schedules.list().then(
+      rows => ({ rows, error: undefined as string | undefined }),
+      (error: unknown) => ({ rows: [], error: describeError(error) }),
+    ),
+  ]);
+  const entries = Object.entries(listed);
+  const events: FleetEvent[] = [];
+  // A Memory instance shared by several agents lists one thread under each; it counts once.
+  const claimed = new Set<string>();
+  const agents = await pool(entries.slice(0, FLEET_AGENTS), CONCURRENCY, async ([id, summary]) => {
+    const scheduled = schedules.rows.filter(row => 'agentId' in row && row.agentId === id);
+    const agent: FleetAgent = {
+      id,
+      name: safeText(summary.name || id),
+      model: safeText([summary.provider, summary.modelId].filter(Boolean).join('/') || '—'),
+      open: 0,
+      due: 0,
+      schedules: {
+        active: scheduled.filter(row => row.status === 'active').length,
+        paused: scheduled.filter(row => row.status === 'paused').length,
+      },
+    };
+    if (signal.aborted) return agent;
+    try {
+      const platformAgent = await project.getAgent(id);
+      const { threads } = await platformAgent.listThreads({ resourceId, perPage: FLEET_THREADS * 2 });
+      // The Platform binds each thread to its agent in `metadata.agentId`; others' threads are skipped.
+      const own = threads.filter(thread => {
+        const owner = (thread.metadata as { agentId?: unknown } | null | undefined)?.agentId;
+        return (owner === undefined || owner === id) && !claimed.has(thread.id);
+      });
+      const reading = own.slice(0, FLEET_THREADS);
+      // Claimed before the reads below yield, so an agent read alongside can't take them too.
+      for (const thread of reading) claimed.add(thread.id);
+      for (const thread of reading) {
+        if (signal.aborted) break;
+        const { messages } = await platformAgent.listMessages(thread.id, {
+          resourceId,
+          perPage: FLEET_MESSAGES,
+          orderBy: { field: 'createdAt', direction: 'DESC' },
+        });
+        const oldestFirst = [...messages].reverse() as Message[];
+        const requests = signalRequestsIn(oldestFirst);
+        agent.open += requests.open.length;
+        agent.due += requests.due.length;
+        const threadActivity = threadEvents(agent, thread.id, oldestFirst);
+        events.push(...threadActivity);
+        // The thread's own time only when no message carries one: storage bumps it on writes that aren't activity.
+        const updated = Date.parse(String(thread.updatedAt));
+        const latest = threadActivity.length
+          ? Math.max(...threadActivity.map(event => event.at))
+          : Number.isFinite(updated)
+            ? updated
+            : 0;
+        if (latest > 0) agent.lastActivity = Math.max(agent.lastActivity ?? 0, latest);
+      }
+    } catch (error) {
+      agent.error = describeError(error);
+    }
+    return agent;
+  });
+  events.sort((a, b) => b.at - a.at);
+  return {
+    agents,
+    total: entries.length,
+    events: events.slice(0, FEED_LIMIT),
+    ...(schedules.error ? { schedulesError: schedules.error } : {}),
+  };
+}
+
+function runEvents(runs: readonly CodingRunRecord[]): FleetEvent[] {
+  return runs.flatMap(run => {
+    const task = firstLine(safeText(run.task));
+    const base = { agentId: OPERATOR, agentName: 'Operator', kind: 'run' as const };
+    const events: FleetEvent[] = [
+      { ...base, key: `${run.runId}:start`, at: run.startedAt, text: `started a coding run: ${task}` },
+    ];
+    if (run.endedAt !== undefined)
+      events.push({
+        ...base,
+        key: `${run.runId}:end`,
+        at: run.endedAt,
+        text: `coding run ${run.ended?.reason ?? 'ended'}${run.outcome ? ` · ${run.outcome.status}` : ''}: ${task}`,
+      });
+    return events;
+  });
+}
+
+/**
+ * The fleet at a glance: one row per managed agent (status, model, last activity, the signal
+ * requests it owes, its schedules) and Operator's coding runs, above a feed of recent activity
+ * across them, newest first. Enter opens an agent or the event's thread; d delegates a task.
+ */
+export class FleetView extends Screen {
+  #fleet?: Fleet;
+  #state?: ViewState = { kind: 'loading', message: 'Reading the fleet…' };
+  /** The last read failed; what's shown is the read before it. */
+  #stale = '';
+  #notice = '';
+  #pane: Pane = 'agents';
+  #agentCursor = 0;
+  #feedCursor = 0;
+  #revision = 0;
+  #visible = false;
+  #polls = 0;
+  /** What each rendered line opens, for clicks. */
+  #targets: ({ pane: Pane; index: number } | undefined)[] = [];
+
+  constructor(
+    env: Env,
+    private readonly project: MastraProject,
+    private readonly resourceId: string,
+    private readonly handlers: FleetHandlers,
+  ) {
+    super(env);
+    this.changed();
+  }
+
+  /** False while another section is shown: no reads, no polling. */
+  set visible(visible: boolean) {
+    if (this.#visible === visible) return;
+    this.#visible = visible;
+    this.changed();
+  }
+
+  protected override effects(): void {
+    this.effect('poll', [this.#visible], () => {
+      if (!this.#visible) return;
+      const timer = setInterval(() => {
+        this.#polls++;
+        this.changed();
+      }, POLL_MS);
+      return () => clearInterval(timer);
+    });
+    this.effect('read', [this.#visible, this.#revision, this.#polls, this.refreshes], () => {
+      if (!this.#visible) return;
+      const abort = new AbortController();
+      void readFleet(this.project, this.resourceId, abort.signal)
+        .then(fleet => {
+          if (abort.signal.aborted) return;
+          this.#fleet = fleet;
+          this.#state = undefined;
+          this.#stale = '';
+          this.changed();
+        })
+        .catch((error: unknown) => {
+          if (abort.signal.aborted) return;
+          if (this.#fleet) this.#stale = `${describeError(error)} · Showing the last read.`;
+          else this.#state = errorState(error);
+          this.changed();
+        });
+      return () => abort.abort();
+    });
+  }
+
+  #agents(): (FleetAgent & { operator?: CodingRunRecord })[] {
+    const agents = this.#fleet?.agents ?? [];
+    const runs = this.handlers.codingRuns();
+    if (!runs.length) return agents;
+    const latest = runs[0]!;
+    return [
+      ...agents,
+      {
+        id: OPERATOR,
+        name: 'Operator',
+        model: 'Mastra Code',
+        lastActivity: latest.endedAt ?? latest.startedAt,
+        open: 0,
+        due: 0,
+        schedules: { active: 0, paused: 0 },
+        operator: latest,
+      },
+    ];
+  }
+
+  #events(): FleetEvent[] {
+    const events = [...(this.#fleet?.events ?? []), ...runEvents(this.handlers.codingRuns())];
+    return events.sort((a, b) => b.at - a.at).slice(0, FEED_LIMIT);
+  }
+
+  #status(agent: FleetAgent & { operator?: CodingRunRecord }, now: number): { text: string; color: string } {
+    const { theme } = this.env;
+    if (agent.operator)
+      return agent.operator.status === 'running'
+        ? { text: 'running', color: theme.success }
+        : { text: 'idle', color: theme.muted };
+    if (agent.error) return { text: 'unread', color: theme.error };
+    if (agent.due) return { text: `owes ${agent.due}`, color: theme.warning };
+    if (agent.lastActivity && now - agent.lastActivity < ACTIVE_MS) return { text: 'active', color: theme.success };
+    return { text: 'idle', color: theme.muted };
+  }
+
+  handleKey(data: string): boolean {
+    const agents = this.#agents();
+    const events = this.#events();
+    if (isKey(data, 'tab')) {
+      this.#pane = this.#pane === 'agents' ? 'feed' : 'agents';
+      this.changed();
+      return true;
+    }
+    if (isKey(data, 'up') || isKey(data, 'down')) {
+      const step = isKey(data, 'up') ? -1 : 1;
+      if (this.#pane === 'agents')
+        this.#agentCursor = Math.max(0, Math.min(agents.length - 1, this.#agentCursor + step));
+      else this.#feedCursor = Math.max(0, Math.min(events.length - 1, this.#feedCursor + step));
+      this.changed();
+      return true;
+    }
+    if (isKey(data, 'enter')) {
+      this.#open(this.#pane, this.#pane === 'agents' ? this.#agentCursor : this.#feedCursor);
+      return true;
+    }
+    if (data === 'd') {
+      const agentId = this.#pane === 'agents' ? agents[this.#agentCursor]?.id : events[this.#feedCursor]?.agentId;
+      const agent = agents.find(row => row.id === agentId);
+      if (agent && agentId !== OPERATOR) this.#delegate(agent);
+      return true;
+    }
+    return false;
+  }
+
+  click(row: number): boolean {
+    const target = this.#targets[row];
+    if (!target) return false;
+    this.#pane = target.pane;
+    if (target.pane === 'agents') this.#agentCursor = target.index;
+    else this.#feedCursor = target.index;
+    this.#open(target.pane, target.index);
+    return true;
+  }
+
+  #open(pane: Pane, index: number) {
+    if (pane === 'agents') {
+      const agent = this.#agents()[index];
+      if (!agent) return;
+      if (agent.id === OPERATOR) this.handlers.onOpenOperator();
+      else this.handlers.onOpenAgent(agent.id);
+      return;
+    }
+    const event = this.#events()[index];
+    if (!event) return;
+    if (event.agentId === OPERATOR) this.handlers.onOpenOperator();
+    else if (event.threadId) this.handlers.onOpenThread(event.agentId, event.threadId);
+  }
+
+  /** Sends `agent` a task as a new turn in a new thread of the person's, after they submit the form. */
+  #delegate(agent: FleetAgent) {
+    const close = this.handlers.openDialog({
+      title: `Delegate to ${agent.name}`,
+      note: `Sends the task as your message in a new thread with ${agent.name}; the agent starts on it at once.`,
+      fields: [{ id: 'task', label: 'Task', required: true, placeholder: 'What to do, and what done looks like' }],
+      submitLabel: 'Send',
+      onSubmit: async ({ values }) => {
+        const threadId = `delegation-${randomUUID()}`;
+        const platformAgent = await this.project.getAgent(agent.id);
+        const response = await platformAgent.conversation.sendMessage({
+          resourceId: this.resourceId,
+          threadId,
+          message: { contents: values.task! },
+        });
+        if (!response.accepted) throw new Error(`${agent.name} did not accept the task.`);
+        close();
+        this.#notice = `Sent to ${agent.name} in thread ${threadId}.`;
+        this.#revision++;
+        this.changed();
+      },
+    });
+  }
+
+  render(width: number, height: number, focused: boolean): string[] {
+    const { theme } = this.env;
+    const now = Date.now();
+    this.#targets = [];
+    const fleet = this.#fleet;
+    const agents = this.#agents();
+    const events = this.#events();
+    this.#agentCursor = Math.max(0, Math.min(agents.length - 1, this.#agentCursor));
+    this.#feedCursor = Math.max(0, Math.min(events.length - 1, this.#feedCursor));
+
+    const owing = agents.filter(agent => agent.due).length;
+    const scheduled = agents.filter(agent => agent.schedules.active).length;
+    const summary = fleet
+      ? [
+          `${fleet.total} ${fleet.total === 1 ? 'agent' : 'agents'}`,
+          fleet.total > fleet.agents.length ? `reading the first ${fleet.agents.length}` : '',
+          owing ? `${owing} owe a reply` : '',
+          scheduled ? `${scheduled} on a schedule` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : undefined;
+    const lines: string[] = [];
+    if (summary) lines.push(fitLine(paint(summary, { color: theme.text, bold: true }), width));
+    if (!fleet) {
+      lines.push(...stateView(theme, width, this.#state ?? { kind: 'loading', message: 'Reading the fleet…' }));
+      return lines.slice(0, height);
+    }
+    const note = this.#stale || this.#notice || fleet.schedulesError;
+    lines.push(
+      fitLine(
+        paint(
+          note ? safeText(note) : `Requests and activity from your ${FLEET_THREADS} latest threads with each agent.`,
+          {
+            color: this.#stale || fleet.schedulesError ? theme.warning : theme.muted,
+          },
+        ),
+        width,
+      ),
+    );
+    lines.push('');
+
+    const name = Math.max(10, Math.min(20, Math.floor(width * 0.2)));
+    const model = Math.max(10, Math.min(28, Math.floor(width * 0.24)));
+    const status = 9;
+    const last = 13;
+    const requests = 14;
+    const header = `  ${fit('Agent', name)} ${fit('Status', status)} ${fit('Model', model)} ${fit('Last activity', last)} ${fit('Requests', requests)} Schedules`;
+    lines.push(fitLine(paint(header, { color: theme.muted }), width));
+
+    const feedMin = 6;
+    const agentRows = Math.max(1, Math.min(agents.length, height - lines.length - feedMin - 3));
+    const agentStart = Math.max(0, Math.min(this.#agentCursor - agentRows + 1, agents.length - agentRows));
+    if (!agents.length)
+      lines.push(
+        fitLine(paint('  No managed agents yet. Ctrl+N in Agents creates one.', { color: theme.muted }), width),
+      );
+    agents.slice(agentStart, agentStart + agentRows).forEach((agent, offset) => {
+      const index = agentStart + offset;
+      const selected = index === this.#agentCursor;
+      const active = selected && focused && this.#pane === 'agents';
+      const state = this.#status(agent, now);
+      const sched = agent.operator
+        ? '—'
+        : fleet.schedulesError
+          ? '?'
+          : [
+              agent.schedules.active ? `${agent.schedules.active} active` : '',
+              agent.schedules.paused ? `${agent.schedules.paused} paused` : '',
+            ]
+              .filter(Boolean)
+              .join(', ') || '—';
+      const owed = agent.operator
+        ? '—'
+        : agent.open
+          ? `${agent.open} open${agent.due ? `, ${agent.due} due` : ''}`
+          : '—';
+      const lastText = agent.lastActivity ? formatAgo(new Date(agent.lastActivity).toISOString(), now) : '—';
+      const line =
+        paint(selected ? '▸ ' : '  ', { color: theme.accent }) +
+        paint(fit(agent.name, name), { color: theme.text, bold: active }) +
+        ' ' +
+        paint(fit(state.text, status), { color: state.color }) +
+        ' ' +
+        paint(fit(agent.model, model), { color: theme.secondary }) +
+        ' ' +
+        paint(fit(lastText, last), { color: theme.secondary }) +
+        ' ' +
+        paint(fit(owed, requests), { color: agent.due ? theme.warning : theme.secondary }) +
+        ' ' +
+        paint(sched, { color: theme.secondary });
+      this.#targets[lines.length] = { pane: 'agents', index };
+      lines.push(fitLine(line, width));
+    });
+    const unread = agents.find((agent, index) => index === this.#agentCursor && agent.error);
+    if (unread?.error) lines.push(fitLine(paint(`  ${unread.name}: ${unread.error}`, { color: theme.error }), width));
+
+    lines.push('');
+    lines.push(
+      fitLine(
+        paint('Activity', { color: this.#pane === 'feed' && focused ? theme.accent : theme.text, bold: true }) +
+          paint(' · newest first · Tab moves here, Enter opens the thread', { color: theme.muted }),
+        width,
+      ),
+    );
+    const feedRows = Math.max(0, height - lines.length);
+    if (!events.length && feedRows)
+      lines.push(fitLine(paint('  Nothing yet in your threads with these agents.', { color: theme.muted }), width));
+    const feedStart = Math.max(0, Math.min(this.#feedCursor - feedRows + 1, events.length - feedRows));
+    const kindColor = { you: theme.secondary, agent: theme.text, signal: theme.highlight, run: theme.accent };
+    const who = Math.max(10, Math.min(16, Math.floor(width * 0.16)));
+    events.slice(feedStart, feedStart + feedRows).forEach((event, offset) => {
+      const index = feedStart + offset;
+      const selected = index === this.#feedCursor && this.#pane === 'feed';
+      const speaker = event.kind === 'you' ? 'you →' : event.kind === 'agent' ? 'replied' : '';
+      const line =
+        paint(selected ? '▸ ' : '  ', { color: theme.accent }) +
+        paint(fit(formatAgo(new Date(event.at).toISOString(), now), 10), { color: theme.muted }) +
+        ' ' +
+        paint(fit(event.agentName, who), { color: theme.text, bold: selected && focused }) +
+        ' ' +
+        paint(speaker ? `${speaker} ` : '', { color: theme.muted }) +
+        paint(safeText(event.text), { color: kindColor[event.kind] });
+      this.#targets[lines.length] = { pane: 'feed', index };
+      lines.push(fitLine(line, width));
+    });
+    return lines.slice(0, height);
+  }
+}

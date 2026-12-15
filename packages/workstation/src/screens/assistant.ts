@@ -167,6 +167,11 @@ export class Assistant extends Screen {
    * The project's coding host, shared by Operator's coding runs and the editor. Runs read the Gateway
    * only when they start, which needs Operator; the editor only needs the sandbox.
    */
+  /** This session's coding runs, newest first; none before the first coding task. */
+  get codingRuns(): readonly CodingRunRecord[] {
+    return this.#coding?.runs ?? [];
+  }
+
   codingHost(): CodingHost {
     this.#coding ??= new CodingHost({
       project: this.project,
