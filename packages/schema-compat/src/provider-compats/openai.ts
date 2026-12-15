@@ -355,6 +355,14 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
 
     // The rewrites below exist only for strict mode, which needs every field required and every object closed.
     if (!this.strictMode) {
+      // A field with a default is optional to the caller; listing it as required makes the model fill it in.
+      if (isObjectSchema(schema) && schema.properties && schema.required) {
+        const properties = schema.properties;
+        schema.required = schema.required.filter(key => {
+          const prop = properties[key];
+          return typeof prop !== 'object' || !('default' in prop);
+        });
+      }
       return;
     }
 

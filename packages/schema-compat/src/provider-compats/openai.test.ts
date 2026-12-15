@@ -1019,12 +1019,35 @@ describe('OpenAISchemaCompatLayer without strict mode', () => {
     ['chat', new OpenAISchemaCompatLayer(modelInfo, { strict: false })],
     ['reasoning', new OpenAIReasoningSchemaCompatLayer({ ...modelInfo, modelId: 'o3' }, { strict: false })],
   ])('keeps optional fields out of required for %s models', (_name, compat) => {
-    const result = compat.processToAISDKSchema(z.object({ query: z.string(), limit: z.number().optional() }))
-      .jsonSchema as Record<string, any>;
+    const result = compat.processToAISDKSchema(
+      z.object({ query: z.string(), limit: z.number().optional(), page: z.number().default(1) }),
+    ).jsonSchema as Record<string, any>;
 
     expect(result.required).toEqual(['query']);
     expect(result).not.toHaveProperty('x-optional');
     expect(result.properties.limit).toEqual({ type: 'number' });
+  });
+
+  it.each([
+    ['chat', new OpenAISchemaCompatLayer(modelInfo, { strict: false })],
+    ['reasoning', new OpenAIReasoningSchemaCompatLayer({ ...modelInfo, modelId: 'o3' }, { strict: false })],
+  ])('keeps fields with a default out of required for %s models, nested too', (_name, compat) => {
+    const schema = compat.processToAISDKSchema(
+      z.object({
+        q: z.string(),
+        d: z.number().default(1),
+        nested: z.object({ x: z.string(), y: z.number().default(2) }).optional(),
+      }),
+    );
+    const result = schema.jsonSchema as Record<string, any>;
+    const nested = result.properties.nested.anyOf?.find((s: any) => s.type === 'object') ?? result.properties.nested;
+
+    expect(result.required).toEqual(['q']);
+    expect(nested.required).toEqual(['x']);
+    expect(schema.validate!({ q: 'a', nested: { x: 'b' } })).toEqual({
+      success: true,
+      value: { q: 'a', d: 1, nested: { x: 'b', y: 2 } },
+    });
   });
 
   it('keeps optional fields out of required for an external JSON Schema', () => {
