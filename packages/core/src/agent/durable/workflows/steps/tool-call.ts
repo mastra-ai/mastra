@@ -1139,11 +1139,15 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       if (!tool || isHiddenByActiveTools) {
         // Only name tools this step actually offers: an activeTools allowlist can
         // list tools (such as load_tool in auto-load mode) that are not in the tool map.
-        const offeredToolNames = Object.keys(
-          hasAuthoritativeToolSnapshot ? (registryEntry?.tools ?? {}) : (rebuiltTools ?? registryEntry?.tools ?? {}),
-        );
+        // Without a tool map (no run registry, tool resolved through mastra), keep the allowlist.
+        const stepToolMap = hasAuthoritativeToolSnapshot
+          ? registryEntry?.tools
+          : (rebuiltTools ?? registryEntry?.tools);
+        const offeredToolNames = Object.keys(stepToolMap ?? {});
         const availableToolNames = effectiveActiveTools
-          ? effectiveActiveTools.filter(name => offeredToolNames.includes(name))
+          ? stepToolMap
+            ? effectiveActiveTools.filter(name => offeredToolNames.includes(name))
+            : effectiveActiveTools
           : offeredToolNames;
         const error = {
           name: 'ToolNotFoundError',
