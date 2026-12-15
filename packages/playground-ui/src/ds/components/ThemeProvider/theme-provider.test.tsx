@@ -141,6 +141,20 @@ describe('ThemeProvider — the class it puts on the page', () => {
     expect(document.documentElement.classList.contains('light')).toBe(false);
   });
 
+  it('turns transitions off only for the swap, never on the first paint', () => {
+    mockMatchMedia(false);
+    const appended = vi.spyOn(document.head, 'appendChild');
+    const { result } = renderHook(() => useTheme(), { wrapper: wrapperFor({ defaultTheme: 'dark' }) });
+    expect(appended).not.toHaveBeenCalled();
+
+    act(() => result.current.setTheme('light'));
+
+    expect(appended).toHaveBeenCalledTimes(1);
+    const style = appended.mock.calls[0]?.[0] as HTMLStyleElement;
+    expect(style.textContent).toContain('transition:none!important');
+    expect(style.isConnected).toBe(false);
+  });
+
   it('marks the element the caller names instead of the document root', () => {
     mockMatchMedia(false);
     document.documentElement.classList.remove('dark', 'light');
