@@ -4612,20 +4612,34 @@ describe('FactoryDecisionDispatcher', () => {
       });
     });
 
-    it('refuses the move while the run is live on another dispatcher', async () => {
-      const { personMoves } = await cardWithOpenRun({ ownerId: 'worker-2', heartbeatAt: Date.now() }, false);
+    it.each([true, false])(
+      'refuses the move while the run is live on another dispatcher (local session: %s)',
+      async loaded => {
+        const { controller, personMoves } = await cardWithOpenRun(
+          { ownerId: 'worker-2', heartbeatAt: Date.now() },
+          false,
+        );
+        if (!loaded) controller.getSession.mockResolvedValue(undefined);
 
-      await expect(personMoves('planning', 'elsewhere')).resolves.toMatchObject({
-        status: 'rejected',
-        code: 'card_busy',
-      });
-    });
+        await expect(personMoves('planning', 'elsewhere')).resolves.toMatchObject({
+          status: 'rejected',
+          code: 'card_busy',
+        });
+      },
+    );
 
-    it('accepts the move when the open run is an orphan of a dead process', async () => {
-      const { personMoves } = await cardWithOpenRun({ ownerId: 'worker-2', heartbeatAt: Date.now() - 60_000 }, false);
+    it.each([true, false])(
+      'accepts the move when the other dispatcher stopped heartbeating (local session: %s)',
+      async loaded => {
+        const { controller, personMoves } = await cardWithOpenRun(
+          { ownerId: 'worker-2', heartbeatAt: Date.now() - 60_000 },
+          false,
+        );
+        if (!loaded) controller.getSession.mockResolvedValue(undefined);
 
-      await expect(personMoves('planning', 'orphan')).resolves.toMatchObject({ status: 'accepted' });
-    });
+        await expect(personMoves('planning', 'orphan')).resolves.toMatchObject({ status: 'accepted' });
+      },
+    );
 
     it('lets the person close the card while the run is live', async () => {
       const { personMoves } = await cardWithOpenRun({}, true);

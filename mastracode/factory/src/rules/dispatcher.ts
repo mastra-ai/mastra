@@ -1423,13 +1423,21 @@ export class FactoryDecisionDispatcher {
     if (this.#controller.listActiveThreadRuns().some(active => active.threadId === binding.threadId)) return true;
     const session = await this.#controller.getSession(binding.sessionId);
     if (session?.thread.getId() === binding.threadId && session.run.isRunning()) return true;
+    return this.#runLiveElsewhere(binding, undefined, now.getTime());
+  }
+
+  /** A replica that never loaded the session can still see the other dispatcher's heartbeat. */
+  async #runLiveElsewhere(binding: FactoryRunBindingRecord, session?: BoundDispatcherSession, now = Date.now()) {
     if (!this.#openRuns) return false;
-    return (await this.#openRuns.listByThread(binding.threadId)).some(
+    const runs = session
+      ? await listThreadOpenRuns(session, this.#openRuns, binding.threadId)
+      : await this.#openRuns.listByThread(binding.threadId);
+    return runs.some(
       run =>
         run.bindingId === binding.id &&
         run.orgId === binding.orgId &&
         run.factoryProjectId === binding.factoryProjectId &&
-        isOpenRunLiveElsewhere(run, this.#ownerId, now.getTime()),
+        isOpenRunLiveElsewhere(run, this.#ownerId, now),
     );
   }
 
@@ -3224,7 +3232,7 @@ export class FactoryDecisionDispatcher {
     if (!binding || !startedBy) return false;
     await this.#primeCredentials?.({ orgId: record.orgId, userId: startedBy });
     const session = await this.#findSession(binding, { userId: startedBy, orgId: record.orgId });
-    return session !== undefined && (await this.#hasRunInFlight(session, binding));
+    return this.#hasRunInFlight(session, binding);
   }
 
   /**
@@ -3556,7 +3564,7 @@ export class FactoryDecisionDispatcher {
     for (const binding of bindings) {
       if (liveThreads.has(binding.threadId)) return true;
       const session = await this.#controller.getSession(binding.sessionId);
-      if (session && (await this.#hasRunInFlight(session, binding))) return true;
+      if (await this.#hasRunInFlight(session, binding)) return true;
     }
     return false;
   }
@@ -3566,13 +3574,11 @@ export class FactoryDecisionDispatcher {
    * entry with nothing live behind it is an orphan of a dead process and does not count. Reads the
    * binding's own thread, which the session may have switched away from.
    */
-  async #hasRunInFlight(session: BoundDispatcherSession, binding: FactoryRunBindingRecord): Promise<boolean> {
-    const open = this.#openRuns
-      ? (await listThreadOpenRuns(session, this.#openRuns, binding.threadId)).filter(
-          entry => entry.bindingId === binding.id,
-        )
-      : [];
-    if (open.some(entry => isOpenRunLiveElsewhere(entry, this.#ownerId))) return true;
+  async #hasRunInFlight(
+    session: BoundDispatcherSession | undefined,
+    binding: FactoryRunBindingRecord,
+  ): Promise<boolean> {
+    if (await this.#runLiveElsewhere(binding, session)) return true;
     // A run with no ledger entry (one the dispatcher didn't record) is still live here.
     return this.#controller.listActiveThreadRuns().some(active => active.threadId === binding.threadId);
   }
