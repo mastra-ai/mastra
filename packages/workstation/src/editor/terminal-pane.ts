@@ -125,6 +125,12 @@ export class TerminalPane {
     return this.#terminal.modes.mouseTrackingMode;
   }
 
+  /** Input modes the program set, which decide how keys and pastes are encoded for it. */
+  get inputModes(): { applicationCursorKeys: boolean; bracketedPaste: boolean } {
+    const { applicationCursorKeysMode, bracketedPasteMode } = this.#terminal.modes;
+    return { applicationCursorKeys: applicationCursorKeysMode, bracketedPaste: bracketedPasteMode };
+  }
+
   /** Called whenever the screen changes or the program exits; returns an unsubscribe function. */
   onChange(listener: () => void): () => void {
     this.#listeners.add(listener);

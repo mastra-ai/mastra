@@ -67,6 +67,18 @@ echo "added 1 package in 1s"
 `,
   );
   chmodSync(join(toolBin, 'npm'), 0o755);
+  // curl serves the one release download a test provides (`state.downloads`) and fails anything else.
+  writeFileSync(
+    join(toolBin, 'curl'),
+    `#!/bin/sh
+for url; do :; done
+echo "$url" >> "$HOME/.fixture-curl.log"
+file=$(printf '%s' "$FIXTURE_DOWNLOADS" | tr ';' '\\n' | sed -n "s|^$url=||p" | head -n 1)
+[ -n "$file" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+cat "$file"
+`,
+  );
+  chmodSync(join(toolBin, 'curl'), 0o755);
 
   const sandboxes = new Map<string, FixtureSandbox>();
   const repos = new Map<string, { dir: string; token?: string }>();
@@ -99,6 +111,26 @@ echo "added 1 package in 1s"
       | undefined,
     /** Every lease asked for, with the key it carried. */
     sshLeases: [] as { sandboxId: string; publicKey: string }[],
+    /** Leaves this machine's `nvim` off the sandbox's PATH, as on the real image. */
+    noNvim: false,
+    /** What the curl stand-in serves: URL to local file. */
+    downloads: {} as Record<string, string>,
+  };
+
+  /** The environment a sandbox command runs with, for exec and for the editor's stand-in transport. */
+  const environment = (record: FixtureSandbox): Record<string, string> => {
+    const path = (process.env.PATH ?? '').split(':').filter(dir => !state.noNvim || !existsSync(join(dir, 'nvim')));
+    return {
+      PATH: [toolBin, ...path].join(':'),
+      HOME: record.home,
+      FIXTURE_SCENARIO: state.scenario,
+      FIXTURE_DOWNLOADS: Object.entries(state.downloads)
+        .map(([url, file]) => `${url}=${file}`)
+        .join(';'),
+      ...(state.runnerWithoutApprovalsFile ? { FIXTURE_NO_APPROVALS_FILE: '1' } : {}),
+      ...(state.npmFails ? { FIXTURE_NPM_FAIL: '1' } : {}),
+      ...(state.runnerCommand ? { FIXTURE_RUNNER_COMMAND: state.runnerCommand } : {}),
+    };
   };
 
   const sandbox = (id: string) => sandboxes.get(id);
@@ -169,15 +201,7 @@ echo "added 1 package in 1s"
     const result = await new Promise<{ exitCode: number | null; stdout: string; stderr: string }>(resolve => {
       const child = spawn('sh', ['-c', command], {
         cwd: record.home,
-        env: {
-          PATH: `${toolBin}:${process.env.PATH}`,
-          HOME: record.home,
-          FIXTURE_SCENARIO: state.scenario,
-          ...(state.runnerWithoutApprovalsFile ? { FIXTURE_NO_APPROVALS_FILE: '1' } : {}),
-          ...(state.npmFails ? { FIXTURE_NPM_FAIL: '1' } : {}),
-          ...(state.runnerCommand ? { FIXTURE_RUNNER_COMMAND: state.runnerCommand } : {}),
-          ...env,
-        },
+        env: { ...environment(record), ...env },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       const stdout: Buffer[] = [];
@@ -237,6 +261,15 @@ echo "added 1 package in 1s"
     state,
     /** The sandbox's home directory on this machine, to inspect what the session left behind. */
     home: (id: string) => sandbox(id)?.home,
+    /**
+     * What an SSH login to the sandbox would run `command` with: the sandbox's shell, home and PATH.
+     * The editor's stand-in transport runs under the pane's PTY with it.
+     */
+    login(id: string, command: string) {
+      const record = sandbox(id);
+      if (!record || record.destroyed) throw new Error(`fixture: no sandbox ${id}`);
+      return { file: 'sh', args: ['-c', command], cwd: record.home, env: environment(record) };
+    },
     /** The live sandboxes. */
     ids: () => [...sandboxes.values()].filter(record => !record.destroyed).map(record => record.id),
     /** Destroys a sandbox as idle GC would: its processes die and its routes answer 410. */

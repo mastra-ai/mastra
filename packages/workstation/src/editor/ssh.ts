@@ -3,6 +3,7 @@ import { chmod, link, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import type { AddressInfo, Socket } from 'node:net';
 import { join } from 'node:path';
+import type { EditorConnect } from './editor-session.js';
 
 /** SSH access to a sandbox over a WebSocket tunnel, as `@mastra/platform`'s `createSshLease` returns it. */
 export interface SshLease {
@@ -232,4 +233,23 @@ export async function connectSsh(options: SshConnectOptions): Promise<SshConnect
       tunnels.clear();
     },
   };
+}
+
+/**
+ * The editor's connection to a sandbox: `ssh` with the install's key from `dir`, over a lease the
+ * Platform mints for it. Host keys go to `dir/known_hosts`, one alias per sandbox.
+ */
+export function sshEditorConnect(options: {
+  dir: string;
+  lease(sandboxId: string, publicKey: string, signal?: AbortSignal): Promise<SshLease>;
+}): EditorConnect {
+  return async ({ sandboxId, command, signal }) =>
+    connectSsh({
+      key: await ensureSshKey(options.dir),
+      lease: (publicKey, leaseSignal) => options.lease(sandboxId, publicKey, leaseSignal),
+      knownHosts: join(options.dir, 'known_hosts'),
+      hostAlias: `mastra-sandbox-${sandboxId}`,
+      command,
+      ...(signal ? { signal } : {}),
+    });
 }

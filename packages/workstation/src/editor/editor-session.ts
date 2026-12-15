@@ -1,0 +1,220 @@
+import { randomUUID } from 'node:crypto';
+import { shellQuote, STEP_TIMEOUT_SECONDS } from '../coding/run-bridge.js';
+import type { CodingExec } from '../coding/run-bridge.js';
+import { TerminalPane } from './terminal-pane.js';
+
+/** The Neovim release installed in a sandbox that has none. */
+export const NVIM_VERSION = 'v0.13.0';
+
+export interface EditorConnectRequest {
+  sandboxId: string;
+  /** The command to run in the sandbox, through the sandbox user's shell. */
+  command: string;
+  signal?: AbortSignal;
+}
+
+/** A process to run under the pane's PTY that ends up running `command` in the sandbox. */
+export interface EditorLaunch {
+  file: string;
+  args: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  /** Why the connection failed, when the process itself can only say it ended. */
+  readonly failure?: string | undefined;
+  close(): void;
+}
+
+/** Reaches the sandbox; `ssh` over a lease by default, replaceable for tests and other transports. */
+export type EditorConnect = (request: EditorConnectRequest) => Promise<EditorLaunch>;
+
+const INSTALL_TIMEOUT_SECONDS = 300;
+const DIFF_FILES = 20;
+const REMOTE_READY_MS = 10_000;
+
+// The image's Neovim when it has one; otherwise an official release under ~/.mastra-workstation, staged
+// beside it and moved in whole so an interrupted download never looks installed.
+const INSTALL_NVIM = `if command -v nvim >/dev/null 2>&1; then printf 'nvim=%s\\n' "$(command -v nvim)"; exit 0; fi
+dir="$HOME/.mastra-workstation/nvim"
+if [ ! -x "$dir/bin/nvim" ]; then
+  case "$(uname -m)" in
+    x86_64|amd64) arch=x86_64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) echo "No Neovim release for $(uname -m)" >&2; exit 3 ;;
+  esac
+  url="https://github.com/neovim/neovim/releases/download/$NVIM_VERSION/nvim-linux-$arch.tar.gz"
+  stage="$dir.partial"
+  rm -rf "$stage" && mkdir -p "$stage" || exit 4
+  if ! curl -fsSL "$url" | tar -xz -C "$stage" --strip-components=1; then
+    rm -rf "$stage"; echo "Couldn't download $url" >&2; exit 4
+  fi
+  rm -rf "$dir" && mv "$stage" "$dir" || exit 4
+  echo installed=1
+fi
+printf 'nvim=%s\\n' "$dir/bin/nvim"`;
+
+// What changed under $DIR since HEAD, tracked or new, each with HEAD's copy (empty for a new file)
+// under $OUT/<n>/ with the file's own name, so the base side gets the same syntax.
+const DIFF = `cd "$DIR" 2>/dev/null || exit 3
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 4
+rm -rf "$OUT" && mkdir -p "$OUT" || exit 5
+n=0
+{ git diff --name-only --relative HEAD; git ls-files --others --exclude-standard; } | sort -u | while IFS= read -r file; do
+  n=$((n + 1))
+  if [ "$n" -le "$LIMIT" ]; then
+    mkdir -p "$OUT/$n"
+    base="$OUT/$n/$(basename "$file")"
+    git show "HEAD:./$file" > "$base" 2>/dev/null || : > "$base"
+    printf 'file=%s/%s\\tbase=%s\\n' "$PWD" "$file" "$base"
+  fi
+  echo "count=$n"
+done`;
+
+/** A Vim single-quoted string. */
+const vimString = (value: string) => `'${value.replaceAll("'", "''")}'`;
+
+export interface EditorSessionOptions {
+  sandboxId: string;
+  /** Where Neovim starts; the sandbox user's home when it's gone. */
+  cwd: string;
+  exec: CodingExec;
+  connect: EditorConnect;
+  cols: number;
+  rows: number;
+  nvimVersion?: string;
+  /** What opening is doing, for a status line (an install takes a while). */
+  onStep?: (step: string) => void;
+  signal?: AbortSignal;
+}
+
+export type EditorDiff =
+  | { status: 'opened'; files: number; shown: number }
+  | { status: 'clean' }
+  | { status: 'unavailable'; message: string };
+
+/**
+ * Neovim in the sandbox, in a terminal pane. Started with `--listen`, so the Workstation drives it
+ * through `nvim --server` over sandbox exec: opening files and diffs without typing into the buffer.
+ */
+export class EditorSession {
+  readonly #launch: EditorLaunch;
+  readonly #exec: CodingExec;
+  readonly #nvim: string;
+  readonly #socket: string;
+  #ready?: Promise<void>;
+
+  private constructor(
+    readonly sandboxId: string,
+    readonly cwd: string,
+    readonly pane: TerminalPane,
+    launch: EditorLaunch,
+    exec: CodingExec,
+    nvim: string,
+    socket: string,
+  ) {
+    this.#launch = launch;
+    this.#exec = exec;
+    this.#nvim = nvim;
+    this.#socket = socket;
+  }
+
+  static async open(options: EditorSessionOptions): Promise<EditorSession> {
+    options.onStep?.('Checking for Neovim in the coding sandbox…');
+    const installed = await options.exec(INSTALL_NVIM, {
+      env: { NVIM_VERSION: options.nvimVersion ?? NVIM_VERSION },
+      timeoutSeconds: INSTALL_TIMEOUT_SECONDS,
+    });
+    const nvim = /^nvim=(.+)$/m.exec(installed.stdout)?.[1];
+    if (installed.exitCode !== 0 || !nvim) {
+      const detail = installed.stderr.trim().split('\n').slice(-2).join('\n');
+      throw new Error(`Couldn't install Neovim in sandbox ${options.sandboxId}${detail ? `: ${detail}` : '.'}`);
+    }
+    options.onStep?.('Connecting over SSH…');
+    const socket = `/tmp/mastra-editor-${randomUUID().slice(0, 8)}.sock`;
+    const command = `cd ${shellQuote(options.cwd)} 2>/dev/null || cd; exec ${shellQuote(nvim)} --listen ${shellQuote(socket)}`;
+    const launch = await options.connect({ sandboxId: options.sandboxId, command, signal: options.signal });
+    let pane: TerminalPane;
+    try {
+      pane = new TerminalPane({
+        file: launch.file,
+        args: launch.args,
+        cwd: launch.cwd,
+        env: launch.env,
+        cols: options.cols,
+        rows: options.rows,
+      });
+    } catch (error) {
+      launch.close();
+      throw error;
+    }
+    pane.exited.then(() => launch.close());
+    return new EditorSession(options.sandboxId, options.cwd, pane, launch, options.exec, nvim, socket);
+  }
+
+  /** Why the connection ended, when the transport knows more than the exit code. */
+  get failure(): string | undefined {
+    return this.#launch.failure;
+  }
+
+  /** Evaluates `expression` in the running Neovim and returns the result. */
+  async remote(expression: string): Promise<string> {
+    await (this.#ready ??= this.#waitReady().catch(error => {
+      this.#ready = undefined;
+      throw error;
+    }));
+    const result = await this.#send(expression);
+    if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `nvim --server exited with ${result.exitCode}`);
+    return result.stdout;
+  }
+
+  /** Opens a tab per file changed under `dir` since HEAD, each diffed against HEAD's copy. */
+  async diff(dir: string): Promise<EditorDiff> {
+    const result = await this.#exec(DIFF, {
+      env: { DIR: dir, OUT: `${this.#socket}.diff`, LIMIT: String(DIFF_FILES) },
+      timeoutSeconds: STEP_TIMEOUT_SECONDS,
+    });
+    if (result.exitCode === 3) return { status: 'unavailable', message: `${dir} no longer exists in the sandbox.` };
+    if (result.exitCode === 4)
+      return { status: 'unavailable', message: `${dir} isn't a git repository, so there's no base to diff against.` };
+    if (result.exitCode !== 0)
+      return { status: 'unavailable', message: result.stderr.trim() || `The diff exited with ${result.exitCode}.` };
+    const pairs = [...result.stdout.matchAll(/^file=(.*)\tbase=(.*)$/gm)].map(match => ({
+      file: match[1]!,
+      base: match[2]!,
+    }));
+    if (!pairs.length) return { status: 'clean' };
+    const commands = pairs.flatMap(({ file, base }) => [
+      `'tabedit ' . fnameescape(${vimString(file)})`,
+      `'diffthis'`,
+      `'vertical diffsplit ' . fnameescape(${vimString(base)})`,
+      `'setlocal nomodifiable readonly'`,
+      `'wincmd p'`,
+    ]);
+    await this.remote(`execute([${commands.join(', ')}])`);
+    const counts = [...result.stdout.matchAll(/^count=(\d+)$/gm)];
+    return { status: 'opened', files: Number(counts.at(-1)?.[1] ?? pairs.length), shown: pairs.length };
+  }
+
+  /** Ends Neovim and the connection. */
+  dispose(): void {
+    this.pane.dispose();
+    this.#launch.close();
+  }
+
+  #send(expression: string) {
+    return this.#exec(`"$NVIM" --server "$SOCKET" --remote-expr "$EXPRESSION"`, {
+      env: { NVIM: this.#nvim, SOCKET: this.#socket, EXPRESSION: expression },
+      timeoutSeconds: STEP_TIMEOUT_SECONDS,
+    });
+  }
+
+  async #waitReady(): Promise<void> {
+    const deadline = Date.now() + REMOTE_READY_MS;
+    for (;;) {
+      if (this.pane.exit) throw new Error('Neovim has exited.');
+      const result = await this.#send('1');
+      if (result.exitCode === 0) return;
+      if (Date.now() > deadline) throw new Error("Neovim isn't answering on its socket.");
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+  }
+}

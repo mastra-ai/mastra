@@ -20,6 +20,7 @@ import type { ThemeName } from './theme.js';
 export type { ThemeName } from './theme.js';
 
 export type { AssistantGatewayOptions } from './screens/assistant.js';
+export type { EditorConnect, EditorConnectRequest, EditorLaunch } from './editor/editor-session.js';
 
 export interface WorkstationOptions {
   platform: MastraPlatform;
@@ -332,6 +333,9 @@ export class Workstation implements Component {
     }
     if (isKey(data, 'ctrl+q')) this.#shell.guard('q', 'quit', () => this.host.exit());
     else if (this.#dialog && !this.#tooSmall) this.#dialog.handleKey(data);
+    // The editor takes every key but quit, including the ones the shell would otherwise act on.
+    else if (this.#current?.workspace.capturesKeys && !this.#confirmation && !this.#tooSmall)
+      this.#current.workspace.handleKey(data);
     else if (isKey(data, 'ctrl+p')) {
       if (!this.#confirmation) this.#current?.workspace.focusProjects();
     } else if (isKey(data, 'ctrl+r')) {

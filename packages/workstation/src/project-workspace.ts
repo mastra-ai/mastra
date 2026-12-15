@@ -1,3 +1,6 @@
+import { tmpdir, userInfo } from 'node:os';
+import { join } from 'node:path';
+import { visibleWidth } from '@earendil-works/pi-tui';
 import type { MastraProject, PlatformEnvironment } from '@mastra/platform';
 import { errorState, footer, header, sectionTitle, stateView } from './components/chrome.js';
 import type { ViewState } from './components/chrome.js';
@@ -9,6 +12,8 @@ import type { ProjectList, RailTarget } from './components/rail.js';
 import { Screen } from './components/screen.js';
 import type { Env, View } from './components/screen.js';
 import { block, columns, fitLine, paint, rule } from './components/style.js';
+import { safeText } from './conversation.js';
+import { sshEditorConnect } from './editor/ssh.js';
 import type { TerminalMouseEvent } from './mastracode/sgr.js';
 import { domains, railEntries, scopeLabel, scopeNote } from './navigation.js';
 import type { DomainId, InfrastructureCategory, MemoryLink, TraceLink, WorkspaceScope } from './navigation.js';
@@ -17,6 +22,7 @@ import { Assistant } from './screens/assistant.js';
 import type { AssistantGatewayOptions } from './screens/assistant.js';
 import { Connections } from './screens/connections.js';
 import { Development } from './screens/development.js';
+import { EditorView } from './screens/editor.js';
 import { Infrastructure } from './screens/infrastructure.js';
 import { Knowledge } from './screens/knowledge.js';
 import { Memory } from './screens/memory.js';
@@ -24,6 +30,9 @@ import { Traces } from './screens/traces.js';
 import { Workspace } from './workspace.js';
 
 type Focus = 'rail' | 'content';
+
+const EDITOR_ENTER = 'Ctrl+E editor';
+const EDITOR_LEAVE = 'Ctrl+\\ back to thread';
 type Overlay = 'palette' | 'help' | undefined;
 
 const keyHelp = [
@@ -33,6 +42,8 @@ const keyHelp = [
   ['↑↓', 'Move through projects and sections in the rail'],
   ['Enter', 'Open the highlighted item'],
   ['Mouse', 'Click to select and open; the wheel moves lists and scrolls details'],
+  ['Ctrl+E', 'Editor: Neovim in the coding sandbox; Ctrl+\\ returns to the thread'],
+  ['Ctrl+D', 'Diff what the latest coding run changed, in the editor'],
   ['Ctrl+A', 'Managed agents'],
   ['Ctrl+N', 'New conversation in the open agent'],
   ['Ctrl+R', 'Refresh the visible data'],
@@ -89,6 +100,9 @@ export class ProjectWorkspace extends Screen {
   #connections?: Connections;
   #memory?: Memory;
   #assistant?: Assistant;
+  #editor?: EditorView;
+  /** The Workstation section shows the editor instead of the thread. */
+  #editing = false;
   #memoryLinks = 0;
   #traceLinks = 0;
 
@@ -360,12 +374,69 @@ export class ProjectWorkspace extends Screen {
     if (this.#domain === 'knowledge') return this.#knowledge;
     if (this.#domain === 'memory') return this.#memory;
     if (this.#domain === 'connections') return this.#connections;
-    if (this.#domain === 'assistant') return this.#assistant;
+    if (this.#domain === 'assistant') return this.#editing ? this.#editor : this.#assistant;
     return undefined;
+  }
+
+  /** The editor has focus: every key but the one back to the thread goes to Neovim. */
+  get capturesKeys(): boolean {
+    return (
+      this.#domain === 'assistant' &&
+      this.#editing &&
+      this.#focus === 'content' &&
+      !this.#overlay &&
+      !this.env.shell.confirming
+    );
+  }
+
+  #editorView(): EditorView {
+    if (this.#editor) return this.#editor;
+    const host = (this.#assistant ??= new Assistant(
+      this.env,
+      this.project,
+      this.projectId,
+      this.assistantGateway,
+    )).codingHost();
+    const options = this.assistantGateway.coding?.editor ?? {};
+    const sandboxes = this.project.sandboxes;
+    this.#editor = new EditorView(this.env, {
+      workspace: onStep => host.workspace(onStep),
+      runDirectory: () => host.runDirectory,
+      exec: sandboxId => async (command, execOptions) => {
+        const { exitCode, stdout, stderr } = await sandboxes.exec(sandboxId, command, execOptions);
+        return { exitCode, stdout, stderr };
+      },
+      connect:
+        options.connect ??
+        sshEditorConnect({
+          dir: options.sshDir ?? join(tmpdir(), `mastra-workstation-ssh-${userInfo().username}`),
+          lease: (sandboxId, publicKey, signal) =>
+            sandboxes.createSshLease(sandboxId, { publicKey, ...(signal ? { signal } : {}) }),
+        }),
+      ...(options.nvimVersion ? { nvimVersion: options.nvimVersion } : {}),
+    });
+    return this.#editor;
+  }
+
+  /** Shows the editor in the Workstation section (opening Neovim, or a diff, the first time) or the thread. */
+  #showEditor(show: boolean, diff = false) {
+    this.#choose('assistant');
+    this.#editing = show;
+    if (show) {
+      const editor = this.#editorView();
+      if (diff) void editor.diff();
+      else editor.open();
+    }
+    this.changed();
   }
 
   handleKey(data: string): boolean {
     const shell = this.env.shell;
+    if (this.capturesKeys) {
+      if (isKey(data, 'ctrl+\\')) this.#showEditor(false);
+      else this.#editor?.handleKey(data);
+      return true;
+    }
     // The guard owns confirmation, so Ctrl+A must reach it while one is pending.
     if (isKey(data, 'ctrl+a')) {
       const leave = () => {
@@ -377,6 +448,14 @@ export class ProjectWorkspace extends Screen {
       return true;
     }
     if (shell.confirming) return false;
+    if (isKey(data, 'ctrl+e') && this.#domain === 'assistant' && !this.#overlay) {
+      this.#showEditor(true);
+      return true;
+    }
+    if (isKey(data, 'ctrl+d') && this.#domain === 'assistant' && !this.#editing && !this.#overlay) {
+      this.#showEditor(true, true);
+      return true;
+    }
     if (isKey(data, 'ctrl+k')) {
       this.#overlay = this.#overlay === 'palette' ? undefined : 'palette';
       if (this.#overlay === 'palette') this.#palette = new Palette(() => this.#paletteItems());
@@ -468,12 +547,37 @@ export class ProjectWorkspace extends Screen {
       return 'Type to filter · Enter open · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
     if (['traces', 'infrastructure', 'development', 'knowledge', 'memory', 'connections'].includes(this.#domain))
       return 'Esc back · Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit';
-    return 'Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
+    if (this.#editing) return `${EDITOR_LEAVE} · Ctrl+Q quit`;
+    return `${EDITOR_ENTER} · Ctrl+D run diff · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit`;
+  }
+
+  /** A press on the footer's editor toggle; `col` is 1-based. */
+  #footerToggle(col: number): boolean {
+    if (this.#domain !== 'assistant' || this.#focus !== 'content') return false;
+    const label = this.#editing ? EDITOR_LEAVE : EDITOR_ENTER;
+    const hints = this.#hints();
+    const at = hints.indexOf(label);
+    if (at < 0) return false;
+    const notice = this.notice || this.#localNotice;
+    const start = 2 + (notice ? visibleWidth(`${safeText(notice)} · `) : 0) + visibleWidth(hints.slice(0, at));
+    if (col < start || col >= start + visibleWidth(label)) return false;
+    this.#showEditor(!this.#editing);
+    return true;
   }
 
   /** Routes a mouse event using the last render's geometry. Rows and columns are 1-based. */
   mouse(event: TerminalMouseEvent, width: number, height: number): void {
     if (this.#overlay || this.env.shell.confirming) return;
+    if (event.kind === 'press' && event.button === 0 && event.row === height && this.#footerToggle(event.col)) return;
+    if (this.#domain === 'assistant' && this.#editing && this.#editor && event.col > railWidth(width)) {
+      // As below: the body starts after the 3-line header, the editor after the section's title and rule.
+      const bodyRow = event.row - 3;
+      if (bodyRow < 0 || bodyRow >= height - 3) return;
+      if (event.kind === 'press') this.#focus = 'content';
+      this.#editor.mouse(event, bodyRow - 3, Math.max(0, event.col - railWidth(width) - 2));
+      this.changed();
+      return;
+    }
     const wheel = event.kind === 'wheelUp' ? -1 : event.kind === 'wheelDown' ? 1 : 0;
     const press = event.kind === 'press' && event.button === 0;
     if (!wheel && !press) return;
@@ -592,6 +696,7 @@ export class ProjectWorkspace extends Screen {
   }
 
   override dispose(): void {
+    this.#editor?.dispose();
     this.#assistant?.dispose();
     if (this.#agents !== this.#agentList) this.#agents?.dispose();
     this.#agentList?.dispose();

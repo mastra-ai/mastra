@@ -10,6 +10,7 @@ import { block, fitLine } from '../components/style.js';
 import { TextField } from '../components/text-field.js';
 import { describeError, safeText, toolOutput } from '../conversation.js';
 import type { Entry } from '../conversation.js';
+import type { EditorConnect } from '../editor/editor-session.js';
 import {
   approvalPrompt,
   assistantMessage,
@@ -48,6 +49,13 @@ export interface AssistantGatewayOptions {
       load(projectId: string): Promise<string | undefined> | string | undefined;
       save(projectId: string, sandboxId: string): Promise<void> | void;
     };
+    /**
+     * The editor (Neovim in the coding sandbox, over SSH): the directory holding the install's SSH key
+     * and the host keys it has seen (the `mastra workstation` launcher uses `~/.mastra/workstation-ssh`;
+     * without one, a per-user directory under the system temp directory), the Neovim release a
+     * sandbox without one installs, and a replacement for the SSH transport.
+     */
+    editor?: { sshDir?: string; nvimVersion?: string; connect?: EditorConnect };
   };
 }
 
@@ -127,10 +135,11 @@ export class Assistant extends Screen {
   }
 
   #codingSession() {
-    const { sandboxStore, ...session } = this.gateway.coding ?? {};
+    const { sandboxStore, runnerVersion, pollMs } = this.gateway.coding ?? {};
     const { projectId } = this;
     return {
-      ...session,
+      ...(runnerVersion ? { runnerVersion } : {}),
+      ...(pollMs ? { pollMs } : {}),
       ...(sandboxStore
         ? {
             sandboxStore: {
@@ -140,6 +149,28 @@ export class Assistant extends Screen {
           }
         : {}),
     };
+  }
+
+  /**
+   * The project's coding host, shared by Operator's coding runs and the editor. Runs read the Gateway
+   * only when they start, which needs Operator; the editor only needs the sandbox.
+   */
+  codingHost(): CodingHost {
+    this.#coding ??= new CodingHost({
+      project: this.project,
+      gateway: () => ({
+        url: this.#assistant!.gatewayUrl,
+        apiKey: this.#key!,
+        model: this.#assistant!.modelId,
+      }),
+      onEvent: (run, event) => this.#onCoding(run, event),
+      onSetup: step => {
+        this.#notice = step ?? '';
+        this.changed();
+      },
+      session: this.#codingSession(),
+    });
+    return this.#coding;
   }
 
   /** Stops the coding run, if any: a run left behind would wait on approvals nobody can answer. */
@@ -167,25 +198,12 @@ export class Assistant extends Screen {
   #ensure(): WorkstationAssistant | undefined {
     if (this.#assistant) return this.#assistant;
     try {
-      this.#coding ??= new CodingHost({
-        project: this.project,
-        gateway: () => ({
-          url: this.#assistant!.gatewayUrl,
-          apiKey: this.#key!,
-          model: this.#assistant!.modelId,
-        }),
-        onEvent: (run, event) => this.#onCoding(run, event),
-        onSetup: step => {
-          this.#notice = step ?? '';
-          this.changed();
-        },
-        session: this.#codingSession(),
-      });
+      const coding = this.codingHost();
       this.#assistant = this.project.getAssistant({
         confirm: action => new Promise<boolean>(resolve => this.#ask({ action, resolve })),
         ...this.gateway,
         gatewayApiKey: this.#key,
-        coding: this.#coding,
+        coding,
       });
       this.#setup = undefined;
       return this.#assistant;

@@ -6,6 +6,8 @@ import { getCurrentOrgId, getToken, loadCredentials, setCurrentOrgId } from '../
 const KEYS_DIR = join(homedir(), '.mastra');
 const KEYS_FILE = join(KEYS_DIR, 'workstation-gateway-keys.json');
 const SANDBOXES_FILE = join(KEYS_DIR, 'workstation-coding-sandboxes.json');
+// The editor's SSH key and the sandbox host keys it has seen.
+const SSH_DIR = join(KEYS_DIR, 'workstation-ssh');
 
 async function readEntries<T>(file: string): Promise<Record<string, T>> {
   try {
@@ -68,7 +70,10 @@ export async function workstationAction(options: { project?: string; resourceId?
     }),
     projectId: options.project || process.env.MASTRA_PROJECT_ID,
     resourceId,
-    assistant: { keyStore: workstationGatewayKeyStore, coding: { sandboxStore: workstationCodingSandboxStore } },
+    assistant: {
+      keyStore: workstationGatewayKeyStore,
+      coding: { sandboxStore: workstationCodingSandboxStore, editor: { sshDir: SSH_DIR } },
+    },
     // An environment token's organization comes from MASTRA_ORG_ID, not the saved login, so an
     // in-app switch is kept for the session only in that case.
     onOrganizationChange: envToken ? undefined : organizationId => setCurrentOrgId(organizationId),

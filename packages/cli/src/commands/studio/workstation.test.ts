@@ -22,6 +22,7 @@ const launched = vi.hoisted(() => ({
               load(projectId: string): Promise<string | undefined>;
               save(projectId: string, sandboxId: string): Promise<void>;
             };
+            editor?: { sshDir?: string };
           };
         };
         onOrganizationChange?: (organizationId: string) => void | Promise<void>;
@@ -137,6 +138,11 @@ describe('mastra workstation', { timeout: 30_000 }, () => {
       'proj-a': 'sbx-a2',
       'proj-b': 'sbx-b',
     });
+  });
+
+  it('keeps the editor’s SSH key and known hosts under ~/.mastra, so they outlive the session', async () => {
+    await launch();
+    expect(launched.options!.assistant!.coding!.editor!.sshDir).toBe(join(home, '.mastra', 'workstation-ssh'));
   });
 
   it('persists an in-app organization switch to the saved login', async () => {

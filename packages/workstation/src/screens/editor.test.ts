@@ -1,0 +1,262 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { EditorConnect } from '../editor/editor-session.js';
+import { NVIM_VERSION } from '../editor/editor-session.js';
+import { resourceId, startTestPlatform } from '../test-server.js';
+import { renderApp } from '../test-terminal.js';
+import type { TestApp } from '../test-terminal.js';
+
+const hasNvim = spawnSync('nvim', ['--version']).status === 0;
+if (!hasNvim) console.warn('editor tests skipped: no local `nvim` to stand in for the sandbox');
+
+const keys = {
+  escape: '\x1b',
+  enter: '\r',
+  ctrlE: '\x05',
+  ctrlD: '\x04',
+  ctrlK: '\x0b',
+  ctrlR: '\x12',
+  ctrlBackslash: '\x1c',
+};
+
+const apps: TestApp[] = [];
+let server: Awaited<ReturnType<typeof startTestPlatform>> | undefined;
+afterEach(async () => {
+  for (const app of apps.splice(0)) app.unmount();
+  await server?.close();
+  server = undefined;
+});
+
+const frame = (app: TestApp) => stripVTControlCharacters(app.lastFrame() ?? '');
+
+async function see(app: TestApp, check: () => void, timeout = 15_000) {
+  try {
+    await vi.waitFor(check, { timeout });
+  } catch (error) {
+    throw new Error(`${(error as Error).message}\n\nLast frame:\n${frame(app)}`);
+  }
+}
+
+async function press(app: TestApp, input: string, expected: string | RegExp, timeout?: number) {
+  app.stdin.write(input);
+  await see(app, () => expect(frame(app)).toMatch(expected), timeout);
+}
+
+/** Types into Neovim one key at a time, as a person would, so Escape never fuses with what follows. */
+async function type(app: TestApp, ...inputs: string[]) {
+  for (const input of inputs) {
+    app.stdin.write(input);
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+}
+
+/**
+ * The Workstation with the editor's SSH replaced by a login to the fixture sandbox: the same command
+ * runs under the pane's PTY, in the sandbox's home with its PATH, through `sh` instead of `ssh`.
+ */
+async function openWorkstation(options: { connect?: (connect: EditorConnect) => EditorConnect } = {}) {
+  server = await startTestPlatform();
+  const fixture = server.sandboxes;
+  const logins: string[] = [];
+  const login: EditorConnect = async ({ sandboxId, command }) => {
+    logins.push(command);
+    return { ...fixture.login(sandboxId, command), close() {} };
+  };
+  const app = renderApp(
+    {
+      platform: server.platform,
+      resourceId,
+      assistant: {
+        ...server.assistantGateway,
+        coding: { pollMs: 50, editor: { connect: options.connect?.(login) ?? login } },
+      },
+    },
+    { columns: 120, rows: 40 },
+  );
+  apps.push(app);
+  await press(app, '', 'Ask in plain language');
+  return { app, fixture, logins };
+}
+
+describe.skipIf(!hasNvim)('editor view', () => {
+  it('opens Neovim in the coding sandbox, and toggles with the thread keeping both as they were', async () => {
+    const { app, fixture, logins } = await openWorkstation();
+    await type(app, ...'half a question');
+    await press(app, '', 'half a question');
+    expect(frame(app)).toContain('Ctrl+E editor');
+
+    await press(app, keys.ctrlE, /NVIM v\d/);
+    expect(frame(app)).toMatch(/Neovim · sbx-1 · …\S+\/sbx-1$/m);
+    expect(frame(app)).toContain('Ctrl+\\ back to thread');
+    expect(fixture.ids()).toEqual(['sbx-1']);
+
+    await type(app, ':', ...'e notes.txt', keys.enter, 'i', ...'written in the editor', keys.escape);
+    await press(app, '', 'written in the editor');
+    await type(app, ':', 'w', keys.enter);
+    const notes = join(fixture.home('sbx-1')!, 'notes.txt');
+    await see(app, () => expect(existsSync(notes) && readFileSync(notes, 'utf8')).toBe('written in the editor\n'));
+
+    await press(app, keys.ctrlBackslash, 'half a question');
+    expect(frame(app)).not.toContain('written in the editor');
+    expect(frame(app)).toContain('Ctrl+E editor');
+
+    // Back in the editor, the same Neovim still has the buffer: nothing reconnected.
+    await press(app, keys.ctrlE, 'written in the editor');
+    expect(logins).toHaveLength(1);
+    expect(fixture.ids()).toEqual(['sbx-1']);
+  });
+
+  it('sends Neovim the keys the Workstation would otherwise act on, and keeps only the toggle', async () => {
+    const { app } = await openWorkstation();
+    await press(app, keys.ctrlE, /NVIM v\d/);
+    await type(app, 'i', ...'one two', keys.escape);
+    await press(app, '', 'one two');
+
+    // Ctrl+K would open the palette, Escape would move to the rail, Ctrl+R would refresh: here they
+    // are Neovim's (Ctrl+K a digraph in insert mode, Escape back to normal mode, Ctrl+R redo).
+    await type(app, 'u');
+    await see(app, () => expect(frame(app)).not.toContain('one two'));
+    await press(app, keys.ctrlR, 'one two');
+    await type(app, 'A', keys.ctrlK, 'a', ':', keys.escape);
+    await press(app, '', 'one twoä');
+    expect(frame(app)).not.toContain('Go to');
+    expect(frame(app)).toContain('Ctrl+\\ back to thread');
+
+    // The toggle key itself never reaches Neovim.
+    await press(app, keys.ctrlBackslash, 'Ctrl+E editor');
+    await press(app, keys.ctrlE, 'one twoä');
+    await type(app, ':', ...'echo getline(1)', keys.enter);
+    await see(app, () => expect(frame(app).match(/^.*one twoä$/gm)?.length).toBe(2));
+  });
+
+  it('toggles from a click on the footer label, and keeps Ctrl+E for agent configuration elsewhere', async () => {
+    const { app } = await openWorkstation();
+    const click = (label: string) => {
+      const rows = frame(app).split('\n');
+      const row = rows.findIndex(line => line.includes(label));
+      const col = rows[row]!.indexOf(label) + 2;
+      app.stdin.write(`\x1b[<0;${col};${row + 1}M\x1b[<0;${col};${row + 1}m`);
+    };
+    click('Ctrl+E editor');
+    await press(app, '', /NVIM v\d/);
+    click('Ctrl+\\ back to thread');
+    await press(app, '', 'Ask in plain language');
+
+    await press(app, '\x01', 'Managed agents');
+    await see(app, () => expect(frame(app)).toContain('Support'));
+    app.stdin.write('Sup');
+    await press(app, keys.ctrlE, 'Support · configuration · saved');
+  });
+
+  it('gives Neovim the pane size, and the new one on resize', async () => {
+    const { app } = await openWorkstation();
+    await press(app, keys.ctrlE, /NVIM v\d/);
+    await type(app, ':', ...'echo "size " . &columns . "x" . &lines', keys.enter);
+    await see(app, () => expect(frame(app)).toMatch(/size \d+x\d+/));
+    const before = /size (\d+)x(\d+)/.exec(frame(app))!;
+
+    app.resize(140, 46);
+    await type(app, ':', ...'echo "after " . &columns . "x" . &lines', keys.enter);
+    await see(app, () => expect(frame(app)).toMatch(/after \d+x\d+/));
+    const after = /after (\d+)x(\d+)/.exec(frame(app))!;
+    expect(Number(after[1]) - Number(before[1])).toBe(20);
+    expect(Number(after[2]) - Number(before[2])).toBe(6);
+  });
+
+  it('moves the cursor where the pane is clicked', async () => {
+    const { app, fixture } = await openWorkstation();
+    await press(app, keys.ctrlE, /NVIM v\d/);
+    writeFileSync(
+      join(fixture.home('sbx-1')!, 'lines.txt'),
+      Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join('\n'),
+    );
+    await type(app, ':', ...'e lines.txt', keys.enter);
+    await press(app, '', 'line 20');
+    const rows = frame(app).split('\n');
+    const row = rows.findIndex(line => /line 7$/.test(line));
+    const col = rows[row]!.indexOf('line 7');
+    app.stdin.write(`\x1b[<0;${col + 3};${row + 1}M`);
+    app.stdin.write(`\x1b[<0;${col + 3};${row + 1}m`);
+    await type(app, ':', ...'echo "at " . line(".")', keys.enter);
+    await press(app, '', /at 7$/m);
+  });
+
+  it('installs Neovim in a sandbox without one, once', async () => {
+    const { app, fixture } = await openWorkstation();
+    fixture.state.noNvim = true;
+    // A release archive whose `nvim` runs this machine's, laid out like the real one.
+    const release = mkdtempSync(join(tmpdir(), 'nvim-release-'));
+    const local = execFileSync('sh', ['-c', 'command -v nvim'], { encoding: 'utf8' }).trim();
+    mkdirSync(join(release, 'nvim-linux-x86_64', 'bin'), { recursive: true });
+    writeFileSync(join(release, 'nvim-linux-x86_64', 'bin', 'nvim'), `#!/bin/sh\nexec '${local}' "$@"\n`, {
+      mode: 0o755,
+    });
+    execFileSync('tar', ['-czf', join(release, 'nvim.tar.gz'), '-C', release, 'nvim-linux-x86_64']);
+    for (const arch of ['x86_64', 'arm64'])
+      fixture.state.downloads[
+        `https://github.com/neovim/neovim/releases/download/${NVIM_VERSION}/nvim-linux-${arch}.tar.gz`
+      ] = join(release, 'nvim.tar.gz');
+
+    await press(app, keys.ctrlE, /NVIM v\d/);
+    const home = fixture.home('sbx-1')!;
+    expect(existsSync(join(home, '.mastra-workstation/nvim/bin/nvim'))).toBe(true);
+    expect(readFileSync(join(home, '.fixture-curl.log'), 'utf8').trim().split('\n')).toHaveLength(1);
+
+    await type(app, ':', 'q', keys.enter);
+    await press(app, '', 'Neovim exited. Enter starts it again.');
+    await press(app, keys.enter, /NVIM v\d/);
+    expect(readFileSync(join(home, '.fixture-curl.log'), 'utf8').trim().split('\n')).toHaveLength(1);
+  });
+
+  it('says why the connection ended, and reconnects on Enter', async () => {
+    let refuse = true;
+    const { app, logins } = await openWorkstation({
+      connect: login => async request => {
+        const launch = await login(request);
+        return refuse
+          ? { ...launch, file: 'sh', args: ['-c', 'exit 255'], failure: 'The SSH lease was refused (403).' }
+          : launch;
+      },
+    });
+    await press(app, keys.ctrlE, 'The SSH lease was refused (403). Enter reconnects.');
+    refuse = false;
+    await press(app, keys.enter, /NVIM v\d/);
+    expect(logins).toHaveLength(2);
+  });
+
+  it('ends Neovim when the Workstation closes', async () => {
+    const { app, logins } = await openWorkstation();
+    await press(app, keys.ctrlE, /NVIM v\d/);
+    const socket = /--listen '([^']+)'/.exec(logins[0]!)![1]!;
+    expect(existsSync(socket)).toBe(true);
+    app.unmount();
+    apps.splice(apps.indexOf(app), 1);
+    await vi.waitFor(() => expect(existsSync(socket)).toBe(false), { timeout: 10_000 });
+  });
+
+  it('shows what a coding run changed, diffed against HEAD, with Ctrl+D', async () => {
+    const { app, fixture } = await openWorkstation();
+    fixture.state.scenario = 'approval';
+    fixture.createRepo('demo', { 'src/sum.ts': 'export const sum = (a, b) => a - b;\n' });
+    const prompt = `code: write the fix repo ${process.env.MASTRA_WORKSPACE_PROXY_URL}/git/demo`;
+    await type(app, ...prompt);
+    await press(app, keys.enter, 'Allow?');
+    await press(app, 'y', 'Mastra Code wants to run write_file', 20_000);
+    await press(app, 'y', /Run \w{8} finished\./, 20_000);
+
+    await press(app, keys.ctrlD, 'Diffing 1 changed file, one tab each.', 20_000);
+    await press(app, '', 'fixed');
+    expect(frame(app)).toMatch(/fix\.txt/);
+    await type(app, ':', ...'echo tabpagenr("$") . " " . &diff', keys.enter);
+    await press(app, '', /^.*2 1\s*$/m);
+  });
+
+  it('says there is nothing to diff before a coding run', async () => {
+    const { app } = await openWorkstation();
+    await press(app, keys.ctrlD, 'No coding run yet; a diff shows what a run changed.');
+  });
+});

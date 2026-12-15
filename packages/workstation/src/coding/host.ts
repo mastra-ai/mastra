@@ -39,6 +39,8 @@ export class CodingHost implements WorkstationCodingHost {
   #session?: CodingSession;
   #sandbox?: CodingSandbox;
   #active?: { record: CodingRunRecord; run: CodingRun };
+  /** Where the latest run worked. */
+  #cwd?: string;
   readonly #runs: CodingRunRecord[] = [];
 
   constructor(private readonly options: CodingHostOptions) {}
@@ -50,6 +52,24 @@ export class CodingHost implements WorkstationCodingHost {
   /** The coding sandbox, once a run has created or found it. */
   get sandboxId(): string | undefined {
     return this.#sandbox?.sandboxId;
+  }
+
+  /** The directory the latest run worked in, if there was one. */
+  get runDirectory(): string | undefined {
+    return this.#cwd;
+  }
+
+  /**
+   * The coding sandbox, created and set up when needed (`onStep` says how far that got), and where to
+   * work in it: the latest run's directory, or the sandbox user's home.
+   */
+  async workspace(onStep?: (step: string) => void): Promise<{ sandboxId: string; cwd: string } | undefined> {
+    onStep?.(this.#sandbox ? 'Checking the coding sandbox…' : 'Preparing the coding sandbox and Mastra Code…');
+    const session = await this.#ensureSession();
+    if (!session) return undefined;
+    const sandbox = await session.ensure();
+    this.#sandbox = sandbox;
+    return { sandboxId: sandbox.sandboxId, cwd: this.#cwd ?? sandbox.home };
   }
 
   describe(): string {
@@ -89,6 +109,7 @@ export class CodingHost implements WorkstationCodingHost {
     }
     setup('Starting Mastra Code…');
     const run = await session.start({ prompt: task.task, cwd, autonomous: task.autonomous });
+    this.#cwd = cwd;
     const record: CodingRunRecord = {
       runId: run.runId,
       task: task.task,
@@ -197,7 +218,10 @@ export class CodingHost implements WorkstationCodingHost {
         } else if (event.type === 'ended') {
           record.status = 'ended';
           // The next task creates a new sandbox; until then there is none to name.
-          if (event.reason === 'sandbox_lost') this.#sandbox = undefined;
+          if (event.reason === 'sandbox_lost') {
+            this.#sandbox = undefined;
+            this.#cwd = undefined;
+          }
           record.ended = {
             reason: event.reason,
             exitCode: event.exitCode,
