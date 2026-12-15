@@ -34,7 +34,6 @@ export const CreateButton = React.forwardRef<HTMLElement, CreateButtonProps>(
     return (
       <Button
         ref={mergeRefs(buttonRef, forwardedRef)}
-        variant="primary"
         icon={<IconPlusMedium />}
         disabled={disabled}
         tooltip={
@@ -44,6 +43,8 @@ export const CreateButton = React.forwardRef<HTMLElement, CreateButtonProps>(
           </span>
         }
         {...props}
+        variant="primary"
+        size="md"
       >
         {children}
       </Button>
