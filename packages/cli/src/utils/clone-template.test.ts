@@ -197,6 +197,112 @@ describe('clone-template', () => {
       await expect(clonePromise).rejects.toMatchObject({ name: 'AbortError' });
       expect(degitState.degit).toHaveBeenCalledWith('mastra-ai/template-test', {
         fetch: expect.any(Function),
+        git: expect.any(Object),
+      });
+      expect(vol.existsSync('/test-project')).toBe(false);
+    });
+
+    it('cancels degit git ref lookups with the clone signal', async () => {
+      const controller = new AbortController();
+      const repository = {
+        url: 'https://github.com/mastra-ai/template-test',
+        ssh: 'ssh://git@github.com/mastra-ai/template-test',
+        transport: 'https',
+        ref: 'HEAD',
+      };
+      let markStarted: (() => void) | undefined;
+      const started = new Promise<void>(resolve => {
+        markStarted = resolve;
+      });
+      degitState.degit.mockImplementationOnce((_source, options) => ({
+        clone: async () => {
+          const git = (options as { git: { fetchRefs: (repo: typeof repository) => Promise<unknown> } }).git;
+          await git.fetchRefs(repository);
+        },
+      }));
+      vi.mocked(execa).mockImplementation(((command, args, options) => {
+        markStarted?.();
+        return new Promise((_resolve, reject) => {
+          (options as { cancelSignal?: AbortSignal }).cancelSignal?.addEventListener(
+            'abort',
+            () => {
+              const error = new Error('aborted');
+              error.name = 'AbortError';
+              reject(error);
+            },
+            { once: true },
+          );
+        });
+      }) as never);
+
+      const { cloneTemplate } = await import('./clone-template');
+      const clonePromise = cloneTemplate({
+        template: mockTemplate,
+        projectName: 'test-project',
+        signal: controller.signal,
+      });
+
+      await started;
+      controller.abort();
+
+      await expect(clonePromise).rejects.toMatchObject({ name: 'AbortError' });
+      expect(execa).toHaveBeenCalledWith('git', ['ls-remote', repository.url], {
+        cancelSignal: controller.signal,
+        forceKillAfterDelay: 500,
+        detached: process.platform !== 'win32',
+      });
+      expect(vol.existsSync('/test-project')).toBe(false);
+    });
+
+    it('cancels degit git fallback clones with the clone signal', async () => {
+      const controller = new AbortController();
+      const repository = {
+        url: 'https://github.com/mastra-ai/template-test',
+        ssh: 'ssh://git@github.com/mastra-ai/template-test',
+        transport: 'https',
+        ref: 'main',
+      };
+      let markStarted: (() => void) | undefined;
+      const started = new Promise<void>(resolve => {
+        markStarted = resolve;
+      });
+      degitState.degit.mockImplementationOnce((_source, options) => ({
+        clone: async () => {
+          const git = (options as { git: { clone: (repo: typeof repository, dest: string) => Promise<void> } }).git;
+          await git.clone(repository, '/test-project');
+        },
+      }));
+      vi.mocked(execa).mockImplementation(((command, args, options) => {
+        markStarted?.();
+        return new Promise((_resolve, reject) => {
+          (options as { cancelSignal?: AbortSignal }).cancelSignal?.addEventListener(
+            'abort',
+            () => {
+              const error = new Error('aborted');
+              error.name = 'AbortError';
+              reject(error);
+            },
+            { once: true },
+          );
+        });
+      }) as never);
+
+      const { cloneTemplate } = await import('./clone-template');
+      const clonePromise = cloneTemplate({
+        template: mockTemplate,
+        projectName: 'test-project',
+        signal: controller.signal,
+      });
+
+      await started;
+      controller.abort();
+
+      await expect(clonePromise).rejects.toMatchObject({ name: 'AbortError' });
+      expect(execa).toHaveBeenCalledWith('git', ['clone', '--depth', '1', repository.url, '/test-project'], {
+        cwd: process.cwd(),
+        cancelSignal: controller.signal,
+        forceKillAfterDelay: 500,
+        detached: process.platform !== 'win32',
       });
       expect(vol.existsSync('/test-project')).toBe(false);
     });
