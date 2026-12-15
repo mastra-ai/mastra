@@ -231,6 +231,17 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
   logger?: SlackAdapterConfig['logger'];
 
   /**
+   * Post cards as Slack's native `card` block: a bordered card with a title,
+   * subtitle, body and up to three buttons. A card that holds anything else
+   * (fields, tables, images, selects, more buttons, or text over Slack's limits)
+   * is still posted as header and section blocks. Button action ids and the
+   * notification text are the same either way.
+   *
+   * @default false
+   */
+  nativeCards?: boolean;
+
+  /**
    * Base URL for webhook callbacks.
    * Required when calling connect() to create apps.
    * Can also be set later via setBaseUrl() or auto-detected from server config.

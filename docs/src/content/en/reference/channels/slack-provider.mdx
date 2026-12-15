@@ -142,6 +142,14 @@ await slack.configure({
       '**Experimental.** Gives the agent a `render_card` tool that posts structured cards to Slack as Block Kit. Requires the optional `@json-render/chat` package. With Mastra Connect, pass it through `providerOptions`. See [Generative UI cards](/reference/agents/channels#generative-ui-cards).',
   },
   {
+    name: 'nativeCards',
+    type: 'boolean',
+    isOptional: true,
+    defaultValue: 'false',
+    description:
+      "Posts cards as Slack's native [card block](https://docs.slack.dev/reference/block-kit/blocks/card-block): a bordered card with a title, subtitle, body, and up to three buttons. Cards with other elements (fields, tables, images, selects, or more buttons) or text over Slack's card limits are posted as header and section blocks. Button action IDs and notification text stay the same.",
+  },
+  {
     name: 'waitUntil',
     type: 'WaitUntilFn',
     isOptional: true,
