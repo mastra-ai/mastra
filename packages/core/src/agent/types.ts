@@ -984,6 +984,13 @@ interface AgentConfigBase<
    */
   errorProcessorDefaults?: boolean;
   /**
+   * Set to `false` to send every tool's input schema as written, without the provider-specific
+   * schema compat rewrites Mastra applies for the agent's model. For example, for OpenAI models
+   * schema compat lists every optional field as required and nullable. Defaults to `true`.
+   * A single tool opts out with `strict: false`.
+   */
+  toolSchemaCompat?: boolean;
+  /**
    * Options to pass to the agent upon creation.
    */
   options?: AgentCreateOptions;

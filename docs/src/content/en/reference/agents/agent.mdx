@@ -1180,6 +1180,14 @@ SystemMessage types: string | string[] | CoreSystemMessage | CoreSystemMessage[]
       'Standard JSON Schema for validating request context values. When provided, the context is validated at the start of generate() or stream(), throwing a MastraError if validation fails.',
   },
   {
+    name: 'toolSchemaCompat',
+    type: 'boolean',
+    isOptional: true,
+    defaultValue: 'true',
+    description:
+      "Set to `false` to send every tool's input schema as written. By default, Mastra rewrites tool schemas for the agent's model. For OpenAI models it lists every optional field as required and nullable. Some models then fill optional fields with placeholder values. This also covers tools that processors add during a step. To turn the rewrite off for one tool, set `strict: false` on that tool.",
+  },
+  {
     name: 'durable',
     type: 'boolean | AgentStreamsConfig',
     isOptional: true,
