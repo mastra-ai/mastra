@@ -321,7 +321,53 @@ To upgrade `preview` to a new revision, register the updated implementation and 
 
 A binding adds no sequence entry. Bind to a child page to give that entry an action. Reading or reordering entries never runs actions. A replacement page at the same path starts without bindings.
 
-Register the same instance ID and revision after a restart. Use page record storage and upgrade every writer before binding actions. Older writers may discard the metadata. Keep configuration free of secrets. Implementations run as trusted local code and must return only information the caller can see. Dispatch runs locally.
+Register the same instance ID and revision after a restart. Use page record storage and upgrade every writer before binding actions. Older writers may discard the metadata. Keep configuration free of secrets. Implementations run as trusted code and must return only information the caller can see. Dispatch runs locally unless the host pins an execution owner.
+
+### Pin an execution owner
+
+To run the preview on a specific worker, use this binding instead of the local one above. Register the same importer instance and revision at both ends. Pass `ownerTransport` to the `Knowledge` constructor alongside your existing storage, scopes, tools and importers.
+
+```typescript
+import { Knowledge, KnowledgeOwnerTransport } from '@mastra/core/knowledge'
+
+const ownerTransport = new KnowledgeOwnerTransport()
+const service = new Knowledge({ storage, scopes, importers: [inbox], tools: true, ownerTransport })
+// sendTicket sends the ticket over a private, authenticated channel and waits for the reply.
+const link = ownerTransport.connect('mail-worker', sendTicket)
+const updated = await service.bindAction({
+  pageId: page.id,
+  expectedVersion: page.version,
+  instanceId: 'local-inbox',
+  definition: 'inbox/preview',
+  revision: 'v1',
+  action: 'preview',
+  minimumRole: 'viewer',
+  config: { channel: 'support' },
+  owner: 'mail-worker',
+})
+```
+
+Enroll the worker with `link.generation` and the new binding ID from `updated.actionBindings`. On the worker, import `knowledgeOwnerEndpoint` from `@mastra/core/knowledge`. The host supplies `generation`, `bindingId` and `pageId` independently of incoming tickets. Implement `redeemTicket` as a request back to `link.redeem` on the same authenticated channel.
+
+```typescript
+const receive = knowledgeOwnerEndpoint(
+  'mail-worker',
+  generation,
+  [
+    {
+      id: bindingId,
+      pageId,
+      instanceId: 'local-inbox',
+      definition: 'inbox/preview',
+      revision: 'v1',
+    },
+  ],
+  [inbox],
+  redeemTicket,
+)
+```
+
+Pass each ticket to `receive` and send its result back. Call `link.disconnect()` when the worker goes away. The host must authenticate both ends and protect the payload in transit. A worker name alone doesn't authenticate a process. See [execution owners](/reference/knowledge/knowledge-class) for recovery and compatibility limits.
 
 ## Allow one submission
 
