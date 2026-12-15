@@ -3149,6 +3149,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           state: stored?.__state ?? args.state,
           requestContext: restoreLiveRequestContext(error.storedRequestContext, args.requestContext),
         };
+        if (await this.#endAdoptedBail({ ...args, prevResult: stepResult })) return;
       }
     }
     return processWorkflowLoop(
@@ -5525,6 +5526,29 @@ export class WorkflowEventProcessor extends EventProcessor {
         prevResult = storedResult;
         requestContext = restoreLiveRequestContext(error.storedRequestContext, requestContext);
         currentState = newStepResults?.__state ?? currentState;
+        if (
+          await this.#endAdoptedBail({
+            workflow,
+            workflowId,
+            runId,
+            executionPath,
+            resumeSteps,
+            timeTravel,
+            prevResult,
+            parentWorkflow,
+            stepResults: { ...(newStepResults ?? stepResults), [stepId]: storedResult, __state: currentState },
+            activeStepsPath,
+            requestContext,
+            actor,
+            perStep,
+            resumeData,
+            state: currentState,
+            outputOptions,
+            guardedOnlySnapshotId,
+          })
+        ) {
+          return;
+        }
       }
 
       // When the Mastra has no storage configured, the write returns
