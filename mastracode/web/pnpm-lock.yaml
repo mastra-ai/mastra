@@ -6,7 +6,7 @@ settings:
 
 overrides:
   '@modelcontextprotocol/sdk@>=1.0.0 <1.32.0': 1.32.1
-  hono@<4.13.18: 4.13.18
+  hono@<4.13.27: 4.13.27
   postcss@<8.5.23: 8.5.23
   undici@<8.12.4: 8.12.4
   yargs@<18.1.0: 18.2.0
@@ -79,8 +79,8 @@ importers:
         specifier: 22.20.5
         version: 22.20.5
       hono:
-        specifier: ^4.13.18
-        version: 4.13.26
+        specifier: ^4.13.27
+        version: 4.13.27
       ioredis-mock:
         specifier: ^9.0.0
         version: 9.0.0(@types/ioredis-mock@8.2.9(ioredis@6.1.1))(ioredis@6.1.1)
@@ -510,8 +510,8 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
-  hono@4.13.26:
-    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
+  hono@4.13.27:
+    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
     engines: {node: '>=16.9.0'}
 
   ioredis-mock@9.0.0:
@@ -1049,7 +1049,7 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
-  hono@4.13.26: {}
+  hono@4.13.27: {}
 
   ioredis-mock@9.0.0(@types/ioredis-mock@8.2.9(ioredis@6.1.1))(ioredis@6.1.1):
     dependencies:
