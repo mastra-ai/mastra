@@ -624,11 +624,16 @@ describe('TracesExplorer', () => {
       expect((await openKeptDrawer(twoTracesPage))?.style.width).toBe(OPEN_SPAN_WIDTH);
     });
 
-    it('opens a workflow trace at the open-span width, with the span column mounted beside the spans', async () => {
+    it('opens a workflow trace at the open-span width, with the span column open beside the spans', async () => {
       const drawer = await openKeptDrawer(workflowTracesPage);
       expect(drawer?.style.width).toBe(OPEN_SPAN_WIDTH);
-      await waitFor(() => expect(drawer?.querySelector('#trace-span')).toBeTruthy());
-      expect(drawer?.querySelector('#trace-main')).toBeTruthy();
+      const spanColumn = await waitFor(() => {
+        const column = drawer?.querySelector('[data-trace-column="span"]');
+        if (!column) throw new Error('no span column');
+        return column;
+      });
+      expect(spanColumn.hasAttribute('inert')).toBe(false);
+      expect(drawer?.querySelector('[data-trace-column="main"]')).toBeTruthy();
     });
   });
 

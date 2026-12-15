@@ -1,6 +1,6 @@
 import { EntityType, SpanType } from '@mastra/core/observability';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 
@@ -204,15 +204,6 @@ function ReviewCard() {
  * Every part of the panel, each in its slot. The data comes from the story, as it would from any host:
  * nothing inside the panel fetches.
  */
-/** Counts how often the span column mounts its content, for stories that check it never does. */
-const spanMounts = { count: 0 };
-function CountSpanMounts() {
-  useEffect(() => {
-    spanMounts.count += 1;
-  }, []);
-  return null;
-}
-
 function FullComposition({ spans, variant, spanView, streamed, keepSpan, widenOnSpan, withReview }: StoryPanelProps) {
   const [traceId, setTraceId] = useState<string | undefined>(rootSpan.traceId);
   const [openSpanId, setOpenSpanId] = useState<string>();
@@ -265,14 +256,11 @@ function FullComposition({ spans, variant, spanView, streamed, keepSpan, widenOn
         />
       }
       span={
-        <>
-          <CountSpanMounts />
-          <TracePanel.SpanDetail span={undefined}>
-            <SpanDataPanel.Tab value="details">
-              <SpanDataPanel.Details />
-            </SpanDataPanel.Tab>
-          </TracePanel.SpanDetail>
-        </>
+        <TracePanel.SpanDetail span={undefined}>
+          <SpanDataPanel.Tab value="details">
+            <SpanDataPanel.Details />
+          </SpanDataPanel.Tab>
+        </TracePanel.SpanDetail>
       }
     />
   );
@@ -420,9 +408,9 @@ const workflowRoot: LightSpanRecord = {
   entityName: 'Daily report',
 };
 
-/** The rendered width of a trace column, or `undefined` when it is not mounted. */
-const columnWidth = (canvasElement: HTMLElement, id: string) =>
-  canvasElement.querySelector<HTMLElement>(`#${id}`)?.getBoundingClientRect().width;
+/** The rendered width of a trace column (`main` or `span`); the span column is always there, closed at 0. */
+const columnWidth = (canvasElement: HTMLElement, column: 'main' | 'span') =>
+  canvasElement.querySelector<HTMLElement>(`[data-trace-column="${column}"]`)?.getBoundingClientRect().width ?? 0;
 
 /**
  * A kept span column in a drawer too narrow for it (a wide drawer at a 960px viewport): it stays closed
@@ -435,15 +423,10 @@ export const KeptSpanColumnNarrow: Story = {
       <FullComposition {...args} />
     </div>
   ),
-  beforeEach: () => {
-    spanMounts.count = 0;
-  },
   play: async ({ canvasElement }) => {
-    await waitFor(() => expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThan(0));
-    await expect(columnWidth(canvasElement, 'trace-span')).toBeUndefined();
-    await expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThanOrEqual(384);
-    // Not even mounted for a frame before the body was measured.
-    await expect(spanMounts.count).toBe(0);
+    await waitFor(() => expect(columnWidth(canvasElement, 'main')).toBeGreaterThan(0));
+    await expect(columnWidth(canvasElement, 'span')).toBe(0);
+    await expect(columnWidth(canvasElement, 'main')).toBeGreaterThanOrEqual(384);
   },
 };
 
@@ -456,15 +439,12 @@ export const KeptSpanColumnWide: Story = {
     </div>
   ),
   play: async ({ canvasElement }) => {
-    await waitFor(() => expect(columnWidth(canvasElement, 'trace-span')).toBeGreaterThan(0));
-    await expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThanOrEqual(384);
+    await waitFor(() => expect(columnWidth(canvasElement, 'span')).toBeGreaterThan(0));
+    await expect(columnWidth(canvasElement, 'main')).toBeGreaterThanOrEqual(384);
   },
 };
 
-/**
- * Resizing the drawer across the width the kept column needs: it drops and returns with no errors. A
- * layout the library queued for three columns must not be applied once the span column has gone.
- */
+/** Resizing the drawer across the width the kept column needs: it closes and opens again, with no errors. */
 export const KeptSpanColumnResize: Story = {
   ...KeptSpanColumnNarrow,
   render: args => (
@@ -482,17 +462,16 @@ export const KeptSpanColumnResize: Story = {
     try {
       const host = canvasElement.querySelector<HTMLElement>('[data-resize-host]');
       if (!host) throw new Error('resize host not rendered');
-      await waitFor(() => expect(columnWidth(canvasElement, 'trace-span')).toBeGreaterThan(0));
-      for (const width of [768, 1400, 960, 1400]) {
+      await waitFor(() => expect(columnWidth(canvasElement, 'span')).toBeGreaterThan(0));
+      for (const width of [768, 1400, 700, 1400]) {
         host.style.width = `${width}px`;
         await waitFor(() =>
           width >= 1400
-            ? expect(columnWidth(canvasElement, 'trace-span')).toBeGreaterThan(0)
-            : expect(columnWidth(canvasElement, 'trace-span')).toBeUndefined(),
+            ? expect(columnWidth(canvasElement, 'span')).toBeGreaterThan(0)
+            : expect(columnWidth(canvasElement, 'span')).toBe(0),
         );
-        await new Promise(resolve => setTimeout(resolve, 100));
       }
-      await expect(columnWidth(canvasElement, 'trace-main')).toBeGreaterThanOrEqual(384);
+      await expect(columnWidth(canvasElement, 'main')).toBeGreaterThanOrEqual(384);
       await expect(errors).toEqual([]);
     } finally {
       window.removeEventListener('error', onError);
@@ -512,7 +491,7 @@ async function sampleWhileDrawerResizes() {
   await new Promise<void>(resolve => {
     const sample = () => {
       const drawer = renderedWidth(DRAWER);
-      samples.push({ drawer, main: renderedWidth('#trace-main') });
+      samples.push({ drawer, main: renderedWidth('[data-trace-column="main"]') });
       const settled = samples.length > 5 && samples.slice(-5).every(frame => frame.drawer === drawer);
       if (settled) resolve();
       else requestAnimationFrame(sample);

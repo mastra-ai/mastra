@@ -2,7 +2,6 @@ import { Drawer as DrawerPrimitive } from '@base-ui/react/drawer';
 import * as React from 'react';
 
 import { DataPanelVariantContext } from './data-panel-context';
-import { useWidthAnimation } from './use-width-animation';
 import { PortalContainerProvider } from '@/ds/primitives/portal-container';
 import { frameFillStyle, frameSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
@@ -38,13 +37,13 @@ export interface DataPanelDrawerProps extends DataPanelBaseProps {
    * with `depth`. `half`/`wide`/`full` are for multi-column content (e.g. the
    * trace panel); each `depth` level trims them by a small fixed amount so a
    * same-size parent still peeks out beneath. Changing `size` while open
-   * slides the drawer to its new width.
+   * animates the width.
    */
   size?: 'md' | 'half' | 'wide' | 'full';
   /**
    * A CSS width in place of the one `size` sets, for content that needs a given room, e.g. `56rem` for a
    * header row or `max(50%, 86rem)`. `depth` does not trim it, and the drawer never outgrows the screen.
-   * Changing it while open slides the drawer to it, like `size`.
+   * Changing it while open animates the width, like `size`.
    */
   width?: string;
 }
@@ -133,9 +132,6 @@ function DataPanelDrawer({
   // stay inside Base UI's modal focus region and don't start a drawer swipe on
   // pointerdown. Same pattern as `SideDialogRoot`; see `portal-container.tsx`.
   const [portalHost, setPortalHost] = React.useState<HTMLDivElement | null>(null);
-  // Changing the width while open slides the drawer to it; the content lays out at the new width at once.
-  const [popup, setPopup] = React.useState<HTMLDivElement | null>(null);
-  useWidthAnimation(popup, `${size}:${depth}:${width}`);
 
   return (
     <DataPanelVariantContext.Provider value="drawer">
@@ -151,7 +147,6 @@ function DataPanelDrawer({
           <DrawerPrimitive.Backdrop className="drawer-backdrop fixed inset-0 z-50 bg-scrim/30" />
           <DrawerPrimitive.Viewport className="fixed inset-0 z-50">
             <DrawerPrimitive.Popup
-              ref={setPopup}
               data-slot="data-panel-popup"
               data-depth={depth}
               data-size={size}
