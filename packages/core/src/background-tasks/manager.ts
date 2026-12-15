@@ -203,6 +203,9 @@ export class BackgroundTaskManager {
   #settlingRuns = new Set<Promise<unknown>>();
   // What each task's tool suspended with, until `#storeSuspension` stores it.
   #suspendPayloads = new Map<string, unknown>();
+  // Tasks whose run this worker resumed with an answer. The answer reaches the
+  // tool only through that run, so a task handed back would ask again.
+  #answering = new Set<string>();
   /** Identifies each `suspend()` call, so its suspend hook can tell which one was stored. */
   #suspendRequests = new Map<string, number>();
   #nextSuspendRequest = 0;
@@ -1396,11 +1399,14 @@ export class BackgroundTaskManager {
    * Whether shutdown hands a running task back with its lease for the next
    * process to run. That costs neither budget: a clean shutdown isn't a
    * failure. A task out of deliveries, such as one with `maxDeliveryAttempts: 1`
-   * that must never run twice, isn't handed back. One whose tool already
-   * called `suspend()` keeps its question (#30226).
+   * that must never run twice, isn't handed back, and neither is one running
+   * an answer, which the next process couldn't give its tool. One whose tool
+   * already called `suspend()` keeps its question (#30226).
    */
   #handsBackOnShutdown(task: BackgroundTask): boolean {
-    return this.#nextDelivery(task) !== undefined || this.#suspendPayloads.has(task.id);
+    return (
+      this.#suspendPayloads.has(task.id) || (!this.#answering.has(task.id) && this.#nextDelivery(task) !== undefined)
+    );
   }
 
   /**
@@ -1592,7 +1598,8 @@ export class BackgroundTaskManager {
     }
     // A worker that died after saving its run's suspension, but before storing
     // the task as suspended, left a question that can still be answered.
-    // Restore it rather than run the tool again.
+    // Restore it rather than run the tool again. One that died running an
+    // answer fails the task instead of asking again.
     if (
       isRunningRedelivery &&
       !isRestart &&
@@ -1846,6 +1853,7 @@ export class BackgroundTaskManager {
       return false;
     }
     const settled = { released: false };
+    this.#answering.add(taskId);
     this.#trackSettlingRun(
       run
         .resume({ resumeData })
@@ -1877,6 +1885,7 @@ export class BackgroundTaskManager {
 
   /** Stops renewing a task's lease and frees its slot once its run no longer runs it. */
   #releaseRun(taskId: string): void {
+    this.#answering.delete(taskId);
     this.#suspendPayloads.delete(taskId);
     this.#suspendRequests.delete(taskId);
     this.ownedLeases.delete(taskId);
@@ -2701,10 +2710,13 @@ export class BackgroundTaskManager {
    * stored the task as `suspended` (see `#storeSuspension`). That run can still
    * be resumed, so the suspension it saved is stored instead of failing the
    * task or running its tool from the start again. Only a suspension saved by
-   * the attempt the task still names (its owner and `startedAt`) is restored:
-   * a resume or a new claim names a new attempt, so a suspension already
-   * answered or superseded is ignored. Returns whether the task was handled here (including by another
-   * worker winning the fence).
+   * the attempt the task still names (its owner and `startedAt`) is restored.
+   * A resume names a new attempt, and the run saves nothing more until it
+   * suspends again or ends, so a stored suspension from another attempt was
+   * answered by one that died running the answer. That attempt took the answer
+   * with it, so the task fails rather than run its tool from the start and ask
+   * the same question again. Returns whether the task was handled here
+   * (including by another worker winning the fence).
    */
   async #recoverSavedSuspension(
     storage: Awaited<ReturnType<BackgroundTaskManager['getStorage']>>,
@@ -2718,7 +2730,11 @@ export class BackgroundTaskManager {
     const step = run.steps?.[RUN_ATTEMPT_STEP_PATH];
     if (!step || Array.isArray(step) || step.status !== 'suspended' || step.suspendedAt === undefined) return false;
     const attempt = suspendedAttempt(step.suspendPayload);
-    if (!attempt || attempt.ownerId !== task.ownerId || attempt.startedAt !== task.startedAt?.getTime()) return false;
+    if (!attempt) return false;
+    if (attempt.ownerId !== task.ownerId || attempt.startedAt !== task.startedAt?.getTime()) {
+      await this.#failTerminated(storage, task.id, fence);
+      return true;
+    }
 
     const stored = await storage.updateTask(
       task.id,
