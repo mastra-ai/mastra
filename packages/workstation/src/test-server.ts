@@ -483,7 +483,9 @@ export async function startTestPlatform({
                   : { text: 'This project has 2 agents: Support and Publisher.' }; // from list_agents
     } else if (/^code:/i.test(asked)) {
       // Operator hands coding to Mastra Code: `code: <task> [repo <url>] [autonomously]`.
-      const repoUrl = /\brepo (\S+)/.exec(asked)?.[1];
+      // A bare name is a repository this fixture serves.
+      const repo = /\brepo (\S+)/.exec(asked)?.[1];
+      const repoUrl = repo && !/^https?:/.test(repo) ? `${process.env.MASTRA_WORKSPACE_PROXY_URL}/git/${repo}` : repo;
       turn = {
         tool: 'start_coding_task',
         args: {

@@ -44,9 +44,9 @@ const maxEntryCharacters = 20_000;
 const maxLines = 2_000;
 
 const INTRO =
-  'Ask in plain language: agents, traces, infrastructure, knowledge, memory, connections, or a coding task.\n' +
-  'Operator reads this project with your credentials and asks before every change. Coding tasks run\n' +
-  'Mastra Code in a sandbox, which asks before each edit and command unless you say otherwise.';
+  'Ask in plain language: agents, traces, infrastructure, knowledge, memory, connections.\n' +
+  'Operator reads this project with your credentials and asks before every change.\n' +
+  'Coding tasks run Mastra Code in a sandbox; it asks before each edit and command.';
 
 /** An approval waiting for y/n: Operator's own, or one a coding run asked for. */
 interface PendingApproval {
