@@ -905,6 +905,7 @@ export type {
   KnowledgeUpsertPageResult,
 } from './host-writes';
 export type { BindKnowledgeAction, KnowledgeAction } from './bindings';
+export { KnowledgeOwnerRecovery } from './owner-recovery';
 export { KnowledgeOwnerTransport, knowledgeOwnerEndpoint } from './owner-transport';
 export type { KnowledgeOwnerCapability, KnowledgeOwnerTicket } from './owner-transport';
 export type { KnowledgeActionContext, KnowledgeCallInput } from './dispatch';
