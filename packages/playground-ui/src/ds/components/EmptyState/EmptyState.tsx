@@ -73,7 +73,7 @@ export function EmptyState({
       {(primaryAction || actionSlot) && (
         <div className={cn('max-w-full', split ? 'mt-6' : 'mt-4')}>
           {primaryAction ? (
-            <div className={cn('flex flex-wrap items-center gap-3', !split && 'justify-center')}>
+            <div className={cn('flex flex-wrap items-center justify-center gap-3', split && '@2xl:justify-start')}>
               {primaryAction}
               {actionSlot}
             </div>
