@@ -1,11 +1,8 @@
 import type { MastraClient } from '@mastra/client-js';
 import type { AgentSchedule, AnySchedule, CreateAgentScheduleInput, ListSchedulesFilter } from '@mastra/core/schedules';
 
-/** Filters for {@link PlatformSchedules.list}. Core's filter plus the status the route accepts. */
-export interface PlatformScheduleListParams extends ListSchedulesFilter {
-  /** Return only schedules in this lifecycle status. Completed schedules are excluded unless asked for. */
-  status?: 'active' | 'paused' | 'completed';
-}
+/** Filters for {@link PlatformSchedules.list} — core's `ListSchedulesFilter`, including `status`. */
+export type PlatformScheduleListParams = ListSchedulesFilter;
 
 /**
  * One audit row of a schedule's trigger history: when it was due, when it actually fired, and what

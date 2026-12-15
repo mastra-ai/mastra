@@ -589,6 +589,11 @@ describe('MastraPlatform managed agents', () => {
       { kind: 'sent', requestId: 'mine' },
       { kind: 'received', fromAgentId: 'qa', fromThreadId: 'q-1', inReplyTo: 'mine' },
     ]);
+
+    // A thread that was never written is a 404 from the messages route, surfaced as-is.
+    await expect(agent.listOpenRequests('thread-never-written', { resourceId: memory.resource })).rejects.toThrow(
+      /404/,
+    );
   });
 });
 
@@ -639,6 +644,21 @@ describe('stored skills', () => {
     const page = await client.skills.list();
     expect(page.skills.map(s => s.id)).toContain(skill.id);
     expect(page.hasMore).toBe(false);
+
+    // The list route's only visibility filter is `public`. This fixture has no author identity,
+    // and an authorless create is forced public regardless of the requested visibility
+    // (private skills belong to an author), so both skills list under the filter.
+    const privateSkill = await client.skills.create({
+      id: 'private-notes',
+      name: 'Private notes',
+      description: 'Not for the library.',
+      instructions: '# Private',
+      visibility: 'private',
+    });
+    expect(privateSkill.visibility).toBe('public');
+    const publicOnly = (await client.skills.list({ visibility: 'public' })).skills.map(s => s.id);
+    expect(publicOnly).toEqual(expect.arrayContaining([skill.id, privateSkill.id]));
+    await client.skills.delete(privateSkill.id);
 
     const updated = await client.skills.update(skill.id, { instructions: '# Release notes\nName the agent too.' });
     expect(updated.instructions).toBe('# Release notes\nName the agent too.');

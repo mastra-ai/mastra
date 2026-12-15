@@ -6,8 +6,7 @@ import type { MastraClient } from '@mastra/client-js';
  */
 export interface PlatformStoredSkill {
   id: string;
-  /** `draft`, `published`, or `archived`. */
-  status: string;
+  status: 'draft' | 'published' | 'archived';
   name: string;
   /** What the skill does and when an agent should reach for it. */
   description: string;
@@ -43,8 +42,9 @@ export type UpdatePlatformSkillInput = Partial<Omit<CreatePlatformSkillInput, 'i
 export interface PlatformSkillListParams {
   page?: number;
   perPage?: number;
-  status?: string;
-  visibility?: 'private' | 'public';
+  status?: 'draft' | 'published' | 'archived';
+  /** The list route only filters to public skills; private ones always list for their owner. */
+  visibility?: 'public';
 }
 
 /** One page of stored skills plus whether more pages remain. */
@@ -88,6 +88,7 @@ export class PlatformSkills {
     for (const [key, value] of Object.entries(params)) if (value !== undefined) query.set(key, String(value));
     const search = query.toString();
     const page = await this.#client.request<PlatformSkillPage>(search ? `${this.#path()}?${search}` : this.#path());
+    // Narrow to the declared page shape; the route also returns `page`/`perPage` echoes.
     return { skills: page.skills, total: page.total, hasMore: page.hasMore };
   }
 

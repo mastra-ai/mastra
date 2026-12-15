@@ -72,6 +72,15 @@ describe('signalRequestsIn', () => {
       signal({ inReplyTo: 'mine', fromAgentId: 'c', fromThreadId: 'c-thread' }),
     ]);
     expect(answered.due).toEqual([{ id: 'r1', agentId: 'b', threadId: 'b-thread' }]);
+
+    // A request that arrives after this agent asked is due at once.
+    expect(signalRequestsIn([sent({ requestId: 'mine' }), request('r1')]).due).toHaveLength(1);
+  });
+
+  it('opens nothing from a reply or an empty thread', () => {
+    expect(signalRequestsIn([signal({ inReplyTo: 'r1', fromAgentId: 'b' })]).open).toEqual([]);
+    expect(signalRequestsIn([])).toEqual({ open: [], due: [] });
+    expect(signalActivityIn([])).toEqual([]);
   });
 });
 

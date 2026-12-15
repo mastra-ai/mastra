@@ -376,6 +376,7 @@ export class PlatformAgent extends Agent<string> {
     for (let page = 0; ; page++) {
       const result = await this.listMessages(threadId, { ...params, page });
       messages.push(...result.messages);
+      // `hasMore` is absent on the gateway path, where the response is a single unpaged batch.
       if (!result.hasMore) return messages;
     }
   }
