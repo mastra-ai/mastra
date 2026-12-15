@@ -203,8 +203,8 @@ describe('WorkItemsStorage', () => {
     const { binding: sameSession } = await start('org1', '43');
     const { binding: otherOrg } = await start('org2', '44');
 
-    await storage.requestRunBindingStopById({ orgId: 'org1', bindingId: stopped.id, at: new Date() });
-    await storage.requestRunBindingStopById({ orgId: 'org1', bindingId: otherOrg.id, at: new Date() });
+    await storage.requestRunBindingStopById({ orgId: 'org1', bindingId: stopped.id, runId: 'run-a', at: new Date() });
+    await storage.requestRunBindingStopById({ orgId: 'org1', bindingId: otherOrg.id, runId: 'run-b', at: new Date() });
 
     const requested = (orgId: string, bindingId: string) => storage.runBindingStopRequested({ orgId, bindingId });
     expect(await requested('org1', stopped.id)).toBe(true);

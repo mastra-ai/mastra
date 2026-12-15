@@ -54,7 +54,12 @@ async function findSeatRun(
 
 async function stopSeatRun(storage: StopCardRunsOptions['storage'], { agent, seat, runId }: SeatRun) {
   // The dispatcher needs the marker before the run ends so it won't retry a deliberate stop.
-  const request = await storage.requestRunBindingStopById({ orgId: seat.orgId, bindingId: seat.id, at: new Date() });
+  const request = await storage.requestRunBindingStopById({
+    orgId: seat.orgId,
+    bindingId: seat.id,
+    runId,
+    at: new Date(),
+  });
   if (!request) return false;
   let asked = false;
   try {

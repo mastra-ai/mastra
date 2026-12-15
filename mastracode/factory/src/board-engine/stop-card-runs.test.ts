@@ -257,12 +257,30 @@ describe('stopCardRuns', () => {
     const seat = await seatOn(storage, { name: 'a' });
     const { orgId } = seat.card;
     const at = new Date(1000);
-    const request = await storage.requestRunBindingStopById({ orgId, bindingId: seat.bindingId, at });
+    const request = await storage.requestRunBindingStopById({ orgId, bindingId: seat.bindingId, runId: 'run-a', at });
     if (!request) throw new Error('Expected the card move to claim the stop');
     await storage.requestRunBindingStop({ orgId, sessionId: seat.sessionId, at });
 
     await storage.clearRunBindingStopRequest(request);
     await expect(storage.runBindingStopRequested({ orgId, bindingId: seat.bindingId })).resolves.toBe(true);
+  });
+
+  it.each(['chat', 'card'])('stops a later run on the same seat after a %s stop', async source => {
+    const { storage, agent, log, runElsewhere } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    const stop = stopCardRuns({ storage, agentFor: async () => agent });
+    runElsewhere(seat.threadId, 'first');
+    if (source === 'chat') {
+      await storage.requestRunBindingStop({ orgId: seat.card.orgId, sessionId: seat.sessionId, at: new Date() });
+    } else {
+      await expect(stop(seat.card)).resolves.toBe(true);
+    }
+
+    runElsewhere(seat.threadId, 'next');
+    await expect(stop(seat.card)).resolves.toBe(true);
+    expect(log.at(-1)).toBe('abort next');
+    await expect(stop(seat.card)).resolves.toBe(false);
+    expect(log.filter(entry => entry === 'abort next')).toHaveLength(1);
   });
 
   it('lets only one of two overlapping card moves send the stop', async () => {
