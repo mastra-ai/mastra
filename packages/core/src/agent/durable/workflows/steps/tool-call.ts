@@ -384,6 +384,7 @@ async function flushMessagesBeforeSuspension({
   threadExists,
   onThreadCreated,
   beforePersist,
+  throwOnError,
 }: {
   saveQueueManager?: SaveQueueManager;
   messageList?: MessageList;
@@ -394,6 +395,8 @@ async function flushMessagesBeforeSuspension({
   threadExists?: boolean;
   onThreadCreated?: () => void;
   beforePersist?: () => Promise<void>;
+  /** Rethrow save failures instead of reporting them, for a flush a tool requested itself. */
+  throwOnError?: boolean;
 }): Promise<boolean> {
   if (!saveQueueManager || !messageList || !threadId || memoryConfig?.readOnly) {
     return true;
@@ -418,7 +421,7 @@ async function flushMessagesBeforeSuspension({
     return true;
   } catch (error) {
     // A superseded execution must not suspend the run it no longer owns.
-    if (isExecutionFenceError(error)) throw error;
+    if (throwOnError || isExecutionFenceError(error)) throw error;
     // Otherwise don't throw — suspension should proceed even if flush fails
     return false;
   }
@@ -1351,7 +1354,11 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       };
 
       // Remote workers have no registry message list; persist updates through the recovered resume list.
-      const doFlush = async (messagesToFlush = messageList ?? resumeMessageList, beforePersist = assertOwned) => {
+      const doFlush = async (
+        messagesToFlush = messageList ?? resumeMessageList,
+        beforePersist = assertOwned,
+        throwOnError = false,
+      ) => {
         if (!messagesToFlush && processorDataParts.length) {
           const invocation = [...(contextMessageList?.get.all.db() ?? [])].reverse().find(hasInvocation);
           if (invocation) {
@@ -1402,19 +1409,26 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             }
           }
         }
-        const flushed = await flushMessagesBeforeSuspension({
-          saveQueueManager,
-          messageList: messagesToFlush,
-          memory,
-          threadId: state?.threadId,
-          resourceId: state?.resourceId,
-          memoryConfig: state?.memoryConfig,
-          threadExists,
-          onThreadCreated: () => {
-            threadExists = true;
-          },
-          beforePersist,
-        });
+        let flushed: boolean;
+        try {
+          flushed = await flushMessagesBeforeSuspension({
+            saveQueueManager,
+            messageList: messagesToFlush,
+            memory,
+            threadId: state?.threadId,
+            resourceId: state?.resourceId,
+            memoryConfig: state?.memoryConfig,
+            threadExists,
+            onThreadCreated: () => {
+              threadExists = true;
+            },
+            beforePersist,
+            throwOnError,
+          });
+        } catch (error) {
+          processorDataParts.unshift(...flushedDataParts);
+          throw error;
+        }
         if (!flushed) {
           logger?.warn?.('Failed to persist messages before durable tool suspension', {
             runId,
@@ -2105,6 +2119,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         delegationMessages = delegationList.get.all.aiV5.prompt();
       }
 
+      const canFlushMessages = Boolean(saveQueueManager && state?.threadId && !state.memoryConfig?.readOnly);
       const toolOptionsWithoutWriter = {
         toolCallId,
         // A tool resolved from the Mastra-wide registry skips the tool builder, so it reads its run here.
@@ -2145,6 +2160,9 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         // In-execution suspend callback — allows tools to suspend mid-execution
         suspend: (suspendPayload: any, suspendOptions?: SuspendOptions) =>
           suspendToolCall(suspendPayload, suspendOptions, assertOwned),
+        // Lets tools that read the persisted thread (fork, export) save the current invocation
+        // first, as the regular tool-call step does. A failed save rejects instead of being skipped.
+        flushMessages: canFlushMessages ? () => doFlush(undefined, assertOwned, true) : undefined,
       };
       // `beforePersist` guards the suspension's memory writes. A background
       // task can suspend after the run settled and released its claim, so with
@@ -2673,6 +2691,13 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                     // Framework-resolved delegated run id recovered from persisted
                     // suspension state (#23739) — never the model-authored one.
                     suspendedToolRunId: taskContext?.suspendedToolRunId,
+                    // Like a late suspend, a background flush can land after the run settled.
+                    flushMessages: canFlushMessages
+                      ? () =>
+                          runFencedToClaim(claimFenceArgs, () =>
+                            doFlush(undefined, assertSuspensionNotSuperseded, true),
+                          )
+                      : undefined,
                     suspend: async (data?: unknown, options?: SuspendOptions) => {
                       // The run may have settled and stopped fencing its writes. The suspension's
                       // memory save carries the run's claim, so storage rejects it once a successor
