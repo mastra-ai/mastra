@@ -296,6 +296,16 @@ describe('compileKnowledgeScopes: validation', () => {
     ).not.toThrow();
   });
 
+  it.each(['pages', 'children', 'unknown'])('rejects %s on a concrete child', field => {
+    const child = { name: 'releases', [field]: [] };
+    expect(() =>
+      compileKnowledgeScopes({
+        'org:$orgId': { children: [{ name: 'releases' }] },
+        'org:acme': { children: [child] },
+      }),
+    ).toThrow(`Knowledge child scope "org:acme/releases" cannot override ${field}`);
+  });
+
   it('only overlays existing children once and preserves parent exclusions', () => {
     const pattern = { 'agent:$id': {}, 'org:$orgId': { children: [{ name: 'releases' }] } };
     const child = { name: 'releases' };

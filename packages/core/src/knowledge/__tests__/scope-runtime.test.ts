@@ -67,6 +67,22 @@ describe('Knowledge scope materialization', () => {
     expect(await store.getPage({ id: page.id, read: await runtime.readScopeFor(['role:acme:admin']) })).toBeNull();
   });
 
+  it('stores a concrete child description only for the matching organization', async () => {
+    const scopes = new KnowledgeScopeRuntime(
+      {
+        'org:$orgId': { children: [{ name: 'releases', description: 'All releases' }] },
+        'org:acme': { children: [{ name: 'releases', description: 'Acme releases' }] },
+      },
+      async () => store,
+      message => warnings.push(message),
+    );
+    for (const address of ['org:acme', 'org:other']) {
+      await scopes.materializeScope(address, [address], provenance);
+    }
+    const children = await store.getScopesByAddress(['org:acme/releases', 'org:other/releases']);
+    expect(children.map(child => child?.description)).toEqual(['Acme releases', 'All releases']);
+  });
+
   it('materializes template children and pages without granting the parent access to its child scope', async () => {
     const child = await runtime.materializeScope('project:p1/internal', ['project:p1/internal'], provenance);
     const [parent] = await store.getScopesByAddress(['project:p1']);
