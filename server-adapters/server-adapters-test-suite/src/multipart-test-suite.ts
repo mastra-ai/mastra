@@ -257,7 +257,6 @@ export function createMultipartTestSuite(config: MultipartTestSuiteConfig) {
                   'routePrefix',
                   'request',
                   'waitUntil',
-                  'routeInput',
                 ].includes(k),
             ),
           };
@@ -384,7 +383,6 @@ export function createMultipartTestSuite(config: MultipartTestSuiteConfig) {
                   'routePrefix',
                   'request',
                   'waitUntil',
-                  'routeInput',
                 ].includes(k),
             ),
           };

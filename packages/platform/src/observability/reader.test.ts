@@ -109,7 +109,7 @@ describe('getObservabilityReader', () => {
     });
   });
 
-  it('sends a query body as the client sent it', async () => {
+  it('sends the validated query body', async () => {
     const app = await startApp();
     const query = { timeRange: { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' } };
 
@@ -121,7 +121,11 @@ describe('getObservabilityReader', () => {
 
     expect(response.status).toBe(200);
     expect(upstream.received.map(r => [r.method, r.path])).toEqual([['POST', '/api/observability/spans/query']]);
-    expect(JSON.parse(upstream.received[0]!.body)).toEqual(query);
+    expect(JSON.parse(upstream.received[0]!.body)).toEqual({
+      ...query,
+      orderBy: [{ field: 'startedAt', direction: 'desc' }],
+      page: { limit: 100 },
+    });
     expect(upstream.received[0]!.headers['content-type']).toBe('application/json');
   });
 

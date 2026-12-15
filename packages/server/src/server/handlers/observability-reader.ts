@@ -2,18 +2,29 @@ import type { Mastra } from '@mastra/core';
 import type { RequestContext } from '@mastra/core/request-context';
 import { MASTRA_USER_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
-import type { RouteInput, ServerRoute } from '../server-adapter/routes';
+import type { ServerRoute } from '../server-adapter/routes';
 
 const OBSERVABILITY_PREFIX = '/observability';
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const ROUTE_PATH_PARAM = /\/:([A-Za-z0-9_]+)(\?)?/g;
+// Keys the server adds to handler params next to the request's path params, query params and body.
+const CONTEXT_KEYS = new Set([
+  'mastra',
+  'requestContext',
+  'registeredTools',
+  'tools',
+  'taskStore',
+  'abortSignal',
+  'routePrefix',
+  'request',
+  'waitUntil',
+]);
 
 interface ReaderParams {
   mastra: Mastra;
   requestContext: RequestContext;
   request?: Request;
   routePrefix?: string;
-  routeInput?: RouteInput;
 }
 
 /**
@@ -34,9 +45,8 @@ export function withObservabilityReader<TRoute extends ServerRoute<any, any, any
       // (`packages/deployer/src/server/handlers/agent-learning.ts`).
       if (!params.requestContext?.get(MASTRA_USER_KEY)) refuseUnlessLocal(params.request);
 
-      const input = params.routeInput ?? {};
-      const path = fillPath(route.path.slice(OBSERVABILITY_PREFIX.length), input.pathParams ?? {});
-      const response = await reader.handle(toReaderRequest(route.method, path, params), {
+      const path = fillPath(route.path.slice(OBSERVABILITY_PREFIX.length), params);
+      const response = await reader.handle(toReaderRequest(route, path, params), {
         path,
         environment: params.mastra.getEnvironment?.(),
       });
@@ -63,35 +73,47 @@ function refuseUnlessLocal(request: Request | undefined) {
   }
 }
 
-function fillPath(path: string, pathParams: Record<string, unknown>): string {
+function fillPath(path: string, params: Record<string, unknown>): string {
   return path.replace(ROUTE_PATH_PARAM, (_segment, name: string) => {
-    const value = pathParams[name];
+    const value = params[name];
     return value === undefined ? '' : `/${encodeURIComponent(String(value))}`;
   });
 }
 
-/** The request as the client sent it, with the JSON body it sent (before schema validation filled defaults). */
-function toReaderRequest(method: string, path: string, params: ReaderParams): Request {
+/**
+ * The request for the reader: the route's path and the caller's query string and headers, with the validated body.
+ * Handlers get path params, query params and body fields spread together, so the body is what's left after removing
+ * the server's context keys, the path params and the query params.
+ */
+function toReaderRequest(
+  route: ServerRoute<any, any, any>,
+  path: string,
+  params: ReaderParams & Record<string, unknown>,
+): Request {
   const original = params.request ? new URL(params.request.url) : undefined;
   const url = new URL(
     `${(params.routePrefix ?? '').replace(/\/+$/, '')}${OBSERVABILITY_PREFIX}${path}`,
     original?.origin ?? 'http://localhost',
   );
-  if (original) {
-    url.search = original.search;
-  } else {
-    for (const [key, value] of Object.entries(params.routeInput?.query ?? {})) {
-      for (const item of Array.isArray(value) ? value : [value]) {
-        if (item !== undefined) url.searchParams.append(key, String(item));
-      }
-    }
-  }
+  if (original) url.search = original.search;
+
+  const pathParamNames = new Set([...route.path.matchAll(ROUTE_PATH_PARAM)].map(([, name]) => name));
+  const fields = Object.entries(params).filter(
+    ([key, value]) =>
+      value !== undefined && !CONTEXT_KEYS.has(key) && !pathParamNames.has(key) && !url.searchParams.has(key),
+  );
 
   const headers = new Headers(params.request?.headers);
   headers.delete('content-length');
   headers.delete('transfer-encoding');
-  const body = params.routeInput?.body;
-  const hasBody = body !== undefined && method !== 'GET' && method !== 'HEAD';
-  if (hasBody) headers.set('content-type', 'application/json');
-  return new Request(url, { method, headers, body: hasBody ? JSON.stringify(body) : undefined });
+  const sendsBody = route.method !== 'GET' && route.method !== 'HEAD';
+  if (!original && !sendsBody) {
+    // In-process calls (e.g. MCP tools) have no URL, so a GET's params become its query string.
+    for (const [key, value] of fields) {
+      for (const item of Array.isArray(value) ? value : [value]) url.searchParams.append(key, String(item));
+    }
+  }
+  const body = sendsBody && fields.length > 0 ? JSON.stringify(Object.fromEntries(fields)) : undefined;
+  if (body) headers.set('content-type', 'application/json');
+  return new Request(url, { method: route.method, headers, body });
 }

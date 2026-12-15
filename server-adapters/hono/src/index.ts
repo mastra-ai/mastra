@@ -618,8 +618,6 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
         }
 
         const params = await this.getParams(route, c.req);
-        // The route's input as received, before schema validation fills defaults.
-        const routeInput = { pathParams: params.urlParams, query: params.queryParams, body: params.body };
 
         // Return 400 Bad Request if body parsing failed (e.g., malformed JSON)
         if (params.bodyParseError) {
@@ -708,7 +706,6 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
           waitUntil: this.waitUntil ?? resolveWaitUntil(c),
           routePrefix: prefix,
           request: c.req.raw, // Standard Request object with headers/cookies
-          routeInput,
         };
 
         // Check route permission (RBAC) and FGA authorization (EE features)

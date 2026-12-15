@@ -108,6 +108,7 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ from: 'reader', path: '/traces' });
       expect(new URL(calls[0]!.url).search).toBe('?page=0&perPage=3');
+      expect(calls[0]!.body).toBe('');
     });
 
     it('refuses a write from a user who may only read, without calling the reader', async () => {
@@ -168,7 +169,7 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     });
   });
 
-  it('sends the body as the client sent it, without defaults added by validation', async () => {
+  it("sends the validated body, without the server's own params", async () => {
     const { url, calls } = await start();
     const response = await fetch(`${url}/api/observability/spans/query`, {
       method: 'POST',
@@ -177,7 +178,32 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     });
     expect(response.status).toBe(200);
     expect(calls).toMatchObject([{ method: 'POST', path: '/spans/query' }]);
-    expect(JSON.parse(calls[0]!.body)).toEqual({ timeRange });
+    expect(JSON.parse(calls[0]!.body)).toEqual({
+      timeRange,
+      orderBy: [{ field: 'startedAt', direction: 'desc' }],
+      page: { limit: 100 },
+    });
+  });
+
+  it('sends no body on a GET whose query validation fills defaults', async () => {
+    const { url, calls } = await start();
+    const response = await fetch(`${url}/api/observability/traces/t1/s1/scores`);
+    expect(response.status).toBe(200);
+    expect(calls).toMatchObject([{ method: 'GET', path: '/traces/t1/s1/scores' }]);
+    expect(new URL(calls[0]!.url).search).toBe('');
+    expect(calls[0]!.body).toBe('');
+  });
+
+  it('sends path params in the path, not the body', async () => {
+    const { url, calls } = await start();
+    const response = await fetch(`${url}/api/observability/feedback/f%2F1/review-status`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reviewStatus: 'reviewed' }),
+    });
+    expect(response.status).toBe(200);
+    expect(calls).toMatchObject([{ method: 'PATCH', path: '/feedback/f%2F1/review-status' }]);
+    expect(JSON.parse(calls[0]!.body)).toEqual({ reviewStatus: 'reviewed' });
   });
 
   it("answers from the app's own storage when the reader passes", async () => {

@@ -32,11 +32,11 @@ describe('observability reader', () => {
     const path = route.path.replace(/:([A-Za-z0-9_]+)\??/g, 'x');
 
     const result = await route.handler({
+      ...pathParams,
       mastra,
       requestContext,
       request: new Request(`http://localhost/api${path}`, { method: route.method }),
       routePrefix: '/api',
-      routeInput: { pathParams, query: {}, body: route.method === 'GET' ? undefined : {} },
       abortSignal: new AbortController().signal,
     } as never);
 

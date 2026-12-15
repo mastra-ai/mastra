@@ -533,9 +533,6 @@ export class MastraServer extends MastraServerBase<Application, Request, Respons
           throw error;
         }
 
-        // The route's input as received, before schema validation fills defaults.
-        const routeInput = { pathParams: params.urlParams, query: params.queryParams, body: params.body };
-
         // Return 400 Bad Request if body parsing failed (e.g., malformed multipart data)
         if (params.bodyParseError) {
           return res.status(400).json({
@@ -610,7 +607,6 @@ export class MastraServer extends MastraServerBase<Application, Request, Respons
           abortSignal: res.locals.abortSignal,
           routePrefix: prefix,
           request: toWebRequest(req),
-          routeInput,
         };
 
         // Check route permission (RBAC) and FGA authorization (EE features)
