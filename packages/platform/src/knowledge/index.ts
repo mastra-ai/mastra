@@ -11,7 +11,6 @@ import {
   KnowledgePageDepthError,
   KnowledgePageHasChildrenError,
   KnowledgePageKeyConflictError,
-  KnowledgeUnsupportedCapabilityError,
 } from '@mastra/core/storage';
 // Read at run time: older cores in the peer range have no scope-deletion limit error, and a named
 // import of something missing would stop the whole package from loading.
