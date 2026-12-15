@@ -25,6 +25,7 @@ export interface SettingsConfig {
   thinkingLevel: string;
   currentModelId: string;
   escapeAsCancel: boolean;
+  promptSuggestions: boolean;
   mouse: { dialogs: boolean; input: boolean };
   previewLines: number;
   storageBackend: StorageBackend;
@@ -47,6 +48,7 @@ export interface SettingsCallbacks {
   onYoloChange: (enabled: boolean) => void;
   onThinkingLevelChange: (level: string) => void;
   onEscapeAsCancelChange: (enabled: boolean) => void;
+  onPromptSuggestionsChange: (enabled: boolean) => void;
   onMouseChange: (mouse: { dialogs: boolean; input: boolean }) => void;
   onPreviewLinesChange: (lines: number) => void;
   onStorageBackendChange: (backend: StorageBackend, connectionUrl?: string) => void;
@@ -384,6 +386,34 @@ export class SettingsComponent extends Container implements Focusable, MenuChrom
               config.escapeAsCancel = value === 'on';
               callbacks.onEscapeAsCancelChange(config.escapeAsCancel);
               done(config.escapeAsCancel ? 'On' : 'Off');
+            },
+            () => done(),
+          ),
+      },
+      {
+        id: 'promptSuggestions',
+        label: 'Prompt suggestions',
+        description: 'After a reply, show a likely next message in the empty input box. Tab fills it in.',
+        currentValue: config.promptSuggestions ? 'On' : 'Off',
+        submenu: (_currentValue, done) =>
+          new SelectSubmenu(
+            [
+              {
+                value: 'on',
+                label: 'On',
+                description: 'Suggest a next message after each reply',
+              },
+              {
+                value: 'off',
+                label: 'Off',
+                description: 'Keep the input box empty',
+              },
+            ],
+            config.promptSuggestions ? 'on' : 'off',
+            value => {
+              config.promptSuggestions = value === 'on';
+              callbacks.onPromptSuggestionsChange(config.promptSuggestions);
+              done(config.promptSuggestions ? 'On' : 'Off');
             },
             () => done(),
           ),

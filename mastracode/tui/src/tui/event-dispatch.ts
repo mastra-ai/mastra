@@ -53,6 +53,7 @@ import {
 } from './handlers/index.js';
 import type { EventHandlerContext } from './handlers/types.js';
 import { reconcilePackAfterModeChange } from './model-packs/apply.js';
+import { clearPromptSuggestion, showPromptSuggestion } from './prompt-suggestion.js';
 import { flushRender } from './render-scheduler.js';
 import type { TUIState } from './state.js';
 import { getGithubPrSubscriptionsFromMetadata } from './state.js';
@@ -90,6 +91,8 @@ function beginThreadLifecycle(state: TUIState, threadId: string): (() => boolean
 }
 
 async function clearThreadState(state: TUIState, isCurrent: () => boolean): Promise<boolean> {
+  // A suggestion belongs to the thread it was made for.
+  clearPromptSuggestion(state);
   const updates = { tasks: [], activePlan: null, sandboxAllowedPaths: [] };
   if (state.session.state.setIf) {
     return state.session.state.setIf(updates, isCurrent);
@@ -192,6 +195,7 @@ export async function dispatchEvent(
       state.lastAgentRunDurationMs = undefined;
       state.lastAgentRunEndedAt = undefined;
       state.lastAgentRunEndReason = undefined;
+      clearPromptSuggestion(state);
       ectx.updateStatusLine();
       handleAgentStart(ectx);
       break;
@@ -557,6 +561,10 @@ export async function dispatchEvent(
       if (event.threadId !== state.session.thread.getId()) break;
       setCurrentThreadTitle(state, event.title);
       ectx.updateStatusLine();
+      break;
+
+    case 'prompt_suggestion':
+      await showPromptSuggestion(state, event);
       break;
 
     case 'om_thread_title_updated':

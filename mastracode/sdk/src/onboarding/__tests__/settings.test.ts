@@ -550,6 +550,15 @@ describe('customProviders parsing/persistence', () => {
     });
   });
 
+  describe('when the person has never set prompt suggestions', () => {
+    it('turns them on', () => {
+      withTempSettingsFile(filePath => {
+        writeFileSync(filePath, JSON.stringify({ onboarding: {}, models: {}, preferences: {}, storage: {} }), 'utf-8');
+        expect(loadSettings(filePath).preferences.promptSuggestions).toBe(true);
+      });
+    });
+  });
+
   it('trims shell passthrough settings while preserving invalid values for runtime warnings', () => {
     withTempSettingsFile(filePath => {
       writeFileSync(

@@ -102,7 +102,15 @@ describe('runTui', () => {
     const config = await bootConfig();
 
     expect(Object.keys(config).sort()).toEqual(
-      ['coAuthor', 'createInitialThread', 'disableHooks', 'disableMcp', 'subagents', 'unixSocketPubSub'].sort(),
+      [
+        'coAuthor',
+        'createInitialThread',
+        'disableHooks',
+        'disableMcp',
+        'promptSuggestions',
+        'subagents',
+        'unixSocketPubSub',
+      ].sort(),
     );
   });
 

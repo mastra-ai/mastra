@@ -188,7 +188,7 @@ function createStartupTui(stopAt: string) {
       loadFromThreadMetadata: vi.fn(),
     },
     assistantRenderRegistry: new AssistantRenderRegistry(),
-    editor: {},
+    editor: { setPromptSuggestion: vi.fn() },
     ui: {
       start: vi.fn(),
       stop: vi.fn(),

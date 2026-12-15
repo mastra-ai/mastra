@@ -211,6 +211,8 @@ async function bootLocal(
   const result = await createMastraCode({
     createInitialThread: false,
     coAuthor: TUI_CO_AUTHOR,
+    // The input box shows the guessed next prompt.
+    promptSuggestions: true,
     unixSocketPubSub: !isTruthyEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB'),
     disableMcp: isTruthyEnv('MASTRACODE_DISABLE_MCP'),
     disableHooks: isTruthyEnv('MASTRACODE_DISABLE_HOOKS'),
