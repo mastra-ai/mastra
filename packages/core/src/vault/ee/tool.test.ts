@@ -37,3 +37,21 @@ it('keeps a tool on its server binding and rejects ungranted hosts', async () =>
   expect(await tool.execute!({}, { mastra })).toBe(403);
   expect(await tool.execute!({}, {})).toBe(0);
 });
+
+const client = (tag: string) => ({ fetch: async () => new Response(tag) });
+const readVault = createTool({
+  id: 'read-vault',
+  description: 'Read through the Vault client',
+  execute: async (_, ctx) => (ctx?.vault ? await (await ctx.vault.fetch('https://api.example.com')).text() : 'none'),
+});
+
+it('prefers an explicit invocation client over the Mastra resolver', async () => {
+  let resolved = 0;
+  const mastra = new Mastra({ vault: () => (resolved++, client('resolved')) });
+  expect(await readVault.execute!({}, { mastra, vault: client('explicit') })).toBe('explicit');
+  expect(resolved).toBe(0);
+});
+
+it('passes a statically configured client to tools', async () => {
+  expect(await readVault.execute!({}, { mastra: new Mastra({ vault: client('static') }) })).toBe('static');
+});
