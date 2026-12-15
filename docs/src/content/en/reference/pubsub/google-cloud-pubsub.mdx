@@ -99,7 +99,7 @@ Each delivered event includes `ack` and `nack` functions. Call `ack` after succe
 
 ## Redelivery backoff
 
-Subscriptions that `GoogleCloudPubSub` creates have a retry policy, so Google Cloud waits before redelivering a nacked event. The wait starts at 1 second and grows exponentially up to 30 seconds. Without the policy, Google Cloud redelivers a nacked event at once, and a brief storage outage uses up a workflow run's delivery attempts within milliseconds.
+Subscriptions that `GoogleCloudPubSub` creates have a retry policy, so Google Cloud waits before redelivering a nacked event. The configured wait starts at 1 second and grows exponentially up to 30 seconds. Google Cloud applies it on a best-effort basis, so a redelivery can come with less delay or none. Without the policy, Google Cloud redelivers a nacked event at once, and a brief storage outage uses up a workflow run's delivery attempts within milliseconds.
 
 A subscription that already exists keeps its own retry policy. Grouped subscriptions persist across deploys, so a subscription created by an earlier version has none. Add the policy with the `gcloud` CLI. Evented workflows use the `workflows-mastra-orchestration` subscription:
 
