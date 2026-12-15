@@ -32,6 +32,8 @@ export abstract class VaultStorage extends MastraBase {
 
   abstract init(): Promise<void>;
 
+  abstract getBinding(input: { id: string }): Promise<string | null>;
+  abstract compareAndSetBinding(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
   abstract getSession(sessionId: string): Promise<VaultSession | null>;
 
   /** Insert or replace a session by `sessionId`. */

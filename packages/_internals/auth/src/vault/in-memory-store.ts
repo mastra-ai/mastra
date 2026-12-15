@@ -17,6 +17,15 @@ export class InMemoryVaultStore implements VaultStore {
   #grants: { grant: VaultGrant; secret?: string }[] = [];
   #sessions = new Map<string, VaultSession>();
 
+  #bindings = new Map<string, string>();
+  async getBinding({ id }: { id: string }) {
+    return this.#bindings.get(id) ?? null;
+  }
+  async compareAndSetBinding(input: { id: string; expected: string | null; value: string }) {
+    if ((this.#bindings.get(input.id) ?? null) !== input.expected) return false;
+    this.#bindings.set(input.id, input.value);
+    return true;
+  }
   async getSession({ sessionId }: { sessionId: string }) {
     const s = this.#sessions.get(sessionId);
     return s ? { ...s } : null;

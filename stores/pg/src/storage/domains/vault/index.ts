@@ -49,6 +49,7 @@ export class VaultPG extends VaultStorage {
   #db: PgDB;
   #schemaPrefix: string;
   #skipDefaultIndexes?: boolean;
+  #bindings: string;
   #sessions: string;
   #grants: string;
 
@@ -61,6 +62,7 @@ export class VaultPG extends VaultStorage {
     const parsed = schemaName ? schemaNamePrefix(schemaName) : '';
     this.#schemaPrefix = parsed && parsed !== 'public' ? `${parsed}_` : '';
     const schema = getSchemaName(schemaName);
+    this.#bindings = getTableName({ indexName: 'mastra_vault_bindings', schemaName: schema });
     this.#sessions = getTableName({ indexName: TABLE_VAULT_SESSIONS, schemaName: schema });
     this.#grants = getTableName({ indexName: TABLE_VAULT_GRANTS, schemaName: schema });
   }
@@ -69,6 +71,7 @@ export class VaultPG extends VaultStorage {
     const parsed = schemaName ? schemaNamePrefix(schemaName) : '';
     const schemaPrefix = parsed && parsed !== 'public' ? `${parsed}_` : '';
     return [
+      `CREATE TABLE IF NOT EXISTS ${getTableName({ indexName: 'mastra_vault_bindings', schemaName: getSchemaName(schemaName) })} (id TEXT PRIMARY KEY, value TEXT NOT NULL)`,
       generateTableSQL({
         tableName: TABLE_VAULT_SESSIONS,
         schema: TABLE_SCHEMAS[TABLE_VAULT_SESSIONS],
@@ -85,13 +88,30 @@ export class VaultPG extends VaultStorage {
     ];
   }
 
+  async getBinding({ id }: { id: string }) {
+    const row = await this.#client.oneOrNone(`SELECT value FROM ${this.#bindings} WHERE id=$1`, [id]);
+    return row ? String(row.value) : null;
+  }
+  async compareAndSetBinding(input: { id: string; expected: string | null; value: string }) {
+    const { id, expected, value } = input;
+    return !!(await this.#client.oneOrNone(
+      expected === null
+        ? `INSERT INTO ${this.#bindings} (id,value) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING id`
+        : `UPDATE ${this.#bindings} SET value=$2 WHERE id=$1 AND value=$3 RETURNING id`,
+      expected === null ? [id, value] : [id, value, expected],
+    ));
+  }
   async init(): Promise<void> {
+    await this.#client.none(`CREATE TABLE IF NOT EXISTS ${this.#bindings} (id TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+
     await this.#db.createTable({ tableName: TABLE_VAULT_SESSIONS, schema: TABLE_SCHEMAS[TABLE_VAULT_SESSIONS] });
     await this.#db.createTable({ tableName: TABLE_VAULT_GRANTS, schema: TABLE_SCHEMAS[TABLE_VAULT_GRANTS] });
     if (!this.#skipDefaultIndexes) await this.#db.createIndex(ownerIndex(this.#schemaPrefix));
   }
 
   async dangerouslyClearAll(): Promise<void> {
+    await this.#client.none(`DELETE FROM ${this.#bindings}`);
+
     await this.#client.none(`DELETE FROM ${this.#sessions}`);
     await this.#client.none(`DELETE FROM ${this.#grants}`);
   }

@@ -54,6 +54,12 @@ export class StorageVaultStore implements VaultStore {
     return this.#box;
   }
 
+  async getBinding(input: { id: string }) {
+    return (await this.#domain()).getBinding(input);
+  }
+  async compareAndSetBinding(input: { id: string; expected: string | null; value: string }) {
+    return (await this.#domain()).compareAndSetBinding(input);
+  }
   async getSession({ sessionId }: { sessionId: string }) {
     return (await this.#domain()).getSession(sessionId);
   }

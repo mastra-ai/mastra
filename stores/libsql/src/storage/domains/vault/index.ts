@@ -43,7 +43,31 @@ export class VaultLibSQL extends VaultStorage {
     this.#client = resolveClient(config);
   }
 
+  async getBinding({ id }: { id: string }) {
+    const row = (await this.#client.execute({ sql: `SELECT value FROM mastra_vault_bindings WHERE id=?`, args: [id] }))
+      .rows[0];
+    return row ? String(row.value) : null;
+  }
+  async compareAndSetBinding(input: { id: string; expected: string | null; value: string }) {
+    const { id, expected, value } = input;
+    return (
+      (
+        await this.#client.execute(
+          expected === null
+            ? {
+                sql: `INSERT INTO mastra_vault_bindings (id,value) VALUES (?,?) ON CONFLICT DO NOTHING`,
+                args: [id, value],
+              }
+            : { sql: `UPDATE mastra_vault_bindings SET value=? WHERE id=? AND value=?`, args: [value, id, expected] },
+        )
+      ).rowsAffected === 1
+    );
+  }
   async init(): Promise<void> {
+    await this.#client.execute(
+      `CREATE TABLE IF NOT EXISTS mastra_vault_bindings (id TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+    );
+
     await this.#client.execute(`CREATE TABLE IF NOT EXISTS "${TABLE_VAULT_SESSIONS}" (
       "sessionId" TEXT PRIMARY KEY, "orgId" TEXT NOT NULL, "user" TEXT, "agent" TEXT,
       "active" INTEGER NOT NULL, "metadata" TEXT, "updatedAt" TEXT NOT NULL)`);
@@ -57,6 +81,8 @@ export class VaultLibSQL extends VaultStorage {
   }
 
   async dangerouslyClearAll(): Promise<void> {
+    await this.#client.execute(`DELETE FROM mastra_vault_bindings`);
+
     await this.#client.execute(`DELETE FROM "${TABLE_VAULT_SESSIONS}"`);
     await this.#client.execute(`DELETE FROM "${TABLE_VAULT_GRANTS}"`);
   }

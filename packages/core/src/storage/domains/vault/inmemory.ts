@@ -17,10 +17,19 @@ export class InMemoryVaultStorage extends VaultStorage {
   async init(): Promise<void> {}
 
   async dangerouslyClearAll(): Promise<void> {
+    this.db.vaultBindings.clear();
     this.db.vaultSessions.clear();
     this.db.vaultGrants.clear();
   }
 
+  async getBinding({ id }: { id: string }) {
+    return this.db.vaultBindings.get(id) ?? null;
+  }
+  async compareAndSetBinding(input: { id: string; expected: string | null; value: string }) {
+    if ((this.db.vaultBindings.get(input.id) ?? null) !== input.expected) return false;
+    this.db.vaultBindings.set(input.id, input.value);
+    return true;
+  }
   async getSession(sessionId: string) {
     const s = this.db.vaultSessions.get(sessionId);
     return s ? structuredClone(s) : null;

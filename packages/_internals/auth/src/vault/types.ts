@@ -56,6 +56,8 @@ export interface VaultGrantMatch {
 
 /** Persists sessions and grants. Implementations must encrypt static secrets at rest. */
 export interface VaultStore {
+  getBinding?(input: { id: string }): Promise<string | null>;
+  compareAndSetBinding?(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
   getSession(input: { sessionId: string }): Promise<VaultSession | null>;
   /** Optional: stores that derive sessions from elsewhere (e.g. sandbox rows) may omit it. */
   saveSession?(session: VaultSession): Promise<void>;

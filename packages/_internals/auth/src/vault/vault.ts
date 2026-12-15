@@ -192,6 +192,11 @@ export class Vault extends MastraBase {
     return bind(this, options, VAULT_TOKEN_HEADER);
   }
 
+  async getBinding({ bindingId, ...options }: VaultBindingOptions & { bindingId: string }): Promise<VaultBinding> {
+    if (!bindingId || !this.#opts.onAudit) throw new Error('Vault binding unavailable');
+    return bind(this, options, VAULT_TOKEN_HEADER, bindingId);
+  }
+
   bindSandbox(options: VaultSandboxOptions): Promise<VaultSandboxBinding> {
     const { sandboxId, ...rest } = options;
     return this.bind({ ...rest, target: { type: 'sandbox', id: sandboxId } });
@@ -256,6 +261,10 @@ export class Vault extends MastraBase {
     }
 
     const bindingId = session.metadata?.vaultBindingId;
+    if (bindingId) {
+      const raw = await this.store.getBinding?.({ id: bindingId });
+      if (!raw || JSON.parse(raw).sessionId !== sessionId) return deny(401, 'inactive');
+    }
     const owners: VaultSubject[] = bindingId
       ? [{ kind: session.metadata?.vaultTarget === 'server' ? 'server' : 'sandbox', id: bindingId }]
       : [session.agent, session.user, { kind: 'org', id: session.orgId } as const].filter(

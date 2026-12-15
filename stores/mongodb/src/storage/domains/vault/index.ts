@@ -48,13 +48,33 @@ export class VaultMongoDB extends VaultStorage {
     return this.#connector.getCollection(TABLE_VAULT_GRANTS);
   }
 
+  #bindings() {
+    return this.#connector.getCollection('mastra_vault_bindings');
+  }
+  async getBinding({ id }: { id: string }) {
+    const row = await (await this.#bindings()).findOne({ id });
+    return row ? String(row.value) : null;
+  }
+  async compareAndSetBinding(input: { id: string; expected: string | null; value: string }) {
+    const { id, expected, value } = input;
+    const col = await this.#bindings();
+    if (expected === null) {
+      await col.insertOne({ id, value });
+      return true;
+    }
+    return (await col.updateOne({ id, value: expected }, { $set: { value } })).matchedCount === 1;
+  }
   async init(): Promise<void> {
+    await (await this.#bindings()).createIndex({ id: 1 }, { unique: true });
+
     await (await this.#sessions()).createIndex({ sessionId: 1 }, { unique: true });
     await (await this.#grants()).createIndex({ id: 1 }, { unique: true });
     await (await this.#grants()).createIndex({ orgId: 1, ownerKind: 1, ownerId: 1 });
   }
 
   async dangerouslyClearAll(): Promise<void> {
+    await (await this.#bindings()).deleteMany({});
+
     await (await this.#sessions()).deleteMany({});
     await (await this.#grants()).deleteMany({});
   }
