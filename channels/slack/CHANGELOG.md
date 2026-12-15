@@ -1,5 +1,90 @@
 # @mastra/slack
 
+## 1.13.0-alpha.3
+
+### Minor Changes
+
+- Slack cards now post as Slack's native card block when they fit, and agents can post Block Kit and change their approval cards. ([#33499](https://github.com/mastra-ai/mastra/pull/33499))
+
+  - **Native cards by default.** A short card with text and up to three buttons, like a tool approval card or a card from `render_card`, posts as Slack's bordered card block. Other cards post as header and section blocks, as before, and so does a native card Slack refuses. Button action IDs and the notification text stay the same. Set `nativeCards: false` to keep the previous look.
+  - **Block Kit tools.** A new `createSlackBlockKitTools()` gives the agent two tools that post to Slack. `createSlackTools()` stays read-only, so existing agents don't gain them on upgrade.
+  - **`postBlocks` tool.** Posts any Block Kit blocks, such as a container with a code block. Slack's errors come back to the agent so it can fix the blocks and try again.
+  - **`setApprovalCard` tool.** When someone asks the agent to change how approval cards look, it saves Block Kit blocks with `{{tool}}`, `{{args}}`, and `approve` and `deny` buttons. It posts a preview first and saves the card only if Slack accepts it. Every approval the Slack app posts after that uses it, in every channel and for every user, and anyone the agent talks to can ask for a change. The buttons keep the Approve and Deny labels, and Mastra adds a line with the tool and its arguments below the card.
+
+  ```ts
+  const agent = new Agent({
+    id: 'support-agent',
+    name: 'Support Agent',
+    instructions: 'You help the support team.',
+    model: 'openai/gpt-6.2-sol',
+    tools: { ...createSlackTools(), ...createSlackBlockKitTools() },
+  });
+
+  const slack = new SlackProvider({
+    // Optional: keep header and section blocks for every card
+    nativeCards: false,
+  });
+  ```
+
+- Expanded the default Slack app manifest scopes so Mastra-minted agent apps can run the full `slackChannelTools()` toolset from `@mastra/connect`, and added `SlackProvider.getAgentBotToken(agentId)` to read the decrypted bot token of an agent's active installation. ([#33485](https://github.com/mastra-ai/mastra/pull/33485))
+
+  New default bot scopes: `channels:manage`, `channels:join`, `groups:write`, `mpim:write`, `reactions:read`, `pins:read`, `pins:write`, `users:read.email`, `users:write`, `team:read`, `usergroups:read`, `emoji:read`, `dnd:read`, and `conversations.connect:write`. Newly created agent apps request them automatically. Existing apps receive the updated manifest on the next config check, but Slack only grants new scopes after a workspace admin reinstalls the app — until then, tools that need a missing scope fail with `missing_scope`.
+
+### Patch Changes
+
+- Updated dependencies [[`3e275c2`](https://github.com/mastra-ai/mastra/commit/3e275c22ef94c6fc5e2ec13c6bc6310dea7c98c9), [`5af1621`](https://github.com/mastra-ai/mastra/commit/5af1621eb0d99f8f026e6a0c197206feff9425c9), [`f09c626`](https://github.com/mastra-ai/mastra/commit/f09c626c5bf7c3441c799ff80cb0822de2da70b4), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`56a67b0`](https://github.com/mastra-ai/mastra/commit/56a67b0871e1d5d6af4eb122476343120d22bd48), [`8102b70`](https://github.com/mastra-ai/mastra/commit/8102b70ea624ec9bb4abd1263c3b599da6298662), [`30f7747`](https://github.com/mastra-ai/mastra/commit/30f774728632ff87f1f8dd68e1a3b5f6171afe1f), [`0c8d472`](https://github.com/mastra-ai/mastra/commit/0c8d4725cbf57ee239fa157e448170ad8b470d64), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`95deece`](https://github.com/mastra-ai/mastra/commit/95deece3b282a96184786bf29f89129b0fc146a2), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a)]:
+  - @mastra/core@1.90.0-alpha.12
+
+## 1.13.0-alpha.2
+
+### Minor Changes
+
+- Added a `resolveThreadId` option to `SlackProvider`, so you can choose the Mastra thread id for a new Slack thread, as with `AgentChannels`. It runs after `resolveResourceId`, receives the resolved owner, and applies to new Slack threads for both connected agents and agent controllers. Leaving it out keeps the current behavior. ([#33220](https://github.com/mastra-ai/mastra/pull/33220))
+
+  ```ts
+  const slack = new SlackProvider({
+    resolveResourceId: async ({ message, defaultResourceId }) =>
+      (await lookupAppUser(message.author.userId)) ?? defaultResourceId,
+    resolveThreadId: ({ resourceId, defaultThreadId }) => `${resourceId}:${defaultThreadId}`,
+  });
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`3e8793c`](https://github.com/mastra-ai/mastra/commit/3e8793c95ea4c9a4938732bde9247ff98cf5fddd), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c), [`134c9e8`](https://github.com/mastra-ai/mastra/commit/134c9e89c81ead194be5ed0e81c4f8c488dc3ce5), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`a5dbc7d`](https://github.com/mastra-ai/mastra/commit/a5dbc7d1068583370aa36dfabdbddf7ef93426de), [`be033b1`](https://github.com/mastra-ai/mastra/commit/be033b155fdd73daef0a7d7745a77443744af699), [`9c6d7f3`](https://github.com/mastra-ai/mastra/commit/9c6d7f33312ffe8b69a2bd42133a5b23bcb066fa), [`fe42ae2`](https://github.com/mastra-ai/mastra/commit/fe42ae285d037a9e41e5744a78fc823121ba1e7e)]:
+  - @mastra/core@1.90.0-alpha.8
+
+## 1.13.0-alpha.1
+
+### Minor Changes
+
+- `SlackProvider` now passes `resolveResourceId` to the agent's channels, so you can choose who owns a new Slack thread's memory, as with `AgentChannels`. Before, the provider dropped the option. ([#33206](https://github.com/mastra-ai/mastra/pull/33206))
+
+  ```ts
+  new SlackProvider({
+    resolveResourceId: async ({ message, defaultResourceId }) =>
+      (await linkedUserId(message.author.userId)) ?? defaultResourceId,
+  });
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`7f57c26`](https://github.com/mastra-ai/mastra/commit/7f57c2671c02f5055f562cea8d332bd88d01ef3d), [`2167f81`](https://github.com/mastra-ai/mastra/commit/2167f813bb648336efb57ebc4ddffa81df061631), [`7da21fc`](https://github.com/mastra-ai/mastra/commit/7da21fc083f8be6472816e3caab3c73a9f192bd2), [`d6483bc`](https://github.com/mastra-ai/mastra/commit/d6483bc2c32112007fb3e6f5a84ac82fdee57220), [`b2f4b89`](https://github.com/mastra-ai/mastra/commit/b2f4b89f356cc08b43293a7f3a7d81e75356b4b2), [`08ec05d`](https://github.com/mastra-ai/mastra/commit/08ec05d69615a3bc504a67adcdef2c5a7ccc6b70), [`d4fcb2a`](https://github.com/mastra-ai/mastra/commit/d4fcb2a05ed8ee1e186a1ba73c970d58f3a8fbeb), [`eb84c03`](https://github.com/mastra-ai/mastra/commit/eb84c033fe240967e4747baa0a3749476b8a154e), [`5eb5334`](https://github.com/mastra-ai/mastra/commit/5eb5334bfc17f95cb18e99221009595042182aab), [`23d7c9b`](https://github.com/mastra-ai/mastra/commit/23d7c9bea3d38fb48aa1a2046fd241c8031ae94f), [`b1c9192`](https://github.com/mastra-ai/mastra/commit/b1c9192a46e60607dfdebe3673ef8683ece1a4e7), [`6dac62a`](https://github.com/mastra-ai/mastra/commit/6dac62a9c74245674ae3f3e83e879ea802fb69ad), [`1675a24`](https://github.com/mastra-ai/mastra/commit/1675a240d52f3e522d10fef40cb4d65f88fc6a30), [`5414420`](https://github.com/mastra-ai/mastra/commit/5414420b0c735fd82f419feb084e5a5a07356612)]:
+  - @mastra/core@1.90.0-alpha.7
+
+## 1.12.1-alpha.0
+
+### Patch Changes
+
+- Added a storage-only installations listing: list active and pending installations from a given storage without attaching to Mastra or initializing the runtime. ([#33158](https://github.com/mastra-ai/mastra/pull/33158))
+
+- Fixed the channel installations route so it serves a listing from storage when the provider supports it, instead of waiting on provider initialization. ([#33158](https://github.com/mastra-ai/mastra/pull/33158))
+
+- Added `listInstallationsFromStorage()` to the channel provider contract, so a provider can answer an installations listing straight from storage without building its runtime (no adapter restore, agent construction or drift checks). ([#33158](https://github.com/mastra-ai/mastra/pull/33158))
+
+- Updated dependencies [[`5a0a37e`](https://github.com/mastra-ai/mastra/commit/5a0a37e92473ebfe2b1b8cd3cf3947f17a21b4fd), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96), [`c384bb7`](https://github.com/mastra-ai/mastra/commit/c384bb7d605e8bad5511e9f7831cc0966c54a92b), [`7c6a095`](https://github.com/mastra-ai/mastra/commit/7c6a095d3f5319525d23f3e68fb94b0970ba9354), [`29ccfe1`](https://github.com/mastra-ai/mastra/commit/29ccfe1355c297cf7c55ee262dfc9d485f70f912), [`ad04404`](https://github.com/mastra-ai/mastra/commit/ad04404ffd0ba9db63c76177d3ec53fc7d9ab422), [`71aa24b`](https://github.com/mastra-ai/mastra/commit/71aa24b60e08550977ad38fad4d0370db2200e96)]:
+  - @mastra/core@1.90.0-alpha.5
+
 ## 1.12.0
 
 ### Minor Changes

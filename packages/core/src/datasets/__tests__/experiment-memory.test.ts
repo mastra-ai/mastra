@@ -410,4 +410,18 @@ describe('experiment items saved from a chat', () => {
     });
     expect(JSON.stringify(messages)).toContain('How many coconuts?');
   });
+
+  it('runs a saved conversation, whose messages name the chat thread', async () => {
+    const { agent, memory } = createMemoryAgent(createV2Model());
+    await agent.generate('How many coconuts?', { memory: { thread: 'chat', resource: 'user-1' } });
+    const readChat = async () => (await memory.recall({ threadId: 'chat', resourceId: 'user-1' })).messages;
+    const chatBefore = await readChat();
+
+    // "Save full conversation" saves the stored messages before the last reply.
+    const { ds } = await setupDataset(agent, [JSON.parse(JSON.stringify(chatBefore.slice(0, -1)))]);
+    const summary = await ds.startExperiment({ targetType: 'agent', targetId: 'memory-agent' });
+
+    expect(summary.succeededCount).toBe(1);
+    expect(await readChat()).toEqual(chatBefore);
+  });
 });

@@ -149,6 +149,12 @@ export interface KnowledgePage {
   updatedBy: KnowledgeProvenance;
   createdAt: Date;
   updatedAt: Date;
+  /**
+   * When what the page is about happened, e.g. the message a thread page hangs off. Any writer can
+   * set it. A child of a `timeline` sequence sits on it at this time; without one, at `createdAt`.
+   * Elsewhere it's kept and read back but doesn't affect ordering.
+   */
+  occurredAt?: Date;
   deletedAt?: Date;
   deletedBy?: string;
 }
@@ -662,6 +668,12 @@ export interface MaterializeKnowledgeScopeInput {
    * request is reported as `parentConflict`. An absent/null request leaves an existing link alone.
    */
   parentId?: string | null;
+  /**
+   * Parent authorized by the caller. When supplied, compare against the final placement atomically
+   * before creating children or templates. A mismatch returns parentConflict without those writes.
+   * Omit to retain unconditional materialization; null requires an unlinked scope.
+   */
+  expectedParentId?: string | null;
   children?: Array<{ address: string; declaration: string; name: string; description?: string }>;
   pages?: KnowledgePageTemplateInput[];
   provenance: KnowledgeProvenance;
@@ -703,6 +715,8 @@ export interface CreateKnowledgePageInput {
   body?: string;
   /** Defaults to after the last sibling. */
   position?: string;
+  /** See {@link KnowledgePage.occurredAt}. */
+  occurredAt?: Date;
   provenance: KnowledgeProvenance;
 }
 
@@ -714,6 +728,8 @@ export interface UpdateKnowledgePageInput {
   /** Empty string clears it. */
   description?: string;
   body?: string;
+  /** See {@link KnowledgePage.occurredAt}. Null clears it. */
+  occurredAt?: Date | null;
   provenance: KnowledgeProvenance;
 }
 
@@ -776,6 +792,7 @@ export type KnowledgePageWrite =
       body?: string;
       position: string;
       depth: number;
+      occurredAt?: Date;
       provenance: KnowledgeProvenance;
     }
   | {
@@ -787,6 +804,8 @@ export type KnowledgePageWrite =
       /** Empty string clears it. */
       description?: string;
       body?: string;
+      /** Null clears it. */
+      occurredAt?: Date | null;
       provenance: KnowledgeProvenance;
     }
   | {

@@ -71,7 +71,7 @@ export const assistant = new Agent({
     Use the available MCP tools to answer questions.
     Include the source of any information you retrieve.
   `,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: await mcpClient.listTools(),
 })
 ```
@@ -418,7 +418,7 @@ const agent = new Agent({
   id: 'remote-app-agent',
   name: 'Remote App Agent',
   instructions: 'Use the available remote tools.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools,
 })
 

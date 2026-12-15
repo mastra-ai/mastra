@@ -39,13 +39,14 @@ import { threadMessagesQueryOptions } from '../hooks/useAgentControllerThreadMes
 import { userSessionQueryOptions } from '../hooks/useWorkspaces';
 import { AGENT_CONTROLLER_ID } from './domains/chat/services/constants';
 import {
+  activityDepth,
   boardCanvasPhasesRequest,
   boardPhasesRequestFromSearch,
+  DEFAULT_ACTIVITY_PERIOD,
   readCanvasFocus,
 } from '@mastra/playground-ui/domains/factory';
 import { parseBoardConfigPath } from './domains/boardConfig/boardConfigPaths';
 import { linkedSessionRepository } from './domains/factory/hooks/useSessionRepository';
-import { activityDepth, DEFAULT_ACTIVITY_PERIOD } from './domains/factory/periodActivity';
 import { ruleDecisionGroup } from './domains/factory/ruleDecisionGroups';
 import { isSettingsPath } from './domains/settings/hooks/useSettingsOpen';
 import { readPinnedSessions } from './domains/workspaces/hooks/usePinnedSessions';

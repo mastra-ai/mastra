@@ -7,10 +7,10 @@ import type { MediaToolResult } from './media';
 import {
   DEFAULT_MAX_MEDIA_BYTES,
   DEFAULT_MEDIA_TYPES,
-  MEDIA_SNIFF_BYTES,
   contentMediaType,
   isUtf8Text,
   mediaToModelOutput,
+  oversizedImage,
 } from './media';
 import { applyTokenLimit } from './output-helpers';
 import { startWorkspaceSpan } from './tracing';
@@ -198,9 +198,14 @@ export const readFileTool = createTool({
         const maxMediaBytes = readFileConfig?.maxMediaBytes ?? DEFAULT_MAX_MEDIA_BYTES;
         if (stat.size <= maxMediaBytes) {
           const base64 = (await filesystem.readFile(path, { encoding: 'base64' })) as string;
-          const head = Buffer.from(base64.slice(0, Math.ceil(MEDIA_SNIFF_BYTES / 3) * 4), 'base64');
-          const mediaType = contentMediaType(head, stat.mimeType!);
+          const bytes = Buffer.from(base64, 'base64');
+          const mediaType = contentMediaType(bytes, stat.mimeType!);
           if (mediaType && shouldReturnAsMedia(mediaType)) {
+            const oversized = oversizedImage(bytes, mediaType);
+            if (oversized) {
+              span.end({ success: true }, { bytesTransferred: 0 });
+              return `${stat.path} (${stat.size} bytes, ${mediaType}) — ${oversized.note}. ${oversized.fix}, then read the copy.`;
+            }
             const header = `${stat.path} (${stat.size} bytes, ${mediaType})`;
             span.end({ success: true }, { bytesTransferred: stat.size });
             return {
@@ -214,7 +219,7 @@ export const readFileTool = createTool({
           // content as text, and only metadata for anything else, unless `encoding` was given.
           const mismatch = `the extension says ${stat.mimeType}, but the content is ${mediaType ?? 'not a valid file of that type'}`;
           // The whole file, not just its head: binary content can follow a first KiB of ASCII.
-          if (isUtf8Text(Buffer.from(base64, 'base64'))) {
+          if (isUtf8Text(bytes)) {
             mislabeledNote = mismatch;
           } else if (!encoding) {
             span.end({ success: true }, { bytesTransferred: 0 });

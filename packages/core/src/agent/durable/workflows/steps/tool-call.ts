@@ -100,6 +100,7 @@ import {
   isExecutionFenceError,
   runFencedToClaim,
 } from '../../execution-fence';
+import type { ExecutionOwnershipGuard } from '../../execution-ownership-guard';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../../memory-fga';
 import {
   clearResumeInFlight,
@@ -310,6 +311,61 @@ function runStopOf(
 type DurableToolDeadlineTimeout = { timeoutType: 'total'; timeoutMs: number };
 
 /**
+ * What stops a tool step waiting for a rebuild another step started: its workflow run or its agent run
+ * stopping, or the loss of its claim. The rebuild itself goes on for the steps still waiting.
+ */
+function rebuildStopSignal(
+  workflowSignal: AbortSignal | undefined,
+  runSignal: AbortSignal | undefined,
+  ownership: ExecutionOwnershipGuard | undefined,
+): AbortSignal | undefined {
+  const signals = [workflowSignal, runSignal].filter((signal): signal is AbortSignal => signal !== undefined);
+  const stopped = signals.length > 0 ? AbortSignal.any(signals) : undefined;
+  return ownership ? ownership.composeSignal(stopped) : stopped;
+}
+
+/** Resolves once `work` settles or `signal` aborts, whichever is first. `work` must not reject. */
+async function untilSettledOrAborted(work: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return work;
+  if (signal.aborted) return;
+  let onAbort!: () => void;
+  const aborted = new Promise<void>(resolve => {
+    onAbort = resolve;
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * Make this process hear the run's abort requests, as every step does before it runs the tool. A failed
+ * subscription is retried by the next step, as there. Unlike that call, this one also arms a placeholder
+ * or a missing entry: on a server new to the run that is all the entry is while the step waits.
+ */
+async function listenForRunAbort(
+  pubsub: PubSub,
+  runId: string,
+  mastra: Mastra | undefined,
+  requestContext: RequestContext,
+  logger: { warn?: (...args: any[]) => void } | undefined,
+): Promise<void> {
+  const entry = getRunRegistryEntry(runId, mastra);
+  // A signal with no controller behind it is wired to its owner; arming would replace it.
+  if (entry?.abortSignal && !entry.abortController) return;
+  try {
+    await ensureRemoteAbortListener(pubsub, runId, mastra, readRunDeadline(requestContext));
+  } catch (error) {
+    logger?.warn?.('Failed to subscribe to cross-process abort requests', {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
  * Flush messages to memory before suspending.
  * Mirrors the base Agent's flushMessagesBeforeSuspension() to ensure
  * the thread exists and all pending messages are persisted.
@@ -424,7 +480,7 @@ async function processChunkThroughOutputProcessors(
   messageList?: MessageList,
   observabilityContext?: ObservabilityContext,
   collectDataPart?: (part: { type: string; data?: unknown; messageId?: string }) => void,
-  onEmit?: (chunk: ChunkType) => void,
+  onEmit?: (chunk: ChunkType, savable: boolean) => void,
 ): Promise<ChunkType | null> {
   const runner =
     registryEntry?.outputProcessors?.length && registryEntry.processorStates
@@ -437,6 +493,9 @@ async function processChunkThroughOutputProcessors(
           processorStates: registryEntry.processorStates,
         })
       : undefined;
+  // Processors known to apply but without their states (entry evicted) run only on the reader's
+  // copy, so the emitted chunk is unprocessed and must not be saved: a processor may redact it.
+  const savable = !!runner || !registryEntry?.outputProcessors?.length;
 
   return processAndEmitChunk(chunk, {
     runner,
@@ -478,7 +537,7 @@ async function processChunkThroughOutputProcessors(
           throw new DurableChunkPublishError(error);
         }
       }
-      onEmit?.(c);
+      onEmit?.(c, savable);
     },
     onProcessorError: error => {
       // Publication failures keep the callers' non-fatal emission path.
@@ -847,6 +906,29 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // resumed the run. Rebuild them for this segment's caller before resolving the approved call,
       // so nothing built for the earlier caller runs (COR-1660). A failed rebuild fails the step.
       const stepSegment = getStepSegment(runId, requestContext);
+      /**
+       * What stops this step while it waits for a rebuild, possibly one another step started: its workflow
+       * run or agent run stopping, or the loss of its claim. On a server new to the run the agent run's abort
+       * listener would only be armed after the rebuild, so it is armed here first.
+       */
+      const rebuildStopSignalForStep = async () => {
+        // Subscribing arms the run's abort signal at once, but the subscription can take seconds to be
+        // confirmed (a missing membership acknowledgement), so the step waits for it only until it stops.
+        const listening = pubsub
+          ? listenForRunAbort(pubsub, runId, mastra as Mastra | undefined, requestContext, logger)
+          : undefined;
+        const runSignal = getRunRegistryEntry(runId, mastra as Mastra | undefined)?.abortSignal;
+        const stopSignal = rebuildStopSignal(params.abortSignal, runSignal, ownership);
+        if (listening) await untilSettledOrAborted(listening, stopSignal);
+        return stopSignal;
+      };
+      /** The result of a step whose run stopped, or whose claim was lost, while it waited for a rebuild. */
+      const stoppedWhileRebuilding = (stopSignal: AbortSignal | undefined) => ({
+        ...typedInput,
+        result: TOOL_ABORT_NOTICE,
+        aborted: true as const,
+        ...runStopOf(stopSignal, getRunRegistryEntry(runId, mastra as Mastra | undefined)?.abortSignal),
+      });
       if (
         registryEntry &&
         mastra &&
@@ -854,15 +936,31 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         registryEntry.toolsSegment !== undefined &&
         registryEntry.toolsSegment !== stepSegment
       ) {
-        await rebuildToolsForSegment(mastra as Mastra, registryEntry, {
-          runId,
-          agentId: initData.agentId,
-          agentVersionId: initData.agentVersionId,
-          state: state as any,
-          options: agentOptions,
-          requestContext: restoreRequestContext(initData.requestContextEntries, requestContext, undefined, scopeGrant),
-        });
-        registryEntry.toolsSegment = stepSegment;
+        const stopSignal = await rebuildStopSignalForStep();
+        if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
+        try {
+          // Labels the entry with this segment when it installs the tools.
+          await rebuildToolsForSegment(mastra as Mastra, registryEntry, {
+            runId,
+            agentId: initData.agentId,
+            agentVersionId: initData.agentVersionId,
+            state: state as any,
+            options: agentOptions,
+            requestContext: restoreRequestContext(
+              initData.requestContextEntries,
+              requestContext,
+              undefined,
+              scopeGrant,
+            ),
+            restoreTrace: { caller: 'tool-step', toolCallId, parent: () => processorAgentSpan },
+            stepSegment,
+            scopeGrant,
+            abortSignal: stopSignal,
+          });
+        } catch (error) {
+          if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
+          throw error;
+        }
       }
 
       let tool = registryEntry?.tools?.[toolName];
@@ -915,26 +1013,42 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       const needsProcessorPipeline =
         !leavesOutputToCaller && (!registryEntry?.outputProcessors || !registryEntry.processorStates);
       if (((!tool && !hasAuthoritativeToolSnapshot) || needsSaveQueueForFlush || needsProcessorPipeline) && mastra) {
-        const rebuilt = await rebuildRunToolsFromMastra({
-          mastra: mastra as Mastra,
-          runId,
-          agentId: initData.agentId,
-          agentVersionId: initData.agentVersionId,
-          state: { ...state, scopeGrant } as any,
-          options: agentOptions,
-          requestContextEntries: initData.requestContextEntries,
-          requestContext,
-          rehydrateProcessors: !leavesOutputToCaller,
-          logger,
-        });
+        const stopSignal = await rebuildStopSignalForStep();
+        if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
+        let rebuilt: Awaited<ReturnType<typeof rebuildRunToolsFromMastra>>;
+        try {
+          // Labels the entry with this segment when it installs the tools, so a later segment's step
+          // rebuilds them for its own caller.
+          rebuilt = await rebuildRunToolsFromMastra({
+            mastra: mastra as Mastra,
+            runId,
+            agentId: initData.agentId,
+            agentVersionId: initData.agentVersionId,
+            state: { ...state, scopeGrant } as any,
+            options: agentOptions,
+            requestContextEntries: initData.requestContextEntries,
+            requestContext,
+            rehydrateProcessors: !leavesOutputToCaller,
+            logger,
+            restoreTrace: {
+              caller: 'tool-step',
+              toolCallId,
+              reason:
+                !tool && !hasAuthoritativeToolSnapshot
+                  ? 'tool-missing'
+                  : needsSaveQueueForFlush
+                    ? 'save-queue-missing'
+                    : 'processors-missing',
+              parent: () => processorAgentSpan,
+            },
+            abortSignal: stopSignal,
+          });
+        } catch (error) {
+          if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
+          throw error;
+        }
         if (rebuilt) {
           registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-          // These tools were built for this segment's caller, so a later step from another segment
-          // must rebuild them rather than reuse them.
-          if (registryEntry && stepSegment !== undefined) registryEntry.toolsSegment = stepSegment;
-          // Keep the context of an already-resolved tool when only its dependencies were rebuilt.
-          // Otherwise later steps need the rebuilt tools' context to read the delegation bail flag.
-          if (registryEntry && !tool) registryEntry.toolsRequestContext = rebuilt.requestContext;
           rebuiltTools = rebuilt.tools;
           rebuiltWorkspace = rebuilt.workspace;
           rebuiltMemory = rebuilt.memory;
@@ -1954,18 +2068,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // Provide outputWriter so context.writer.write() / context.writer.custom()
       // emit chunks through pubsub (matching the regular agent's tool streaming).
       // Non-transient data-* chunks are also collected for persistence, as the
-      // regular agent does for tool-written data parts (#25122).
+      // regular agent does for tool-written data parts (#25122), in the form the
+      // output processors emitted, so a redacted or dropped part is saved that way.
       const outputWriter = pubsub
         ? async (chunk: any) => {
-            const dataPart = chunk?.type === 'tool-output' ? chunk.payload?.output : chunk;
-            if (typeof dataPart?.type === 'string' && dataPart.type.startsWith('data-') && !dataPart.transient) {
-              collectProcessorDataPart({
-                type: dataPart.type,
-                data: dataPart.data,
-                id: dataPart.id,
-                messageId: dataPart.messageId,
-              });
-            }
             // Plain sends what a tool writes through outputWriter, which runs the output processors.
             await processChunkThroughOutputProcessors(
               chunk as ChunkType,
@@ -1978,6 +2084,22 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               messageList,
               processorObservabilityContext,
               collectProcessorDataPart,
+              (emitted: any, savable: boolean) => {
+                const dataPart = emitted?.type === 'tool-output' ? emitted.payload?.output : emitted;
+                if (
+                  savable &&
+                  typeof dataPart?.type === 'string' &&
+                  dataPart.type.startsWith('data-') &&
+                  !dataPart.transient
+                ) {
+                  collectProcessorDataPart({
+                    type: dataPart.type,
+                    data: dataPart.data,
+                    id: dataPart.id,
+                    messageId: dataPart.messageId,
+                  });
+                }
+              },
             );
           }
         : undefined;
@@ -3257,7 +3379,8 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                       data: { type: string; data?: unknown; transient?: boolean },
                       writerOptions?: { messageId?: string },
                     ) => {
-                      // Plain routes this hook's data through outputWriter, which runs the output processors.
+                      // Plain routes this hook's data through outputWriter, which runs the output
+                      // processors and saves the part they accept.
                       await processChunkThroughOutputProcessors(
                         data as ChunkType,
                         outputEntry(),
@@ -3269,14 +3392,21 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                         messageList,
                         processorObservabilityContext,
                         collectProcessorDataPart,
+                        (emitted: any, savable: boolean) => {
+                          if (
+                            savable &&
+                            typeof emitted?.type === 'string' &&
+                            emitted.type.startsWith('data-') &&
+                            !emitted.transient
+                          ) {
+                            collectProcessorDataPart({
+                              type: emitted.type,
+                              data: emitted.data,
+                              messageId: writerOptions?.messageId,
+                            });
+                          }
+                        },
                       );
-                      if (data.type.startsWith('data-') && !data.transient) {
-                        collectProcessorDataPart({
-                          type: data.type,
-                          data: data.data,
-                          messageId: writerOptions?.messageId,
-                        });
-                      }
                     },
                   }
                 : undefined,

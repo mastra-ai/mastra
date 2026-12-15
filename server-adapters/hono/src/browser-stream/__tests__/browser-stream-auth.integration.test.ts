@@ -36,7 +36,7 @@ interface HandshakeResult {
 
 /**
  * Drive a real WebSocket handshake against a real HTTP server — the exact path the
- * reported vulnerability used. `@hono/node-ws` handles the upgrade by routing the
+ * reported vulnerability used. The Node WebSocket helper handles the upgrade by routing the
  * request back through `app.request`, so a failed auth check surfaces as a non-101
  * HTTP response and the socket is closed before any screencast frame is sent.
  */
@@ -78,7 +78,7 @@ async function startBrowserStreamServer(options: { mastra?: Mastra; allowedOrigi
   });
 
   if (!browserStream?.injectWebSocket) {
-    throw new Error('Expected @hono/node-ws to be available in this test environment');
+    throw new Error('Expected ws to be available in this test environment');
   }
 
   const server = serve({ fetch: app.fetch, port: 0 }) as Server;

@@ -32,8 +32,8 @@ export const MANAGED_PROVIDER_CONFIGS: Record<CreateLLMProvider, ManagedProvider
   },
   google: {
     displayName: 'Google Gemini',
-    primaryModel: 'google/gemini-3.8-flash',
-    observationalModel: 'google/gemini-3.8-flash',
+    primaryModel: 'google/gemini-4-neon',
+    observationalModel: 'google/gemini-4-neon',
     apiKeyEnv: 'GOOGLE_GENERATIVE_AI_API_KEY',
   },
   xai: {

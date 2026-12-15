@@ -97,7 +97,7 @@ export const libsqlAgent = new Agent({
   name: 'libSQL Agent',
   instructions:
     'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     storage: new LibSQLStore({
       id: 'libsql-agent-storage',
@@ -502,7 +502,7 @@ try {
   })
 } catch (error) {
   // Handle specific error cases
-  if (error.message.includes('Invalid index name format')) {
+  if (error.message.includes('Invalid index name')) {
     console.error(
       'Index name must start with a letter/underscore and contain only alphanumeric characters',
     )

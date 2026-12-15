@@ -261,6 +261,37 @@ describe('PlatformSandbox.processes', () => {
     expect(leases).toEqual(['envd-token-1']);
   });
 
+  it('keeps the sandbox awake for a background process whose limit outlasts the idle timeout', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease());
+    const { sandbox } = makeSandbox(fetchMock);
+
+    await sandbox.processes!.spawn('pnpm build', { timeout: 20 * 60_000 });
+    await sandbox.processes!.spawn('pnpm dev');
+
+    const bodies = fetchMock.mock.calls.filter(isLeaseCall).map(call => call[1]?.body);
+    // One lease asked to keep the sandbox up for the build's limit plus the 5-minute idle timeout;
+    // the dev server, with no limit, asks for nothing.
+    expect(bodies.filter(Boolean)).toEqual([JSON.stringify({ timeoutMs: 25 * 60_000 })]);
+  });
+
+  it('keeps the sandbox awake for a background process with a timeout, and lets it sleep under one without', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease());
+    const { sandbox } = makeSandbox(fetchMock, undefined, { timeout: 30 * 60_000 });
+
+    const bodies = () =>
+      fetchMock.mock.calls
+        .filter(isLeaseCall)
+        .map(call => call[1]?.body)
+        .filter(Boolean);
+
+    // Not even the sandbox's own command timeout keeps it awake for a dev server.
+    await sandbox.processes!.spawn('pnpm dev');
+    expect(bodies()).toEqual([]);
+
+    await sandbox.processes!.spawn('pnpm build', { timeout: 30 * 60_000 });
+    expect(bodies()).toEqual([JSON.stringify({ timeoutMs: 35 * 60_000 })]);
+  });
+
   it('reports a running process as stopped once the sandbox restarts', async () => {
     const fetchMock = vi
       .fn()
@@ -488,7 +519,7 @@ describe('PlatformSandbox.processes', () => {
       expect(await result).toMatchObject({ success: true, stdout: 'before\nafter\n' });
     });
 
-    it("doesn't reattach when the stream reached its own deadline", async () => {
+    it('reports the sandbox as unresponsive, without reattaching, when the stream reached its own deadline', async () => {
       const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease('first'));
       const { sandbox } = makeSandbox(fetchMock);
 
@@ -496,8 +527,48 @@ describe('PlatformSandbox.processes', () => {
       await started();
       vm.expire('first', new TimeoutError('[deadline_exceeded] context deadline exceeded'));
 
-      await expect(result).rejects.toBeInstanceOf(TimeoutError);
+      await expect(result).rejects.toMatchObject({ name: 'SandboxUnresponsiveError', code: 'SANDBOX_UNRESPONSIVE' });
       expect(vm.calls).not.toContain('first connect');
+    });
+
+    it("doesn't count a slow sandbox start against the command's limit", async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const slowCreate = new Promise<Response>(resolve => setTimeout(() => resolve(created()), 20_000));
+        const fetchMock = vi.fn().mockReturnValueOnce(slowCreate).mockResolvedValue(e2bLease('first'));
+        const { sandbox } = makeSandbox(fetchMock);
+
+        const result = sandbox.executeCommand!('echo ok', undefined, { timeout: 5_000 });
+        await vi.advanceTimersByTimeAsync(20_000);
+        vi.useRealTimers();
+
+        await expect(result).resolves.toMatchObject({ exitCode: 0, stdout: 'ok\n' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('gives up shortly after the command limit when the sandbox stops answering', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease('first'));
+        // A frozen sandbox: the command is never acknowledged.
+        const { sandbox } = makeSandbox(fetchMock, jwt => ({
+          ...vm.commandsFor(jwt),
+          run: () => new Promise(() => {}),
+        }));
+
+        const result = sandbox.executeCommand!('echo ok', undefined, { timeout: 5_000 });
+        const settled = vi.fn();
+        result.then(settled, settled);
+
+        await vi.advanceTimersByTimeAsync(14_000);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(result).rejects.toMatchObject({ name: 'SandboxUnresponsiveError', code: 'SANDBOX_UNRESPONSIVE' });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("fails as a transport error, not an exit, when the sandbox can't be reached", async () => {
@@ -518,6 +589,7 @@ describe('PlatformSandbox.processes', () => {
       // Both reattach tries failed: the second, on a fresh lease, couldn't reach the VM either.
       await expect(result).rejects.toMatchObject({
         name: 'SandboxExecTransportError',
+        code: 'SANDBOX_CONNECTION_LOST',
         attempts: 2,
         wsEndpoint: 'https://49983-e2b-sbx-1.e2b.app',
       });
@@ -536,6 +608,7 @@ describe('PlatformSandbox.processes', () => {
       sleep('first');
 
       await expect(result).rejects.toBeInstanceOf(SandboxDestroyedError);
+      await expect(result).rejects.toMatchObject({ code: 'SANDBOX_GONE' });
     });
   });
 

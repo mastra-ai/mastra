@@ -10,7 +10,7 @@ import {
   includes,
   matches,
   similarity,
-} from '.';
+} from './index';
 
 const reply = 'Great news, your order is on its way!';
 

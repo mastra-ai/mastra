@@ -1,6 +1,11 @@
 import type { ListScoresResponse, SaveScorePayload, ScoreRowData, ScoringSource } from '../../../evals/types';
 import { calculatePagination, normalizePerPage } from '../../base';
-import type { ScoreTenancyFilters, StoragePagination } from '../../types';
+import type {
+  ListScoresBySpanInput,
+  ListScoresByTraceInput,
+  ScoreTenancyFilters,
+  StoragePagination,
+} from '../../types';
 import type { InMemoryDB } from '../inmemory-db';
 import { ScoresStorage } from './base';
 
@@ -157,19 +162,26 @@ export class ScoresInMemory extends ScoresStorage {
     };
   }
 
-  async listScoresBySpan({
+  async listScoresBySpan(input: ListScoresBySpanInput): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan(input);
+  }
+
+  async listScoresByTrace(input: ListScoresByTraceInput): Promise<ListScoresResponse> {
+    return this.listScoresByTraceAndSpan(input);
+  }
+
+  /** A trace's scores, or one span's when `spanId` is given: newest first, a page at a time. */
+  private listScoresByTraceAndSpan({
     traceId,
     spanId,
     pagination,
     filters,
-  }: {
-    traceId: string;
-    spanId: string;
-    pagination: StoragePagination;
-    filters?: ScoreTenancyFilters;
-  }): Promise<ListScoresResponse> {
+  }: ListScoresByTraceInput & { spanId?: string }): ListScoresResponse {
     const scores = Array.from(this.db.scores.values()).filter(
-      score => score.traceId === traceId && score.spanId === spanId && matchesTenancy(score, filters),
+      score =>
+        score.traceId === traceId &&
+        (spanId === undefined || score.spanId === spanId) &&
+        matchesTenancy(score, filters),
     );
     scores.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 

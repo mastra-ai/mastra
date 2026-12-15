@@ -183,6 +183,45 @@ describe.each([false, true])('session.abort() during approval / suspension (#205
     expect((parts[0] as any).toolInvocation.state).toBe('output-denied');
   });
 
+  // #33171: the abort path settled the call locally and then the agent's own denial chunk settled it again.
+  it('Given a tool awaiting approval, When abort() is called, Then exactly one tool_end is emitted for the call', async () => {
+    const { session, events } = await createHarness('abort-approval-once', durable);
+
+    const ended = waitForAgentEnd(session, events);
+    session.subscribe((event: AgentControllerEvent) => {
+      if (event.type === 'tool_approval_required') session.abort();
+    });
+
+    void session.sendMessage({ content: 'find dero' }).catch(() => {});
+    await ended;
+    await session.abortSettled();
+
+    expect(events.filter(e => e.type === 'tool_end' && e.toolCallId === 'call-1')).toEqual([
+      expect.objectContaining({ type: 'tool_end', toolCallId: 'call-1', denied: true }),
+    ]);
+  });
+
+  it('Given a tool awaiting approval, When it is explicitly declined, Then exactly one tool_end is emitted for the call', async () => {
+    const { session, events } = await createHarness('decline-approval-once', durable);
+
+    const ended = new Promise<void>(resolve => {
+      session.subscribe((event: AgentControllerEvent) => {
+        events.push(event);
+        if (event.type === 'tool_approval_required') {
+          void session.respondToToolApproval({ decision: 'decline', toolCallId: event.toolCallId });
+        }
+        if (event.type === 'agent_end') resolve();
+      });
+    });
+
+    void session.sendMessage({ content: 'find dero' }).catch(() => {});
+    await ended;
+
+    expect(events.filter(e => e.type === 'tool_end' && e.toolCallId === 'call-1')).toEqual([
+      expect.objectContaining({ type: 'tool_end', toolCallId: 'call-1', denied: true }),
+    ]);
+  });
+
   it('Given two subscribers that both abort a parked approval, When the run ends, Then it still aborts without an error event', async () => {
     const { session, events } = await createHarness('abort-approval-twice', durable);
 

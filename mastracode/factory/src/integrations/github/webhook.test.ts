@@ -434,7 +434,11 @@ describe('dispatchGithubWebhook', () => {
     const resumedB = { thread: { getId: () => 'thread-b', switch: switchB }, sendNotificationSignal: sendB };
     const getSession = vi.fn(async (sessionId: string) => (sessionId === 'session-a' ? liveA : undefined));
     const createSession = vi.fn(async (_input: { requestContext: RequestContext }) => resumedB);
-    const getBySessionId = vi.fn(async () => ({ userId: 'user-1', orgId: 'org-1', projectRepositoryId: 'project-repository-1' }));
+    const getBySessionId = vi.fn(async () => ({
+      userId: 'user-1',
+      orgId: 'org-1',
+      projectRepositoryId: 'project-repository-1',
+    }));
     const rows = [subscription('a'), subscription('b')];
 
     const result = await dispatchGithubWebhook(
@@ -445,7 +449,10 @@ describe('dispatchGithubWebhook', () => {
       }),
       {
         controller: controllerStub({ getSession, createSession }),
-        github: githubWithSessionRow({ userId: 'user-1', orgId: 'org-1', projectRepositoryId: 'project-repository-1' }, getBySessionId),
+        github: githubWithSessionRow(
+          { userId: 'user-1', orgId: 'org-1', projectRepositoryId: 'project-repository-1' },
+          getBySessionId,
+        ),
         listSubscriptions: async () => rows,
         isAuthorizedSender: async () => true,
       },
@@ -526,7 +533,11 @@ describe('dispatchGithubWebhook', () => {
       listSubscriptions: async () => [subscription('a')],
     });
 
-    expect(switchThread).toHaveBeenCalledWith({ threadId: 'thread-a', emitEvent: false, requestContext: expect.any(RequestContext) });
+    expect(switchThread).toHaveBeenCalledWith({
+      threadId: 'thread-a',
+      emitEvent: false,
+      requestContext: expect.any(RequestContext),
+    });
     expect(send).toHaveBeenCalledOnce();
   });
 
@@ -623,6 +634,10 @@ describe('dispatchGithubWebhook', () => {
           subscription('b', 'thread-b', 'explicit-tool'),
         ],
         retireSubscription: vi.fn(async () => {}),
+        // The merged row is the thread's only pull request, already retired.
+        listThreadSubscriptions: async () => [
+          { ...subscription('a', 'thread-a', 'auto-gh-pr-create'), status: 'merged' },
+        ],
       },
     );
 
@@ -636,6 +651,46 @@ describe('dispatchGithubWebhook', () => {
     expect(post).toHaveBeenCalledOnce();
     expect(MERGED_MESSAGES.map(message => message(url))).toContain(post.mock.calls[0]![0].markdown);
     expect(addReaction).toHaveBeenCalledWith('slack:C123:1792771853.363419', '1792771853.363419', 'white_check_mark');
+  });
+
+  it('announces a merged side pull request without marking the thread done while its main pull request is open', async () => {
+    const session = {
+      thread: { getId: () => 'thread-a', switch: vi.fn() },
+      sendNotificationSignal: vi.fn(async () => ({ record: { id: 'n-a' }, decision: { action: 'deliver' } })),
+    };
+    const post = vi.fn(async () => ({ id: 'reply-ts' }));
+    const addReaction = vi.fn(async () => {});
+    const main = { ...subscription('main', 'thread-a', 'auto-gh-pr-create'), targetKey: 'change-request:7:99:12' };
+    const listThreadSubscriptions = vi.fn(async () => [
+      { ...subscription('a', 'thread-a', 'auto-gh-pr-create'), status: 'merged' as const },
+      main,
+    ]);
+
+    await dispatchGithubWebhook(
+      parsed('pull_request', 'closed', {
+        pull_request: { number: 34, merged: true, html_url: 'https://github.com/octo/hello/pull/34' },
+      }),
+      {
+        controller: controllerStub({
+          getSession: async () => session,
+          createSession: vi.fn(),
+          getChannels: () => ({
+            buildRenderContextForThread: async () => ({
+              platform: 'slack',
+              chatThread: { id: 'slack:C123:1792771853.363419', post },
+              adapter: { addReaction },
+            }),
+          }),
+        }),
+        listSubscriptions: async () => [subscription('a', 'thread-a', 'auto-gh-pr-create')],
+        retireSubscription: vi.fn(async () => {}),
+        listThreadSubscriptions,
+      },
+    );
+
+    await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+    expect(listThreadSubscriptions).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }));
+    expect(addReaction).not.toHaveBeenCalled();
   });
 
   it('keeps a merged delivery delivered when the chat announcement fails', async () => {

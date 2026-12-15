@@ -121,7 +121,7 @@ The scorer evaluates faithfulness through claim verification against provided co
    - Divides by total claims
    - Scales to the effective range
 
-Final score: `(supported_claims / total_claims) * effective_scale`, where `effective_scale` is `scale || 1`
+Final score: `min(1, supported_claims / total_claims) * effective_scale`, where `effective_scale` is `scale || 1`
 
 ### Score interpretation
 
@@ -131,7 +131,7 @@ A faithfulness score between 0 and the effective scale (default 1). With the def
 - **0.7 to 0.9**: Most claims are correct, with minor additions or omissions.
 - **0.4 to 0.6**: Some claims are supported, but others are unverifiable.
 - **0.1 to 0.3**: Most of the content is inaccurate or unsupported.
-- **0.0**: All claims are false or contradict the context.
+- **0.0**: No claims are supported by the context (claims may be false, contradictory, or unverifiable).
 
 ## Example
 
@@ -144,7 +144,7 @@ import { myAgent } from './agent'
 
 // Context is typically populated from agent tool calls or RAG retrieval
 const scorer = createFaithfulnessScorer({
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 const result = await runEvals({

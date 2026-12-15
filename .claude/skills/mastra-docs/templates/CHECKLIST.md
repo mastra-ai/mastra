@@ -21,7 +21,7 @@ Run these checks on every new or rewritten page, then run the checklist in the p
 - [ ] Does every code block have a language, such as `typescript`, `bash`, `json`, or `mdx`?
 - [ ] Do code blocks that represent a file in the reader's project have a `title="<path>"` attribute?
 - [ ] Do package install commands use `bash npm2yarn`?
-- [ ] Do model names and IDs use tokens from `docs/src/plugins/remark-model-tokens/models.ts`, such as `__GATEWAY_OPENAI_MODEL__`, instead of literal model IDs?
+- [ ] Do model names and IDs use tokens from `docs/src/plugins/remark-model-tokens/models.ts`, such as `__ROUTER_OPENAI_MODEL__`, instead of literal model IDs?
 - [ ] Are imports, option names, defaults, and environment variables current?
 
 ## Components and links

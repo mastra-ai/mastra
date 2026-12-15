@@ -150,6 +150,8 @@ Lists the page tree under a starting point, so an agent can see how a scope or s
 
 Returns `{ from?, entries, nextCursor?, more? }`. `from` is `{ ref, name }`. Each entry is `{ ref, name, depth, children, scope? }`, plus `description` when `descriptions` is `true`: `depth` is 1 for the starting point's children, `children` counts the readable child pages (and child scopes, for a scope), and `scope` is `true` for a scope. Held-scope entries also include `role?`, `can?` (`write`, `read` or `none`) and `empty?`. An `empty: true` entry has no page the run can read yet, and its `name` is the scope address.
 
+A list shows only `depth` levels. At the last level it shows, an entry's `children` counts its readable child pages and child scopes that this result doesn't include. To see them, list again with `from` set to that entry's `ref`, or raise `depth`. For example, without `from` at `depth: 1`, each held scope shows with its `children` count and none of its pages.
+
 A result stops at `limit` entries or at the read cap (about 1,000 tokens of entries by default), whichever comes first, and always holds at least one entry. When it stops early, `more` says how many entries were left out and gives the cursor that continues where it stopped.
 
 ## `knowledge_read`
@@ -345,7 +347,7 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
     name: 'name',
     type: 'string',
     description:
-      "The page's title. On create, a path like `a/b/c` nests the page: it is titled `c` and goes under `a/b` (below `parent`, or the scope), whose pages are reused or created empty.",
+      "The page's title. On create, a path like `a/b/c` nests the page: it is titled `c` and goes under `a/b` (below `parent`, or the scope), whose pages are reused or created empty; the result lists the ones it created in `createdParents`.",
     isOptional: true,
   },
   {
@@ -395,6 +397,13 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
       "Create only: make the new page a sequence, for items written with `knowledge_sequence`. `timeline` orders items by when they happened, newest first; `position` keeps them in a set order. The order can't change later. `itemSchema` names a property schema, from the Knowledge `propertySchemas` config or the store's schemas, that the items' properties must meet; left out, properties are free-form. An unknown name refuses the call without creating the page (the run's held scope pages may already exist, as on any write). Refused on any operation but creating a page, and on storage without sequences or transactions.",
     isOptional: true,
   },
+  {
+    name: 'occurredAt',
+    type: 'string | null',
+    description:
+      "Write only: when what the page is about happened, an ISO 8601 date-time with a zone, such as `2026-11-23T12:00:00Z`. Under a `timeline` sequence the page sorts at this time instead of when it was created. Under any other parent it's kept and returned by reads but doesn't change the order. `null` clears it on an edit and is refused on create. Refused on other operations, on scope pages, and when the value has no zone. A create that also makes parent pages sets it on the new page only.",
+    isOptional: true,
+  },
 ]}
 />
 
@@ -406,7 +415,7 @@ Lines 1–150 run past what one knowledge_read from line 1 shows, so this can't 
 
 A `body` that still has the line numbers from a read is refused: `This body still has the line numbers a knowledge_read put in front of each line ("12│"). Write the text without them.`
 
-A `write` returns `{ page, rewrittenLinks?, unresolvedLinks?, uncheckedLinks?, hint? }`. On create, a `name` with `/` is a path: `runbooks/deploy` creates a page titled `deploy` under `runbooks`, below `parent` or at the scope root. Each segment is trimmed, so `CI / CD` makes `CD` under `CI`. Each earlier segment is keyed as the importer keys a path folder (`/`, `#`, `%`, `:` and `~` escaped). A page already at that key path is reused, and a missing one is created with an empty body. The new page takes `key` when given, else its title's key. The create is refused before anything is written when a segment is empty or blank (`a//b`, `/a`, `a/`), a page key is longer than 255 characters, the returned `ref` is longer than the 512 UTF-16 units a `[[link]]` can reach, the page would sit more than 10 levels below its scope, `parent` or one of its parents has no key, a page already has that key path, or the new page's `key` or `description` would be refused. On stores with transactions the parents and the page are written in one transaction: a failed create writes nothing. On stores without them, a store error after some parents were made leaves those parents. A held scope (and its held `belongsTo` parent) that the create made for its first write is left too, since it's made before the parents. Concurrent creates that need the same missing parent share one, and a concurrent create of the same page is refused as already existing. A title can't contain `/` on create: rename the page afterwards to give it one. `unresolvedLinks` lists the `[[links]]` in the saved body (after a `range` edit, the whole body, so a link inside a code fence is skipped) that don't resolve to one page the run can read. A name matching several readable pages counts as resolved when exactly one of them is in the page's own scope, the scope stored links look in first (pages the run can't read aren't counted, so this can differ from the stored link). Each entry is `{ ref, candidates?, incomplete? }`: `candidates` holds the refs of the readable pages an ambiguous name matches, plus the address of a held scope with that name that hasn't been created yet. A missing page and one the run can't read look the same. Up to 20 distinct links are checked; `uncheckedLinks` counts the rest, and is set whenever any are left unchecked, even if every checked link resolved. `hint` says to link with the ref a Knowledge result or pinned page shows. Before the write, a bare `[[key]]` that the run and the link index don't resolve to the same page is looked up by key near the page. The search checks the parent first, then each ancestor up to the scope. At each one it looks directly under it and one level below, and it stops at the first ancestor with a match. It only sees pages the run can read. One match is rewritten to its full ref and listed in `rewrittenLinks` as `{ ref, to }`. Several matches leave the link as written and come back as `candidates`. The search spends at most 200 lookups per write. A ref it couldn't finish comes back with `incomplete: true`, and the page may still exist. This feedback is looked up after the write commits, so if a lookup fails the write still succeeds and the feedback is left out.
+A `write` returns `{ page, createdParents?, rewrittenLinks?, unresolvedLinks?, uncheckedLinks?, hint? }`. On create, a `name` with `/` is a path: `runbooks/deploy` creates a page titled `deploy` under `runbooks`, below `parent` or at the scope root. Each segment is trimmed, so `CI / CD` makes `CD` under `CI`. Each earlier segment is keyed as the importer keys a path folder (`/`, `#`, `%`, `:` and `~` escaped). A page already at that key path is reused, and a missing one is created with an empty body. `createdParents` lists the parents this write created, each as `{ id, name, ref }`, and is left out when it created none. The new page takes `key` when given, else its title's key. The create is refused before anything is written when a segment is empty or blank (`a//b`, `/a`, `a/`), a page key is longer than 255 characters, the returned `ref` is longer than the 512 UTF-16 units a `[[link]]` can reach, the page would sit more than 10 levels below its scope, `parent` or one of its parents has no key, a page already has that key path, or the new page's `key` or `description` would be refused. On stores with transactions the parents and the page are written in one transaction: a failed create writes nothing. On stores without them, a store error after some parents were made leaves those parents. A held scope (and its held `belongsTo` parent) that the create made for its first write is left too, since it's made before the parents. Concurrent creates that need the same missing parent share one, and a concurrent create of the same page is refused as already existing. A title can't contain `/` on create: rename the page afterwards to give it one. `unresolvedLinks` lists the `[[links]]` in the saved body (after a `range` edit, the whole body, so a link inside a code fence is skipped) that don't resolve to one page the run can read. A name matching several readable pages counts as resolved when exactly one of them is in the page's own scope, the scope stored links look in first (pages the run can't read aren't counted, so this can differ from the stored link). Each entry is `{ ref, candidates?, incomplete? }`: `candidates` holds the refs of the readable pages an ambiguous name matches, plus the address of a held scope with that name that hasn't been created yet. A missing page and one the run can't read look the same. Up to 20 distinct links are checked; `uncheckedLinks` counts the rest, and is set whenever any are left unchecked, even if every checked link resolved. `hint` says to link with the ref a Knowledge result or pinned page shows. Before the write, a bare `[[key]]` that the run and the link index don't resolve to the same page is looked up by key near the page. The search checks the parent first, then each ancestor up to the scope. At each one it looks directly under it and one level below, and it stops at the first ancestor with a match. It only sees pages the run can read. One match is rewritten to its full ref and listed in `rewrittenLinks` as `{ ref, to }`. Several matches leave the link as written and come back as `candidates`. The search spends at most 200 lookups per write. A ref it couldn't finish comes back with `incomplete: true`, and the page may still exist. This feedback is looked up after the write commits, so if a lookup fails the write still succeeds and the feedback is left out.
 
 | Operation | Role needed |
 | - | - |
@@ -436,8 +445,9 @@ Merging needs into: the page that remains.
 "Escalation" has child pages; move or delete them first.
 "org:acme" is a scope page; scope pages can't be moved, merged or deleted.
 "org:acme" is a scope page; its name and description come from config, so only its body can be written.
-Knowledge page "org:acme#policies/escalation" not found.
+Knowledge page "org:acme#policies/escalation" not found or not readable. Check the reference and your held scopes and access.
 Knowledge page key "a/b" must not contain "/", "#" or "%"
+Knowledge page key "a|b" must not contain "|"; a [[link]] reads the text after "|" as its label.
 Knowledge page key "escalation" already exists under page aa8f6099-6111-4952-b9cb-04cb97eb2bb5. Keys are unique among siblings; pick another key or move one of the pages.
 "org:acme#policies/refund" is declared in config; change the scope's pages to move it.
 "org:acme#policies/refund" is declared in config; change the scope's pages to remove it.
@@ -449,6 +459,8 @@ Deleting a page needs owner on "org:acme"; this run has editor there.
 Knowledge page description exceeds the 100 token limit; put long-form text in the page body
 Knowledge record version conflict: 37c1e879-b328-47a9-9d3c-5788ad35ca2d
 ```
+
+Missing and unreadable pages produce the same not-found guidance. When read tools are enabled, the error also says: `Use knowledge_read without a page to list your held scopes and access.` Write-only tool sets omit that instruction.
 
 ## `knowledge_sequence`
 
@@ -491,7 +503,7 @@ The run must have an agent ID: it names the item's writer (`agent:<agentId>`) an
     name: 'occurredAt',
     type: 'string',
     description:
-      'Append: when it happened, an ISO 8601 date-time with a zone, at most a minute ahead of now and a day back. Defaults to now on a timeline. Edit keeps the stored time.',
+      'Append: when it happened, an ISO 8601 date-time with a zone, in the past or the future. Defaults to now on a timeline. Edit keeps the stored time.',
     isOptional: true,
   },
   {
@@ -534,7 +546,6 @@ knowledge_sequence needs the run's agent id: items belong to the agent that wrot
 Appending an item needs in: the sequence page.
 op "edit" needs item and version.
 Knowledge page "Plain" is not a sequence.
-knowledge_sequence: occurredAt must be at most a minute ahead of now and a day back.
 knowledge_sequence: this sequence's item schema "deploys" is no longer in Knowledge config, so its items can't be written until it is back.
 knowledge_sequence: this sequence's item schema changed while writing to it; read it again.
 A sequence item's "env" property is not one of its allowed values (type "deploy").

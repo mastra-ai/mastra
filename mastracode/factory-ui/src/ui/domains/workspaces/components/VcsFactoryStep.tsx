@@ -5,6 +5,7 @@ import { SegmentedControl, SegmentedControlItem } from '@mastra/playground-ui/co
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useDebouncedValue } from '@mastra/playground-ui/hooks/use-debounced-value';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
+import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
 import { useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 
@@ -15,6 +16,7 @@ import { useGithubStatusQuery } from '../../../../hooks/useGithubStatus';
 import { gitLabProjectRepository } from '../../factory/services/gitlab';
 import type { GithubStatus, SourceControlRepository } from '../services/github';
 import { githubCallbackAwaitsAccess } from '../services/githubCallbackRecovery';
+import { defaultFactoryName } from '../services/onboardingFlow';
 import { gitLabUnavailableReason, githubUnavailableReason, repositoryHost } from '../services/sourceControlHosts';
 import type { SourceControlHost } from '../services/sourceControlHosts';
 import type { GitHubAppCallbackResult } from './GitHubAppCallbackHandler';
@@ -29,38 +31,44 @@ import { OnboardingSearchInset } from './onboarding/OnboardingSearchInset';
 import { OnboardingStepCard } from './onboarding/OnboardingStepCard';
 
 export interface VcsFactoryStepProps {
-  initialRepository?: SourceControlRepository;
+  initialRepositories?: SourceControlRepository[];
   initialName?: string;
   githubRedirecting: boolean;
   githubCallback?: GitHubAppCallbackResult;
   onDismissGithubCallback: () => void;
   onConnect: () => void;
-  onManageConnection: () => void;
-  onSelectRepository: (repository: SourceControlRepository) => void;
+  /** Receives the current selection so it can be kept across the GitHub redirect. */
+  onManageConnection: (repositories: SourceControlRepository[]) => void;
+  /** The selected repositories, in pick order; never empty. */
+  onContinue: (repositories: SourceControlRepository[]) => void;
   onNameChange?: (name: string | undefined) => void;
   onPreviewRepository?: (repository: SourceControlRepository | undefined) => void;
+  /** The selection as it changes, before Continue, for the preview. */
+  onSelectionChange?: (repositories: SourceControlRepository[]) => void;
 }
 
 export function VcsFactoryStep({
-  initialRepository,
+  initialRepositories,
   initialName,
   githubRedirecting,
   githubCallback,
   onDismissGithubCallback,
   onConnect,
   onManageConnection,
-  onSelectRepository,
+  onContinue,
   onNameChange,
   onPreviewRepository,
+  onSelectionChange,
 }: VcsFactoryStepProps) {
   // Decided once on arrival: a GitHub App result is about GitHub, so it opens there even over a GitLab
   // repository or a ready GitLab, and stays there when the result is dismissed. Undefined follows the
   // connection status, so an OAuth return lands on the connected host.
   const [pinnedHost, setPinnedHost] = useState<SourceControlHost | undefined>(() => {
     if (githubCallback) return 'github';
-    return initialRepository && repositoryHost(initialRepository);
+    const first = initialRepositories?.[0];
+    return first && repositoryHost(first);
   });
-  const [chosenRepository, setChosenRepository] = useState(initialRepository);
+  const [chosenRepositories, setChosenRepositories] = useState<SourceControlRepository[]>(initialRepositories ?? []);
   const [customName, setCustomName] = useState<string | undefined>(initialName);
   const factoryNameId = useId();
   const [query, setQuery] = useState('');
@@ -75,8 +83,10 @@ export function VcsFactoryStep({
   const anyHostReady = connected || gitlabConfigured;
   const host = pinnedHost ?? (connected ? 'github' : 'gitlab');
   const hostReady = host === 'github' ? connected : gitlabConfigured;
-  const repositoryForProvider =
-    chosenRepository && repositoryHost(chosenRepository) === host ? chosenRepository : undefined;
+  // One setup links repositories from one host; another host's can be added later in Settings.
+  const selected = chosenRepositories.filter(repository => repositoryHost(repository) === host);
+  const selectedIds = new Set(selected.map(repository => repository.id));
+  const suggestedName = defaultFactoryName(selected);
   const repositorySearch = search || undefined;
   const repos = useGithubReposQuery(repositorySearch, connected && host === 'github');
   const refreshRepos = useRefreshGithubReposMutation(repositorySearch);
@@ -90,28 +100,37 @@ export function VcsFactoryStep({
   const repositoriesFailed = repositoryQuery.isError && repositoryQuery.data === undefined;
   const refreshFailed = host === 'github' && refreshRepos.isError;
   const statusPending = githubStatus.isPending || gitlabStatus.isPending;
-  const chooseRepository = (repository: SourceControlRepository) => {
-    if (customName !== undefined) {
-      const trimmed = customName.trim();
-      if (!trimmed) {
-        setCustomName(undefined);
-        onNameChange?.(undefined);
-      } else {
-        onNameChange?.(trimmed);
-      }
+  const settleCustomName = () => {
+    if (customName === undefined) return;
+    const trimmed = customName.trim();
+    if (!trimmed) {
+      setCustomName(undefined);
+      onNameChange?.(undefined);
+    } else {
+      onNameChange?.(trimmed);
     }
-    setChosenRepository(repository);
-    onPreviewRepository?.(repository);
+  };
+  const toggleRepository = (repository: SourceControlRepository) => {
+    settleCustomName();
+    const wasSelected = selectedIds.has(repository.id);
+    const next = wasSelected ? selected.filter(candidate => candidate.id !== repository.id) : [...selected, repository];
+    setChosenRepositories(next);
+    onSelectionChange?.(next);
+    onPreviewRepository?.(wasSelected ? next[0] : repository);
   };
   const resetChoice = () => {
     if (customName !== undefined && !customName.trim()) {
       setCustomName(undefined);
       onNameChange?.(undefined);
     }
-    setChosenRepository(undefined);
+    setChosenRepositories([]);
+    onSelectionChange?.([]);
     onPreviewRepository?.(undefined);
     // A refresh failure was about the list it refreshed.
     refreshRepos.reset();
+  };
+  const continueWithSelection = () => {
+    if (selected.length > 0) onContinue(selected);
   };
   const showRepositories = !statusPending && hostReady;
   // With no host ready both rows show; otherwise only the selected host's row, so it can be connected.
@@ -190,7 +209,7 @@ export function VcsFactoryStep({
         showRepositories &&
         host === 'github' && (
           <>
-            <Button variant="ghost" size="sm" onClick={onManageConnection}>
+            <Button variant="ghost" size="sm" onClick={() => onManageConnection(selected)}>
               Manage access
             </Button>
             <Button
@@ -208,13 +227,7 @@ export function VcsFactoryStep({
       }
       primary={
         showRepositories && (
-          <Button
-            variant="primary"
-            disabled={!repositoryForProvider}
-            onClick={() => {
-              if (repositoryForProvider) onSelectRepository(repositoryForProvider);
-            }}
-          >
+          <Button variant="primary" disabled={selected.length === 0} onClick={continueWithSelection}>
             Continue
           </Button>
         )
@@ -258,7 +271,8 @@ export function VcsFactoryStep({
               value={query}
               onValueChange={value => {
                 setQuery(value);
-                resetChoice();
+                // A refresh failure was about the list it refreshed; the selection outlives the search.
+                refreshRepos.reset();
               }}
             />
           }
@@ -280,9 +294,9 @@ export function VcsFactoryStep({
           )}
           {!repositoriesFailed && (
             <div
-              onMouseLeave={() => onPreviewRepository?.(repositoryForProvider)}
+              onMouseLeave={() => onPreviewRepository?.(selected[0])}
               onBlur={event => {
-                if (!event.currentTarget.contains(event.relatedTarget)) onPreviewRepository?.(repositoryForProvider);
+                if (!event.currentTarget.contains(event.relatedTarget)) onPreviewRepository?.(selected[0]);
               }}
             >
               <OnboardingRepositoryRows
@@ -290,15 +304,43 @@ export function VcsFactoryStep({
                 host={host}
                 search={search}
                 pending={repositoryQuery.isPending}
-                selectedRepositoryId={repositoryForProvider?.id}
-                onSelectRepository={chooseRepository}
+                selectedRepositoryIds={selectedIds}
+                onToggleRepository={toggleRepository}
                 onPreviewRepository={onPreviewRepository}
               />
             </div>
           )}
         </OnboardingSearchInset>
       )}
-      {showRepositories && repositoryForProvider && (
+      {showRepositories && (
+        <OnboardingInset aria-label="Selected repositories" role="group" className="px-3 py-2">
+          <Txt as="p" variant="caption" tone="muted" className="m-0">
+            {selected.length === 0
+              ? 'Pick one or more repositories. You can add more later in Settings.'
+              : `${selected.length} ${selected.length === 1 ? 'repository' : 'repositories'} selected. You can add more later in Settings.`}
+          </Txt>
+          {selected.length > 0 && (
+            <ul className="m-0 mt-1 flex list-none flex-col gap-0.5 p-0">
+              {selected.map(repository => (
+                <li key={repository.id} className="flex min-w-0 items-center justify-between gap-2">
+                  <Txt as="span" variant="caption" className="min-w-0 truncate">
+                    {repository.fullName}
+                  </Txt>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={`Remove ${repository.fullName}`}
+                    onClick={() => toggleRepository(repository)}
+                  >
+                    <IconCrossMedium />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </OnboardingInset>
+      )}
+      {showRepositories && suggestedName !== undefined && (
         <OnboardingInset className="flex-row items-center justify-between gap-3 px-3 py-2">
           <Txt as="label" htmlFor={factoryNameId} variant="caption" tone="muted" className="shrink-0">
             Factory name
@@ -307,8 +349,8 @@ export function VcsFactoryStep({
             id={factoryNameId}
             size="sm"
             maxLength={200}
-            value={customName ?? repositoryForProvider.name}
-            placeholder={repositoryForProvider.name}
+            value={customName ?? suggestedName}
+            placeholder={suggestedName}
             onChange={event => {
               const next = event.target.value;
               setCustomName(next);
@@ -318,7 +360,7 @@ export function VcsFactoryStep({
             onKeyDown={event => {
               if (event.key === 'Enter') {
                 event.preventDefault();
-                onSelectRepository(repositoryForProvider);
+                continueWithSelection();
               }
             }}
             className="max-w-60 min-w-0 flex-1"
