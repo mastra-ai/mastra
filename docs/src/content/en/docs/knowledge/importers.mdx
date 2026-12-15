@@ -359,3 +359,56 @@ Keep the review decision on a separate page. The host selects one target. The ca
 ## Next steps
 
 To check what an import wrote, [open Knowledge in Studio](/docs/studio/knowledge). For the methods importers use, see the [`Knowledge` class reference](/reference/knowledge/knowledge-class).
+
+## Install a template
+
+Use a template to create a set of typed pages and callable actions together. Register an importer instance with a `templates` field. This example assumes a strict `records` schema with a `queue` type and a string `title` property.
+
+```typescript
+import { KnowledgeImporter, type KnowledgeTemplate } from '@mastra/core/knowledge'
+import { z } from 'zod'
+
+const parameters = z.strictObject({ title: z.string().min(1) })
+class Support extends KnowledgeImporter({ id: 'support', label: 'Support' }) {
+  templates: Record<string, KnowledgeTemplate> = {
+    queue: {
+      revision: '1',
+      parameters,
+      build(input) {
+        const properties = parameters.parse(input)
+        return { name: properties.title, schema: 'records', type: 'queue', properties }
+      },
+    },
+  }
+  async import() {}
+}
+```
+
+Register `new Support({ id: 'local', target: 'org:acme#support' })` in `importers`. Use an existing parent page and principals from the authenticated host. Keep the original request for retries.
+
+```typescript
+const installation = {
+  instanceId: 'local',
+  definition: 'support/queue',
+  revision: '1',
+  parameters: { title: 'Returns' },
+  principals: ['org:acme'],
+  parentId: parent.id,
+  expectedVersion: parent.version,
+  key: 'returns',
+  requestId: crypto.randomUUID(),
+}
+const installed = await knowledge.installTemplate(installation)
+```
+
+After registering revision `2`, preview the changes. Show the reviewer the proposed page contents, action revisions and permission changes. Save the approved digest and exact permission list together. Never approve a fresh preview automatically.
+
+```typescript
+const upgrade = { installation, revision: '2' }
+const preview = await knowledge.upgradeTemplate(upgrade)
+if ('changes' in preview) {
+  console.log(preview.changes, preview.deferred, preview.permissions, preview.digest)
+}
+```
+
+Pass the saved review to `knowledge.upgradeTemplate(upgrade, savedReview)` only after approval. A local edit blocks the upgrade. Resolve the conflict separately. Restarting the host never applies an upgrade. See the [installation and upgrade reference](/reference/knowledge/knowledge-class#installtemplate).

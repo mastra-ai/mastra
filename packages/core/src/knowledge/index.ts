@@ -4,6 +4,7 @@ import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
 import {
   checkKnowledgeSchemas,
+  KnowledgeConflictError,
   KnowledgeUnsupportedCapabilityError,
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
 } from '../storage/domains/knowledge';
@@ -63,6 +64,9 @@ export type { KnowledgeImporterServiceHost, KnowledgeImporterServiceStartOptions
 
 /** Reads a Knowledge's host writer for {@link createKnowledgeImporterHost}; set in the class's static block. */
 let hostWriterOf: (knowledge: Knowledge) => KnowledgeHostWriter;
+import { checkInstallationAccess, installKnowledgeTemplate } from './installations';
+import type { InstallKnowledgeTemplate, KnowledgeInstallation } from './installations';
+export type { InstallKnowledgeTemplate, KnowledgeInstallation, KnowledgeTemplate } from './installations';
 import { buildKnowledgeInstructions } from './instructions';
 import type { KnowledgeInstructionsOption } from './instructions';
 import { knowledgeListedItemTypes } from './item-types';
@@ -246,6 +250,92 @@ export class Knowledge extends MastraBase {
    */
   async itemSchema(name: string | null): Promise<KnowledgeResolvedItemSchema | null> {
     return this.#schemas.itemSchema(name);
+  }
+
+  async installTemplate(
+    input: InstallKnowledgeTemplate,
+    confirmedProvisioningId?: string,
+  ): Promise<KnowledgeInstallation> {
+    input = structuredClone(input);
+    const result = await installKnowledgeTemplate(
+      {
+        storage: await this.getStorage(),
+        runtime: this.#runtime,
+        actions: this.#actions,
+        schemas: this.#schemas,
+        importers: this.#importers ?? [],
+      },
+      input,
+      confirmedProvisioningId,
+    );
+    await this.#deliverInstallation(input, result);
+    return result;
+  }
+
+  async upgradeTemplate(input: TemplateUpgrade, review?: TemplateReview) {
+    input = structuredClone(input);
+    const result = await upgradeTemplate(
+      {
+        storage: await this.getStorage(),
+        runtime: this.#runtime,
+        actions: this.#actions,
+        schemas: this.#schemas,
+        importers: this.#importers ?? [],
+      },
+      input,
+      review,
+    );
+    if ('receipt' in result) await this.#deliverInstallation(input.installation, result.receipt);
+    return result;
+  }
+
+  async #deliverInstallation(input: InstallKnowledgeTemplate, receipt: KnowledgeInstallation) {
+    await this.#indexInstallation(receipt);
+    const storage = await this.getStorage();
+    await storage.transaction(async tx => {
+      const run = await KnowledgeRun.start(this.#runtime.forTransaction(tx), tx, undefined, {
+        principals: input.principals,
+      });
+      const parent = await tx.getPage({ id: input.parentId, read: run.directRead });
+      if (!parent || parent.deletedAt || !(await run.canReadPage(parent)))
+        throw new KnowledgeConflictError('installation destination');
+      const scope = await run.scopeOf(parent);
+      if ((await run.roleOn(scope)) !== 'owner') throw new KnowledgeConflictError('installation owner');
+      await run.requirePageRole(scope, parent, 'owner');
+      await checkInstallationAccess(run, receipt, parent.scopeId);
+    });
+  }
+
+  async #indexInstallation(receipt: KnowledgeInstallation) {
+    const semantic = this.#semantic;
+    if (!semantic || !receipt.pages.length) return;
+    let expired = false;
+    const refresh = async () => {
+      // On receipt replay, refresh current content rather than restoring old vectors.
+      for (const { id } of receipt.pages) {
+        if (expired) return;
+        try {
+          const page = await (await this.getStorage()).getPage({ id, read: 'all' });
+          if (!expired && page && !page.deletedAt) await semantic.indexPage(page);
+        } catch (error) {
+          this.logger.warn(`Knowledge template indexing failed for ${id}: ${String(error)}`);
+        }
+      }
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>(resolve => {
+      timer = setTimeout(() => {
+        expired = true;
+        resolve();
+      }, 2000);
+    });
+    try {
+      await Promise.race([refresh(), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (expired)
+      this.logger.warn('Knowledge template indexing timed out. Run reembed() to refresh incomplete vectors.');
   }
 
   async bindAction(input: BindKnowledgeAction) {
@@ -883,6 +973,9 @@ export type {
   KnowledgeRole,
 } from './declarations';
 import { KnowledgeSemanticIndex } from './semantic';
+import { upgradeTemplate } from './upgrades';
+import type { TemplateReview, TemplateUpgrade } from './upgrades';
+export type { TemplateReview, TemplateUpgrade } from './upgrades';
 export type { KnowledgeAccessExplanation } from './scope-runtime';
 export type { KnowledgeAccessDenial, KnowledgeAccessGrant, KnowledgeScopeDenial } from './access';
 export { KnowledgeExclusiveScopeError } from './access';
