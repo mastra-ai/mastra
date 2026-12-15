@@ -56,7 +56,7 @@ await slack.configure({
     type: 'string',
     isOptional: true,
     description:
-      'Slack App Configuration access token for programmatic app creation. Optional, because the provider rotates to a fresh token on startup using `refreshToken`.',
+      'Slack App Configuration access token for programmatic app creation. Optional, because the provider rotates to a fresh token using `refreshToken` before each app-management API call.',
   },
   {
     name: 'baseUrl',
