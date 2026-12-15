@@ -61,7 +61,10 @@ const spanTree = (page: Page) => page.locator('[data-trace-column="main"]');
 const drawer = (page: Page) => page.getByRole('dialog', { name: 'Trace details' });
 const widthOf = async (locator: Locator) => Math.round((await locator.boundingBox())?.width ?? 0);
 
-/** The span tree's width at every frame for `durationMs`: long enough for the drawer to finish resizing. */
+/**
+ * The span tree's width at every frame for `durationMs`: long enough for the drawer to finish resizing.
+ * A frame without the span tree records -1, so a tree that unmounts mid-transition fails the width check.
+ */
 const spanTreeWidthsFor = (page: Page, durationMs: number) =>
   page.evaluate(
     duration =>
@@ -70,7 +73,7 @@ const spanTreeWidthsFor = (page: Page, durationMs: number) =>
         const start = performance.now();
         const sample = () => {
           const column = document.querySelector('[data-trace-column="main"]');
-          if (column) widths.push(Math.round(column.getBoundingClientRect().width));
+          widths.push(column ? Math.round(column.getBoundingClientRect().width) : -1);
           if (performance.now() - start < duration) requestAnimationFrame(sample);
           else resolve(widths);
         };
