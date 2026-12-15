@@ -1337,8 +1337,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
              * so it is processed here and published marked processed. A processor that blocks the data
              * publishes a tripwire, as plain's outputWriter does; the step goes on, as plain's does, but
              * publishes no structured result after it (see writtenChunkBlocked).
+             * With `saveTo`, a non-transient data part is saved under that message id as the processors
+             * accepted it, as plain's outputWriter saves it: redacted, or not at all when dropped.
              */
-            const publishWrittenChunk = async (data: { type: string }) => {
+            const publishAndSaveWrittenChunk = async (data: { type: string }, saveTo?: string) => {
               if (!pubsub) return;
               if (effectiveOutputProcessors.length > 0 && registryEntry?.processorStates) {
                 await processAndEmitChunk(data as ChunkType, {
@@ -1350,13 +1352,19 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   // No tracing context, like plain's outputWriter: the hook that wrote the data owns the span.
                   emitChunk: async chunk => {
                     if (chunk.type === 'tripwire') writtenChunkBlocked = true;
+                    if (saveTo) persistProcessorDataChunk(messageList, saveTo, chunk);
                     await emitChunkEvent(pubsub, runId, chunk, true);
                   },
                 });
                 return;
               }
+              // Without their states (entry evicted mid-step) the processors only run on the reader's
+              // copy, so a part they might redact is not saved unprocessed.
+              if (saveTo && effectiveOutputProcessors.length === 0)
+                persistProcessorDataChunk(messageList, saveTo, data);
               await emitChunkEvent(pubsub, runId, data as ChunkType, publishesFinal || undefined);
             };
+            const publishWrittenChunk = (data: { type: string }) => publishAndSaveWrittenChunk(data);
 
             // Match the plain loop: per-step system-message overrides are scoped
             // to one model attempt, while tagged processor-owned buckets remain.
@@ -1365,7 +1373,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             );
 
             if (needsTrailingAssistantGuard(currentModel, stepInputProcessors)) {
-              const inputStepWriter = pubsub ? { custom: publishWrittenChunk } : undefined;
+              // Plain routes these writes through outputWriter under the step's message, so they are saved too.
+              const inputStepWriter = pubsub
+                ? { custom: (data: { type: string }) => publishAndSaveWrittenChunk(data, currentMessageId) }
+                : undefined;
               const runner = new ProcessorRunner({
                 lateSignalSink,
                 inputProcessors: stepInputProcessors,
@@ -1653,7 +1664,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     processorStates: registryEntry?.processorStates,
                   })
                 : undefined;
-            const requestStepWriter = pubsub ? { custom: publishWrittenChunk } : undefined;
+            // Plain routes these writes through outputWriter under the step's message, so they are saved too.
+            const requestStepWriter = pubsub
+              ? { custom: (data: { type: string }) => publishAndSaveWrittenChunk(data, currentMessageId) }
+              : undefined;
             if (requestStepRunner) {
               try {
                 const requestStepResult = await requestStepRunner.runProcessLLMRequest({
@@ -2228,8 +2242,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     writerOptions?: { messageId?: string },
                   ) => {
                     ownership?.throwIfLost();
-                    persistProcessorDataChunk(messageList, writerOptions?.messageId ?? currentMessageId, data);
-                    await publishWrittenChunk(data);
+                    await publishAndSaveWrittenChunk(data, writerOptions?.messageId ?? currentMessageId);
                   },
                 }
               : undefined;
@@ -2361,6 +2374,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                             if (chunk.type === 'step-start') {
                               await publishStepStartChunk(pubsub, runId, chunk, true, inputData.stepIndex ?? 0);
                             } else {
+                              persistProcessorDataChunk(messageList, currentMessageId, chunk);
                               await emitChunkEvent(pubsub, runId, chunk, true);
                             }
                           } catch (error) {
@@ -2673,6 +2687,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           }
                           recordProcessedChunk(chunk);
                           trackOpenReasoning(chunk, openReasoningIds);
+                          // A data part here is one a processor held (from a tool or hook) and released
+                          // with this chunk; it was not saved when written, so save it as released.
+                          persistProcessorDataChunk(messageList, currentMessageId, chunk);
                           try {
                             // Processors may release held text here too, so build from what they emit.
                             const marks = await publishObjectFor(chunk);
@@ -3039,6 +3056,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   }
                   if (r.part == null) continue;
                   trackOpenReasoning(r.part, openReasoningIds);
+                  // A held data part was not saved when written: the processors had not released it yet.
+                  persistProcessorDataChunk(messageList, currentMessageId, r.part);
                   // Released text never passed through processAndEmitChunk, but it is part of the answer.
                   const marks = await publishObjectFor(r.part);
                   await emitChunkEvent(pubsub, runId, r.part, true, marks);
@@ -3505,10 +3524,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 args: tc.args,
               }));
 
-              // Persist non-transient data-* chunks into the workflow-side
-              // messageList (serialized into messageListState and flushed to
-              // memory at finalize) before streaming them, mirroring the main
-              // loop's outputWriter behavior (#19375 parity port).
+              // Non-transient data-* chunks are saved into the workflow-side messageList
+              // (serialized into messageListState and flushed to memory at finalize) in the
+              // form the output processors accept, mirroring the main loop's outputWriter
+              // (#19375 parity port).
               const outputStepWriter = pubsub
                 ? {
                     custom: async (
@@ -3516,8 +3535,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       writerOptions?: { messageId?: string },
                     ) => {
                       ownership?.throwIfLost();
-                      persistProcessorDataChunk(messageList, writerOptions?.messageId ?? currentMessageId, data);
-                      await publishWrittenChunk(data);
+                      await publishAndSaveWrittenChunk(data, writerOptions?.messageId ?? currentMessageId);
                     },
                   }
                 : undefined;
@@ -3589,7 +3607,11 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     );
                     break;
                   }
-                  if (r.part != null) await emitChunkEvent(pubsub, runId, r.part, true);
+                  if (r.part != null) {
+                    // The hook's data was held, so it was not saved when written; save it as released.
+                    persistProcessorDataChunk(messageList, currentMessageId, r.part);
+                    await emitChunkEvent(pubsub, runId, r.part, true);
+                  }
                 }
               }
             }
