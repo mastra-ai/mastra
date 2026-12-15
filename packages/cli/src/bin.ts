@@ -19,8 +19,6 @@ const hasColorConflict =
   ['', '1', 'true', '2', '3'].includes(forceColor) &&
   ((process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== '') ||
     (process.env.NODE_DISABLE_COLORS !== undefined && process.env.NODE_DISABLE_COLORS !== ''));
-// Node emits a color-conflict warning from getColorDepth(), which the full CLI
-// graph reaches but the fast paths do not. Trigger the same warning before them.
 if (hasColorConflict) {
   const { WriteStream } = await import('node:tty');
   WriteStream.prototype.getColorDepth.call({});

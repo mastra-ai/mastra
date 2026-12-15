@@ -203,29 +203,9 @@ async function runGit(args: string[], signal: AbortSignal, cwd?: string) {
   }
 }
 
-function createAbortableGitClient(signal: AbortSignal): DegitGitClient {
+function createAbortableGitClient(signal: AbortSignal, defaultGit: DegitGitClient): DegitGitClient {
   return {
-    async fetchRefs(repo) {
-      signal.throwIfAborted();
-      const repository = repo.transport === 'ssh' ? repo.ssh : repo.url;
-      const { stdout } = await runGit(['ls-remote', repository], signal);
-      const refs: Awaited<ReturnType<DegitGitClient['fetchRefs']>> = [];
-
-      for (const line of stdout.split('\n')) {
-        const [hash, name] = line.split('\t');
-        if (!hash || !name) continue;
-
-        if (name === 'HEAD') {
-          refs.push({ hash, type: 'HEAD' });
-        } else if (name.startsWith('refs/heads/')) {
-          refs.push({ hash, name: name.slice('refs/heads/'.length), type: 'branch' });
-        } else if (name.startsWith('refs/tags/') && !name.endsWith('^{}')) {
-          refs.push({ hash, name: name.slice('refs/tags/'.length), type: 'tag' });
-        }
-      }
-
-      return refs;
-    },
+    fetchRefs: repo => defaultGit.fetchRefs(repo),
     async clone(repo, destination, ref) {
       signal.throwIfAborted();
       const repository = repo.transport === 'ssh' ? repo.ssh : repo.url;
@@ -246,7 +226,10 @@ async function cloneWithDegit(source: string, targetPath: string, signal?: Abort
     if (signal) {
       const fetch = (url: string, destination: string, proxy?: string) =>
         downloadTemplateWithSignal(url, destination, signal, proxy);
-      await degit(source, { fetch, git: createAbortableGitClient(signal) }).clone(targetPath);
+      const clone = degit(source, { fetch });
+      const defaultGit = await clone.getGitClient();
+      clone.git = createAbortableGitClient(signal, defaultGit);
+      await clone.clone(targetPath);
     } else {
       await degit(source).clone(targetPath);
     }

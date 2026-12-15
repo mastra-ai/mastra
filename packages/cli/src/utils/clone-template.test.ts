@@ -67,7 +67,10 @@ beforeEach(() => {
   vol.reset();
   vi.resetAllMocks();
   vi.clearAllMocks();
-  degitState.degit.mockReturnValue({ clone: degitState.clone });
+  degitState.degit.mockReturnValue({
+    clone: degitState.clone,
+    getGitClient: async () => ({ fetchRefs: vi.fn(), clone: vi.fn() }),
+  });
   // Reset modules to ensure mocks are applied
   vi.resetModules();
 });
@@ -179,6 +182,7 @@ describe('clone-template', () => {
     it('cancels a stalled degit download when the clone is aborted', async () => {
       const controller = new AbortController();
       degitState.degit.mockImplementationOnce((_source, options) => ({
+        getGitClient: async () => ({ fetchRefs: vi.fn(), clone: vi.fn() }),
         clone: async (targetPath: string) => {
           const fetch = (options as { fetch: (url: string, destination: string) => Promise<void> }).fetch;
           const download = fetch('https://192.0.2.1/archive.tar.gz', targetPath);
@@ -197,61 +201,46 @@ describe('clone-template', () => {
       await expect(clonePromise).rejects.toMatchObject({ name: 'AbortError' });
       expect(degitState.degit).toHaveBeenCalledWith('mastra-ai/template-test', {
         fetch: expect.any(Function),
-        git: expect.any(Object),
       });
       expect(vol.existsSync('/test-project')).toBe(false);
     });
 
-    it('cancels degit git ref lookups with the clone signal', async () => {
+    it('keeps degit default HTTP git ref lookup instead of shelling out to git', async () => {
       const controller = new AbortController();
       const repository = {
         url: 'https://github.com/mastra-ai/template-test',
         ssh: 'ssh://git@github.com/mastra-ai/template-test',
-        transport: 'https',
-        ref: 'HEAD',
+        transport: 'https' as const,
+        ref: 'main',
       };
-      let markStarted: (() => void) | undefined;
-      const started = new Promise<void>(resolve => {
-        markStarted = resolve;
-      });
-      degitState.degit.mockImplementationOnce((_source, options) => ({
+      const refs = [{ hash: 'abc123', name: 'main', type: 'branch' }];
+      const defaultFetchRefs = vi.fn().mockResolvedValue(refs);
+      const defaultGit = { fetchRefs: defaultFetchRefs, clone: vi.fn() };
+      let gitClient: { fetchRefs: (repo: typeof repository) => Promise<unknown> } | undefined;
+      degitState.degit.mockImplementationOnce(() => ({
+        getGitClient: async () => defaultGit,
+        set git(value: typeof gitClient) {
+          gitClient = value;
+        },
+        get git() {
+          return gitClient;
+        },
         clone: async () => {
-          const git = (options as { git: { fetchRefs: (repo: typeof repository) => Promise<unknown> } }).git;
-          await git.fetchRefs(repository);
+          vol.fromJSON({ '/test-project/package.json': JSON.stringify({ name: 'template' }) });
+          await gitClient?.fetchRefs(repository);
         },
       }));
-      vi.mocked(execa).mockImplementation(((command, args, options) => {
-        markStarted?.();
-        return new Promise((_resolve, reject) => {
-          (options as { cancelSignal?: AbortSignal }).cancelSignal?.addEventListener(
-            'abort',
-            () => {
-              const error = new Error('aborted');
-              error.name = 'AbortError';
-              reject(error);
-            },
-            { once: true },
-          );
-        });
-      }) as never);
 
       const { cloneTemplate } = await import('./clone-template');
-      const clonePromise = cloneTemplate({
+      await cloneTemplate({
         template: mockTemplate,
         projectName: 'test-project',
         signal: controller.signal,
       });
 
-      await started;
-      controller.abort();
-
-      await expect(clonePromise).rejects.toMatchObject({ name: 'AbortError' });
-      expect(execa).toHaveBeenCalledWith('git', ['ls-remote', repository.url], {
-        cancelSignal: controller.signal,
-        forceKillAfterDelay: 500,
-        detached: process.platform !== 'win32',
-      });
-      expect(vol.existsSync('/test-project')).toBe(false);
+      expect(defaultFetchRefs).toHaveBeenCalledWith(repository);
+      expect(gitClient?.fetchRefs).toBeTypeOf('function');
+      expect(execa).not.toHaveBeenCalled();
     });
 
     it('cancels degit git fallback clones with the clone signal', async () => {
@@ -266,12 +255,16 @@ describe('clone-template', () => {
       const started = new Promise<void>(resolve => {
         markStarted = resolve;
       });
-      degitState.degit.mockImplementationOnce((_source, options) => ({
-        clone: async () => {
-          const git = (options as { git: { clone: (repo: typeof repository, dest: string) => Promise<void> } }).git;
-          await git.clone(repository, '/test-project');
-        },
-      }));
+      degitState.degit.mockImplementationOnce(() => {
+        const instance = {
+          git: undefined as { clone: (repo: typeof repository, dest: string) => Promise<void> } | undefined,
+          getGitClient: async () => ({ fetchRefs: vi.fn(), clone: vi.fn() }),
+          clone: async () => {
+            await instance.git?.clone(repository, '/test-project');
+          },
+        };
+        return instance;
+      });
       vi.mocked(execa).mockImplementation(((command, args, options) => {
         markStarted?.();
         return new Promise((_resolve, reject) => {
