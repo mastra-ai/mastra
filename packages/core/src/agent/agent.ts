@@ -9153,7 +9153,7 @@ export class Agent<
     resumeContext,
     _threadStreamPubSub,
     ...options
-  }: InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub }) {
+  }: InnerAgentExecutionOptions<OUTPUT> & { runId: string; _threadStreamPubSub?: PubSub }) {
     const threadStreamPubSub = _threadStreamPubSub ?? this.getPubSub();
     const existingSnapshot = resumeContext?.snapshot;
     const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
@@ -9211,7 +9211,7 @@ export class Agent<
           _threadStreamPubSub,
           ...options,
           requestContext,
-        } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
+        } as unknown as InnerAgentExecutionOptions<OUTPUT> & { runId: string; _threadStreamPubSub?: PubSub });
         return delegated as never;
       }
     }
@@ -9275,16 +9275,7 @@ export class Agent<
       this.logger.warn('No memory is configured but resourceId and threadId were passed in args', { agent: this.name });
     }
 
-    const runId =
-      options.runId ||
-      this.#mastra?.generateId({
-        idType: 'run',
-        source: 'agent',
-        entityId: this.id,
-        threadId: threadFromArgs?.id,
-        resourceId,
-      }) ||
-      globalThis.crypto.randomUUID();
+    const runId = options.runId;
     const keptOutputProcessors = this.#suspendedRunOutputProcessors.get(runId);
     this.#suspendedRunOutputProcessors.delete(runId);
     if (resumeContext && options.outputProcessors === undefined && keptOutputProcessors) {

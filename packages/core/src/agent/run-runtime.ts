@@ -90,7 +90,7 @@ export interface RunHooks {
   ): Promise<T>;
   /** Prepares a regular run and starts its in-process workflow. */
   startPlainWorkflow<OUTPUT>(
-    options: InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub },
+    options: InnerAgentExecutionOptions<OUTPUT> & { runId: string; _threadStreamPubSub?: PubSub },
   ): Promise<PlainWorkflowResult<OUTPUT>>;
   deleteAbortedSuspendedRun(runId: string): Promise<boolean>;
   /** Warns when a durable run's request-context snapshot leaves out a value, if the agent's policy asks for it. */
