@@ -41,6 +41,8 @@ export type {
   PlatformSandboxPage,
   PlatformSandboxExecOptions,
   PlatformSandboxExecResult,
+  PlatformSandboxSshLeaseOptions,
+  PlatformSandboxSshLease,
 } from './provisioning/index';
 export { PlatformGateway } from './gateway/index';
 export type {
