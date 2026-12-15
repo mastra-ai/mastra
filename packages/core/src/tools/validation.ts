@@ -261,10 +261,13 @@ function modelFacingError(params: {
   heading: string;
 }): ModelFacingValidationError {
   const sanitizePath = createIssuePathSanitizer(params.schema, params.io);
-  const issues = params.issues.map(issue => ({
-    path: sanitizePath((issue.path ?? []).map(segment => getPathKey(segment))),
-    message: describeIssueForModel(issue),
-  }));
+  const issues = params.issues.map(issue => {
+    const path = (issue.path ?? []).map(segment => getPathKey(segment));
+    // JSON Schema reports a missing property at its parent object, naming the property separately.
+    const missingProperty: unknown = Reflect.get(issue, 'missingProperty');
+    if (typeof missingProperty === 'string') path.push(missingProperty);
+    return { path: sanitizePath(path), message: describeIssueForModel(issue) };
+  });
   const lines = issues.map(issue => `- ${issue.path.join('.') || 'root'}: ${issue.message}`).join('\n');
   return {
     error: true,

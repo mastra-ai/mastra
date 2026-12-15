@@ -14,6 +14,7 @@ import {
   KNOWLEDGE_SEQUENCE_ITEM_TYPE,
   MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES,
 } from '../storage/domains/knowledge/schemas';
+import { knowledgePageKeySeparatorProblem } from './page-path';
 import { decodeKnowledgeScopeValue, encodeKnowledgeScopeValue } from './scope-address';
 
 /** @experimental */
@@ -676,7 +677,7 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
   const checkTemplates = (owner: string, templates: KnowledgePageTemplate[] | undefined, under: string) => {
     const keys = new Set<string>();
     for (const template of templates ?? []) {
-      const problem = knowledgePageKeyProblem(template.key);
+      const problem = knowledgePageKeyProblem(template.key) ?? knowledgePageKeySeparatorProblem(template.key);
       if (problem) throw new KnowledgeDeclarationError(`${problem} (page template on "${owner}").`);
       if (keys.has(template.key)) {
         throw new KnowledgeDeclarationError(
