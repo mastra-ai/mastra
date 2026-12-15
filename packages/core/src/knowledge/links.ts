@@ -706,12 +706,12 @@ export async function resolveKnowledgeBodyKeyRefs(
     MAX_KNOWLEDGE_PAGE_BODY_LINKS * 2,
   );
   if (!targetRefs.length) return { body: input.body, rewritten: [], unresolved: [] };
-  // A ref counts as resolved only when the writer and the link index (which reads every page) agree on
-  // its page; otherwise the index would store no link, or one the writer can't see. The index's answer
-  // only decides whether to search, so it never reaches the output.
+  // On protected trees a hidden namesake must not redirect a visible name to a nearby key.
+  // Plain trees retain the legacy requirement that the writer and the index agree.
+  const scoped = new BodyLinkResolver(storage, read).resolve(targetRefs, input.scopeId);
   const [resolved, indexed] = await Promise.all([
-    new BodyLinkResolver(storage, read).resolve(targetRefs, input.scopeId),
-    new BodyLinkResolver(storage).resolve(targetRefs, input.scopeId),
+    scoped,
+    read !== 'all' && read.visiblePageIds ? scoped : new BodyLinkResolver(storage).resolve(targetRefs, input.scopeId),
   ]);
   const agreed = (ref: string) => !!resolved.get(ref) && resolved.get(ref) === indexed.get(ref);
   const refOf = (inner: string) => knowledgeLinkRef(inner)!;

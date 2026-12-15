@@ -582,6 +582,7 @@ export async function moveKnowledgePage(
   if (toAddress === input.scope && keys.every((key, i) => parentKeys[i] === key)) {
     throw new Error(`"${ref}" can't move under itself or its own subtree.`);
   }
+  if (input.allowVisibilityChange && !expected) throw new Error('Visibility changes require expected id and version.');
   if (toAddress !== input.scope) await pageRecord(storage, host.schemas, {}, { current: page });
   const destination =
     toAddress === input.scope
@@ -594,7 +595,6 @@ export async function moveKnowledgePage(
     : destination;
   if (!parent) throw new KnowledgeNotFoundError('page', `${toAddress}#${parentKeys.join('/')}`);
   const record = await pageRecord(storage, host.schemas, {}, { current: page, parent });
-  if (input.allowVisibilityChange && !expected) throw new Error('Visibility changes require expected id and version.');
   const destinationRef = parentKeys.length ? `${toAddress}#${parentKeys.join('/')}` : toAddress;
 
   const write = async (store: KnowledgeStorage) => {
