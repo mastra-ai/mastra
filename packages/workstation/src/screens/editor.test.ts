@@ -21,6 +21,7 @@ const keys = {
   ctrlK: '\x0b',
   ctrlR: '\x12',
   ctrlBackslash: '\x1c',
+  ctrlQ: '\x11',
 };
 
 const apps: TestApp[] = [];
@@ -226,6 +227,28 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     refuse = false;
     await press(app, keys.enter, /NVIM v\d/);
     expect(logins).toHaveLength(2);
+  });
+
+  it('asks before quitting over an unsaved Neovim buffer, and quits once it is written', async () => {
+    const { app } = await openWorkstation();
+    await press(app, keys.ctrlE, /NVIM v\d/);
+    await type(app, ':', ...'e draft.txt', keys.enter, 'i', ...'not yet saved', keys.escape);
+    await press(app, '', 'not yet saved');
+    await press(app, '', 'Neovim · sbx-1 · 1 unsaved');
+    await press(
+      app,
+      keys.ctrlQ,
+      'an unsaved Neovim buffer in Local project will be discarded. Press Ctrl+Q again to quit',
+    );
+
+    // Escape withdraws the question and goes back to Neovim, which still has the text.
+    await type(app, keys.escape);
+    await see(app, () => expect(frame(app)).not.toContain('will be discarded'));
+    await type(app, ':', 'w', keys.enter);
+    await press(app, '', '"draft.txt" [New]');
+    await see(app, () => expect(frame(app)).not.toContain('1 unsaved'));
+    app.stdin.write(keys.ctrlQ);
+    await app.done;
   });
 
   it('ends Neovim when the Workstation closes', async () => {

@@ -35,6 +35,9 @@ type EditorState =
 const FOLLOW_ON = 'Follow on';
 const FOLLOW_OFF = 'Follow off';
 
+/** How long the screen must be still before Neovim is asked whether a buffer has unsaved changes. */
+const MODIFIED_CHECK_MS = 250;
+
 const MOUSE_BUTTONS: Record<string, number> = { wheelUp: 64, wheelDown: 65, wheelLeft: 66, wheelRight: 67 };
 
 /**
@@ -53,6 +56,10 @@ export class EditorView extends Screen {
   #nextEdit?: string;
   #following = false;
   readonly #unfollow: () => void;
+  #modifiedTimer?: ReturnType<typeof setTimeout>;
+  #checkingModified = false;
+  /** How many of Neovim's buffers have unsaved changes, as of the last check. */
+  #modified = 0;
 
   constructor(
     env: Env,
@@ -171,11 +178,15 @@ export class EditorView extends Screen {
       session.dispose();
       return;
     }
-    const unsubscribe = session.pane.onChange(() => this.env.invalidate());
+    const unsubscribe = session.pane.onChange(() => {
+      this.env.invalidate();
+      this.#scheduleModifiedCheck(session);
+    });
     this.#state = { kind: 'open', session, unsubscribe };
     void session.pane.exited.then(exit => {
       if (this.#state.kind !== 'open' || this.#state.session !== session) return;
       unsubscribe();
+      this.#markModified(0);
       const failure = session.failure;
       this.#state = {
         kind: 'ended',
@@ -195,6 +206,39 @@ export class EditorView extends Screen {
       this.#pendingDiff = false;
       void this.diff();
     }
+  }
+
+  /**
+   * Neovim's unsaved buffers are unsaved input, so quitting or leaving the project asks first. Neovim is
+   * asked once the screen settles after a change, since its output is what changes when a buffer does.
+   */
+  #scheduleModifiedCheck(session: EditorSession) {
+    clearTimeout(this.#modifiedTimer);
+    this.#modifiedTimer = setTimeout(() => void this.#checkModified(session), MODIFIED_CHECK_MS);
+  }
+
+  async #checkModified(session: EditorSession) {
+    if (this.#checkingModified) return this.#scheduleModifiedCheck(session);
+    this.#checkingModified = true;
+    try {
+      const count = Number(await session.remote("len(getbufinfo({'bufmodified': 1}))"));
+      if (this.#state.kind === 'open' && this.#state.session === session) this.#markModified(count || 0);
+    } catch {
+      // Neovim is gone or busy; the next change asks again, and an ended editor clears the mark.
+    } finally {
+      this.#checkingModified = false;
+    }
+  }
+
+  #markModified(count: number) {
+    if (count !== this.#modified) {
+      this.#modified = count;
+      this.changed();
+    }
+    this.env.dirty.set(
+      'editor',
+      count === 0 ? undefined : count === 1 ? 'an unsaved Neovim buffer' : `${count} unsaved Neovim buffers`,
+    );
   }
 
   /** Opens a diff of what the latest coding run changed, starting Neovim first if needed. */
@@ -236,7 +280,9 @@ export class EditorView extends Screen {
     // which names the repository).
     const follow = this.#follow ? FOLLOW_ON : FOLLOW_OFF;
     const notice = this.#notice ? ` · ${safeText(this.#notice)}` : '';
-    let where = state.kind === 'open' ? ` · Neovim · ${state.session.sandboxId}` : ' · Neovim · coding sandbox';
+    const unsaved = this.#modified ? ` · ${this.#modified} unsaved` : '';
+    let where =
+      state.kind === 'open' ? ` · Neovim · ${state.session.sandboxId}${unsaved}` : ' · Neovim · coding sandbox';
     let room = width - visibleWidth(`${follow}${where}${notice}`);
     if (room < 0 && notice) where = '';
     room = width - visibleWidth(`${follow}${where} · ${notice}`);
@@ -289,6 +335,8 @@ export class EditorView extends Screen {
 
   override dispose(): void {
     this.#unfollow();
+    clearTimeout(this.#modifiedTimer);
+    this.#markModified(0);
     const state = this.#state;
     if (state.kind === 'opening') state.abort.abort();
     if (state.kind === 'open') {
