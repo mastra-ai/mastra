@@ -346,6 +346,40 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
     expect(await output.object).toEqual({ name: 'Jo' });
   });
 
+  it('returns the fallback value of the schema a step set when the answer fails it', async () => {
+    const { output } = await runAnswer('{"name":"Jo"}', {
+      prepareStep: async () => ({
+        structuredOutput: {
+          schema: z.object({ title: z.string() }),
+          errorStrategy: 'fallback',
+          fallbackValue: { title: 'Untitled' },
+        },
+      }),
+    });
+    expect(await output.finishReason).toBe('stop');
+    expect(await output.object).toEqual({ title: 'Untitled' });
+  });
+
+  // With a structuring model the main model answers in prose and the structuring model builds the
+  // object, so the producer must not validate the prose itself when a step sets its own schema.
+  it('builds the object with the structuring model when a step sets its own schema', async () => {
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      model: () => answerModel('Jo wrote Dune'),
+      errorProcessors: [],
+      prompt: 'Extract the name.',
+      stopWhen: stepCountIs(1),
+      structuredOutput: { schema: RUN_SCHEMA, model: answerModel('{"name":"Jo","title":"Dune"}') },
+      prepareStep: async ({ structuredOutput }: { structuredOutput?: object }) => ({
+        structuredOutput: { ...structuredOutput, schema: z.object({ title: z.string() }) },
+      }),
+      fixtures: () => {},
+    });
+    expect(await output.finishReason).toBe('stop');
+    expect(await output.object).toEqual({ name: 'Jo' });
+  });
+
   // A durable step judges the answer its output processors produced, so whether a truncated tool
   // input becomes a call depends on that answer, as on plain (COR-1706).
   const savedAssistantParts = async (memory: MockMemory, threadId: string) => {

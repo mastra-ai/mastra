@@ -2272,6 +2272,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             const objectAccumulator =
               pubsub &&
               structuredOutputConfig &&
+              !structuredOutputConfig.structuringModelConfig &&
+              !structuredOutputConfig.hasStructuringModel &&
               structuredOutput?.schema &&
               !stepStructuredOutput?.model &&
               !lacksCallOutputProcessors &&
