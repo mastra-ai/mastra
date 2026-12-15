@@ -2496,6 +2496,11 @@
       "permanent": true
     },
     {
+      "source": "/docs/mastra-platform/knowledge",
+      "destination": "/docs/mastra-platform/knowledge/overview",
+      "permanent": true
+    },
+    {
       "source": "/docs/mastra-platform/environments",
       "destination": "/docs/mastra-platform/deploy/environments",
       "permanent": true

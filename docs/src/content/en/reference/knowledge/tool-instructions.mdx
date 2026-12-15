@@ -14,24 +14,24 @@ When Knowledge attaches tools to an agent, it also adds a short instruction bloc
   - When write tools are on, edit a pinned page directly from its body and shown version unless the body was cut off. Read a cut-off page first, because a write replaces the whole body.
   - Search with `knowledge_search` before answering from Knowledge, and read a page with `knowledge_read` before relying on it.
   - List a scope or section with `knowledge_list` to see how it's organized, and read pages by the refs it returns.
-  - Read a page whole first. A long page comes back as its headings with line numbers and the first lines under each; then read the section it needs.
+  - Read a page whole first. A long page comes back as its headings with line numbers and the first lines under each. Then read the section it needs.
   - Follow `more` only when what it left out is needed, and answer as soon as enough is known.
   - Cite the page or note it used, say plainly when nothing is found, and show both notes with their dates when they disagree.
 - **Write** tells the agent to:
   - Add one durable fact per note with `knowledge_note`, on the page it's about.
   - Add notes to an existing page before creating a new one.
-  - Nest a new page by passing a path in `name`; its parents are reused or created.
+  - Nest a new page by passing a path in `name`. Its parents are reused or created.
   - Link pages with the `ref` from a Knowledge result or pinned page, never an invented scope address or a bare path.
   - Put long-form text, such as runbooks, in a page body with `knowledge_page`. A body write replaces the whole body.
   - When a read returns part of a body, edit using the returned range and version. Never write a partial body back without its range.
-  - Write page bodies in Markdown; notes may use inline Markdown.
+  - Write page bodies in Markdown. Notes may use inline Markdown.
   - Record a change as a new dated note rather than rewriting an old one, and remove only notes that are wrong.
 - **Pins** tells the agent to:
   - Maintain pinned pages with `knowledge_pin`.
-  - Pin only standing instructions, durable preferences, and hard constraints that apply without being asked for, and only knowledge that is both costly to rediscover and unlikely to be searched for.
+  - Pin only standing instructions, durable preferences, and hard constraints that apply without being asked for, and only knowledge that's both costly to rediscover and unlikely to be searched for.
   - Keep pinned pages short, and unpin a page once it stops being unconditionally true.
 
-The text depends only on which tools are on and on your override; the **Read** text also includes the pinned-page edit guidance when write tools are on. It never depends on the run's scopes, pinned pages or search results, so it doesn't break prompt caching.
+The text depends only on which tools are on and on your override. The **Read** text also includes the pinned-page edit guidance when write tools are on. It never depends on the run's scopes, pinned pages or search results, so it doesn't break prompt caching.
 
 :::alpha
 
