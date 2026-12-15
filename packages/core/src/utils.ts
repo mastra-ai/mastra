@@ -292,6 +292,11 @@ export interface ToolOptions extends Partial<ObservabilityContext> {
   agentId?: string;
   model?: MastraLanguageModel | MastraLegacyLanguageModel;
   /**
+   * Set to `false` to send the tool's input schema as written, without provider schema compat
+   * rewrites. Set from the agent's `toolSchemaCompat` option.
+   */
+  toolSchemaCompat?: boolean;
+  /**
    * Optional async writer used to stream tool output chunks back to the caller. Tools should treat this as fire-and-forget I/O.
    */
   outputWriter?: OutputWriter;
