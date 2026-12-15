@@ -995,9 +995,8 @@ export class ProcessorRunner {
             processableMessages = getProcessableResponseMessages(processResult);
           }
         } else if (processResult) {
-          const deletedIds = idsBeforeProcessing.filter(
-            (i: string) => !processResult.some((m: MastraDBMessage) => m.id === i),
-          );
+          const returnedIds = new Set(processResult.map((m: MastraDBMessage) => m.id));
+          const deletedIds = idsBeforeProcessing.filter((i: string) => !returnedIds.has(i));
           if (deletedIds.length) {
             messageList.removeByIds(deletedIds);
           }
@@ -1780,7 +1779,8 @@ export class ProcessorRunner {
           // Handle regular messages
           const regularMessages = result.messages;
           if (regularMessages) {
-            const deletedIds = inputIds.filter(i => !regularMessages.some(m => m.id === i));
+            const returnedIds = new Set(regularMessages.map(m => m.id));
+            const deletedIds = inputIds.filter(i => !returnedIds.has(i));
             if (deletedIds.length) {
               messageList.removeByIds(deletedIds);
             }
@@ -1814,7 +1814,8 @@ export class ProcessorRunner {
 
           if (result) {
             // Clear and re-add since processor worked with array. clear all messages, the new result array is all messages in the list (new input but also any messages added by other processors, memory for ex)
-            const deletedIds = inputIds.filter(i => !result.some(m => m.id === i));
+            const returnedIds = new Set(result.map(m => m.id));
+            const deletedIds = inputIds.filter(i => !returnedIds.has(i));
             if (deletedIds.length) {
               messageList.removeByIds(deletedIds);
             }
@@ -2720,9 +2721,8 @@ export class ProcessorRunner {
           // Processor returned the same messageList - mutations have been applied
         } else if (result) {
           // Processor returned an array - apply changes to messageList
-          const deletedIds = idsBeforeProcessing.filter(
-            (i: string) => !result.some((m: MastraDBMessage) => m.id === i),
-          );
+          const returnedIds = new Set(result.map((m: MastraDBMessage) => m.id));
+          const deletedIds = idsBeforeProcessing.filter((i: string) => !returnedIds.has(i));
           if (deletedIds.length) {
             messageList.removeByIds(deletedIds);
           }
@@ -3172,7 +3172,8 @@ export class ProcessorRunner {
     check: ReturnType<MessageList['makeMessageSourceChecker']>,
     defaultSource: 'input' | 'response' = 'input',
   ) {
-    const deletedIds = idsBeforeProcessing.filter(i => !messages.some(m => m.id === i));
+    const returnedIds = new Set(messages.map(m => m.id));
+    const deletedIds = idsBeforeProcessing.filter(i => !returnedIds.has(i));
     if (deletedIds.length) {
       messageList.removeByIds(deletedIds);
     }
