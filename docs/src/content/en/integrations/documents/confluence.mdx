@@ -40,7 +40,7 @@ export const confluenceAgent = new Agent({
   name: 'Confluence agent',
   instructions:
     'You help people search content and manage pages, blog posts, comments, page properties, and attachments, and read spaces in Confluence.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['confluence'] }),
 })
 ```

@@ -40,7 +40,7 @@ export const zendeskAgent = new Agent({
   name: 'Zendesk agent',
   instructions:
     'You help people manage tickets, users, organizations, and help center content, and read groups, macros, views, and ticket settings in Zendesk.',
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+  model: '__ROUTER_OPENAI_MODEL_LUNA__',
   tools: tools({ providers: ['zendesk'] }),
 })
 ```
