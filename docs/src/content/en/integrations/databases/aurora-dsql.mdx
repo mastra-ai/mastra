@@ -508,13 +508,15 @@ Aurora DSQL doesn't allow `ASC`/`DESC` in `CREATE INDEX ASYNC`. If you include t
   {
     name: 'opclass',
     type: 'string',
-    description: 'Operator class appended to each indexed column.',
+    description:
+      "Operator class appended to each indexed column. Aurora DSQL doesn't accept operator classes, so index creation fails when this is set.",
     isOptional: true,
   },
   {
     name: 'storage',
     type: 'Record<string, any>',
-    description: 'Storage parameters added to the index as a `WITH (...)` clause.',
+    description:
+      "Storage parameters added to the index as a `WITH (...)` clause. Aurora DSQL doesn't accept `WITH` on indexes, so index creation fails when this is set.",
     isOptional: true,
   },
   {

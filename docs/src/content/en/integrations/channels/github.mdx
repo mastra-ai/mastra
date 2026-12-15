@@ -100,7 +100,7 @@ await githubSignals.subscribeThreadToPR({
 
 The provider syncs the PR immediately, stores the subscription, and starts polling every five minutes. Set `pollIntervalMs` in the `GithubSignals` constructor to change the interval. If the process restarts, call `startPollingForThread()` for each persisted thread subscription to resume polling.
 
-A thread can follow several PRs. Subscribing it to another PR adds a subscription and keeps the existing ones.
+A thread can follow several PRs. Subscribing it to another PR adds a subscription and keeps the existing ones. A PR already known to be closed or merged isn't stored when you subscribe to it. See [Subscription modes](#subscription-modes).
 
 ### Verify the subscription
 

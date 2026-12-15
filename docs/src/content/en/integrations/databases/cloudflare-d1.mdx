@@ -214,13 +214,12 @@ The script prints `Storage works`, and the database now has Mastra's tables. In 
 
 ### Schema management
 
-The storage implementation handles schema creation and updates automatically. It creates the following tables:
+The storage implementation handles schema creation and updates automatically. It creates the following tables, with any configured `tablePrefix` added before each name:
 
-- `threads`: Stores conversation threads
-- `messages`: Stores individual messages
-- `resources`: Stores resource-scoped working memory
-- `metadata`: Stores additional metadata for threads and messages
-- `background_tasks`: Stores background task state
+- `mastra_threads`: Stores conversation threads
+- `mastra_messages`: Stores individual messages
+- `mastra_resources`: Stores resource-scoped working memory
+- `mastra_background_tasks`: Stores background task state
 
 ### Initialization
 

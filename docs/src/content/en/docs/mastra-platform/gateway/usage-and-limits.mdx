@@ -30,7 +30,7 @@ const gateway = new MastraGateway({ apiKey: process.env.MASTRA_GATEWAY_API_KEY }
 const credits = await gateway.fetchCredits()
 
 if (credits?.outOfCredits) {
-  console.log(`Add credits at ${credits.topUpUrl}`)
+  console.log(credits.topUpUrl ? `Add credits at ${credits.topUpUrl}` : 'Out of credits')
 }
 ```
 
@@ -41,9 +41,9 @@ The result has these fields:
 - `byok`: `true` when some of the key's requests run on the organization's own provider keys.
 - `topUpUrl`: The page where the organization adds credits, when Gateway returns one.
 
-`fetchCredits()` returns `undefined` without an organization (v2) key, or when Gateway doesn't answer within 5 seconds.
+`fetchCredits()` returns `undefined` without an organization (v2) key, or when the request fails: Gateway doesn't answer within 5 seconds, returns an error status or an invalid body, or can't be reached.
 
-Studio reads the same credits. When the gateway is out of credits, the model picker shows **No credits left** on the Mastra Gateway, and a run that fails for lack of credits shows an **Add credits** action.
+Studio reads the same credits. When the gateway is out of credits, the model picker shows **No credits left** on the Mastra Gateway, and a run that fails for lack of credits shows an **Add credits** action. Viewers who can't buy credits see whom to ask instead, and Studio shows no action when there's no page to add credits on.
 
 ## Spend caps
 
