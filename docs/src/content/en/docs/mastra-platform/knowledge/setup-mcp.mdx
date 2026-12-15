@@ -90,7 +90,7 @@ The agent writes what you decided and why to the reserved `knowledge:setup` scop
 
 Every applied config is a new version, recorded with who applied it. Only organization admins can change scopes and access rules. Members can add and change importers and curators.
 
-## Keep customers apart
+## Keep customers separate
 
 To give each customer their own pages that no other customer's agent can read, ask the agent for one scope per customer. It marks those scopes exclusive, so a run that reaches two customers' scopes at once is refused. It then checks that one customer's agent can't read another's pages.
 
@@ -105,11 +105,9 @@ The setup MCP isn't only for setup. Ask the agent to:
 - Add importers that write to a team or customer scope, run them, change their schedules, and check their status.
 - Add curators, run them with a one-off note to try out their instructions, read their runs, and revert a run.
 
+To change where an importer writes, the agent removes it and adds a new one. The new importer imports everything again, the old pages stay where they are, and removing the importer deletes its run history. See [Change or remove an importer](/docs/mastra-platform/knowledge/importers#change-or-remove-an-importer).
+
 What it can change follows your organization role. A viewer's agent can only read.
-
-## Change where an importer writes
-
-An importer always writes to the place it was set up with. To move it, the agent removes the importer and adds a new one. The new importer imports everything again, and the pages the old one wrote stay where they are. Removing an importer also deletes its run history.
 
 ## Related
 

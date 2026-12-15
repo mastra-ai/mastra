@@ -272,7 +272,7 @@ scopes: {
 
 A run holding `org:acme` edits `team:acme:eng`. A run holding `org:acme` and `audience:acme:public` can't see it: its pages, notes, search hits, links, counts and pins are gone, and a write into it fails as if the scope didn't exist. Scopes declared under it with `children` keep the parent's `none` rules.
 
-### Refuse a run that holds two of a kind with `exclusive`
+### Refuse overlapping scopes with `exclusive`
 
 `exclusive` puts every scope of a type in one group. A run that reaches more than one of them is refused before it reads anything:
 

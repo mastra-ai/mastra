@@ -85,7 +85,7 @@ export const docsAgent = new Agent({
 
 The options override the instance's settings for this agent. Here, `{ write: false, pinnedContext: false }` gives the agent only the read tools. Without `pinnedContext: false`, it would also get `knowledge_pin` when the instance has pinned context on. Access checks work the same either way.
 
-## Read pages
+## Read tools
 
 With the read tools, an agent can:
 
@@ -108,7 +108,7 @@ const knowledge = new Knowledge({
 })
 ```
 
-## Write pages
+## Write tools
 
 With the write tools, an agent can:
 

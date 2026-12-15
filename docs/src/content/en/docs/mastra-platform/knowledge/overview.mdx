@@ -39,7 +39,7 @@ The project's **Knowledge** page shows every scope as a tree and as a graph. Ope
 
 Select **Configure** to see the scopes, who can access each one, and the importers. Scopes change through the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp), which previews each change before applying it.
 
-## Scopes on Mastra platform
+## Scopes
 
 Every instance starts with one scope for your organization, `org:<orgId>`. A run that holds `org:<orgId>` reads its pages, and a run that also holds `org:<orgId>:edit` edits them. Add more scopes, such as one per team, customer, or repository, with the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp). [Scopes and access](/docs/knowledge/scopes-and-access) explains how scopes and roles work.
 
@@ -74,23 +74,11 @@ When an instance reaches its content limit, new pages, notes, and items are refu
 
 ## Hosted or self-hosted
 
-Both run the same Knowledge: pages, notes, sequences, scopes, roles, and the same agent tools. The difference is what you build and run yourself.
+Both run the same Knowledge, with the same pages, notes, sequences, scopes, roles, and agent tools. Choose hosted to avoid running storage, imports, curation, and team access yourself. Choose [open source Knowledge](/docs/knowledge/overview) when your data must stay on your infrastructure, you need another storage backend, or you want search by meaning.
 
 | | Mastra platform | Open source |
 | - | - | - |
-| Storage | A managed Postgres database per project | A storage adapter you configure and host |
-| Importers | 12 built-in importers with schedules and run logs, plus your own | Importers you write and run |
-| Curators | Agents that write curated pages from what changed | Not included |
-| Setup | A setup MCP that plans and applies your config with a coding agent | Scope declarations in code |
-| Config changes | Previewed, versioned, and recorded with who made them. Only admins change scopes | Changed in code and redeployed |
-| Browsing | Studio for everyone in your organization, with their organization role | Studio for local development |
-| Search | Keyword search | Keyword search, plus [search by meaning](/docs/knowledge/search#add-search-by-meaning) |
-
-Use hosted Knowledge when you want imports, curation, and team access without building them. Use [open source Knowledge](/docs/knowledge/overview) when your data must stay on your own infrastructure, you need a different storage backend, or you run fully local.
-
-## Related
-
-- [Knowledge overview](/docs/knowledge/overview)
-- [Scopes and access](/docs/knowledge/scopes-and-access)
-- [Agents and tools](/docs/knowledge/agents-and-tools)
-- [Connect](/docs/mastra-platform/connect)
+| Storage | Managed Postgres per project | Storage adapter you host |
+| Imports and curation | Built-in and custom importers, plus curators | Importers you write; no curators |
+| Setup and access | Setup MCP, previewed config changes, and Studio roles | Declarations in code and local Studio |
+| Search | Keyword search | Keyword and [search by meaning](/docs/knowledge/search#add-search-by-meaning) |
