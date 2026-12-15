@@ -36,6 +36,32 @@ export interface KnowledgeActionContext {
 
 type Refusal = 'not_found' | 'unavailable' | 'invalid_input' | 'invalid_output' | 'conflict' | 'cancelled';
 
+// Only the submitted page's own body projection and version may change. Keep
+// comparing nested inputs (notes, children, etc.) and require a fresh scoped read.
+function comparableInput(value: unknown, target: KnowledgePage | undefined, version: number | undefined) {
+  if (!target || !value || typeof value !== 'object' || !('page' in value)) return value;
+  const page = value.page;
+  if (
+    !page ||
+    typeof page !== 'object' ||
+    !('id' in page) ||
+    page.id !== target.id ||
+    !('version' in page) ||
+    page.version !== version
+  )
+    return value;
+  const metadata = Object.fromEntries(
+    Object.entries(page).filter(
+      ([key]) => !['version', 'body', 'lines', 'range', 'lineCount', 'outline'].includes(key),
+    ),
+  );
+  const more =
+    'more' in value && Array.isArray(value.more)
+      ? value.more.filter(message => typeof message !== 'string' || !message.startsWith('body:'))
+      : [];
+  return { ...value, page: metadata, more };
+}
+
 export async function dispatchKnowledgeAction(
   registry: KnowledgeActions,
   input: KnowledgeCallInput,
@@ -138,11 +164,18 @@ export async function dispatchKnowledgeAction(
       nested?.check();
       const result = await toStandardSchema(action.outputSchema)['~standard'].validate(output);
       if (result.issues || isJsonValue(result.value, 32) !== true) return refuse('invalid_output');
-      const inputsCurrent = async () => {
+      const inputsCurrent = async (updated?: KnowledgePage) => {
         for (const { ref, value } of inputs) {
           signal.throwIfAborted();
           try {
-            if (!isDeepStrictEqual(value, await read(ref))) return false;
+            const fresh = await read(ref);
+            if (
+              !isDeepStrictEqual(
+                comparableInput(value, updated, updated && updated.version - 1),
+                comparableInput(fresh, updated, updated?.version),
+              )
+            )
+              return false;
           } catch (error) {
             if (error instanceof KnowledgeNotFoundError) return false;
             throw error;
@@ -155,8 +188,9 @@ export async function dispatchKnowledgeAction(
       if (scoped) {
         signal.throwIfAborted();
         committing = true;
+        let updated: KnowledgePage | undefined;
         try {
-          const updated = await scoped.commit(start, nested);
+          updated = await scoped.commit(start, nested);
           if (updated) await project(updated);
           if (signal.aborted) return pending();
         } catch (error) {
@@ -165,7 +199,7 @@ export async function dispatchKnowledgeAction(
           throw error;
         }
         // Indexing can outlive access to inputs even when the binding is still callable.
-        if (!(await Promise.race([inputsCurrent(), cancelled]))) return pending();
+        if (!(await Promise.race([inputsCurrent(updated), cancelled]))) return pending();
         if (!(await Promise.race([current(), cancelled])) || signal.aborted) return pending();
       }
       return { status: 'success' as const, invocationId, result: result.value };

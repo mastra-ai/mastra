@@ -10,6 +10,8 @@ async function setup(
   repeat = false,
   downgrade = false,
   readReview = false,
+  readTarget = false,
+  longBody = false,
 ) {
   const scope = 'org:test';
   let captured: KnowledgeActionContext['submission'];
@@ -38,7 +40,10 @@ async function setup(
           if (readReview) await knowledge.read(review.id);
           captured = submission;
           const { target, version } = z.object({ target: z.string(), version: z.number() }).parse(args);
-          submission?.stage(target, version, 'submitted refund');
+          if (readTarget) {
+            const snapshot = z.object({ page: z.object({ version: z.number() }) }).parse(await knowledge.read(target));
+            submission?.stage(target, snapshot.page.version, 'submitted refund');
+          } else submission?.stage(target, version, 'submitted refund');
           await afterStage?.(invocationId);
           return 'private reply';
         },
@@ -77,7 +82,14 @@ async function setup(
       },
     });
   const create = async (path: string) =>
-    (await kb.upsertPage({ scope, path, name: path, body: path === 'submission' ? 'vacation' : 'original' })).page;
+    (
+      await kb.upsertPage({
+        scope,
+        path,
+        name: path,
+        body: path === 'submission' ? (longBody ? 'vacation\n'.repeat(4000) : 'vacation') : 'original',
+      })
+    ).page;
   const source = await create('source'),
     target = await create('submission'),
     review = await create('review');
@@ -352,4 +364,29 @@ it('withholds results when a separate input disappears during committed indexing
   expect(removed).toHaveBeenCalled();
   expect(await f.read(f.target.id)).toMatchObject({ version: 2 });
   expect(reply).toEqual({ status: 'pending', invocationId: expect.any(String) });
+});
+
+it.each([
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+])('rechecks the submitted target after indexing (later edit: %s, long body: %s)', async (later, longBody) => {
+  const f = await setup(undefined, false, false, false, true, longBody);
+  f.fixture();
+  await f.bind();
+  if (later)
+    vi.spyOn(f.vector, 'upsert').mockImplementationOnce(async () => {
+      await f.store.updatePage({
+        id: f.target.id,
+        expectedVersion: 2,
+        body: 'later',
+        provenance: { author: 'agent:b' },
+      });
+      return [];
+    });
+  const reply = await f.call();
+  expect(await f.read(f.target.id)).toMatchObject({ version: later ? 3 : 2 });
+  if (later) expect(reply).toEqual({ status: 'pending', invocationId: expect.any(String) });
+  else expect(reply).toMatchObject({ status: 'success', result: 'private reply' });
 });
