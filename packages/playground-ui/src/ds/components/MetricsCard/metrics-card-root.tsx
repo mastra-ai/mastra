@@ -8,7 +8,9 @@ import { cn } from '@/lib/utils';
  * legend's room but hides the legend.
  */
 const metricsCardRootStyles = [
-  'group/metrics-card grid flex-1 grid-cols-1 grid-rows-[auto_1fr] gap-4 px-4 py-3',
+  'group/metrics-card relative grid flex-1 grid-cols-1 grid-rows-[auto_1fr] gap-4 px-4 py-3',
+  // An empty chart's message centers on the whole card, not on the plot under its title, and spans its content.
+  '[&_[data-slot=chart-empty-message]]:inset-x-4',
   '[&:has([data-slot=chart-skeleton])_[data-slot=chart-legend]]:invisible',
   '[&:has([data-chart-empty])_[data-slot=chart-legend]]:invisible',
 ] as const;
@@ -44,7 +46,6 @@ export function MetricsCardRoot({
 }) {
   return (
     <Card
-      data-slot="metrics-card"
       className={cn(...metricsCardRootStyles, !fill && metricsCardMinSize, className)}
       aria-busy={stale || undefined}
       data-stale={stale || undefined}

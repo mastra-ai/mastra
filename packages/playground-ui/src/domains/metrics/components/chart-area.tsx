@@ -1,4 +1,3 @@
-import { useLayoutEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { Txt } from '@/ds/components/Txt';
 import { CHART_MARGIN, ChartHideYAxis, X_AXIS_HEIGHT } from '@/ds/primitives/chart-layout';
@@ -18,14 +17,15 @@ export type ChartAreaProps = {
 /**
  * A card's chart or list, filling the card body. Every empty chart looks the same: the chart keeps
  * its footprint but is hidden (its dates stay), under three rulers and one message; the card's
- * title already says what's missing.
+ * title already says what's missing. The chart and the rulers share one grid cell.
  */
 export function ChartArea({ isEmpty = false, emptyMessage = 'No data in this range', children }: ChartAreaProps) {
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col" data-chart-empty={isEmpty || undefined}>
-      <div
-        className={cn('flex min-h-0 flex-1 flex-col', isEmpty && 'invisible [&_.recharts-xAxis-tick-labels]:visible')}
-      >
+    <div
+      className="grid min-h-0 flex-1 grid-cols-1 grid-rows-1 *:col-start-1 *:row-start-1"
+      data-chart-empty={isEmpty || undefined}
+    >
+      <div className={cn('flex min-h-0 flex-col', isEmpty && 'invisible [&_.recharts-xAxis-tick-labels]:visible')}>
         {/* Without the y-axis, the first and last dates sit at the card's edges. */}
         <ChartHideYAxis.Provider value={isEmpty}>{children}</ChartHideYAxis.Provider>
       </div>
@@ -48,44 +48,24 @@ function Ruler({ className }: { className?: string }) {
 }
 
 /**
- * Full-width rulers at the plot's top and bottom, and one through the message at the card's middle: the
- * plot starts under the card's title and toolbar, so its own middle sits below the card's.
+ * Full-width rulers at the plot's top and bottom, and the message on a third. The message is centered on
+ * the nearest positioned box: in a `MetricsCard`, the card itself, so it sits at the card's middle rather than the
+ * plot's, which starts under the card's title.
  */
 function ChartEmpty({ message }: { message: string }) {
-  const rowRef = useRef<HTMLDivElement>(null);
-
-  useLayoutEffect(() => {
-    const row = rowRef.current;
-    const box = row?.parentElement;
-    const card = row?.closest('[data-slot=metrics-card]');
-    if (!row || !box || !card || typeof ResizeObserver === 'undefined') return;
-    const center = () => {
-      const cardRect = card.getBoundingClientRect();
-      const boxRect = box.getBoundingClientRect();
-      const plotTop = boxRect.top + CHART_MARGIN.top;
-      const plotBottom = boxRect.bottom - X_AXIS_HEIGHT;
-      // Clear of the top and bottom rulers in a plot too short to reach the card's middle.
-      const half = row.offsetHeight / 2;
-      const middle = Math.min(Math.max(cardRect.top + cardRect.height / 2, plotTop + half), plotBottom - half);
-      row.style.translate = `0 ${middle - (plotTop + plotBottom) / 2}px`;
-    };
-    const observer = new ResizeObserver(center);
-    observer.observe(card);
-    observer.observe(box);
-    observer.observe(row);
-    return () => observer.disconnect();
-  }, []);
-
   return (
     <div
-      className="absolute inset-0 flex flex-col justify-between"
+      className="flex flex-col justify-between"
       style={{
         paddingTop: CHART_MARGIN.top,
         paddingBottom: X_AXIS_HEIGHT,
       }}
     >
       <Ruler />
-      <div ref={rowRef} className="flex items-center gap-3">
+      <div
+        data-slot="chart-empty-message"
+        className="absolute inset-x-0 top-1/2 flex -translate-y-1/2 items-center gap-3"
+      >
         <Ruler className="flex-1" />
         <Txt as="span" variant="body-sm" tone="muted" align="center" wrap="balance" className="max-w-[70%]">
           {message}

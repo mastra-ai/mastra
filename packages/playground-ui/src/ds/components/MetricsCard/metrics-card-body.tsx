@@ -9,7 +9,5 @@ import { cn } from '@/lib/utils';
  * toolbar can sit straight in `MetricsCard.Content`.
  */
 export function MetricsCardBody({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div className={cn('relative flex min-h-0 min-w-0 flex-col', metricsCardStaleStyles, className)}>{children}</div>
-  );
+  return <div className={cn('flex min-h-0 min-w-0 flex-col', metricsCardStaleStyles, className)}>{children}</div>;
 }
