@@ -105,6 +105,20 @@ export const FACTORY_API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "GET /web/config/default-model": {
+    "contractKey": "defaultModelGet",
+    "method": "GET",
+    "path": "/web/config/default-model",
+    "description": "Get your own default model and model packs, which your new sessions start on",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "GET /web/factory/projects": {
     "contractKey": "projectList",
     "method": "GET",
@@ -641,6 +655,21 @@ export const FACTORY_API_ROUTE_METADATA = {
     "responseShape": {
       "kind": "object-property",
       "listProperty": "skills"
+    }
+  },
+  "GET /web/factory/tools": {
+    "contractKey": "toolCatalog",
+    "method": "GET",
+    "path": "/web/factory/tools",
+    "description": "List every tool Factory sessions get, with the ids board phases use to grant them, and why any are missing",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "tools"
     }
   },
   "PATCH /web/factory/projects/:id": {
@@ -1214,6 +1243,39 @@ export const FACTORY_API_ROUTE_METADATA = {
       "kind": "record"
     }
   },
+  "PUT /web/config/default-model": {
+    "contractKey": "defaultModelUpdate",
+    "method": "PUT",
+    "path": "/web/config/default-model",
+    "description": "Set the model your own new sessions start on",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [
+      "modelId"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "PUT /web/config/model-packs": {
+    "contractKey": "modelPacksUpdate",
+    "method": "PUT",
+    "path": "/web/config/model-packs",
+    "description": "Replace your own model packs and pick which one your new sessions start on",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [
+      "defaultModelPackId",
+      "modelPacks"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "PUT /web/factory/projects/:id/intake-order": {
     "contractKey": "intakeOrderUpdate",
     "method": "PUT",
@@ -1490,6 +1552,120 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       "required": [
         "ok"
       ]
+    }
+  },
+  "GET /web/config/default-model": {
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thinkingLevel": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelPacks": {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          }
+        },
+        "defaultModelPackId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "modelId",
+        "thinkingLevel",
+        "modelPacks",
+        "defaultModelPackId"
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema1"
+            },
+            "name": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "models": {
+              "$ref": "#/$defs/__schema3"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "models"
+          ]
+        },
+        "__schema1": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "__schema2": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "__schema3": {
+          "minItems": 1,
+          "maxItems": 4,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema4"
+          }
+        },
+        "__schema4": {
+          "type": "object",
+          "properties": {
+            "modelId": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[^\\s/]+\\/\\S(?:.*\\S)?$"
+            },
+            "thinkingLevel": {
+              "type": "string",
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          "required": [
+            "modelId",
+            "thinkingLevel"
+          ]
+        }
+      }
     }
   },
   "GET /web/factory/projects": {
@@ -4808,32 +4984,36 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "items": {
             "type": "object",
             "properties": {
-              "decisionId": {
+              "id": {
                 "$ref": "#/$defs/__schema0"
               },
-              "state": {
+              "decisionId": {
                 "$ref": "#/$defs/__schema1"
               },
-              "type": {
+              "state": {
                 "$ref": "#/$defs/__schema2"
               },
-              "lane": {
+              "type": {
                 "$ref": "#/$defs/__schema3"
               },
-              "role": {
+              "lane": {
                 "$ref": "#/$defs/__schema4"
               },
-              "skillName": {
+              "role": {
                 "$ref": "#/$defs/__schema5"
               },
-              "queuedSince": {
+              "skillName": {
                 "$ref": "#/$defs/__schema6"
               },
-              "workItem": {
+              "queuedSince": {
                 "$ref": "#/$defs/__schema7"
+              },
+              "workItem": {
+                "$ref": "#/$defs/__schema8"
               }
             },
             "required": [
+              "id",
               "decisionId",
               "state",
               "type",
@@ -4874,29 +5054,32 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "items": {
             "type": "object",
             "properties": {
-              "decisionId": {
+              "id": {
                 "$ref": "#/$defs/__schema0"
               },
-              "state": {
+              "decisionId": {
                 "$ref": "#/$defs/__schema1"
               },
-              "type": {
+              "state": {
                 "$ref": "#/$defs/__schema2"
               },
-              "lane": {
+              "type": {
                 "$ref": "#/$defs/__schema3"
               },
-              "role": {
+              "lane": {
                 "$ref": "#/$defs/__schema4"
               },
-              "skillName": {
+              "role": {
                 "$ref": "#/$defs/__schema5"
               },
-              "queuedSince": {
+              "skillName": {
                 "$ref": "#/$defs/__schema6"
               },
-              "workItem": {
+              "queuedSince": {
                 "$ref": "#/$defs/__schema7"
+              },
+              "workItem": {
+                "$ref": "#/$defs/__schema8"
               },
               "position": {
                 "type": "integer",
@@ -4905,6 +5088,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               }
             },
             "required": [
+              "id",
               "decisionId",
               "state",
               "type",
@@ -4931,13 +5115,19 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "type": "string"
         },
         "__schema1": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "__schema2": {
           "type": "string",
           "enum": [
             "waiting",
             "claimed"
           ]
         },
-        "__schema2": {
+        "__schema3": {
           "type": "string",
           "enum": [
             "invokeSkill",
@@ -4945,17 +5135,11 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "signalActivity"
           ]
         },
-        "__schema3": {
+        "__schema4": {
           "type": "string",
           "enum": [
             "automated",
             "interactive"
-          ]
-        },
-        "__schema4": {
-          "type": [
-            "string",
-            "null"
           ]
         },
         "__schema5": {
@@ -4965,9 +5149,15 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           ]
         },
         "__schema6": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "__schema7": {
+          "type": "string"
+        },
+        "__schema8": {
           "anyOf": [
             {
               "type": "object",
@@ -6259,6 +6449,62 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       },
       "required": [
         "skills"
+      ]
+    }
+  },
+  "GET /web/factory/tools": {
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "group": {
+                "type": "string",
+                "enum": [
+                  "source_control",
+                  "factory",
+                  "integration",
+                  "custom",
+                  "connect"
+                ]
+              },
+              "integrationId": {
+                "type": "string"
+              },
+              "integrationName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "description",
+              "group"
+            ]
+          }
+        },
+        "problem": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tools"
       ]
     }
   },
@@ -14047,6 +14293,245 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       "additionalProperties": {}
     }
   },
+  "PUT /web/config/default-model": {
+    "body": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[^\\s/]+\\/\\S(?:.*\\S)?$"
+        }
+      },
+      "required": [
+        "modelId"
+      ]
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "const": true
+        },
+        "modelId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "modelId"
+      ]
+    }
+  },
+  "PUT /web/config/model-packs": {
+    "body": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "modelPacks": {
+          "$ref": "#/$defs/__schema0"
+        },
+        "defaultModelPackId": {
+          "$ref": "#/$defs/__schema6"
+        }
+      },
+      "required": [
+        "modelPacks",
+        "defaultModelPackId"
+      ],
+      "$defs": {
+        "__schema0": {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema1"
+          }
+        },
+        "__schema1": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "name": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "models": {
+              "$ref": "#/$defs/__schema4"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "models"
+          ]
+        },
+        "__schema2": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "__schema3": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "__schema4": {
+          "minItems": 1,
+          "maxItems": 4,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema5"
+          }
+        },
+        "__schema5": {
+          "type": "object",
+          "properties": {
+            "modelId": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[^\\s/]+\\/\\S(?:.*\\S)?$"
+            },
+            "thinkingLevel": {
+              "type": "string",
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          "required": [
+            "modelId",
+            "thinkingLevel"
+          ]
+        },
+        "__schema6": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thinkingLevel": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelPacks": {
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          }
+        },
+        "defaultModelPackId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "modelId",
+        "thinkingLevel",
+        "modelPacks",
+        "defaultModelPackId"
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/__schema1"
+            },
+            "name": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "models": {
+              "$ref": "#/$defs/__schema3"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "models"
+          ]
+        },
+        "__schema1": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "__schema2": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "__schema3": {
+          "minItems": 1,
+          "maxItems": 4,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema4"
+          }
+        },
+        "__schema4": {
+          "type": "object",
+          "properties": {
+            "modelId": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[^\\s/]+\\/\\S(?:.*\\S)?$"
+            },
+            "thinkingLevel": {
+              "type": "string",
+              "enum": [
+                "off",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          "required": [
+            "modelId",
+            "thinkingLevel"
+          ]
+        }
+      }
+    }
+  },
   "PUT /web/factory/projects/:id/intake-order": {
     "path": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -14402,6 +14887,7 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "projectSandboxEnvDelete": "DELETE /web/factory/projects/:id/sandbox-envs/:name",
   "skillOverrideRevert": "DELETE /web/factory/projects/:id/skills/:name",
   "workItemDelete": "DELETE /web/factory/work-items/:id",
+  "defaultModelGet": "GET /web/config/default-model",
   "projectList": "GET /web/factory/projects",
   "projectGet": "GET /web/factory/projects/:id",
   "attentionList": "GET /web/factory/projects/:id/attention",
@@ -14431,6 +14917,7 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "workItemFilterOptions": "GET /web/factory/projects/:id/work-items/filter-options",
   "workItemStarters": "GET /web/factory/projects/:id/work-items/starters",
   "skillList": "GET /web/factory/skills",
+  "toolCatalog": "GET /web/factory/tools",
   "projectUpdate": "PATCH /web/factory/projects/:id",
   "boardReplace": "PATCH /web/factory/projects/:id/boards/:boardKey",
   "projectEnvironmentUpdate": "PATCH /web/factory/projects/:id/environment",
@@ -14459,6 +14946,8 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "workItemCreate": "POST /web/factory/projects/:id/work-items",
   "workItemAutomationRun": "POST /web/factory/projects/:id/work-items/:workItemId/automation-runs",
   "workItemTransition": "POST /web/factory/projects/:id/work-items/:workItemId/transition",
+  "defaultModelUpdate": "PUT /web/config/default-model",
+  "modelPacksUpdate": "PUT /web/config/model-packs",
   "intakeOrderUpdate": "PUT /web/factory/projects/:id/intake-order",
   "projectSandboxEnvSet": "PUT /web/factory/projects/:id/sandbox-envs/:name",
   "skillOverrideSave": "PUT /web/factory/projects/:id/skills/:name",

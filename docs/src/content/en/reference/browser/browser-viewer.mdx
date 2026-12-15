@@ -88,8 +88,9 @@ When `cdpUrl` is provided, `BrowserViewer` connects to the existing browser inst
   },
   {
     name: 'viewport',
-    type: '{ width: number; height: number }',
-    description: 'Browser viewport dimensions.',
+    type: "{ width: number; height: number } | 'window'",
+    description:
+      "Browser viewport dimensions. Pass `'window'` to disable viewport emulation and use the browser window size.",
     isOptional: true,
     defaultValue: '{ width: 1280, height: 720 }',
   },

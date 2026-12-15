@@ -86,9 +86,10 @@ Errors use the OpenAI shape, `{ "error": { "type", "code", "message" } }`. [`/v1
 | - | - | - |
 | `400` | `invalid_request_error` (type) | The body isn't valid JSON. |
 | `400` | `unsupported_model_endpoint` | The model isn't available on this endpoint. |
+| `400` | `zero_data_retention_unavailable` | No provider could serve the request without retaining data. See [zero data retention](/docs/mastra-platform/gateway/keys-and-byok#zero-data-retention). |
 | `401` | | Missing, invalid, expired, or revoked key. The body has no `code`. |
 | `402` | `insufficient_credit`, `spend_limit_reached` | Out of credit, or a spend cap was reached. |
-| `403` | `no_eligible_route`, `byok_connection_inactive` | Key or policy doesn't allow the request. |
+| `403` | `no_eligible_route`, `no_compliant_route`, `byok_connection_inactive` | Key or policy doesn't allow the request. `no_compliant_route` means no route meets the key's [zero data retention](/docs/mastra-platform/gateway/keys-and-byok#zero-data-retention) requirement. |
 | `404` | `model_not_found` | Unknown model ID. |
 | `409` | | A request with the same ID is already in progress. |
 | `413` | `request_body_too_large`, `context_too_large` | Body over 16 MiB, or input over the model's context window. |

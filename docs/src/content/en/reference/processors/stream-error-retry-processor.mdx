@@ -35,13 +35,13 @@ To run only the processors you configure, with none of the defaults merged in, s
 
 ## How it works
 
-The processor checks the error and its cause chain, in this order, for:
+The processor walks the error and its cause chain from the outermost error inward. At each level it checks, in this order, for:
 
 - Matcher results: Any configured matcher that returns `true`
 - Built-in OpenAI Responses stream error matching
 - Provider retry metadata: `isRetryable === true`
 
-The first match decides the retry policy, so a configured matcher's `maxRetries`, `delayMs` and `onRetry` apply even when the built-in matcher would also match.
+The first match decides the retry policy, so a configured matcher's `maxRetries`, `delayMs` and `onRetry` apply even when the built-in matcher would also match on the same error. Because each level is checked fully before its cause, retry metadata on an outer error wins over a matcher that would match a nested cause.
 
 When the error is retryable, the processor returns `{ retry: true }`. It doesn't mutate messages.
 

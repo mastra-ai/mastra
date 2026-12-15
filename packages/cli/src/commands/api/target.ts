@@ -366,8 +366,12 @@ function isLearningPath(path?: string): boolean {
   return path?.startsWith('/learning/') || path === '/learning';
 }
 
+// Factory routes outside `/web/factory` that still read or write per-organization data.
+const FACTORY_ORGANIZATION_PATHS = ['/web/config/default-model', '/web/config/model-packs'];
+
 function isFactoryPath(path?: string): boolean {
-  return path?.startsWith('/web/factory/') || path === '/web/factory';
+  if (!path) return false;
+  return path.startsWith('/web/factory/') || path === '/web/factory' || FACTORY_ORGANIZATION_PATHS.includes(path);
 }
 
 function loadDotenv(cwd: string): Record<string, string> {

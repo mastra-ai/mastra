@@ -12,9 +12,9 @@ import {
   table,
   wholeNumber,
 } from '../platform/shared.js';
-import { wrapAction } from '../utils.js';
+import { parsePositiveWholeNumber, wrapAction } from '../utils.js';
 
-type Paging = { page: string; limit: string };
+type Paging = { page: string | number; limit: string | number };
 
 export function registerDatasetsCommand(program: Command) {
   const datasets = platformCommand(program, 'datasets', "Manage the project's datasets and read its experiments");
@@ -89,8 +89,8 @@ export function registerDatasetsCommand(program: Command) {
     .option('--search <text>', 'Only items whose input contains this text')
     // Not --version: the root program owns that flag and would print the CLI's version instead.
     .option('--dataset-version <version>', 'Items as they were at this dataset version', wholeNumber)
-    .option('--page <page>', 'Page to show, from 1', '1')
-    .option('--limit <count>', 'Rows per page', '20')
+    .option('--page <page>', 'Page to show, from 1', parsePositiveWholeNumber, 1)
+    .option('--limit <count>', 'Rows per page', parsePositiveWholeNumber, 20)
     .action(
       wrapAction(async (datasetId: string, _opts, command: Command) => {
         const opts = options<Paging & { search?: string; datasetVersion?: number }>(command);
@@ -175,8 +175,8 @@ export function registerDatasetsCommand(program: Command) {
   experiments
     .command('list <datasetId>')
     .description('List the experiments run on a dataset')
-    .option('--page <page>', 'Page to show, from 1', '1')
-    .option('--limit <count>', 'Rows per page', '20')
+    .option('--page <page>', 'Page to show, from 1', parsePositiveWholeNumber, 1)
+    .option('--limit <count>', 'Rows per page', parsePositiveWholeNumber, 20)
     .action(
       wrapAction(async (datasetId: string, _opts, command: Command) => {
         const opts = options<Paging>(command);
@@ -218,8 +218,8 @@ export function registerDatasetsCommand(program: Command) {
     .command('results <experimentId>')
     .description("List an experiment's results")
     .option('--status <status>', 'Only results with this review status: needs-review, reviewed or complete')
-    .option('--page <page>', 'Page to show, from 1', '1')
-    .option('--limit <count>', 'Rows per page', '20')
+    .option('--page <page>', 'Page to show, from 1', parsePositiveWholeNumber, 1)
+    .option('--limit <count>', 'Rows per page', parsePositiveWholeNumber, 20)
     .action(
       wrapAction(async (experimentId: string, _opts, command: Command) => {
         const opts = options<Paging & { status?: ExperimentResultStatus }>(command);
