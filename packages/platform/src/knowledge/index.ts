@@ -142,6 +142,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   readonly #unsupported = new Set<BatchOperation>();
 
   #noActivityRange = false;
+  #noExpectedParent = false;
 
   constructor(
     private readonly endpoint: string,
@@ -151,6 +152,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     return new Proxy(this, {
       get(target, key) {
         if (key === 'listPageActivity') return target.#listPageActivity.bind(target);
+        if (key === 'materializeScope') return target.#materializeScope.bind(target);
         if (typeof key === 'string' && operations.includes(key as (typeof operations)[number])) {
           return (input?: unknown) => target.request(key, input);
         }
@@ -260,6 +262,20 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     throw new KnowledgeUnsupportedCapabilityError('listPageActivity date range');
   }
 
+  async #materializeScope(input: Parameters<KnowledgeStorage['materializeScope']>[0]) {
+    if (input.expectedParentId === undefined) return this.request('materializeScope', input);
+    // An older service could ignore expectedParentId, including an explicit null (no parent).
+    if (!this.#noExpectedParent) {
+      try {
+        return await this.request('materializeScopeWithExpectedParent', input);
+      } catch (error) {
+        if (!isUnknownOperation(error)) throw error;
+        this.#noExpectedParent = true;
+      }
+    }
+    throw new KnowledgeUnsupportedCapabilityError('atomic scope placement');
+  }
+
   async #batch(operation: BatchOperation, input: never): Promise<unknown> {
     try {
       return await this.request(operation, input);
@@ -335,6 +351,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       schemaVersion: 4,
       supportsActivityDateRange: !this.#noActivityRange,
       supportsActivityAscending: !this.#noActivityRange,
+      supportsExpectedParent: !this.#noExpectedParent,
       supportsSchemaInspection: false,
       supportsExplicitReset: false,
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.

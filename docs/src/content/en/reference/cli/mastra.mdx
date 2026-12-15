@@ -1712,9 +1712,10 @@ List the tools Factory sessions get. Board phases grant tools by the `id` shown 
 mastra api factory tools
 ```
 
-Set the model your own new Factory sessions start on, then read back your default model and model packs:
+List the models you can run to find the id to set, then set the model your own new Factory sessions start on and read back your default model and model packs:
 
 ```bash
+mastra api factory models
 mastra api factory default-model update '{"modelId":"__ROUTER_OPENAI_MODEL__"}'
 mastra api factory default-model get
 ```

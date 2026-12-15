@@ -165,6 +165,8 @@ describe('api command descriptors', () => {
       factorySkillCreate: ['skillCreate', ['id'], true, true, false],
       factorySkillUpdate: ['skillOverrideSave', ['id', 'name'], true, true, false],
       factorySkillRevert: ['skillOverrideRevert', ['id', 'name'], false, false, false],
+      factoryModels: ['modelList', [], true, false, false],
+      factoryProviders: ['providerList', [], false, false, false],
       'factoryDefault-modelGet': ['defaultModelGet', [], false, false, false],
       'factoryDefault-modelUpdate': ['defaultModelUpdate', [], true, true, false],
       'factoryModel-packsUpdate': ['modelPacksUpdate', [], true, true, false],

@@ -56,6 +56,9 @@ export interface OperationContext {
   ifNoneMatch?: string;
 }
 
+/** Who is calling and what they may do: the part of an operation's context that helpers shared with plain routes need. */
+export type OperationCaller = Pick<OperationContext, 'tenant' | 'authEnabled' | 'isAdmin'>;
+
 export type OperationResult =
   | { kind: 'json'; status: number; body: unknown; headers?: Record<string, string> }
   | { kind: 'empty'; status: number; headers?: Record<string, string> }
