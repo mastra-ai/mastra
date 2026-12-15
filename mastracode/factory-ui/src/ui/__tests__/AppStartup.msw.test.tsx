@@ -67,7 +67,19 @@ function renderApp(
     listed = linkedFactory,
     projects = () => HttpResponse.json({ projects: [listed] }),
     models = [],
-  }: { listed?: typeof linkedFactory; projects?: Parameters<typeof http.get>[1]; models?: typeof USABLE_MODEL } = {},
+    credits = () =>
+      HttpResponse.json({
+        unlimited: false,
+        outOfCredits: false,
+        canAddCredits: false,
+        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org-1',
+      } satisfies MastraGatewayCredits),
+  }: {
+    listed?: typeof linkedFactory;
+    projects?: Parameters<typeof http.get>[1];
+    models?: typeof USABLE_MODEL;
+    credits?: Parameters<typeof http.get>[1];
+  } = {},
 ) {
   server.use(
     http.get(`${TEST_BASE_URL}/web/config/models`, () =>
@@ -98,14 +110,7 @@ function renderApp(
       }),
     ),
     http.get(`${TEST_BASE_URL}/api/agent-controller/code/sessions/:sessionId/permissions`, () => HttpResponse.json({})),
-    http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, () =>
-      HttpResponse.json({
-        unlimited: false,
-        outOfCredits: false,
-        canAddCredits: false,
-        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org-1',
-      } satisfies MastraGatewayCredits),
-    ),
+    http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, credits),
     http.get(`${TEST_BASE_URL}/web/voice/settings`, () =>
       HttpResponse.json({
         scope: 'user',
@@ -248,6 +253,24 @@ describe('Opening Factory', () => {
     ).toEqual([]);
     const aboutCards = (url: string) => url.startsWith(CARDS_URL) || /\/boards\/[^/]+\/phases\b/.test(url);
     expect([...new Set(sent.filter(aboutCards))], 'what the page asks about the cards').toEqual(cards);
+  });
+
+  it('asks once for the credits of a server without a Mastra account, which refuses them', async () => {
+    const { requests } = recordRequests();
+    server.use(http.get(AUTH_ME_URL, () => HttpResponse.json(signedIn)));
+    const { client } = renderApp('/factories/factory-1/work', {
+      credits: () =>
+        HttpResponse.json(
+          { error: 'The Mastra Gateway needs a Factory signed in with a Mastra account.' },
+          { status: 400 },
+        ),
+    });
+
+    await screen.findByRole('navigation', { name: 'Main' });
+    await waitForMutationsIdle(client);
+    expect(requests.filter(({ url }) => url.startsWith('GET /web/config/providers/mastra/credits'))).toEqual([
+      { url: 'GET /web/config/providers/mastra/credits?factoryId=factory-1', afterSignIn: false },
+    ]);
   });
 
   it('loads the Factory list during the sign-in check from a link without a Factory', async () => {
