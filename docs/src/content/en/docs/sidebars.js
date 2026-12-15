@@ -560,11 +560,6 @@ const sidebars = {
             },
             {
               type: 'doc',
-              id: 'auth/vault',
-              label: 'Vault',
-            },
-            {
-              type: 'doc',
               id: 'auth/composite-auth',
               label: 'Composite Auth',
             },
