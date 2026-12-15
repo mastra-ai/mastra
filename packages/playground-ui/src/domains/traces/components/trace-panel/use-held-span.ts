@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 type OpenSpan = { traceId: string; spanId: string };
 
@@ -16,9 +16,10 @@ export interface HeldSpanOptions {
  */
 export function useHeldSpan({ traceId, selectedSpanId, collapsed }: HeldSpanOptions) {
   // The span last committed open. Read during the render a span closes in, so the column still has the
-  // span it showed: the host's slot draws the selected span, and there is none any more.
+  // span it showed: the host's slot draws the selected span, and there is none any more. React runs pending
+  // effects before it renders an update, so it is current by then.
   const lastOpen = useRef<OpenSpan | undefined>(undefined);
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (selectedSpanId) lastOpen.current = { traceId, spanId: selectedSpanId };
   }, [traceId, selectedSpanId]);
   const [released, setReleased] = useState<OpenSpan>();

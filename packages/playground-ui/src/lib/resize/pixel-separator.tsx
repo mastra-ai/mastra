@@ -13,8 +13,11 @@ export type PixelSeparatorProps = {
   /** The width of the element it resizes, in pixels. */
   width: number;
   min: number;
-  /** Omitted where the room is unknown (nothing lays out): the width then has no upper bound. */
-  max?: number;
+  /**
+   * The room the separator leaves the elements before it in its container: the width never grows past the
+   * rest. Read from the container when the reader reaches for the separator, so nothing is measured until then.
+   */
+  reserve?: number;
   /** Follows a drag, for every pointer move. */
   onResize: (width: number) => void;
   /** The width a drag ended on, or a key set: the one to remember. */
@@ -23,7 +26,7 @@ export type PixelSeparatorProps = {
   className?: string;
 };
 
-type Drag = { pointerId: number; startX: number; startWidth: number; width: number };
+type Drag = { pointerId: number; startX: number; startWidth: number; width: number; max?: number };
 
 /**
  * A vertical separator that sets the width, in pixels, of the element after it: dragging it left widens that
@@ -36,7 +39,7 @@ export function PixelSeparator({
   label,
   width,
   min,
-  max,
+  reserve = 0,
   onResize,
   onResizeEnd,
   variant = 'line',
@@ -44,8 +47,17 @@ export function PixelSeparator({
 }: PixelSeparatorProps) {
   const drag = useRef<Drag | undefined>(undefined);
   const [dragging, setDragging] = useState(false);
-  const clamp = (next: number) => Math.round(Math.max(min, Math.min(next, max ?? Infinity)));
+  // The widest the element may be, as last measured; unknown where nothing lays out (no upper bound then).
+  const [max, setMax] = useState<number>();
+  const clamp = (next: number, bound = max) => Math.round(Math.max(min, Math.min(next, bound ?? Infinity)));
   const shownWidth = clamp(width);
+
+  const measureMax = (separator: HTMLElement) => {
+    const room = separator.parentElement?.clientWidth;
+    const next = room ? Math.max(min, room - reserve) : undefined;
+    setMax(next);
+    return next;
+  };
 
   const endDrag = (event: PointerEvent<HTMLDivElement>) => {
     const current = drag.current;
@@ -56,19 +68,20 @@ export function PixelSeparator({
   };
 
   // Toward the element after the separator (right) narrows it; away from it widens it.
-  const keyWidth = (key: string) => {
-    if (key === 'ArrowLeft') return shownWidth + KEYBOARD_STEP;
-    if (key === 'ArrowRight') return shownWidth - KEYBOARD_STEP;
+  const keyWidth = (key: string, bound: number | undefined) => {
+    if (key === 'ArrowLeft') return width + KEYBOARD_STEP;
+    if (key === 'ArrowRight') return width - KEYBOARD_STEP;
     if (key === 'Home') return min;
-    if (key === 'End') return max;
+    if (key === 'End') return bound;
     return undefined;
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const next = keyWidth(event.key);
+    const bound = measureMax(event.currentTarget);
+    const next = keyWidth(event.key, bound);
     if (next === undefined) return;
     event.preventDefault();
-    onResizeEnd(clamp(next));
+    onResizeEnd(clamp(next, bound));
   };
 
   return (
@@ -87,6 +100,7 @@ export function PixelSeparator({
         'focus:outline-hidden focus-visible:outline-hidden',
         className,
       )}
+      onFocus={event => measureMax(event.currentTarget)}
       onPointerDown={event => {
         if (event.button !== 0) return;
         event.preventDefault();
@@ -95,13 +109,15 @@ export function PixelSeparator({
         } catch {
           // The pointer may have ended before capture.
         }
-        drag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: shownWidth, width: shownWidth };
+        const bound = measureMax(event.currentTarget);
+        const startWidth = clamp(width, bound);
+        drag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth, width: startWidth, max: bound };
         setDragging(true);
       }}
       onPointerMove={event => {
         const current = drag.current;
         if (!current || event.pointerId !== current.pointerId) return;
-        current.width = clamp(current.startWidth + current.startX - event.clientX);
+        current.width = clamp(current.startWidth + current.startX - event.clientX, current.max);
         onResize(current.width);
       }}
       onPointerUp={endDrag}

@@ -1,24 +1,8 @@
-import { useLayoutEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { useTracePanel } from './trace-panel-context';
 import { TracePanelSpanColumn } from './trace-panel-span-column';
 import { useTextHighlight } from '@/hooks/use-text-highlight';
-
-/** The body's rendered width, once measured: `undefined` before, and where nothing lays out (as in jsdom). */
-function useElementWidth() {
-  const [element, setElement] = useState<HTMLElement | null>(null);
-  const [width, setWidth] = useState<number>();
-  useLayoutEffect(() => {
-    if (!element || !('ResizeObserver' in globalThis)) return;
-    const measure = () => setWidth(element.clientWidth || undefined);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [element]);
-  return { ref: setElement, width };
-}
 
 export interface TracePanelBodyProps {
   /** The column on the left, typically a `TracePanel.Main`; it takes the room the span column leaves. */
@@ -43,14 +27,10 @@ export function TracePanelBody({ main, span }: TracePanelBodyProps) {
   // A single hook call on the common ancestor covers both the span tree and the span detail, so span
   // names and payload values highlight together.
   const { ref: highlightRef } = useTextHighlight<HTMLDivElement>(query);
-  const { ref: measureRef, width } = useElementWidth();
 
   return (
     <div
-      ref={element => {
-        highlightRef(element);
-        measureRef(element);
-      }}
+      ref={highlightRef}
       data-trace-columns
       // A container, so the span column lays its content out against the body's width.
       className="@container flex min-h-0 flex-1 overflow-hidden has-data-[separator=active]:cursor-col-resize has-data-[separator=active]:select-none"
@@ -59,7 +39,7 @@ export function TracePanelBody({ main, span }: TracePanelBodyProps) {
       <div data-trace-column="main" className="flex min-h-0 min-w-96 flex-1 flex-col">
         {main}
       </div>
-      {span && <TracePanelSpanColumn bodyWidth={width}>{span}</TracePanelSpanColumn>}
+      {span && <TracePanelSpanColumn>{span}</TracePanelSpanColumn>}
     </div>
   );
 }

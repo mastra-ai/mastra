@@ -15,8 +15,6 @@ const SPAN_MIN = 384;
 type SpanColumnStyle = CSSProperties & { '--trace-span-width': string };
 
 export interface TracePanelSpanColumnProps {
-  /** The body's width, once measured: the column never takes the room the main column needs. */
-  bodyWidth?: number;
   children: ReactNode;
 }
 
@@ -26,7 +24,7 @@ export interface TracePanelSpanColumnProps {
  * the main column keeps its width. Its content keeps its width meanwhile and fades in and out. A kept
  * column (`keepSpan`) with no span open stays closed in a body too narrow for it beside the main column.
  */
-export function TracePanelSpanColumn({ bodyWidth, children }: TracePanelSpanColumnProps) {
+export function TracePanelSpanColumn({ children }: TracePanelSpanColumnProps) {
   const panel = useTracePanel();
   const { traceId, selectedSpanId, keepSpan, layoutKey, query } = panel;
   const open = !!selectedSpanId || keepSpan;
@@ -49,7 +47,8 @@ export function TracePanelSpanColumn({ bodyWidth, children }: TracePanelSpanColu
           label="Resize span details"
           width={width}
           min={SPAN_MIN}
-          max={bodyWidth ? Math.max(SPAN_MIN, bodyWidth - MAIN_MIN) : undefined}
+          // The column never takes the room the main column needs.
+          reserve={MAIN_MIN}
           onResize={resize}
           onResizeEnd={commit}
           // 768px: the main and span columns at their minimum widths.
