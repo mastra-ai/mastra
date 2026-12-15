@@ -9,7 +9,6 @@ import type {
   KnowledgePinKind,
   KnowledgeStorage,
   KnowledgeSequenceItemRecord,
-  KnowledgeSequencesStorage,
   KnowledgeSequenceOrderBy,
   KnowledgeSequenceRecord,
 } from '../storage/domains/knowledge';
@@ -352,6 +351,12 @@ async function childPageRefs(run: KnowledgeRun, items: KnowledgeSequenceItemReco
   if (pages.length === 0) return new Map();
   const { refs } = await pageRefs(run, pages);
   return new Map(pages.map(page => [page.id, refs.get(page.id) ?? page.id]));
+}
+
+/** Whether the store can create sequence pages and write their items atomically. */
+function writesSequences(storage: KnowledgeStorage): boolean {
+  const capabilities = storage.getCapabilities();
+  return !!storage.sequences && !!(capabilities.supportsTransactions || capabilities.supportsSequenceWrites);
 }
 
 function sequenceTime(tool: string, field: string, value: string | undefined): Date | undefined {
@@ -761,7 +766,7 @@ async function createKnowledgePageAtPath(
       },
     });
     try {
-      const created = await storage.createPage({
+      const leaf = {
         parentId: at.page.id,
         key: leafKey,
         name: titles.at(-1)!,
@@ -769,8 +774,10 @@ async function createKnowledgePageAtPath(
         body: args.body,
         ...(args.occurredAt ? { occurredAt: args.occurredAt } : {}),
         provenance,
-      });
-      if (sequence) await storage.sequences!.markSequence({ pageId: created.id, ...sequence });
+      };
+      const created = sequence
+        ? await storage.createSequencePage({ page: leaf, sequence })
+        : await storage.createPage(leaf);
       return { created, made };
     } catch (error) {
       if (!isConflict(error)) throw error;
@@ -2263,8 +2270,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           }
         }
         const orderBy = args.sequence?.orderBy;
-        if (orderBy && (!storage.sequences || !storage.getCapabilities().supportsTransactions))
-          throw new KnowledgeUnsupportedCapabilityError('sequences');
+        if (orderBy && !writesSequences(storage)) throw new KnowledgeUnsupportedCapabilityError('sequences');
         const itemSchema = args.sequence?.itemSchema ?? null;
         if (itemSchema !== null) {
           checkKnowledgeSchemaRef(itemSchema, 'sequence itemSchema');
@@ -2302,11 +2308,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             )
           : {
               created: sequence
-                ? await storage.transaction(async tx => {
-                    const page = await tx.createPage(pageInput!);
-                    await tx.sequences!.markSequence({ pageId: page.id, ...sequence });
-                    return page;
-                  })
+                ? await storage.createSequencePage({ page: pageInput!, sequence })
                 : await storage.createPage(pageInput!),
               made: [],
             };
@@ -2920,8 +2922,6 @@ function activityTool(host: KnowledgePageToolHost) {
   });
 }
 
-/** How far ahead of now, and back from it, an agent may date an item. */
-
 type SequenceWriteInput = {
   op: 'append' | 'edit' | 'remove';
   in?: string;
@@ -2996,8 +2996,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       let occurredAt = sequenceTime('knowledge_sequence', 'occurredAt', args.occurredAt);
       const run = await start(host, context, true);
       const sequences = run.storage.sequences;
-      if (!sequences || !run.storage.getCapabilities().supportsTransactions)
-        throw new KnowledgeUnsupportedCapabilityError('sequences');
+      if (!sequences || !writesSequences(run.storage)) throw new KnowledgeUnsupportedCapabilityError('sequences');
       const writer = `agent:${agentId}`;
       const activity = run.provenance;
 
@@ -3054,39 +3053,12 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const anchor = async (ref: string | undefined, page: KnowledgePage) =>
         ref === undefined ? undefined : (await itemAt(ref, page)).item.externalId;
       // Writes only while the page still sits in the scope the run was authorized on: a move between
-      // the check and the write refuses it instead of writing under the old scope's role. The
-      // sequence lock, taken after the page lock, holds off every other item writer (importers take
-      // only that one), so `write` rechecks its preconditions on items no one can change before it
-      // commits. The ref comes back from the same transaction, so a committed write always returns a
-      // ref that names where the page is now.
-      const bound = <T>(
-        page: KnowledgePage,
-        write: (tx: KnowledgeSequencesStorage, locked: KnowledgeSequenceRecord) => Promise<T>,
-      ): Promise<{ result: T; ref: string }> =>
-        run.storage.transaction(async tx => {
-          await tx.lockPages([page.id]);
-          const now = await tx.getPage({ id: page.id, read: run.read });
-          const locked = await tx.sequences!.lockSequence({ sequenceId: page.id });
-          if (!now || now.deletedAt || now.scopeId !== page.scopeId || !locked) {
-            throw new Error(`Knowledge page "${page.id}" moved or was removed while writing to it; read it again.`);
-          }
-          const result = await write(tx.sequences!, locked);
-          const { refs } = await knowledgePageRefs(tx, run.read, [now]);
-          return { result, ref: refs.get(now.id) ?? now.id };
-        });
-      // The item schema the write was checked against is still the sequence's.
-      const sameSchema = (locked: KnowledgeSequenceRecord, sequence: KnowledgeSequenceRecord) => {
-        if (locked.itemSchema !== sequence.itemSchema) {
-          throw new Error(
-            "knowledge_sequence: this sequence's item schema changed while writing to it; read it again.",
-          );
-        }
-      };
-      // The stored item, read under the lock, or null when it is gone.
-      const liveItem = async (tx: KnowledgeSequencesStorage, sequenceId: string, externalId: string) => {
-        const now = (await tx.getItemsByExternalId({ sequenceId, externalIds: [externalId] })).get(externalId);
-        return now && !now.deletedAt ? now : null;
-      };
+      // the check and the write refuses it instead of writing under the old scope's role. The store
+      // rechecks under the page and sequence locks (importers take only the sequence lock) that the
+      // sequence still names the item schema the write was checked against and that the targeted
+      // item is still the one the access checks passed, so no one can change them before it commits.
+      // The ref comes back from the same write, so it names where the page is now.
+      const expected = (page: KnowledgePage) => ({ pageId: page.id, read: run.read, scopeId: page.scopeId });
       const content = () => ({
         title: args.title ?? null,
         body: args.body ?? null,
@@ -3104,10 +3076,13 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
         const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
         const [bodyLinks] = await knowledgeItemBodyLinks(run.storage, page, [args.body]);
-        const { result, ref } = await bound(page, async (tx, locked) => {
-          sameSchema(locked, sequence);
-          const [one] = await tx.upsertItems({
-            sequenceId: page.id,
+        const { pageId, read, scopeId } = expected(page);
+        const { results, ref } = await run.storage.writeSequenceItems({
+          pageId,
+          read,
+          expect: { scopeId, itemSchema: sequence.itemSchema },
+          write: {
+            op: 'upsert',
             items: [
               {
                 externalId: `agent:${encodeKnowledgeScopeId(agentId)}/${createKnowledgeUlid()}`,
@@ -3122,9 +3097,9 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
               },
             ],
             activity,
-          });
-          return one!;
+          },
         });
+        const result = results[0]!;
         // The item is saved: a failed refresh only leaves its links stale, so it warns.
         const saved = result.item;
         let warning: string | undefined;
@@ -3154,22 +3129,27 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (!moderating) await run.requireItemWrite(home, item.type, verb);
       if (args.op === 'edit' && (args.type ?? null) !== item.type) await run.requireItemWrite(home, args.type, verb);
       // Ownership and type again on the locked record: the write must change the item the checks passed.
-      const stillYours = async (tx: KnowledgeSequencesStorage) => {
-        const now = await liveItem(tx, page.id, item.externalId);
-        if (!now || (now.writtenBy !== writer && !moderating)) throw new KnowledgeNotFoundError(itemRef);
-        if (now.type !== item.type) throw new KnowledgeNotFoundError(itemRef);
-        return now;
+      const { pageId, read, scopeId } = expected(page);
+      const target = { externalId: item.externalId, type: item.type, writtenBy: moderating ? null : writer };
+      // Unknown and no longer yours read the same.
+      const asItemRef = (error: unknown): never => {
+        if ((error as Error | undefined)?.name === 'KnowledgeNotFoundError') throw new KnowledgeNotFoundError(itemRef);
+        throw error;
       };
 
       if (args.op === 'remove') {
-        const { ref } = await bound(page, async tx => {
-          await stillYours(tx);
-          return tx.removeItems({
-            sequenceId: page.id,
-            items: [{ externalId: item.externalId, writtenBy: writer, expectedVersion: args.version }],
-            activity,
-          });
-        });
+        const { ref } = await run.storage
+          .writeSequenceItems({
+            pageId,
+            read,
+            expect: { scopeId, item: target },
+            write: {
+              op: 'remove',
+              items: [{ externalId: item.externalId, writtenBy: writer, expectedVersion: args.version }],
+              activity,
+            },
+          })
+          .catch(asItemRef);
         await embed(host, index => index.removeItems(page.id, [item.id]), UNEMBED_FAILED);
         return { removed: `${ref}@${item.id}` };
       }
@@ -3177,30 +3157,34 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
       const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
       const [bodyLinks] = await knowledgeItemBodyLinks(run.storage, page, [args.body]);
-      const { result, ref } = await bound(page, async (tx, locked) => {
-        const now = await stillYours(tx);
-        sameSchema(locked, sequence);
-        const [one] = await tx.upsertItems({
-          sequenceId: page.id,
-          items: [
-            {
-              externalId: item.externalId,
-              occurredAt: now.occurredAt,
-              editedAt: new Date(),
-              ...content(),
-              ...(args.position !== undefined ? { position: args.position } : {}),
-              ...(after !== undefined ? { after } : {}),
-              ...(before !== undefined ? { before } : {}),
-              writtenBy: writer,
-              expectedVersion: args.version,
-              resolvedSchema,
-              bodyLinks,
-            },
-          ],
-          activity,
-        });
-        return one!;
-      });
+      const { results, ref } = await run.storage
+        .writeSequenceItems({
+          pageId,
+          read,
+          expect: { scopeId, itemSchema: sequence.itemSchema, item: target },
+          write: {
+            op: 'upsert',
+            items: [
+              {
+                externalId: item.externalId,
+                // The date it was read with: `expectedVersion` refuses the edit if anything changed it since.
+                occurredAt: item.occurredAt,
+                editedAt: new Date(),
+                ...content(),
+                ...(args.position !== undefined ? { position: args.position } : {}),
+                ...(after !== undefined ? { after } : {}),
+                ...(before !== undefined ? { before } : {}),
+                writtenBy: writer,
+                expectedVersion: args.version,
+                resolvedSchema,
+                bodyLinks,
+              },
+            ],
+            activity,
+          },
+        })
+        .catch(asItemRef);
+      const result = results[0]!;
       // A version-checked edit is never ignored as stale (see the planner); one that raced a removal is.
       if (result.status === 'ignored') throw new KnowledgeNotFoundError(itemRef);
       const saved = result.item;

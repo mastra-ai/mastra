@@ -1,18 +1,28 @@
 import type { KnowledgeScopeDeclarations } from '../../../knowledge/declarations';
 import { StorageDomain } from '../base';
 import type { KnowledgeImportersStorage } from './importers';
+import { knowledgePageRefs } from './page-refs';
 import { KnowledgeMoveTooLargeError, MAX_KNOWLEDGE_MOVE_PAGES, MAX_KNOWLEDGE_PAGE_DEPTH } from './pages';
 import type {
+  CreateKnowledgePageInput,
   KnowledgeListedPin,
   KnowledgeNote,
   KnowledgePage,
   KnowledgePageStore,
   KnowledgePageWrite,
+  KnowledgeProvenance,
   KnowledgeReadScope,
 } from './pages';
 import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError, planKnowledgeImporterSchemas } from './schemas';
 import type { KnowledgePropertySchema } from './schemas';
-import type { KnowledgeSequencesStorage } from './sequences';
+import type {
+  KnowledgeSequenceItemRemoveInput,
+  KnowledgeSequenceItemRemoveResult,
+  KnowledgeSequenceItemUpsertResult,
+  KnowledgeSequencesStorage,
+  MarkKnowledgeSequenceInput,
+  UpsertKnowledgeSequenceItemInput,
+} from './sequences';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
@@ -62,6 +72,38 @@ export interface KnowledgeStorageCapabilities {
    * flag still applies: `lockPages` holds nothing there, so a second read adds reads and no isolation.
    */
   serializedWriteTransactions?: boolean;
+  /**
+   * {@link KnowledgeStorage.createSequencePage} and {@link KnowledgeStorage.writeSequenceItems} are
+   * atomic without {@link KnowledgeStorage.transaction} on the caller's side, as a hosted store's are
+   * when its service runs them. Without it they need `supportsTransactions`.
+   */
+  supportsSequenceWrites?: boolean;
+}
+
+/** @experimental */
+export interface WriteKnowledgeSequenceItemsInput {
+  /** The sequence page. */
+  pageId: string;
+  /** The read scope the caller checked access under; the page must still be readable under it. */
+  read: KnowledgeReadScope;
+  /** What the caller checked access against. */
+  expect: {
+    /** The page's scope: a page moved elsewhere refuses. */
+    scopeId: string;
+    /** The sequence's item schema; left out, it isn't rechecked. */
+    itemSchema?: string | null;
+    /** The item an edit or removal targets. `writtenBy: null` accepts any writer (a scope owner removing another's item). */
+    item?: { externalId: string; type: string | null; writtenBy: string | null };
+  };
+  write:
+    | { op: 'upsert'; items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[]; activity?: KnowledgeProvenance }
+    | { op: 'remove'; items: KnowledgeSequenceItemRemoveInput[]; activity?: KnowledgeProvenance };
+}
+
+function requireSequences(storage: KnowledgeStorage): KnowledgeSequencesStorage {
+  const sequences = storage.sequences;
+  if (!sequences) throw new KnowledgeUnsupportedCapabilityError('sequences');
+  return sequences;
 }
 
 /** @experimental */
@@ -328,6 +370,80 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    */
   get sequences(): KnowledgeSequencesStorage | undefined {
     return undefined;
+  }
+
+  /**
+   * Creates a page and marks it a sequence, together: both commit or neither does. The default runs
+   * {@link createPage} and `sequences.markSequence` in one {@link transaction}.
+   *
+   * @experimental
+   */
+  createSequencePage(input: {
+    page: CreateKnowledgePageInput;
+    sequence: Omit<MarkKnowledgeSequenceInput, 'pageId'>;
+  }): Promise<KnowledgePage> {
+    return this.transaction(async tx => {
+      const page = await tx.createPage(input.page);
+      await requireSequences(tx).markSequence({ ...input.sequence, pageId: page.id });
+      return page;
+    });
+  }
+
+  /**
+   * Writes items to the sequence `pageId`, rechecking under its locks what the caller checked access
+   * against: the page is live, readable under `read` and still in `expect.scopeId`; the sequence
+   * still names `expect.itemSchema` (when given); and `expect.item` (when given) is live, has the same
+   * type and, unless its `writtenBy` is null, the same writer. A failed recheck writes nothing. Returns
+   * the write's results and the page's ref, read in the same transaction. The default runs it in one
+   * {@link transaction}, taking the page lock, then the sequence lock.
+   *
+   * @experimental
+   */
+  writeSequenceItems(input: WriteKnowledgeSequenceItemsInput & { write: { op: 'upsert' } }): Promise<{
+    results: KnowledgeSequenceItemUpsertResult[];
+    ref: string;
+  }>;
+  writeSequenceItems(input: WriteKnowledgeSequenceItemsInput & { write: { op: 'remove' } }): Promise<{
+    results: KnowledgeSequenceItemRemoveResult[];
+    ref: string;
+  }>;
+  writeSequenceItems(input: WriteKnowledgeSequenceItemsInput): Promise<{
+    results: KnowledgeSequenceItemUpsertResult[] | KnowledgeSequenceItemRemoveResult[];
+    ref: string;
+  }> {
+    const { pageId, read, expect, write } = input;
+    return this.transaction(async tx => {
+      const sequences = requireSequences(tx);
+      await tx.lockPages([pageId]);
+      const now = await tx.getPage({ id: pageId, read });
+      const locked = await sequences.lockSequence({ sequenceId: pageId });
+      if (!now || now.deletedAt || now.scopeId !== expect.scopeId || !locked) {
+        throw new Error(`Knowledge page "${pageId}" moved or was removed while writing to it; read it again.`);
+      }
+      if (expect.item) {
+        const { externalId, type, writtenBy } = expect.item;
+        const stored = (await sequences.getItemsByExternalId({ sequenceId: pageId, externalIds: [externalId] })).get(
+          externalId,
+        );
+        if (
+          !stored ||
+          stored.deletedAt ||
+          (writtenBy !== null && stored.writtenBy !== writtenBy) ||
+          stored.type !== type
+        ) {
+          throw new KnowledgeNotFoundError('sequence item', externalId);
+        }
+      }
+      if (expect.itemSchema !== undefined && locked.itemSchema !== expect.itemSchema) {
+        throw new Error("knowledge_sequence: this sequence's item schema changed while writing to it; read it again.");
+      }
+      const results =
+        write.op === 'upsert'
+          ? await sequences.upsertItems({ sequenceId: pageId, items: write.items, activity: write.activity })
+          : await sequences.removeItems({ sequenceId: pageId, items: write.items, activity: write.activity });
+      const { refs } = await knowledgePageRefs(tx, read, [now]);
+      return { results, ref: refs.get(now.id) ?? now.id };
+    });
   }
 
   async inspectSchema(): Promise<KnowledgeSchemaInspection> {

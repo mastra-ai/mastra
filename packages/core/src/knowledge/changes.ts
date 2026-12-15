@@ -73,6 +73,16 @@ function describePageWrite(write: KnowledgePageWrite): Change | null {
   }
 }
 
+const ITEM_OPS = { created: 'create', updated: 'update', removed: 'remove' } as const;
+
+/** The item events one write's results map to. */
+const itemChanges = (results: unknown, sequenceId: string): Change[] =>
+  (Array.isArray(results) ? results : [results]).flatMap(one => {
+    const { status, item } = one as { status: string; item?: { id: string } };
+    const op = ITEM_OPS[status as keyof typeof ITEM_OPS];
+    return op && item ? [{ kind: 'item', op, pageId: sequenceId, itemId: item.id } as Change] : [];
+  });
+
 /** The page-store writes that emit, and the event each one's result maps to. */
 const WRITES: Record<string, Describe> = {
   materializeScope: result => {
@@ -80,6 +90,7 @@ const WRITES: Record<string, Describe> = {
     return created ? { kind: 'scope', op: 'create', pageId: scope.id, scopeId: scope.id } : null;
   },
   createPage: page('create'),
+  createSequencePage: page('create'),
   updatePage: page('update'),
   movePage: (result, _input, fromScopeId) => {
     const { id, scopeId } = result as KnowledgePage;
@@ -99,20 +110,16 @@ const WRITES: Record<string, Describe> = {
   restoreNote: note('restore'),
   addPinAudience: result => ({ kind: 'pin', op: 'add', pageId: (result as KnowledgePin).pageId }),
   removePinAudience: (result, input: { pageId: string }) => ({ kind: 'pin', op: 'remove', pageId: input.pageId }),
+  // Writes items past `sequences`, so it reports them here.
+  writeSequenceItems: (result, input: { pageId: string }) =>
+    itemChanges((result as { results: unknown[] }).results, input.pageId),
 };
-
-const ITEM_OPS = { created: 'create', updated: 'update', removed: 'remove' } as const;
 
 /** Sequence item writes: one event per item they created, changed or removed. */
 const ITEM_WRITES: Record<string, Describe> = Object.fromEntries(
   ['upsertItem', 'upsertItems', 'removeItem', 'removeItems'].map(name => [
     name,
-    (result: unknown, input: { sequenceId: string }) =>
-      (Array.isArray(result) ? result : [result]).flatMap(one => {
-        const { status, item } = one as { status: string; item?: { id: string } };
-        const op = ITEM_OPS[status as keyof typeof ITEM_OPS];
-        return op && item ? [{ kind: 'item', op, pageId: input.sequenceId, itemId: item.id } as Change] : [];
-      }),
+    (result: unknown, input: { sequenceId: string }) => itemChanges(result, input.sequenceId),
   ]),
 );
 
