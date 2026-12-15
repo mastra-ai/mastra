@@ -164,9 +164,15 @@ export type VaultBindingOptions = VaultPrincipal &
   (
     | {
         target: Extract<VaultTarget, { type: 'server' }>;
+        session?: never;
         delivery?: { type: 'local' | 'remote' } | { type: 'identity'; subject: string };
       }
-    | { target: Extract<VaultTarget, { type: 'sandbox' }>; delivery: SandboxDelivery }
+    | {
+        target: Extract<VaultTarget, { type: 'sandbox' }>;
+        delivery: SandboxDelivery;
+        /** Only for trusted provider injection with authorization checked on every request. Defaults to five minutes. */
+        session?: { lifetime: 'binding' };
+      }
   );
 
 export interface VaultBinding {

@@ -5,6 +5,7 @@ export async function bind(
   persistence: VaultStore,
   {
     target,
+    session,
     passThroughHosts = [],
     env = {},
     projectId,
@@ -16,8 +17,12 @@ export async function bind(
     delivery = { type: 'remote' },
   }: VaultBindingOptions,
   header: string,
+  hasAuthorization: boolean,
   bindingId?: string,
 ): Promise<VaultBinding> {
+  const persistent = session?.lifetime === 'binding';
+  if (persistent && (target.type !== 'sandbox' || delivery.type !== 'remote' || !hasAuthorization))
+    throw new Error('Binding lifetime requires remote sandbox delivery and live authorization');
   const targetId = target.type === 'server' ? target.serverId : target.sandboxId;
   if (bindingId === '') throw new Error('Missing binding ID');
   if (!orgId || !targetId || !(userId || agentId))
@@ -72,6 +77,7 @@ export async function bind(
     environmentId,
     userId,
     agentId,
+    lifetime: session?.lifetime,
     targetType: target.type,
     targetId: targetId,
     proxy,
@@ -165,7 +171,7 @@ export async function bind(
         target,
         bindingId: id,
         principal: userId ? { userId, agentId } : { agentId: agentId! },
-        metadata: { vaultExpiresAt: String(expires) },
+        metadata: persistent ? { vaultLifetime: 'binding' } : { vaultExpiresAt: String(expires) },
       });
       const next: VaultSandboxConfig = { env: { ...template, MASTRA_VAULT_PROXY_URL: proxy }, onDestroy: revoke };
       if (delivery.type === 'egressProxy') {
@@ -195,7 +201,7 @@ export async function bind(
       )
         throw new Error('Vault binding changed');
       committed = true;
-      refreshAtMs = expires - 60_000;
+      refreshAtMs = persistent ? Infinity : expires - 60_000;
       config = next;
       egress = nextEgress;
       if (current.remove) removals.set(sessionId, current.remove);

@@ -109,11 +109,11 @@ export class VaultEngine implements Pick<Vault, 'startSession' | 'endSession' | 
   }
   bind(options: VaultBindingOptions) {
     requireLicense();
-    return bind(this, this.#store, options, VAULT_TOKEN_HEADER);
+    return bind(this, this.#store, options, VAULT_TOKEN_HEADER, Boolean(this.#opts.authorization));
   }
   getBinding(options: VaultBindingOptions & { bindingId: string }) {
     requireLicense();
-    return bind(this, this.#store, options, VAULT_TOKEN_HEADER, options.bindingId);
+    return bind(this, this.#store, options, VAULT_TOKEN_HEADER, Boolean(this.#opts.authorization), options.bindingId);
   }
   async startSession(session: Omit<VaultSession, 'active' | 'sessionId'> & { sessionId?: string }): Promise<string> {
     requireLicense();
@@ -176,8 +176,11 @@ export class VaultEngine implements Pick<Vault, 'startSession' | 'endSession' | 
       const raw = await this.#store.bindings?.getBinding({ id: bindingId });
       const record = raw ? JSON.parse(raw) : null;
       revisions = record?.revisions;
-      if (record?.sessionId !== sessionId || !(Number(session.metadata?.vaultExpiresAt) > Date.now()))
-        return deny(401, 'inactive');
+      const validLifetime =
+        session.metadata?.vaultLifetime === 'binding'
+          ? target.type === 'sandbox' && Boolean(this.#opts.authorization)
+          : Number(session.metadata?.vaultExpiresAt) > Date.now();
+      if (record?.sessionId !== sessionId || !validLifetime) return deny(401, 'inactive');
       owners.push({ kind: target.type, id: bindingId });
     } else {
       if (principal.agentId) owners.push({ kind: 'agent', id: principal.agentId });
