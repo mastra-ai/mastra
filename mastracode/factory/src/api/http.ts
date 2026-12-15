@@ -6,7 +6,13 @@ import { sendJson, sendRevalidated } from '../routes/board-snapshot.js';
 import type { RouteAuth } from '../routes/route.js';
 import { loose } from '../routes/route.js';
 import { auditRequestOrigin } from '../storage/domains/audit/domain.js';
-import type { FactoryOperation, OperationContext, OperationInput, OperationResult } from './operation.js';
+import type {
+  FactoryOperation,
+  OperationCaller,
+  OperationContext,
+  OperationInput,
+  OperationResult,
+} from './operation.js';
 import { OperationError } from './operation.js';
 
 const OPERATION = Symbol.for('mastra.factory.operation');
@@ -48,6 +54,16 @@ async function send(c: Context, result: OperationResult): Promise<Response> {
  * caller to the access the route needs; this signs them in as the routes always
  * did and hands the operation the request.
  */
+/** Signs the caller in as the routes always did, and says who they are. */
+export async function requestCaller(c: Context, auth: RouteAuth): Promise<OperationCaller> {
+  await auth.ensureUser(c);
+  return {
+    tenant: auth.tenant(c),
+    authEnabled: auth.enabled(),
+    isAdmin: organizationId => auth.isOrganizationAdmin(c, organizationId),
+  };
+}
+
 export function operationRoute(
   operation: FactoryOperation,
   deps: { auth: RouteAuth },
@@ -60,12 +76,9 @@ export function operationRoute(
     handler: async raw => {
       const c = loose(raw);
       const { auth } = deps;
-      await auth.ensureUser(c);
       const ctx: OperationContext = {
-        tenant: auth.tenant(c),
-        authEnabled: auth.enabled(),
+        ...(await requestCaller(c, auth)),
         surface: 'web',
-        isAdmin: organizationId => auth.isOrganizationAdmin(c, organizationId),
         audit: (emitter, input) => emitter.emit({ context: c, input }),
         origin: () => auditRequestOrigin(c),
         requestContext: c.get('requestContext' as never),

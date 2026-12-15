@@ -988,6 +988,23 @@ Target:
     routePlacement: 'origin',
   });
 
+  addAction(factory, 'models', FACTORY_API_ROUTE_CATALOG.modelList, {
+    description: "List the models you can run; pass a factoryId to list what a Factory project's sessions can run",
+    input: 'optional',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: "List the models a Factory project's sessions can run",
+        command: `mastra api factory models '{"factoryId":"<project-id>"}'`,
+      },
+    ],
+  });
+
+  addAction(factory, 'providers', FACTORY_API_ROUTE_CATALOG.providerList, {
+    description: 'List model providers and which credential each one runs on for you',
+    routePlacement: 'origin',
+  });
+
   const factoryDefaultModel = factory
     .command('default-model')
     .description('Read or set your own default model and model packs, which your new sessions start on');

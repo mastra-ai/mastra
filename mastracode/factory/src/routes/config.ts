@@ -57,6 +57,9 @@ import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
+import { operationRoute, requestCaller } from '../api/http.js';
+import { defineOperation, json, OperationError } from '../api/operation.js';
+import type { OperationCaller } from '../api/operation.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { BoardRegistry } from '../boards/registry.js';
 import { resolveFactoryModelPolicy, routedPersonalDefaults } from '../session/credential-policy.js';
@@ -455,24 +458,9 @@ async function resolveCustomProvidersContext({
   auth: RouteAuth;
   customProviders?: CustomProvidersStorage;
 }): Promise<CustomProvidersContext | { response: Response }> {
-  await auth.ensureUser(c);
-  const tenant = auth.tenant(c);
-  const listAt = (scope: StoredCredentialScope) =>
-    customProviderOwner(tenant && { ...tenant, credentialScope: runScopeFor(scope) }, auth.enabled());
-  const user = listAt('user');
-  if (!user) return { response: c.json({ error: 'unauthorized' }, 401) };
-  if (customProviders) {
-    try {
-      await customProviders.ensureReady();
-      return {
-        storage: customProviders,
-        userId: tenant?.userId ?? 'local',
-        lists: auth.enabled() ? { user, org: listAt('org') } : { user },
-      };
-    } catch {
-      // fall through to the unavailable response
-    }
-  }
+  const ctx = await customProvidersContext(await requestCaller(c, auth), customProviders);
+  if (ctx === 'unauthorized') return { response: c.json({ error: 'unauthorized' }, 401) };
+  if (ctx !== 'unavailable') return ctx;
   return {
     response: c.json(
       {
@@ -481,6 +469,29 @@ async function resolveCustomProvidersContext({
       },
       503,
     ),
+  };
+}
+
+/** The custom-provider lists the caller reaches, or why there are none. */
+async function customProvidersContext(
+  caller: OperationCaller,
+  customProviders: CustomProvidersStorage | undefined,
+): Promise<CustomProvidersContext | 'unauthorized' | 'unavailable'> {
+  const { tenant } = caller;
+  const listAt = (scope: StoredCredentialScope) =>
+    customProviderOwner(tenant && { ...tenant, credentialScope: runScopeFor(scope) }, caller.authEnabled);
+  const user = listAt('user');
+  if (!user) return 'unauthorized';
+  if (!customProviders) return 'unavailable';
+  try {
+    await customProviders.ensureReady();
+  } catch {
+    return 'unavailable';
+  }
+  return {
+    storage: customProviders,
+    userId: tenant?.userId ?? 'local',
+    lists: caller.authEnabled ? { user, org: listAt('org') } : { user },
   };
 }
 
@@ -503,20 +514,18 @@ async function listScopedCustomProviders(ctx: CustomProvidersContext): Promise<S
  * those routes apply to saved keys.
  */
 async function listCustomProvidersInEffect({
-  c,
-  auth,
+  caller,
   customProviders,
   tenant,
 }: {
-  c: Context;
-  auth: RouteAuth;
+  caller: OperationCaller;
   customProviders: CustomProvidersStorage;
   tenant: CredentialTenant | undefined;
 }): Promise<CustomProviderRecord[]> {
-  const ctx = await resolveCustomProvidersContext({ c, auth, customProviders });
-  if ('response' in ctx) return [];
+  const ctx = await customProvidersContext(caller, customProviders);
+  if (typeof ctx === 'string') return [];
   if (!tenant) return (await listScopedCustomProviders(ctx)).map(({ record }) => record).filter(isCallable);
-  const owner = customProviderOwner(tenant, auth.enabled());
+  const owner = customProviderOwner(tenant, caller.authEnabled);
   return owner ? (await ctx.storage.list(owner)).filter(isCallable) : [];
 }
 
@@ -1202,54 +1211,55 @@ export class ProviderRoutes {
     };
 
     return [
-      registerApiRoute('/web/config/providers', {
-        method: 'GET',
-        requiresAuth: false,
-        handler: async c => {
-          try {
-            // Tenant mode lists the caller's rows and never exposes the
-            // server-global auth.json; local mode is unchanged. One read, so the
-            // source and the subscriptions can't disagree.
-            await auth.ensureUser(loose(c));
-            const tenant = auth.tenant(loose(c));
-            const storage = tenant ? await getTenantCredentialsStorage(options.modelCredentials) : undefined;
-            const records =
-              tenant && storage
-                ? await storage.listCredentialsWithAccounts(tenantOrgId(tenant), tenant.userId)
+      operationRoute(
+        defineOperation('providerList', {
+          access: 'read',
+          effect: 'read',
+          handle: async (_input, ctx) => {
+            try {
+              // Tenant mode lists the caller's rows and never exposes the
+              // server-global auth.json; local mode is unchanged. One read, so the
+              // source and the subscriptions can't disagree.
+              const { tenant } = ctx;
+              const storage = tenant ? await getTenantCredentialsStorage(options.modelCredentials) : undefined;
+              const records =
+                tenant && storage
+                  ? await storage.listCredentialsWithAccounts(tenantOrgId(tenant), tenant.userId)
+                  : undefined;
+              const tenantCredentials = tenant ? (records ?? []) : ctx.authEnabled ? [] : undefined;
+              const tenantAccounts = records?.flatMap(record => record.accounts);
+              // Tenant mode also reports whether the caller may write org-wide
+              // keys, so the settings UI can gate the "Everyone in org" option.
+              const orgKeyAdmin = tenant ? await ctx.isAdmin(tenantOrgId(tenant)) : undefined;
+              const customProviders = options.customProviders;
+              const listCustomProviders = customProviders
+                ? async () => {
+                    const lists = await customProvidersContext(ctx, customProviders);
+                    if (typeof lists === 'string') return [];
+                    return (await listScopedCustomProviders(lists)).filter(({ record }) => isCallable(record));
+                  }
                 : undefined;
-            const tenantCredentials = tenant ? (records ?? []) : auth.enabled() ? [] : undefined;
-            const tenantAccounts = records?.flatMap(record => record.accounts);
-            // Tenant mode also reports whether the caller may write org-wide
-            // keys, so the settings UI can gate the "Everyone in org" option.
-            const orgKeyAdmin = tenant ? await auth.isOrganizationAdmin(loose(c), tenantOrgId(tenant)) : undefined;
-            const customProviders = options.customProviders;
-            const listCustomProviders = customProviders
-              ? async () => {
-                  const ctx = await resolveCustomProvidersContext({ c: loose(c), auth, customProviders });
-                  if ('response' in ctx) return [];
-                  return (await listScopedCustomProviders(ctx)).filter(({ record }) => isCallable(record));
-                }
-              : undefined;
-            return c.json({
-              providers: await listProviders({
-                controller,
-                authStorage: tenantCredentials ? undefined : authStorage,
-                tenantCredentials,
-                tenantAccounts,
-                orgAdmin: orgKeyAdmin,
-                deploymentProviders,
-                listCustomProviders,
-                connectWithMastraAccount,
-              }),
-              ...(orgKeyAdmin !== undefined ? { orgKeyAdmin } : {}),
-            });
-          } catch (error) {
-            // An access refusal from `ensureUser` keeps its 403.
-            if (error instanceof HTTPException) throw error;
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
+              return json({
+                providers: await listProviders({
+                  controller,
+                  authStorage: tenantCredentials ? undefined : authStorage,
+                  tenantCredentials,
+                  tenantAccounts,
+                  orgAdmin: orgKeyAdmin,
+                  deploymentProviders,
+                  listCustomProviders,
+                  connectWithMastraAccount,
+                }),
+                ...(orgKeyAdmin !== undefined ? { orgKeyAdmin } : {}),
+              });
+            } catch (error) {
+              if (error instanceof HTTPException) throw error;
+              return json({ error: error instanceof Error ? error.message : String(error) }, 500);
+            }
+          },
+        }),
+        { auth },
+      ),
 
       registerApiRoute('/web/config/providers/:provider/key', {
         method: 'PUT',
@@ -1468,10 +1478,13 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
       return { owner: ctx.lists.org, scope: 'org' as const };
     };
 
-    const resolveSessionModelContext: SessionModelContextResolver = async (c, address, includeDefaultModel = true) => {
-      await auth.ensureUser(c);
-      const tenant = auth.tenant(c);
-      if (!tenant && auth.enabled()) return { response: c.json({ error: 'unauthorized' }, 401) };
+    const sessionModelContext = async (
+      caller: OperationCaller,
+      address: SessionAddress,
+      includeDefaultModel = true,
+    ): Promise<SessionModelContext | { refusal: OperationError } | undefined> => {
+      const { tenant } = caller;
+      if (!tenant && caller.authEnabled) return { refusal: new OperationError(401, { error: 'unauthorized' }) };
       if (!tenant) return undefined;
       if (
         !options.factoryProjects ||
@@ -1479,7 +1492,7 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
         !options.workItems ||
         !options.modelCredentials
       ) {
-        return { response: c.json({ error: 'session_model_policy_unavailable' }, 503) };
+        return { refusal: new OperationError(503, { error: 'session_model_policy_unavailable' }) };
       }
 
       const requestContext = new RequestContext();
@@ -1493,9 +1506,9 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
           workItems: options.workItems,
         });
       } catch {
-        return { response: c.json({ error: 'session_model_policy_unavailable' }, 403) };
+        return { refusal: new OperationError(403, { error: 'session_model_policy_unavailable' }) };
       }
-      if (!policy) return { response: c.json({ error: 'unauthorized' }, 401) };
+      if (!policy) return { refusal: new OperationError(401, { error: 'unauthorized' }) };
 
       const orgId = policy.tenant.orgId ?? tenantOrgId(tenant);
       const modelScope = policy.tenant.credentialScope ?? 'user';
@@ -1508,13 +1521,22 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
       let defaultModelId = policy.factoryDefaultModelId ?? null;
       let personalThinkingLevel: ThinkingLevelSetting | null = null;
       if (modelScope === 'user' && includeDefaultModel) {
-        if (!options.modelDefaults) return { response: c.json({ error: 'model_defaults_unavailable' }, 503) };
+        if (!options.modelDefaults)
+          return { refusal: new OperationError(503, { error: 'model_defaults_unavailable' }) };
         const ownerDefaults = await routedPersonalDefaults(policy.tenant, options.modelDefaults);
         defaultModelId = ownerDefaults?.modelId ?? null;
         personalThinkingLevel = ownerDefaults?.thinkingLevel ?? null;
       }
       const credentialTenant: CredentialTenant = { orgId, userId: policy.tenant.userId, credentialScope: modelScope };
       return { tenantCredentials, modelScope, defaultModelId, personalThinkingLevel, credentialTenant };
+    };
+
+    const resolveSessionModelContext: SessionModelContextResolver = async (c, address, includeDefaultModel) => {
+      const context = await sessionModelContext(await requestCaller(c, auth), address, includeDefaultModel);
+      if (context && 'refusal' in context) {
+        return { response: c.json(context.refusal.body, context.refusal.status as never) };
+      }
+      return context;
     };
 
     const resolveOMResponseContext = async (
@@ -1531,12 +1553,9 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
         factoryProjectId?: string;
       },
     ) => {
-      let tenantCredentials = await listTenantCredentialsForRequest({
-        c: loose(c),
-        auth,
-        credentials: options.modelCredentials,
-      });
-      const tenant = auth.tenant(c);
+      const caller = await requestCaller(c, auth);
+      let tenantCredentials = await listTenantCredentialsForRequest({ caller, credentials: options.modelCredentials });
+      const { tenant } = caller;
       // Custom providers follow the same scope as the credentials below.
       let customProviderTenant: CredentialTenant | undefined = tenant && { ...tenant, credentialScope: 'user' };
       if (sessionId !== undefined && threadId !== undefined) {
@@ -1549,8 +1568,10 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
           .transform(data => ({ ...data, resourceId: data.resourceId ?? data.sessionId }))
           .safeParse({ sessionId, threadId, resourceId });
         if (!address.success) return { response: c.json({ error: 'invalid_session_context' }, 400) };
-        const sessionContext = await resolveSessionModelContext(c, address.data, false);
-        if (sessionContext && 'response' in sessionContext) return { response: sessionContext.response };
+        const sessionContext = await sessionModelContext(caller, address.data, false);
+        if (sessionContext && 'refusal' in sessionContext) {
+          return { response: c.json(sessionContext.refusal.body, sessionContext.refusal.status as never) };
+        }
         tenantCredentials = sessionContext?.tenantCredentials;
         customProviderTenant = sessionContext?.credentialTenant;
       } else if (threadId !== undefined) {
@@ -1583,8 +1604,7 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
       }
       if (options.customProviders) {
         const customProviders = await listCustomProvidersInEffect({
-          c: loose(c),
-          auth,
+          caller,
           customProviders: options.customProviders,
           tenant: customProviderTenant,
         });
@@ -1865,109 +1885,109 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
       // model, pack editors). Only models whose provider has a credential are
       // returned — the same filter the session-scoped hook applies client-side.
 
-      registerApiRoute('/web/config/models', {
-        method: 'GET',
-        requiresAuth: false,
-        handler: async c => {
-          try {
-            const allTenantCredentials = await listTenantCredentialsForRequest({
-              c: loose(c),
-              auth,
-              credentials: options.modelCredentials,
-            });
-            const factoryProjectId = c.req.query('factoryId') || undefined;
-            const tenant = auth.tenant(c);
-            let tenantCredentials = allTenantCredentials;
-            let sessionPolicy: Omit<SessionModelPolicy, 'models'> | SessionModelPackSelection | undefined;
-            let credentialTenant: CredentialTenant | undefined;
-            let sessionTenant: CredentialTenant | undefined;
-            const resourceId = c.req.query('resourceId');
-            const threadId = c.req.query('threadId');
-            const sessionId = c.req.query('sessionId');
-            if (resourceId !== undefined || threadId !== undefined || sessionId !== undefined) {
-              // A caller that names no session addresses it by the resource, which is
-              // the session id for sessions that run under their own resource.
-              const address = sessionAddressSchema.safeParse({ resourceId, threadId, sessionId });
-              if (!address.success) return c.json({ error: 'invalid_session_context' }, 400);
-              const context = await resolveSessionModelContext(c, address.data);
-              if (context && 'response' in context) return context.response;
-              const packs = await resolveSessionModelPacks(options, c, address.data);
-              const packSelection: SessionModelPackSelection = {
-                modelPacks: packs.modelPackSet.modelPacks,
-                defaultModelPackId: packs.modelPackSet.defaultModelPackId,
-                modelSelection: await readSessionModelSelection(controller, address.data, packs),
-              };
-              sessionPolicy = packSelection;
-              if (context) {
-                tenantCredentials = context.tenantCredentials;
-                sessionTenant = context.credentialTenant;
-                sessionPolicy = {
-                  ...packSelection,
-                  modelScope: context.modelScope,
-                  defaultModelId: context.defaultModelId,
-                  personalThinkingLevel: context.personalThinkingLevel,
+      operationRoute(
+        defineOperation('modelList', {
+          access: 'read',
+          effect: 'read',
+          handle: async (input, ctx) => {
+            try {
+              const allTenantCredentials = await listTenantCredentialsForRequest({
+                caller: ctx,
+                credentials: options.modelCredentials,
+              });
+              const factoryProjectId = input.query('factoryId') || undefined;
+              const { tenant } = ctx;
+              let tenantCredentials = allTenantCredentials;
+              let sessionPolicy: Omit<SessionModelPolicy, 'models'> | SessionModelPackSelection | undefined;
+              let credentialTenant: CredentialTenant | undefined;
+              let sessionTenant: CredentialTenant | undefined;
+              const resourceId = input.query('resourceId');
+              const threadId = input.query('threadId');
+              const sessionId = input.query('sessionId');
+              if (resourceId !== undefined || threadId !== undefined || sessionId !== undefined) {
+                // A caller that names no session addresses it by the resource, which is
+                // the session id for sessions that run under their own resource.
+                const address = sessionAddressSchema.safeParse({ resourceId, threadId, sessionId });
+                if (!address.success) return json({ error: 'invalid_session_context' }, 400);
+                const context = await sessionModelContext(ctx, address.data);
+                if (context && 'refusal' in context) throw context.refusal;
+                const packs = await resolveSessionModelPacks(options, tenant, address.data);
+                const packSelection: SessionModelPackSelection = {
+                  modelPacks: packs.modelPackSet.modelPacks,
+                  defaultModelPackId: packs.modelPackSet.defaultModelPackId,
+                  modelSelection: await readSessionModelSelection(controller, address.data, packs),
                 };
-              }
-            } else if (c.req.query('scope') !== undefined) {
-              // Explicit settings scopes never override a live thread's owner and policy above.
-              const scope = z.enum(['org', 'user']).safeParse(c.req.query('scope'));
-              if (!scope.success) return c.json({ error: 'invalid_model_scope' }, 400);
-              tenantCredentials = allTenantCredentials?.filter(record => record.scope === scope.data);
-              if (tenant) {
+                sessionPolicy = packSelection;
+                if (context) {
+                  tenantCredentials = context.tenantCredentials;
+                  sessionTenant = context.credentialTenant;
+                  sessionPolicy = {
+                    ...packSelection,
+                    modelScope: context.modelScope,
+                    defaultModelId: context.defaultModelId,
+                    personalThinkingLevel: context.personalThinkingLevel,
+                  };
+                }
+              } else if (input.query('scope') !== undefined) {
+                // Explicit settings scopes never override a live thread's owner and policy above.
+                const scope = z.enum(['org', 'user']).safeParse(input.query('scope'));
+                if (!scope.success) return json({ error: 'invalid_model_scope' }, 400);
+                tenantCredentials = allTenantCredentials?.filter(record => record.scope === scope.data);
+                if (tenant) {
+                  credentialTenant = {
+                    orgId: tenantOrgId(tenant),
+                    userId: tenant.userId,
+                    credentialScope: runScopeFor(scope.data),
+                  };
+                }
+              } else if (allTenantCredentials && factoryProjectId && tenant) {
+                if (!options.factoryProjects) return json({ error: 'factory_unavailable' }, 503);
+                await options.factoryProjects.ensureReady();
+                const project = await options.factoryProjects.get({ orgId: tenantOrgId(tenant), id: factoryProjectId });
+                if (!project) return json({ error: 'factory_project_not_found' }, 404);
+                const storedScope = project.modelScope === 'user' ? 'user' : 'org';
+                tenantCredentials = allTenantCredentials.filter(record => record.scope === storedScope);
                 credentialTenant = {
                   orgId: tenantOrgId(tenant),
                   userId: tenant.userId,
-                  credentialScope: runScopeFor(scope.data),
+                  credentialScope: runScopeFor(storedScope),
                 };
               }
-            } else if (allTenantCredentials && factoryProjectId && tenant) {
-              if (!options.factoryProjects) return c.json({ error: 'factory_unavailable' }, 503);
-              await options.factoryProjects.ensureReady();
-              const project = await options.factoryProjects.get({ orgId: tenantOrgId(tenant), id: factoryProjectId });
-              if (!project) return c.json({ error: 'factory_project_not_found' }, 404);
-              const storedScope = project.modelScope === 'user' ? 'user' : 'org';
-              tenantCredentials = allTenantCredentials.filter(record => record.scope === storedScope);
-              credentialTenant = {
-                orgId: tenantOrgId(tenant),
-                userId: tenant.userId,
-                credentialScope: runScopeFor(storedScope),
-              };
+              const customProviders = options.customProviders;
+              const listCustomProviders = customProviders
+                ? () =>
+                    listCustomProvidersInEffect({
+                      caller: ctx,
+                      customProviders,
+                      tenant: sessionTenant ?? credentialTenant,
+                    })
+                : undefined;
+              const models = await buildModelCatalog({
+                controller,
+                authStorage,
+                tenantCredentials,
+                deploymentProviders,
+                listCustomProviders,
+              });
+              if (!credentialTenant) return json({ ...sessionPolicy, models });
+              const modeModelId = controller.getDefaultMode?.().defaultModelId;
+              const candidate =
+                (await resolveTenantProviderDefaultModel(credentialTenant, modeModelId).catch(error => {
+                  console.warn('[Factory Config] Failed to resolve a provider default model', {
+                    error: error instanceof Error ? error.message : String(error),
+                  });
+                  return undefined;
+                })) ?? modeModelId;
+              const fallbackModelId = models.find(model => model.id === candidate)?.id ?? null;
+              return json({ fallbackModelId, models });
+            } catch (error) {
+              if (error instanceof HTTPException || error instanceof OperationError) throw error;
+              return json({ error: error instanceof Error ? error.message : String(error) }, 500);
             }
-            const customProviders = options.customProviders;
-            const listCustomProviders = customProviders
-              ? () =>
-                  listCustomProvidersInEffect({
-                    c: loose(c),
-                    auth,
-                    customProviders,
-                    tenant: sessionTenant ?? credentialTenant,
-                  })
-              : undefined;
-            const models = await buildModelCatalog({
-              controller,
-              authStorage,
-              tenantCredentials,
-              deploymentProviders,
-              listCustomProviders,
-            });
-            if (!credentialTenant) return c.json({ ...sessionPolicy, models });
-            const modeModelId = controller.getDefaultMode?.().defaultModelId;
-            const candidate =
-              (await resolveTenantProviderDefaultModel(credentialTenant, modeModelId).catch(error => {
-                console.warn('[Factory Config] Failed to resolve a provider default model', {
-                  error: error instanceof Error ? error.message : String(error),
-                });
-                return undefined;
-              })) ?? modeModelId;
-            const fallbackModelId = models.find(model => model.id === candidate)?.id ?? null;
-            return c.json({ fallbackModelId, models });
-          } catch (error) {
-            // An access refusal from `ensureUser` keeps its 403.
-            if (error instanceof HTTPException) throw error;
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
+          },
+        }),
+        { auth },
+      ),
 
       // Mirrors the TUI's /om command. All five knobs are durably stored in the
       // per-(org, user) `memory-settings` app table — never settings.json or

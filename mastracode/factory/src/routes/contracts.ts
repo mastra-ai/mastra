@@ -4,7 +4,10 @@ import type {
   CardChangeRequest,
   FactoryToolCatalog,
   PersonalModelDefaultsResponse,
+  ProvidersResponse,
   RunQueueResponse,
+  SessionModelCatalog,
+  SettingsModelCatalog,
   WorkItemFilterOptionsResponse,
 } from '@internal/factory-contract';
 import {
@@ -27,6 +30,7 @@ import {
   INTAKE_ROUTE_RULE_FIELDS,
   intakeRouteTargetSchema,
   MODEL_PACK_ID_PATTERN,
+  MODEL_THINKING_LEVELS,
   PULL_REQUEST_STATUSES,
   ROUTE_EVENTS,
   routeEventsProblem,
@@ -1417,6 +1421,94 @@ type SameType<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends 
 const toolCatalogSchemaMatchesType: SameType<z.infer<typeof toolCatalogResponseSchema>, FactoryToolCatalog> = true;
 void toolCatalogSchemaMatchesType;
 
+const providerListResponseSchema = z.object({
+  providers: z.array(
+    z.object({
+      provider: z.string(),
+      envVar: z.string().optional(),
+      source: z.enum([
+        'deployment',
+        'oauth',
+        'stored',
+        'env',
+        'none',
+        'oauth-user',
+        'oauth-org',
+        'stored-user',
+        'stored-org',
+      ]),
+      orgKey: z.boolean().optional(),
+      userCredential: z.enum(['oauth', 'api_key']).optional(),
+      userCredentialExpired: z.literal(true).optional(),
+      orgCredential: z.enum(['oauth', 'api_key']).optional(),
+      orgCredentialExpired: z.literal(true).optional(),
+      oauth: z.object({ supported: z.literal(true), modes: z.array(z.enum(['paste-code', 'device-code'])) }).optional(),
+      accounts: z
+        .array(
+          z.object({
+            id: z.string(),
+            label: z.string().optional(),
+            owner: z.string().optional(),
+            scope: z.enum(['user', 'org']).optional(),
+            expired: z.literal(true).optional(),
+          }),
+        )
+        .optional(),
+      custom: z.literal(true).optional(),
+      connectWithMastraAccount: z.literal(true).optional(),
+      serverKey: z.literal(true).optional(),
+    }),
+  ),
+  orgKeyAdmin: z.boolean().optional(),
+});
+const providerListSchemaMatchesType: SameType<z.infer<typeof providerListResponseSchema>, ProvidersResponse> = true;
+void providerListSchemaMatchesType;
+
+const modelListResponseSchema = z.object({
+  models: z.array(
+    z.object({
+      id: z.string(),
+      provider: z.string(),
+      modelName: z.string(),
+      releaseDate: z.string().optional(),
+      hasApiKey: z.literal(true),
+      reasoningOptions: z
+        .array(
+          z.discriminatedUnion('type', [
+            z.object({ type: z.literal('effort'), values: z.array(z.string()) }),
+            z.object({ type: z.literal('budget_tokens'), min: z.number().optional(), max: z.number().optional() }),
+            z.object({ type: z.literal('toggle') }),
+          ]),
+        )
+        .optional(),
+      credentialLabel: z.string().optional(),
+      credentialHolder: z.enum(['personal', 'organization', 'deployment']).optional(),
+    }),
+  ),
+  fallbackModelId: z.string().nullable().optional(),
+  modelPacks: modelPacksSchema.optional(),
+  defaultModelPackId: z.string().nullable().optional(),
+  modelSelection: z
+    .discriminatedUnion('kind', [
+      z.object({ kind: z.literal('pack'), packId: z.string() }),
+      z.object({
+        kind: z.literal('model'),
+        modelId: z.string().optional(),
+        thinkingLevel: z.enum(MODEL_THINKING_LEVELS).optional(),
+      }),
+    ])
+    .optional(),
+  modelScope: z.enum(['factory', 'user']).optional(),
+  defaultModelId: z.string().nullable().optional(),
+  personalThinkingLevel: z.enum(THINKING_LEVELS).nullable().optional(),
+});
+const modelListSchemaMatchesType: SameType<
+  z.infer<typeof modelListResponseSchema>,
+  // One object either way: a scope's catalog, or a session's with its model settings.
+  Omit<SettingsModelCatalog & SessionModelCatalog, never>
+> = true;
+void modelListSchemaMatchesType;
+
 export const FACTORY_ROUTE_CONTRACTS = {
   projectList: {
     method: 'GET',
@@ -2066,6 +2158,27 @@ export const FACTORY_ROUTE_CONTRACTS = {
     description: 'Replace your own model packs and pick which one your new sessions start on',
     bodySchema: modelPackSetSchema,
     responseSchema: personalModelDefaultsResponseSchema,
+  },
+  providerList: {
+    method: 'GET',
+    path: '/web/config/providers',
+    description:
+      'List model providers and where your credential for each comes from: your own, your organization, or the server',
+    responseSchema: providerListResponseSchema,
+  },
+  modelList: {
+    method: 'GET',
+    path: '/web/config/models',
+    description:
+      'List the models you can run, by the id a default model or model pack takes. Name a Factory project with factoryId to list what its sessions can run, or a session to get its model settings too',
+    querySchema: z.object({
+      factoryId: z.string().optional(),
+      scope: z.enum(['org', 'user']).optional(),
+      resourceId: z.string().optional(),
+      threadId: z.string().optional(),
+      sessionId: z.string().optional(),
+    }),
+    responseSchema: modelListResponseSchema,
   },
 } as const satisfies Record<string, FactoryRouteContract>;
 

@@ -794,6 +794,8 @@ describe('resolveTarget', () => {
     it.each([
       '/web/config/default-model',
       '/web/config/model-packs',
+      '/web/config/models',
+      '/web/config/providers',
       '/web/user-sessions/:sessionId',
       '/web/user-sessions/:sessionId/title',
     ])('sends the selected organization for Factory routes outside /web/factory at %s', async path => {
@@ -808,7 +810,7 @@ describe('resolveTarget', () => {
       const target = await resolveTarget(
         options({ url: 'https://shipyard.factory.mastra.cloud' }),
         undefined,
-        '/web/config/models',
+        '/web/config/features',
       );
       expect(target.headers).not.toHaveProperty('X-Mastra-Organization-Id');
     });
