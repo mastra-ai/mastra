@@ -29,8 +29,17 @@ export const cardSchema = z
   .passthrough();
 
 const runQueueEntrySchema = z.object({
-  decisionId: z.string(),
-  /** `waiting`: no slot yet. `claimed`: a server holds a slot for it, starting or running the run. */
+  /** The entry's own id. Unique within one response. */
+  id: z.string(),
+  /**
+   * The rule decision that starts or wakes the run; `null` for a phase run a host runs on its own
+   * runtime, whose decision already handed it over.
+   */
+  decisionId: z.string().nullable(),
+  /**
+   * `waiting`: not started yet.
+   * `claimed`: going: a server holds a slot for it, or the host that took its kickoff is running it.
+   */
   state: z.enum(['waiting', 'claimed']),
   type: z.enum(['invokeSkill', 'sendMessage', 'signalActivity']),
   /**
@@ -42,7 +51,10 @@ const runQueueEntrySchema = z.object({
   role: z.string().nullable(),
   /** The skill an `invokeSkill` run starts; `null` for a prompt run and for messages and activity. */
   skillName: z.string().nullable(),
-  /** When it became claimable for `waiting`, when it was claimed for `claimed`. */
+  /**
+   * `waiting`: when it became claimable. `claimed`: when its server last renewed its slot, or when
+   * the host took its kickoff; not when the run began.
+   */
   queuedSince: z.string(),
   workItem: z
     .object({
@@ -56,7 +68,11 @@ const runQueueEntrySchema = z.object({
 });
 
 export const runQueueResponseSchema = z.object({
-  /** This server process's run slots; `null` when it runs no dispatcher. Other servers keep their own. */
+  /**
+   * This server process's run slots; `null` when the host does not report them, as a host that
+   * runs phase runs on its own runtime does. Other servers keep their own. `running` and
+   * `queuedCount` count the whole project either way.
+   */
   slots: z
     .object({
       scope: z.literal('server'),
@@ -67,8 +83,9 @@ export const runQueueResponseSchema = z.object({
       interactive: z.object({ inUse: z.number().int(), cap: z.number().int() }),
     })
     .nullable(),
-  /** The project's runs holding a slot on any server. */
+  /** The project's runs going on any server or host. */
   running: z.number().int(),
+  /** Runs going, oldest first; at most 50 of `running`. */
   claimed: z.array(runQueueEntrySchema),
   /** Every waiting run, though `queued` lists at most 50. */
   queuedCount: z.number().int(),
@@ -76,7 +93,7 @@ export const runQueueResponseSchema = z.object({
   queuedByLane: z.object({ automated: z.number().int(), interactive: z.number().int() }),
   /**
    * Waiting replies, then automated runs, each oldest first: interactive runs are claimed before
-   * automated ones. `position` counts within the run's lane.
+   * automated ones, and kickoffs before automated decisions. `position` counts within the run's lane.
    */
   queued: z.array(runQueueEntrySchema.extend({ position: z.number().int().positive() })),
 });

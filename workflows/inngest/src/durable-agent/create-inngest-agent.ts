@@ -1663,6 +1663,8 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         // co-located step stops instead of calling the model again; the
         // registry TTL evicts it.
         if (isMastraTimeoutError(registryEntry.abortSignal?.reason)) return;
+        // A resumed segment now owns the run's entry; leave it to that segment's cleanup.
+        if (getRunRegistryEntry(runId, mastra)?.requestContextSegment !== contextSegment) return;
         deleteRunRegistryEntry(runId, mastra);
       };
 
@@ -2192,6 +2194,8 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         // co-located step stops instead of calling the model again; the
         // registry TTL evicts it.
         if (isMastraTimeoutError(existingEntry.abortSignal?.reason)) return;
+        // A later resume now owns the run's entry; leave it to that segment's cleanup.
+        if (getRunRegistryEntry(runId, mastra)?.requestContextSegment !== contextSegment) return;
         deleteRunRegistryEntry(runId, mastra);
       };
 
