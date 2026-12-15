@@ -540,16 +540,17 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         if (runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE) break;
         if ((storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total) break;
 
-        // Bounding by `createdAt` is only sound when the adapter lists newest first. The check sees one batch, so an
-        // adapter ordering by another key (MSSQL's `seq_id`) passes it when the two agree, and can then miss a run
-        // whose `createdAt` disagrees with insertion order across a batch boundary (clock skew between servers).
+        // The bound relies on `listWorkflowRuns()` listing newest `createdAt` first, which adapters that sort do. A batch
+        // that isn't in that order turns the bound off, so adapters that don't sort keep offset paging. A batch sharing
+        // one `createdAt` doesn't show the order (an oldest-first adapter lists it the same way), so it isn't bounded.
         const createdAt = runs.map(run => new Date(run.createdAt).getTime());
         newestFirst &&= createdAt.every((time, i) => i === 0 || time <= createdAt[i - 1]!);
         // Keep the oldest row's millisecond in range: rows sharing it may not have been read, and the adapter may
         // store `createdAt` more precisely than the `Date` it returns. Rows read again are skipped above.
-        const oldest = new Date(createdAt[createdAt.length - 1]! + 1);
+        const oldestTime = createdAt[createdAt.length - 1]!;
+        const oldest = new Date(oldestTime + 1);
         const nextToDate = options.toDate && options.toDate < oldest ? options.toDate : oldest;
-        if (newestFirst && (!toDate || nextToDate < toDate)) {
+        if (newestFirst && oldestTime < createdAt[0]! && (!toDate || nextToDate < toDate)) {
           toDate = nextToDate;
           storagePage = 0;
         } else {

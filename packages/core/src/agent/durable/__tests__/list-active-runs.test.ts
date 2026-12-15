@@ -517,6 +517,30 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
       expect(new Set(runs.map(run => run.runId)).size).toBe(250);
       expect(total).toBe(250);
     });
+
+    it('lists every run when an oldest-first adapter returns a first batch sharing one creation time', async () => {
+      // The oldest 100 runs share a creation time; the 150 newer ones come after them, oldest first.
+      for (let i = 0; i < 250; i++) {
+        await seed(
+          store,
+          makeSnapshot(`run-${i}`, 'running', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+          'r',
+          new Date(base + Math.max(0, i - 99) * 1000),
+        );
+      }
+      const workflows = (await store.getStore('workflows'))!;
+      const original = workflows.listWorkflowRuns.bind(workflows);
+      vi.spyOn(workflows, 'listWorkflowRuns').mockImplementation(async ({ perPage, page, ...args } = {}) => {
+        const all = await original(args);
+        const ordered = [...all.runs].reverse();
+        const start = (page as number) * (perPage as number);
+        return { runs: ordered.slice(start, start + (perPage as number)), total: all.total };
+      });
+
+      const { runs, total } = await agent.listActiveRuns();
+      expect(new Set(runs.map(run => run.runId)).size).toBe(250);
+      expect(total).toBe(250);
+    });
   });
 
   it('rejects invalid perPage', async () => {
