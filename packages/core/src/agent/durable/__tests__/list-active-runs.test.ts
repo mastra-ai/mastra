@@ -321,8 +321,9 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
   });
 
   it('fetches candidates from storage in bounded batches instead of one unbounded call', async () => {
-    // 250 runs spanning three 100-row storage batches. Interleave runs owned
+    // 250 runs, one second apart, spanning three 100-row storage batches. Interleave runs owned
     // by another agent so app-level filtering is exercised across batches.
+    const start = Date.parse('2026-01-01T00:00:00.000Z');
     for (let i = 0; i < 250; i++) {
       await seed(
         store,
@@ -332,6 +333,7 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
           resourceId: 'r',
         }),
         'r',
+        new Date(start + i * 1000),
       );
     }
 
@@ -347,6 +349,8 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
     expect(calls[0]).toMatchObject({ status: 'pending', perPage: 100, page: 0 });
     expect(calls.slice(1).length).toBeGreaterThanOrEqual(3);
     for (const call of calls.slice(1)) expect(call).toMatchObject({ status: 'running', perPage: 100 });
+    // Runs spread over time never need the check for skipped runs.
+    expect(calls.some(call => call.summary)).toBe(false);
   });
 
   it('pages filtered results across storage batches while counting matches beyond the requested page', async () => {
@@ -486,6 +490,92 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
       expect(total).toBe(1);
     });
 
+    // More than one batch of runs within a millisecond or two can't be bounded by `createdAt`; a listed run finishing
+    // must not shift a still-running one past the next page, even when a run of the same millisecond starts running
+    // in its place and the number of running runs stays the same.
+    it.each([
+      // [label, runs created per millisecond, running batch after which a listed run finishes, a pending run starts,
+      //  older runs created a second apart before them]
+      ['runs created within one millisecond', [101], 1, false, 0],
+      ['runs created within two adjacent milliseconds', [51, 50], 2, false, 0],
+      ['a pending run of the same millisecond starting in its place', [101], 1, true, 0],
+      ['older runs spread out after them', [150], 1, false, 150],
+    ])(
+      'still lists every run that stays running when a listed run finishes, with %s',
+      async (_, counts, finishAfter, pendingStarts, older) => {
+        const stillRunning: string[] = [];
+        for (let i = 0; i < older; i++) {
+          const runId = `run-older-${i}`;
+          await seed(
+            store,
+            makeSnapshot(runId, 'running', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+            'r',
+            new Date(base - (i + 1) * 1000),
+          );
+          stillRunning.push(runId);
+        }
+        for (const [ms, count] of counts.entries()) {
+          for (let i = 0; i < count; i++) {
+            const runId = `run-${ms}-${i}`;
+            await seed(
+              store,
+              makeSnapshot(runId, 'running', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+              'r',
+              new Date(base + ms),
+            );
+            stillRunning.push(runId);
+          }
+        }
+        // Seeded last, so it sorts after every running run of its millisecond once it starts.
+        if (pendingStarts) {
+          await seed(
+            store,
+            makeSnapshot('run-pending', 'pending', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+            'r',
+            new Date(base),
+          );
+        }
+        const workflows = (await store.getStore('workflows'))!;
+        const original = workflows.listWorkflowRuns.bind(workflows);
+        const listed = new Set<string>();
+        let finished: string | undefined;
+        let batches = 0;
+        vi.spyOn(workflows, 'listWorkflowRuns').mockImplementation(async args => {
+          const result = await original(args);
+          if (args?.status === 'running') {
+            for (const run of result.runs) listed.add(run.runId);
+            if (++batches === finishAfter) {
+              finished = [...listed][0]!;
+              await seed(
+                store,
+                makeSnapshot(finished, 'success', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+                'r',
+              );
+              if (pendingStarts) {
+                await seed(
+                  store,
+                  makeSnapshot('run-pending', 'running', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+                  'r',
+                );
+              }
+            }
+          }
+          return result;
+        });
+
+        const { runs } = await agent.listActiveRuns();
+        const ids = runs.map(run => run.runId);
+        expect(finished).toBeDefined();
+        expect(new Set(ids).size).toBe(ids.length);
+        // The finished run, and the run that started mid-scan, may be listed or not depending on when they were read;
+        // every run that stayed running must be.
+        const changed = [finished, 'run-pending'];
+        expect(ids.filter(id => !changed.includes(id)).sort()).toEqual(
+          stillRunning.filter(id => !changed.includes(id)).sort(),
+        );
+      },
+    );
+
     it('lists every run when more than one batch shares a creation time', async () => {
       for (let i = 0; i < 250; i++) {
         await seed(
@@ -495,10 +585,44 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
           new Date(base),
         );
       }
+      const workflows = (await store.getStore('workflows'))!;
+      const spy = vi.spyOn(workflows, 'listWorkflowRuns');
 
       const { runs, total } = await agent.listActiveRuns();
       expect(new Set(runs.map(run => run.runId)).size).toBe(250);
       expect(total).toBe(250);
+      // The tied window is paged 100 full rows at a time, then checked with one summary read of the window.
+      const running = spy.mock.calls.map(([args]) => args!).filter(args => args.status === 'running');
+      expect(running.filter(args => !args.summary).map(args => [args.perPage, args.page])).toEqual([
+        [100, 0],
+        [100, 1],
+        [100, 2],
+      ]);
+      expect(running.filter(args => args.summary).map(args => args.perPage ?? 'all')).toEqual([1, 'all']);
+    });
+
+    it('keeps offset paging alone, with no full read of a tied window, when the adapter ignores summary', async () => {
+      for (let i = 0; i < 250; i++) {
+        await seed(
+          store,
+          makeSnapshot(`run-${i}`, 'running', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+          'r',
+          new Date(base),
+        );
+      }
+      const workflows = (await store.getStore('workflows'))!;
+      const original = workflows.listWorkflowRuns.bind(workflows);
+      const spy = vi
+        .spyOn(workflows, 'listWorkflowRuns')
+        .mockImplementation(async args => original({ ...args, summary: undefined }));
+
+      const { runs, total } = await agent.listActiveRuns();
+      expect(new Set(runs.map(run => run.runId)).size).toBe(250);
+      expect(total).toBe(250);
+      // Only the one-row check that shows the adapter returns full snapshots; the window isn't read whole.
+      const calls = spy.mock.calls.map(([args]) => args!);
+      expect(calls.filter(args => args.summary).map(args => args.perPage)).toEqual([1]);
+      expect(calls.every(args => args.perPage !== undefined)).toBe(true);
     });
 
     it('lists every run when the adapter does not order runs newest first', async () => {

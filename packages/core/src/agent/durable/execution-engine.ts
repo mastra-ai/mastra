@@ -500,14 +500,16 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    *
    * Runs leave and enter these statuses while the scan pages, so it doesn't page by offset alone: a run leaving the
    * set would shift a later one past a batch boundary. Each batch instead ends at the oldest `createdAt` read so far,
-   * which a run leaving or a newer run starting doesn't move. `pending` is scanned before `running` so a run that
-   * starts between the two scans is still listed, and each run is yielded once.
+   * which a run leaving or a newer run starting doesn't move. When a batch is all one or two milliseconds of runs, that
+   * bound can't move, so the window is paged by offset and then checked for runs the pages skipped. `pending` is
+   * scanned before `running` so a run that starts between the two scans is still listed, and each run is yielded once.
    */
   async *listRunningSnapshots(
     workflowsStore: WorkflowsStorage,
     options: { resourceId?: string; fromDate?: Date; toDate?: Date },
   ) {
     const seen = new Set<string>();
+    const summary: { reduces?: boolean } = {};
     for (const status of ['pending', 'running'] as const) {
       // Offset paging, at a fixed `toDate`, is the fallback when ties or the adapter's ordering stop the bound moving.
       let toDate = options.toDate;
@@ -537,8 +539,15 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
           yield { run, snapshot };
         }
         // Stop also when an adapter ignores pagination and returns everything.
-        if (runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE) break;
-        if ((storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total) break;
+        if (
+          runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE ||
+          (storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total
+        ) {
+          if (storagePage > 0 && newestFirst) {
+            yield* this.#listSkippedSnapshots(workflowsStore, status, options, options.fromDate, toDate, seen, summary);
+          }
+          break;
+        }
 
         // The bound relies on `listWorkflowRuns()` listing newest `createdAt` first, which adapters that sort do. A batch
         // that isn't in that order turns the bound off, so adapters that don't sort keep offset paging. A batch sharing
@@ -551,12 +560,70 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         const oldest = new Date(oldestTime + 1);
         const nextToDate = options.toDate && options.toDate < oldest ? options.toDate : oldest;
         if (newestFirst && oldestTime < createdAt[0]! && (!toDate || nextToDate < toDate)) {
+          if (storagePage > 0) {
+            // Rows skipped while paging by offset sort before this batch's first row, so they're at or after its
+            // oldest one. Rows older than that are read under the new bound.
+            const fromDate =
+              options.fromDate && options.fromDate.getTime() > oldestTime ? options.fromDate : new Date(oldestTime);
+            yield* this.#listSkippedSnapshots(workflowsStore, status, options, fromDate, toDate, seen, summary);
+          }
           toDate = nextToDate;
           storagePage = 0;
         } else {
           storagePage++;
         }
       }
+    }
+  }
+
+  /**
+   * After the scan has paged a window of runs by offset, lists the ones it skipped. A run changing status while the
+   * window is paged shifts the others, so offset pages can skip a run that stayed active. One summary read lists every
+   * run in the window at a single moment, with small rows; any run in it the pages didn't return is read by ID. Adapters
+   * that ignore `summary` would return full snapshots for the whole window, so they're left as offset paging alone.
+   */
+  async *#listSkippedSnapshots(
+    workflowsStore: WorkflowsStorage,
+    status: 'pending' | 'running',
+    options: { resourceId?: string; fromDate?: Date; toDate?: Date },
+    fromDate: Date | undefined,
+    toDate: Date | undefined,
+    seen: Set<string>,
+    summary: { reduces?: boolean },
+  ) {
+    const query = { workflowName: DurableStepIds.AGENTIC_LOOP, status, ...options, fromDate, toDate, summary: true };
+    if (summary.reduces === undefined) {
+      const { runs } = await workflowsStore.listWorkflowRuns({ ...query, perPage: 1, page: 0 });
+      let snapshot: unknown = runs[0]?.snapshot;
+      if (typeof snapshot === 'string') {
+        try {
+          snapshot = JSON.parse(snapshot);
+        } catch {
+          snapshot = undefined;
+        }
+      }
+      // Nothing in the window to test with: decide on a later window.
+      if (!snapshot || typeof snapshot !== 'object') return;
+      summary.reduces = !('context' in snapshot);
+    }
+    if (!summary.reduces) return;
+
+    const { runs } = await workflowsStore.listWorkflowRuns(query);
+    for (const { runId } of runs) {
+      if (seen.has(runId)) continue;
+      const run = await workflowsStore.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP });
+      if (!run) continue;
+      let snapshot = run.snapshot;
+      if (typeof snapshot === 'string') {
+        try {
+          snapshot = JSON.parse(snapshot) as WorkflowRunState;
+        } catch {
+          continue;
+        }
+      }
+      if (!isActiveSnapshot(snapshot)) continue;
+      seen.add(runId);
+      yield { run, snapshot };
     }
   }
 
