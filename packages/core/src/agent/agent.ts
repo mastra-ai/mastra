@@ -1102,6 +1102,24 @@ function withDefinedToolHooks<T extends { hooks?: ToolHooks | null }>(options: T
   return { ...options, hooks: definedToolHooks(options.hooks) };
 }
 
+/**
+ * A call's options merged over the Agent's defaults, the same way for every engine, method and resume.
+ * The call's `actor` replaces the default actor whole: it is a per-call trust signal, so a narrower
+ * actor must not inherit the default's `propagate` or its other scope keys.
+ */
+function mergeRunOptions<T extends object>(defaultOptions: object | undefined, options: T | undefined): T {
+  const merged = deepMerge(
+    withDefaultToolCallConcurrencyLimit((defaultOptions ?? {}) as Record<string, any>, options) as Record<
+      string,
+      unknown
+    >,
+    (withDefinedToolHooks(options as { hooks?: ToolHooks | null } | undefined) ?? {}) as Record<string, unknown>,
+  );
+  const actor = (options as { actor?: unknown } | undefined)?.actor;
+  if (actor !== undefined) merged.actor = actor;
+  return merged as T;
+}
+
 /** Tool sources slower than this are named on the `agent:prepare-tools` span. */
 const SLOW_TOOL_SOURCE_MS = 100;
 
@@ -10279,10 +10297,9 @@ export class Agent<
     });
     const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
     this.#warnInheritedExecutionOptions(defaultOptions);
-    const merged = deepMerge(
-      withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
-      (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
-    ) as AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> };
+    const merged = mergeRunOptions(defaultOptions, options) as AgentExecutionOptions<OUTPUT> & {
+      model?: DynamicArgument<MastraModelConfig>;
+    };
     // Read from the caller's options: merging drops symbol keys.
     const idleRunScopes = (options as { [IDLE_RUN_SCOPES]?: ResolvedAgentScopes } | undefined)?.[IDLE_RUN_SCOPES];
     const { options: mergedOptions, resolved: resolvedScopes } = idleRunScopes
@@ -12085,10 +12102,9 @@ export class Agent<
       requestContext: streamOptions?.requestContext,
     });
 
-    const mergedStreamOptions = deepMerge(
-      withDefaultToolCallConcurrencyLimit(defaultOptions, streamOptions) as Record<string, unknown>,
-      (withDefinedToolHooks(streamOptions) ?? {}) as Record<string, unknown>,
-    ) as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
+    const mergedStreamOptions = mergeRunOptions(defaultOptions, streamOptions) as typeof defaultOptions & {
+      model?: DynamicArgument<MastraModelConfig>;
+    };
     validateModelTimeoutSettings(mergedStreamOptions.modelSettings?.timeout);
     const loopStreamOptions = { ...mergedStreamOptions };
     const actor = mergedStreamOptions.actor;
@@ -12419,10 +12435,9 @@ export class Agent<
       requestContext: options?.requestContext,
     });
 
-    const mergedOptions = deepMerge(
-      withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
-      (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
-    ) as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
+    const mergedOptions = mergeRunOptions(defaultOptions, options) as typeof defaultOptions & {
+      model?: DynamicArgument<MastraModelConfig>;
+    };
     validateModelTimeoutSettings(mergedOptions.modelSettings?.timeout);
     const loopOptions = { ...mergedOptions };
     const actor = mergedOptions.actor;
@@ -14340,16 +14355,8 @@ export class Agent<
     }
 
     const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
-    const resolvedOptions = deepMerge(
-      withDefaultToolCallConcurrencyLimit(defaultOptions ?? {}, options) as Record<string, unknown>,
-      (options ?? {}) as Record<string, unknown>,
-    ) as DurableAgentStreamOptions<TOutput>;
+    const resolvedOptions = mergeRunOptions(defaultOptions, options) as DurableAgentStreamOptions<TOutput>;
     this.#warnInheritedExecutionOptions(resolvedOptions);
-    // Actor is a per-call trust signal, so an explicit value replaces the
-    // default actor as a whole rather than inheriting any of its fields.
-    if (options?.actor !== undefined) {
-      resolvedOptions.actor = options.actor;
-    }
     const scopedOptions = await this.#applyScopes(resolvedOptions, {
       callScopes: options?.scopes,
       defaultScopes: defaultOptions?.scopes,
