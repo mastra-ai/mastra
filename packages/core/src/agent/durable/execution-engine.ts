@@ -513,8 +513,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
       let toDate = options.toDate;
       let storagePage = 0;
       let newestFirst = true;
-      // The fewest matches seen at this `toDate`, so a run leaving the window is noticed while paging by offset.
-      let windowTotal = Infinity;
       for (;;) {
         const { runs, total } = await workflowsStore.listWorkflowRuns({
           workflowName: DurableStepIds.AGENTIC_LOOP,
@@ -538,16 +536,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
           seen.add(run.runId);
           yield { run, snapshot };
         }
-        // Paging by offset within one window, a run leaving it may have shifted an unread run before this page, so
-        // read the window again from its start; runs already listed are skipped. A sorted window is at most a few
-        // milliseconds of runs, so this rereads little. Adapters that don't sort page their whole table by offset, so
-        // rereading it on every run that finishes might never end; they keep plain offset paging.
-        const shrank = total < windowTotal;
-        windowTotal = Math.min(windowTotal, total);
-        if (shrank && storagePage > 0 && newestFirst) {
-          storagePage = 0;
-          continue;
-        }
         // Stop also when an adapter ignores pagination and returns everything.
         if (runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE) break;
         if ((storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total) break;
@@ -565,7 +553,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         if (newestFirst && oldestTime < createdAt[0]! && (!toDate || nextToDate < toDate)) {
           toDate = nextToDate;
           storagePage = 0;
-          windowTotal = Infinity;
         } else {
           storagePage++;
         }
