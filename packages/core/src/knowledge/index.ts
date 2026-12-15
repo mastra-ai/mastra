@@ -832,6 +832,13 @@ export class Knowledge extends MastraBase {
 }
 
 export * from '../storage/domains/knowledge';
+export {
+  knowledgeInbox,
+  type KnowledgeAudience,
+  type KnowledgeSubscription,
+  type KnowledgeDeliveryPolicy,
+  type KnowledgeOutbox,
+} from './subscriptions';
 export { coordinateKnowledge, type KnowledgeCommand, type KnowledgeReceipt } from './coordination';
 export * from './issuance';
 export type { KnowledgeInstructionParts, KnowledgeInstructionsOption } from './instructions';
