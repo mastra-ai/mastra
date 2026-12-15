@@ -182,6 +182,35 @@ describe('Knowledge page link index', () => {
     expect(await (await store()).getPage({ id: leaf.id, read: 'all' })).toMatchObject({ name: 'A | B', key: 'a-or-b' });
   });
 
+  it('refuses to recreate a "|"-keyed folder removed after the path check', async () => {
+    const { write, store } = setup();
+    await write('Seed', 'Makes the scope.');
+    const s = await store();
+    const scope = (await s.getScopesByAddress(['org:acme']))[0]!;
+    // Saved before new keys refused "|".
+    const folder = await s.createPage({
+      parentId: scope.id,
+      key: 'F | G',
+      name: 'F | G',
+      body: '',
+      provenance: { author: 'test' },
+    });
+    const target = s as { getPageByPath: typeof s.getPageByPath };
+    const original = target.getPageByPath.bind(s);
+    target.getPageByPath = async input => {
+      const found = await original(input);
+      // Another writer removes the folder right after the check sees it.
+      if (found?.id === folder.id) {
+        target.getPageByPath = original;
+        await s.deletePage({ id: folder.id, expectedVersion: found.version, deletedBy: 'test' });
+      }
+      return found;
+    };
+
+    await expect(write('F | G/Leaf', 'x')).rejects.toThrow('Knowledge page key "F | G" must not contain "|"');
+    expect(await original({ scopeId: scope.id, path: ['F | G'], read: 'all' })).toBeNull();
+  });
+
   it('lets upsertPage write a name holding "|" but not a new key holding it', async () => {
     const { knowledge } = setup();
     await expect(knowledge.upsertPage({ scope: 'org:acme', path: 'a|b', name: 'A', body: 'x' })).rejects.toThrow(

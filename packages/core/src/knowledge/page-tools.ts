@@ -744,6 +744,9 @@ async function createKnowledgePageAtPath(
       read: run.read,
       changed,
       create: async (under, key, title, path) => {
+        // A parent the check above found may be gone by now; the folder made in its place takes no "|" key.
+        const separatorProblem = knowledgePageKeySeparatorProblem(key);
+        if (separatorProblem) throw new Error(`Page name "${name}" is a path, but ${separatorProblem}`);
         try {
           const page = await storage.createPage({ parentId: under.id, key, name: title, body: '', provenance });
           made.push(page);
