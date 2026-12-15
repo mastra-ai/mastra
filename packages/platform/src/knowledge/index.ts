@@ -4,6 +4,7 @@ import type { IMastraLogger } from '@mastra/core/logger';
 import {
   MastraCompositeStore,
   KnowledgeStorage,
+  KnowledgeUnsupportedCapabilityError,
   KnowledgeConflictError,
   KnowledgeMoveTooLargeError,
   KnowledgeNotFoundError,
@@ -11,7 +12,15 @@ import {
   KnowledgePageHasChildrenError,
   KnowledgePageKeyConflictError,
 } from '@mastra/core/storage';
-import type { KnowledgeListedPin, KnowledgePageStore } from '@mastra/core/storage';
+// Read at run time: older cores in the peer range have no scope-deletion limit error, and a named
+// import of something missing would stop the whole package from loading.
+import * as coreStorage from '@mastra/core/storage';
+import type {
+  DeleteKnowledgeScopeChunkInput,
+  DeleteKnowledgeScopeChunkResult,
+  KnowledgeListedPin,
+  KnowledgePageStore,
+} from '@mastra/core/storage';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
 import { handleImporterRun } from './importer-run';
 
@@ -140,6 +149,9 @@ function decode<T>(text: string): T {
 class RemoteKnowledgeStorage extends KnowledgeStorage {
   readonly #unsupported = new Set<BatchOperation>();
 
+  #noActivityRange = false;
+  #noExpectedParent = false;
+
   constructor(
     private readonly endpoint: string,
     private readonly token: PlatformAccessToken,
@@ -147,6 +159,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     super({ storageIsolationKey: endpoint });
     return new Proxy(this, {
       get(target, key) {
+        if (key === 'listPageActivity') return target.#listPageActivity.bind(target);
+        if (key === 'materializeScope') return target.#materializeScope.bind(target);
         if (typeof key === 'string' && operations.includes(key as (typeof operations)[number])) {
           return (input?: unknown) => target.request(key, input);
         }
@@ -186,6 +200,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         parentId?: unknown;
         pageId?: unknown;
         pages?: unknown;
+        address?: unknown;
       } = {};
       try {
         const parsed: unknown = JSON.parse(text);
@@ -235,9 +250,47 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         error.message = message;
         throw Object.assign(error, { status: response.status });
       }
+      if (name === 'KnowledgeScopeDeleteTooLargeError') {
+        const address = typeof body.address === 'string' ? body.address : '';
+        const TooLarge = (coreStorage as { KnowledgeScopeDeleteTooLargeError?: new (address: string) => Error })
+          .KnowledgeScopeDeleteTooLargeError;
+        const error = TooLarge ? new TooLarge(address) : Object.assign(new Error(message), { name, address });
+        error.message = message;
+        throw Object.assign(error, { status: response.status });
+      }
       throw Object.assign(new Error(message), { status: response.status });
     }
     return decode<{ result?: unknown }>(text).result;
+  }
+
+  async #listPageActivity(input: Parameters<KnowledgeStorage['listPageActivity']>[0]) {
+    if (!input.since && !input.until && !input.before && input.order !== 'asc' && input.after === undefined) {
+      return this.request('listPageActivity', input);
+    }
+    // Older services may accept the original operation but ignore the range or cursor.
+    if (!this.#noActivityRange) {
+      try {
+        return await this.request('listPageActivityRange', input);
+      } catch (error) {
+        if (!isUnknownOperation(error)) throw error;
+        this.#noActivityRange = true;
+      }
+    }
+    throw new KnowledgeUnsupportedCapabilityError('listPageActivity date range');
+  }
+
+  async #materializeScope(input: Parameters<KnowledgeStorage['materializeScope']>[0]) {
+    if (input.expectedParentId === undefined) return this.request('materializeScope', input);
+    // An older service could ignore expectedParentId, including an explicit null (no parent).
+    if (!this.#noExpectedParent) {
+      try {
+        return await this.request('materializeScopeWithExpectedParent', input);
+      } catch (error) {
+        if (!isUnknownOperation(error)) throw error;
+        this.#noExpectedParent = true;
+      }
+    }
+    throw new KnowledgeUnsupportedCapabilityError('atomic scope placement');
   }
 
   async #batch(operation: BatchOperation, input: never): Promise<unknown> {
@@ -309,10 +362,26 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     return result as KnowledgeScopeDeclarations;
   }
 
+  /**
+   * Deletes one chunk of a scope on the service, which runs it in its own transaction; the client can't
+   * hold one across requests. A service without the operation can't delete scopes.
+   */
+  override async deleteScopeChunk(input: DeleteKnowledgeScopeChunkInput): Promise<DeleteKnowledgeScopeChunkResult> {
+    try {
+      return (await this.request('deleteScopeChunk', input)) as DeleteKnowledgeScopeChunkResult;
+    } catch (error) {
+      if (isUnknownOperation(error)) throw new KnowledgeUnsupportedCapabilityError('deleteScope');
+      throw error;
+    }
+  }
+
   override getCapabilities() {
     return {
       contractVersion: 4,
       schemaVersion: 4,
+      supportsActivityDateRange: !this.#noActivityRange,
+      supportsActivityAscending: !this.#noActivityRange,
+      supportsExpectedParent: !this.#noExpectedParent,
       supportsSchemaInspection: false,
       supportsExplicitReset: false,
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.

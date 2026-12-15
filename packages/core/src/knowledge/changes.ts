@@ -1,4 +1,8 @@
-import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
+import type {
+  DeleteKnowledgeScopeChunkInput,
+  DeleteKnowledgeScopeChunkResult,
+  KnowledgeStorage,
+} from '../storage/domains/knowledge/base';
 import type {
   KnowledgeNote,
   KnowledgePage,
@@ -93,6 +97,17 @@ const WRITES: Record<string, Describe> = {
   },
   applyPageWrites: (_result, input: { writes: KnowledgePageWrite[] }) =>
     input.writes.map(describePageWrite).filter((change): change is Change => change !== null),
+  deleteScopeChunk: (result, input: DeleteKnowledgeScopeChunkInput) => {
+    const { deleted, notes } = result as DeleteKnowledgeScopeChunkResult;
+    const scopeOf = new Map(input.remaining.map(page => [page.id, page.scopeId]));
+    // In write order: each page's notes, then the page.
+    return deleted.flatMap(pageId => [
+      ...notes
+        .filter(note => note.pageId === pageId)
+        .map(note => ({ kind: 'note', op: 'remove', pageId, noteId: note.id }) as Change),
+      { kind: 'page', op: 'delete', pageId, scopeId: scopeOf.get(pageId)! } as Change,
+    ]);
+  },
   addNote: note('add'),
   restampNote: note('restamp'),
   removeNote: note('remove'),

@@ -381,6 +381,8 @@ function isFactoryPath(path?: string): boolean {
     path.startsWith('/web/factory/') ||
     path === '/web/factory' ||
     FACTORY_ORGANIZATION_PATHS.includes(path) ||
+    path === '/web/config/om' ||
+    path.startsWith('/web/config/om/') ||
     path.startsWith('/web/user-sessions/')
   );
 }

@@ -3,6 +3,7 @@ import type {
   BoardPhasesResponse,
   CardChangeRequest,
   FactoryToolCatalog,
+  OMConfigInfo,
   PersonalModelDefaultsResponse,
   ProvidersResponse,
   RunQueueResponse,
@@ -50,6 +51,7 @@ export {
   workItemStartersResponseSchema,
 };
 export type { BoardPhasesResponse, RunQueueResponse, WorkItemFilterOptionsResponse };
+import { MIN_OBSERVATION_THRESHOLD } from '@mastra/code-sdk/constants';
 import { THINKING_LEVEL_VALUES } from '@mastra/code-sdk/thinking';
 import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 
@@ -1509,6 +1511,35 @@ const modelListSchemaMatchesType: SameType<
 > = true;
 void modelListSchemaMatchesType;
 
+/** The project id a settings route takes to act on a Factory's shared settings instead of the caller's own. */
+const factoryIdSchema = (shared: string) =>
+  z
+    .string()
+    .optional()
+    .describe(
+      `Leave out for your own ${shared}. Pass this Factory's project id, from factory_project_get, for the ${shared} the Factory's sessions use.`,
+    );
+
+const omRoleConfigSchema = z.object({
+  model: z.string(),
+  effectiveModelId: z.string(),
+  effectiveModelSource: z.enum(['explicit', 'live-session', 'configured-default']),
+  providerStatus: z.enum(['available', 'unavailable']),
+});
+const omConfigSchema = z.object({
+  observer: omRoleConfigSchema,
+  reflector: omRoleConfigSchema,
+  observerModelId: z.string(),
+  reflectorModelId: z.string(),
+  observationThreshold: z.number(),
+  reflectionThreshold: z.number(),
+  observeAttachments: z.union([z.literal('auto'), z.boolean()]),
+});
+const omConfigSchemaMatchesType: SameType<z.infer<typeof omConfigSchema>, OMConfigInfo> = true;
+void omConfigSchemaMatchesType;
+const memorySettingsChangedSchema = z.object({ ok: z.literal(true), config: omConfigSchema });
+const memoryFactoryIdSchema = factoryIdSchema('memory settings');
+
 export const FACTORY_ROUTE_CONTRACTS = {
   projectList: {
     method: 'GET',
@@ -2170,15 +2201,64 @@ export const FACTORY_ROUTE_CONTRACTS = {
     method: 'GET',
     path: '/web/config/models',
     description:
-      'List the models you can run, by the id a default model or model pack takes. Name a Factory project with factoryId to list what its sessions can run, or a session to get its model settings too',
+      "List the models you can run, by the id a default model or model pack takes. Pass this Factory's project id, from factory_project_get, as factoryId to list what its sessions can run instead",
     querySchema: z.object({
-      factoryId: z.string().optional(),
+      factoryId: z
+        .string()
+        .optional()
+        .describe(
+          "Leave out for the models your own credentials reach. Pass this Factory's project id, from factory_project_get, for the models its sessions run on.",
+        ),
       scope: z.enum(['org', 'user']).optional(),
       resourceId: z.string().optional(),
       threadId: z.string().optional(),
       sessionId: z.string().optional(),
     }),
     responseSchema: modelListResponseSchema,
+  },
+  memorySettingsGet: {
+    method: 'GET',
+    path: '/web/config/om',
+    description:
+      "Get memory settings: the observer and reflector models that note and condense long conversations, when they run, and whether they read attachments. Yours unless factoryId names this Factory's shared settings",
+    querySchema: z.object({ factoryId: memoryFactoryIdSchema }),
+    responseSchema: z.object({ config: omConfigSchema }),
+  },
+  memoryModelUpdate: {
+    method: 'PUT',
+    path: '/web/config/om/:role/model',
+    description:
+      "Set the observer or reflector memory model, or 'auto' to follow the session's model. Yours unless factoryId names this Factory's shared settings, which only organization admins change",
+    pathSchema: z.object({ role: z.enum(['observer', 'reflector']) }),
+    bodySchema: z.object({
+      modelId: z.string().trim().min(1).describe("A model id from factory_model_list, or 'auto'."),
+      factoryId: memoryFactoryIdSchema,
+    }),
+    responseSchema: memorySettingsChangedSchema,
+  },
+  memoryThresholdsUpdate: {
+    method: 'PUT',
+    path: '/web/config/om/thresholds',
+    description:
+      "Set how many tokens of conversation memory observes and reflects after. Yours unless factoryId names this Factory's shared settings, which only organization admins change",
+    bodySchema: z
+      .object({
+        observationThreshold: z.number().int().min(MIN_OBSERVATION_THRESHOLD).optional(),
+        reflectionThreshold: z.number().int().positive().optional(),
+        factoryId: memoryFactoryIdSchema,
+      })
+      .refine(body => body.observationThreshold !== undefined || body.reflectionThreshold !== undefined, {
+        message: 'Provide observationThreshold and/or reflectionThreshold',
+      }),
+    responseSchema: memorySettingsChangedSchema,
+  },
+  memoryAttachmentsUpdate: {
+    method: 'PUT',
+    path: '/web/config/om/observe-attachments',
+    description:
+      "Set whether memory reads files and images in a conversation: 'auto', true or false. Yours unless factoryId names this Factory's shared settings, which only organization admins change",
+    bodySchema: z.object({ value: z.union([z.literal('auto'), z.boolean()]), factoryId: memoryFactoryIdSchema }),
+    responseSchema: memorySettingsChangedSchema,
   },
 } as const satisfies Record<string, FactoryRouteContract>;
 
