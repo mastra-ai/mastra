@@ -58,7 +58,7 @@ The result depends on the prices Mastra has when you call the function. To learn
   },
   {
     name: 'usage',
-    type: 'LanguageModelUsage | UsageStats',
+    type: 'Partial<LanguageModelUsage> | UsageStats',
     description:
       "Token counts to price. Pass the usage of a model result directly, such as `result.usage` from `agent.generate()` or the usage that a scorer's judge call reports. You can also pass usage in the [`UsageStats`](/reference/observability/tracing/interfaces#usagestats) shape, such as the usage on a model span. Mastra prices input only when `inputTokens` is set, and output only when `outputTokens` is set. Cache reads, cache writes, and reasoning tokens get their own rates, and the remaining tokens get the text rate.",
   },

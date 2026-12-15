@@ -19,11 +19,6 @@
     "primalabs-ai/Nemotron-3.5-Super-VL-NVFP4"
   ],
   "reasoning": {
-    "primalabs-ai/Nemotron-3.5-Lightning-NVFP4": [
-      {
-        "type": "toggle"
-      }
-    ],
     "primalabs-ai/Kimi-K3.1-Pro": [
       {
         "type": "effort",
@@ -34,6 +29,11 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "primalabs-ai/Nemotron-3.5-Lightning-NVFP4": [
+      {
+        "type": "toggle"
       }
     ],
     "primalabs-ai/Nemotron-3.5-Super-VL-NVFP4": [

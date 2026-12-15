@@ -4,6 +4,7 @@ import type { IMastraLogger } from '@mastra/core/logger';
 import {
   MastraCompositeStore,
   KnowledgeStorage,
+  KnowledgeUnsupportedCapabilityError,
   KnowledgeConflictError,
   KnowledgeMoveTooLargeError,
   KnowledgeNotFoundError,
@@ -140,6 +141,9 @@ function decode<T>(text: string): T {
 class RemoteKnowledgeStorage extends KnowledgeStorage {
   readonly #unsupported = new Set<BatchOperation>();
 
+  #noActivityRange = false;
+  #noExpectedParent = false;
+
   constructor(
     private readonly endpoint: string,
     private readonly token: PlatformAccessToken,
@@ -147,6 +151,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     super({ storageIsolationKey: endpoint });
     return new Proxy(this, {
       get(target, key) {
+        if (key === 'listPageActivity') return target.#listPageActivity.bind(target);
+        if (key === 'materializeScope') return target.#materializeScope.bind(target);
         if (typeof key === 'string' && operations.includes(key as (typeof operations)[number])) {
           return (input?: unknown) => target.request(key, input);
         }
@@ -240,6 +246,36 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     return decode<{ result?: unknown }>(text).result;
   }
 
+  async #listPageActivity(input: Parameters<KnowledgeStorage['listPageActivity']>[0]) {
+    if (!input.since && !input.until && !input.before && input.order !== 'asc' && input.after === undefined) {
+      return this.request('listPageActivity', input);
+    }
+    // Older services may accept the original operation but ignore the range or cursor.
+    if (!this.#noActivityRange) {
+      try {
+        return await this.request('listPageActivityRange', input);
+      } catch (error) {
+        if (!isUnknownOperation(error)) throw error;
+        this.#noActivityRange = true;
+      }
+    }
+    throw new KnowledgeUnsupportedCapabilityError('listPageActivity date range');
+  }
+
+  async #materializeScope(input: Parameters<KnowledgeStorage['materializeScope']>[0]) {
+    if (input.expectedParentId === undefined) return this.request('materializeScope', input);
+    // An older service could ignore expectedParentId, including an explicit null (no parent).
+    if (!this.#noExpectedParent) {
+      try {
+        return await this.request('materializeScopeWithExpectedParent', input);
+      } catch (error) {
+        if (!isUnknownOperation(error)) throw error;
+        this.#noExpectedParent = true;
+      }
+    }
+    throw new KnowledgeUnsupportedCapabilityError('atomic scope placement');
+  }
+
   async #batch(operation: BatchOperation, input: never): Promise<unknown> {
     try {
       return await this.request(operation, input);
@@ -313,6 +349,9 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     return {
       contractVersion: 4,
       schemaVersion: 4,
+      supportsActivityDateRange: !this.#noActivityRange,
+      supportsActivityAscending: !this.#noActivityRange,
+      supportsExpectedParent: !this.#noExpectedParent,
       supportsSchemaInspection: false,
       supportsExplicitReset: false,
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.

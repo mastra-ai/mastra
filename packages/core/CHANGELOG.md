@@ -1,5 +1,33 @@
 # @mastra/core
 
+## 1.90.0-alpha.12
+
+### Minor Changes
+
+- Added `listScoresByTrace()` to the scores storage domain: a trace's scores whichever of its spans they were saved on, newest first and paged like `listScoresBySpan()`. The in-memory store implements it. Fixes [#32336](https://github.com/mastra-ai/mastra/issues/32336). ([#33230](https://github.com/mastra-ai/mastra/pull/33230))
+
+### Patch Changes
+
+- Browser recording is now labeled Beta in the inline API docs, matching the documentation. ([#33418](https://github.com/mastra-ai/mastra/pull/33418))
+
+- Fixed durable agents recording a tool call with empty arguments when the model hit its output limit partway through a tool call while producing structured output. The run now fails with the truncation error and neither the stream nor the saved thread contains the unfinished tool call, matching regular agents. ([#33356](https://github.com/mastra-ai/mastra/pull/33356))
+
+- Fixed durable agent `resume()` so it checks that the caller may run the agent before taking over a run left behind by a crashed process. Previously, a caller without permission could restart the abandoned run before being rejected. ([#33369](https://github.com/mastra-ai/mastra/pull/33369))
+
+- `resolveWaitUntil` now accepts a request context from any Hono version, so server adapters running on Hono 5 can pass their context without type errors. ([#32870](https://github.com/mastra-ai/mastra/pull/32870))
+
+- Fixed structured output on regular agents when a strict fallback or `prepareStep` model answers in place of a non-strict primary. Optional fields the strict model returns as `null` are now dropped, so they pass validation, as they already were when the primary was strict. A fallback or `prepareStep` model after a non-strict primary still keeps its `null` values when its request is not sent as strict JSON schema, for example with `jsonPromptInjection: true`, a free-form schema such as `z.record()`, or `strictJsonSchema: false`. ([#33250](https://github.com/mastra-ai/mastra/pull/33250))
+
+- Fixed durable agent runs losing `onFinish`, thread title generation, and run cleanup when `cleanup()` is called on a `resume()` result before the resumed run finishes. Cleanup now waits for the run to settle, the same way it does for `stream()`. ([#33364](https://github.com/mastra-ai/mastra/pull/33364))
+
+- Fixed `listActiveRuns()` and `recoverActiveRuns()` missing a durable agent run that stayed running while other runs finished during the scan. Runs that start or finish while the list is being built no longer push a still-running run past the end of a storage batch, a run is no longer listed twice, and a pending run that starts running during the scan is still listed. ([#33349](https://github.com/mastra-ai/mastra/pull/33349))
+
+- Fixed durable agents skipping the run's stored signals for a turn when the check between turns ran on a different server process. An agent memory function that reads session state from the request context's `controller` no longer fails there, so stored signals are delivered on the next turn. ([#33365](https://github.com/mastra-ai/mastra/pull/33365))
+
+- Fixed durable and evented agents saving custom data parts before output processors ran. When a processor with `processDataParts` redacts or drops a non-transient `data-*` part written by a tool, `processInputStep`, `processLLMRequest`, `processLLMResponse`, `processToolResult`, or `processOutputStep`, the thread now stores the redacted part, or nothing when it is dropped, matching what was streamed and what the regular agent saves. ([#33352](https://github.com/mastra-ai/mastra/pull/33352))
+
+- Deprecated the `server.mcp.apps` and `server.mcp.studioUrl` options. They no longer have any effect because the built-in MCP server no longer serves MCP Apps. Remove them from your server config. ([#33448](https://github.com/mastra-ai/mastra/pull/33448))
+
 ## 1.90.0-alpha.11
 
 ### Patch Changes
