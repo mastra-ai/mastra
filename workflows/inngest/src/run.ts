@@ -1,11 +1,16 @@
 import { ReadableStream } from 'node:stream/web';
 import type { ActorSignal } from '@mastra/core/auth/ee';
-import { getErrorFromUnknown } from '@mastra/core/error';
+import { ErrorCategory, ErrorDomain, getErrorFromUnknown, MastraError } from '@mastra/core/error';
 import type { Mastra } from '@mastra/core/mastra';
 import type { TracingContext, TracingOptions } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
 import { WorkflowRunOutput, ChunkFrom } from '@mastra/core/stream';
-import { createTimeTravelExecutionParams, Run, hydrateSerializedStepErrors } from '@mastra/core/workflows';
+import {
+  createTimeTravelExecutionParams,
+  Run,
+  hydrateSerializedStepErrors,
+  waitForSuspendedSnapshot,
+} from '@mastra/core/workflows';
 import type {
   ExecutionEngine,
   ExecutionGraph,
@@ -542,12 +547,23 @@ export class InngestRun<
     if (!workflowsStore) {
       throw new NonRetriableError(`Workflow storage is required to resume run ${this.runId}`);
     }
-    const snapshot = await workflowsStore.loadWorkflowSnapshot({
-      workflowName: this.workflowId,
-      runId: this.runId,
-    });
+    // A step can call resume() right after suspend(), before the suspended snapshot is
+    // persisted, so wait briefly while the run is still running/pending (as core resume does).
+    const snapshot = await waitForSuspendedSnapshot(workflowsStore, this.workflowId, this.runId);
     if (!snapshot) {
       throw new NonRetriableError(`Cannot resume run ${this.runId}: snapshot not found`);
+    }
+
+    // Only a suspended run can be resumed. Resuming any other run would overwrite its
+    // saved result or error with a fresh 'running' snapshot and dispatch another execution.
+    if (snapshot.status !== 'suspended') {
+      throw new MastraError({
+        id: 'WORKFLOW_RUN_NOT_SUSPENDED',
+        domain: ErrorDomain.MASTRA_WORKFLOW,
+        category: ErrorCategory.USER,
+        text: 'This workflow run was not suspended',
+        details: { workflowId: this.workflowId, runId: this.runId, status: snapshot.status },
+      });
     }
 
     // Support label-based resume: look up step from resumeLabels
@@ -574,7 +590,9 @@ export class InngestRun<
 
     // Mark the snapshot as 'running' before sending the event so that
     // snapshot-based polling doesn't return the stale suspended/paused result.
-    await workflowsStore.persistWorkflowSnapshot({
+    // The write only applies while the run is still suspended, so when two resumes race,
+    // stores with guarded snapshot writes let exactly one of them dispatch the event.
+    const claimed = await workflowsStore.persistWorkflowSnapshot({
       workflowName: this.workflowId,
       runId: this.runId,
       resourceId: this.resourceId,
@@ -585,7 +603,18 @@ export class InngestRun<
         error: undefined,
         timestamp: Date.now(),
       } as any,
+      expectedStatus: 'suspended',
     });
+
+    if (claimed === false) {
+      throw new MastraError({
+        id: 'WORKFLOW_RESUME_ALREADY_CLAIMED',
+        domain: ErrorDomain.MASTRA_WORKFLOW,
+        category: ErrorCategory.USER,
+        text: `This suspended workflow run was already resumed by another caller. Workflow "${this.workflowId}" run "${this.runId}" is no longer suspended.`,
+        details: { workflowId: this.workflowId, runId: this.runId, expectedStatus: 'suspended' },
+      });
+    }
 
     let eventOutput;
     try {
