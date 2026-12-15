@@ -5,7 +5,12 @@ import type { KnowledgeActionContext } from '../index';
 import { Knowledge, KnowledgeImporter } from '../index';
 import { conceptEmbedder, MemoryVector } from './semantic-fixtures';
 
-async function setup(afterStage?: (id: string) => Promise<void>, repeat = false, downgrade = false) {
+async function setup(
+  afterStage?: (id: string) => Promise<void>,
+  repeat = false,
+  downgrade = false,
+  readReview = false,
+) {
   const scope = 'org:test';
   let captured: KnowledgeActionContext['submission'];
   class Source extends KnowledgeImporter({ id: 'cases', label: 'Cases' }) {
@@ -29,7 +34,8 @@ async function setup(afterStage?: (id: string) => Promise<void>, repeat = false,
         timeoutMs: 3000,
         inputSchema: z.strictObject({ target: z.string(), version: z.number() }),
         outputSchema: z.string(),
-        execute: async ({ args, submission, invocationId }: KnowledgeActionContext) => {
+        execute: async ({ args, submission, invocationId, knowledge }: KnowledgeActionContext) => {
+          if (readReview) await knowledge.read(review.id);
           captured = submission;
           const { target, version } = z.object({ target: z.string(), version: z.number() }).parse(args);
           submission?.stage(target, version, 'submitted refund');
@@ -154,6 +160,7 @@ async function setup(afterStage?: (id: string) => Promise<void>, repeat = false,
         kb.bindAction({ ...input, expectedVersion: issuer.version, replaceBindingId: issuer.actionBindings![1]!.id });
     },
     vector,
+    removeReview: () => kb.removePage({ scope, path: 'review' }),
     store,
     search: async (query: string) => JSON.stringify(await tools.knowledge_search!.execute!({ query, limit: 1 }, {})),
     embedder,
@@ -331,4 +338,18 @@ it('returns pending if final authorization stalls after the write commits', asyn
     release();
   }
   expect(await f.read(f.target.id)).toMatchObject({ version: 2 });
+});
+
+it('withholds results when a separate input disappears during committed indexing', async () => {
+  const f = await setup(undefined, false, false, true);
+  f.fixture();
+  await f.bind();
+  const removed = vi.spyOn(f.vector, 'upsert').mockImplementationOnce(async () => {
+    await f.removeReview();
+    return [];
+  });
+  const reply = await f.call();
+  expect(removed).toHaveBeenCalled();
+  expect(await f.read(f.target.id)).toMatchObject({ version: 2 });
+  expect(reply).toEqual({ status: 'pending', invocationId: expect.any(String) });
 });

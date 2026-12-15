@@ -5045,6 +5045,163 @@ describe('ProcessorRunner', () => {
     });
   });
 
+  describe('returned message array reconciliation (#32265)', () => {
+    const MESSAGE_COUNT = 300;
+    // A per-ID scan of the returned array reads ~MESSAGE_COUNT² / 2 elements; indexing the IDs once stays linear.
+    const MAX_ELEMENT_READS = MESSAGE_COUNT * 10;
+
+    const createMessages = (count: number, role: 'user' | 'assistant') =>
+      Array.from({ length: count }, (_, i) => ({
+        ...createMessage(`${role} ${i}`, role),
+        id: `${role}-${i}`,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 0, i)),
+      }));
+
+    // Counts index reads on the array a processor returns, without changing the messages themselves.
+    const countElementReads = <T>(items: T[]) => {
+      const counter = { reads: 0 };
+      const array = new Proxy(items, {
+        get(target, property, receiver) {
+          if (typeof property === 'string' && /^\d+$/.test(property)) counter.reads++;
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      return { array, counter };
+    };
+
+    const ids = (messages: MastraDBMessage[]) => messages.map(({ id }) => id);
+
+    it('applyMessagesToMessageList reads the returned array a linear number of times', () => {
+      const messages = createMessages(MESSAGE_COUNT, 'user');
+      messageList.add(messages, 'input');
+      const idsBeforeProcessing = ids(messageList.get.all.db());
+      const check = messageList.makeMessageSourceChecker();
+      const { array, counter } = countElementReads(messageList.get.all.db());
+
+      ProcessorRunner.applyMessagesToMessageList(array, messageList, idsBeforeProcessing, check);
+
+      expect(counter.reads).toBeLessThan(MAX_ELEMENT_READS);
+      expect(ids(messageList.get.input.db())).toEqual(ids(messages));
+    });
+
+    it('processInput array results read the returned array a linear number of times and keep order', async () => {
+      const messages = createMessages(MESSAGE_COUNT, 'user');
+      messageList.add(messages, 'input');
+      let counter = { reads: 0 };
+      runner = new ProcessorRunner({
+        inputProcessors: [
+          {
+            id: 'drop-first',
+            processInput: async ({ messages }) => {
+              const counted = countElementReads(messages.slice(1));
+              counter = counted.counter;
+              return counted.array;
+            },
+          },
+        ],
+        outputProcessors: [],
+        logger: mockLogger,
+        agentName: 'test-agent',
+      });
+
+      await runner.runInputProcessors(messageList);
+
+      expect(counter.reads).toBeLessThan(MAX_ELEMENT_READS);
+      expect(ids(messageList.get.input.db())).toEqual(ids(messages.slice(1)));
+    });
+
+    it('processInput { messages, systemMessages } results read the returned array a linear number of times and keep order', async () => {
+      const messages = createMessages(MESSAGE_COUNT, 'user');
+      messageList.add(messages, 'input');
+      let counter = { reads: 0 };
+      runner = new ProcessorRunner({
+        inputProcessors: [
+          {
+            id: 'drop-middle',
+            processInput: async ({ messages, systemMessages }) => {
+              const counted = countElementReads(messages.filter((_, i) => i !== 1));
+              counter = counted.counter;
+              return { messages: counted.array, systemMessages };
+            },
+          },
+        ],
+        outputProcessors: [],
+        logger: mockLogger,
+        agentName: 'test-agent',
+      });
+
+      await runner.runInputProcessors(messageList);
+
+      expect(counter.reads).toBeLessThan(MAX_ELEMENT_READS);
+      expect(ids(messageList.get.input.db())).toEqual(ids(messages.filter((_, i) => i !== 1)));
+    });
+
+    it('processOutputResult array results read the returned array a linear number of times and keep order', async () => {
+      const input = createMessage('question');
+      const responses = createMessages(MESSAGE_COUNT, 'assistant');
+      messageList.add(input, 'input');
+      messageList.add(responses, 'response');
+      let counter = { reads: 0 };
+      runner = new ProcessorRunner({
+        inputProcessors: [],
+        outputProcessors: [
+          {
+            id: 'drop-last',
+            processOutputResult: async ({ messages }) => {
+              const counted = countElementReads(messages.slice(0, -1));
+              counter = counted.counter;
+              return counted.array;
+            },
+          },
+        ],
+        logger: mockLogger,
+        agentName: 'test-agent',
+      });
+
+      await runner.runOutputProcessors(messageList);
+
+      expect(counter.reads).toBeLessThan(MAX_ELEMENT_READS);
+      expect(ids(messageList.get.input.db())).toEqual([input.id]);
+      expect(ids(messageList.get.response.db())).toEqual(ids(responses.slice(0, -1)));
+    });
+
+    it('processOutputStep array results read the returned array a linear number of times and keep order', async () => {
+      const inputs = createMessages(MESSAGE_COUNT, 'user');
+      const response = { ...createMessage('answer', 'assistant'), createdAt: new Date(Date.UTC(2026, 0, 2)) };
+      messageList.add(inputs, 'input');
+      messageList.add(response, 'response');
+      let counter = { reads: 0 };
+      runner = new ProcessorRunner({
+        inputProcessors: [],
+        outputProcessors: [
+          {
+            id: 'drop-first',
+            processOutputStep: async ({ messages }) => {
+              const counted = countElementReads(messages.slice(1));
+              counter = counted.counter;
+              return counted.array;
+            },
+          },
+        ],
+        logger: mockLogger,
+        agentName: 'test-agent',
+      });
+
+      await runner.runProcessOutputStep({
+        steps: [],
+        messages: messageList.get.all.db(),
+        messageList,
+        stepNumber: 0,
+        finishReason: 'stop',
+        text: 'answer',
+      });
+
+      expect(counter.reads).toBeLessThan(MAX_ELEMENT_READS);
+      expect(ids(messageList.get.input.db())).toEqual(ids(inputs.slice(1)));
+      expect(ids(messageList.get.response.db())).toEqual([response.id]);
+    });
+  });
+
   describe('processor sendSignal', () => {
     it('adds a signal message, rotates the response id, and writes a data part', async () => {
       const rotateResponseMessageId = vi.fn(() => 'response-2');

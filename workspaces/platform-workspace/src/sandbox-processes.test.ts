@@ -261,6 +261,37 @@ describe('PlatformSandbox.processes', () => {
     expect(leases).toEqual(['envd-token-1']);
   });
 
+  it('keeps the sandbox awake for a background process whose limit outlasts the idle timeout', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease());
+    const { sandbox } = makeSandbox(fetchMock);
+
+    await sandbox.processes!.spawn('pnpm build', { timeout: 20 * 60_000 });
+    await sandbox.processes!.spawn('pnpm dev');
+
+    const bodies = fetchMock.mock.calls.filter(isLeaseCall).map(call => call[1]?.body);
+    // One lease asked to keep the sandbox up for the build's limit plus the 5-minute idle timeout;
+    // the dev server, with no limit, asks for nothing.
+    expect(bodies.filter(Boolean)).toEqual([JSON.stringify({ timeoutMs: 25 * 60_000 })]);
+  });
+
+  it('keeps the sandbox awake for a background process with a timeout, and lets it sleep under one without', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease());
+    const { sandbox } = makeSandbox(fetchMock, undefined, { timeout: 30 * 60_000 });
+
+    const bodies = () =>
+      fetchMock.mock.calls
+        .filter(isLeaseCall)
+        .map(call => call[1]?.body)
+        .filter(Boolean);
+
+    // Not even the sandbox's own command timeout keeps it awake for a dev server.
+    await sandbox.processes!.spawn('pnpm dev');
+    expect(bodies()).toEqual([]);
+
+    await sandbox.processes!.spawn('pnpm build', { timeout: 30 * 60_000 });
+    expect(bodies()).toEqual([JSON.stringify({ timeoutMs: 35 * 60_000 })]);
+  });
+
   it('reports a running process as stopped once the sandbox restarts', async () => {
     const fetchMock = vi
       .fn()

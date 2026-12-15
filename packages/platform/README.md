@@ -205,6 +205,26 @@ The project needs managed agents set up (`project.setupAgents()`), since its dat
 
 Errors the Platform answers with also throw `MastraPlatformError`, carrying its status and body. As with `mastra.datasets`, `get` throws core's `DATASET_NOT_FOUND` for a missing dataset, and `getItem` and `getExperiment` return `null`.
 
+#### Storage for your own Mastra
+
+`project.getDatasetsStorage()` and `project.getExperimentsStorage()` return core's datasets and experiments storage domains, stored in the project. Add both to a composite store, and your app's datasets manager, `startExperiment`, and Studio work as with a local store, while the rows live in the project:
+
+```ts
+const project = new MastraProject();
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'storage',
+    default: new LibSQLStore({ id: 'local', url: 'file:./mastra.db' }),
+    domains: { datasets: project.getDatasetsStorage(), experiments: project.getExperimentsStorage() },
+  }),
+});
+```
+
+Always add both: experiment rows reference dataset ids and versions.
+
+Platform failures throw `PlatformDatasetsStorageError`, a `MastraError` with `operation`, `status`, and `retrySafe`. Calls are retried only when that can't duplicate a write; other writes are sent once, and when their outcome is unknown the error says they may have been applied. `batchInsertItems` sends large imports in chunks of up to 500 items or 4 MiB, each creating one dataset version; a failure after the first chunk throws `PlatformDatasetsStorageBatchError` with how many items are saved. Re-running a failed import is safe only when every item has an `externalId`.
+
 ### Hosted browser
 
 `PlatformBrowser` starts hosted browsers in your Mastra Platform project and connects the agent to them. `createBrowser` returns one for the project; it needs an `environmentId` or `MASTRA_ENVIRONMENT_ID`.

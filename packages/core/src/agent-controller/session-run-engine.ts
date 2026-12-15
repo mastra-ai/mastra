@@ -226,6 +226,8 @@ type StreamState = {
   announcedReasoningSpans: Set<string>;
   messageIdObserved: boolean;
   toolPartById: Map<string, number>;
+  /** Tool calls this invocation already settled as denied on abort; the agent's own denial chunk for them is skipped. */
+  abortDeniedToolCallIds: Set<string>;
   /** Response ids offered by `step-start` — an id binds to at most one display message. */
   offeredResponseIds: Set<string>;
   completedToolPrelude: boolean;
@@ -404,6 +406,7 @@ export class SessionRunEngine {
       announcedReasoningSpans: new Set(),
       messageIdObserved: false,
       toolPartById: new Map<string, number>(),
+      abortDeniedToolCallIds: new Set<string>(),
       offeredResponseIds: new Set<string>(),
       completedToolPrelude: false,
       pendingModelFallbackParts: [],
@@ -867,6 +870,8 @@ export class SessionRunEngine {
       case 'tool-output-denied': {
         const payload = getPayload(chunk);
         const toolCallId = getString(payload.toolCallId) ?? '';
+        // An abort already settled this call and emitted its tool_end.
+        if (state.abortDeniedToolCallIds.delete(toolCallId)) break;
         const toolName = getString(payload.toolName) ?? '';
         const approval = getRecord(payload.approval);
         const reason = getString(approval?.reason);
@@ -1115,11 +1120,11 @@ export class SessionRunEngine {
           }
 
           if (deferredAbort) {
-            // The denial chunk the agent emits for this decline can never reach
+            // The denial chunk the agent emits for this decline may never reach
             // us: we are blocking the consumer loop that would read it, and the
             // teardown below ends the loop. Settle the call locally so the
             // display state shows the denied result instead of a call stuck
-            // mid-flight.
+            // mid-flight; if the chunk is still consumed, it is skipped.
             this.settleToolCallAsDenied(state, { toolCallId, toolName, args: toolArgs });
             this.#session.completeDeferredAbort(deferredAbortOrigin);
           }
@@ -1569,13 +1574,14 @@ export class SessionRunEngine {
   /**
    * Mark a tool call as denied on the in-flight assistant message and notify
    * subscribers, mirroring what the `tool-output-denied` chunk would do. Used
-   * when the run is torn down before that chunk can be consumed (abort while a
-   * tool-approval gate is parked).
+   * when the run is torn down while a tool-approval gate is parked, before that
+   * chunk is consumed; the chunk is skipped if it still arrives.
    */
   private settleToolCallAsDenied(
     state: StreamState,
     { toolCallId, toolName, args }: { toolCallId: string; toolName: string; args: unknown },
   ): void {
+    state.abortDeniedToolCallIds.add(toolCallId);
     const toolInvocation: MastraToolInvocationPart['toolInvocation'] = {
       state: 'output-denied',
       toolCallId,
