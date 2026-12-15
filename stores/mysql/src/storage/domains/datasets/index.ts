@@ -748,6 +748,10 @@ export class DatasetsMySQL extends DatasetsStorage {
     }
   }
 
+  protected override supportsItemVersionCheck(): boolean {
+    return true;
+  }
+
   protected async _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem> {
     this.#rejectToolMocks(args.toolMocks);
     const connection = await this.pool.getConnection();
@@ -791,6 +795,10 @@ export class DatasetsMySQL extends DatasetsStorage {
           details: { datasetId: args.datasetId, itemId: args.id },
           text: `Purged dataset item cannot be updated: ${args.id}`,
         });
+      }
+
+      if (args.expectedItemVersion !== undefined) {
+        this.assertItemVersion(args, existing.datasetVersion);
       }
 
       const mergedInput = args.input !== undefined ? args.input : existing.input;

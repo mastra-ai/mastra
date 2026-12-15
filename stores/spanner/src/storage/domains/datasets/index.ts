@@ -740,6 +740,10 @@ export class DatasetsSpanner extends DatasetsStorage {
     }
   }
 
+  protected override supportsItemVersionCheck(): boolean {
+    return true;
+  }
+
   protected async _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem> {
     try {
       const now = new Date();
@@ -774,6 +778,10 @@ export class DatasetsSpanner extends DatasetsStorage {
                 details: { datasetId: args.datasetId, itemId: args.id },
                 text: `Purged dataset item cannot be updated: ${args.id}`,
               });
+            }
+
+            if (args.expectedItemVersion !== undefined) {
+              this.assertItemVersion(args, existing.datasetVersion);
             }
 
             const merged = {

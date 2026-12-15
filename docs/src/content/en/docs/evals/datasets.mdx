@@ -208,6 +208,8 @@ await dataset.deleteItem({ itemId: 'item-abc-123' })
 await dataset.deleteItems({ itemIds: ['item-1', 'item-2'] })
 ```
 
+If multiple people edit the same item, pass its `datasetVersion` as [`expectedItemVersion`](/reference/datasets/updateItem#check-for-newer-edits) to reject stale edits. Studio checks the version when you save. If someone else changed the item, Studio keeps your draft open so you can compare it with the latest version.
+
 Deleting an item hides it from the current dataset version but retains its content in historical rows and the deletion tombstone. Use [`purgeItem()`](/reference/datasets/purgeItem) to redact the item's stored content across its existing history:
 
 ```typescript title="src/mastra/datasets/purge-item.ts"

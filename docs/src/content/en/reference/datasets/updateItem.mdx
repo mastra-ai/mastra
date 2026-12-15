@@ -29,6 +29,25 @@ const updated = await dataset.updateItem({
 })
 ```
 
+### Check for newer edits
+
+To save an answer only if the question is still the one you reviewed, pass the item's `datasetVersion` from [`getItem()`](/reference/datasets/getItem). Changes to other items in the dataset don't affect this check.
+
+```typescript
+const item = await dataset.getItem({ itemId: 'item-id' })
+if (!item) throw new Error('Item not found')
+
+await dataset.updateItem({
+  itemId: item.id,
+  expectedItemVersion: item.datasetVersion,
+  groundTruth: { answer: 'A typed superset of JavaScript' },
+})
+```
+
+If another editor has changed the item, the update fails with `DATASET_ITEM_VERSION_CONFLICT` (HTTP 409). The item and dataset version stay unchanged. Read the latest item and review your changes before trying again.
+
+Storage adapters that can't check the version atomically, including standalone MongoDB, reject conditional updates with `DATASET_ITEM_VERSION_UNSUPPORTED` (HTTP 501).
+
 ## Parameters
 
 <PropertiesTable
@@ -37,6 +56,13 @@ const updated = await dataset.updateItem({
     name: 'itemId',
     type: 'string',
     description: 'ID of the item to update.',
+  },
+  {
+    name: 'expectedItemVersion',
+    type: 'number',
+    isOptional: true,
+    description:
+      "The item's `datasetVersion` when you read it. Omit this field to update the latest item without checking its version.",
   },
   {
     name: 'input',

@@ -228,6 +228,9 @@ function getHttpStatusForMastraError(errorId: string): number {
       return 400;
     case 'EXPERIMENT_TARGET_NOT_FOUND':
       return 404;
+    case 'DATASET_ITEM_VERSION_UNSUPPORTED':
+      return 501;
+    case 'DATASET_ITEM_VERSION_CONFLICT':
     case 'DATASET_ITEM_IDENTITY_CONFLICT':
     case 'EXPERIMENT_ID_CONFLICT':
     case 'EXPERIMENT_ALREADY_FINALIZED':
@@ -627,6 +630,7 @@ export const UPDATE_ITEM_ROUTE = createRoute({
     assertDatasetsAvailable();
     try {
       const {
+        expectedItemVersion,
         input,
         groundTruth,
         requestContext,
@@ -636,6 +640,7 @@ export const UPDATE_ITEM_ROUTE = createRoute({
         unmockedToolPolicy,
         scorerIds,
       } = params as {
+        expectedItemVersion?: number;
         input?: unknown;
         groundTruth?: unknown;
         requestContext?: Record<string, unknown> | RequestContext;
@@ -653,6 +658,7 @@ export const UPDATE_ITEM_ROUTE = createRoute({
       }
       return await ds.updateItem({
         itemId,
+        expectedItemVersion,
         input,
         groundTruth,
         requestContext: toItemRequestContext(requestContext),

@@ -668,6 +668,10 @@ export class DatasetsLibSQL extends DatasetsStorage {
     }
   }
 
+  protected override supportsItemVersionCheck(): boolean {
+    return true;
+  }
+
   protected async _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem> {
     try {
       return await withClientWriteLock(this.#client, async () => {
@@ -703,6 +707,10 @@ export class DatasetsLibSQL extends DatasetsStorage {
               text: `Purged dataset item cannot be updated: ${args.id}`,
             });
           }
+          if (args.expectedItemVersion !== undefined) {
+            this.assertItemVersion(args, existing.datasetVersion);
+          }
+
           const datasetResult = await tx.execute({
             sql: `SELECT organizationId, projectId FROM ${TABLE_DATASETS} WHERE id = ?`,
             args: [args.datasetId],

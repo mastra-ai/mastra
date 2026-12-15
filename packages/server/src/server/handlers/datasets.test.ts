@@ -2461,6 +2461,40 @@ describe('Datasets Handlers', () => {
       expect(bare.requestContext).toBeUndefined();
     });
 
+    it('returns 409 when a reviewer saves an answer for an outdated question', async () => {
+      const dataset = await mastra.datasets.create({ name: 'Review' });
+      const item = await dataset.addItem({ input: '2 + 2?' });
+      const itemId = item.id;
+      await dataset.updateItem({ itemId, input: '3 + 3?' });
+
+      const response = await invokeRoute(UPDATE_ITEM_ROUTE, {
+        mastra,
+        requestContext: new RequestContext(),
+        pathParams: { datasetId: dataset.id, itemId },
+        body: { groundTruth: '4', expectedItemVersion: item.datasetVersion },
+      });
+      expect(response.status).toBe(409);
+      expect((await dataset.getItem({ itemId }))?.groundTruth).toBeUndefined();
+      expect((await dataset.listVersions()).versions).toHaveLength(2);
+    });
+
+    it('rejects invalid item versions and still accepts updates without a version', async () => {
+      const dataset = await mastra.datasets.create({ name: 'Review' });
+      const item = await dataset.addItem({ input: '2 + 2?' });
+      const update = (body: Record<string, unknown>) =>
+        invokeRoute(UPDATE_ITEM_ROUTE, {
+          mastra,
+          requestContext: new RequestContext(),
+          pathParams: { datasetId: dataset.id, itemId: item.id },
+          body,
+        });
+
+      expect((await update({ groundTruth: '4', expectedItemVersion: 1.5 })).status).toBe(400);
+      expect((await update({ groundTruth: '4' })).status).toBe(200);
+      expect((await dataset.getItem({ itemId: item.id }))?.groundTruth).toBe('4');
+      expect((await dataset.listVersions()).versions).toHaveLength(2);
+    });
+
     it('does not persist the signed-in user that auth writes into the request context', async () => {
       const dataset = await mastra.datasets.create({ name: 'Auth Context DS' });
       const user = { id: 'user-1', email: 'jane@example.com' };

@@ -2934,6 +2934,8 @@ export interface AddDatasetItemInput extends DatasetItemPayload {
 export interface UpdateDatasetItemInput extends Partial<Omit<DatasetItemPayload, 'externalId' | 'scorerIds'>> {
   id: string;
   datasetId: string;
+  /** Only save if this item's current datasetVersion matches the version the caller read. */
+  expectedItemVersion?: number;
   scorerIds?: string[] | null;
   filters?: DatasetTenancyFilters;
 }

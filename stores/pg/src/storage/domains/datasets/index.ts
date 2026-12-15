@@ -776,6 +776,10 @@ export class DatasetsPG extends DatasetsStorage {
     }
   }
 
+  protected override supportsItemVersionCheck(): boolean {
+    return true;
+  }
+
   protected async _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem> {
     try {
       const datasetsTable = getTableName({ indexName: TABLE_DATASETS, schemaName: getSchemaName(this.#schema) });
@@ -818,6 +822,10 @@ export class DatasetsPG extends DatasetsStorage {
             details: { datasetId: args.datasetId, itemId: args.id },
             text: `Purged dataset item cannot be updated: ${args.id}`,
           });
+        }
+
+        if (args.expectedItemVersion !== undefined) {
+          this.assertItemVersion(args, existing.datasetVersion);
         }
 
         const mergedInput = args.input !== undefined ? args.input : existing.input;

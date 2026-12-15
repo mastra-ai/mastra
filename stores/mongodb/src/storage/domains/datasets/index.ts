@@ -579,6 +579,10 @@ export class MongoDBDatasetsStorage extends DatasetsStorage {
     }
   }
 
+  protected override supportsItemVersionCheck(): Promise<boolean> {
+    return this.#connector.probeTransactions();
+  }
+
   protected async _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem> {
     try {
       const hasChanges =
@@ -608,6 +612,9 @@ export class MongoDBDatasetsStorage extends DatasetsStorage {
             category: ErrorCategory.USER,
             details: { itemId: args.id, expectedDatasetId: args.datasetId, actualDatasetId: existing.datasetId },
           });
+        }
+        if (args.expectedItemVersion !== undefined) {
+          this.assertItemVersion(args, existing.datasetVersion);
         }
         return existing;
       }
@@ -646,6 +653,10 @@ export class MongoDBDatasetsStorage extends DatasetsStorage {
             details: { datasetId: args.datasetId, itemId: args.id },
             text: `Purged dataset item cannot be updated: ${args.id}`,
           });
+        }
+
+        if (args.expectedItemVersion !== undefined) {
+          this.assertItemVersion(args, existing.datasetVersion);
         }
 
         const result = await datasetsCollection.findOneAndUpdate(
