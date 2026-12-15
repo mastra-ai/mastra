@@ -610,7 +610,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     }
     if (!summary.reduces) return;
 
-    const { runs } = await workflowsStore.listWorkflowRuns(query);
+    const { runs } = await workflowsStore.listWorkflowRuns({ ...query, perPage: false });
     for (const { runId } of runs) {
       if (seen.has(runId)) continue;
       const run = await workflowsStore.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP });

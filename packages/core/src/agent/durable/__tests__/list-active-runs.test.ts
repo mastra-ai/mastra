@@ -520,14 +520,16 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
     // in its place and the number of running runs stays the same.
     it.each([
       // [label, runs created per millisecond, running batch after which a listed run finishes, a pending run starts,
-      //  older runs created a second apart before them]
-      ['runs created within one millisecond', [101], 1, false, 0],
-      ['runs created within two adjacent milliseconds', [51, 50], 2, false, 0],
-      ['a pending run of the same millisecond starting in its place', [101], 1, true, 0],
-      ['older runs spread out after them', [150], 1, false, 150],
+      //  older runs created a second apart before them, adapter reads only 10 rows when `perPage` is omitted]
+      ['runs created within one millisecond', [101], 1, false, 0, false],
+      ['runs created within two adjacent milliseconds', [51, 50], 2, false, 0, false],
+      ['a pending run of the same millisecond starting in its place', [101], 1, true, 0, false],
+      ['older runs spread out after them', [150], 1, false, 150, false],
+      // Like DynamoDB.
+      ['an adapter that reads 10 rows when perPage is omitted', [101], 1, false, 0, true],
     ])(
       'still lists every run that stays running when a listed run finishes, with %s',
-      async (_, counts, finishAfter, pendingStarts, older) => {
+      async (_, counts, finishAfter, pendingStarts, older, defaultsToTen) => {
         const stillRunning: string[] = [];
         for (let i = 0; i < older; i++) {
           const runId = `run-older-${i}`;
@@ -566,7 +568,9 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
         let finished: string | undefined;
         let batches = 0;
         vi.spyOn(workflows, 'listWorkflowRuns').mockImplementation(async args => {
-          const result = await original(args);
+          const result = await original(
+            defaultsToTen && args?.perPage === undefined ? { ...args, perPage: 10, page: 0 } : args,
+          );
           if (args?.status === 'running') {
             for (const run of result.runs) listed.add(run.runId);
             if (++batches === finishAfter) {
@@ -623,7 +627,7 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
         [100, 1],
         [100, 2],
       ]);
-      expect(running.filter(args => args.summary).map(args => args.perPage ?? 'all')).toEqual([1, 'all']);
+      expect(running.filter(args => args.summary).map(args => args.perPage)).toEqual([1, false]);
     });
 
     it('keeps offset paging alone, with no full read of a tied window, when the adapter ignores summary', async () => {
