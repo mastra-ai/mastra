@@ -65,8 +65,9 @@ import {
 } from '../../../../processors/trailing-assistant-guard';
 import { getToolDefinitionsForTracing } from '../../../../stream/aisdk/v5/compat/prepare-tools';
 import { execute, sendsNativeResponseFormat } from '../../../../stream/aisdk/v5/execute';
-import { MastraModelOutput, persistProcessorDataChunk } from '../../../../stream/base/output';
+import { isTruncatedToolCall, MastraModelOutput, persistProcessorDataChunk } from '../../../../stream/base/output';
 import { StructuredOutputAccumulator } from '../../../../stream/base/output-format-handlers';
+import type { StructuredOutputFinalization } from '../../../../stream/base/output-format-handlers';
 import type { ChunkType, MastraFinishReason, TextDeltaPayload, ToolCallPayload } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
 import { withToolPayloadTransformProviderMetadata } from '../../../../tools/payload-transform';
@@ -2303,6 +2304,116 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               return { structuredOutputBuilt: true };
             };
 
+            /** Releases parts output processors still hold (e.g. a partial BatchPartsProcessor batch), so a stream ending mid-batch keeps its tail. */
+            const releaseHeldParts = async () => {
+              if (
+                !pubsub ||
+                outputStreamBlocked ||
+                executionAbortSignal?.aborted ||
+                effectiveOutputProcessors.length === 0 ||
+                !registryEntry?.processorStates
+              ) {
+                return;
+              }
+              const released = await getToolResultRunner().flushHeldParts(
+                registryEntry.processorStates,
+                createObservabilityContext(modelSpanTracker?.getTracingContext() ?? tracingContext),
+                requestContext,
+                messageList,
+                0,
+                outputStreamWriter,
+              );
+              for (const r of released) {
+                if (r.blocked) {
+                  outputStreamBlocked = true;
+                  endTripwireSpans({
+                    reason: r.reason || 'Output processor blocked content',
+                    processorId: r.processorId,
+                    metadata: r.tripwireOptions?.metadata,
+                  });
+                  await emitChunkEvent(
+                    pubsub,
+                    runId,
+                    {
+                      type: 'tripwire',
+                      runId,
+                      from: ChunkFrom.AGENT,
+                      payload: {
+                        reason: r.reason || 'Output processor blocked content',
+                        retry: r.tripwireOptions?.retry,
+                        metadata: r.tripwireOptions?.metadata,
+                        processorId: r.processorId,
+                      },
+                    },
+                    finalMark,
+                  );
+                  break;
+                }
+                if (r.part == null) continue;
+                trackOpenReasoning(r.part, openReasoningIds);
+                // A held data part was not saved when written: the processors had not released it yet.
+                persistProcessorDataChunk(messageList, currentMessageId, r.part);
+                // Released text never passed through processAndEmitChunk, but it is part of the answer.
+                const marks = await publishObjectFor(r.part);
+                await emitChunkEvent(pubsub, runId, r.part, true, marks);
+                if (r.part.type === 'tool-result') releasedToolResultIds.push(r.part.payload.toolCallId);
+                collectedChunks.push({
+                  type: r.part.type,
+                  payload: 'payload' in r.part ? r.part.payload : undefined,
+                  metadata: (r.part as { metadata?: Record<string, unknown> }).metadata,
+                });
+                if (r.part.type === 'text-delta') {
+                  textDeltas.push(r.part.payload.text);
+                  registryEntry?.streamedStepText?.push(r.part.payload.text);
+                }
+              }
+            };
+
+            // Whether the step's answer may be validated: an answer a processor blocked, a processToolResult
+            // tripwire stopped, or the model stream failed is not judged; the step reports that instead, as
+            // plain does.
+            const answerIsFinal = () =>
+              !!objectAccumulator &&
+              !outputStreamBlocked &&
+              !toolResultTripwire &&
+              !executionAbortSignal?.aborted &&
+              !outputStream.error;
+            let answerValidation: StructuredOutputFinalization<unknown> | undefined;
+            /**
+             * Validates the step's answer once it has one. A step without an answer yet (e.g. blank text
+             * so far) is checked again later, since processors may still add text.
+             */
+            const validateAnswer = async (
+              accumulator: StructuredOutputAccumulator<unknown>,
+              reason: MastraFinishReason,
+            ) => (answerValidation ??= await accumulator.finalize(reason));
+
+            /**
+             * The model stream, except that tool calls it built from tool input the model never finished
+             * (see isTruncatedToolCall) wait, with every chunk after them, until the step's answer is
+             * validated. When the answer fails as truncated, the step fails, so it must not publish,
+             * save, or run them. Plain validates before its stream finishes, so its stream drops them.
+             */
+            async function* withTruncatedToolCallsHeld(): AsyncGenerator<any> {
+              const held: any[] = [];
+              for await (const chunk of trackedStream as AsyncIterable<any>) {
+                if (held.length > 0 || (objectAccumulator && isTruncatedToolCall(chunk))) held.push(chunk);
+                else yield chunk;
+              }
+              if (held.length === 0) return;
+              // The processed answer includes what processors still hold, so release it before validating.
+              await releaseHeldParts();
+              const stepFinish = held.find(chunk => chunk?.type === 'step-finish');
+              const reason = stepFinish?.payload?.stepResult?.reason || stepFinish?.payload?.finishReason || 'stop';
+              const validation =
+                pubsub && objectAccumulator && answerIsFinal()
+                  ? await validateAnswer(objectAccumulator, reason)
+                  : undefined;
+              for (const chunk of held) {
+                if (!validation?.error || !isTruncatedToolCall(chunk)) yield chunk;
+              }
+            }
+
             const releaseStreamActivity = markRunActive(runId);
             // A run that loses its thread lease while this request streams lets the request finish before it stops.
             const settleRequest = startRunStep(registryEntry);
@@ -2318,7 +2429,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               // llm-mapping, across a serialization boundary). Don't reorder
               // to match main — emit-after-commit would require buffering the
               // whole step.
-              for await (const rawChunk of trackedStream) {
+              for await (const rawChunk of withTruncatedToolCallsHeld()) {
                 ownership?.throwIfLost();
                 if (!rawChunk) continue;
 
@@ -3013,83 +3124,17 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               }
               // Release parts output processors still hold (e.g. a partial
               // BatchPartsProcessor batch) so a stream ending mid-batch keeps its tail.
-              if (
-                pubsub &&
-                !outputStreamBlocked &&
-                !executionAbortSignal?.aborted &&
-                effectiveOutputProcessors.length > 0 &&
-                registryEntry?.processorStates
-              ) {
-                const released = await getToolResultRunner().flushHeldParts(
-                  registryEntry.processorStates,
-                  createObservabilityContext(modelSpanTracker?.getTracingContext() ?? tracingContext),
-                  requestContext,
-                  messageList,
-                  0,
-                  outputStreamWriter,
-                );
-                for (const r of released) {
-                  if (r.blocked) {
-                    outputStreamBlocked = true;
-                    endTripwireSpans({
-                      reason: r.reason || 'Output processor blocked content',
-                      processorId: r.processorId,
-                      metadata: r.tripwireOptions?.metadata,
-                    });
-                    await emitChunkEvent(
-                      pubsub,
-                      runId,
-                      {
-                        type: 'tripwire',
-                        runId,
-                        from: ChunkFrom.AGENT,
-                        payload: {
-                          reason: r.reason || 'Output processor blocked content',
-                          retry: r.tripwireOptions?.retry,
-                          metadata: r.tripwireOptions?.metadata,
-                          processorId: r.processorId,
-                        },
-                      },
-                      finalMark,
-                    );
-                    break;
-                  }
-                  if (r.part == null) continue;
-                  trackOpenReasoning(r.part, openReasoningIds);
-                  // A held data part was not saved when written: the processors had not released it yet.
-                  persistProcessorDataChunk(messageList, currentMessageId, r.part);
-                  // Released text never passed through processAndEmitChunk, but it is part of the answer.
-                  const marks = await publishObjectFor(r.part);
-                  await emitChunkEvent(pubsub, runId, r.part, true, marks);
-                  if (r.part.type === 'tool-result') releasedToolResultIds.push(r.part.payload.toolCallId);
-                  collectedChunks.push({
-                    type: r.part.type,
-                    payload: 'payload' in r.part ? r.part.payload : undefined,
-                    metadata: (r.part as { metadata?: Record<string, unknown> }).metadata,
-                  });
-                  if (r.part.type === 'text-delta') {
-                    textDeltas.push(r.part.payload.text);
-                    registryEntry?.streamedStepText?.push(r.part.payload.text);
-                  }
-                }
-              }
+              await releaseHeldParts();
               throwIfInterrupted();
               interruptible = false;
               stopListening?.();
               // Finalize only now: the held parts released above belong to the answer, and the
               // model's finish became the deferred step-finish the loop predicate publishes later,
               // so object-result reaches readers before it, as on the plain engine.
-              if (
-                pubsub &&
-                objectAccumulator &&
-                !outputStreamBlocked &&
-                // A processToolResult tripwire stopped the stream: the step reports that rejection
-                // below, as plain does, so the text before it must not be judged as the answer.
-                !toolResultTripwire &&
-                !executionAbortSignal?.aborted &&
-                !outputStream.error
-              ) {
-                const finalization = await objectAccumulator.finalize(finishReason as MastraFinishReason);
+              // A processToolResult tripwire stopped the stream: the step reports that rejection
+              // below, as plain does, so the text before it must not be judged as the answer.
+              if (pubsub && objectAccumulator && answerIsFinal()) {
+                const finalization = await validateAnswer(objectAccumulator, finishReason as MastraFinishReason);
                 // Validation can be slow (async refinements). A cancellation that arrived meanwhile ends
                 // the step as an abort, through the catch below, as on plain: the caller no longer waits
                 // for the answer, so neither its result nor a validation failure is reported.
