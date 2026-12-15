@@ -1,5 +1,5 @@
 ---
-title: "Connect agents | Knowledge | Mastra platform"
+title: "Connect agents"
 description: "Connect your Mastra agents to hosted Knowledge with PlatformKnowledge, and connect Claude Code, Codex, or Cursor through MCP as an agent scope."
 packages:
   - "@mastra/core"
@@ -10,22 +10,30 @@ packages:
 
 Your Mastra agents use [Knowledge on Mastra platform](/docs/mastra-platform/knowledge/overview) through `PlatformKnowledge` from `@mastra/platform`. It works like the open source `Knowledge` class, with the same [agent tools](/docs/knowledge/agents-and-tools) and [pinned context](/docs/knowledge/pinned-context), but the platform hosts the pages and owns the scope declarations.
 
-## Install the package
+## Quickstart
+
+Add the `@mastra/platform` package:
 
 ```bash npm2yarn
 npm install @mastra/platform
 ```
 
-`PlatformKnowledge` needs the instance ID and an access token, and throws when either is missing. To run locally, copy the instance ID from the **Connect an agent** dialog on your project's **Knowledge** page, [create an access token](/docs/mastra-platform/access-tokens#create-an-access-token), and add both to your `.env` file:
+`PlatformKnowledge` needs the instance ID and an access token, and throws when either is missing. When you deploy to Mastra platform, the platform sets these values for you. See [When you deploy to Mastra platform](#when-you-deploy-to-mastra-platform).
 
-```bash title=".env"
-MASTRA_KNOWLEDGE_INSTANCE_ID=your-instance-id
-MASTRA_PLATFORM_ACCESS_TOKEN=your-access-token
-```
+<div className="accordion-group">
+  <details>
+    <summary>Running locally</summary>
 
-When you deploy to Mastra platform, the platform sets these values for you. See [When you deploy to Mastra platform](#when-you-deploy-to-mastra-platform).
+    To run locally, copy the instance ID from the **Connect an agent** dialog on your project's **Knowledge** page, [create an access token](/docs/mastra-platform/access-tokens#create-an-access-token), and add both to your `.env.local` file:
 
-## Add Knowledge to an agent
+    ```bash title=".env.local"
+    MASTRA_KNOWLEDGE_INSTANCE_ID=your-instance-id
+    MASTRA_PLATFORM_ACCESS_TOKEN=your-access-token
+    ```
+  </details>
+</div>
+
+### Add Knowledge to an agent
 
 Give the agent a `PlatformKnowledge` instance and the [scopes](/docs/knowledge/scopes-and-access) its runs use. The **Connect an agent** dialog shows your organization's scopes:
 
@@ -38,10 +46,12 @@ export const supportAgent = new Agent({
   name: 'Support agent',
   instructions: 'Answer from the knowledge base. Record what you learn as notes.',
   model: '__ROUTER_OPENAI_MODEL__',
+  // highlight-start
   knowledge: new PlatformKnowledge({
     tools: true,
   }),
   scopes: ['org:your-org-id', 'org:your-org-id:edit'],
+  // highlight-end
 })
 ```
 
