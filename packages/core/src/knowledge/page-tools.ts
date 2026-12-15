@@ -3171,7 +3171,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
             items: [
               {
                 externalId: item.externalId,
-                // The date it was read with: `expectedVersion` refuses the edit if anything changed it since.
+                // The store keeps the date the item has under its lock; this one only fills the field.
                 occurredAt: item.occurredAt,
                 editedAt: new Date(),
                 ...content(),

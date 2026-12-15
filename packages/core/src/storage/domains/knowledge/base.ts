@@ -409,7 +409,8 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * Writes items to the sequence `pageId`, rechecking under its locks what the caller checked access
    * against: the page is live, readable under `read` and still in `expect.scopeId`; the sequence
    * still names `expect.itemSchema` (when given); and `expect.item` (when given) is live, has the same
-   * type and, unless its `writtenBy` is null, the same writer. A failed recheck writes nothing. Returns
+   * type and, unless it says `anyWriter`, the same writer. An upsert of `expect.item` keeps that item's
+   * stored `occurredAt`: an edit never re-dates it. A failed recheck writes nothing. Returns
    * the write's results and the page's ref, read in the same transaction. The default runs it in one
    * {@link transaction}, taking the page lock, then the sequence lock.
    *
@@ -430,6 +431,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
           `Knowledge page "${pageId}" moved or was removed while writing to it; read it again.`,
         );
       }
+      let target: { externalId: string; occurredAt: Date | null } | undefined;
       if (expect.item) {
         const { externalId, type } = expect.item;
         const stored = (await sequences.getItemsByExternalId({ sequenceId: pageId, externalIds: [externalId] })).get(
@@ -443,6 +445,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
         ) {
           throw new KnowledgeNotFoundError('sequence item', externalId);
         }
+        target = stored;
       }
       if (expect.itemSchema !== undefined && locked.itemSchema !== expect.itemSchema) {
         throw new KnowledgeConflictError(
@@ -456,7 +459,10 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
         write.op === 'upsert'
           ? await sequences.upsertItems({
               sequenceId: pageId,
-              items: items as Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[],
+              // An edit of the checked item keeps the date it has now, not one read before the lock.
+              items: (items as Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[]).map(item =>
+                target && item.externalId === target.externalId ? { ...item, occurredAt: target.occurredAt } : item,
+              ),
               activity,
             })
           : await sequences.removeItems({

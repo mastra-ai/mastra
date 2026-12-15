@@ -808,6 +808,8 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       });
       expect(written.ref).toBe('org:acme#general');
       expect(written.results[0]).toMatchObject({ status: 'updated', item: { body: 'a', version: 2 } });
+      // An edit of the checked item keeps the date it has under the lock, whatever date the caller read.
+      expect(written.results[0]!.item!.occurredAt).toEqual(at(1));
 
       await expect(
         store.writeSequenceItems({
