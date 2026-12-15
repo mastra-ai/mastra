@@ -20,7 +20,7 @@ import {
   RequestContext,
 } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
-import { createMockModel } from '@mastra/core/test-utils/llm-mock';
+import { createMockModel, MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { createTool } from '@mastra/core/tools';
 import { LocalFilesystem, Workspace } from '@mastra/core/workspace';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -6875,6 +6875,7 @@ describe('GENERATE_AGENT_ROUTE client disconnect', () => {
         abortSignal: disconnected.signal,
         messages: 'Hello',
         memory: { thread: 'reconnect-thread', resource: 'owner' },
+        runId: 'reconnect-run',
       } as any);
       await providerEntered;
       disconnected.abort();
@@ -6894,14 +6895,15 @@ describe('GENERATE_AGENT_ROUTE client disconnect', () => {
       const status = threadChunks.at(-1);
       expect(status).toMatchObject({ type: 'thread-run-status', payload: { status: 'success' } });
 
+      expect(status.runId).toBe('reconnect-run');
       const result = (await generating) as any;
       expect(result.text).toBe('Shared answer');
-      expect(result.runId).toBe(status.runId);
+      expect(result.runId).toBe('reconnect-run');
 
       const observed = (await OBSERVE_AGENT_STREAM_ROUTE.handler({
         mastra: second,
         agentId: 'reconnect-agent',
-        runId: status.runId,
+        runId: 'reconnect-run',
         requestContext: ownerContext(),
         abortSignal: new AbortController().signal,
       } as any)) as ReadableStream<any>;
@@ -6963,6 +6965,49 @@ describe('GENERATE_AGENT_ROUTE client disconnect', () => {
         await expect(generating).resolves.toMatchObject({ text: 'Kept answer', finishReason: 'stop' });
       } finally {
         release();
+        await mastra.shutdown();
+      }
+    },
+    20_000,
+  );
+
+  it.each([
+    ['durable', (agent: Agent) => createDurableAgent({ agent })],
+    ['plain', (agent: Agent) => agent],
+  ])(
+    'cancels a %s run started without a run ID when the client disconnects, since the caller cannot come back for it',
+    async (_kind, wrap) => {
+      let providerSignal: AbortSignal | undefined;
+      let entered!: () => void;
+      const providerEntered = new Promise<void>(resolve => (entered = resolve));
+      // Never answers on its own; only an abort ends the call.
+      const hang = async ({ abortSignal }: { abortSignal?: AbortSignal }): Promise<never> => {
+        providerSignal = abortSignal;
+        entered();
+        return new Promise((_, reject) => abortSignal?.addEventListener('abort', () => reject(abortSignal.reason)));
+      };
+      const model = new MastraLanguageModelV2Mock({ doGenerate: hang, doStream: hang });
+      const agent = wrap(new Agent({ id: 'anonymous-agent', name: 'anonymous', instructions: 'Answer.', model }));
+      const mastra = new Mastra({
+        agents: { 'anonymous-agent': agent as any },
+        storage: new InMemoryStore(),
+        logger: false,
+      });
+      const disconnected = new AbortController();
+      try {
+        const generating = GENERATE_AGENT_ROUTE.handler({
+          mastra,
+          agentId: 'anonymous-agent',
+          requestContext: ownerContext(),
+          abortSignal: disconnected.signal,
+          messages: 'Hello',
+        } as any);
+        await providerEntered;
+        expect(providerSignal?.aborted).toBe(false);
+        disconnected.abort();
+        await expect.poll(() => providerSignal?.aborted, { timeout: 5000 }).toBe(true);
+        await generating.catch(() => undefined);
+      } finally {
         await mastra.shutdown();
       }
     },
