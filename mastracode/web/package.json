@@ -44,7 +44,7 @@
     "@mastra/playground-ui": "link:../../packages/playground-ui",
     "@mastra/hono": "link:../../server-adapters/hono",
     "@types/node": "22.20.5",
-    "hono": "^4.13.18",
+    "hono": "^4.13.27",
     "ioredis-mock": "^9.0.0",
     "mastra": "link:../../packages/cli",
     "tinyexec": "^1.2.4",
