@@ -4,17 +4,28 @@
 /** Bindings use only their own grants. Other sessions check agent, then user, then org. */
 export type VaultSubject = { kind: 'user' | 'agent' | 'org' | 'sandbox' | 'server'; id: string };
 
-/** The live context a run or sandbox acts for. Read from the store on every request, never from the token. */
-export interface VaultSession {
-  sessionId: string;
+export interface VaultScope {
   orgId: string;
-  user?: VaultSubject;
-  agent?: VaultSubject;
+  projectId?: string;
+  environmentId?: string;
+}
+
+/** Trusted identity. Both IDs identify an agent acting for a user. */
+export type VaultPrincipal = { userId: string; agentId?: string } | { agentId: string; userId?: string };
+
+export type VaultTarget = { type: 'server'; serverId: string } | { type: 'sandbox'; sandboxId: string };
+
+/** Live authority read from trusted storage on every request, never from token claims. */
+export interface VaultSession extends VaultScope {
+  sessionId: string;
+  principal: VaultPrincipal;
+  target: VaultTarget;
+  bindingId?: string;
   /** False once the session ends; every request is then refused. */
   active: boolean;
   /** Why the session is inactive (e.g. `destroyed`); returned as `detail` on rejection. */
   inactiveReason?: string;
-  /** Provider-specific context (e.g. environment id) for stores and credential sources. Not secret. */
+  /** Non-authoritative provider context. Not secret. */
   metadata?: Record<string, string>;
 }
 
@@ -24,11 +35,8 @@ export type VaultCredential =
   | { type: 'source'; source: string; params: Record<string, unknown> };
 
 /** Policy record: `owner` may use this credential on `hosts`. Never contains the secret. */
-export interface VaultGrant {
-  projectId?: string;
-  environmentId?: string;
+export interface VaultGrant extends VaultScope {
   id: string;
-  orgId: string;
   owner: VaultSubject;
   label: string;
   /** Exact hosts (`api.github.com`) or one-level-or-deeper wildcards (`*.googleapis.com`). */
@@ -42,10 +50,7 @@ export type NewVaultCredential =
   | { type: 'static'; secret: string; header?: string; prefix?: string }
   | { type: 'source'; source: string; params?: Record<string, unknown> };
 
-export interface NewVaultGrant {
-  projectId?: string;
-  environmentId?: string;
-  orgId: string;
+export interface NewVaultGrant extends VaultScope {
   owner: VaultSubject;
   label: string;
   hosts: string[];
@@ -88,6 +93,7 @@ export type VaultRejection =
   | 'inactive'
   | 'host_not_allowed'
   | 'no_credential'
+  | 'policy_denied'
   | 'source_failed';
 
 export type VaultDecision =
@@ -120,34 +126,29 @@ export interface VaultAuditRecord {
   rejection?: VaultRejection;
 }
 
-/** Identity established by the trusted host, independent of the execution target. */
-export interface VaultPrincipal {
-  orgId: string;
-  userId?: string;
-  agentId?: string;
-}
-
-export interface VaultSandboxOptions extends VaultPrincipal {
-  sandboxId: string;
+type BindingContext = VaultScope & {
   passThroughHosts?: string[];
   env?: Record<string, string>;
-  projectId?: string;
-  environmentId?: string;
   proxyUrl: string;
-  delivery:
-    | { type: 'local' | 'remote' | 'e2b' }
-    | { type: 'egressProxy'; address: string }
-    | {
-        type: 'daytona';
-        /** Idempotently remove a secret created by another host. Required for recovery. */
-        removeSecret?: (input: { sessionId: string; name: string }) => Promise<void>;
-        createSecret: (input: {
-          token: string;
-          host: string;
-          sessionId: string;
-        }) => Promise<{ name: string; remove: () => Promise<void> }>;
-      };
-}
+};
+
+export type VaultSandboxOptions = BindingContext &
+  VaultPrincipal & {
+    sandboxId: string;
+    delivery:
+      | { type: 'local' | 'remote' | 'e2b' }
+      | { type: 'egressProxy'; address: string }
+      | {
+          type: 'daytona';
+          /** Idempotently remove a secret created by another host. Required for recovery. */
+          removeSecret?: (input: { sessionId: string; name: string }) => Promise<void>;
+          createSecret: (input: {
+            token: string;
+            host: string;
+            sessionId: string;
+          }) => Promise<{ name: string; remove: () => Promise<void> }>;
+        };
+  };
 
 export interface VaultSandboxConfig {
   env: Record<string, string>;
@@ -162,13 +163,14 @@ export interface VaultSandboxConfig {
   onDestroy: () => Promise<void>;
 }
 
-export type VaultBindingOptions = Omit<VaultSandboxOptions, 'sandboxId' | 'delivery'> &
+export type VaultBindingOptions = VaultPrincipal &
+  BindingContext &
   (
     | {
-        target: { type: 'server'; id: string };
+        target: Extract<VaultTarget, { type: 'server' }>;
         delivery?: { type: 'local' | 'remote' } | { type: 'identity'; subject: string };
       }
-    | { target: { type: 'sandbox'; id: string }; delivery: VaultSandboxOptions['delivery'] }
+    | { target: Extract<VaultTarget, { type: 'sandbox' }>; delivery: VaultSandboxOptions['delivery'] }
   );
 
 export interface VaultBinding {
@@ -194,13 +196,53 @@ export interface VaultClient {
   fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
 }
 
+/** External policy can approve a source reference, never raw credentials or headers. */
+export type VaultAuthorizationDecision =
+  | { ok: false; reason: string }
+  | { ok: true; grant: VaultGrant & { credential: Extract<VaultCredential, { type: 'source' }> } };
+
+/** Evaluate live policy before credential resolution, including cache hits. Denials are final. */
+export interface VaultAuthorizationResolver {
+  authorize(input: {
+    principal: VaultPrincipal;
+    scope: VaultScope;
+    target: VaultTarget;
+    bindingId?: string;
+    request: CredentialSourceRequest['request'];
+  }): Promise<VaultAuthorizationDecision>;
+}
+
+/** Trusted persistence. Externally authorized sessions need not implement grant management. */
+export interface VaultStore {
+  getSession(input: { sessionId: string }): Promise<VaultSession | null>;
+  saveSession?(session: VaultSession): Promise<void>;
+  bindings?: {
+    getBinding(input: { id: string }): Promise<string | null>;
+    compareAndSetBinding(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
+  };
+  /** Encrypt static secrets at rest. Only the broker may read the matched secret. */
+  grants?: {
+    addGrant(input: NewVaultGrant): Promise<VaultGrant>;
+    listGrants(input: VaultScope & { owner: VaultSubject }): Promise<VaultGrant[]>;
+    revokeGrant(input: VaultScope & { owner: VaultSubject; grantId: string }): Promise<boolean>;
+    findGrant(
+      input: VaultScope & { owners: VaultSubject[]; host: string },
+    ): Promise<{ grant: VaultGrant; secret?: string } | null>;
+  };
+}
+
+export type VaultAuditHandler = (record: VaultAuditRecord) => void | Promise<void>;
+
 export interface VaultOptions {
+  store?: VaultStore;
+  /** Defaults to persisted grants. The broker must still enforce scope, binding and host restrictions. */
+  authorization?: VaultAuthorizationResolver;
   toolScope?: { projectId: string; environmentId: string };
   signer?: GrantSigner;
   sources?: CredentialSource[];
   allowedHosts?: string[];
   allowInsecureHttp?: boolean;
-  onAudit?: (record: VaultAuditRecord) => void | Promise<void>;
+  onAudit?: VaultAuditHandler;
   maxBodyBytes?: number;
   tokenClaim?: string;
 }
