@@ -22,8 +22,13 @@ export interface ObservabilityReaderOptions {
 export function createObservabilityReader(options: ObservabilityReaderOptions): PlatformObservabilityReader {
   return {
     async handle(request, { path, environment }) {
-      // Scoring runs the app's own scorers, so the app answers it.
-      if (request.method === 'POST' && path === '/traces/score') return undefined;
+      // The app's scorers load the trace from local storage, which doesn't have the Platform's traces.
+      if (request.method === 'POST' && path === '/traces/score') {
+        return Response.json(
+          { error: "Scoring traces stored on Mastra Platform isn't supported from the app yet." },
+          { status: 501 },
+        );
+      }
 
       if (request.method === 'POST' && path === '/traces/delete') {
         return Response.json(

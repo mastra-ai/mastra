@@ -2,6 +2,7 @@ import type { AddressInfo } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { serve } from '@hono/node-server';
 import type { ServerType } from '@hono/node-server';
+import { createScorer } from '@mastra/core/evals';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
 import { MastraServer } from '@mastra/hono';
@@ -56,6 +57,7 @@ async function startApp(config: { environment?: string; apiPrefix?: string; proj
   const mastra = new Mastra({
     logger: false,
     storage: new InMemoryStore(),
+    scorers: { always1: createScorer({ id: 'always-1', description: 'Always 1' }).generateScore(() => 1) },
     environment: config.environment ?? 'development',
     observability: new Observability({
       configs: { default: { serviceName: 'reader-test', exporters: [new TestExporter()] } },
@@ -158,16 +160,21 @@ describe('getObservabilityReader', () => {
     expect(upstream.received).toHaveLength(0);
   });
 
-  it('leaves trace scoring to the app, which runs its own scorers', async () => {
+  // The app's scorers load the trace from local storage, which a reader-only app doesn't have, so the
+  // app would answer "Scoring started" and the scoring would fail in the background.
+  it('refuses trace scoring instead of starting a run that cannot find the trace', async () => {
     const app = await startApp();
 
     const response = await app.request('/api/observability/traces/score', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ scorerName: 'missing', targets: [{ traceId: 'trace_1' }] }),
+      body: JSON.stringify({ scorerName: 'always-1', targets: [{ traceId: 'trace_1' }] }),
     });
 
-    expect(await response.text()).not.toContain('platform');
+    expect(response.status).toBe(501);
+    expect(await response.json()).toEqual({
+      error: "Scoring traces stored on Mastra Platform isn't supported from the app yet.",
+    });
     expect(upstream.received).toHaveLength(0);
   });
 

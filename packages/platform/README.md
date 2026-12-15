@@ -241,7 +241,7 @@ export const mastra = new Mastra({
 });
 ```
 
-The server calls it after `server.auth` and its permission checks (`observability:read`, `observability:write`); without `server.auth` it only answers Studio at `localhost` under `mastra dev`, and a built app answers 403. `mastra dev` trusts anyone who can reach its port, so set `server.auth` on a shared network. Requests use the exporter's host (`MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, else `https://observability.mastra.ai`) and default to the app's environment; anyone who may read observability can still filter for other environments. Scores and feedback written in Studio change the project's data; trace deletes are refused.
+The server calls it after `server.auth` and its permission checks (`observability:read`, `observability:write`); without `server.auth` it only answers Studio at `localhost` under `mastra dev`, and a built app answers 403. `mastra dev` trusts anyone who can reach its port, so set `server.auth` on a shared network. Requests use the exporter's host (`MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, else `https://observability.mastra.ai`) and default to the app's environment; anyone who may read observability can still filter for other environments. Scores and feedback written in Studio change the project's data; trace deletes are refused, and scoring traces from Studio answers 501 for now.
 
 ### Hosted browser
 

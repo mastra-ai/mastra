@@ -128,7 +128,7 @@ This works under `mastra dev` and in a deployed app, on every server adapter. Th
 The server calls the reader only after its own auth and permission checks, so callers need `observability:read` to read and `observability:write` to add scores or feedback. Keep these in mind:
 
 - Results default to the app's environment (`Mastra({ environment })`, `development` under `mastra dev`). Anyone who may read observability can still filter for any other environment in the project.
-- Scores and feedback you add or change in Studio change the project's data. Deleting traces isn't supported.
+- Scores and feedback you add or change in Studio change the project's data. Deleting traces isn't supported, and scoring traces from Studio isn't supported yet: the app answers 501.
 - Without `server.auth`, the server only uses the reader under `mastra dev`, for Studio at `localhost`. A built app without `server.auth` answers 403. `mastra dev` trusts anyone who can reach its port, so set `server.auth` when it runs on a shared network.
 
 ## View observability data

@@ -422,7 +422,7 @@ export class MastraProject {
    * sends to, with this project's access token, and default to the app's environment; that is a
    * default filter, not a boundary, so anyone who may read observability can read every environment in
    * the project. Scores and feedback written in Studio change the project's data. Deleting traces
-   * isn't supported.
+   * isn't supported, and scoring traces from Studio isn't supported yet (it answers 501).
    *
    * @example
    * ```ts
