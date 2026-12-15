@@ -1,6 +1,6 @@
-import type { StorageListThreadsInput, StorageListThreadsOutput } from '@mastra/core/storage';
+import type { MemoryStorage, StorageListThreadsInput, StorageListThreadsOutput } from '@mastra/core/storage';
 import { InMemoryStore } from '@mastra/core/storage';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Memory } from '../index';
 
 const resourceId = 'resource';
@@ -48,6 +48,22 @@ describe('__mastraListThreadsWithBranchState', () => {
     for (const thread of result.threads) {
       expect(Object.keys(thread.metadata ?? {}).some(key => key.startsWith('__mastra_thread_branch'))).toBe(false);
     }
+  });
+
+  it('answers a finite page without listing the store from the caller', async () => {
+    const memory = new Memory({ storage: new InMemoryStore() });
+    const store = (await memory.storage.getStore('memory')) as MemoryStorage;
+    const branch = await seed(memory);
+    const listThreads = vi.spyOn(store, 'listThreads');
+    const args = { filter: { resourceId }, page: 0, perPage: 10 };
+
+    const { branchedThreadIds, ...result } = await listWithBranchState(memory, args);
+
+    expect(result).toEqual(await memory.listThreads(args));
+    expect(branchedThreadIds).toEqual([branch.id]);
+    // The built-in store excludes pending branches inside the page read, so the caller never
+    // lists the store itself.
+    expect(listThreads).not.toHaveBeenCalled();
   });
 
   it('defers to an overridden listThreads and reports unknown branch state', async () => {

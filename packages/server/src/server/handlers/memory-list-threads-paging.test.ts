@@ -377,6 +377,56 @@ describe('list threads branch authorization reads (Memory)', () => {
   );
 
   it.each([{ fga: false }, { fga: true }])(
+    'answers a finite page without listing the store (fga: $fga)',
+    async ({ fga }) => {
+      const { memoryStore, list } = await setupMemory({ count: 20, fga });
+      const listStoreThreads = vi.spyOn(memoryStore, 'listThreads');
+
+      const result = await list(5);
+
+      expect(result.threads.map((thread: { id: string }) => thread.id)).toEqual([
+        'thread-0',
+        'thread-1',
+        'thread-2',
+        'thread-3',
+        'thread-4',
+      ]);
+      expect(result.total).toBe(20);
+      // The built-in store excludes pending branches inside the page read, so nothing lists it.
+      expect(listStoreThreads).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ fga: false }, { fga: true }])(
+    'hides a pending branch without listing the store (fga: $fga)',
+    async ({ fga }) => {
+      const { memoryStore, list } = await setupMemory({ count: 20, fga });
+      await memoryStore.saveThread({
+        thread: {
+          id: 'child',
+          resourceId,
+          createdAt: new Date(createdAt.getTime() + 25),
+          updatedAt: createdAt,
+          metadata: branchMetadata('thread-2', 'pending'),
+        },
+      });
+      const listStoreThreads = vi.spyOn(memoryStore, 'listThreads');
+
+      const result = await list(5);
+
+      expect(result.threads.map((thread: { id: string }) => thread.id)).toEqual([
+        'thread-0',
+        'thread-1',
+        'thread-2',
+        'thread-3',
+        'thread-4',
+      ]);
+      expect(result.total).toBe(20);
+      expect(listStoreThreads).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ fga: false }, { fga: true }])(
     'still validates the lineage of a listed branch (fga: $fga)',
     async ({ fga }) => {
       const { memory, getThreadById, list } = await setupMemory({ fga });

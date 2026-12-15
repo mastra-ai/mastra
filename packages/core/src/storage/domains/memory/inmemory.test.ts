@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { describe, expect, it, beforeEach } from 'vitest';
-import type { MastraDBMessage } from '../../../memory/types';
+import { MASTRA_THREAD_BRANCH_METADATA_KEY, MASTRA_THREAD_BRANCH_STATE_METADATA_KEY } from '../../../memory/branching';
+import type { MastraDBMessage, StorageThreadType } from '../../../memory/types';
 import { setRunFenceContext } from '../../run-fencing';
 import type { RunFence, RunFenceScope } from '../../run-fencing';
+import type { StorageListThreadsInput } from '../../types';
 import { InMemoryDB } from '../inmemory-db';
 import { InMemoryMemory } from './inmemory';
 
@@ -382,5 +384,234 @@ describe('InMemoryMemory listThreads ties on the sort field', () => {
       ).threads.map(thread => thread.id);
 
     expect([await read(0), await read(1)]).toEqual(pages);
+  });
+});
+
+// The internal fast path @mastra/memory uses for an ordinary finite page: it excludes the rows a
+// pending branch hides, so the caller can answer with one storage read instead of listing the
+// pending branches first. The public `listThreads` contract is unchanged and still returns them.
+describe('InMemoryMemory threads without pending branches', () => {
+  const resourceId = 'resource';
+  const branchStateKey = MASTRA_THREAD_BRANCH_STATE_METADATA_KEY;
+  let memory: InMemoryMemory;
+
+  beforeEach(() => {
+    memory = new InMemoryMemory({ db: new InMemoryDB() });
+  });
+
+  const atMinute = (minute: number) => new Date(Date.UTC(2026, 0, 1, 0, minute));
+
+  const save = async (
+    id: string,
+    {
+      metadata,
+      minute,
+      resource = resourceId,
+    }: { metadata?: Record<string, unknown> | null; minute: number; resource?: string },
+  ) => {
+    const thread = {
+      id,
+      resourceId: resource,
+      title: id,
+      createdAt: atMinute(minute),
+      updatedAt: atMinute(minute),
+      ...(metadata !== undefined && { metadata }),
+    };
+    // A store can surface a row whose metadata column is NULL; keep that shape here too.
+    await memory.saveThread({ thread: thread as StorageThreadType });
+  };
+
+  const list = (args: StorageListThreadsInput) => memory.__mastraListThreadsWithoutPendingBranches(args);
+
+  const pageOf = async (args: StorageListThreadsInput) => {
+    const result = await list(args);
+    if (!result) throw new Error('the built-in store must answer the fast path');
+    return result;
+  };
+
+  it('keeps every thread without a pending branch and hides the pending ones', async () => {
+    await save('plain', { minute: 0 });
+    await save('empty', { minute: 1, metadata: {} });
+    await save('null-metadata', { minute: 2, metadata: null });
+    await save('ready', { minute: 3, metadata: { [branchStateKey]: 'ready' } });
+    await save('nested-pending', {
+      minute: 4,
+      metadata: { [MASTRA_THREAD_BRANCH_METADATA_KEY]: { state: 'pending' } },
+    });
+    await save('pending', { minute: 5, metadata: { [branchStateKey]: 'pending' } });
+
+    const page = await pageOf({
+      filter: { resourceId },
+      page: 0,
+      perPage: 10,
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+
+    expect(page.threads.map(thread => thread.id)).toEqual([
+      'plain',
+      'empty',
+      'null-metadata',
+      'ready',
+      // Only the top-level key marks a branch pending; the memory layer still defends itself
+      // against a row whose nested state says pending.
+      'nested-pending',
+    ]);
+    expect(page).toMatchObject({ total: 5, page: 0, perPage: 10, hasMore: false });
+  });
+
+  it('returns the requested page when pending branches fall before, inside and after it', async () => {
+    await save('v0', { minute: 0 });
+    await save('v1', { minute: 1 });
+    await save('p2', { minute: 2, metadata: { [branchStateKey]: 'pending' } });
+    await save('v3', { minute: 3 });
+    await save('p4', { minute: 4, metadata: { [branchStateKey]: 'pending' } });
+    await save('v5', { minute: 5 });
+    await save('v6', { minute: 6 });
+
+    const first = await pageOf({
+      filter: { resourceId },
+      page: 0,
+      perPage: 3,
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    const second = await pageOf({
+      filter: { resourceId },
+      page: 1,
+      perPage: 3,
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+
+    expect(first.threads.map(thread => thread.id)).toEqual(['v0', 'v1', 'v3']);
+    expect(first).toMatchObject({ total: 5, page: 0, perPage: 3, hasMore: true });
+    expect(second.threads.map(thread => thread.id)).toEqual(['v5', 'v6']);
+    expect(second).toMatchObject({ total: 5, page: 1, perPage: 3, hasMore: false });
+  });
+
+  it('hides a pending branch that sorts first', async () => {
+    await save('p0', { minute: 0, metadata: { [branchStateKey]: 'pending' } });
+    await save('v1', { minute: 1 });
+    await save('v2', { minute: 2 });
+
+    const first = await pageOf({
+      filter: { resourceId },
+      page: 0,
+      perPage: 1,
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    const second = await pageOf({
+      filter: { resourceId },
+      page: 1,
+      perPage: 1,
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+
+    expect(first.threads.map(thread => thread.id)).toEqual(['v1']);
+    expect(first).toMatchObject({ total: 2, hasMore: true });
+    expect(second.threads.map(thread => thread.id)).toEqual(['v2']);
+    expect(second).toMatchObject({ total: 2, hasMore: false });
+  });
+
+  it('returns every visible thread when the caller asks for all of them', async () => {
+    await save('v0', { minute: 0 });
+    await save('p1', { minute: 1, metadata: { [branchStateKey]: 'pending' } });
+    await save('v2', { minute: 2 });
+
+    const page = await pageOf({
+      filter: { resourceId },
+      page: 0,
+      perPage: false,
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+
+    expect(page.threads.map(thread => thread.id)).toEqual(['v0', 'v2']);
+    expect(page).toMatchObject({ total: 2, hasMore: false });
+  });
+
+  it('ANDs the resource and positive metadata filters with the pending exclusion', async () => {
+    await save('keep', { minute: 0, metadata: { team: 'a' } });
+    await save('other-team', { minute: 1, metadata: { team: 'b' } });
+    await save('no-metadata', { minute: 2 });
+    await save('pending-a', { minute: 3, metadata: { team: 'a', [branchStateKey]: 'pending' } });
+    await save('foreign', { minute: 4, metadata: { team: 'a' }, resource: 'other-resource' });
+    await save('foreign-pending', {
+      minute: 5,
+      metadata: { team: 'a', [branchStateKey]: 'pending' },
+      resource: 'other-resource',
+    });
+
+    const page = await pageOf({ filter: { resourceId, metadata: { team: 'a' } }, page: 0, perPage: 10 });
+
+    expect(page.threads.map(thread => thread.id)).toEqual(['keep']);
+    expect(page).toMatchObject({ total: 1, hasMore: false });
+  });
+
+  it.each([
+    {
+      field: 'createdAt' as const,
+      direction: 'ASC' as const,
+      pages: [
+        ['a', 'b'],
+        ['c', 'd'],
+      ],
+    },
+    {
+      field: 'createdAt' as const,
+      direction: 'DESC' as const,
+      pages: [
+        ['d', 'c'],
+        ['b', 'a'],
+      ],
+    },
+    {
+      field: 'updatedAt' as const,
+      direction: 'ASC' as const,
+      pages: [
+        ['a', 'b'],
+        ['c', 'd'],
+      ],
+    },
+    {
+      field: 'updatedAt' as const,
+      direction: 'DESC' as const,
+      pages: [
+        ['d', 'c'],
+        ['b', 'a'],
+      ],
+    },
+  ])('orders threads tied on $field by id ($direction)', async ({ field, direction, pages }) => {
+    for (const id of ['d', 'b', 'a', 'c']) {
+      await save(id, { minute: 0 });
+    }
+    await save('pending-tie', { minute: 0, metadata: { [branchStateKey]: 'pending' } });
+
+    const read = async (page: number) =>
+      (
+        await pageOf({
+          filter: { resourceId },
+          page,
+          perPage: 2,
+          orderBy: { field, direction },
+        })
+      ).threads.map(thread => thread.id);
+
+    expect([await read(0), await read(1)]).toEqual(pages);
+  });
+
+  it('leaves the public listThreads contract that returns pending branches alone', async () => {
+    await save('plain', { minute: 0 });
+    await save('pending', { minute: 1, metadata: { [branchStateKey]: 'pending' } });
+
+    const result = await memory.listThreads({ filter: { resourceId }, page: 0, perPage: 10 });
+
+    // Default order is newest first, and the pending row is returned like any other.
+    expect(result.threads.map(thread => thread.id)).toEqual(['pending', 'plain']);
+    expect(result.total).toBe(2);
+  });
+
+  it('answers undefined for a subclass so the caller keeps its general algorithm', async () => {
+    class CustomInMemoryMemory extends InMemoryMemory {}
+    const custom = new CustomInMemoryMemory({ db: new InMemoryDB() });
+
+    await expect(custom.__mastraListThreadsWithoutPendingBranches({ filter: { resourceId } })).resolves.toBeUndefined();
   });
 });
