@@ -264,6 +264,44 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
     expect(parts.filter(part => part.type === 'tool-invocation')).toEqual([]);
   });
 
+  // A durable step's output processors see the call it built from truncated tool input; plain builds
+  // that call after its processors ran, so there they never see it. Either way, text a processor
+  // publishes is part of the answer and must be validated: a truncated answer with text fails.
+  it('validates text an output processor publishes in place of a truncated tool call', async () => {
+    const { output, chunks } = await runTruncatedStepWithToolInput({
+      text: ' ',
+      agentOutputProcessors: [
+        {
+          id: 'call-to-text',
+          processOutputStream: async ({ part }) =>
+            part.type === 'tool-call'
+              ? {
+                  type: 'text-delta',
+                  runId: part.runId,
+                  from: part.from,
+                  payload: { id: 'text-2', text: '{"name":"Jo' },
+                }
+              : part,
+        },
+      ],
+    });
+
+    const answer = chunks
+      .filter(chunk => chunk.type === 'text-delta')
+      .map(chunk => chunk.payload.text)
+      .join('');
+    if (answer.trim()) {
+      const errors = chunks.filter(chunk => chunk.type === 'error');
+      expect(errors).toHaveLength(1);
+      expect(JSON.stringify(errors[0])).toContain('STRUCTURED_OUTPUT_TRUNCATED');
+      expect(chunks.filter(chunk => chunk.type === 'tool-call')).toEqual([]);
+      expect(await output.finishReason).toBe('error');
+    } else {
+      expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+      expect(await output.finishReason).toBe('length');
+    }
+  });
+
   it('keeps the tool call when an output processor removes the text that would fail validation', async () => {
     const memory = new MockMemory();
     const threadId = `processor-blanks-text-${engine}`;

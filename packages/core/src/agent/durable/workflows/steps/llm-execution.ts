@@ -67,6 +67,7 @@ import { getToolDefinitionsForTracing } from '../../../../stream/aisdk/v5/compat
 import { execute, sendsNativeResponseFormat } from '../../../../stream/aisdk/v5/execute';
 import { isTruncatedToolCall, MastraModelOutput, persistProcessorDataChunk } from '../../../../stream/base/output';
 import { StructuredOutputAccumulator } from '../../../../stream/base/output-format-handlers';
+import type { StructuredOutputFinalization } from '../../../../stream/base/output-format-handlers';
 import type { ChunkType, MastraFinishReason, TextDeltaPayload, ToolCallPayload } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
 import { withToolPayloadTransformProviderMetadata } from '../../../../tools/payload-transform';
@@ -2377,10 +2378,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               !toolResultTripwire &&
               !executionAbortSignal?.aborted &&
               !outputStream.error;
-            let answerValidation: ReturnType<StructuredOutputAccumulator<unknown>['finalize']> | undefined;
-            /** Validates the step's answer, once. */
-            const validateAnswer = (accumulator: StructuredOutputAccumulator<unknown>, reason: MastraFinishReason) =>
-              (answerValidation ??= accumulator.finalize(reason));
+            let answerValidation: StructuredOutputFinalization<unknown> | undefined;
+            /**
+             * Validates the step's answer once it has one. A step without an answer yet (e.g. blank text
+             * so far) is checked again later, since processors may still add text.
+             */
+            const validateAnswer = async (
+              accumulator: StructuredOutputAccumulator<unknown>,
+              reason: MastraFinishReason,
+            ) => (answerValidation ??= await accumulator.finalize(reason));
 
             /**
              * The model stream, except that tool calls it built from tool input the model never finished
