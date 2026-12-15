@@ -1,0 +1,97 @@
+---
+title: "Connect agents | Knowledge | Mastra platform"
+description: "Connect your Mastra agents to hosted Knowledge with PlatformKnowledge, and connect Claude Code, Codex, or Cursor through MCP as an agent scope."
+packages:
+  - "@mastra/core"
+  - "@mastra/platform"
+---
+
+# Connect agents
+
+Your Mastra agents use [Knowledge on Mastra platform](/docs/mastra-platform/knowledge/overview) through `PlatformKnowledge` from `@mastra/platform`. It works like the open source `Knowledge` class, with the same [agent tools](/docs/knowledge/agents-and-tools) and [pinned context](/docs/knowledge/pinned-context), but the platform hosts the pages and owns the scope declarations.
+
+## Install the package
+
+```bash npm2yarn
+npm install @mastra/platform
+```
+
+`PlatformKnowledge` needs the instance ID and an access token, and throws when either is missing. To run locally, copy the instance ID from the **Connect an agent** dialog on your project's **Knowledge** page, [create an access token](/docs/mastra-platform/access-tokens#create-an-access-token), and add both to your `.env` file:
+
+```bash title=".env"
+MASTRA_KNOWLEDGE_INSTANCE_ID=your-instance-id
+MASTRA_PLATFORM_ACCESS_TOKEN=your-access-token
+```
+
+When you deploy to Mastra platform, the platform sets these values for you. See [When you deploy to Mastra platform](#when-you-deploy-to-mastra-platform).
+
+## Add Knowledge to an agent
+
+Give the agent a `PlatformKnowledge` instance and the [scopes](/docs/knowledge/scopes-and-access) its runs use. The **Connect an agent** dialog shows your organization's scopes:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { PlatformKnowledge } from '@mastra/platform'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support agent',
+  instructions: 'Answer from the knowledge base. Record what you learn as notes.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  knowledge: new PlatformKnowledge({
+    tools: true,
+  }),
+  scopes: ['org:your-org-id', 'org:your-org-id:edit'],
+})
+```
+
+`org:<orgId>` lets the agent read your organization's pages, and `org:<orgId>:edit` lets it edit them. `tools: true` gives the agent tools to search and read pages (`knowledge_search`, `knowledge_read`) and to write them (`knowledge_page`, `knowledge_note`).
+
+For a read-only agent, leave `tools` out and give it only `org:<orgId>`. `PlatformKnowledge` gives agents the read tools by default.
+
+Set `scopes` on the agent, not on `PlatformKnowledge`. The platform owns the scope declarations, so `PlatformKnowledge` doesn't accept a `scopes` option. To add scopes, such as one per team or customer, use the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp).
+
+## Pin pages
+
+Pinned pages reach the agent on every turn without a tool call, such as standing instructions or a customer's account summary. Turn them on with `pinnedContext`:
+
+```typescript
+const knowledge = new PlatformKnowledge({
+  tools: true,
+  pinnedContext: true,
+})
+```
+
+Pinned context needs [Memory](/docs/memory/overview) on the agent. [Pinned context](/docs/knowledge/pinned-context) explains how pages get pinned and how much context they use.
+
+## Connect Claude Code, Codex, or Cursor
+
+Coding agents can read and write Knowledge through MCP, acting as one of the instance's `agent:` scopes, for example `agent:claude-code`. They get the same Knowledge tools as a Mastra agent, with the access that scope declares.
+
+1. Ask the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp) to declare an `agent:` scope for the coding agent and grant it access to the scopes it should read or write.
+1. Open your project's **Knowledge** page and select **Connect an agent**.
+1. Under **Claude Code, Codex or Cursor**, choose the **Agent scope**, then copy the command for your client.
+
+The scope is part of the server URL, so to act as another scope, add the server again with that scope. Each connection signs in with your Mastra account in the browser, and what the agent can write also follows your organization role.
+
+## Environment variables
+
+| Variable | Description |
+| - | - |
+| `MASTRA_KNOWLEDGE_INSTANCE_ID` | Required. The ID of the Knowledge instance. |
+| `MASTRA_KNOWLEDGE_ACCESS_TOKEN` | A token that only works for Knowledge. `PlatformKnowledge` uses it first when it's set. |
+| `MASTRA_PLATFORM_ACCESS_TOKEN` | A Mastra platform [access token](/docs/mastra-platform/access-tokens). Used when `MASTRA_KNOWLEDGE_ACCESS_TOKEN` isn't set. Falls back to `MASTRA_PLATFORM_SECRET_KEY`. |
+| `MASTRA_KNOWLEDGE_API_URL` | Optional. The Knowledge API URL. Defaults to `https://knowledge-api.mastra.ai`. |
+
+You can also pass these values as the `instanceId`, `accessToken`, and `apiUrl` options.
+
+### When you deploy to Mastra platform
+
+When you deploy a server to the project, the platform sets `MASTRA_KNOWLEDGE_INSTANCE_ID` and `MASTRA_KNOWLEDGE_ACCESS_TOKEN` for you. The agent needs no extra configuration.
+
+## Related
+
+- [Agents and tools](/docs/knowledge/agents-and-tools)
+- [Scopes and access](/docs/knowledge/scopes-and-access)
+- [Pinned context](/docs/knowledge/pinned-context)
+- [Access tokens](/docs/mastra-platform/access-tokens)

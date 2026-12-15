@@ -22,6 +22,8 @@ Use a hosted database when your project needs durable storage that's managed by 
 - **Application data**: Store and retrieve relational or structured data your project needs at runtime.
 - **Vector search**: Store embeddings for Retrieval-Augmented Generation and semantic search.
 
+[Knowledge](/docs/mastra-platform/knowledge/overview) doesn't use these databases. Setting up Knowledge creates a separate managed database for it.
+
 ## Providers
 
 Hosted databases are available through three providers today: Turso, Neon, and Postgres, with MongoDB coming soon. Pick one when you attach a database, then wire its injected variables into the matching Mastra storage adapter in your code.

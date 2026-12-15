@@ -928,6 +928,22 @@ const sidebars = {
     },
     {
       type: 'category',
+      label: 'Knowledge',
+      link: { type: 'doc', id: 'mastra-platform/knowledge/overview' },
+      collapsed: true,
+      customProps: {
+        contextualSidebar: true,
+        tags: ['beta'],
+      },
+      items: [
+        { type: 'doc', id: 'mastra-platform/knowledge/importers', label: 'Importers' },
+        { type: 'doc', id: 'mastra-platform/knowledge/curators', label: 'Curators' },
+        { type: 'doc', id: 'mastra-platform/knowledge/setup-mcp', label: 'Set up with a coding agent' },
+        { type: 'doc', id: 'mastra-platform/knowledge/connect-agents', label: 'Connect agents' },
+      ],
+    },
+    {
+      type: 'category',
       label: 'Services',
       collapsed: false,
       collapsible: false,

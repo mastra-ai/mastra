@@ -1,0 +1,56 @@
+---
+title: "Curators | Knowledge | Mastra platform"
+description: "Add curators to hosted Knowledge: agents that read what your importers bring in and write curated pages from it, after imports, on a schedule, or on demand."
+packages:
+  - "@mastra/platform"
+---
+
+# Curators
+
+A curator is an agent that keeps curated pages in [Knowledge on Mastra platform](/docs/mastra-platform/knowledge/overview) current. Each run reads what changed in the scopes it watches, such as new meeting transcripts or support tickets from an importer, and writes pages and notes from it by following your instructions. For example, a curator can turn call transcripts into one page per customer, or support tickets into a page of known issues.
+
+The platform runs curators for you. They run on [Gateway](/docs/mastra-platform/gateway/overview) models. Each run uses your organization's Gateway credits.
+
+## Add a curator
+
+1. Open your project's **Knowledge** page, then select **Importers**.
+1. Select **New curator**.
+1. Fill in the curator's settings, then select **Add curator**.
+
+| Setting | What it does |
+| - | - |
+| **Name** | The curator's name in Studio. |
+| **Instructions** | What pages to write from what changed, and how to keep them current. At most 8 KB. |
+| **Model** | The Gateway model the curator runs on. |
+| **Reads** | The scopes it reads. Leave it empty to read what the importers it runs after write. |
+| **Writes** | The scopes it may write. It creates and edits pages anywhere in them. To limit it to one page and the pages under it, enter a page path, for example `kb:notes#digests`. |
+| **Runs after importers** | Importers whose runs start the curator when they finish. |
+| **Schedule** | When it runs on its own. |
+
+Leave **Runs after importers** and **Schedule** empty for a curator that runs only when you select **Run now**.
+
+Write instructions the way you'd brief a person: what pages exist, what belongs on each, and what to leave alone. The curator remembers what it learned across runs. To start over, open the curator and select **Forget memory**.
+
+## Run a curator
+
+Select **Run now** to start a run. To give one run extra direction, such as "Check last week's calls again", select **Run with a note**. The note applies to that run only, and can be at most 4 KB.
+
+A run that reaches its time limit continues in a follow-up run from where it stopped. Each curator can start at most 96 runs a day, counted in UTC.
+
+## Review and undo runs
+
+The curator's page lists its runs. Open a run to read its log, see each page it created, edited, moved, or deleted, and compare before and after. An importer run also lists the curator runs it started.
+
+**Revert run** undoes a run's changes, except on pages someone changed since. Merges are listed but not undone.
+
+Select **Stop run** to stop a run that's going. Stopping a run also pauses the curator's schedule.
+
+## Delete a curator
+
+Open the curator and select **Delete curator**. Its runs stop and its memory is cleared. Pages it wrote stay in Knowledge.
+
+## Related
+
+- [Importers](/docs/mastra-platform/knowledge/importers)
+- [Set up with a coding agent](/docs/mastra-platform/knowledge/setup-mcp)
+- [Gateway](/docs/mastra-platform/gateway/overview)

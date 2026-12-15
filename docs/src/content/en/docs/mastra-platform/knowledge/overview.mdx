@@ -1,0 +1,99 @@
+---
+title: "Knowledge | Mastra platform"
+description: "Host Knowledge on Mastra platform: a managed database, importers for your tools, curators that write pages, a setup MCP for coding agents, and a browser for your team."
+packages:
+  - "@mastra/core"
+  - "@mastra/platform"
+---
+
+# Knowledge on Mastra platform
+
+Mastra platform hosts [Knowledge](/docs/knowledge/overview) for you: the shared pages and notes your agents search, read, and write. The platform runs the database, imports documents from your other tools, runs curators that turn imports into curated pages, and lets your team browse everything in Studio. Your agents connect with `PlatformKnowledge` from `@mastra/platform`.
+
+:::beta Public Beta
+
+Hosted Knowledge is in beta. The open source Knowledge API in `@mastra/core` that it builds on is in alpha, and its API may change between releases.
+
+:::
+
+## Hosted or self-hosted
+
+Both run the same Knowledge: pages, notes, sequences, scopes, roles, and the same agent tools. The difference is what you build and run yourself.
+
+| | Mastra platform | Open source |
+| - | - | - |
+| Storage | A managed Postgres database per project | A storage adapter you configure and host |
+| Importers | 12 built-in importers with schedules and run logs, plus your own | Importers you write and run |
+| Curators | Agents that write curated pages from what changed | Not included |
+| Setup | A setup MCP that plans and applies your config with a coding agent | Scope declarations in code |
+| Config changes | Previewed, versioned, and recorded with who made them. Only admins change scopes | Changed in code and redeployed |
+| Browsing | Studio for everyone in your organization, with their organization role | Studio for local development |
+| Search | Keyword search | Keyword search, plus [search by meaning](/docs/knowledge/search#add-search-by-meaning) |
+
+Use hosted Knowledge when you want imports, curation, and team access without building them. Use [open source Knowledge](/docs/knowledge/overview) when your data must stay on your own infrastructure, you need a different storage backend, or you run fully local.
+
+## Set up Knowledge
+
+Set up Knowledge on a project to create its database. Only organization admins can set it up.
+
+1. Open your project in [Mastra platform](https://projects.mastra.ai) and select **Knowledge**.
+1. Select **Set up Knowledge**.
+
+To start from the organization instead, open **Knowledge** in the organization, select **Set up Knowledge**, and choose a project. You can also connect the tools you want to import from on that page. For a project that holds only Knowledge, with no repository, agent, or environment, select **Create project**, then **Knowledge**.
+
+The platform creates a dedicated Postgres database for the project. It usually takes under a minute, and you can leave the page while it runs. If the database can't be created, the page shows the error and a link to contact support.
+
+## Fill your knowledge base
+
+A new Knowledge instance is empty. Fill it in any of these ways:
+
+- [Import from your tools](/docs/mastra-platform/knowledge/importers): Sync documents from Notion, Linear, Zendesk, and other connected tools on a schedule.
+- [Set up with a coding agent](/docs/mastra-platform/knowledge/setup-mcp): Connect the Knowledge setup MCP to Claude Code, Codex, or another client, and ask it to plan scopes, access, importers, and curators with you.
+- [Add curators](/docs/mastra-platform/knowledge/curators): Turn what your importers bring in into curated pages.
+- [Connect your agents](/docs/mastra-platform/knowledge/connect-agents): Let your Mastra agents write pages and notes as they work.
+
+## Browse Knowledge
+
+The project's **Knowledge** page shows every scope as a tree and as a graph. Open a page to see its body, notes, and the pages that link to it. Sequence pages list their items, and activity shows recent changes and who made them.
+
+Select **Configure** to see the scopes, who can access each one, and the importers. Scopes change through the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp), which previews each change before applying it.
+
+## Scopes on Mastra platform
+
+Every instance starts with one scope for your organization, `org:<orgId>`. A run that holds `org:<orgId>` reads its pages, and a run that also holds `org:<orgId>:edit` edits them. Add more scopes, such as one per team, customer, or repository, with the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp). [Scopes and access](/docs/knowledge/scopes-and-access) explains how scopes and roles work.
+
+The platform reserves the `knowledge:` scope type. It keeps the setup agent's notes in `knowledge:setup`: who the instance is for and why each scope and importer is set up as it is.
+
+## Roles
+
+Your organization role decides what you can do in Studio, the API, and the setup MCP:
+
+| Role | Can |
+| - | - |
+| Admin | Set up and delete Knowledge, change scopes and their access rules, and everything a member can do |
+| Member | Write pages and notes, and add, run, and change importers and curators |
+| Viewer | Read pages, notes, importers, and run history |
+
+Scope changes must come from a signed-in person or an organization API key, so each change in the config history names who made it.
+
+## Plan limits
+
+Each plan sets how much Knowledge an organization can use:
+
+| | Free | Starter and Team | Enterprise |
+| - | - | - | - |
+| Knowledge instances | 1 | 1 | No limit |
+| Pages, sequence items, and notes, combined | 250 | 25,000 | No limit |
+| Importers | 2 | No limit | No limit |
+| Shortest importer schedule | Hourly | Every 5 minutes | Every 5 minutes |
+
+Curators don't count as importers. Deleted pages and removed notes and items don't count toward the content limit.
+
+When an instance reaches its content limit, new pages, notes, and items are refused, and importers and curators pause. Edits and deletes still work. Delete content or [upgrade your plan](https://mastra.ai/pricing) to resume. Curators also pause when your organization runs out of [Gateway](/docs/mastra-platform/gateway/overview) credits, because they run on Gateway models.
+
+## Related
+
+- [Knowledge overview](/docs/knowledge/overview)
+- [Scopes and access](/docs/knowledge/scopes-and-access)
+- [Agents and tools](/docs/knowledge/agents-and-tools)
+- [Connect](/docs/mastra-platform/connect)
