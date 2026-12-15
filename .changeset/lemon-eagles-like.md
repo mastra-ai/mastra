@@ -2,13 +2,9 @@
 '@mastra/client-js': minor
 ---
 
-Added `expectedItemVersion` to `updateDatasetItem()` so you can detect edits made after you read an item.
+Added `expectedItemVersion` to `updateDatasetItem()` so you can reject edits based on an outdated item.
 
-```ts
-const edit = { datasetId: item.datasetId, itemId: item.id, groundTruth: '4' };
-// Before
-// await client.updateDatasetItem(edit);
-
-// After
-await client.updateDatasetItem({ ...edit, expectedItemVersion: item.datasetVersion });
+```diff
+- await client.updateDatasetItem(edit)
++ await client.updateDatasetItem({ ...edit, expectedItemVersion: item.datasetVersion })
 ```

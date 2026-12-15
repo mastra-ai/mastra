@@ -1,5 +1,5 @@
 ---
-'mastra': minor
+'mastra': patch
 ---
 
-Added `expectedItemVersion` to the dataset item update request fields recognized by `mastra api`.
+Added `expectedItemVersion` to dataset item updates in `mastra api`.
