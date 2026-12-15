@@ -98,6 +98,12 @@ export interface SubscribeOptions {
   /** Event types exempt from the delivery-attempt cap on grouped Redis/Valkey Streams subscriptions. */
   uncappedEventTypes?: readonly string[];
   /**
+   * Deliveries of one event on this subscription before a nack drops it,
+   * overriding the transport's own `maxDeliveryAttempts`. Honored by grouped
+   * Redis/Valkey Streams subscriptions; other transports ignore it.
+   */
+  maxDeliveryAttempts?: number;
+  /**
    * Where a newly created subscription should begin reading.
    * Defaults to 'earliest'. Existing consumer groups keep their checkpoint.
    */

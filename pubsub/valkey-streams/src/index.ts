@@ -54,6 +54,27 @@ const NACK_IF_OWNED_SCRIPT = `
 `;
 
 /**
+ * Reclaim: claim idle entries for this consumer and return each one with its
+ * delivery count, read in the same atomic step as the claim. A count listed
+ * before the claim can be stale: a sibling may have claimed the entry since,
+ * and if the entry then went idle again the claim still succeeds.
+ * KEYS[1] stream, ARGV[1] group, ARGV[2] consumer, ARGV[3] min idle ms,
+ * ARGV[4..] entry ids. Returns `{id, fields, deliveries}` per claimed entry,
+ * where `deliveries` includes this claim. Trimmed entries are left out.
+ */
+const CLAIM_WITH_DELIVERIES_SCRIPT = `
+  local claimed = redis.call("XCLAIM", KEYS[1], ARGV[1], ARGV[2], ARGV[3], unpack(ARGV, 4))
+  local out = {}
+  for _, entry in ipairs(claimed) do
+    if entry then
+      local pending = redis.call("XPENDING", KEYS[1], ARGV[1], entry[1], entry[1], 1)
+      out[#out + 1] = {entry[1], entry[2], pending[1][4]}
+    end
+  end
+  return out
+`;
+
+/**
  * Parse `maxmemory` / `maxmemory_policy` out of an `INFO memory` reply and
  * return the policy when the server can evict keys under memory pressure.
  */
@@ -488,6 +509,10 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
 
   async subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions): Promise<void> {
     if (this.#closed) throw new Error('ValkeyStreamsPubSub: cannot subscribe on closed client');
+    const cap = options?.maxDeliveryAttempts;
+    if (cap !== undefined && !(cap >= 1)) {
+      throw new Error(`valkey-streams: subscribe maxDeliveryAttempts must be >= 1 or Infinity, got ${cap}`);
+    }
     const key = this.#subKey(topic, cb);
     if (this.#subscriptions.has(key)) return; // idempotent: same (topic, cb) already subscribed
 
@@ -524,6 +549,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     if (options?.group) {
       const sub = await this.#openSubscription(topic, cb, options.group, groupAnchor);
       sub.uncappedEventTypes = options.uncappedEventTypes;
+      sub.maxDeliveryAttempts = options.maxDeliveryAttempts;
       this.#subscriptions.set(key, sub);
       sub.loop = this.#runReadLoop(sub);
       this.#startReclaimLoop(sub);
@@ -769,20 +795,25 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
           sub.reclaimTimer = setTimeout(runTick, this.#reclaimIntervalMs);
           return;
         }
-        // XCLAIM re-checks min-idle atomically, so if a sibling claimed an entry
-        // between the XPENDING and here it is simply omitted from the reply.
-        const claimed = await this.#writeClient.xClaim(
+        // The claim script re-checks min-idle atomically, so if a sibling claimed
+        // an entry between the XPENDING and here it is simply omitted from the reply.
+        const claimed = (await this.#writeClient.command([
+          'EVAL',
+          CLAIM_WITH_DELIVERIES_SCRIPT,
+          '1',
           sub.streamKey,
           sub.group,
           sub.consumer,
-          this.#reclaimIdleMs,
-          ids,
-        );
-        for (const entry of claimed) {
+          String(this.#reclaimIdleMs),
+          ...ids,
+        ])) as Array<[string, string[], number]>;
+        for (const [id, flatFields, deliveries] of claimed) {
+          const fields: Record<string, string> = {};
+          for (let i = 0; i + 1 < flatFields.length; i += 2) fields[flatFields[i]!] = flatFields[i + 1]!;
           // A successful claim already transferred ownership; drain its full batch
           // even if stop started meanwhile, otherwise the entries sit pending under
           // this consumer until a sibling's idle window elapses again.
-          await this.#deliverMessage(sub, entry.id, entry.message);
+          await this.#deliverMessage(sub, id, fields, Number(deliveries) - 1);
         }
       } catch (err) {
         this.#logger?.debug?.('valkey-streams: reclaim failed', {
@@ -1306,7 +1337,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
 
       for (const stream of result) {
         for (const entry of stream.messages) {
-          if (sub.stopped) return;
+          // Entries returned by an issued read belong to us even after stop.
+          // Leaving them pending would hand them to a sibling's reclaim, which
+          // counts as a delivery the handler never saw.
           sub.lastId = entry.id;
           await this.#deliverMessage(sub, entry.id, entry.message);
         }
@@ -1314,7 +1347,26 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     }
   }
 
-  async #deliverMessage(sub: Subscription, streamId: string, fields: Record<string, string>): Promise<void> {
+  /**
+   * Hands one stream entry to the subscription's handler.
+   *
+   * `priorDeliveries` is how many times the group already delivered this
+   * entry. The reclaim loop passes it for an entry it took over from another
+   * consumer; a first read passes nothing. It is added to the payload's
+   * `deliveryAttempt`, so the handler sees how many times this message has
+   * really been handed out: a nack republishes the message as a new entry
+   * carrying `deliveryAttempt + 1`, so the payload counts the deliveries of
+   * earlier entries and Valkey's counter counts this one's. Without the Valkey
+   * part, a consumer that dies mid-handler (it never nacks) leaves the next
+   * consumer the same attempt number, and a message that kills every consumer
+   * it reaches never runs out of attempts.
+   */
+  async #deliverMessage(
+    sub: Subscription,
+    streamId: string,
+    fields: Record<string, string>,
+    priorDeliveries = 0,
+  ): Promise<void> {
     const event = this.#parseEvent(fields);
     if (!event) {
       this.#logger?.debug?.('valkey-streams: malformed payload, dropping', {
@@ -1331,6 +1383,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       }
       return;
     }
+    if (priorDeliveries > 0) event.deliveryAttempt = (event.deliveryAttempt ?? 1) + priorDeliveries;
 
     let settled = false;
     const ack = async () => {
@@ -1362,13 +1415,14 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       // Cap redelivery to avoid an infinite poison-pill loop. When the cap
       // is hit we drop the event (xAck without republish) and warn so an
       // operator can find it in logs.
-      if (attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type)) {
+      const max = sub.maxDeliveryAttempts ?? this.#maxDeliveryAttempts;
+      if (attempt >= max && !sub.uncappedEventTypes?.includes(event.type)) {
         this.#logger?.warn?.('valkey-streams: dropping event after max delivery attempts', {
           topic: sub.topic,
           eventType: event.type,
           eventId: event.id,
           attempt,
-          max: this.#maxDeliveryAttempts,
+          max,
         });
         try {
           // Group-scoped ack only — see ack() above for why we never xDel.
@@ -1473,7 +1527,8 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       settled = true;
       sub.settling.delete(streamId);
       const attempt = event.deliveryAttempt ?? 1;
-      const drop = attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type);
+      const max = sub.maxDeliveryAttempts ?? this.#maxDeliveryAttempts;
+      const drop = attempt >= max && !sub.uncappedEventTypes?.includes(event.type);
       const payload = drop ? '' : JSON.stringify({ ...event, deliveryAttempt: attempt + 1 } satisfies Event);
       let owned: unknown;
       try {
@@ -1518,7 +1573,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
           eventType: event.type,
           eventId: event.id,
           attempt,
-          max: this.#maxDeliveryAttempts,
+          max,
         });
       }
     };
@@ -1765,6 +1820,8 @@ interface FanoutMember {
  */
 interface Subscription {
   uncappedEventTypes?: readonly string[];
+  // Overrides the transport's maxDeliveryAttempts for this subscription.
+  maxDeliveryAttempts?: number;
   members: Map<EventCallback, FanoutMember>;
   // Per in-flight entry: marks a member settled-with-ack when it leaves early.
   settling: Map<string, (cb: EventCallback) => Promise<void>>;
