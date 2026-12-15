@@ -1,6 +1,6 @@
 import { VaultStorage } from '@mastra/core/storage';
 import type { StorageVaultGrant, StorageVaultOwnerKey } from '@mastra/core/storage';
-import type { VaultSession } from '@mastra/core/vault/ee';
+import type { VaultScope, VaultSubject, VaultSession } from '@mastra/core/vault/ee';
 
 import { resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
@@ -16,19 +16,28 @@ function rowToSession(row: Record<string, unknown>): VaultSession {
   return {
     sessionId: String(row.sessionId),
     orgId: String(row.orgId),
-    user: parse(row.user),
-    agent: parse(row.agent),
+    projectId: row.projectId == null ? undefined : String(row.projectId),
+    environmentId: row.environmentId == null ? undefined : String(row.environmentId),
+    principal: parse<VaultSession['principal']>(row.principal)!,
+    target: parse<VaultSession['target']>(row.target)!,
+    bindingId: row.bindingId == null ? undefined : String(row.bindingId),
     active: Number(row.active) === 1,
     inactiveReason: row.inactiveReason == null ? undefined : String(row.inactiveReason),
     metadata: parse(row.metadata),
   };
 }
 
+function parseOwnerKind(kind: unknown): VaultSubject['kind'] {
+  if (kind === 'user' || kind === 'agent' || kind === 'org' || kind === 'sandbox' || kind === 'server') return kind;
+  throw new Error('Invalid Vault owner kind');
+}
 function rowToGrant(row: Record<string, unknown>): StorageVaultGrant {
   return {
     id: String(row.id),
     orgId: String(row.orgId),
-    ownerKind: String(row.ownerKind),
+    projectId: row.projectId == null ? undefined : String(row.projectId),
+    environmentId: row.environmentId == null ? undefined : String(row.environmentId),
+    ownerKind: parseOwnerKind(row.ownerKind),
     ownerId: String(row.ownerId),
     label: String(row.label),
     hosts: parse<string[]>(row.hosts) ?? [],
@@ -73,10 +82,10 @@ export class VaultLibSQL extends VaultStorage {
     );
 
     await this.#client.execute(`CREATE TABLE IF NOT EXISTS "${TABLE_VAULT_SESSIONS}" (
-      "sessionId" TEXT PRIMARY KEY, "orgId" TEXT NOT NULL, "user" TEXT, "agent" TEXT,
+      "sessionId" TEXT PRIMARY KEY, "orgId" TEXT NOT NULL,"projectId" TEXT,"environmentId" TEXT, "principal" TEXT NOT NULL, "target" TEXT NOT NULL,"bindingId" TEXT,
       "active" INTEGER NOT NULL, "inactiveReason" TEXT, "metadata" TEXT, "updatedAt" TEXT NOT NULL)`);
     await this.#client.execute(`CREATE TABLE IF NOT EXISTS "${TABLE_VAULT_GRANTS}" (
-      "id" TEXT PRIMARY KEY, "orgId" TEXT NOT NULL, "ownerKind" TEXT NOT NULL, "ownerId" TEXT NOT NULL,
+      "id" TEXT PRIMARY KEY, "orgId" TEXT NOT NULL,"projectId" TEXT,"environmentId" TEXT, "ownerKind" TEXT NOT NULL, "ownerId" TEXT NOT NULL,
       "label" TEXT NOT NULL, "hosts" TEXT NOT NULL, "credential" TEXT NOT NULL, "secretCiphertext" TEXT,
       "createdAt" TEXT NOT NULL, "revokedAt" TEXT)`);
     await this.#client.execute(
@@ -91,7 +100,7 @@ export class VaultLibSQL extends VaultStorage {
     await this.#client.execute(`DELETE FROM "${TABLE_VAULT_GRANTS}"`);
   }
 
-  async getSession(sessionId: string) {
+  async getSession({ sessionId }: { sessionId: string }) {
     const result = await this.#client.execute({
       sql: `SELECT * FROM "${TABLE_VAULT_SESSIONS}" WHERE "sessionId" = ? LIMIT 1`,
       args: [sessionId],
@@ -102,19 +111,22 @@ export class VaultLibSQL extends VaultStorage {
 
   async saveSession(s: VaultSession) {
     await this.#client.execute({
-      sql: `INSERT INTO "${TABLE_VAULT_SESSIONS}" ("sessionId","orgId","user","agent","active","inactiveReason","metadata","updatedAt")
-            VALUES (?,?,?,?,?,?,?,?)
-            ON CONFLICT("sessionId") DO UPDATE SET "orgId"=excluded."orgId", "user"=excluded."user",
-              "agent"=excluded."agent", "active"=excluded."active", "inactiveReason"=excluded."inactiveReason", "metadata"=excluded."metadata",
+      sql: `INSERT INTO "${TABLE_VAULT_SESSIONS}" ("sessionId","orgId","principal","target","active","inactiveReason","metadata","projectId","environmentId","bindingId","updatedAt")
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT("sessionId") DO UPDATE SET "projectId"=excluded."projectId","environmentId"=excluded."environmentId","bindingId"=excluded."bindingId","orgId"=excluded."orgId", "principal"=excluded."principal",
+              "target"=excluded."target", "active"=excluded."active", "inactiveReason"=excluded."inactiveReason", "metadata"=excluded."metadata",
               "updatedAt"=excluded."updatedAt"`,
       args: [
         s.sessionId,
         s.orgId,
-        json(s.user),
-        json(s.agent),
+        json(s.principal),
+        json(s.target),
         s.active ? 1 : 0,
         s.inactiveReason ?? null,
         json(s.metadata),
+        s.projectId ?? null,
+        s.environmentId ?? null,
+        s.bindingId ?? null,
         new Date().toISOString(),
       ],
     });
@@ -122,8 +134,8 @@ export class VaultLibSQL extends VaultStorage {
 
   async insertGrant(g: StorageVaultGrant) {
     await this.#client.execute({
-      sql: `INSERT INTO "${TABLE_VAULT_GRANTS}" ("id","orgId","ownerKind","ownerId","label","hosts","credential","secretCiphertext","createdAt","revokedAt")
-            VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      sql: `INSERT INTO "${TABLE_VAULT_GRANTS}" ("id","orgId","ownerKind","ownerId","label","hosts","credential","secretCiphertext","createdAt","revokedAt","projectId","environmentId")
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       args: [
         g.id,
         g.orgId,
@@ -135,38 +147,51 @@ export class VaultLibSQL extends VaultStorage {
         g.secretCiphertext ?? null,
         g.createdAt.toISOString(),
         g.revokedAt?.toISOString() ?? null,
+        g.projectId ?? null,
+        g.environmentId ?? null,
       ],
     });
   }
 
-  async listActiveGrants({ orgId, ownerKind, ownerId }: StorageVaultOwnerKey) {
+  async listActiveGrants({ orgId, projectId, environmentId, ownerKind, ownerId }: StorageVaultOwnerKey) {
     const result = await this.#client.execute({
-      sql: `SELECT * FROM "${TABLE_VAULT_GRANTS}" WHERE "orgId" = ? AND "ownerKind" = ? AND "ownerId" = ? AND "revokedAt" IS NULL ORDER BY "createdAt"`,
-      args: [orgId, ownerKind, ownerId],
+      sql: `SELECT * FROM "${TABLE_VAULT_GRANTS}" WHERE "orgId" = ? AND "ownerKind" = ? AND "ownerId" = ? AND "projectId" IS ? AND "environmentId" IS ? AND ("revokedAt" IS NULL) ORDER BY "createdAt"`,
+      args: [orgId, ownerKind, ownerId, projectId ?? null, environmentId ?? null],
     });
     return (result.rows ?? []).map(r => rowToGrant(r as unknown as Record<string, unknown>));
   }
 
-  async listActiveGrantsForOwners({ orgId, owners }: { orgId: string; owners: { kind: string; id: string }[] }) {
+  async listActiveGrantsForOwners({
+    orgId,
+    projectId,
+    environmentId,
+    owners,
+  }: VaultScope & { owners: readonly VaultSubject[] }) {
     if (owners.length === 0) return [];
     const ownerClause = owners.map(() => '("ownerKind" = ? AND "ownerId" = ?)').join(' OR ');
     const result = await this.#client.execute({
-      sql: `SELECT * FROM "${TABLE_VAULT_GRANTS}" WHERE "orgId" = ? AND "revokedAt" IS NULL AND (${ownerClause}) ORDER BY "createdAt"`,
-      args: [orgId, ...owners.flatMap(o => [o.kind, o.id])],
+      sql: `SELECT * FROM "${TABLE_VAULT_GRANTS}" WHERE "orgId" = ? AND "projectId" IS ? AND "environmentId" IS ? AND ("revokedAt" IS NULL) AND (${ownerClause}) ORDER BY "createdAt"`,
+      args: [orgId, projectId ?? null, environmentId ?? null, ...owners.flatMap(o => [o.kind, o.id])],
     });
-    return (result.rows ?? []).map(r => rowToGrant(r as unknown as Record<string, unknown>));
+    const priority = (grant: StorageVaultGrant) =>
+      owners.findIndex(o => o.kind === grant.ownerKind && o.id === grant.ownerId);
+    return (result.rows ?? [])
+      .map(r => rowToGrant(r as unknown as Record<string, unknown>))
+      .sort((a, b) => priority(a) - priority(b));
   }
 
   async revokeGrant({
     id,
     orgId,
+    projectId,
+    environmentId,
     ownerKind,
     ownerId,
     revokedAt,
   }: StorageVaultOwnerKey & { id: string; revokedAt: Date }) {
     const result = await this.#client.execute({
-      sql: `UPDATE "${TABLE_VAULT_GRANTS}" SET "revokedAt" = ? WHERE "id" = ? AND "orgId" = ? AND "ownerKind" = ? AND "ownerId" = ? AND "revokedAt" IS NULL`,
-      args: [revokedAt.toISOString(), id, orgId, ownerKind, ownerId],
+      sql: `UPDATE "${TABLE_VAULT_GRANTS}" SET "revokedAt" = ? WHERE "id" = ? AND "orgId" = ? AND "ownerKind" = ? AND "ownerId" = ? AND "projectId" IS ? AND "environmentId" IS ? AND ("revokedAt" IS NULL)`,
+      args: [revokedAt.toISOString(), id, orgId, ownerKind, ownerId, projectId ?? null, environmentId ?? null],
     });
     return result.rowsAffected > 0;
   }
