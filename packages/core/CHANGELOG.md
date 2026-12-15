@@ -1,5 +1,42 @@
 # @mastra/core
 
+## 1.90.0-alpha.9
+
+### Minor Changes
+
+- Added `AgentIdentity` for issuing and verifying short-lived agent tokens. Configure a provider with `new Mastra({ identity })` and access it through `mastra.getIdentity()`. Use `AgentIdentityAuth` to authenticate inbound agent requests. Discovery helpers publish OAuth metadata and `auth.md`. This feature requires an Enterprise license in production. ([#33063](https://github.com/mastra-ai/mastra/pull/33063))
+
+### Patch Changes
+
+- Aborting a streamed reply now saves its partial text under the message id the stream announced. Before, the saved message had a new id, so clients holding the streamed id couldn't match it. When a step had already called a tool, the text was also saved apart from that tool call. Fixes #32036. ([#33305](https://github.com/mastra-ai/mastra/pull/33305))
+
+- Fixed agent schedules that were already due at startup being dropped. The scheduler's first tick could fire them before the agent-schedule worker had subscribed, so one-off schedules were marked completed without running and recurring ones skipped an occurrence. The agent-schedule worker now starts before the scheduler, both in `startWorkers()` and when scheduling starts lazily. See [#32666](https://github.com/mastra-ai/mastra/issues/32666). ([#33218](https://github.com/mastra-ai/mastra/pull/33218))
+
+- Fixed threads that recorded a blocked tool call before @mastra/core 1.81.0 failing every later run with `Missing required parameter: 'input[N].output'`. Stored tool results without a valid model output are now repaired when the prompt is built, so those threads keep working ([#33027](https://github.com/mastra-ai/mastra/issues/33027)). ([#33219](https://github.com/mastra-ai/mastra/pull/33219))
+
+- Knowledge host writes (`upsertPage`, `movePage` and note stamps) now place a new scope under its `belongsTo` parent when the written address fully binds that parent. The host also creates the parent scope if it doesn't exist yet. Before, such a scope had no parent until an agent run that held the parent wrote to it. A parent that needs a parameter the address lacks still waits for a run. These parents only place the scope: a `none` rule naming them does not refuse the host's write. ([#32894](https://github.com/mastra-ai/mastra/pull/32894))
+
+- Fixed tool validation errors for JSON Schema tools so the model sees which argument is missing or has the wrong type, e.g. `- orderId: required` and `- limit: invalid_type (expected integer)`, instead of a bare `- root: invalid`. Models can now correct their tool calls instead of retrying blindly. Fixes #32643. ([#33296](https://github.com/mastra-ai/mastra/pull/33296))
+
+- Fixed an unhandled rejection when a durable or evented agent run is aborted after a provider error. The terminal finish no longer chains a new promise onto an output promise the abort already caught. ([#33208](https://github.com/mastra-ai/mastra/pull/33208))
+
+- Fixed agent runs aborting with `part.output.value is not iterable` when a `beforeToolCall` hook blocks a workspace sandbox tool (such as `execute_command`) with a structured output like `{ blocked: true, message }`. The model now receives the block output as JSON and the run continues, and `TokenLimiterProcessor` no longer crashes on tool-result outputs it does not recognize. ([#33223](https://github.com/mastra-ai/mastra/pull/33223))
+
+- Sped up processors that return a message array on long message histories. Finding which messages a processor removed now uses a set of the returned message IDs, so the history is no longer scanned once for every previous message. Message removal and ordering are unchanged. Fixes [#32265](https://github.com/mastra-ai/mastra/issues/32265). ([#33334](https://github.com/mastra-ai/mastra/pull/33334))
+
+- Fixed model fallback waiting on retries for errors that say they should not be retried. AI Gateway errors such as an invalid API key (401) now fall back to the next model right away instead of retrying the failing model first. Errors that are marked retryable are still retried as before. Fixes [#31759](https://github.com/mastra-ai/mastra/issues/31759). ([#33298](https://github.com/mastra-ai/mastra/pull/33298))
+
+- Fixed canceled workflow runs retrying failed steps. Once a run is canceled, a failed step is no longer retried and a pending retry delay ends early, so the step's side effects don't run again after cancel ([#33180](https://github.com/mastra-ai/mastra/issues/33180)). ([#33354](https://github.com/mastra-ai/mastra/pull/33354))
+
+- Fixed resuming a suspended agent run on PostgreSQL with semantic recall enabled. The resumed run no longer fails with "JSON keys collide after PostgreSQL normalization", and messages the run already embedded are not embedded again after a resume. Fixes [#32485](https://github.com/mastra-ai/mastra/issues/32485). ([#32917](https://github.com/mastra-ai/mastra/pull/32917))
+
+- Fixed `session.abort()` emitting `tool_end` twice for a tool call waiting on approval. Aborting now emits a single denied `tool_end`, the same as an explicit decline. Fixes [#33171](https://github.com/mastra-ai/mastra/issues/33171). ([#33291](https://github.com/mastra-ai/mastra/pull/33291))
+
+- Agents whose input processors only implement `processInputStep` no longer start an extra, pass-through processor workflow run before the model call. The per-step run is unchanged, and custom processor workflows still run in both phases. ([#33335](https://github.com/mastra-ai/mastra/pull/33335))
+
+- Updated dependencies [[`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`155e55d`](https://github.com/mastra-ai/mastra/commit/155e55d1a2bef582030d44ba093354608583dc54)]:
+  - @mastra/schema-compat@1.4.4-alpha.1
+
 ## 1.90.0-alpha.8
 
 ### Patch Changes

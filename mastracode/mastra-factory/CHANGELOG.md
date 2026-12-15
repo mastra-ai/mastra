@@ -1,5 +1,12 @@
 # create-factory
 
+## 0.5.6-alpha.10
+
+### Patch Changes
+
+- Updated dependencies:
+  - mastra@1.43.1-alpha.10
+
 ## 0.5.6-alpha.9
 
 ### Patch Changes
