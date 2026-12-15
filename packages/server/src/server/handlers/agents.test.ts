@@ -7050,6 +7050,7 @@ describe('GENERATE_AGENT_ROUTE client disconnect', () => {
     }
   }, 20_000);
 
+  // The run ID would keep a run going on an agent with streams on, so only `durable: false` cancels this one.
   it('cancels the run when the agent has resumable streams turned off', async () => {
     const { model, release, providerEntered } = gatedModel('Unwanted answer');
     const agent = new Agent({
@@ -7068,6 +7069,7 @@ describe('GENERATE_AGENT_ROUTE client disconnect', () => {
         requestContext: ownerContext(),
         abortSignal: disconnected.signal,
         messages: 'Hello',
+        runId: 'streamless-run',
       } as any);
       await providerEntered;
       disconnected.abort();
