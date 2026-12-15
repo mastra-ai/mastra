@@ -86,10 +86,10 @@ jobs:
 
           Merging this updates the Gateway API reference pages on the next docs build. Review the snapshot diff for removed or changed operations before merging."
           if [ -n "$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[].number')" ]; then
-            gh pr edit "${BRANCH}" --body "${BODY}"
+            gh pr edit "${BRANCH}" --body "${BODY}" --add-label "Documentation"
           else
             gh pr create --base main --head "${BRANCH}" \
-              --title "chore(docs): refresh Gateway API snapshot" --body "${BODY}"
+              --title "chore(docs): refresh Gateway API snapshot" --body "${BODY}" --label "Documentation"
           fi
 
       - name: Close an obsolete refresh pull request
