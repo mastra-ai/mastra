@@ -542,6 +542,20 @@ function projectSessionRoutes(
   ];
 }
 
+/**
+ * The session's newest conversation. A session id is chosen by its creator, so threads found only
+ * because their resource matches it may be someone else's: only the session's own thread, or one
+ * stamped with its id, counts.
+ */
+async function newestOwnThread(
+  ...[controller, session, workItems]: Parameters<typeof listFactorySessionThreads>
+): Promise<Awaited<ReturnType<typeof listFactorySessionThreads>>[number] | undefined> {
+  const threads = (await listFactorySessionThreads(controller, session, workItems)).filter(
+    candidate => candidate.id === session.sessionId || candidate.metadata?.factorySessionId === session.sessionId,
+  );
+  return threads.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];
+}
+
 export function buildSourceControlSessionRoutes(options: SourceControlSessionRoutesOptions): ApiRoute[] {
   const nameSession = createSessionNaming();
   const resolveOwnerProfiles = createSessionOwnerProfileResolver(options.users);
@@ -1026,13 +1040,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
           if (!options.controller || !options.renameThread) {
             return json({ error: 'Renaming sessions is not available on this server.' }, 503);
           }
-          // A session id is chosen by its creator, so threads found only because their resource
-          // matches it may be someone else's. Only the session's own thread, or one stamped with
-          // its id, takes a typed title.
-          const threads = (await listFactorySessionThreads(options.controller, row, options.workItems)).filter(
-            candidate => candidate.id === sessionId || candidate.metadata?.factorySessionId === sessionId,
-          );
-          const thread = threads.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];
+          const thread = await newestOwnThread(options.controller, row, options.workItems);
           // The first reply names a new conversation, which would replace a title set before it.
           if (!thread) return json({ error: 'This session has no conversation to name yet.' }, 409);
           const renameThread = options.renameThread;
@@ -1063,8 +1071,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
             return json({ error: 'Session not found' }, 404);
           }
           if (!options.controller) return json({ error: 'Sessions are not available on this server.' }, 503);
-          const threads = await listFactorySessionThreads(options.controller, row, options.workItems);
-          const thread = threads.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];
+          const thread = await newestOwnThread(options.controller, row, options.workItems);
           if (!thread) return json({ error: 'This session has no conversation to name yet.' }, 409);
           const stored = await options.memorySettings.get({ orgId: row.orgId, userId: row.userId });
           const requestContext = new RequestContext();

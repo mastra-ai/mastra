@@ -210,6 +210,8 @@ describe('source-control session routes', () => {
     });
     expect(session.identity.getId()).toBe(sessionId);
     expect(session.thread.getId()).toBe(threadId);
+    // Factory stamps a session's threads with its id; only a stamped thread is taken as the session's.
+    await (await storage.getStore('memory'))!.patchThread({ id: threadId, metadata: { factorySessionId: sessionId } });
     const prepared = await seed.workItems.prepareRunStart({
       orgId: 'org-1',
       userId: 'user-1',
@@ -594,6 +596,46 @@ describe('source-control session routes', () => {
     await expect(controller.queryThreadById({ threadId: 'their-conversation' })).resolves.toMatchObject({
       title: 'Their title',
     });
+  });
+
+  it("does not name a session after another Factory's conversation through a borrowed session id", async () => {
+    const { seed, sourceControl, projectRepository, project } = await seedGitLabRepository();
+    const other = await seed.projects.create({ orgId: 'org-1', userId: 'user-2', input: { name: 'Other Factory' } });
+    const sessionId = other.id;
+    await sourceControl.sessions.create({
+      sessionId,
+      projectRepositoryId: projectRepository.id,
+      factoryProjectId: project.id,
+      orgId: 'org-1',
+      userId: 'user-1',
+      branch: 'user/borrowed-id-generate',
+      baseBranch: 'main',
+      visibility: 'private',
+    });
+    const storage = new InMemoryStore({ id: 'factory-generate-borrowed-id' });
+    const controller = await startOwnershipController('factory-generate-borrowed-id', storage);
+    const memory = (await storage.getStore('memory'))!;
+    await memory.saveThread({
+      thread: {
+        id: 'their-conversation',
+        resourceId: other.id,
+        title: 'Their title',
+        metadata: { factorySessionId: 'their-session' },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+    const generateTitle = vi.spyOn(controller, 'generateThreadTitle').mockResolvedValue('Their secrets');
+    const app = buildApp([sourceControl], seed, controller);
+
+    const response = await app.request(`/web/user-sessions/${sessionId}/title`, { method: 'POST' });
+
+    expect(response.status).toBe(409);
+    expect(generateTitle).not.toHaveBeenCalled();
+    await expect(controller.queryThreadById({ threadId: 'their-conversation' })).resolves.toMatchObject({
+      title: 'Their title',
+    });
+    await expect(sourceControl.sessions.getBySessionId(sessionId)).resolves.toMatchObject({ title: null });
   });
 
   it('refuses a typed title for a session with no conversation yet', async () => {
