@@ -251,12 +251,7 @@ import {
 import type { ProducedThreadWrite } from './durable/execution-stream-publisher';
 import { detachFullStreamOnEnd } from './durable/observe-full-stream';
 import type { PreparationOptions, PreparationResult } from './durable/preparation';
-import {
-  prepareForDurableExecution,
-  SCOPES_ALREADY_APPLIED,
-  RESUMED_SIGNALS_STORED,
-  RESUMED_SPAN_DATA,
-} from './durable/preparation';
+import { prepareForDurableExecution } from './durable/preparation';
 import { createRunAbortController } from './durable/run-abort';
 import { createRunCleanup } from './durable/run-cleanup';
 import { recordRunSavedMessages } from './durable/run-message-refs';
@@ -555,6 +550,16 @@ type RunOptionsToResolve = {
 } & InheritedExecutionOptions;
 
 /** A run's hold on its thread while it starts. */
+/**
+ * Fills the resume's request context with the suspended run's values it does not set itself. The run's scopes are
+ * applied on the run's own context, never the caller's.
+ */
+function carryRunRequestContext(requestContext: RequestContext, runEntries: Iterable<readonly [string, unknown]>) {
+  for (const [key, value] of runEntries) {
+    if (key !== MASTRA_SCOPES_KEY && !requestContext.has(key)) requestContext.set(key, value);
+  }
+}
+
 type ThreadAdmission = {
   holdsThread: boolean;
   /**
@@ -10338,13 +10343,16 @@ export class Agent<
 
   /**
    * Reads the Agent's `defaultOptions` and merges the call's options over them. A start validates the request context
-   * first, since `defaultOptions` may read it. The first turn of an until-idle call reuses the defaults the call read.
+   * first, since `defaultOptions` may read it. The first turn of an until-idle call, and a resume that rebuilt its run
+   * from storage, reuse the defaults they already read.
    */
   async #mergeDefaultOptions<T extends RunOptionsToResolve>(
     options: T | undefined,
-    { validate }: { validate: boolean },
+    { validate, defaultOptions: alreadyRead }: { validate: boolean; defaultOptions?: PublicAgentExecutionOptions<any> },
   ) {
-    let defaultOptions = idleRunResolution(options)?.defaultOptions as PublicAgentExecutionOptions<TOutput> | undefined;
+    let defaultOptions = (alreadyRead ?? idleRunResolution(options)?.defaultOptions) as
+      | PublicAgentExecutionOptions<TOutput>
+      | undefined;
     if (!defaultOptions) {
       if (validate) {
         await validateAgentRequestContext({
@@ -10369,9 +10377,12 @@ export class Agent<
    */
   async #resolveRunOptions<T extends RunOptionsToResolve>(
     options: T | undefined,
-    resume?: { snapshot?: AgentScopesSnapshot },
+    resume?: { snapshot?: AgentScopesSnapshot; defaultOptions?: PublicAgentExecutionOptions<any> },
   ) {
-    const { defaultOptions, mergedOptions: merged } = await this.#mergeDefaultOptions(options, { validate: !resume });
+    const { defaultOptions, mergedOptions: merged } = await this.#mergeDefaultOptions(options, {
+      validate: !resume,
+      defaultOptions: resume?.defaultOptions,
+    });
     const { options: mergedOptions, resolved: resolvedScopes } = await this.#resolveRunScopes(merged, {
       callScopes: options?.scopes,
       defaultScopes: defaultOptions?.scopes,
@@ -15364,6 +15375,8 @@ export class Agent<
     let coldSnapshot: WorkflowRunState | undefined;
     // The run's latest `autoResumeSuspendedTools`, read back from storage when this process holds no record of it.
     let coldRunAutoResume: boolean | undefined;
+    // The defaults read to rebuild the run, reused when resolving the resume's options below.
+    let coldDefaultOptions: PublicAgentExecutionOptions<TOutput> | undefined;
     if (!entry) {
       // A persisted durable run can outlive this process (or the registry TTL).
       // Rebuild the non-serializable runtime state before resuming the stored
@@ -15443,23 +15456,37 @@ export class Agent<
           }
         : options?.memory;
 
-      // The resume below applies the suspended run's scopes, so preparation does not resolve them again.
-      await this.prepare([], {
-        [SCOPES_ALREADY_APPLIED]: true,
-        [RESUMED_SPAN_DATA]: { agentSpanData: workflowInput.agentSpanData, modelSpanData: workflowInput.modelSpanData },
-        [RESUMED_SIGNALS_STORED]: workflowInput.signalsStored === true,
-        ...(options as AgentExecutionOptions<TOutput>),
-        runId,
-        requestContext: options?.requestContext ?? snapshotRequestContext,
-        memory,
-        // Restore the original run's flag from the persisted snapshot so a
-        // cross-process resume still returns scoringData; caller override wins.
-        returnScorerData: options?.returnScorerData ?? workflowInput.options?.returnScorerData,
-        // Restore the original run's modelSettings so the rebuilt registry
-        // entry re-arms the run-level timeout budget (#21724); caller
-        // override wins.
-        modelSettings: options?.modelSettings ?? (workflowInput.options?.modelSettings as any),
-      } as AgentExecutionOptions<TOutput>);
+      // The run's values carry over under the caller's, as on a warm resume below.
+      const requestContext = options?.requestContext ?? snapshotRequestContext;
+      if (options?.requestContext && snapshotRequestContext) {
+        carryRunRequestContext(options.requestContext, snapshotRequestContext.entries());
+      }
+      // Read the defaults once, like a warm resume, and without validating the request context, which no resume does.
+      const rebuilt = await this.#mergeDefaultOptions(
+        {
+          ...(options as AgentExecutionOptions<TOutput>),
+          runId,
+          requestContext,
+          memory,
+          // Restore the original run's flag from the persisted snapshot so a
+          // cross-process resume still returns scoringData; caller override wins.
+          returnScorerData: options?.returnScorerData ?? workflowInput.options?.returnScorerData,
+          // Restore the original run's modelSettings so the rebuilt registry
+          // entry re-arms the run-level timeout budget (#21724); caller
+          // override wins.
+          modelSettings: options?.modelSettings ?? (workflowInput.options?.modelSettings as any),
+        } as AgentExecutionOptions<TOutput>,
+        { validate: false },
+      );
+      coldDefaultOptions = rebuilt.defaultOptions;
+      await this.#prepareDurableRun([], rebuilt.mergedOptions as AgentExecutionOptions<TOutput>, {
+        optionsAreResolved: true,
+        resolvedDefaultOptions: rebuilt.defaultOptions as AgentExecutionOptions<TOutput>,
+        // The resume below applies the suspended run's scopes, so preparation does not resolve them again.
+        scopesResolved: true,
+        resumedSpanData: { agentSpanData: workflowInput.agentSpanData, modelSpanData: workflowInput.modelSpanData },
+        resumedSignalsStored: workflowInput.signalsStored === true,
+      });
       entry = this.#durableRuntime.registry.get(runId);
     }
     if (!entry) {
@@ -15500,11 +15527,7 @@ export class Agent<
       // Keep the caller's instance so schema-transformed contexts retain their
       // input source. Caller values win except for framework-managed memory.
       resumeRequestContext = options.requestContext;
-      for (const [key, value] of carriedEntries ?? []) {
-        // The suspended run's scopes are applied on the run's own context below, never the caller's.
-        if (key === MASTRA_SCOPES_KEY) continue;
-        if (!resumeRequestContext.has(key)) resumeRequestContext.set(key, value);
-      }
+      carryRunRequestContext(resumeRequestContext, carriedEntries ?? []);
       if (entry.requestContext?.has('MastraMemory')) {
         resumeRequestContext.set('MastraMemory', entry.requestContext.get('MastraMemory'));
       } else {
@@ -15521,7 +15544,7 @@ export class Agent<
         requestContext: resumeRequestContext as DurableAgentStreamOptions<TOutput>['requestContext'],
         memory: registeredMemory ?? options?.memory,
       },
-      { snapshot: resumeScopesSnapshot },
+      { snapshot: resumeScopesSnapshot, defaultOptions: coldDefaultOptions },
     );
     const resolvedOptions = resolution.mergedOptions as DurableAgentResumeOptions<TOutput>;
     // The first call's trace settings hold unless this resume call sets its own. The agent's
@@ -17034,7 +17057,18 @@ export class Agent<
     options?: AgentExecutionOptions<TOutput>,
   ): Promise<Omit<PreparationResult<TOutput>, 'messageList'>> {
     this.#requireDurableEngine('prepare');
+    return this.#prepareDurableRun(messages, options);
+  }
 
+  /** Prepares and registers a durable run. A resume rebuilding its run from storage passes what the run started with. */
+  async #prepareDurableRun(
+    messages: MessageListInput,
+    options: AgentExecutionOptions<TOutput> | undefined,
+    rebuilt?: Pick<
+      PreparationOptions<TOutput>,
+      'optionsAreResolved' | 'resolvedDefaultOptions' | 'scopesResolved' | 'resumedSpanData' | 'resumedSignalsStored'
+    >,
+  ): Promise<Omit<PreparationResult<TOutput>, 'messageList'>> {
     const preparation = await prepareForDurableExecution<TOutput>({
       agent: this.agentForExecution as Agent<string, any, TOutput>,
       messages,
@@ -17046,16 +17080,12 @@ export class Agent<
       // its registry entry.
       runId: options?.runId,
       requestContext: options?.requestContext,
-      scopesResolved: !!(options as { [SCOPES_ALREADY_APPLIED]?: boolean } | undefined)?.[SCOPES_ALREADY_APPLIED],
-      resumedSpanData: (options as { [RESUMED_SPAN_DATA]?: PreparationOptions['resumedSpanData'] } | undefined)?.[
-        RESUMED_SPAN_DATA
-      ],
       mastra: this.#mastra,
       durableAgentId: this.id,
+      durableAgentName: this.name,
       // A run prepared here holds no thread, so only a run rebuilt from storage keeps its signals there, as it
       // decided when it started.
-      resumedSignalsStored: (options as { [RESUMED_SIGNALS_STORED]?: boolean } | undefined)?.[RESUMED_SIGNALS_STORED],
-      durableAgentName: this.name,
+      ...rebuilt,
     });
 
     preparation.registryEntry.agentId = this.id;
