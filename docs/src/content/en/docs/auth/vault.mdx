@@ -47,25 +47,6 @@ const mastra = new Mastra({
 
 Without storage, grants live in memory. A storage-backed Vault encrypts static secrets before writing them.
 
-## Route requests through the sandbox proxy
-
-Configure `PlatformVault` with the proxy origin and the hosts your application uses. Set `egress: true` only when the sandbox network adds the grant to proxy requests. Otherwise, replace `egress: true` with a `getGrant` callback that returns the current signed grant for the caller.
-
-```ts
-import { githubPlatformVault, PlatformVault } from '@mastra/platform'
-
-const mastra = new Mastra({
-  tools: { githubUser },
-  vault: new PlatformVault({
-    proxyUrl,
-    adapters: githubPlatformVault(),
-    egress: true,
-  }),
-})
-```
-
-`githubPlatformVault()` maps GitHub REST, GraphQL, and Git requests. To map another HTTPS host, add `{ host: 'code.example.org', prefix: '/api/v3' }` to the adapters array. This doesn't create a server rule or grant. The client rejects unmapped origins.
-
 Create a grant once in trusted server code, not on every tool call:
 
 ```ts
@@ -90,3 +71,22 @@ await mastra.getTool('githubUser').execute!({}, { requestContext, mastra })
 ```
 
 Mastra opens a session on the first Vault request and closes it when the tool finishes, including on failure. Missing `organizationId` prevents automatic access. For personal grants, set `const scope = { organizationId: 'org_1', userId: 'user_1' }`. Use `await vault.grants.list(scope)` to list grants and `await vault.grants.revoke({ ...scope, grantId: grant.id })` to remove access.
+
+## Route requests through the sandbox proxy
+
+Configure `PlatformVault` with the proxy origin and the hosts your application uses. Set `egress: true` only when the sandbox network adds the grant to proxy requests. Otherwise, replace `egress: true` with a `getGrant` callback that returns the current signed grant for the caller.
+
+```ts
+import { githubPlatformVault, PlatformVault } from '@mastra/platform'
+
+const mastra = new Mastra({
+  tools: { githubUser },
+  vault: new PlatformVault({
+    proxyUrl,
+    adapters: githubPlatformVault(),
+    egress: true,
+  }),
+})
+```
+
+`githubPlatformVault()` maps GitHub REST, GraphQL, and Git requests. To map another HTTPS host, add `{ host: 'code.example.org', prefix: '/api/v3' }` to the adapters array. This doesn't create a server rule or grant. The client rejects unmapped origins.
