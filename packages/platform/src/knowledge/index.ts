@@ -11,8 +11,17 @@ import {
   KnowledgePageDepthError,
   KnowledgePageHasChildrenError,
   KnowledgePageKeyConflictError,
+  KnowledgeUnsupportedCapabilityError,
 } from '@mastra/core/storage';
-import type { KnowledgeListedPin, KnowledgePageStore } from '@mastra/core/storage';
+// Read at run time: older cores in the peer range have no scope-deletion limit error, and a named
+// import of something missing would stop the whole package from loading.
+import * as coreStorage from '@mastra/core/storage';
+import type {
+  DeleteKnowledgeScopeChunkInput,
+  DeleteKnowledgeScopeChunkResult,
+  KnowledgeListedPin,
+  KnowledgePageStore,
+} from '@mastra/core/storage';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
 import { handleImporterRun } from './importer-run';
 
@@ -192,6 +201,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         parentId?: unknown;
         pageId?: unknown;
         pages?: unknown;
+        address?: unknown;
       } = {};
       try {
         const parsed: unknown = JSON.parse(text);
@@ -238,6 +248,14 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         const pageId = typeof body.pageId === 'string' ? body.pageId : '';
         const pages = typeof body.pages === 'number' ? body.pages : 0;
         const error = new KnowledgeMoveTooLargeError(pageId, pages);
+        error.message = message;
+        throw Object.assign(error, { status: response.status });
+      }
+      if (name === 'KnowledgeScopeDeleteTooLargeError') {
+        const address = typeof body.address === 'string' ? body.address : '';
+        const TooLarge = (coreStorage as { KnowledgeScopeDeleteTooLargeError?: new (address: string) => Error })
+          .KnowledgeScopeDeleteTooLargeError;
+        const error = TooLarge ? new TooLarge(address) : Object.assign(new Error(message), { name, address });
         error.message = message;
         throw Object.assign(error, { status: response.status });
       }
@@ -343,6 +361,19 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       throw new Error('Knowledge service answered getScopeDeclarations without a declaration record');
     }
     return result as KnowledgeScopeDeclarations;
+  }
+
+  /**
+   * Deletes one chunk of a scope on the service, which runs it in its own transaction; the client can't
+   * hold one across requests. A service without the operation can't delete scopes.
+   */
+  override async deleteScopeChunk(input: DeleteKnowledgeScopeChunkInput): Promise<DeleteKnowledgeScopeChunkResult> {
+    try {
+      return (await this.request('deleteScopeChunk', input)) as DeleteKnowledgeScopeChunkResult;
+    } catch (error) {
+      if (isUnknownOperation(error)) throw new KnowledgeUnsupportedCapabilityError('deleteScope');
+      throw error;
+    }
   }
 
   override getCapabilities() {
