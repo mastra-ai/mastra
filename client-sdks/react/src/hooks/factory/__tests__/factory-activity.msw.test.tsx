@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+import type { SessionActivityResponse, WireAuditPage, WorkItemStartersResponse } from '@mastra/client-js';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderHook, waitFor } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import type { ReactNode } from 'react';
+import { describe, expect, it } from 'vitest';
+
+import { MastraReactProvider } from '../../../mastra-react-provider';
+import { server } from '../../../test/msw-server';
+import { TEST_BASE_URL } from '../../../test/render';
+import { useFactoryActivity } from '../use-factory-activity';
+import type { WorkItemActivityDepth } from '../use-factory-activity';
+import { useWorkItemStarters } from '../use-work-items';
+
+const FP = 'fp-1';
+const API = `${TEST_BASE_URL}/web/factory/projects/${FP}`;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function setup() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <MastraReactProvider baseUrl={TEST_BASE_URL}>
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    </MastraReactProvider>
+  );
+  return { wrapper };
+}
+
+type AuditEvent = WireAuditPage['events'][number];
+
+function event(id: string, action: string, daysAgo: number): AuditEvent {
+  return {
+    id,
+    actorId: 'u1',
+    actorType: 'human',
+    action,
+    targets: [],
+    metadata: {},
+    occurredAt: new Date(Date.now() - daysAgo * DAY_MS).toISOString(),
+  };
+}
+
+const idle: SessionActivityResponse = {
+  runningSessionIds: [],
+  parkedSessionIds: [],
+  cardStatuses: {},
+  sessionHeldCardIds: [],
+  cards: { working: 0, waiting: 0 },
+};
+
+/**
+ * A project's audit trail, newest first, served like the audit route: filtered by `actions`, in pages
+ * of `pageSize`, each page's cursor naming the next one. Records every page asked for.
+ */
+function serveTrail(trail: AuditEvent[], pageSize: number) {
+  const asked: URLSearchParams[] = [];
+  server.use(
+    http.get(`${API}/audit`, ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      asked.push(query);
+      const actions = query.get('actions')?.split(',');
+      const kept = trail.filter(entry => !actions || actions.includes(entry.action));
+      const start = Number(query.get('before') ?? 0);
+      const events = kept.slice(start, start + pageSize);
+      const next = start + pageSize < kept.length ? { nextCursor: String(start + pageSize) } : {};
+      return HttpResponse.json({ events, actors: {}, ...next } satisfies WireAuditPage);
+    }),
+  );
+  return asked;
+}
+
+function serveCards(answer: (since: number) => Response | Promise<Response>) {
+  server.use(
+    http.get(`${API}/work-items/activity`, ({ request }) =>
+      answer(Date.parse(new URL(request.url).searchParams.get('since') ?? '')),
+    ),
+    http.get(`${API}/session-activity`, () => HttpResponse.json(idle)),
+  );
+}
+
+describe('useFactoryActivity', () => {
+  describe('when the project ran more than one page of runs this week', () => {
+    it('counts only run starts, and stops reading once it reaches the start of the week', async () => {
+      const trail = [
+        event('r1', 'factory.run.started', 0.1),
+        event('c1', 'factory.work_item.created', 0.2),
+        event('r2', 'factory.run.started', 1),
+        event('e2', 'factory.run.ended', 1.1),
+        event('r3', 'factory.run.started', 3),
+        event('r4', 'factory.run.started', 8),
+        event('r5', 'factory.run.started', 12),
+        event('r6', 'factory.run.started', 20),
+      ];
+      const asked = serveTrail(trail, 2);
+      serveCards(() => HttpResponse.json({ total: 4, createdAt: [], doneAt: [] }));
+      const { wrapper } = setup();
+
+      const { result } = renderHook(() => useFactoryActivity(FP, 'week'), { wrapper });
+
+      await waitFor(() => expect(result.current.runsStatus).toBe('success'));
+      const startOf = (id: string) => Date.parse(trail.find(entry => entry.id === id)!.occurredAt);
+      expect(result.current.runStarts).toEqual({
+        starts: ['r1', 'r2', 'r3', 'r4'].map(startOf),
+        completeAfter: startOf('r4'),
+      });
+      // The page holding a run older than the week is the last one read: older runs cannot count this week.
+      expect(asked).toHaveLength(2);
+    });
+  });
+
+  describe('when the trail ends inside the month', () => {
+    it('lists every run and calls the list whole', async () => {
+      const trail = [event('r1', 'factory.run.started', 2), event('r2', 'factory.run.started', 25)];
+      serveTrail(trail, 200);
+      serveCards(() => HttpResponse.json({ total: 4, createdAt: [], doneAt: [] }));
+      const { wrapper } = setup();
+
+      const { result } = renderHook(() => useFactoryActivity(FP, 'month'), { wrapper });
+
+      await waitFor(() => expect(result.current.runsStatus).toBe('success'));
+      expect(result.current.runStarts.starts).toHaveLength(2);
+      expect(result.current.runStarts.completeAfter).toBe(Number.NEGATIVE_INFINITY);
+    });
+  });
+
+  describe('when the month is asked for after the week', () => {
+    it("keeps showing the week's cards until the month's answer comes", async () => {
+      const weekCard = new Date(Date.now() - DAY_MS).toISOString();
+      const monthCard = new Date(Date.now() - 20 * DAY_MS).toISOString();
+      let answerMonth!: () => void;
+      const monthHeld = new Promise<void>(resolve => {
+        answerMonth = resolve;
+      });
+      serveTrail([], 200);
+      serveCards(async since => {
+        if (since > Date.now() - 10 * DAY_MS) return HttpResponse.json({ total: 2, createdAt: [weekCard], doneAt: [] });
+        await monthHeld;
+        return HttpResponse.json({ total: 2, createdAt: [monthCard, weekCard], doneAt: [] });
+      });
+      const { wrapper } = setup();
+
+      const { result, rerender } = renderHook(
+        ({ depth }: { depth: WorkItemActivityDepth }) => useFactoryActivity(FP, depth),
+        { wrapper, initialProps: { depth: 'week' } },
+      );
+      await waitFor(() => expect(result.current.cardTimes.createdAt).toEqual([weekCard]));
+
+      rerender({ depth: 'month' });
+      expect(result.current.cardTimes.createdAt).toEqual([weekCard]);
+
+      answerMonth();
+      await waitFor(() => expect(result.current.cardTimes.createdAt).toEqual([monthCard, weekCard]));
+    });
+  });
+
+  describe('when sessions are running', () => {
+    it('counts the cards working and the cards waiting on a person', async () => {
+      serveTrail([], 200);
+      serveCards(() => HttpResponse.json({ total: 4, createdAt: [], doneAt: [] }));
+      server.use(
+        http.get(`${API}/session-activity`, () => HttpResponse.json({ ...idle, cards: { working: 2, waiting: 1 } })),
+      );
+      const { wrapper } = setup();
+
+      const { result } = renderHook(() => useFactoryActivity(FP, 'week'), { wrapper });
+
+      await waitFor(() => expect(result.current.live).toEqual({ working: 2, waiting: 1 }));
+    });
+  });
+
+  describe('when the server is too old to count cards', () => {
+    it('holds no cards, so the band stays hidden', async () => {
+      serveTrail([], 200);
+      serveCards(() => HttpResponse.json({ error: 'Not found' }, { status: 404 }));
+      const { wrapper } = setup();
+
+      const { result } = renderHook(() => useFactoryActivity(FP, 'week'), { wrapper });
+
+      await waitFor(() => expect(result.current.runsStatus).toBe('success'));
+      expect(result.current.cardTimes).toEqual({ total: 0, createdAt: [], doneAt: [] });
+    });
+  });
+});
+
+describe('useWorkItemStarters', () => {
+  describe('when the default board has cards to start from', () => {
+    it('reads what it counts for a new session', async () => {
+      const counts: WorkItemStartersResponse = {
+        failed: 1,
+        changesRequested: 0,
+        review: { count: 2, oldestOpenedAt: '2026-12-01T00:00:00.000Z' },
+        undecided: 0,
+        untriaged: 3,
+        unplannedBugs: 1,
+        sweep: { area: 'Auth', count: 3 },
+        stale: 0,
+      };
+      server.use(http.get(`${API}/work-items/starters`, () => HttpResponse.json(counts)));
+      const { wrapper } = setup();
+
+      const { result } = renderHook(() => useWorkItemStarters(FP), { wrapper });
+
+      await waitFor(() => expect(result.current.data).toEqual(counts));
+    });
+  });
+});

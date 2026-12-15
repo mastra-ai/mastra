@@ -3,7 +3,7 @@ import { useState } from 'react';
 
 import { usePromptButton } from '../../../chat/hooks/usePromptButton';
 import { SESSION_STATUS_LABELS } from '../../../workspaces/services/sessionRows';
-import { useFactoryActivity } from '../../hooks/useFactoryActivity';
+import { usePeriodActivity } from '../../hooks/usePeriodActivity';
 import { DEFAULT_ACTIVITY_PERIOD } from '../../periodActivity';
 import type { ActivityPeriod } from '../../periodActivity';
 
@@ -14,7 +14,7 @@ function FactoryRecapButton({ period }: { period: ActivityPeriod }) {
 
 export function FactoryActivity({ factoryId }: { factoryId: string }) {
   const [period, setPeriod] = useState(DEFAULT_ACTIVITY_PERIOD);
-  const { hasCards, activity, runs, live } = useFactoryActivity(factoryId, period);
+  const { hasCards, activity, runs, live } = usePeriodActivity(factoryId, period);
   if (!hasCards) return null;
   return (
     <ActivityBand
