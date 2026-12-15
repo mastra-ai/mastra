@@ -3324,6 +3324,10 @@ export function buildKnowledgePageTools(host: KnowledgePageToolHost, groups: Kno
                 : start(host, context),
             async ref => reader.execute!({ page: ref }, context),
             host.schemas,
+            async page => {
+              if (host.semantic)
+                await embed(host, index => index.indexPage(page), knowledgeEmbedFailedWarning(`page ${page.id}`));
+            },
             context,
           ),
       });

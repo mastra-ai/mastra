@@ -2,6 +2,7 @@ import { KnowledgeConflictError } from '../storage/domains/knowledge';
 import type { KnowledgeActionBinding, KnowledgePage } from '../storage/domains/knowledge/pages';
 import { coordinateKnowledge } from './coordination';
 import { knowledgeRoleAtLeast } from './declarations';
+import { resolveKnowledgeBodyKeyRefs, syncKnowledgePageBodyLinks } from './links';
 import { pageRecord } from './page-record';
 import type { KnowledgeRun } from './run';
 import type { KnowledgeSchemaRuntime } from './schema-runtime';
@@ -42,6 +43,7 @@ export function executionScope(
     async commit(start: (tx: KnowledgeRun['storage']) => Promise<KnowledgeRun>, nested?: { check(): void }) {
       const edit = pending;
       if (!edit) throw new KnowledgeConflictError('missing submission');
+      let committed: KnowledgePage | undefined;
       await coordinateKnowledge(
         run.storage,
         {
@@ -91,13 +93,21 @@ export function executionScope(
             if (!target) throw new KnowledgeConflictError('target');
             const record = await pageRecord(tx, schemas?.forTransaction(tx), {}, { current: target });
             signal.throwIfAborted();
+            const { body } = await resolveKnowledgeBodyKeyRefs(tx, (await start(tx)).read, {
+              body: edit.body,
+              scopeId: target.scopeId,
+              parentId: target.parentId ?? target.scopeId,
+              self: { id: target.id, key: target.key, name: target.name },
+            });
             const updated = await tx.updatePage({
               id: target.id,
               expectedVersion: edit.version,
-              body: edit.body,
+              body,
               record,
               provenance: { author: executor },
             });
+            await syncKnowledgePageBodyLinks(tx, updated);
+            committed = updated;
             if (
               !tx.coordination ||
               !(await tx.coordination.insert(
@@ -118,6 +128,7 @@ export function executionScope(
           },
         },
       );
+      return committed;
     },
   };
 }

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { KnowledgeActionContext } from '@mastra/core/knowledge';
 import { Knowledge, KnowledgeImporter, knowledgeMemoryScopes } from '@mastra/core/knowledge';
 import { expect, it } from 'vitest';
 import { LibSQLStore } from '../../index';
@@ -56,6 +57,83 @@ it('upgrades a stored action after restart without replacing the page', async ()
     expect(await call()).toMatchObject({ status: 'success', result: 'v2' });
   } finally {
     await app.storage.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(['cancellation', 'lost reply'])('replaces body links and retains the receipt after %s', async mode => {
+  const dir = await mkdtemp(join(tmpdir(), 'kb-submit-'));
+  const storage = new LibSQLStore({ id: 'submit', url: pathToFileURL(join(dir, 'pages.db')).href });
+  try {
+    await storage.init();
+    const scope = 'org:acme';
+    class Source extends KnowledgeImporter({ id: 'mail', label: 'Mail' }) {
+      actions = {
+        submit: {
+          description: 'Submit',
+          revision: '1',
+          timeoutMs: 3000,
+          inputSchema: { type: 'object' as const, properties: {} },
+          outputSchema: { type: 'string' as const },
+          execute: async ({ submission }: KnowledgeActionContext) => {
+            submission!.stage(target.id, target.version, '[[next]]');
+            return 'private reply';
+          },
+        },
+      };
+      async import() {}
+    }
+    const kb = new Knowledge({
+      storage,
+      scopes: knowledgeMemoryScopes(),
+      tools: true,
+      importers: [new Source({ id: 'local', target: `${scope}#source` })],
+    });
+    const create = async (path: string, body = '') =>
+      (await kb.upsertPage({ scope, path, name: `Page ${path}`, body })).page;
+    const source = await create('source'),
+      next = await create('next'),
+      target = await create('target', `[[${source.id}]]`);
+    await kb.bindAction({
+      pageId: source.id,
+      expectedVersion: source.version,
+      instanceId: 'local',
+      definition: 'mail/submit',
+      minimumRole: 'viewer',
+      revision: '1',
+      writeTargetId: target.id,
+    });
+    const store = await kb.getStorage();
+    const links = async () =>
+      (await store.listPageLinks({ pageIds: [target.id], read: 'all', direction: 'out' })).map(link => link.toPageId);
+    expect(await links()).toEqual([source.id]);
+    const controller = new AbortController();
+    const transaction = store.transaction.bind(store);
+    let committed = false;
+    store.transaction = async fn => {
+      const result = await transaction(fn);
+      if (!committed) {
+        committed = true;
+        if (mode === 'lost reply') throw new Error('lost reply');
+        controller.abort();
+      }
+      return result;
+    };
+    const tools = kb.createTools({ principals: [scope] });
+    const response = await tools.knowledge_call!.execute!(
+      { ref: source.id, reason: 'Submit', args: {} },
+      { abortSignal: controller.signal },
+    );
+    expect((await store.getPage({ id: target.id, read: 'all' }))?.body).toBe('[[org:acme#next]]');
+    expect(await links()).toEqual([next.id]);
+    expect(response).toEqual({ status: 'pending', invocationId: expect.any(String) });
+    if (!response || !('invocationId' in response)) throw Error('Missing receipt key');
+    await transaction(async tx => {
+      expect(await tx.coordination!.read(`receipt:${response.invocationId}`)).toBeTruthy();
+      expect(await tx.coordination!.read(`execution-refusal:${response.invocationId}`)).toBeNull();
+    });
+  } finally {
+    await storage.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

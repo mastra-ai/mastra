@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { toStandardSchema } from '../schema';
 import { KnowledgeConflictError } from '../storage/domains/knowledge';
 import { isJsonValue } from '../storage/domains/knowledge/json';
+import type { KnowledgePage } from '../storage/domains/knowledge/pages';
 import type { KnowledgeActions } from './bindings';
 import { knowledgeRoleAtLeast } from './declarations';
 import { boundedDelegation } from './delegation';
@@ -41,6 +42,7 @@ export async function dispatchKnowledgeAction(
   start: (tx?: KnowledgeRun['storage']) => Promise<KnowledgeRun>,
   read: (ref: string) => Promise<unknown>,
   schemas: KnowledgeSchemaRuntime | undefined,
+  indexSubmission: (page: KnowledgePage) => Promise<void>,
   context?: KnowledgeRunContext & { abortSignal?: AbortSignal; agent?: { runId?: string } },
 ) {
   const invocationId = randomUUID();
@@ -139,7 +141,8 @@ export async function dispatchKnowledgeAction(
         signal.throwIfAborted();
         committing = true;
         try {
-          await scoped.commit(start, nested);
+          const updated = await scoped.commit(start, nested);
+          if (updated) await indexSubmission(updated);
         } catch (error) {
           if (!(error instanceof KnowledgeConflictError)) return pending();
           committing = false;

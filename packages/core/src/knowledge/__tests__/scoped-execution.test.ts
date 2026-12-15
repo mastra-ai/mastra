@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { InMemoryStore } from '../../storage/mock';
 import type { KnowledgeActionContext } from '../index';
 import { Knowledge, KnowledgeImporter } from '../index';
+import { conceptEmbedder, MemoryVector } from './semantic-fixtures';
 
-async function setup(afterStage?: () => Promise<void>, repeat = false, downgrade = false) {
+async function setup(afterStage?: (id: string) => Promise<void>, repeat = false, downgrade = false) {
   const scope = 'org:test';
   let captured: KnowledgeActionContext['submission'];
   class Source extends KnowledgeImporter({ id: 'cases', label: 'Cases' }) {
@@ -28,18 +29,21 @@ async function setup(afterStage?: () => Promise<void>, repeat = false, downgrade
         timeoutMs: 3000,
         inputSchema: z.strictObject({ target: z.string(), version: z.number() }),
         outputSchema: z.string(),
-        execute: async ({ args, submission }: KnowledgeActionContext) => {
+        execute: async ({ args, submission, invocationId }: KnowledgeActionContext) => {
           captured = submission;
           const { target, version } = z.object({ target: z.string(), version: z.number() }).parse(args);
           submission?.stage(target, version, 'submitted');
-          await afterStage?.();
+          await afterStage?.(invocationId);
           return 'private reply';
         },
       },
     };
     async import() {}
   }
+  const embedder = { fail: false, calls: 0 };
   const kb = new Knowledge({
+    vector: new MemoryVector(),
+    embedder: conceptEmbedder(embedder),
     storage: new InMemoryStore(),
     scopes: downgrade
       ? { 'guest:$id': {} }
@@ -147,6 +151,7 @@ async function setup(afterStage?: () => Promise<void>, repeat = false, downgrade
       return () =>
         kb.bindAction({ ...input, expectedVersion: issuer.version, replaceBindingId: issuer.actionBindings![1]!.id });
     },
+    embedder,
     fixture,
     bind,
     call,
@@ -166,7 +171,9 @@ it('accepts one scoped proposal, records both identities and expires the capabil
   f.fixture();
   const page = await f.bind();
   const binding = page.actionBindings![0]!;
+  const before = f.embedder.calls;
   expect(await f.call()).toMatchObject({ status: 'success', result: 'private reply' });
+  expect(f.embedder.calls).toBeGreaterThan(before);
   expect(await f.read(f.target.id)).toMatchObject({ body: 'submitted', version: 2 });
   const audit = [...f.ledger].find(([key]) => key.startsWith('execution:'))!;
   expect(JSON.parse(audit[1])).toMatchObject({
@@ -227,4 +234,15 @@ it('denies a viewer when only the recipient needs the role lost at commit', asyn
   expect(staged).toHaveBeenCalledOnce();
   expect(await f.read(f.target.id)).toEqual(f.target);
   expect([...f.ledger.keys()].some(k => k.startsWith('execution-refusal:'))).toBe(true);
+});
+
+it('withholds a refusal when the invocation already has a committed receipt', async () => {
+  const f = await setup(async id => {
+    f.ledger.set(`receipt:${id}`, 'committed');
+    throw new Error('reply unavailable');
+  });
+  f.fixture();
+  await f.bind();
+  expect(await f.call()).toEqual({ status: 'pending', invocationId: expect.any(String) });
+  expect([...f.ledger.keys()]).toEqual([expect.stringMatching(/^receipt:/)]);
 });
