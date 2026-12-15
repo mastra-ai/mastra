@@ -121,11 +121,11 @@ export class Assistant extends Screen {
   override dispose(): void {
     this.#declinePending(() => true);
     this.#abort?.abort();
-    void this.stopCoding();
+    // A stop that can't be confirmed is reported where the app's quit waits for it.
+    void this.stopCoding().catch(() => {});
     super.dispose();
   }
 
-  /** Stops the coding run, if any: a run left behind would wait on approvals nobody can answer. */
   #codingSession() {
     const { sandboxStore, ...session } = this.gateway.coding ?? {};
     const { projectId } = this;
@@ -142,8 +142,14 @@ export class Assistant extends Screen {
     };
   }
 
+  /** Stops the coding run, if any: a run left behind would wait on approvals nobody can answer. */
   async stopCoding(): Promise<void> {
     await this.#coding?.dispose();
+  }
+
+  /** Stops following the coding run without stopping it, for closing the app. */
+  detachCoding(): void {
+    this.#coding?.detach();
   }
 
   /** A pending approval never outlives the screen or a stopped turn: unanswered means declined. */

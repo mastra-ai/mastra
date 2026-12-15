@@ -122,7 +122,17 @@ export class CodingHost implements WorkstationCodingHost {
 
   async stop(): Promise<Record<string, unknown>> {
     const active = this.#active;
-    if (!active) return { stopped: false, message: 'No coding run is in progress.' };
+    if (!active) {
+      const leftovers = await this.#session?.stopLeftovers();
+      if (leftovers?.live.length)
+        return { stopped: false, message: `Couldn't stop Mastra Code (process ${leftovers.live.join(', ')}).` };
+      if (leftovers?.stopped.length)
+        return {
+          stopped: true,
+          message: `Stopped Mastra Code left running (process ${leftovers.stopped.join(', ')}).`,
+        };
+      return { stopped: false, message: 'No coding run is in progress.' };
+    }
     await active.run.abort();
     const { reason, exitCode, message } = await active.run.ended;
     return { stopped: active.record.runId, ended: { reason, exitCode, ...(message ? { message } : {}) } };
@@ -136,7 +146,20 @@ export class CodingHost implements WorkstationCodingHost {
 
   /** Stops the active run; nothing is left waiting on an answer no one can give. */
   async dispose(): Promise<void> {
-    await this.#active?.run.abort();
+    const active = this.#active;
+    if (!active) return;
+    try {
+      await active.run.abort();
+    } catch (error) {
+      // Nothing is left to show it, so stop following; the next session finds it and can stop it.
+      active.run.detach();
+      throw error;
+    }
+  }
+
+  /** Stops following the active run without stopping it, for closing the app. */
+  detach(): void {
+    this.#active?.run.detach();
   }
 
   async #ensureSession(): Promise<CodingSession | undefined> {

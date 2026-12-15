@@ -1,6 +1,6 @@
 import type { MastraProject } from '@mastra/platform';
 import { statusOf } from '../conversation.js';
-import { shellQuote, startCodingRun } from './run-bridge.js';
+import { RUNNING, shellQuote, startCodingRun, STEP_TIMEOUT_SECONDS, stopGroup } from './run-bridge.js';
 import type { CodingEvent, CodingExec, CodingRun } from './run-bridge.js';
 
 /** How the runner in the sandbox reaches Gateway inference. */
@@ -96,6 +96,20 @@ else
   echo cloned=1
 fi
 printf 'path=%s\\nhead=%s\\n' "$dest" "$(git -C "$dest" rev-parse HEAD)"`;
+
+// Run directories this session doesn't own: a finished run's is removed; a live run's (left by an
+// earlier session, or another Workstation on the same sandbox) is reported, or stopped with STOP=1.
+const SWEEP = `${RUNNING}
+for dir in "$RUN_ROOT"/*/; do
+  [ -d "$dir" ] || continue
+  pid=$(cat "$dir/pid" 2>/dev/null)
+  if [ -n "$pid" ] && running "$pid" g; then
+    if [ "$STOP" != 1 ]; then echo "live=$pid"; continue; fi
+    if [ "$(${stopGroup('"$pid"')} | tail -n 1)" != gone ]; then echo "live=$pid"; continue; fi
+    echo "stopped=$pid"
+  fi
+  rm -rf -- "$dir"
+done`;
 
 function fields(stdout: string): Record<string, string> {
   return Object.fromEntries(
@@ -261,6 +275,13 @@ export class CodingSession {
       );
     const exec = this.#exec(sandbox.sandboxId);
     const runRoot = `${sandbox.home}/${PREFIX}/runs`;
+    const { live } = await this.#sweep(exec, runRoot, false);
+    if (live.length)
+      throw new CodingSetupError(
+        'run_active',
+        `Mastra Code from an earlier session, or another Workstation, is still running in this sandbox ` +
+          `(process ${live.join(', ')}). Stop it first, or wait for it to finish.`,
+      );
     const { gateway } = this.options;
     const run = await startCodingRun({
       exec,
@@ -287,6 +308,7 @@ export class CodingSession {
         await run.abort();
         await ended;
       },
+      detach: () => run.detach(),
       ended,
       [Symbol.asyncIterator]: (): AsyncIterator<CodingEvent> => run[Symbol.asyncIterator](),
     };
@@ -299,10 +321,30 @@ export class CodingSession {
     await this.#active?.abort();
   }
 
+  /**
+   * Stops runs this session doesn't follow but the sandbox still runs: left by an earlier session,
+   * or another Workstation's. Says which processes stopped and which are still running.
+   */
+  async stopLeftovers(): Promise<{ stopped: number[]; live: number[] }> {
+    if (!this.#sandbox) return { stopped: [], live: [] };
+    const exec = this.#exec(this.#sandbox.sandboxId);
+    return this.#sweep(exec, `${this.#sandbox.home}/${PREFIX}/runs`, true);
+  }
+
+  async #sweep(exec: CodingExec, runRoot: string, stop: boolean): Promise<{ stopped: number[]; live: number[] }> {
+    const result = await exec(SWEEP, {
+      env: { RUN_ROOT: runRoot, STOP: stop ? '1' : '0' },
+      timeoutSeconds: STEP_TIMEOUT_SECONDS * 2,
+    });
+    const pids = (key: string) =>
+      [...result.stdout.matchAll(new RegExp(`^${key}=(\\d+)$`, 'gm'))].map(match => Number(match[1]));
+    return { stopped: pids('stopped'), live: pids('live') };
+  }
+
   /** What the agent printed can hold credentials it was given; the run's directory goes with the run. */
   async #removeRunDir(exec: CodingExec, dir: string) {
     try {
-      await exec(`rm -rf -- ${shellQuote(dir)}`, { timeoutSeconds: 30 });
+      await exec(`rm -rf -- ${shellQuote(dir)}`, { timeoutSeconds: STEP_TIMEOUT_SECONDS });
     } catch {
       // The run already ended; a sandbox that can't be reached now has nothing more to clean.
     }

@@ -27,6 +27,7 @@ afterEach(() => {
     runnerWithoutApprovalsFile: false,
     npmFails: false,
     failNextExec: undefined,
+    failKill: false,
   });
 });
 
@@ -269,6 +270,38 @@ describe('coding session', () => {
     expect(() => process.kill(childPid, 0)).toThrow();
     expect(coding.activeRun).toBeUndefined();
     expect(existsSync(join(coding.sandbox!.home, '.mastra-workstation/runs', run.runId))).toBe(false);
+  });
+
+  it('finds a run an earlier session left running, refuses to start beside it, and stops it on request', async () => {
+    let saved: string | undefined;
+    const sandboxStore = { load: () => saved, save: (id: string) => void (saved = id) };
+    const earlier = session({ sandboxStore });
+    const repo = await earlier.prepareRepo({ url: `${apiUrl}/git/demo` });
+    if (repo.status !== 'ready') throw new Error(repo.message);
+    server.sandboxes.state.scenario = 'hang';
+    const left = await earlier.start({ prompt: 'think forever', cwd: repo.path, autonomous: true });
+    const iterator = left[Symbol.asyncIterator]();
+    while ((await iterator.next()).value?.type !== 'text');
+    const childPid = Number(readFileSync(join(repo.path, 'child.pid'), 'utf8'));
+    // The app closed with a stop that didn't take.
+    left.detach();
+
+    const later = session({ sandboxStore });
+    await expect(later.start({ prompt: 'again', cwd: repo.path, autonomous: true })).rejects.toMatchObject({
+      code: 'run_active',
+      message: expect.stringMatching(/still running in this sandbox \(process \d+\)/),
+    });
+    expect(process.kill(childPid, 0)).toBe(true);
+
+    const { stopped, live } = await later.stopLeftovers();
+    expect(stopped).toHaveLength(1);
+    expect(live).toEqual([]);
+    expect(() => process.kill(childPid, 0)).toThrow();
+    expect(readdirSync(join(later.sandbox!.home, '.mastra-workstation/runs'))).toEqual([]);
+
+    server.sandboxes.state.scenario = 'happy';
+    const run = await later.start({ prompt: 'now', cwd: repo.path, autonomous: true });
+    expect((await collect(run)).at(-1)).toMatchObject({ reason: 'exited', exitCode: 0 });
   });
 
   it('reports a sandbox that dies mid-run, then starts over in a new one', async () => {

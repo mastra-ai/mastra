@@ -297,6 +297,33 @@ describe('Assistant', () => {
       expect(() => process.kill(child, 0)).toThrow();
     });
 
+    it('a quit whose stop can’t be confirmed says so and stops following the run', async () => {
+      const { app, server } = await openWithRepo('hang');
+
+      await ask(app, 'code: think forever autonomously', 'Allow?');
+      await press(app, 'y', '● Coding', SANDBOX_STEP_MS);
+      const [sandboxId] = server.sandboxes.ids();
+      const pidFile = `${server.sandboxes.home(sandboxId!)}/child.pid`;
+      await see(app, () => expect(existsSync(pidFile)).toBe(true), SANDBOX_STEP_MS);
+      server.sandboxes.state.failKill = true;
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        app.unmount();
+        await app.done;
+        expect(stderr.mock.calls.map(([text]) => String(text)).join('')).toMatch(
+          /^Couldn't stop Mastra Code \(process \d+\); it may still be running in the sandbox\.\n$/,
+        );
+      } finally {
+        stderr.mockRestore();
+      }
+      // Nothing keeps reading a run no screen shows.
+      const execs = server.sandboxes.state.execs.length;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(server.sandboxes.state.execs.length).toBe(execs);
+      expect(() => process.kill(Number(readFileSync(pidFile, 'utf8')), 0)).not.toThrow();
+      server.sandboxes.destroy(sandboxId!);
+    });
+
     it('never shows the Gateway key the run was given, nor sends it back to the model', async () => {
       const { app, server } = await openWithRepo('leak');
 

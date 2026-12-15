@@ -77,6 +77,8 @@ echo "added 1 package in 1s"
     runnerCommand: undefined as string | undefined,
     /** Fails the next exec with this status. */
     failNextExec: undefined as number | undefined,
+    /** Stops that never take: a command that kills a process group answers that it still runs. */
+    failKill: false,
   };
 
   const sandbox = (id: string) => sandboxes.get(id);
@@ -109,6 +111,8 @@ echo "added 1 package in 1s"
     if (record.destroyed) return c.json({ error: 'Sandbox destroyed' }, 410);
     const { command, env = {} } = (await c.req.json()) as { command: string; env?: Record<string, string> };
     state.execs.push({ sandboxId: record.id, command, env });
+    if (state.failKill && command.includes('kill -TERM'))
+      return c.json({ exitCode: 0, stdout: 'running\n', stderr: '', timedOut: false, truncated: false });
     if (state.failNextExec) {
       const status = state.failNextExec;
       state.failNextExec = undefined;

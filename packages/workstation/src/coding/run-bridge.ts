@@ -109,6 +109,11 @@ export interface CodingRun extends AsyncIterable<CodingEvent> {
    * stop couldn't be confirmed, and the run goes on (call again to retry).
    */
   abort(): Promise<void>;
+  /**
+   * Stop following the run without stopping it, for closing the app after a stop that didn't take:
+   * no more reads, no `ended`. The runner may go on in the sandbox.
+   */
+  detach(): void;
   /** Resolves with the last event, once the run has ended. */
   readonly ended: Promise<Extract<CodingEvent, { type: 'ended' }>>;
 }
@@ -120,21 +125,35 @@ const MAX_READ_BYTES = 16 * 1024 * 1024;
 const TRANSPORT_RETRIES = 3;
 const MAX_RETRY_MS = 30_000;
 /** Every exec is a short shell step; a stalled request must not hang the run. */
-const STEP_TIMEOUT_SECONDS = 30;
+export const STEP_TIMEOUT_SECONDS = 30;
 
 /**
  * `running PID` succeeds while that process is alive; `running PID g` while any process in its
  * group is. A zombie doesn't count: nothing may reap it, and it runs nothing.
  */
-const RUNNING = [
+export const RUNNING = [
   'running() {',
-  '  if ps -A -o pid= > /dev/null 2>&1; then',
+  '  if ps -A -o pid= -o pgid= -o stat= > /dev/null 2>&1; then',
   `    ps -A -o pid= -o pgid= -o stat= | awk -v id="$1" -v group="$2" '($1 == id || (group != "" && $2 == id)) && $3 !~ /^Z/ { found = 1 } END { exit !found }'`,
   '  elif [ -n "$2" ]; then kill -0 -"$1" 2> /dev/null',
   '  else kill -0 "$1" 2> /dev/null',
   '  fi',
   '}',
 ].join('\n');
+
+/**
+ * Shell lines that TERM the process group led by `$1`-style `pid` (a literal or a variable), give
+ * it two seconds, KILL what is left, and print `gone` or `running`. Needs `RUNNING` defined first.
+ */
+export function stopGroup(pid: string): string {
+  // `kill -SIG -PID` names the group; dash's `kill` refuses `--`.
+  return [
+    `kill -TERM -${pid} 2>/dev/null`,
+    `i=0; while running ${pid} g && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done`,
+    `kill -KILL -${pid} 2>/dev/null; sleep 0.1`,
+    `if running ${pid} g; then echo running; else echo gone; fi`,
+  ].join('\n');
+}
 
 function isGone(error: unknown): boolean {
   const status = statusOf(error);
@@ -166,7 +185,8 @@ export async function startCodingRun(options: CodingRunOptions): Promise<CodingR
     `if command -v setsid > /dev/null 2>&1; then setsid sh -c ${q(run)} > /dev/null 2>&1 < /dev/null &`,
     `elif command -v perl > /dev/null 2>&1; then perl -e 'setpgrp(0, 0); exec @ARGV or die' sh -c ${q(run)} > /dev/null 2>&1 < /dev/null &`,
     `else echo "Neither setsid nor perl is available to run Mastra Code in its own process group." >&2; exit 1; fi`,
-    'echo "workstation-pid:$!"',
+    // The pid file lets a later session find a run this one left behind.
+    `pid=$!; echo "$pid" > ${q(`${dir}/pid`)}; echo "workstation-pid:$pid"`,
   ].join('\n');
   const launched = await options.exec(launch, {
     env: { ...options.env, ...options.credentials, WORKSTATION_PROMPT: options.prompt },
@@ -251,7 +271,12 @@ class RunFollower implements CodingRun {
       try {
         return await this.#finish(exit);
       } catch {
-        return this.#resume();
+        return this.#end({
+          type: 'ended',
+          reason: 'exited',
+          exitCode: exit,
+          message: "Mastra Code exited; the end of its output couldn't be read.",
+        });
       }
     }
     let stopped = false;
@@ -275,20 +300,17 @@ class RunFollower implements CodingRun {
     this.#schedule(0);
   }
 
+  detach(): void {
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#closed = true;
+    this.#wake?.();
+  }
+
   /** TERMs the run's process group, gives it two seconds, KILLs what is left. True once it is gone. */
   async #kill(): Promise<boolean> {
-    // `kill -SIG -PID` names the group; dash's `kill` refuses `--`.
-    const { pid } = this;
-    const result = await this.options.exec(
-      [
-        RUNNING,
-        `kill -TERM -${pid} 2>/dev/null`,
-        `i=0; while running ${pid} g && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done`,
-        `kill -KILL -${pid} 2>/dev/null; sleep 0.1`,
-        `if running ${pid} g; then echo running; else echo gone; fi`,
-      ].join('\n'),
-      { timeoutSeconds: STEP_TIMEOUT_SECONDS },
-    );
+    const result = await this.options.exec(`${RUNNING}\n${stopGroup(String(this.pid))}`, {
+      timeoutSeconds: STEP_TIMEOUT_SECONDS,
+    });
     return /^gone$/m.test(result.stdout);
   }
 
@@ -357,7 +379,7 @@ class RunFollower implements CodingRun {
           message: `Can't reach the coding sandbox (${this.#scrub(message)}). Still trying; Mastra Code keeps running there.`,
         });
       }
-      if (!this.#stopping) {
+      if (!this.#stopping && !this.#closed) {
         const delay = Math.min((this.options.pollMs ?? 1000) * 2 ** (failed - 1), MAX_RETRY_MS);
         this.#timer = setTimeout(() => {
           this.#reading = this.#poll(failed);

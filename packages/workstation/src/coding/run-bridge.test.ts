@@ -277,6 +277,26 @@ describe.each(shells)('startCodingRun under %s', name => {
     expect(isAlive(childPid)).toBe(false);
   });
 
+  it('stops reading a detached run without stopping it', async () => {
+    const local = localExec(process.env, shell);
+    let execs = 0;
+    const exec: CodingExec = async (command, options) => {
+      execs++;
+      return local(command, options);
+    };
+    const run = await start('hang', { exec });
+    for await (const event of run) if (event.type === 'text') break;
+    const childPid = Number(readFileSync(join(workdir, 'child.pid'), 'utf8'));
+    run.detach();
+    expect(await collect(run)).toEqual([]);
+    const after = execs;
+    await sleep(200);
+    expect(execs).toBe(after);
+    expect(isAlive(childPid)).toBe(true);
+    // The run left a pid file for whoever finds it next; stop it here.
+    process.kill(-Number(readFileSync(join(root, 'runs', run.runId, 'pid'), 'utf8')), 'SIGKILL');
+  });
+
   it('keeps a run it could not confirm stopped, and stops it on the next try', async () => {
     const local = localExec(process.env, shell);
     let refuse = true;

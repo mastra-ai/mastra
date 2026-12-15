@@ -586,6 +586,11 @@ export class ProjectWorkspace extends Screen {
     return this.#assistant?.stopCoding() ?? Promise.resolve();
   }
 
+  /** Stops following the project's coding run without stopping it, for closing the app. */
+  detachCoding(): void {
+    this.#assistant?.detachCoding();
+  }
+
   override dispose(): void {
     this.#assistant?.dispose();
     if (this.#agents !== this.#agentList) this.#agents?.dispose();
