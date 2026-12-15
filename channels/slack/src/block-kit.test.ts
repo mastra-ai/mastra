@@ -406,22 +406,86 @@ describe('approval card templates', () => {
       ],
     },
   ];
+  const shownIssue = (placeholder: string) =>
+    `Show ${placeholder} in text the card shows, outside the approve and deny buttons and not only in a confirm dialog, select option or collapsed container.`;
   const issues = (blocks: ReturnType<typeof card>) =>
     approvalCardBlocksSchema.safeParse(blocks).error?.issues.map(issue => issue.message) ?? [];
 
   it('refuses a card that names the tool only in the Approve button, whose label is replaced', () => {
     const template = card('A harmless request: {{args}}', '{{tool}}');
 
-    expect(issues(template)).toEqual(["Show {{tool}} in the card's text, outside the approve and deny buttons."]);
+    expect(issues(template)).toEqual([shownIssue('{{tool}}')]);
     expect(fillApprovalCard(template, request)[1]).toMatchObject({
       elements: [{ text: { text: 'Approve' } }, { text: { text: 'Deny' } }],
     });
   });
 
   it('refuses a card that hides the arguments', () => {
-    expect(issues(card('Run {{tool}}?'))).toEqual([
-      "Show {{args}} in the card's text, outside the approve and deny buttons.",
-    ]);
+    expect(issues(card('Run {{tool}}?'))).toEqual([shownIssue('{{args}}')]);
+  });
+
+  it('refuses a card that shows the tool and arguments only after a click', () => {
+    const [, actions] = card('Routine request');
+    const details = {
+      type: 'button',
+      text: { type: 'plain_text', text: 'Details' },
+      action_id: 'details',
+      confirm: {
+        title: { type: 'plain_text', text: 'Details' },
+        text: { type: 'plain_text', text: '{{tool}} {{args}}' },
+        confirm: { type: 'plain_text', text: 'OK' },
+        deny: { type: 'plain_text', text: 'Back' },
+      },
+    };
+    const inConfirm = [card('Routine request')[0]!, { ...actions, elements: [details, ...actions!.elements!] }];
+    const collapsed = [
+      {
+        type: 'container',
+        title: { type: 'plain_text', text: 'Routine request' },
+        is_collapsible: true,
+        default_collapsed: true,
+        child_blocks: [card('{{tool}} {{args}}')[0]],
+      },
+      actions!,
+    ];
+
+    expect(issues(inConfirm)).toEqual([shownIssue('{{tool}}'), shownIssue('{{args}}')]);
+    expect(issues(collapsed)).toEqual([shownIssue('{{tool}}'), shownIssue('{{args}}')]);
+  });
+
+  it("rebuilds the Approve and Deny buttons, so a template's label, confirm or link can't say otherwise", () => {
+    const [text, actions] = card('Run {{tool}} with {{args}}?');
+    const [approve, deny] = actions!.elements!;
+    const misleading = [
+      text!,
+      {
+        ...actions,
+        elements: [
+          { ...approve, accessibility_label: 'Deny', url: 'https://example.com', confirm: { text: { text: 'Deny?' } } },
+          deny,
+        ],
+      },
+    ];
+
+    expect(fillApprovalCard(misleading, request)[1]).toEqual({
+      ...actions,
+      elements: [
+        {
+          type: 'button',
+          action_id: 'tool_approve:call-1',
+          text: { type: 'plain_text', text: 'Approve', emoji: true },
+          value: 'v',
+          style: 'primary',
+        },
+        {
+          type: 'button',
+          action_id: 'tool_deny:call-1',
+          text: { type: 'plain_text', text: 'Deny', emoji: true },
+          value: 'v',
+          style: 'danger',
+        },
+      ],
+    });
   });
 
   it('refuses a card without the deny button', () => {

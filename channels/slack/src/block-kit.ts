@@ -15,9 +15,23 @@ export const blockKitBlocksSchema = z
   .describe('Slack Block Kit blocks, as in a chat.postMessage `blocks` field');
 
 /**
+ * Block Kit fields whose text Slack shows only after a click, or never on the
+ * message: confirm dialogs, input placeholders, select options, layout fallbacks.
+ */
+const UNSHOWN_KEYS = new Set([
+  'confirm',
+  'placeholder',
+  'options',
+  'option_groups',
+  'initial_option',
+  'initial_options',
+  'fallback',
+]);
+
+/**
  * An approval card template: buttons with action_id `approve` and `deny`, and
- * `{{tool}}` and `{{args}}` in its text outside those buttons, whose text is
- * replaced, so the approver always sees what they approve.
+ * `{{tool}}` and `{{args}}` in text the message shows, outside those buttons,
+ * whose text is replaced, so the approver always sees what they approve.
  */
 export const approvalCardBlocksSchema = blockKitBlocksSchema.superRefine((blocks, ctx) => {
   const buttons = new Set<string>();
@@ -27,6 +41,11 @@ export const approvalCardBlocksSchema = blockKitBlocksSchema.superRefine((blocks
     if (answer) {
       buttons.add(answer);
       return undefined;
+    }
+    if (UNSHOWN_KEYS.has(key)) return undefined;
+    // A container collapsed by default shows only its title until someone opens it.
+    if (value?.type === 'container' && value.is_collapsible && value.default_collapsed) {
+      return { ...value, child_blocks: undefined };
     }
     const text = key === 'text' ? z.string().safeParse(value) : undefined;
     if (text?.success) texts.push(text.data);
@@ -40,7 +59,7 @@ export const approvalCardBlocksSchema = blockKitBlocksSchema.superRefine((blocks
     if (!shown.includes(placeholder)) {
       ctx.addIssue({
         code: 'custom',
-        message: `Show ${placeholder} in the card's text, outside the approve and deny buttons.`,
+        message: `Show ${placeholder} in text the card shows, outside the approve and deny buttons and not only in a confirm dialog, select option or collapsed container.`,
       });
     }
   }
@@ -92,8 +111,9 @@ export function approvalRequestOf(card: Card): ApprovalRequest | undefined {
 /**
  * Fill a saved approval card for one request: `{{tool}}` and `{{args}}` become
  * the tool and its arguments, and the buttons with action_id `approve` and
- * `deny` get the request's action ids and values. The buttons keep Mastra's
- * labels and styles, so a template can't make Deny look like Approve.
+ * `deny` are rebuilt from the request's action ids, values, labels and styles,
+ * dropping anything else a template set on them (an accessibility label, a
+ * confirm dialog, a URL), so a template can't make Deny look like Approve.
  * Check a template with {@link approvalCardBlocksSchema} before saving it.
  */
 export function fillApprovalCard(blocks: SlackBlock[], request: ApprovalRequest): SlackBlock[] {
@@ -107,9 +127,8 @@ export function fillApprovalCard(blocks: SlackBlock[], request: ApprovalRequest)
     const answer = answerButtonId(value);
     if (!answer) return value;
     const button = request[answer];
-    const { style: _style, ...rest } = value;
     return {
-      ...rest,
+      type: 'button',
       action_id: button.id,
       text: { type: 'plain_text', text: button.label, emoji: true },
       ...(button.value && { value: button.value }),
