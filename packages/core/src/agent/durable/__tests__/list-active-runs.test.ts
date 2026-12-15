@@ -93,13 +93,14 @@ function createDurableWithStore(
   return { agent, baseAgent, store };
 }
 
-async function seed(store: InMemoryStore, snapshot: WorkflowRunState, resourceId?: string) {
+async function seed(store: InMemoryStore, snapshot: WorkflowRunState, resourceId?: string, createdAt?: Date) {
   const workflows = (await store.getStore('workflows'))!;
   await workflows.persistWorkflowSnapshot({
     workflowName: DurableStepIds.AGENTIC_LOOP,
     runId: snapshot.runId,
     resourceId,
     snapshot,
+    createdAt,
   });
 }
 
@@ -341,12 +342,11 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
     expect(total).toBe(200);
     expect(runs).toHaveLength(200);
 
-    // Three batches of `running` runs, then one of `pending` runs: a start no worker took yet is active too.
-    expect(spy).toHaveBeenCalledTimes(4);
-    for (const [i, call] of spy.mock.calls.slice(0, 3).entries()) {
-      expect(call[0]).toMatchObject({ status: 'running', perPage: 100, page: i });
-    }
-    expect(spy.mock.calls[3]![0]).toMatchObject({ status: 'pending', perPage: 100, page: 0 });
+    // `pending` runs first (a start no worker took yet is active too), then `running` runs, in bounded batches.
+    const calls = spy.mock.calls.map(([args]) => args!);
+    expect(calls[0]).toMatchObject({ status: 'pending', perPage: 100, page: 0 });
+    expect(calls.slice(1).length).toBeGreaterThanOrEqual(3);
+    for (const call of calls.slice(1)) expect(call).toMatchObject({ status: 'running', perPage: 100 });
   });
 
   it('pages filtered results across storage batches while counting matches beyond the requested page', async () => {
@@ -409,6 +409,114 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
     expect(runs).toHaveLength(150);
     // One call per active status, `running` and `pending`.
     expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  describe('when runs change status while the storage scan pages', () => {
+    const base = Date.parse('2026-01-01T00:00:00.000Z');
+
+    // Seeds `count` running runs, `run-0` oldest, one second apart.
+    async function seedRunning(count: number) {
+      for (let i = 0; i < count; i++) {
+        await seed(
+          store,
+          makeSnapshot(`run-${i}`, 'running', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+          'r',
+          new Date(base + i * 1000),
+        );
+      }
+    }
+
+    // Runs `change` once, right after the first storage batch (of `status`, when given) is read.
+    async function afterFirstBatch(change: () => Promise<void>, status?: WorkflowRunStatus) {
+      const workflows = (await store.getStore('workflows'))!;
+      const original = workflows.listWorkflowRuns.bind(workflows);
+      let changed = false;
+      vi.spyOn(workflows, 'listWorkflowRuns').mockImplementation(async args => {
+        const result = await original(args);
+        if (!changed && (!status || args?.status === status)) {
+          changed = true;
+          await change();
+        }
+        return result;
+      });
+    }
+
+    it('still lists a run that stays running when an earlier-listed run finishes', async () => {
+      await seedRunning(101);
+      // The newest run, listed in the first batch, finishes before the second batch is read.
+      await afterFirstBatch(
+        () =>
+          seed(store, makeSnapshot('run-100', 'success', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }), 'r'),
+        'running',
+      );
+
+      const { runs, total } = await agent.listActiveRuns();
+      const ids = runs.map(run => run.runId);
+      expect(ids).toContain('run-0');
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(total).toBe(101);
+    });
+
+    it('does not list a run twice when a new run starts', async () => {
+      await seedRunning(101);
+      await afterFirstBatch(
+        () =>
+          seed(
+            store,
+            makeSnapshot('run-new', 'running', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+            'r',
+            new Date(base + 1_000_000),
+          ),
+        'running',
+      );
+
+      const { runs, total } = await agent.listActiveRuns();
+      const ids = runs.map(run => run.runId);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids).toHaveLength(101);
+      expect(total).toBe(101);
+    });
+
+    it('lists a pending run that starts running between the pending and running scans', async () => {
+      await seed(store, { ...makeSnapshot('flip', 'pending', { agentId: 'agent-A' }), startRequested: true });
+      await afterFirstBatch(() => seed(store, makeSnapshot('flip', 'running', { agentId: 'agent-A' })));
+
+      const { runs, total } = await agent.listActiveRuns();
+      expect(runs.map(run => run.runId)).toEqual(['flip']);
+      expect(total).toBe(1);
+    });
+
+    it('lists every run when more than one batch shares a creation time', async () => {
+      for (let i = 0; i < 250; i++) {
+        await seed(
+          store,
+          makeSnapshot(`run-${i}`, 'running', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+          'r',
+          new Date(base),
+        );
+      }
+
+      const { runs, total } = await agent.listActiveRuns();
+      expect(new Set(runs.map(run => run.runId)).size).toBe(250);
+      expect(total).toBe(250);
+    });
+
+    it('lists every run when the adapter does not order runs newest first', async () => {
+      await seedRunning(250);
+      const workflows = (await store.getStore('workflows'))!;
+      const original = workflows.listWorkflowRuns.bind(workflows);
+      // Like an adapter that pages in its own index order: oldest first here.
+      vi.spyOn(workflows, 'listWorkflowRuns').mockImplementation(async ({ perPage, page, ...args } = {}) => {
+        const all = await original(args);
+        const ordered = [...all.runs].reverse();
+        const start = (page as number) * (perPage as number);
+        return { runs: ordered.slice(start, start + (perPage as number)), total: all.total };
+      });
+
+      const { runs, total } = await agent.listActiveRuns();
+      expect(new Set(runs.map(run => run.runId)).size).toBe(250);
+      expect(total).toBe(250);
+    });
   });
 
   it('rejects invalid perPage', async () => {

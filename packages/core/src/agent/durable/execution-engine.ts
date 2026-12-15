@@ -497,21 +497,33 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    * The persisted snapshots of active runs: `running` ones, and `pending` ones whose start was written. An evented
    * start is stored `pending` with the run's input until a worker takes it, so a start whose caller stopped before
    * any worker took it or settled it stays `pending`; recovery restarts it like a run that stopped while running.
+   *
+   * Runs leave and enter these statuses while the scan pages, so it doesn't page by offset alone: a run leaving the
+   * set would shift a later one past a batch boundary. Each batch instead ends at the oldest `createdAt` read so far,
+   * which a run leaving or a newer run starting doesn't move. `pending` is scanned before `running` so a run that
+   * starts between the two scans is still listed, and each run is yielded once.
    */
   async *listRunningSnapshots(
     workflowsStore: WorkflowsStorage,
     options: { resourceId?: string; fromDate?: Date; toDate?: Date },
   ) {
-    for (const status of ['running', 'pending'] as const) {
-      for (let storagePage = 0; ; storagePage++) {
+    const seen = new Set<string>();
+    for (const status of ['pending', 'running'] as const) {
+      // Offset paging, at a fixed `toDate`, is the fallback when ties or the adapter's ordering stop the bound moving.
+      let toDate = options.toDate;
+      let storagePage = 0;
+      let newestFirst = true;
+      for (;;) {
         const { runs, total } = await workflowsStore.listWorkflowRuns({
           workflowName: DurableStepIds.AGENTIC_LOOP,
           status,
           ...options,
+          toDate,
           perPage: ACTIVE_RUNS_STORAGE_BATCH_SIZE,
           page: storagePage,
         });
         for (const run of runs) {
+          if (seen.has(run.runId)) continue;
           let snapshot = run.snapshot;
           if (typeof snapshot === 'string') {
             try {
@@ -520,11 +532,27 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
               continue;
             }
           }
-          if (isActiveSnapshot(snapshot)) yield { run, snapshot };
+          if (!isActiveSnapshot(snapshot)) continue;
+          seen.add(run.runId);
+          yield { run, snapshot };
         }
         // Stop also when an adapter ignores pagination and returns everything.
         if (runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE) break;
         if ((storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total) break;
+
+        // Bounding by `createdAt` is only sound when the adapter lists newest first.
+        const createdAt = runs.map(run => new Date(run.createdAt).getTime());
+        newestFirst &&= createdAt.every((time, i) => i === 0 || time <= createdAt[i - 1]!);
+        // Keep the oldest row's millisecond in range: rows sharing it may not have been read, and the adapter may
+        // store `createdAt` more precisely than the `Date` it returns. Rows read again are skipped above.
+        const oldest = new Date(createdAt[createdAt.length - 1]! + 1);
+        const nextToDate = options.toDate && options.toDate < oldest ? options.toDate : oldest;
+        if (newestFirst && (!toDate || nextToDate < toDate)) {
+          toDate = nextToDate;
+          storagePage = 0;
+        } else {
+          storagePage++;
+        }
       }
     }
   }
