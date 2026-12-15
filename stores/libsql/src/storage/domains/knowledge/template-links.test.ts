@@ -45,6 +45,13 @@ it('repairs incoming and sibling links against the final installed tree and roll
     const { page: other } = await kb.upsertPage({ scope, path: 'other', name: 'Other', body: '[[Later]]' });
     const out = async (id: string) =>
       (await store.listPageLinks({ pageIds: [id], read: 'all', direction: 'out' })).map(link => link.toPageId);
+    const { page: reference } = await kb.upsertPage({
+      scope,
+      path: 'reference',
+      name: 'Reference',
+      body: '[[org:acme#root/desk]]',
+    });
+    expect(await out(reference.id)).toEqual([]);
     const installation = {
       requestId: 'one',
       definition: 'support/desk',
@@ -59,6 +66,7 @@ it('repairs incoming and sibling links against the final installed tree and roll
     const receipt = await kb.installTemplate(installation);
     const desk = receipt.pages[0]!.id,
       child = receipt.pages[1]!.id;
+    expect(await out(reference.id)).toEqual([desk]);
     expect(await out(root.id)).toEqual([child]);
     source.templates = templates('2', 'Later');
     const upgrade = { installation, revision: '2' };
