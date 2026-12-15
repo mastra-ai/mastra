@@ -69,10 +69,12 @@ export function PixelSeparator({
     if (next !== drag.startWidth) onResizeEnd(next);
   };
 
-  // Toward the element after the separator (right) narrows it; away from it widens it.
+  // Toward the element after the separator (right) narrows it; away from it widens it. Steps from the width
+  // shown, which is less than the one asked for when the room is short.
   const keyWidth = (key: string, bound: number | undefined) => {
-    if (key === 'ArrowLeft') return width + KEYBOARD_STEP;
-    if (key === 'ArrowRight') return width - KEYBOARD_STEP;
+    const current = clamp(width, bound);
+    if (key === 'ArrowLeft') return current + KEYBOARD_STEP;
+    if (key === 'ArrowRight') return current - KEYBOARD_STEP;
     if (key === 'Home') return min;
     if (key === 'End') return bound;
     return undefined;

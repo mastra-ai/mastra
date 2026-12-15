@@ -172,6 +172,20 @@ describe('TracePanel, fully composed — resizing the span column', () => {
     expect(separator().getAttribute('aria-valuemax')).toBe('616');
   });
 
+  it('narrows a column stored wider than the room from the width it shows', async () => {
+    // Stored on a wider screen: the body now leaves the column 616px.
+    localStorage.setItem(storageKey('agent'), JSON.stringify({ span: 900 }));
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-trace-columns') ? 1000 : 0;
+    });
+    render(<FullTracePanel {...props('agent')} />);
+    await screen.findByText('span details');
+
+    fireEvent.keyDown(separator(), { key: 'ArrowRight' });
+
+    expect(storedSpanWidth('agent')).toBe(600);
+  });
+
   it('keeps the column at least 384px wide', async () => {
     render(<FullTracePanel {...props('agent')} />);
     await screen.findByText('span details');
