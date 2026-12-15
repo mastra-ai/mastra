@@ -14,6 +14,7 @@ import { answerBoardPhases, answerWorkItemFilterOptions } from '../../../e2e/ui/
 import { listedRepository } from '../../../e2e/ui/factory-projects';
 import { server } from '../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_API, TEST_BASE_URL, waitForMutationsIdle } from '../../../e2e/ui/render';
+import type { MastraGatewayCredits, VoiceSettingsResponse } from '../../api/types';
 import { createQueryClient } from '../../query-client';
 import { factory, signedIn, signedOut } from '../domains/auth/components/__tests__/fixtures/auth';
 import { createAppRouter } from '../router';
@@ -82,7 +83,8 @@ function renderApp(
       answerWorkItemFilterOptions([]),
     ),
     // No ambient handler: the sidebar's sessions, the chat's permissions, the
-    // composer's model defaults and the board's intake.
+    // gateway's credits, the composer's model defaults and voice, and the board's
+    // intake. A read left unanswered fails, and its page sends it again.
     http.get(`${TEST_BASE_URL}/web/factory/projects/:factoryId/session-rows`, () =>
       HttpResponse.json({ total: 0, matching: 0, groups: [], boards: [], owners: [] }),
     ),
@@ -96,6 +98,24 @@ function renderApp(
       }),
     ),
     http.get(`${TEST_BASE_URL}/api/agent-controller/code/sessions/:sessionId/permissions`, () => HttpResponse.json({})),
+    http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, () =>
+      HttpResponse.json({
+        unlimited: false,
+        outOfCredits: false,
+        canAddCredits: false,
+        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org-1',
+      } satisfies MastraGatewayCredits),
+    ),
+    http.get(`${TEST_BASE_URL}/web/voice/settings`, () =>
+      HttpResponse.json({
+        scope: 'user',
+        selected: null,
+        canEdit: true,
+        effective: null,
+        models: [],
+        keys: [],
+      } satisfies VoiceSettingsResponse),
+    ),
     http.get(`${TEST_BASE_URL}/web/factory/projects/:factoryId`, () => HttpResponse.json({ project: listed })),
     http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
       HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
