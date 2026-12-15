@@ -1,17 +1,23 @@
 // @vitest-environment jsdom
-import type { SessionActivityResponse, WireAuditPage, WorkItemStartersResponse } from '@mastra/client-js';
+import type {
+  BoardCatalogResponse,
+  InstalledBoardInfo,
+  SessionActivityResponse,
+  WireAuditPage,
+  WorkItemStartersResponse,
+} from '@mastra/client-js';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { MastraReactProvider } from '../../../mastra-react-provider';
 import { server } from '../../../test/msw-server';
 import { TEST_BASE_URL } from '../../../test/render';
 import { useFactoryActivity } from '../use-factory-activity';
 import type { WorkItemActivityDepth } from '../use-factory-activity';
-import { useWorkItemStarters } from '../use-work-items';
+import { useNewSessionStarters } from '../use-new-session-starters';
 
 const FP = 'fp-1';
 const API = `${TEST_BASE_URL}/web/factory/projects/${FP}`;
@@ -183,25 +189,77 @@ describe('useFactoryActivity', () => {
   });
 });
 
-describe('useWorkItemStarters', () => {
-  describe('when the default board has cards to start from', () => {
-    it('reads what it counts for a new session', async () => {
-      const counts: WorkItemStartersResponse = {
-        failed: 1,
-        changesRequested: 0,
-        review: { count: 2, oldestOpenedAt: '2026-12-01T00:00:00.000Z' },
-        undecided: 0,
-        untriaged: 3,
-        unplannedBugs: 1,
-        sweep: { area: 'Auth', count: 3 },
-        stale: 0,
-      };
-      server.use(http.get(`${API}/work-items/starters`, () => HttpResponse.json(counts)));
+const workBoard: InstalledBoardInfo = {
+  id: 'work',
+  name: 'Work',
+  title: 'Work',
+  initialPhase: 'backlog',
+  phases: [{ id: 'backlog', name: 'Backlog', title: 'Backlog', kind: 'resting', nextPhases: [], transitions: [] }],
+};
+
+const starterCounts: WorkItemStartersResponse = {
+  failed: 1,
+  changesRequested: 0,
+  review: { count: 2, oldestOpenedAt: '2026-12-01T00:00:00.000Z' },
+  undecided: 0,
+  untriaged: 3,
+  unplannedBugs: 1,
+  sweep: { area: 'Auth', count: 3 },
+  stale: 0,
+};
+
+function serveStarters(boards: InstalledBoardInfo[], answer: () => Response) {
+  server.use(
+    http.get(`${API}/boards`, () => HttpResponse.json({ boards, problems: [] } satisfies BoardCatalogResponse)),
+    http.get(`${API}/work-items/starters`, answer),
+  );
+}
+
+describe('useNewSessionStarters', () => {
+  describe('when the default board and its counts are read', () => {
+    it('gives the board, what it counts, and when', async () => {
+      serveStarters([{ ...workBoard, id: 'bugs', title: 'Bugs' }, workBoard], () => HttpResponse.json(starterCounts));
       const { wrapper } = setup();
 
-      const { result } = renderHook(() => useWorkItemStarters(FP), { wrapper });
+      const { result } = renderHook(() => useNewSessionStarters(FP), { wrapper });
 
-      await waitFor(() => expect(result.current.data).toEqual(counts));
+      await waitFor(() => expect(result.current).toBeDefined());
+      expect(result.current).toMatchObject({ board: { id: 'work', title: 'Work' }, counts: starterCounts });
+      expect(result.current?.countedAt).toBeGreaterThan(0);
+    });
+  });
+
+  describe('when the project has no default board', () => {
+    it('gives nothing to start from', async () => {
+      const counted = vi.fn<() => void>();
+      serveStarters([{ ...workBoard, id: 'bugs', title: 'Bugs' }], () => {
+        counted();
+        return HttpResponse.json(starterCounts);
+      });
+      const { wrapper } = setup();
+
+      const { result } = renderHook(() => useNewSessionStarters(FP), { wrapper });
+
+      await waitFor(() => expect(counted).toHaveBeenCalled());
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(result.current).toBeUndefined();
+    });
+  });
+
+  describe('when the server is too old to count starters', () => {
+    it('gives nothing to start from', async () => {
+      const counted = vi.fn<() => void>();
+      serveStarters([workBoard], () => {
+        counted();
+        return HttpResponse.json({ error: 'Not found' }, { status: 404 });
+      });
+      const { wrapper } = setup();
+
+      const { result } = renderHook(() => useNewSessionStarters(FP), { wrapper });
+
+      await waitFor(() => expect(counted).toHaveBeenCalled());
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(result.current).toBeUndefined();
     });
   });
 });

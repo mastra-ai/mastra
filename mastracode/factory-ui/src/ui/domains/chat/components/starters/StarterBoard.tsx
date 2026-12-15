@@ -1,18 +1,12 @@
-import { DEFAULT_BOARD_ID } from '@internal/factory-contract';
-import { useBoardCatalog, useWorkItemStarters } from '@mastra/react/hooks/factory';
+import { useNewSessionStarters } from '@mastra/react/hooks/factory';
 import { starterPrompts } from '../../../factory/starterPrompts';
 import { StarterCard } from './StarterCard';
 
 export function StarterBoard({ factoryId }: { factoryId: string }) {
-  const counts = useWorkItemStarters(factoryId);
-  const catalog = useBoardCatalog(factoryId);
-  // A server too old to count starters answers 404: the page then offers none.
-  if (!counts.data || catalog.isPending) return null;
-  const starters = starterPrompts({
-    board: catalog.data?.find(board => board.id === DEFAULT_BOARD_ID),
-    starters: counts.data,
-    now: new Date(counts.dataUpdatedAt),
-  });
+  // Nothing to start from until the counts and the default board are read, or from a server too old to count them.
+  const read = useNewSessionStarters(factoryId);
+  if (!read) return null;
+  const starters = starterPrompts({ board: read.board, starters: read.counts, now: new Date(read.countedAt) });
   if (starters.length === 0) return null;
   return (
     <ul aria-label="Start from the board" className="m-0 grid list-none grid-cols-2 gap-0.5 p-0 md:grid-cols-6">
