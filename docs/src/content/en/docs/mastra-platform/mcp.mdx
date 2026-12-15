@@ -83,7 +83,7 @@ When you authenticate, your browser opens the Mastra platform sign-in page. Sign
 
 To choose which toolsets the server exposes, add the `toolsets` query parameter to the URL with `platform`, `observability`, or both separated by a comma. Without it, the server exposes every toolset available to your connection. To make the connection read-only, add `readonly=true`. The server then hides every tool that changes data and lists only read tools. These parameters only narrow access. A connection can never do more than your role in the organization allows. For example, `https://platform.mastra.ai/v1/mcp?toolsets=platform,observability&readonly=true` exposes both toolsets without write tools.
 
-To set up [Knowledge](/docs/mastra-platform/knowledge/overview) with a coding agent, use `toolsets=knowledge`. [Set up with a coding agent](/docs/mastra-platform/knowledge/setup-mcp) explains how.
+To set up [Knowledge](/docs/mastra-platform/knowledge/overview) with a coding agent, use `toolsets=knowledge`. [Setup MCP](/docs/mastra-platform/knowledge/setup-mcp) explains how.
 
 ## Ask questions
 

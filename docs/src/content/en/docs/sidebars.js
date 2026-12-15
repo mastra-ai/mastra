@@ -936,10 +936,10 @@ const sidebars = {
         tags: ['beta'],
       },
       items: [
+        { type: 'doc', id: 'mastra-platform/knowledge/setup-mcp', label: 'Setup MCP' },
+        { type: 'doc', id: 'mastra-platform/knowledge/connect-agents', label: 'Use with agents' },
         { type: 'doc', id: 'mastra-platform/knowledge/importers', label: 'Importers' },
         { type: 'doc', id: 'mastra-platform/knowledge/curators', label: 'Curators' },
-        { type: 'doc', id: 'mastra-platform/knowledge/setup-mcp', label: 'Set up with a coding agent' },
-        { type: 'doc', id: 'mastra-platform/knowledge/connect-agents', label: 'Connect agents' },
       ],
     },
     {
