@@ -187,6 +187,86 @@ describe('useKeydown', () => {
     expect(onA).not.toHaveBeenCalled();
   });
 
+  describe('given a layout that types "[" with AltGr', () => {
+    const mac = () => vi.stubGlobal('navigator', { platform: 'MacIntel', userAgent: 'Mozilla (Macintosh)' });
+    const windows = () => vi.stubGlobal('navigator', { platform: 'Win32', userAgent: 'Mozilla (Windows NT 10.0)' });
+    const optionFive = { altKey: true };
+    const altGrEight = { ctrlKey: true, altKey: true, modifierAltGraph: true };
+
+    it('when Option+5 is pressed on macOS, then the "[" binding fires', () => {
+      mac();
+      const onToggle = vi.fn();
+      renderHook(() => useKeydown({ '[': onToggle }));
+
+      pressKey('[', optionFive);
+
+      expect(onToggle).toHaveBeenCalledTimes(1);
+    });
+
+    it('when AltGr+8 is pressed on Windows, then the "[" binding fires', () => {
+      windows();
+      const onToggle = vi.fn();
+      renderHook(() => useKeydown({ '[': onToggle }));
+
+      pressKey('[', altGrEight);
+
+      expect(onToggle).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['macOS', mac, optionFive],
+      ['Windows', windows, altGrEight],
+    ])(
+      'when "[" is typed in an input on %s, then the binding does not fire and the character is not blocked',
+      (_, platform, modifiers) => {
+        platform();
+        const onToggle = vi.fn();
+        renderHook(() => useKeydown({ '[': onToggle }));
+        const field = document.createElement('input');
+        document.body.appendChild(field);
+
+        const notPrevented = fireEvent.keyDown(field, { key: '[', ...modifiers });
+        field.remove();
+
+        expect(notPrevented).toBe(true);
+        expect(onToggle).not.toHaveBeenCalled();
+      },
+    );
+
+    it('when Ctrl or Ctrl+Alt is held without AltGr, then the "[" binding does not fire', () => {
+      windows();
+      const onToggle = vi.fn();
+      renderHook(() => useKeydown({ '[': onToggle }));
+
+      pressKey('[', { ctrlKey: true });
+      pressKey('[', { ctrlKey: true, altKey: true });
+
+      expect(onToggle).not.toHaveBeenCalled();
+    });
+
+    it('when a real Ctrl+Alt combo is pressed, then its own binding fires', () => {
+      windows();
+      const onToggle = vi.fn();
+      const onCombo = vi.fn();
+      renderHook(() => useKeydown({ '[': onToggle, 'ctrl+alt+[': onCombo }));
+
+      pressKey('[', { ctrlKey: true, altKey: true });
+
+      expect(onCombo).toHaveBeenCalledTimes(1);
+      expect(onToggle).not.toHaveBeenCalled();
+    });
+
+    it('does not relax Option for letter bindings', () => {
+      mac();
+      const onK = vi.fn();
+      renderHook(() => useKeydown({ k: onK }));
+
+      pressKey('k', { altKey: true });
+
+      expect(onK).not.toHaveBeenCalled();
+    });
+  });
+
   it('does not fire the handler for a different key', () => {
     const onArrowUp = vi.fn();
     renderHook(() => useKeydown({ ArrowUp: onArrowUp }));
