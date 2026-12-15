@@ -107,6 +107,12 @@ export interface RunHooks {
     runId: string;
     method: string;
   }): Promise<void>;
+  /** The stored version a durable run is pinned to, when the agent isn't on it already. */
+  resolvePinnedVersion(
+    pinnedVersionId: string | undefined,
+    runId: string,
+    purpose: 'resume' | 'recovery' | 'observe',
+  ): Promise<Agent | undefined>;
 }
 
 /** What an agent gives the run runtime its engine creates. */
