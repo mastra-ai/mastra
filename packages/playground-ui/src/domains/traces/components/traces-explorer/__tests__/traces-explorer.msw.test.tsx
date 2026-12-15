@@ -561,8 +561,13 @@ describe('TracesExplorer', () => {
     });
   });
 
-  describe('when a trace opens, the drawer opens at half width, whatever its entity', () => {
-    const openDrawerSize = async (tracesPage: typeof twoTracesPage) => {
+  // The width the header needs for the trace's metadata on one row, and half the page (at least that plus the
+  // span column) while a span is open.
+  const TRACE_WIDTH = '56rem';
+  const OPEN_SPAN_WIDTH = 'max(50%, 86rem)';
+
+  describe('when a trace opens, the drawer fits the trace header, whatever its entity', () => {
+    const openDrawerWidth = async (tracesPage: typeof twoTracesPage) => {
       setExplorerHandlers(traceQueryCapabilities, tracesPage);
       const { queryClient } = renderExplorer();
       await settle(queryClient);
@@ -570,20 +575,20 @@ describe('TracesExplorer', () => {
       fireEvent.click(traceRow('What is the weather in Paris'));
 
       const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
-      return dialog.closest('[data-slot="data-panel-popup"]')?.getAttribute('data-size');
+      return dialog.closest<HTMLElement>('[data-slot="data-panel-popup"]')?.style.width;
     };
 
-    it('opens an agent trace at half width: its messages sit in a tab of the main column', async () => {
-      expect(await openDrawerSize(twoTracesPage)).toBe('half');
+    it('opens an agent trace at the header width: its messages sit in a tab of the main column', async () => {
+      expect(await openDrawerWidth(twoTracesPage)).toBe(TRACE_WIDTH);
     });
 
-    it('opens a workflow trace at half width', async () => {
-      expect(await openDrawerSize(workflowTracesPage)).toBe('half');
+    it('opens a workflow trace at the header width', async () => {
+      expect(await openDrawerWidth(workflowTracesPage)).toBe(TRACE_WIDTH);
     });
   });
 
-  describe('when a span opens, the drawer grows wide, never to the full screen', () => {
-    const openSpanDrawerSize = async (tracesPage: typeof twoTracesPage) => {
+  describe('when a span opens, the drawer grows to half the page, or enough for the span column', () => {
+    const openSpanDrawerWidth = async (tracesPage: typeof twoTracesPage) => {
       setExplorerHandlers(traceQueryCapabilities, tracesPage);
       const { queryClient } = renderExplorer({
         initialSelection: { ...EMPTY_TRACES_SELECTION, traceId: 'trace-weather', spanId: 'span-weather' },
@@ -591,15 +596,15 @@ describe('TracesExplorer', () => {
       await settle(queryClient);
 
       const dialog = await screen.findByRole('dialog', { name: 'Trace details' });
-      return dialog.closest('[data-slot="data-panel-popup"]')?.getAttribute('data-size');
+      return dialog.closest<HTMLElement>('[data-slot="data-panel-popup"]')?.style.width;
     };
 
-    it('opens an agent trace wide', async () => {
-      expect(await openSpanDrawerSize(twoTracesPage)).toBe('wide');
+    it('opens an agent trace at the open-span width', async () => {
+      expect(await openSpanDrawerWidth(twoTracesPage)).toBe(OPEN_SPAN_WIDTH);
     });
 
-    it('opens a workflow trace wide', async () => {
-      expect(await openSpanDrawerSize(workflowTracesPage)).toBe('wide');
+    it('opens a workflow trace at the open-span width', async () => {
+      expect(await openSpanDrawerWidth(workflowTracesPage)).toBe(OPEN_SPAN_WIDTH);
     });
   });
 
@@ -615,13 +620,13 @@ describe('TracesExplorer', () => {
       return dialog.closest<HTMLElement>('[data-slot="data-panel-popup"]');
     };
 
-    it('opens an agent trace wide', async () => {
-      expect((await openKeptDrawer(twoTracesPage))?.getAttribute('data-size')).toBe('wide');
+    it('opens an agent trace at the open-span width', async () => {
+      expect((await openKeptDrawer(twoTracesPage))?.style.width).toBe(OPEN_SPAN_WIDTH);
     });
 
-    it('opens a workflow trace wide, with the span column mounted beside the spans', async () => {
+    it('opens a workflow trace at the open-span width, with the span column mounted beside the spans', async () => {
       const drawer = await openKeptDrawer(workflowTracesPage);
-      expect(drawer?.getAttribute('data-size')).toBe('wide');
+      expect(drawer?.style.width).toBe(OPEN_SPAN_WIDTH);
       await waitFor(() => expect(drawer?.querySelector('#trace-span')).toBeTruthy());
       expect(drawer?.querySelector('#trace-main')).toBeTruthy();
     });

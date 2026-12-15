@@ -2,6 +2,7 @@ import { Drawer as DrawerPrimitive } from '@base-ui/react/drawer';
 import * as React from 'react';
 
 import { DataPanelVariantContext } from './data-panel-context';
+import { useWidthAnimation } from './use-width-animation';
 import { PortalContainerProvider } from '@/ds/primitives/portal-container';
 import { frameFillStyle, frameSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
@@ -40,6 +41,12 @@ export interface DataPanelDrawerProps extends DataPanelBaseProps {
    * animates the width.
    */
   size?: 'md' | 'half' | 'wide' | 'full';
+  /**
+   * A CSS width in place of the one `size` sets, for content that needs a given room, e.g. `56rem` for a
+   * header row or `max(50%, 86rem)`. `depth` does not trim it, and the drawer never outgrows the screen.
+   * Changing it while open animates the width, like `size`.
+   */
+  width?: string;
 }
 
 export interface DataPanelInlineProps extends DataPanelBaseProps {
@@ -54,6 +61,7 @@ export interface DataPanelInlineProps extends DataPanelBaseProps {
   onClose?: never;
   depth?: never;
   size?: never;
+  width?: never;
 }
 
 export type DataPanelProps = DataPanelDrawerProps | DataPanelInlineProps;
@@ -67,6 +75,17 @@ const SIZE_WIDTH = { half: 'w-1/2', wide: 'w-4/5', full: 'w-full' } as const;
 const SIZE_PERCENT = { half: '50%', wide: '80%', full: '100%' } as const;
 // Each extra depth level trims a stacked non-`md` panel so the parent peeks out beneath it.
 const DEPTH_PEEK_REM = 1.5;
+
+/** The popup's inline width: the host's own, or a stacked non-`md` size trimmed so its parent peeks out. */
+function popupWidth(
+  size: NonNullable<DataPanelDrawerProps['size']>,
+  depth: NonNullable<DataPanelDrawerProps['depth']>,
+  width: string | undefined,
+) {
+  if (width) return width;
+  if (size === 'md' || depth === 1) return undefined;
+  return `calc(${SIZE_PERCENT[size]} - ${(depth - 1) * DEPTH_PEEK_REM}rem)`;
+}
 
 export function DataPanelRoot(props: DataPanelProps) {
   if (props.variant === 'inline') {
@@ -106,6 +125,7 @@ function DataPanelDrawer({
   description,
   depth = 1,
   size = 'md',
+  width,
   children,
   className,
 }: DataPanelDrawerProps) {
@@ -113,6 +133,9 @@ function DataPanelDrawer({
   // stay inside Base UI's modal focus region and don't start a drawer swipe on
   // pointerdown. Same pattern as `SideDialogRoot`; see `portal-container.tsx`.
   const [portalHost, setPortalHost] = React.useState<HTMLDivElement | null>(null);
+  // Changing the width while open animates it; the content lays out at the new one at once.
+  const [popup, setPopup] = React.useState<HTMLDivElement | null>(null);
+  useWidthAnimation(popup, `${size}:${depth}:${width}`);
 
   return (
     <DataPanelVariantContext.Provider value="drawer">
@@ -128,6 +151,7 @@ function DataPanelDrawer({
           <DrawerPrimitive.Backdrop className="drawer-backdrop fixed inset-0 z-50 bg-scrim/30" />
           <DrawerPrimitive.Viewport className="fixed inset-0 z-50">
             <DrawerPrimitive.Popup
+              ref={setPopup}
               data-slot="data-panel-popup"
               data-depth={depth}
               data-size={size}
@@ -135,11 +159,7 @@ function DataPanelDrawer({
                 'drawer-popup fixed inset-y-0 right-0 z-50 flex max-w-full p-4 outline-none',
                 size === 'md' ? DEPTH_WIDTH[depth] : SIZE_WIDTH[size],
               )}
-              style={
-                size !== 'md' && depth > 1
-                  ? { width: `calc(${SIZE_PERCENT[size]} - ${(depth - 1) * DEPTH_PEEK_REM}rem)` }
-                  : undefined
-              }
+              style={{ width: popupWidth(size, depth, width) }}
             >
               {/* Not a heading: the visible `DataPanel.Heading` already is one; this only names the dialog. */}
               <DrawerPrimitive.Title render={<span />} className="sr-only">

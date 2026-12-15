@@ -271,7 +271,7 @@ describe('Traces page usage columns', () => {
       );
     };
 
-    it('given an agent trace with a thread id, when opened, then it starts on the Span tree at half width and offers a Messages tab', async () => {
+    it('given an agent trace with a thread id, when opened, then it starts on the Span tree in a drawer sized to its header and offers a Messages tab', async () => {
       setThreadedTraceHandlers();
 
       const { queryClient } = renderPage('/traces?traceId=trace-a');
@@ -279,7 +279,7 @@ describe('Traces page usage columns', () => {
       const messagesTab = await screen.findByRole('tab', { name: /Messages/ });
       expect(screen.getByRole('tab', { name: /Span tree/ }).getAttribute('aria-selected')).toBe('true');
       expect(screen.queryByTestId('messages-panel')).toBeNull();
-      expect(screen.getByRole('dialog', { name: 'Trace details' }).getAttribute('data-size')).toBe('half');
+      expect(screen.getByRole('dialog', { name: 'Trace details' }).style.width).toBe('56rem');
 
       fireEvent.click(messagesTab);
 
@@ -362,13 +362,13 @@ describe('Traces page usage columns', () => {
         expect(threadDialog?.getAttribute('data-depth')).toBe('2');
         await waitFor(() => expect(threadView.querySelectorAll('[data-trace-id]')).toHaveLength(2));
         // The trace stays open underneath.
-        expect(traceDialog().getAttribute('data-size')).toBe('half');
+        expect(traceDialog().style.width).toBe('56rem');
 
         fireEvent.click(screen.getByRole('button', { name: 'Back to trace' }));
 
         await waitFor(() => expect(screen.queryByTestId('thread-view-by-trace')).toBeNull());
         expect(screen.getByTestId('messages-panel')).not.toBeNull();
-        expect(traceDialog().getAttribute('data-size')).toBe('half');
+        expect(traceDialog().style.width).toBe('56rem');
         await waitFor(() => {
           expect(screen.queryByTestId('traces-page-skeleton')).toBeNull();
           expect(queryClient.isFetching()).toBe(0);
@@ -376,7 +376,7 @@ describe('Traces page usage columns', () => {
       });
     });
 
-    it('given a trace without a thread id, then no Messages tab renders and the panel opens at half width', async () => {
+    it('given a trace without a thread id, then no Messages tab renders and the panel opens sized to its header', async () => {
       setTracePageHandlers(metricsCapableCapabilities);
       server.use(http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(emptyFeedback)));
 
@@ -388,7 +388,7 @@ describe('Traces page usage columns', () => {
       });
       expect(screen.getByRole('tab', { name: /Span tree/ })).not.toBeNull();
       expect(screen.queryByRole('tab', { name: /Messages/ })).toBeNull();
-      expect(screen.getByRole('dialog', { name: 'Trace details' }).getAttribute('data-size')).toBe('half');
+      expect(screen.getByRole('dialog', { name: 'Trace details' }).style.width).toBe('56rem');
     });
   });
 
