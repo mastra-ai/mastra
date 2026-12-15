@@ -208,20 +208,13 @@ test.describe('Sidebar navigation', () => {
     const mobileSidebar = page.locator('.navbar-sidebar')
     await expect(mobileSidebar).toBeVisible()
 
-    const canScroll = await mobileSidebar.evaluate(sidebar => {
-      const scroller = [sidebar, ...sidebar.querySelectorAll<HTMLElement>('*')].find(element => {
-        const { overflowY } = getComputedStyle(element)
-        return ['auto', 'scroll'].includes(overflowY) && element.scrollHeight > element.clientHeight
-      })
-      if (!scroller) return false
-      const before = scroller.scrollTop
-      scroller.scrollTop = before + 100
-      const moved = scroller.scrollTop > before
-      scroller.scrollTop = before
-      return moved
+    const scroller = mobileSidebar.locator('.navbar-sidebar__item.menu:not([inert])').first()
+    const lastLink = scroller.locator('a.menu__link:not(.menu__link--sublist)[href]').last()
+    await scroller.evaluate(element => {
+      element.scrollTop = element.scrollHeight
     })
 
-    expect(canScroll).toBe(true)
+    await expect(lastLink).toBeInViewport()
   })
 })
 

@@ -228,8 +228,7 @@ function runConversionWorker(
   options: ResolvedOptions,
 ): Promise<Array<{ position: number; outcome: ConversionOutcome }>> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./html-processor-worker.ts', import.meta.url), {
-      execArgv: ['--import', 'tsx'],
+    const worker = new Worker(new URL('./html-processor-worker.mjs', import.meta.url), {
       workerData: { pages, options },
     })
     worker.once('message', resolve)
@@ -300,7 +299,7 @@ async function mapConcurrent<T, R>(
  * Compute a hash of all plugin source files to invalidate cache when plugin code changes
  */
 async function computePluginHash(): Promise<string> {
-  const pluginFiles = await glob('*.ts', { cwd: PLUGIN_DIR })
+  const pluginFiles = await glob('*.{ts,mjs}', { cwd: PLUGIN_DIR })
   const contents: string[] = []
 
   for (const file of pluginFiles.sort()) {
