@@ -7014,6 +7014,42 @@ describe('GENERATE_AGENT_ROUTE client disconnect', () => {
     20_000,
   );
 
+  it('tells a client aborting a durable generate run that already answered that the run finished', async () => {
+    const agent = createDurableAgent({
+      agent: new Agent({
+        id: 'answered-agent',
+        name: 'answered',
+        instructions: 'Answer.',
+        model: createMockModel({ mockText: 'Done' }),
+      }),
+    });
+    const mastra = new Mastra({ agents: { 'answered-agent': agent }, storage: new InMemoryStore(), logger: false });
+    try {
+      await expect(
+        GENERATE_AGENT_ROUTE.handler({
+          mastra,
+          agentId: 'answered-agent',
+          requestContext: ownerContext(),
+          abortSignal: new AbortController().signal,
+          messages: 'Hello',
+          runId: 'answered-run',
+        } as any),
+      ).resolves.toMatchObject({ text: 'Done' });
+
+      // The run is still readable by run ID, but there is nothing left to stop.
+      await expect(
+        ABORT_AGENT_RUN_ROUTE.handler({
+          mastra,
+          agentId: 'answered-agent',
+          runId: 'answered-run',
+          requestContext: ownerContext(),
+        } as any),
+      ).resolves.toEqual({ aborted: false, reason: 'finished' });
+    } finally {
+      await mastra.shutdown();
+    }
+  }, 20_000);
+
   it('cancels the run when the agent has resumable streams turned off', async () => {
     const { model, release, providerEntered } = gatedModel('Unwanted answer');
     const agent = new Agent({

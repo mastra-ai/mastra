@@ -11063,11 +11063,11 @@ export class Agent<
     if (agentThreadStreamRuntime.hasThreadRun(runId, this.getPubSub()) && this.#producesThreadStream(false)) {
       void this.#stopParkedProducedRun(runId);
     }
+    // A run that ended stays registered until its cleanup window closes, with nothing left to stop.
+    const entry = this.executionRunRegistry.get(runId) ?? getRunRegistryEntry(runId, this.#mastra);
     return (
       this.#engine().abortsRemoteExecutors &&
-      (this.executionRunRegistry.has(runId) ||
-        getRunRegistryEntry(runId, this.#mastra) !== undefined ||
-        agentThreadStreamRuntime.hasThreadRun(runId, this.getPubSub()))
+      ((entry !== undefined && !entry.ended) || agentThreadStreamRuntime.hasThreadRun(runId, this.getPubSub()))
     );
   }
 

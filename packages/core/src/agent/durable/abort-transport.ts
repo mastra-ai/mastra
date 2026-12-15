@@ -87,7 +87,10 @@ export async function ensureRemoteAbortListener(
   const listener = getRunStreamPublisher(runId, entry, mastra).listenForAbort(
     pubsub,
     () => {
-      const controller = getRunRegistryEntry(runId, mastra)?.abortController ?? entry.abortController;
+      const current = getRunRegistryEntry(runId, mastra);
+      // The run's reader saw it finish before the workers settled it and released this listener.
+      if ((current ?? entry).ended) return false;
+      const controller = current?.abortController ?? entry.abortController;
       if (controller && !controller.signal.aborted) controller.abort(new Error('Aborted'));
     },
     // Only the run's current LLM step listens; between steps a hint is dropped, and the row waits for a drain.
