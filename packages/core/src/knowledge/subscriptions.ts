@@ -143,7 +143,7 @@ export function knowledgeInbox(
   async function read(tx: KnowledgeStorage, l: Ledger, id: string) {
     if (!/^delivery:[a-f0-9]{64}$/.test(id)) return;
     const raw = await l.read(id);
-    if (!raw) return;
+    if (!raw || (await l.read(id + ':suppressed'))) return;
     const e: Entry = JSON.parse(raw);
     if (!e.fact) return;
     if (
@@ -166,7 +166,67 @@ export function knowledgeInbox(
     while (index < 3 && (await l.read(id + ':' + states[index + 1]))) index++;
     return { id, event: e.fact.id, target: e.fact.target, revision: e.fact.revision, state: states[index] };
   }
+  async function position(l: Ledger) {
+    const high = await tail(l, prefix);
+    const log = prefix + ':retention';
+    const last = await tail(l, log);
+    return { high, log, floor: last ? Number(await l.read(`${log}:${last}`)) : 0 };
+  }
+  async function pending(tx: KnowledgeStorage, l: Ledger, start: number, end: number) {
+    const rows = [];
+    const acknowledged = await tail(l, prefix + ':ack');
+    for (let i = Math.max(start, acknowledged) + 1; i <= end; i++) {
+      const raw = await l.read(`${prefix}:${i}`);
+      if (!raw) throw new KnowledgeConflictError('missing obligation');
+      const row = await read(tx, l, JSON.parse(raw));
+      if (row && row.state !== 'resolved' && row.state !== 'seen') rows.push(row);
+    }
+    return rows;
+  }
   return {
+    // The replay window can expire; obligations have an independent lifetime.
+    expireReplay() {
+      return run(async (_, l) => {
+        const { high, log, floor } = await position(l);
+        if (high > floor) await append(l, log, high);
+        return high;
+      });
+    },
+    replay(after: number) {
+      return run(async (tx, l) => {
+        const { high, floor } = await position(l);
+        if (!Number.isSafeInteger(after) || after < 0 || after > high)
+          throw new KnowledgeConflictError('invalid cursor');
+        if (after < floor) return { status: 'gap' as const };
+        return { status: 'ok' as const, high, rows: await pending(tx, l, after, high) };
+      });
+    },
+    watermark() {
+      return run(async (_, l) => tail(l, prefix));
+    },
+    reconcile(mark: number) {
+      return run(async (tx, l) => {
+        const { high, floor } = await position(l);
+        if (!Number.isSafeInteger(mark) || mark < 0 || mark > high)
+          throw new KnowledgeConflictError('invalid watermark');
+        if (mark < floor) return { status: 'gap' as const };
+        return { status: 'ok' as const, high: mark, rows: await pending(tx, l, 0, mark) };
+      });
+    },
+    reserveWake(id: string, destination: string) {
+      return run(async (tx, l) => {
+        if (destination !== audience.destination) return false;
+        const row = await read(tx, l, id);
+        if (!row || row.state !== 'delivered') return false;
+        const { fact }: Entry = JSON.parse((await l.read(id))!);
+        const chain = key('wake', prefix, fact.correlation, fact.operation, fact.target);
+        if (!(await l.insert(chain, id)) && (await l.read(chain)) !== id) return false;
+        const attempt = await tail(l, id + ':wake');
+        if (attempt >= 3) return false;
+        await append(l, id + ':wake', fact.cause);
+        return true;
+      });
+    },
     subscribe(name: string, filter: Omit<KnowledgeSubscription, keyof KnowledgeAudience>) {
       const id = subscriptionId(name);
       const s: KnowledgeSubscription = {
@@ -212,6 +272,7 @@ export function knowledgeInbox(
             if (row.state === 'queued') await l.insert(id + ':delivered', '1');
             return { ...row, state: 'delivered' as const };
           }
+          await l.insert(id + ':suppressed', '1');
           await l.insert(`${prefix}:ack:${++cursor}`, 'suppressed');
         }
       });

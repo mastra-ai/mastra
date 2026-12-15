@@ -1,8 +1,11 @@
+import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { expect, it, vi } from 'vitest';
+import { Agent } from '../../agent/agent';
+import { MockMemory } from '../../memory/mock';
 import { InMemoryStore } from '../../storage/mock';
-import { Knowledge, coordinateKnowledge, knowledgeInbox } from '../index';
+import { Knowledge, KnowledgeSignalProvider, coordinateKnowledge, knowledgeInbox } from '../index';
 
-async function setup() {
+async function setup(destination = 'desk', correlation?: string) {
   const kb = new Knowledge({ storage: new InMemoryStore(), scopes: { 'docs:$id': {} } });
   const store = await kb.getStorage();
   const { page } = await kb.upsertPage({ scope: 'docs:test', path: 'root/item', name: 'item' });
@@ -27,7 +30,7 @@ async function setup() {
       }
     }),
   );
-  const audience = (principal: string) => ({ principal, destination: 'desk' });
+  const audience = (principal: string) => ({ principal, destination });
   const authorize = async (_: unknown, a: { principal: string }, target: string) =>
     !denied.has(a.principal) && !denied.has(target);
   const inbox = (name: string) => knowledgeInbox(store, audience(name), authorize);
@@ -39,7 +42,7 @@ async function setup() {
         policyRevision: '1',
         authorize: async () => true,
         apply: async () => null,
-        outbox: { authorize, recipients: names.map(audience) },
+        outbox: { authorize, correlation, recipients: names.map(audience) },
       },
     );
   return { page, inbox, send, denied };
@@ -95,4 +98,83 @@ it('rejects unqualified storage', async () => {
   await expect(
     knowledgeInbox(await kb.getStorage(), { principal: 'one', destination: 'desk' }, async () => true).next(),
   ).rejects.toThrow(/ledger/);
+});
+
+it('reconciles repeated gaps without losing later entries or reviving acknowledged ones', async () => {
+  const { inbox, send, denied } = await setup();
+  const i = inbox('reader');
+  await send('a', 'reader');
+  const first = await i.next();
+  const before = await i.watermark();
+  await i.expireReplay();
+  expect(await i.replay(0)).toEqual({ status: 'gap' });
+  await send('b', 'reader');
+  await i.expireReplay();
+  expect(await i.reconcile(before)).toEqual({ status: 'gap' });
+  const mark = await i.watermark();
+  await send('c', 'reader');
+  const recovered = await i.reconcile(mark);
+  expect(recovered).toMatchObject({ status: 'ok', high: 2, rows: [first, { state: 'queued' }] });
+  expect(await i.replay(mark)).toMatchObject({ status: 'ok', high: 3, rows: [{ state: 'queued' }] });
+  await expect(i.replay(4)).rejects.toThrow(/cursor/);
+  await expect(i.reconcile(-1)).rejects.toThrow(/watermark/);
+  await i.acknowledge(first!.id);
+  expect(await i.reconcile(mark)).toMatchObject({ rows: [{ state: 'queued' }] });
+  denied.add('reader');
+  expect(await i.reconcile(mark)).toMatchObject({ rows: [] });
+  expect(await i.replay(mark)).toMatchObject({ rows: [] });
+});
+
+it('persists a generic idle hint, fences revoked recipients and bounds retries and feedback', async () => {
+  const resourceId = 'owner',
+    threadId = 'thread';
+  const memory = new MockMemory();
+  await memory.createThread({ resourceId, threadId });
+  const bridge = new KnowledgeSignalProvider({
+    resourceId,
+    threadId,
+    scopes: [],
+    ifActive: 'deliver',
+    ifIdle: 'persist',
+  });
+  const agent = new Agent({
+    id: 'delivery',
+    name: 'delivery',
+    instructions: 'test',
+    model: new MockLanguageModelV2({}),
+    memory,
+  });
+  bridge.connect(agent);
+  const sent = vi.spyOn(agent, 'sendSignal');
+  const { inbox, send, denied } = await setup(bridge.destination, 'cycle');
+  const i = inbox('reader');
+  await send('a', 'reader');
+  const first = (await i.next())!;
+  denied.add('reader');
+  expect(await bridge.wake(i, first.id)).toBe(false);
+  expect(sent).not.toHaveBeenCalled();
+  denied.clear();
+  for (let n = 0; n < 3; n++) expect(await bridge.wake(i, first.id)).toBe(true);
+  expect(await bridge.wake(i, first.id)).toBe(false);
+  expect(await i.next()).toEqual(first);
+  expect(sent.mock.calls[0][0]).toEqual({ type: 'reactive', id: first.id, contents: 'Check your Knowledge inbox.' });
+  await i.acknowledge(first.id);
+  await send('b', 'reader');
+  const second = (await i.next())!;
+  expect(await bridge.wake(i, second.id)).toBe(false);
+  expect(sent).toHaveBeenCalledTimes(3);
+  expect(await i.next()).toEqual(second);
+});
+
+it('does not resurrect suppressed delivery after reauthorization and retention expiry', async () => {
+  const { inbox, send, denied } = await setup();
+  const i = inbox('reader');
+  await send('a', 'reader');
+  const id = (await i.next())!.id;
+  denied.add('reader');
+  expect(await i.next()).toBeUndefined();
+  denied.clear();
+  const mark = await i.expireReplay();
+  expect(await i.read(id)).toBeUndefined();
+  expect(await i.reconcile(mark)).toEqual({ status: 'ok', high: mark, rows: [] });
 });

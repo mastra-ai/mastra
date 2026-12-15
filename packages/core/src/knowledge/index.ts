@@ -832,6 +832,7 @@ export class Knowledge extends MastraBase {
 }
 
 export * from '../storage/domains/knowledge';
+export { KnowledgeSignalProvider, type KnowledgeWakeTarget } from './delivery';
 export {
   knowledgeInbox,
   type KnowledgeAudience,
