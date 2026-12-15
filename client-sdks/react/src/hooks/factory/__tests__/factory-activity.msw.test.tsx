@@ -178,12 +178,18 @@ describe('useFactoryActivity', () => {
   describe('when the server is too old to count cards', () => {
     it('holds no cards, so the band stays hidden', async () => {
       serveTrail([], 200);
-      serveCards(() => HttpResponse.json({ error: 'Not found' }, { status: 404 }));
+      const counted = vi.fn<() => void>();
+      serveCards(() => {
+        counted();
+        return HttpResponse.json({ error: 'Not found' }, { status: 404 });
+      });
       const { wrapper } = setup();
 
       const { result } = renderHook(() => useFactoryActivity(FP, 'week'), { wrapper });
 
       await waitFor(() => expect(result.current.runsStatus).toBe('success'));
+      await waitFor(() => expect(counted).toHaveBeenCalled());
+      await new Promise(resolve => setTimeout(resolve, 20));
       expect(result.current.cardTimes).toEqual({ total: 0, createdAt: [], doneAt: [] });
     });
   });
