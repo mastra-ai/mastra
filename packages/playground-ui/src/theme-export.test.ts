@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { compile } from 'tailwindcss';
 import { resolveConfig } from 'vite';
 import { describe, expect, it } from 'vitest';
-import { BorderColors, Colors } from './ds/tokens/colors';
+import { BorderColors, Colors, ElementHueColors } from './ds/tokens/colors';
 import { TextRoles } from './ds/tokens/fonts';
 import { Shadows } from './ds/tokens/shadows';
 import { Sizes } from './ds/tokens/sizes';
@@ -682,7 +682,7 @@ describe('theme.css export', () => {
   });
 
   it('registers every @theme color with tailwind-merge, so cn() can resolve a conflict between two of them', () => {
-    const exported = new Set(Object.keys({ ...Colors, ...BorderColors }));
+    const exported = new Set([...Object.keys({ ...Colors, ...BorderColors }), ...ElementHueColors]);
     const themed = [...themeCss.matchAll(/--color-([\w-]+):/g)]
       .map(([, name = '']) => name)
       .filter(name => !name.endsWith('*'));

@@ -8,6 +8,17 @@ import { emitKnowledgeChanges } from './changes';
 const provenance = { author: 'user:alex' };
 
 describe('emitKnowledgeChanges', () => {
+  it('passes inherited members of the store and its sequences through unwrapped', async () => {
+    const storage = new InMemoryKnowledgeStorage({ db: new InMemoryDB() });
+    const watched = emitKnowledgeChanges(
+      storage,
+      () => {},
+      () => true,
+      () => {},
+    );
+    expect(typeof watched.toString()).toBe('string');
+    expect(typeof watched.sequences!.toString()).toBe('string');
+  });
   it('reports every change of a committed batch when one report throws', async () => {
     const storage = new InMemoryKnowledgeStorage({ db: new InMemoryDB() });
     const { scope } = await storage.materializeScope({

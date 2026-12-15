@@ -11,7 +11,7 @@ import type {
 import { channelOrigin, messageAuthor } from '../services/message-author';
 import { replyCredentialLabel } from '../services/reply-credential';
 import type { ThreadOwner } from '../services/reply-credential';
-import { suspensionResumeSchema } from '../services/transcript';
+import { suspensionResumeSchema, suspensionToAnswer } from '../services/transcript';
 import type { MessageEntry, SuspensionPrompt, SuspensionResumeData } from '../services/transcript';
 import { activityPartKey, NO_ACTIVITY } from './activity/activity-plan';
 import type { EntryActivity } from './activity/activity-plan';
@@ -169,13 +169,7 @@ export function MessageBubble({
         footer={
           <>
             {steeringStatus && (
-              <Txt
-                as="span"
-                variant="meta"
-                tone="muted"
-                className={cn(steeringFailed && 'text-destructive-foreground')}
-                aria-live="polite"
-              >
+              <Txt as="span" variant="meta" tone={steeringFailed ? 'destructive' : 'muted'} aria-live="polite">
                 {steeringStatus}
               </Txt>
             )}
@@ -244,12 +238,15 @@ export function MessageBubble({
       const resumeSchema = suspension && suspensionResumeSchema(suspension);
       // A suspension answered through a resume schema is answered by the host's suspension card, or,
       // without one, by the form under this row. The row itself only asks plain questions.
-      const answeredHere = suspension && !resumeSchema ? suspension : undefined;
+      const answeredHere = suspension && !resumeSchema ? suspensionToAnswer(suspension) : undefined;
       const formHere = suspension && resumeSchema && !slots.Suspension ? suspension : undefined;
+      // A Code Mode program parked on a nested tool with its own card keeps its row, with that card under it.
+      const parkedProgram = answeredHere !== undefined && answeredHere.toolName !== tool.toolName;
       return (
         <Arriving>
+          {parkedProgram && <ToolCard tool={tool} suspendPayload={suspension?.suspendPayload} />}
           <ToolFactory
-            toolName={tool.toolName}
+            toolName={answeredHere?.toolName ?? tool.toolName}
             toolCallId={tool.toolCallId}
             input={answeredHere?.suspendPayload ?? tool.args}
             argsText={tool.argsText}
@@ -258,7 +255,11 @@ export function MessageBubble({
             status={suspension ? 'running' : tool.status}
             isSubmitting={isSubmitting}
             onRespond={answeredHere ? response => onRespond(tool.toolCallId, response, answeredHere.id) : undefined}
-            fallback={() => <ToolCard tool={tool} />}
+            // The parked program's row is already drawn above; a nested tool without its own branch here
+            // (`request_access`) is answered by the host's suspension card.
+            fallback={() =>
+              parkedProgram ? null : <ToolCard tool={tool} suspendPayload={suspension?.suspendPayload} />
+            }
           />
           {formHere && resumeSchema && (
             <SuspensionResumeForm

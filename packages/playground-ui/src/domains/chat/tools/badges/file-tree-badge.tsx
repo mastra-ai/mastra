@@ -78,7 +78,7 @@ export const FileTreeBadge = ({
         (summary || workspace?.filesystem) && (
           <>
             {summary && (
-              <Txt as="span" variant="meta" tone="muted" className="truncate">
+              <Txt as="span" variant="meta" tone="muted" truncate>
                 {summary}
               </Txt>
             )}

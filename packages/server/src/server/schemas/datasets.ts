@@ -770,6 +770,19 @@ export const experimentResultResponseSchema = z.union([
   }),
 ]);
 
+// Returned by the submit-result route: the upserted result row plus the scores that couldn't be saved.
+// Optional because servers older than this field don't send it; clients must not read its absence as success.
+export const submitExperimentResultResponseSchema = experimentResultResponseSchema.and(
+  z.object({
+    scoreFailures: z
+      .array(z.object({ scorerId: z.string(), error: z.string() }))
+      .optional()
+      .describe(
+        'Scores that could not be saved; the result row is saved regardless. Missing from servers that predate this field, in which case whether every score was saved is unknown.',
+      ),
+  }),
+);
+
 // Returned by the run-item route: the upserted result row plus the scorer runs.
 export const runExperimentItemResponseSchema = z.object({
   result: experimentResultResponseSchema,

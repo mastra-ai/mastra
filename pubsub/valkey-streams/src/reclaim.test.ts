@@ -132,6 +132,42 @@ describe('ValkeyStreamsPubSub reclaim loop', () => {
     expect(deliveries).toBe(1);
   });
 
+  it('reports a lost delivery from extend once a sibling reclaimed it', async () => {
+    const psA = createPubSub();
+    const psB = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const group = `extend-lost-${randomUUID()}`;
+
+    let extendA: (() => Promise<boolean | void>) | undefined;
+    await psA.subscribe(topic, (_event, _ack, _nack, extend) => void (extendA = extend), { group });
+    await psA.publish(topic, makeEvent({ type: 'long' }));
+    await waitFor(() => extendA !== undefined, 5000);
+    expect(await extendA!()).toBe(true);
+
+    // A stops renewing, as a paused process would; B reclaims the idle entry.
+    let deliveriesB = 0;
+    await psB.subscribe(topic, () => void deliveriesB++, { group });
+    await waitFor(() => deliveriesB === 1, 5000);
+
+    expect(await extendA!()).toBe(false);
+  });
+
+  it('does not report a lost delivery when a renew races its own ack', async () => {
+    const ps = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const group = `extend-ack-${randomUUID()}`;
+
+    let settle: { ack: () => Promise<void>; extend: () => Promise<boolean | void> } | undefined;
+    await ps.subscribe(topic, (_event, ack, _nack, extend) => void (settle = { ack: ack!, extend: extend! }), {
+      group,
+    });
+    await ps.publish(topic, makeEvent({ type: 'long' }));
+    await waitFor(() => settle !== undefined, 5000);
+
+    const [, renewed] = await Promise.all([settle!.ack(), settle!.extend()]);
+    expect(renewed).not.toBe(false);
+  });
+
   it('leaves a stalled in-flight entry idle so a sibling can reclaim it', async () => {
     // Consumer A's handler never settles. Its own reclaim loop must not touch
     // the entry (a claim resets the idle clock, which would starve siblings),

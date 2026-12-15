@@ -52,7 +52,7 @@ export function RuleGroupView({
           <Txt as="span" variant="label" tone="ink">
             Group
           </Txt>
-          <Txt as="span" variant="label" tone="muted" className="truncate tabular-nums">
+          <Txt as="span" variant="label" tone="muted" truncate numeric>
             {ruleCount} {ruleCount === 1 ? 'condition' : 'conditions'}
           </Txt>
           {onRemove && (

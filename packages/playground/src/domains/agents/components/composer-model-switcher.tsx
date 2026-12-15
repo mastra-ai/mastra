@@ -1,4 +1,5 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
+import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { ModelNotice, ModelPicker, cleanProviderId } from '@mastra/playground-ui/domains/llm';
 import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
@@ -8,7 +9,7 @@ import { useBuilderModelPolicy } from '@/domains/agent-builder';
 import { useAgentBuilderAllowedModels } from '@/domains/agent-builder/hooks/use-agent-builder-allowed-models';
 import { findProviderById } from '@/domains/llm';
 import { useModelPickerProviders } from '@/domains/llm/hooks/use-model-picker-providers';
-import { providerNotice, useOnMastraPlatform } from '@/domains/llm/model-setup';
+import { providerNotice } from '@/domains/llm/model-setup';
 
 export const ComposerModelSwitcher = () => {
   const selection = usePlaygroundModelOptional();
@@ -18,11 +19,12 @@ export const ComposerModelSwitcher = () => {
   if (!selection) return null;
   // Reserve the picker footprint so the action row doesn't collapse then pop in.
   if (providersLoading) {
-    // Lighter than the default `bg-muted`: the composer surface is already light, so the
-    // skeleton would otherwise read as a dark pill instead of a placeholder.
+    // The composer is itself `muted`, so the skeleton takes the subtle fill.
     return (
       <Skeleton
-        className="h-control-sm w-32 rounded-full bg-fill-subtle before:via-fill"
+        shape="pill"
+        tone="subtle"
+        className="h-control-sm w-32"
         data-testid="composer-model-switcher-skeleton"
       />
     );
@@ -50,7 +52,6 @@ export const ComposerModelSwitcher = () => {
       onValueChange={({ provider, model }) => setModel(provider, model)}
       defaultModel={agentModel && { provider: resolveProviderId(agentModel.provider), model: agentModel.model }}
       reset={resetModel && { label: "Reset to the agent's model", onClick: resetModel }}
-      openOnSelectedProvider
       triggerClassName="max-w-48"
     />
   );
@@ -60,7 +61,6 @@ export const ComposerModelWarning = () => {
   const selection = usePlaygroundModelOptional();
   const { data: dataProviders, isLoading: providersLoading } = useLLMProviders();
   const policy = useBuilderModelPolicy();
-  const { onPlatform } = useOnMastraPlatform();
   const {
     models: allowedModels,
     isLoading: allowedModelsLoading,
@@ -83,7 +83,7 @@ export const ComposerModelWarning = () => {
     !allowedModelsError &&
     !allowedModels.some(m => cleanProviderId(m.provider) === currentModelProvider && m.model === selectedModel);
 
-  const notice = currentProvider ? providerNotice(currentProvider, providers, onPlatform) : undefined;
+  const notice = currentProvider ? providerNotice(currentProvider, providers) : undefined;
 
   if (!modelWarning && !stale && !notice) return null;
 
@@ -97,9 +97,9 @@ export const ComposerModelWarning = () => {
         <ModelNotice data-testid="composer-model-stale-warning" role="alert">
           {modelWarning || (
             <>
-              <code>
+              <InlineCode>
                 {provider}/{selectedModel}
-              </code>{' '}
+              </InlineCode>{' '}
               is no longer allowed by admin policy. Pick a different model.
             </>
           )}

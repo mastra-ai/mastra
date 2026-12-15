@@ -91,11 +91,6 @@ describe('newItemRules', () => {
       [allIssues, issueKindOnPrs, prs],
       { count: 3, catchesAll: true },
     ],
-    [
-      'a rule joining a pull request to its issue’s card files nothing new',
-      [allIssues, { ...prs, target: { ...prs.target, joinClosedIssue: true } }],
-      { count: 1, catchesAll: false },
-    ],
     ['card moves and rules that are off are not for new items', [closed, off], { count: 0, catchesAll: false }],
     [
       'a 0.28 rule on pull request opened only moves cards, so it files no pull request',

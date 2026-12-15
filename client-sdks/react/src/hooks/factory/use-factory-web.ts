@@ -20,6 +20,7 @@ import type {
 } from '@mastra/client-js';
 import type { QueryClient, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
 import { queryOptions, skipToken, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
 
 import { useFactoryWeb } from './context';
 import { factoryWebKeys } from './web-keys';
@@ -57,6 +58,29 @@ export function useDefaultModelQuery({ enabled = true }: { enabled?: boolean } =
   return useQuery({ ...defaultModelQueryOptions(useFactoryWeb()), enabled });
 }
 
+/** The person's model defaults as a shared session reads them: what has loaded so far, and a read that waits for it. */
+export interface PersonalModelDefaults {
+  data: PersonalModelDefaultsResponse | undefined;
+  error: Error | undefined;
+  /** Resolves with the defaults, reading them if they haven't loaded or the last read failed; rejects when they can't be read. */
+  load: () => Promise<PersonalModelDefaultsResponse>;
+}
+
+/** Reads the person's model defaults for a host to hand to a shared session. */
+export function usePersonalModelDefaults(): PersonalModelDefaults {
+  const web = useFactoryWeb();
+  const queryClient = useQueryClient();
+  const { data, error } = useDefaultModelQuery();
+  const load = useCallback(() => {
+    const options = defaultModelQueryOptions(web);
+    // A failed read keeps the defaults it read before; read again rather than hand back stale ones.
+    return queryClient.getQueryState(options.queryKey)?.status === 'error'
+      ? queryClient.fetchQuery(options)
+      : queryClient.ensureQueryData(options);
+  }, [queryClient, web]);
+  return { data, error: error ?? undefined, load };
+}
+
 export function useSetDefaultModel() {
   const web = useFactoryWeb();
   const queryClient = useQueryClient();
@@ -86,6 +110,11 @@ export type AvailableModelOption = ModelCatalogEntry;
 
 export interface AvailableModelsTarget extends AvailableModelsFilter {
   enabled?: boolean;
+  /**
+   * The session a draft just became: until its own catalog arrives, it keeps the settings catalog the draft showed.
+   * No other session's catalog ever stands in.
+   */
+  startedFromDraft?: boolean;
 }
 
 export interface SessionModelCatalogTarget
@@ -157,10 +186,19 @@ export function useAvailableModelsQuery(target?: AvailableModelsTarget) {
   const queryKey = session
     ? sessionModelCatalogQueryOptions(web, session).queryKey
     : availableModelsQueryOptions(web, target).queryKey;
-  return useQuery<SettingsModelCatalog | SessionModelCatalog, Error, AvailableModelOption[]>({
+  return useQuery<
+    SettingsModelCatalog | SessionModelCatalog,
+    Error,
+    AvailableModelOption[],
+    ReturnType<typeof factoryWebKeys.availableModels>
+  >({
     queryKey,
     queryFn: ({ signal }) => (session ? sessionModels(web, session, signal) : settingsModels(web, target, signal)),
     enabled: target?.enabled !== false,
+    // A draft that gains its session moves from the settings catalog to the session's, which a host can take
+    // seconds to answer; its picker keeps the draft's models until then. Another session's models never stand in.
+    placeholderData: (previous, previousQuery) =>
+      session && target?.startedFromDraft && !previousQuery?.queryKey[1]?.sessionId ? previous : undefined,
     select: catalog => catalog.models,
   });
 }
@@ -269,6 +307,7 @@ export function useConnectMastraGateway() {
 /** A payment finished in another tab lands in the balance when the user comes back. */
 export function mastraGatewayCreditsQueryOptions(
   web: FactoryWeb,
+  factoryProjectId?: string,
 ): UseQueryOptions<
   MastraGatewayCredits,
   Error,
@@ -276,14 +315,15 @@ export function mastraGatewayCreditsQueryOptions(
   ReturnType<typeof factoryWebKeys.mastraGatewayCredits>
 > {
   return queryOptions({
-    queryKey: factoryWebKeys.mastraGatewayCredits(),
-    queryFn: () => web.providerCredits(MASTRA_GATEWAY_CATALOG_PROVIDER),
+    queryKey: factoryWebKeys.mastraGatewayCredits(factoryProjectId),
+    queryFn: ({ signal }) => web.providerCredits(MASTRA_GATEWAY_CATALOG_PROVIDER, { signal, factoryProjectId }),
     refetchOnWindowFocus: 'always',
   });
 }
 
-export function useMastraGatewayCreditsQuery() {
-  return useQuery(mastraGatewayCreditsQueryOptions(useFactoryWeb()));
+/** A Factory's session passes its project, so the credits are those of the key its runs use. */
+export function useMastraGatewayCreditsQuery(factoryProjectId?: string) {
+  return useQuery(mastraGatewayCreditsQueryOptions(useFactoryWeb(), factoryProjectId));
 }
 
 export interface RemoveProviderKeyArgs {

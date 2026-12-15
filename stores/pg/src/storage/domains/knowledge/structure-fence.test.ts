@@ -3,7 +3,7 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { connectionString as defaultConnectionString } from '../../test-utils';
-import { KnowledgePG, pgKnowledgeTransactionClient } from '.';
+import { KnowledgePG, pgKnowledgeTransactionClient } from './index';
 
 /**
  * Structural writes and a concurrent writer that commits while they wait (r347 O3 §A‴). The

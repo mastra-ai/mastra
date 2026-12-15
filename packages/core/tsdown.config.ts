@@ -135,9 +135,11 @@ export default defineConfig({
     'src/evals/scoreTraces/index.ts',
     'src/agent/message-list/index.ts',
     'src/agent/durable/index.ts',
+    'src/memory/internal.ts',
     'src/auth/ee/index.ts',
     'src/auth/ee/fga-check.ts',
     'src/agent-builder/ee/index.ts',
+    'src/identity/ee/index.ts',
     'src/storage/domains/agents/index.ts',
     'src/storage/domains/mcp-clients/index.ts',
     'src/storage/domains/mcp-servers/index.ts',
@@ -204,6 +206,7 @@ export default defineConfig({
       {
         rollupTypes: {
           'tools/mcp-types.d.ts': ['@modelcontextprotocol/server', '@modelcontextprotocol/core'],
+          'server/openapi-types.d.ts': ['hono-openapi', '@standard-community/standard-openapi'],
         },
       },
     );

@@ -3,6 +3,8 @@ import {
   createKnowledgePagesCoreLoader,
   knowledgePageKeyProblem,
   knowledgePageWriteActivity,
+  knowledgePageWritePlacements,
+  KnowledgePageBatchPlacementError,
   knowledgePageWriteLastWriters,
   knowledgePageWriteVersions,
   compareKnowledgeSearchHits,
@@ -11,12 +13,18 @@ import {
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
   TABLE_KNOWLEDGE_PAGES_STATE,
+  compareKnowledgeItemLinkEnds,
+  knowledgeItemLinkLimit,
+  knowledgeItemLinkWindowShare,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
   AddKnowledgeNoteInput,
+  KnowledgeItemLinkEdge,
+  KnowledgeItemLinkEnd,
+  KnowledgeItemLinkWindowItem,
   CreateKnowledgePageInput,
   KnowledgeNote,
   KnowledgeNoteListOutput,
@@ -56,6 +64,17 @@ export interface PageExecutor {
 
 /** Runs `operation` in one write transaction. */
 export type PageTransaction = <T>(operation: (tx: PageExecutor) => Promise<T>) => Promise<T>;
+
+/** Whether a batch's written pages include one a sequence places; see `LibSQLKnowledgeSequences.pagesPlaced`. */
+export type PagesPlaced = (tx: PageExecutor, placements: { pageId: string; from: string | null }[]) => Promise<boolean>;
+
+/** Called after a page write that can change its sequence item: `from` is the page's parent before it. */
+export type PagePlaced = (
+  tx: PageExecutor,
+  pageId: string,
+  from: string | null,
+  options?: { reposition?: boolean; actor?: string },
+) => Promise<void>;
 
 export const KNOWLEDGE_PAGE_TABLES = {
   pages: 'mastra_knowledge_pages',
@@ -107,6 +126,30 @@ export async function upgradeKnowledgePinKinds(tx: PageExecutor): Promise<void> 
  * createdAt order, and indexes it. Also gives the feed its incarnation id. Run after
  * {@link KNOWLEDGE_PAGE_DDL} and the state row's insert, in the same transaction; idempotent.
  */
+/**
+ * Link tables from before item targets get a nullable `toItemId`: an `<page>@<item>` link written
+ * earlier names only its timeline page until its source is next written or reindexed. Then each gets
+ * the index a link window reads one item's incoming links by. Run after the DDL that creates `table`,
+ * in the same transaction; idempotent.
+ */
+export async function upgradeKnowledgeLinkItemTargets(tx: PageExecutor, table: string): Promise<void> {
+  const columns = await tx.execute(`SELECT name FROM pragma_table_info('${table}')`);
+  if (!columns.rows.some(row => String(row.name) === 'toItemId')) {
+    await tx.execute(`ALTER TABLE "${table}" ADD COLUMN toItemId TEXT`);
+  }
+  await tx.execute(
+    `CREATE INDEX IF NOT EXISTS "idx_${table}_to_item" ON "${table}" (toPageId, toItemId) WHERE toItemId IS NOT NULL`,
+  );
+}
+
+/** Page tables from before page times get a nullable `occurredAt`; older pages have none. Idempotent. */
+export async function upgradeKnowledgePageTimes(tx: PageExecutor): Promise<void> {
+  const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.pages}')`);
+  if (!columns.rows.some(row => String(row.name) === 'occurredAt')) {
+    await tx.execute(`ALTER TABLE "${T.pages}" ADD COLUMN occurredAt TEXT`);
+  }
+}
+
 export async function upgradeKnowledgeActivityFeed(tx: PageExecutor): Promise<void> {
   const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.activity}')`);
   if (!columns.rows.some(row => String(row.name) === 'seq')) {
@@ -190,7 +233,8 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL,
     deletedAt TEXT,
-    deletedBy TEXT
+    deletedBy TEXT,
+    occurredAt TEXT
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_kpages_address ON "${T.pages}" (address) WHERE isScope = 1`,
   `DROP INDEX IF EXISTS idx_kpages_key`,
@@ -251,6 +295,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     fromPageId TEXT NOT NULL,
     ref TEXT NOT NULL,
     toPageId TEXT,
+    toItemId TEXT,
     count INTEGER NOT NULL,
     PRIMARY KEY (fromPageId, ref)
   ) WITHOUT ROWID`,
@@ -291,6 +336,7 @@ function toPage(row: Row): KnowledgePage {
     updatedBy: provenance(row.updatedBy),
     createdAt: new Date(String(row.createdAt)),
     updatedAt: new Date(String(row.updatedAt)),
+    ...(row.occurredAt ? { occurredAt: new Date(String(row.occurredAt)) } : {}),
     ...(row.deletedAt ? { deletedAt: new Date(String(row.deletedAt)) } : {}),
     ...(row.deletedBy ? { deletedBy: String(row.deletedBy) } : {}),
   };
@@ -350,6 +396,10 @@ function decodeCursor(cursor: string | undefined, length: number): string[] | un
     // fall through
   }
   throw new KnowledgeInvalidCursorError(cursor);
+}
+
+export function escapeLike(value: string): string {
+  return value.replace(/[=%_]/g, match => `=${match}`);
 }
 
 let capitalsByLower: Map<string, string> | undefined;
@@ -459,7 +509,41 @@ function prefixRange(column: string, prefix: string): Fragment {
  * lookup (address equality, address range for a prefix, `(declaration, parentId)` for children),
  * unioned, so the cost follows the caller's reach rather than the number of scopes in the store.
  */
-function readableScopes(read: KnowledgeReadScope): Fragment {
+/** An item is readable when unstamped, or when `read` reads one of its live stamp scopes. */
+export function stampReadable(alias: string, read: KnowledgeReadScope): Fragment {
+  if (read === 'all') return { sql: 'TRUE', args: [] };
+  const scopes = readableScopes(read);
+  return {
+    sql: `(${alias}.stampScopeIds IS NULL OR EXISTS (SELECT 1 FROM json_each(${alias}.stampScopeIds) st JOIN "${T.pages}" sp ON sp.id = st.value AND sp.isScope = 1 AND sp.deletedAt IS NULL WHERE sp.id IN (${scopes.sql})))`,
+    args: scopes.args,
+  };
+}
+
+/**
+ * Item `alias` is unstamped, or one of its stamps is a scope readable under `read`, matched by the
+ * same scope rules as pages; and its type isn't hidden in its sequence's home scope.
+ */
+export function itemReadable(alias: string, read: KnowledgeReadScope): Fragment {
+  const stamped = stampReadable(alias, read);
+  const hidden = typeHidden(alias, read);
+  return hidden ? { sql: `${stamped.sql} AND NOT ${hidden.sql}`, args: [...stamped.args, ...hidden.args] } : stamped;
+}
+
+/**
+ * True when item `alias`'s type is hidden in the home scope of sequence `sequence` (a SQL
+ * expression, default the item's own) by the read's `hiddenItemTypes`, or null when the read hides
+ * no type. Untyped items are never hidden. Same matching as `knowledgeItemTypeHidden`: exact and
+ * case-sensitive, prefixes by leading substring. The hidden types depend only on the home scope.
+ */
+export function typeHidden(alias: string, read: KnowledgeReadScope, sequence = `${alias}.sequenceId`): Fragment | null {
+  if (read === 'all' || !read.hiddenItemTypes?.length) return null;
+  return {
+    sql: `(${alias}.type IS NOT NULL AND ${alias}.type IN (SELECT tv.value FROM "${T.pages}" hp JOIN "${T.pages}" hs ON hs.id = hp.scopeId JOIN json_each(?) h JOIN json_each(h.value, '$.types') tv WHERE hp.id = ${sequence} AND json_extract(h.value, '$.declaration') = hs.declaration AND (json_type(h.value, '$.only') IS NULL OR hs.address IN (SELECT value FROM json_each(h.value, '$.only'))) AND NOT (COALESCE(hs.address IN (SELECT value FROM json_each(h.value, '$.except.addresses')), 0) OR EXISTS (SELECT 1 FROM json_each(h.value, '$.except.prefixes') x WHERE substr(hs.address, 1, length(x.value)) = x.value) OR COALESCE(hs.parentId IN (SELECT value FROM json_each(h.value, '$.except.parentIds')), 0))))`,
+    args: [JSON.stringify(read.hiddenItemTypes)],
+  };
+}
+
+export function readableScopes(read: KnowledgeReadScope): Fragment {
   if (read === 'all') return { sql: `SELECT id FROM "${T.pages}" WHERE isScope = 1`, args: [] };
   const parts: string[] = [];
   const args: InValue[] = [];
@@ -483,7 +567,7 @@ function readableScopes(read: KnowledgeReadScope): Fragment {
   }
   if (read.children.length > 0) {
     parts.push(
-      `SELECT sp.id FROM json_each(?) j CROSS JOIN "${T.pages}" sp ON sp.isScope = 1 AND sp.declaration = json_extract(j.value, '$.declaration') AND sp.parentId IS json_extract(j.value, '$.parentId')`,
+      `SELECT sp.id FROM json_each(?) j CROSS JOIN "${T.pages}" sp ON sp.isScope = 1 AND sp.address IS NOT NULL AND sp.deletedAt IS NULL AND sp.declaration = json_extract(j.value, '$.declaration') AND sp.parentId IS json_extract(j.value, '$.parentId')`,
     );
     args.push(JSON.stringify(read.children));
   }
@@ -492,7 +576,7 @@ function readableScopes(read: KnowledgeReadScope): Fragment {
 }
 
 /** `alias.scopeId` is readable. */
-function pageReadable(alias: string, read: KnowledgeReadScope): Fragment {
+export function pageReadable(alias: string, read: KnowledgeReadScope): Fragment {
   const scopes = readableScopes(read);
   return { sql: `${alias}.scopeId IN (${scopes.sql})`, args: scopes.args };
 }
@@ -518,16 +602,41 @@ function jsonList(values: string[]): string {
 export class LibSQLKnowledgePages implements KnowledgePageStore {
   readonly #read: PageExecutor;
   readonly #transaction: PageTransaction;
+  /** Keeps sequence page items in step with a child page, in the page's write transaction. */
+  readonly #placed?: PagePlaced;
+  readonly #pagesPlaced?: PagesPlaced;
+  /** The sequence item tables, when sequences are on: item body links count as body links from their sequence page. */
+  readonly #itemLinks?: { links: string; items: string; sequences: string };
 
-  constructor(config: { read: PageExecutor; transaction: PageTransaction }) {
+  constructor(config: {
+    read: PageExecutor;
+    transaction: PageTransaction;
+    placed?: PagePlaced;
+    pagesPlaced?: PagesPlaced;
+    itemLinks?: { links: string; items: string; sequences: string };
+  }) {
     this.#read = config.read;
     this.#transaction = config.transaction;
+    this.#placed = config.placed;
+    this.#pagesPlaced = config.pagesPlaced;
+    this.#itemLinks = config.itemLinks;
   }
 
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity, links). */
-  async clearAll(): Promise<void> {
+  /** `alsoClear` empties in the same transaction, so either every table clears or none does. */
+  async clearAll(alsoClear: string[] = []): Promise<void> {
     await this.#transaction(async tx => {
-      for (const table of [T.links, T.activity, T.pinAudiences, T.pins, T.mentions, T.stamps, T.notes, T.pages]) {
+      for (const table of [
+        ...alsoClear,
+        T.links,
+        T.activity,
+        T.pinAudiences,
+        T.pins,
+        T.mentions,
+        T.stamps,
+        T.notes,
+        T.pages,
+      ]) {
         await tx.execute({ sql: `DELETE FROM ${table}`, args: [] });
       }
       // seq starts again at 1, so positions held from before must be refused, not resumed.
@@ -554,6 +663,21 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   async #query(executor: PageExecutor, sql: string, args: InValue[] = []): Promise<Row[]> {
     const result = await executor.execute({ sql, args });
     return result.rows as unknown as Row[];
+  }
+
+  /** Set once the pages table is known to have `occurredAt`; columns are never dropped. */
+  #pageTimes = false;
+
+  /**
+   * Whether the pages table has `occurredAt`. A database provisioned before page times and opened
+   * with initialization disabled has none: its pages are written without a time.
+   */
+  async #hasPageTimes(executor: PageExecutor): Promise<boolean> {
+    if (!this.#pageTimes) {
+      const columns = await this.#query(executor, `SELECT name FROM pragma_table_info('${T.pages}')`);
+      this.#pageTimes = columns.some(row => String(row.name) === 'occurredAt');
+    }
+    return this.#pageTimes;
   }
 
   async #pageRow(executor: PageExecutor, id: string): Promise<Row | undefined> {
@@ -669,6 +793,13 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       if (!created && input.parentId !== undefined && (str(row.parentId) ?? null) !== input.parentId) {
         parentConflict = { existingParentId: str(row.parentId) ?? null, requestedParentId: input.parentId };
       }
+      if (input.expectedParentId !== undefined && input.expectedParentId !== (str(row.parentId) ?? null)) {
+        return {
+          scope: toPage(row),
+          created,
+          parentConflict: { existingParentId: str(row.parentId) ?? null, requestedParentId: input.expectedParentId },
+        };
+      }
       for (const child of input.children ?? []) await ensureScope(child, scopeId);
       const ensureTemplates = async (
         templates: NonNullable<MaterializeKnowledgeScopeInput['pages']>,
@@ -710,7 +841,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   async listScopeDeclarations(): Promise<KnowledgeScopeDeclarationCount[]> {
     const rows = await this.#query(
       this.#read,
-      `SELECT declaration, COUNT(*) AS scopes FROM "${T.pages}" WHERE isScope = 1 AND declaration IS NOT NULL GROUP BY declaration ORDER BY declaration`,
+      `SELECT declaration, COUNT(*) AS scopes FROM "${T.pages}" WHERE isScope = 1 AND deletedAt IS NULL AND declaration IS NOT NULL GROUP BY declaration ORDER BY declaration`,
     );
     return rows.map(row => ({ declaration: String(row.declaration), scopes: Number(row.scopes) }));
   }
@@ -724,7 +855,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       const within = prefixRange('declaration', `${input.from}/`);
       const rows = await this.#query(
         tx,
-        `SELECT id, address, declaration FROM "${T.pages}" WHERE isScope = 1 AND (declaration = ? OR ${within.sql})`,
+        `SELECT id, address, declaration FROM "${T.pages}" WHERE isScope = 1 AND deletedAt IS NULL AND (declaration = ? OR ${within.sql})`,
         [input.from, ...within.args],
       );
       // Collations may pad or fold; keep only exact, case-sensitive matches.
@@ -774,7 +905,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     args.push(limit + 1);
     const rows = await this.#query(
       this.#read,
-      `SELECT * FROM "${T.pages}" WHERE isScope = 1 AND parentId IS ?${filter}${after} ORDER BY position, id LIMIT ?`,
+      `SELECT * FROM "${T.pages}" WHERE isScope = 1 AND deletedAt IS NULL AND parentId IS ?${filter}${after} ORDER BY position, id LIMIT ?`,
       args,
     );
     return this.#pageOutput(rows, limit, row => [String(row.position), String(row.id)]);
@@ -1123,8 +1254,9 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       input.position ?? core.knowledgePositionBetween(await this.#lastPosition(tx, String(parent.id), false));
     const now = new Date().toISOString();
     const who = JSON.stringify(input.provenance);
+    const times = await this.#hasPageTimes(tx);
     await tx.execute({
-      sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+      sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt${times ? ', occurredAt' : ''}) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?${times ? ', ?' : ''})`,
       args: [
         id,
         scopeId,
@@ -1141,8 +1273,10 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         who,
         now,
         now,
+        ...(times ? [input.occurredAt ? input.occurredAt.toISOString() : null] : []),
       ],
     });
+    await this.#placed?.(tx, id, null, { reposition: input.position === undefined });
     await this.#logActivity(tx, 'page-created', { scopeId, pageId: id, provenance: input.provenance }, now);
     return toPage((await this.#pageRow(tx, id))!);
   }
@@ -1162,18 +1296,24 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       const name = input.name ?? String(row.name);
       const description = input.description === undefined ? (row.description ?? null) : input.description || null;
       const body = input.body === undefined ? (row.body ?? null) : input.body;
+      const times = await this.#hasPageTimes(tx);
+      const occurredAt =
+        input.occurredAt === undefined ? (row.occurredAt ?? null) : (input.occurredAt?.toISOString() ?? null);
       await tx.execute({
-        sql: `UPDATE "${T.pages}" SET name = ?, canonicalName = ?, description = ?, body = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
+        sql: `UPDATE "${T.pages}" SET name = ?, canonicalName = ?, description = ?, body = ?, ${times ? 'occurredAt = ?, ' : ''}version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
         args: [
           name,
           core.canonicalKnowledgeName(name),
           description as InValue,
           body as InValue,
+          ...(times ? [occurredAt as InValue] : []),
           JSON.stringify(input.provenance),
           now,
           input.id,
         ],
       });
+      if (input.name !== undefined || input.occurredAt !== undefined)
+        await this.#placed?.(tx, input.id, String(row.parentId));
       await this.#logActivity(
         tx,
         'page-updated',
@@ -1258,6 +1398,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         sql: `UPDATE "${T.pages}" SET version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
         args: [JSON.stringify(input.provenance), now, input.id],
       });
+      await this.#placed?.(tx, input.id, String(row.parentId), { reposition: input.position === undefined });
       await this.#logActivity(tx, 'page-moved', { scopeId, pageId: input.id, provenance: input.provenance }, now);
       return toPage((await this.#pageRow(tx, input.id))!);
     });
@@ -1301,15 +1442,22 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           input.sourceId,
         ],
       });
-      const children = await this.#query(tx, `SELECT * FROM "${T.pages}" WHERE parentId = ? AND isScope = 0`, [
-        input.sourceId,
-      ]);
+      const children = await this.#query(
+        tx,
+        `SELECT * FROM "${T.pages}" WHERE parentId = ? AND isScope = 0 ORDER BY position, id`,
+        [input.sourceId],
+      );
       for (const child of children) {
         await this.#rehome(tx, child, target, {
           position: String(child.position),
           countLimitId: input.sourceId,
         });
+        await this.#placed?.(tx, String(child.id), input.sourceId, {
+          reposition: true,
+          actor: input.provenance.author,
+        });
       }
+      await this.#placed?.(tx, input.sourceId, source.parentId === null ? null : String(source.parentId));
       await tx.execute({
         sql: `UPDATE "${T.notes}" SET pageId = ? WHERE pageId = ?`,
         args: [input.targetId, input.sourceId],
@@ -1352,11 +1500,21 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     });
   }
 
+  async lockScopeDeletion(_input: { address: string; scopeId: string }): Promise<void> {}
+
+  async retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return this.#deletePage(input, true);
+  }
+
   async deletePage(input: { id: string; expectedVersion: number; deletedBy: string }): Promise<KnowledgePage> {
+    return this.#deletePage(input, false);
+  }
+
+  async #deletePage(input: Parameters<KnowledgePageStore['deletePage']>[0], retire: boolean): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id);
-      if (Number(row.isScope) === 1) throw new Error(`Cannot delete ${input.id}: it is a scope page`);
+      if ((Number(row.isScope) === 1) !== retire) throw new Error(`Cannot delete ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const children = await this.#query(
         tx,
@@ -1369,6 +1527,9 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         sql: `UPDATE "${T.pages}" SET deletedAt = ?, deletedBy = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
         args: [now, input.deletedBy, JSON.stringify({ author: input.deletedBy }), now, input.id],
       });
+      if (retire)
+        await tx.execute({ sql: `UPDATE "${T.pages}" SET address = NULL, body = NULL WHERE id = ?`, args: [input.id] });
+      await this.#placed?.(tx, input.id, String(row.parentId));
       await tx.execute({
         sql: `DELETE FROM "${T.pinAudiences}" WHERE pinId IN (SELECT id FROM "${T.pins}" WHERE pageId = ?)`,
         args: [input.id],
@@ -1487,7 +1648,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const readable = readableScopes(input.read);
     const rows = await this.#query(
       this.#read,
-      `SELECT parentId, COUNT(*) AS total FROM "${T.pages}" WHERE parentId IN (SELECT value FROM json_each(?)) AND isScope = 1 AND id IN (${readable.sql}) GROUP BY parentId`,
+      `SELECT parentId, COUNT(*) AS total FROM "${T.pages}" WHERE parentId IN (SELECT value FROM json_each(?)) AND isScope = 1 AND deletedAt IS NULL AND id IN (${readable.sql}) GROUP BY parentId`,
       [jsonList(ids), ...readable.args],
     );
     for (const row of rows) counts[String(row.parentId)] = Number(row.total);
@@ -1555,6 +1716,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       writes.filter((write): write is Extract<KnowledgePageWrite, { op: K }> => write.op === op);
 
     await this.#transaction(async tx => {
+      const times = await this.#hasPageTimes(tx);
+      const formerParents = new Map<string, string | null>();
       const deletes = of('delete');
       if (deletes.length) {
         const rows = await this.#query(
@@ -1625,16 +1788,17 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
             description: w.description || null,
             body: w.body ?? null,
             by: json(w.provenance),
+            occurred: w.occurredAt ? w.occurredAt.toISOString() : null,
           };
         });
         pending.length = 0;
         await conflictOnKey(rows[0]!.id, () =>
           tx.execute({
-            sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt)
+            sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt${times ? ', occurredAt' : ''})
                   SELECT json_extract(value, '$.id'), json_extract(value, '$.scope'), 0, json_extract(value, '$.key'), json_extract(value, '$.parent'),
                     json_extract(value, '$.position'), json_extract(value, '$.path'), json_extract(value, '$.depth'), json_extract(value, '$.name'),
                     json_extract(value, '$.canonical'), json_extract(value, '$.description'), json_extract(value, '$.body'), 1,
-                    json_extract(value, '$.by'), json_extract(value, '$.by'), ?, ? FROM json_each(?) ORDER BY key`,
+                    json_extract(value, '$.by'), json_extract(value, '$.by'), ?, ?${times ? ", json_extract(value, '$.occurred')" : ''} FROM json_each(?) ORDER BY key`,
             args: [now, now, json(rows)],
           }),
         );
@@ -1648,13 +1812,16 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         await flushCreates();
         // A move rewrites paths, so paths of pages created so far are read again when needed.
         created.clear();
-        const rows = await this.#query(tx, `SELECT id, path, depth FROM "${T.pages}" WHERE id IN (?, ?)`, [
+        const rows = await this.#query(tx, `SELECT id, path, depth, parentId FROM "${T.pages}" WHERE id IN (?, ?)`, [
           write.id,
           write.parentId,
         ]);
         const root = rows.find(row => String(row.id) === write.id);
         const parent = rows.find(row => String(row.id) === write.parentId);
         if (!root || !parent) throw new KnowledgeConflictError(write.id);
+        if (!formerParents.has(write.id)) {
+          formerParents.set(write.id, root.parentId == null ? null : String(root.parentId));
+        }
         const moved = await conflictOnKey(write.id, () =>
           this.#query(
             tx,
@@ -1703,6 +1870,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
              canonicalName = CASE WHEN json_type(v.value, '$.name') IS NULL THEN p.canonicalName ELSE json_extract(v.value, '$.canonical') END,
              description = CASE WHEN json_type(v.value, '$.description') IS NULL THEN p.description ELSE NULLIF(json_extract(v.value, '$.description'), '') END,
              body = CASE WHEN json_type(v.value, '$.body') IS NULL THEN p.body ELSE json_extract(v.value, '$.body') END,
+             ${times ? "occurredAt = CASE WHEN json_type(v.value, '$.occurred') IS NULL THEN p.occurredAt ELSE json_extract(v.value, '$.occurred') END," : ''}
              version = p.version + 1, updatedBy = json_extract(v.value, '$.by'), updatedAt = ?1
            FROM json_each(?2) AS v
            WHERE p.id = json_extract(v.value, '$.id') AND p.version = json_extract(v.value, '$.ver') AND p.deletedAt IS NULL
@@ -1718,6 +1886,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
                 description: w.description,
                 body: w.body,
                 by: json(w.provenance),
+                occurred: w.occurredAt === undefined ? undefined : (w.occurredAt?.toISOString() ?? null),
               })),
             ),
           ],
@@ -1779,16 +1948,26 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           args: [json([...links.keys()])],
         });
         const rows = [...links].flatMap(([from, list]) =>
-          list.map(({ ref, toPageId, count }) => ({ from, ref, toPageId, count })),
+          list.map(({ ref, toPageId, toItemId, count }) => ({
+            from,
+            ref,
+            toPageId,
+            toItemId: toItemId ?? null,
+            count,
+          })),
         );
         if (rows.length) {
           await tx.execute({
-            sql: `INSERT INTO "${T.links}" (fromPageId, ref, toPageId, count) SELECT json_extract(value, '$.from'), json_extract(value, '$.ref'), json_extract(value, '$.toPageId'), json_extract(value, '$.count') FROM json_each(?)`,
+            sql: `INSERT INTO "${T.links}" (fromPageId, ref, toPageId, toItemId, count) SELECT json_extract(value, '$.from'), json_extract(value, '$.ref'), json_extract(value, '$.toPageId'), json_extract(value, '$.toItemId'), json_extract(value, '$.count') FROM json_each(?)`,
             args: [json(rows)],
           });
         }
       }
 
+      // A batch doesn't place page items yet: one that would change a sequence's items is rolled back,
+      // for its caller to write page by page.
+      if (this.#pagesPlaced && (await this.#pagesPlaced(tx, knowledgePageWritePlacements(writes, formerParents))))
+        throw new KnowledgePageBatchPlacementError();
       const events = writes.flatMap(write => {
         const event = knowledgePageWriteActivity(write);
         return event ? [event] : [];
@@ -1825,8 +2004,18 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       await tx.execute({ sql: `DELETE FROM "${T.links}" WHERE fromPageId = ?`, args: [input.pageId] });
       if (input.links.length === 0) return;
       await tx.execute({
-        sql: `INSERT INTO "${T.links}" (fromPageId, ref, toPageId, count) SELECT ?, json_extract(value, '$.ref'), json_extract(value, '$.toPageId'), json_extract(value, '$.count') FROM json_each(?)`,
-        args: [input.pageId, JSON.stringify(input.links.map(({ ref, toPageId, count }) => ({ ref, toPageId, count })))],
+        sql: `INSERT INTO "${T.links}" (fromPageId, ref, toPageId, toItemId, count) SELECT ?, json_extract(value, '$.ref'), json_extract(value, '$.toPageId'), json_extract(value, '$.toItemId'), json_extract(value, '$.count') FROM json_each(?)`,
+        args: [
+          input.pageId,
+          JSON.stringify(
+            input.links.map(({ ref, toPageId, toItemId, count }) => ({
+              ref,
+              toPageId,
+              toItemId: toItemId ?? null,
+              count,
+            })),
+          ),
+        ],
       });
     });
   }
@@ -1853,6 +2042,17 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       [jsonList(input.toPageIds), jsonList(input.refs)],
     );
     return rows.map(row => String(row.fromPageId));
+  }
+
+  async #hasItemLinkTables(): Promise<boolean> {
+    if (!this.#itemLinks) return false;
+    const rows = await this.#query(this.#read, 'SELECT name FROM sqlite_master WHERE type = ? AND name IN (?, ?, ?)', [
+      'table',
+      this.#itemLinks.links,
+      this.#itemLinks.items,
+      this.#itemLinks.sequences,
+    ]);
+    return rows.length === 3;
   }
 
   /**
@@ -1883,11 +2083,32 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const sources: string[] = [];
     const args: InValue[] = [];
     if (wanted.has('body')) {
+      const itemTables = this.#itemLinks && (await this.#hasItemLinkTables()) ? this.#itemLinks : undefined;
+      // A link to an item counts only while that item is live and readable; it never falls back to its page.
+      const targetLive = (alias: string): Fragment => {
+        if (!itemTables) return { sql: `${alias}.toItemId IS NULL`, args: [] };
+        const stamped = itemReadable('ti', read);
+        return {
+          sql: `(${alias}.toItemId IS NULL OR EXISTS (SELECT 1 FROM "${itemTables.items}" ti WHERE ti.sequenceId = ${alias}.toPageId AND ti.id = ${alias}.toItemId AND ti.deletedAt IS NULL AND ${stamped.sql}))`,
+          args: stamped.args,
+        };
+      };
       const near = touches('l.fromPageId', 'l.toPageId');
+      const live = targetLive('l');
       sources.push(
-        `SELECT l.fromPageId AS fromPageId, l.toPageId AS toPageId, 'body' AS kind, l.count AS count FROM "${T.links}" l WHERE l.toPageId IS NOT NULL AND ${near.sql}`,
+        `SELECT l.fromPageId AS fromPageId, l.toPageId AS toPageId, 'body' AS kind, l.count AS count FROM "${T.links}" l WHERE l.toPageId IS NOT NULL AND ${near.sql} AND ${live.sql}`,
       );
-      args.push(...near.args);
+      args.push(...near.args, ...live.args);
+      if (itemTables) {
+        // One link per live item and target page, whatever its ref count.
+        const itemNear = touches('il.sequenceId', 'il.toPageId');
+        const itemLive = targetLive('il');
+        const stamped = itemReadable('i', read);
+        sources.push(
+          `SELECT il.sequenceId AS fromPageId, il.toPageId AS toPageId, 'body' AS kind, 1 AS count FROM (SELECT DISTINCT il.sequenceId, il.itemId, il.toPageId FROM "${itemTables.links}" il WHERE il.toPageId IS NOT NULL AND ${itemNear.sql} AND ${itemLive.sql}) il JOIN "${itemTables.items}" i ON i.sequenceId = il.sequenceId AND i.id = il.itemId AND i.deletedAt IS NULL WHERE ${stamped.sql}`,
+        );
+        args.push(...itemNear.args, ...itemLive.args, ...stamped.args);
+      }
     }
     if (wanted.has('note')) {
       const near = touches('n.pageId', 'm.pageId');
@@ -1943,6 +2164,164 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       kind: row.kind === 'note' ? 'note' : 'body',
       count: Number(row.count),
     }));
+  }
+
+  async listItemLinkWindow(
+    input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    const { itemIds, share } = knowledgeItemLinkWindowShare(input);
+    if (!this.#itemLinks || !(await this.#hasItemLinkTables())) return [];
+    const { links, items, sequences } = this.#itemLinks;
+    const read = input.read;
+    const livePage = (alias: string, id: string) => {
+      const readable = pageReadable(alias, read);
+      return {
+        sql: `EXISTS (SELECT 1 FROM "${T.pages}" ${alias} WHERE ${alias}.id = ${id} AND ${alias}.deletedAt IS NULL AND ${readable.sql})`,
+        args: readable.args,
+      };
+    };
+    const liveItem = (alias: string, pageCol: string, itemCol: string) => {
+      const readable = itemReadable(alias, read);
+      return {
+        sql: `EXISTS (SELECT 1 FROM "${items}" ${alias} JOIN "${sequences}" ${alias}q ON ${alias}q.pageId = ${alias}.sequenceId WHERE ${alias}.sequenceId = ${pageCol} AND ${alias}.id = ${itemCol} AND ${alias}.deletedAt IS NULL AND ${readable.sql})`,
+        args: readable.args,
+      };
+    };
+    // The other end sorts by page, then item with the page itself first; a cursor continues after it.
+    const past = (pageCol: string, itemCol: string, after: KnowledgeItemLinkEnd | undefined) =>
+      after
+        ? {
+            sql: `(${pageCol} > ? OR (${pageCol} = ? AND ${itemCol} IS NOT NULL AND (? IS NULL OR ${itemCol} > ?)))`,
+            args: [after.pageId, after.pageId, after.itemId, after.itemId],
+          }
+        : { sql: 'TRUE', args: [] };
+    const timeline = livePage('tp', '?');
+    const wanted = liveItem('ti', '?', '?');
+    const result: KnowledgeItemLinkWindowItem[] = [];
+    for (const itemId of itemIds) {
+      const [visible] = await this.#query(this.#read, `SELECT ${timeline.sql} AND ${wanted.sql} AS ok`, [
+        input.pageId,
+        ...timeline.args,
+        input.pageId,
+        itemId,
+        ...wanted.args,
+      ]);
+      if (!visible?.ok) continue;
+      // The edge reads run as their own statements: each rechecks the item, so an edit that hides it
+      // between reads returns none of its links.
+      const still = {
+        sql: `${timeline.sql} AND ${wanted.sql}`,
+        args: [input.pageId, ...timeline.args, input.pageId, itemId, ...wanted.args],
+      };
+      const source = liveItem('si', 'il.sequenceId', 'il.itemId');
+      const fromPage = livePage('fp', 's.pageId');
+      const sinceIn = past('s.pageId', 's.itemId', input.after?.[itemId]?.in);
+      const incoming = await this.#query(
+        this.#read,
+        `SELECT s.pageId AS pageId, s.itemId AS itemId, SUM(s.count) AS count FROM (
+            SELECT l.fromPageId AS pageId, NULL AS itemId, l.count AS count
+              FROM "${T.links}" l WHERE l.toPageId = ? AND l.toItemId = ?
+            UNION ALL
+            SELECT il.sequenceId, il.itemId, il.count
+              FROM "${links}" il WHERE il.toPageId = ? AND il.toItemId = ? AND ${source.sql}
+          ) s
+          WHERE ${sinceIn.sql} AND ${fromPage.sql} AND ${still.sql}
+          GROUP BY s.pageId, s.itemId
+          ORDER BY s.pageId, s.itemId IS NOT NULL, s.itemId
+          LIMIT ?`,
+        [
+          input.pageId,
+          itemId,
+          input.pageId,
+          itemId,
+          ...source.args,
+          ...sinceIn.args,
+          ...fromPage.args,
+          ...still.args,
+          share + 1,
+        ],
+      );
+      const toPage = livePage('op', 'il.toPageId');
+      const toItem = liveItem('oi', 'il.toPageId', 'il.toItemId');
+      const sinceOut = past('il.toPageId', 'il.toItemId', input.after?.[itemId]?.out);
+      const outgoing = await this.#query(
+        this.#read,
+        `SELECT il.toPageId AS pageId, il.toItemId AS itemId, SUM(il.count) AS count
+          FROM "${links}" il
+          WHERE il.sequenceId = ? AND il.itemId = ? AND il.toPageId IS NOT NULL
+            AND ${sinceOut.sql} AND ${toPage.sql} AND (il.toItemId IS NULL OR ${toItem.sql})
+            AND ${still.sql}
+          GROUP BY il.toPageId, il.toItemId
+          ORDER BY il.toPageId, il.toItemId IS NOT NULL, il.toItemId
+          LIMIT ?`,
+        [input.pageId, itemId, ...sinceOut.args, ...toPage.args, ...toItem.args, ...still.args, share + 1],
+      );
+      const self = { pageId: input.pageId, itemId };
+      const end = (row: Record<string, unknown>) => ({
+        pageId: String(row.pageId),
+        itemId: row.itemId === null ? null : String(row.itemId),
+      });
+      const pageOf = (edges: KnowledgeItemLinkEdge[], side: 'from' | 'to') => {
+        edges.sort((a, b) => compareKnowledgeItemLinkEnds(a[side], b[side]));
+        return { edges: edges.slice(0, share), more: edges.length > share };
+      };
+      result.push({
+        itemId,
+        in: pageOf(
+          incoming.map(row => ({ from: end(row), to: { ...self }, count: Number(row.count) })),
+          'from',
+        ),
+        out: pageOf(
+          outgoing.map(row => ({ from: { ...self }, to: end(row), count: Number(row.count) })),
+          'to',
+        ),
+      });
+    }
+    return result;
+  }
+
+  async listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    const limit = knowledgeItemLinkLimit(input.limit);
+    if (!this.#itemLinks || !(await this.#hasItemLinkTables())) return { edges: [], more: false };
+    const { links, items, sequences } = this.#itemLinks;
+    const livePage = (alias: string, id: string) => {
+      const readable = pageReadable(alias, input.read);
+      return {
+        sql: `EXISTS (SELECT 1 FROM "${T.pages}" ${alias} WHERE ${alias}.id = ${id} AND ${alias}.deletedAt IS NULL AND ${readable.sql})`,
+        args: readable.args,
+      };
+    };
+    const target = livePage('tp', '?');
+    const timeline = livePage('fp', 'il.sequenceId');
+    const item = itemReadable('si', input.read);
+    // Items sort after their page's own end, so a page end continues at that page's first item.
+    const past = !input.after
+      ? { sql: 'TRUE', args: [] as InValue[] }
+      : input.after.itemId === null
+        ? { sql: 'il.sequenceId >= ?', args: [input.after.pageId] }
+        : {
+            sql: '(il.sequenceId > ? OR (il.sequenceId = ? AND il.itemId > ?))',
+            args: [input.after.pageId, input.after.pageId, input.after.itemId],
+          };
+    const rows = await this.#query(
+      this.#read,
+      `SELECT il.sequenceId AS sequenceId, il.itemId AS itemId, SUM(il.count) AS count FROM "${links}" il
+        WHERE il.toPageId = ? AND il.toItemId IS NULL AND ${past.sql} AND ${target.sql}
+          AND EXISTS (SELECT 1 FROM "${items}" si JOIN "${sequences}" sq ON sq.pageId = si.sequenceId WHERE si.sequenceId = il.sequenceId AND si.id = il.itemId AND si.deletedAt IS NULL AND ${item.sql})
+          AND ${timeline.sql}
+        GROUP BY il.sequenceId, il.itemId
+        ORDER BY il.sequenceId, il.itemId
+        LIMIT ?`,
+      [input.pageId, ...past.args, input.pageId, ...target.args, ...item.args, ...timeline.args, limit + 1],
+    );
+    const edges = rows.slice(0, limit).map(row => ({
+      from: { pageId: String(row.sequenceId), itemId: String(row.itemId) },
+      to: { pageId: input.pageId, itemId: null },
+      count: Number(row.count),
+    }));
+    return { edges, more: rows.length > limit };
   }
 
   async countNotes(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, number>> {

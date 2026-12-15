@@ -24,14 +24,11 @@ export function ChannelThreadStart({ platform, channelName, channelUrl, authorNa
       <span aria-hidden="true" className="h-px flex-1 bg-border" />
       <span className="flex max-w-full min-w-0 items-center gap-1.5">
         {platform === 'slack' ? <SlackIcon aria-hidden="true" className="size-icon-xs shrink-0" /> : null}
-        <Txt
-          as="span"
-          variant="label"
-          tone="muted"
-          className="flex max-w-full min-w-0 flex-wrap items-center justify-center gap-x-1"
-        >
-          Started in {channelName ? <ChannelName name={channelName} url={channelUrl} /> : platformName(platform)}
-          {authorName ? <span className="min-w-0 break-words"> by {authorName}</span> : null}
+        <Txt as="span" variant="label" tone="muted" className="max-w-full min-w-0">
+          <span className="flex flex-wrap items-center justify-center gap-x-1">
+            Started in {channelName ? <ChannelName name={channelName} url={channelUrl} /> : platformName(platform)}
+            {authorName ? <span className="min-w-0 break-words"> by {authorName}</span> : null}
+          </span>
         </Txt>
       </span>
       <span aria-hidden="true" className="h-px flex-1 bg-border" />

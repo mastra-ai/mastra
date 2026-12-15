@@ -2,7 +2,6 @@ import type { IncomingMessage } from 'node:http';
 import type { MastraAuthConfig as InternalMastraAuthConfig } from '@internal/auth/types';
 import type { Handler, MiddlewareHandler, Context } from 'hono';
 import type { cors } from 'hono/cors';
-import type { DescribeRouteOptions } from 'hono-openapi';
 import type { ZodError } from 'zod/v4';
 import type { FGARouteConfig, IFGAProvider } from '../auth/ee/interfaces/fga';
 import type { MastraFGAPermissionInput } from '../auth/ee/interfaces/permissions.generated';
@@ -10,9 +9,10 @@ import type { IRBACProvider } from '../auth/ee/interfaces/rbac';
 import type { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
 import type { IMastraAuthProvider } from './auth';
+import type { DescribeRouteOptions } from './openapi-types';
 
 export type { MiddlewareHandler, Handler, Context } from 'hono';
-export type { DescribeRouteOptions } from 'hono-openapi';
+export type { DescribeRouteOptions } from './openapi-types';
 
 type RouteFGAConfig = FGARouteConfig;
 
@@ -421,15 +421,13 @@ export type ServerConfig = {
   drainTimeout?: number;
   /**
    * How Mastra shutdown drains evented workflow runs after SIGINT/SIGTERM.
-   * `'run'` keeps taking workflow events while it waits for in-flight runs to
-   * finish. `'step'` stops taking workflow events once the HTTP drain is over,
+   * `'step'` stops taking workflow events once the HTTP drain is over,
    * finishes the steps this process is executing, and leaves the next steps
-   * to another process on the same pubsub. It still waits, up to
-   * `drainTimeout`, for the runs it started to finish there, so the process
-   * doesn't exit sooner. Use `'step'` for rolling deploys where another
-   * instance is running during the shutdown. Supported on Redis Streams and
-   * Valkey Streams.
-   * @default 'run'
+   * to another process on the same pubsub. It applies on a pubsub that
+   * redelivers unacknowledged events, such as Redis Streams. `'run'` keeps
+   * taking workflow events, and so starting further steps, until
+   * `drainTimeout` ends. Other pubsubs always behave like `'run'`.
+   * @default 'step'
    */
   drain?: 'run' | 'step';
   /**

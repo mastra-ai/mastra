@@ -1,7 +1,7 @@
 import * as pg from 'pg';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
-import { PgVector } from '.';
+import { PgVector } from './index';
 
 /**
  * Regression test for #22545.

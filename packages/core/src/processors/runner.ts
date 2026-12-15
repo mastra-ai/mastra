@@ -3,6 +3,8 @@ import type { StepResult } from '@internal/ai-sdk-v5';
 import type { Agent } from '../agent';
 import type { MastraDBMessage, MessageInput } from '../agent/message-list';
 import { MessageList, messagesAreEqual } from '../agent/message-list';
+import { getProcessorCall, recordDataPart } from '../agent/message-list/processor-writes';
+import type { DataPartRecord, ProcessorCallRecord } from '../agent/message-list/processor-writes';
 import type { AgentStateSignalInput } from '../agent/signals';
 import {
   applyStateSignal,
@@ -59,6 +61,7 @@ import type {
   ErrorProcessorOrWorkflow,
   OutputResult,
   ProcessInputStepResult,
+  ProcessLLMRequestArgs,
   Processor,
   ProcessorMessageResult,
   ProcessorStreamWriter,
@@ -85,6 +88,54 @@ async function invokeOnViolation(processor: Processor, error: TripWire): Promise
   } catch {
     // onViolation errors are silently caught
   }
+}
+
+/**
+ * The message a processor returned, plus the `data-*` parts `writer.custom()` merged into it during the call
+ * (recorded by the writer) that the returned copy does not have. A copy keeps a part's type and id but not its
+ * object identity, and an edit changes its data. So per type and id: copy parts with unchanged content account
+ * for the matching parts first, and each copy part left over beyond the unmatched parts held before the call
+ * accounts for one more written part, earliest first (a copy is a snapshot, so the writes it saw came first).
+ * Parts the message held before the call follow the processor's result, so it can still remove them.
+ */
+function withDataPartsWrittenDuringCall(
+  returned: MastraDBMessage,
+  call: ProcessorCallRecord | undefined,
+  writtenByMessage: Map<string, DataPartRecord[]> | undefined,
+): MastraDBMessage {
+  const written = writtenByMessage?.get(returned.id);
+  if (!call || !written?.length || returned.role !== 'assistant') return returned;
+  // Copy parts not yet accounted for, per key and content.
+  const unclaimed = new Map<string, string[]>();
+  for (const part of returned.content.parts) {
+    if (!part.type.startsWith('data-')) continue;
+    const { key, content } = recordDataPart(part);
+    unclaimed.set(key, [...(unclaimed.get(key) ?? []), content]);
+  }
+  const claim = ({ key, content }: DataPartRecord) => {
+    const pool = unclaimed.get(key);
+    const at = pool?.indexOf(content) ?? -1;
+    if (at === -1) return false;
+    pool!.splice(at, 1);
+    return true;
+  };
+  const beforeUnmatched = new Map<string, number>();
+  for (const part of call.before.get(returned.id) ?? []) {
+    if (!claim(part)) beforeUnmatched.set(part.key, (beforeUnmatched.get(part.key) ?? 0) + 1);
+  }
+  const unmatchedWrites = written.filter(part => !claim(part));
+  const covered = new Map<string, number>();
+  const missing = unmatchedWrites
+    .filter(({ key }) => {
+      const index = (covered.get(key) ?? 0) + 1;
+      covered.set(key, index);
+      // Edited copies of written parts: copy parts left over after the edited parts held before the call.
+      return index > (unclaimed.get(key)?.length ?? 0) - (beforeUnmatched.get(key) ?? 0);
+    })
+    .map(({ part }) => part);
+  if (!missing.length) return returned;
+  const parts = [...returned.content.parts, ...missing];
+  return { ...returned, content: { ...returned.content, parts } };
 }
 
 function getProcessableResponseMessages(messageList: MessageList): MastraDBMessage[] {
@@ -994,16 +1045,21 @@ export class ProcessorRunner {
             processableMessages = getProcessableResponseMessages(processResult);
           }
         } else if (processResult) {
-          const deletedIds = idsBeforeProcessing.filter(
-            (i: string) => !processResult.some((m: MastraDBMessage) => m.id === i),
-          );
+          const returnedIds = new Set(processResult.map((m: MastraDBMessage) => m.id));
+          const deletedIds = idsBeforeProcessing.filter((i: string) => !returnedIds.has(i));
           if (deletedIds.length) {
             messageList.removeByIds(deletedIds);
           }
           processableMessages = processResult || [];
+          const call = getProcessorCall(check);
+          const written = call?.written();
           for (const message of processResult) {
             messageList.removeByIds([message.id]);
-            messageList.add(message, check.getSource(message) || 'response', { merge: false });
+            messageList.add(
+              withDataPartsWrittenDuringCall(message, call, written),
+              check.getSource(message) || 'response',
+              { merge: false },
+            );
           }
         }
 
@@ -1668,6 +1724,9 @@ export class ProcessorRunner {
 
       // Handle workflow as processor
       if (isProcessorWorkflow(processorOrWorkflow)) {
+        if (processorOrWorkflow.__processInput === false) {
+          continue;
+        }
         const currentSystemMessages = messageList.getSystemMessages();
         await this.executeWorkflowAsProcessor(
           processorOrWorkflow,
@@ -1776,7 +1835,8 @@ export class ProcessorRunner {
           // Handle regular messages
           const regularMessages = result.messages;
           if (regularMessages) {
-            const deletedIds = inputIds.filter(i => !regularMessages.some(m => m.id === i));
+            const returnedIds = new Set(regularMessages.map(m => m.id));
+            const deletedIds = inputIds.filter(i => !returnedIds.has(i));
             if (deletedIds.length) {
               messageList.removeByIds(deletedIds);
             }
@@ -1810,7 +1870,8 @@ export class ProcessorRunner {
 
           if (result) {
             // Clear and re-add since processor worked with array. clear all messages, the new result array is all messages in the list (new input but also any messages added by other processors, memory for ex)
-            const deletedIds = inputIds.filter(i => !result.some(m => m.id === i));
+            const returnedIds = new Set(result.map(m => m.id));
+            const deletedIds = inputIds.filter(i => !returnedIds.has(i));
             if (deletedIds.length) {
               messageList.removeByIds(deletedIds);
             }
@@ -2308,6 +2369,9 @@ export class ProcessorRunner {
     apiProviderId?: string;
     messageList?: MessageList;
     workspace?: AnyWorkspace;
+    tools?: ProcessLLMRequestArgs['tools'];
+    activeTools?: ProcessLLMRequestArgs['activeTools'];
+    providerOptions?: ProcessLLMRequestArgs['providerOptions'];
     stepNumber: number;
     steps: Array<StepResult<any>>;
     requestContext?: RequestContext;
@@ -2365,6 +2429,9 @@ export class ProcessorRunner {
           apiProviderId: args.apiProviderId,
           messageList: args.messageList,
           workspace: args.workspace,
+          tools: args.tools,
+          activeTools: args.activeTools,
+          providerOptions: args.providerOptions,
           stepNumber: args.stepNumber,
           steps: args.steps,
           state: processorState.customState,
@@ -2710,16 +2777,18 @@ export class ProcessorRunner {
           // Processor returned the same messageList - mutations have been applied
         } else if (result) {
           // Processor returned an array - apply changes to messageList
-          const deletedIds = idsBeforeProcessing.filter(
-            (i: string) => !result.some((m: MastraDBMessage) => m.id === i),
-          );
+          const returnedIds = new Set(result.map((m: MastraDBMessage) => m.id));
+          const deletedIds = idsBeforeProcessing.filter((i: string) => !returnedIds.has(i));
           if (deletedIds.length) {
             messageList.removeByIds(deletedIds);
           }
 
           // Re-add messages with correct sources
-          for (const message of result) {
+          const call = getProcessorCall(check);
+          const written = call?.written();
+          for (let message of result) {
             messageList.removeByIds([message.id]);
+            message = withDataPartsWrittenDuringCall(message, call, written);
             if (message.role === 'system') {
               const systemText =
                 (message.content.content as string | undefined) ??
@@ -2979,9 +3048,13 @@ export class ProcessorRunner {
   }
 
   /**
-   * Run processAPIError on all processors that implement it.
+   * Run processAPIError on the direct processors that implement it.
    * Called when an LLM API call fails with a non-retryable error.
-   * Iterates through both input and output processors.
+   * Examines the input, output, and error processor arrays in order, skips
+   * processor workflows, and invokes the hook only on direct `Processor`
+   * instances. Agents register their input and output processors as workflows,
+   * so on an `Agent` or `DurableAgent` this runs only the direct
+   * `errorProcessors`. The first processor to request a retry wins.
    *
    * @returns { retry: boolean } indicating whether to retry the LLM call
    */
@@ -3162,15 +3235,19 @@ export class ProcessorRunner {
     check: ReturnType<MessageList['makeMessageSourceChecker']>,
     defaultSource: 'input' | 'response' = 'input',
   ) {
-    const deletedIds = idsBeforeProcessing.filter(i => !messages.some(m => m.id === i));
+    const returnedIds = new Set(messages.map(m => m.id));
+    const deletedIds = idsBeforeProcessing.filter(i => !returnedIds.has(i));
     if (deletedIds.length) {
       messageList.removeByIds(deletedIds);
     }
 
     const currentById = new Map(messageList.get.all.db().map(message => [message.id, message]));
+    const call = getProcessorCall(check);
+    const written = call?.written();
 
     // Re-add messages with correct sources
-    for (const message of messages) {
+    for (const returned of messages) {
+      const message = withDataPartsWrittenDuringCall(returned, call, written);
       if (currentById.get(message.id) === message) {
         continue;
       }

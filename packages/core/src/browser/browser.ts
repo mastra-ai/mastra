@@ -1270,6 +1270,11 @@ export abstract class MastraBrowser extends MastraBase {
     'closed externally',
   ];
 
+  protected static readonly NAVIGATION_RACE_PATTERNS = [
+    'execution context was destroyed',
+    'cannot find context with specified id',
+  ];
+
   /**
    * Check if an error message indicates browser disconnection.
    * @param message - Error message to check
@@ -1341,7 +1346,16 @@ export abstract class MastraBrowser extends MastraBase {
   protected createErrorFromException(error: unknown, context: string): BrowserToolError {
     const msg = error instanceof Error ? error.message : String(error);
 
-    // Check for browser disconnection errors first
+    const lower = msg.toLowerCase();
+    // CDP can report a missing execution context as a generic protocol error.
+    if (MastraBrowser.NAVIGATION_RACE_PATTERNS.some(pattern => lower.includes(pattern))) {
+      return createError(
+        'navigation_interrupted',
+        `${context} was interrupted because the page navigated.`,
+        'Retry once the page has settled. If the operation used element refs, take a fresh snapshot first.',
+      );
+    }
+
     if (this.isDisconnectionError(msg)) {
       this.handleBrowserDisconnected();
       return createError(

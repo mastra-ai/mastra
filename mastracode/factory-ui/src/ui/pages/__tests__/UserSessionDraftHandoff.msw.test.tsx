@@ -188,7 +188,8 @@ describe('a user session draft on the real thread route', () => {
     await user.keyboard('{Enter}');
 
     expect(await screen.findByRole('button', { name: 'Send message' })).toHaveAttribute('title', 'Starting session…');
-    expect(message).toBeDisabled();
+    expect(message).toBeEnabled();
+    expect(message).toHaveAttribute('readonly');
     expect(route.createBodies).toEqual([]);
 
     releaseModelDefaults();
@@ -373,7 +374,7 @@ describe('a user session draft on the real thread route', () => {
 
     const otherDraftPath = `/factories/${FACTORY_ID}/user/new/${OTHER_DRAFT_SESSION_ID}`;
     await router.navigate(otherDraftPath);
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).not.toHaveAttribute('readonly'));
     await user.type(screen.getByRole('textbox', { name: 'Message' }), 'a second idea');
 
     releaseModelDefaults();

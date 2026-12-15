@@ -557,10 +557,11 @@ export function formatTemporalGap(diffMs: number): string | null {
   return formatTwoUnits(year, 'year', month, 'month');
 }
 
-export function formatTemporalTimestamp(date: Date): string {
+/** Formats in `timeZone`, or in the process time zone when unset or not recognized. */
+export function formatTemporalTimestamp(date: Date, timeZone?: string): string {
   // `toLocaleString` gave 'Invalid Date' here; `format` would throw.
   if (Number.isNaN(date.getTime())) return 'Invalid Date';
-  return getDateTimeFormat('temporal-timestamp', undefined, {
+  return getDateTimeFormat('temporal-timestamp', resolveTimeZone(timeZone), {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -571,6 +572,7 @@ export function formatTemporalTimestamp(date: Date): string {
   }).format(date);
 }
 
+/** @internal */
 export function getMessagePartTimestamp(msg: MastraDBMessage, position: 'first' | 'last'): number {
   const timestamps = msg.content?.parts
     ?.map(part => ('createdAt' in part ? part.createdAt : undefined))
@@ -585,6 +587,7 @@ export function getMessagePartTimestamp(msg: MastraDBMessage, position: 'first' 
   return new Date(msg.createdAt).getTime();
 }
 
+/** @internal */
 export function isTemporalGapMarker(msg: MastraDBMessage): boolean {
   return msg.id.startsWith('__temporal_');
 }

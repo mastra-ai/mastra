@@ -3,6 +3,7 @@ import type { MastraDBMessage } from '@mastra/react';
 import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { ErrorStatusRenderer, TripwireStatusRenderer, WarningStatusRenderer } from '../status-renderers';
+import { GatewayCreditsProvider } from '@/domains/llm/gateway-credits';
 
 const message = {
   id: 'm1',
@@ -20,6 +21,24 @@ describe('messageStatusRenderers', () => {
     );
     expect(getByText('Error')).not.toBeNull();
     expect(getByText('boom')).not.toBeNull();
+  });
+
+  it('names a run the Mastra Gateway refused for credits and offers to add them', () => {
+    const refused = {
+      ...message,
+      content: { ...message.content, metadata: { status: 'error', errorKind: 'gateway_credits' } },
+    };
+    const { getByText, getByRole } = render(
+      <GatewayCreditsProvider
+        credits={{ outOfCredits: true, addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1' }}
+      >
+        <ErrorStatusRenderer text="You don't have inference credits left." message={refused} />
+      </GatewayCreditsProvider>,
+    );
+    expect(getByText('Out of Mastra Gateway credits')).not.toBeNull();
+    expect(getByRole('link', { name: 'Add credits' }).getAttribute('href')).toBe(
+      'https://projects.mastra.ai/add-credits/org1',
+    );
   });
 
   it('renders the warning notice', () => {

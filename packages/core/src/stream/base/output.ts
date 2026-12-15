@@ -6,6 +6,7 @@ import type { TransformStreamDefaultController } from 'node:stream/web';
 import type { StepResult } from '@internal/ai-sdk-v5';
 import { convertMessages, coreContentToString } from '../../agent/message-list';
 import type { MessageList, MastraDBMessage } from '../../agent/message-list';
+import { addWriterDataPart } from '../../agent/message-list/processor-writes';
 import { TripWire } from '../../agent/trip-wire';
 import { MastraBase } from '../../base';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
@@ -148,7 +149,7 @@ export function persistProcessorDataChunk(
     },
     createdAt: new Date(),
   };
-  messageList.add(message, 'response');
+  addWriterDataPart(messageList, message);
 }
 
 type ToolCallStreamingMeta = {
@@ -641,6 +642,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   #finishCallbackSent = false;
   #emitter = new EventEmitter();
   #bufferedSteps: LLMStepResult<OUTPUT>[] = [];
+  /** Run-lifetime; not cleared by `#truncateRunBuffers()`. */
+  #modelStepFinished = false;
   #bufferedReasoningDetails: Record<string, LLMStepResult<OUTPUT>['reasoning'][number]> = {};
   /**
    * Per-step counterpart of `#bufferedReasoningDetails`. Reset on `step-finish`
@@ -689,6 +692,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   #bufferedFiles: LLMStepResult<OUTPUT>['files'] = [];
   /** Run-level sources, files and tool calls as of the last `step-start` that has no `step-finish` yet. */
   #runOutputAtStepStart?: { sources: number; files: number };
+  /** The response message id the latest `step-start` announced, so canceled text is saved under it. */
+  #stepMessageId: string | undefined;
   // Records keyed by provider-supplied tool call IDs have no prototype, so IDs like "__proto__"
   // or "constructor" are plain keys.
   #toolCallArgsDeltas: Record<string, LLMStepResult<OUTPUT>['text'][]> = Object.create(null);
@@ -1221,6 +1226,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               self.#closeTransportIfNeeded();
               break;
             case 'step-start':
+              self.#stepMessageId = chunk.payload.messageId ?? self.#stepMessageId;
               // A step reports the reasoning of the model request that completed it. A request
               // cancelled by a queued signal ends without step-finish, so drop what it streamed.
               self.#bufferedByStep.reasoning = [];
@@ -1542,6 +1548,12 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 providerMetadata: providerMetadata ?? chunk.payload.providerMetadata,
               };
 
+              // Record the finished step before the callback so a throwing callback
+              // can't hide that the model already acted.
+              if (stepResult.finishReason !== 'error' && stepResult.finishReason !== 'retry') {
+                self.#modelStepFinished = true;
+              }
+
               await options?.onStepFinish?.({
                 ...(self.#model.modelId && self.#model.provider && self.#model.version ? { model: self.#model } : {}),
                 ...stepResult,
@@ -1840,14 +1852,17 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   // Canceled output bypasses the normal LLM-step response assembly. Add its
                   // nonblank in-flight text to MessageList so every output processor receives
                   // the same terminal transcript shape; persistence remains processor-owned.
+                  // Save it under the id `step-start` announced, merged into that step's message
+                  // so earlier parts such as a tool invocation stay in the same message (#32036).
                   if (self.#status === 'canceled' && self.#bufferedByStep.text.trim().length > 0) {
                     self.messageList.add(
                       {
+                        ...(self.#stepMessageId ? { id: self.#stepMessageId } : {}),
                         role: 'assistant',
                         content: [{ type: 'text', text: self.#bufferedByStep.text }],
                       },
                       'response',
-                      { merge: false },
+                      { merge: Boolean(self.#stepMessageId) },
                     );
                   }
 
@@ -2982,6 +2997,13 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   _getImmediateProviderMetadata() {
     return this.#stepProviderMetadata;
   }
+  /**
+   * @internal Whether any model step finished without failing or being retried
+   * during this run. Unlike the step buffer, goal-evaluation truncation keeps it.
+   */
+  _hasFinishedModelStep(): boolean {
+    return this.#modelStepFinished;
+  }
   /** @internal  */
   _getBaseStream() {
     // The caller now owns the base stream's reader; delayed-promise getters must
@@ -3341,6 +3363,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       bufferedReasoningDetails: this.#bufferedReasoningDetails,
       bufferedByStepReasoningDetails: this.#bufferedByStepReasoningDetails,
       bufferedByStep: this.#bufferedByStep,
+      stepMessageId: this.#stepMessageId,
       bufferedText: this.#bufferedText,
       bufferedTextAtStepStart: this.#bufferedTextAtStepStart,
       bufferedTextChunks: this.#bufferedTextChunks,
@@ -3374,6 +3397,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     this.#bufferedReasoningDetails = state.bufferedReasoningDetails;
     this.#bufferedByStepReasoningDetails = state.bufferedByStepReasoningDetails ?? {};
     this.#bufferedByStep = state.bufferedByStep;
+    this.#stepMessageId = state.stepMessageId;
     this.#bufferedText = state.bufferedText;
     this.#bufferedTextAtStepStart = state.bufferedTextAtStepStart ?? state.bufferedText.length;
     this.#bufferedTextChunks = state.bufferedTextChunks;

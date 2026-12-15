@@ -132,7 +132,15 @@ describe('runDurableFinishSideEffects', () => {
       memory: { createThread: vi.fn() },
     } as unknown as RunRegistryEntry);
     const initData = {
-      ...makeInitData({ threadId: 'thread-1', resourceId: 'resource-1', threadExists: false }, { actor: true }),
+      ...makeInitData(
+        {
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+          threadExists: false,
+          scopeGrant: { version: 1, scopes: ['org:a'] },
+        },
+        { actor: true },
+      ),
       requestContextEntries: JSON.parse(JSON.stringify({ [MASTRA_SCOPES_KEY]: ['org:a'] })),
     } as DurableAgenticWorkflowInput;
 

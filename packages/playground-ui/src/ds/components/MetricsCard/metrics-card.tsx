@@ -1,5 +1,6 @@
 import { MetricsCardAction } from './metrics-card-action';
 import { MetricsCardActions } from './metrics-card-actions';
+import { MetricsCardBody } from './metrics-card-body';
 import { MetricsCardContent } from './metrics-card-content';
 import { MetricsCardDragHandle } from './metrics-card-drag-handle';
 import { MetricsCardError } from './metrics-card-error';
@@ -27,5 +28,6 @@ export const MetricsCard = Object.assign(MetricsCardRoot, {
   Loading: MetricsCardLoading,
   Error: MetricsCardError,
   Content: MetricsCardContent,
+  Body: MetricsCardBody,
   NoData: MetricsCardNoData,
 });

@@ -27,7 +27,10 @@ import { recordTerminalErrorMessage } from '../../../../loop/shared/record-termi
 import { snapshotSignalOutcome } from '../../../../loop/shared/signal-outcome';
 import { STEP_CONTENT_CHUNK_TYPES } from '../../../../loop/shared/step-content-chunk-types';
 import { processAndEmitChunk } from '../../../../loop/shared/steps/process-chunk-core';
-import { TERMINAL_FINISH_REASONS } from '../../../../loop/shared/terminal-finish-reasons';
+import {
+  TERMINAL_FINISH_REASONS,
+  TOOL_CALL_TERMINAL_FINISH_REASONS,
+} from '../../../../loop/shared/terminal-finish-reasons';
 import { applyToolPayloadTransformToChunk } from '../../../../loop/shared/tool-payload-transform';
 import { getAbortReason, isMastraTimeoutError } from '../../../../loop/timeout';
 import type { MastraTimeoutError } from '../../../../loop/timeout';
@@ -78,6 +81,7 @@ import type { DefaultEngineType } from '../../../../workflows/types';
 import { createStep } from '../../../../workflows/workflow';
 import { isDownloadAssetsError } from '../../../message-list/prompt/download-assets';
 import { startRunStep } from '../../../run-lease-fence';
+import { narrowDurableRunScopeGrant, restoreRunAgentScopes } from '../../../scopes';
 import { createSignal } from '../../../signals';
 import type { AgentSignalInput } from '../../../signals';
 import type { ChunkEventStructuredOutputMarks } from '../../../streams/events';
@@ -93,7 +97,7 @@ import {
   getStepSegment,
   markRunActive,
 } from '../../run-registry';
-import { segmentSpanData } from '../../segment-spans';
+import { segmentAgentSpan, segmentSpanData } from '../../segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, durableRunSignalsStore, storedSignalDrain } from '../../stored-signal-drain';
 import {
   createStepStartChunk,
@@ -102,7 +106,12 @@ import {
   publishStepStartChunk,
 } from '../../stream-adapter';
 import { toLiveStructuredOutputSchema } from '../../structured-output-null-transform';
-import type { DurableAgenticWorkflowInput, DurableLLMStepOutput, DurableToolCallInput } from '../../types';
+import type {
+  DurableAgenticWorkflowInput,
+  DurableLLMStepOutput,
+  DurableToolCallInput,
+  SerializableDurableState,
+} from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import { resolveRuntimeDependencies, resolveModelFromListEntry } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
@@ -110,6 +119,7 @@ import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';
 import { reportedCost } from '../shared/reported-cost';
+import { loadRunConstants } from '../shared/run-constants';
 import { baseIterationStateSchema, durableOptionsSchema, responseRecordSchema } from '../shared/schemas';
 
 /**
@@ -154,7 +164,6 @@ const durableLLMInputSchema = z.object({
   signalsStored: z.boolean().optional(),
   messageListState: z.any(), // SerializedMessageListState
   initialUntaggedSystemMessages: z.array(z.any()).optional(),
-  toolsMetadata: z.array(z.any()),
   modelConfig: z.object({
     provider: z.string(),
     modelId: z.string(),
@@ -282,14 +291,23 @@ type LLMExecutionParams = ExecuteFunctionParams<
   DefaultEngineType
 >;
 
-type StepLifetime = { closed: boolean; onClose?: () => void };
+type StepLifetime = {
+  closed: boolean;
+  onClose?: () => void;
+  scopeGrant?: () => SerializableDurableState['scopeGrant'];
+};
 
 /** Close on failure too, so retained callbacks never write to an abandoned step. */
-function withStepLifetime<Params, Result>(execute: (params: Params, lifetime: StepLifetime) => Promise<Result>) {
+function withStepLifetime<Params, Result extends { state?: SerializableDurableState }>(
+  execute: (params: Params, lifetime: StepLifetime) => Promise<Result>,
+) {
   return async (params: Params): Promise<Result> => {
     const lifetime: StepLifetime = { closed: false };
     try {
-      return await execute(params, lifetime);
+      const result = await execute(params, lifetime);
+      return lifetime.scopeGrant && result.state
+        ? { ...result, state: { ...result.state, scopeGrant: lifetime.scopeGrant() } }
+        : result;
     } finally {
       lifetime.closed = true;
       lifetime.onClose?.();
@@ -326,14 +344,26 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       const typedInput = inputData as DurableAgenticWorkflowInput & z.infer<typeof durableLLMInputSchema>;
       const { agentId, messageId, options: execOptions } = typedInput;
       const runId = typedInput.runId;
-      const requestContext =
-        getLiveRunRequestContext(
-          getRunRegistryEntry(runId, mastra as Mastra | undefined),
-          runId,
-          params.requestContext,
-        ) ?? params.requestContext;
+      const liveRequestContext = getLiveRunRequestContext(
+        getRunRegistryEntry(runId, mastra as Mastra | undefined),
+        runId,
+        params.requestContext,
+      );
+      const requestContext = liveRequestContext ?? params.requestContext;
+      const scopeGrant = typedInput.state?.scopeGrant;
+      restoreRunAgentScopes(requestContext, scopeGrant, Boolean(liveRequestContext));
+      stepLifetime.scopeGrant = () => narrowDurableRunScopeGrant(scopeGrant, requestContext);
       const logger = mastra?.getLogger?.();
       if (pubsub) await emitIterationStartEvent(pubsub, runId, inputData.stepIndex ?? 0);
+
+      // The run's constants never change, so the step and a cold rebuild's trace parent share one read.
+      // A failed read is forgotten, so the step's own read still tries again as it did before.
+      let runConstantsRead: ReturnType<typeof loadRunConstants> | undefined;
+      const readRunConstants = () =>
+        (runConstantsRead ??= loadRunConstants(params, inputData).catch(error => {
+          runConstantsRead = undefined;
+          throw error;
+        }));
 
       // 1. Resolve runtime dependencies (tools from Mastra)
       const resolved = await resolveRuntimeDependencies({
@@ -344,6 +374,20 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         requestContext,
         stepSegment: getStepSegment(runId, params.requestContext),
         logger,
+        restoreTrace: {
+          caller: 'model-step',
+          stepIndex: inputData.stepIndex ?? 0,
+          parent: async () =>
+            mastra?.observability?.getSelectedInstance({ requestContext })
+              ? segmentAgentSpan(
+                  mastra as Mastra,
+                  requestContext,
+                  runId,
+                  { ...inputData, agentSpanData: (await readRunConstants()).agentSpanData },
+                  getRunRegistryEntry(runId, mastra as Mastra | undefined),
+                )
+              : undefined,
+        },
       });
 
       const {
@@ -471,7 +515,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
       // The previous iteration's step has ended, maybe on another worker.
       const runEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-      if (runEntry) runEntry.openStepSpan = undefined;
+      if (runEntry) runEntry.openStepSpan = runEntry.openStepSpanData = undefined;
 
       let request: any = {};
 
@@ -878,6 +922,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       // finishReason 'retry' and the tripwire that rejected it. Only consecutive retries count.
       // API-error retries happen inside this step and add to the same count, as in Agent.
       const previousSteps = await loadAccumulatedSteps(params, inputData);
+      const runConstants = await readRunConstants();
       let processorRetryCount = 0;
       for (let i = previousSteps.length - 1; i >= 0 && previousSteps[i]?.finishReason === 'retry'; i--) {
         processorRetryCount++;
@@ -948,7 +993,11 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         ...(signalRegistry?.pendingProcessorSignals?.splice(0) ?? []),
       ];
       if (queuedSignals.length) rotateResponseMessageId();
-      const admittedSignals = queuedSignals.map(signal => messageList.addSignal(signal));
+      // Later requests keep arrival order: observational memory may already have read past the input a message
+      // would be placed before, and would then never show that message to a later turn.
+      const admittedSignals = isFirstRequest
+        ? messageList.addSignalsInSendOrder(queuedSignals)
+        : queuedSignals.map(signal => messageList.addSignal(signal));
       // Subscribed before the drain above, so nothing queued in between is missed.
       interruptible = true;
       // A hint no claim above looked for, such as one heard during the one more claim, names a row they may have
@@ -1092,10 +1141,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // and passed through each iteration. This ensures all steps are children of the same span.
             const observability = mastra?.observability?.getSelectedInstance({ requestContext });
 
-            // The run's first pair is threaded through the iteration state (seeded in preparation.ts);
-            // a resume or recovery carries its own pair on the request context.
+            // The run's first pair comes from the run's constants and the iteration state (seeded in
+            // preparation.ts); a resume or recovery carries its own pair on the request context.
             const resumeRegistry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-            const segment = segmentSpanData(requestContext, runId, inputData, resumeRegistry);
+            const segment = segmentSpanData(
+              requestContext,
+              runId,
+              { ...inputData, agentSpanData: runConstants.agentSpanData },
+              resumeRegistry,
+            );
             const inputModelSpanData = segment.modelSpanData;
             // Rebuilt spans come from the run-start snapshot, so re-apply the carried
             // first-chunk clocks before the tracker sees them; otherwise a later
@@ -1307,7 +1361,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // Match the plain loop: per-step system-message overrides are scoped
             // to one model attempt, while tagged processor-owned buckets remain.
             messageList.replaceAllSystemMessages(
-              typedInput.initialUntaggedSystemMessages ?? messageList.getSystemMessages(),
+              runConstants.initialUntaggedSystemMessages ?? messageList.getSystemMessages(),
             );
 
             if (needsTrailingAssistantGuard(currentModel, stepInputProcessors)) {
@@ -1608,6 +1662,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   apiProviderId: await resolveApiProviderId(currentModel),
                   messageList,
                   workspace: registryEntry?.workspace,
+                  // A native structured-output request under toolChoice 'none' sends no tools (see prepareToolsAndToolChoice).
+                  tools:
+                    currentToolChoice === 'none' && sendsNativeResponseFormat(structuredOutput, currentModel)
+                      ? {}
+                      : currentTools,
+                  activeTools: currentActiveTools,
+                  providerOptions: currentProviderOptions,
                   stepNumber: inputData.stepIndex ?? 0,
                   steps: expandDurableSteps(previousSteps),
                   retryCount: processorRetryCount,
@@ -1733,6 +1794,21 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               const providerTool = findProviderToolByName(currentTools as any, toolName) as CoreTool | undefined;
               if (providerTool) return providerTool;
               return findProviderToolByName(registryEntry?.tools as any, toolName) as CoreTool | undefined;
+            };
+
+            // Tool calls Mastra runs (not provider-executed) continue the loop so the model sees
+            // their results, even when the step reports `stop`: some models report `stop` alongside
+            // tool calls (#33091, matches `hasPendingToolCalls` in the regular loop). `error`,
+            // `length`, and `content-filter` stay terminal: re-sending reproduces the same failure,
+            // truncation, or refusal (#17893, #29518). A client call still waiting on the caller
+            // ends the turn in llm-mapping (#23295).
+            const toolCallsContinueLoop = (): boolean => {
+              if (toolCalls.length === 0) return false;
+              const hasPendingToolCalls =
+                toolCalls.some(
+                  toolCall => !inferProviderExecuted(toolCall.providerExecuted, resolveToolDef(toolCall.toolName)),
+                ) && !TOOL_CALL_TERMINAL_FINISH_REASONS.has(finishReason);
+              return hasPendingToolCalls || !TERMINAL_FINISH_REASONS.includes(finishReason);
             };
 
             const endClientToolObservabilitySpan = (toolCallId: string, args?: unknown): void => {
@@ -2462,8 +2538,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 // do not leak into actual tool inputs.
                 //
                 // Deferred tool-result chunks were already enriched in the patch
-                // block above (`deferredEnrichedChunk`) — reuse that result so
-                // the transform is applied exactly once per chunk.
+                // block above (`deferredEnrichedChunk`) — reuse that result
+                // instead of transforming the chunk again here.
                 const clientChunk =
                   deferredEnrichedChunk ??
                   (registryEntry?.toolPayloadTransform || transformTools
@@ -2538,9 +2614,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 // Defer 'step-finish' until the loop predicate resolves whether the run continues.
                 // Carry it through llm-mapping so tool-result chunks are emitted first, matching the
                 // regular agent's ordering (tool-result → step-finish).
-                // Set when output processors ran on this chunk: the processed chunk
-                // (what the client received), or null when a processor dropped it.
-                let processedChunk: typeof clientChunk | null | undefined;
+                // Set when output processors ran on this chunk; their emitChunk already collected
+                // everything the client received for it.
+                let collectedByProcessors = false;
                 // A pending client tool call makes this step's text narration, not the answer.
                 if (rawChunk.type === 'tool-call') objectAccumulator?.observe(rawChunk);
                 if (rawChunk.type === 'step-finish') {
@@ -2567,7 +2643,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     };
                   } else if (effectiveOutputProcessors.length > 0 && registryEntry?.processorStates) {
                     try {
-                      processedChunk = await processAndEmitChunk(clientChunk, {
+                      collectedByProcessors = true;
+                      await processAndEmitChunk(clientChunk, {
                         runner: getToolResultRunner(),
                         processorStates: registryEntry.processorStates,
                         observabilityContext: createObservabilityContext(
@@ -2576,7 +2653,19 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                         requestContext,
                         messageList,
                         streamWriter: outputStreamWriter,
-                        emitChunk: async chunk => {
+                        abortSignal: runAbortSignal,
+                        emitChunk: async emitted => {
+                          // A processor may return a new part without the transform metadata computed
+                          // for clientChunk. Compute it from what was emitted, as the regular loop does
+                          // after its processors, or a rebuilt tool call is published and saved unredacted.
+                          const chunk =
+                            registryEntry?.toolPayloadTransform || transformTools
+                              ? await applyToolPayloadTransformToChunk(emitted, {
+                                  policy: registryEntry?.toolPayloadTransform,
+                                  tools: transformTools,
+                                  logger: logger as any,
+                                })
+                              : emitted;
                           // processAndEmitChunk publishes a tripwire chunk only when a processor blocks.
                           if (chunk.type === 'tripwire') {
                             endTripwireSpans(chunk.payload);
@@ -2592,6 +2681,21 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                             ownership?.throwIfLost();
                             throw new DurableChunkPublishError(error);
                           }
+                          // Collect what was published, not what processAndEmitChunk returns: a part a
+                          // processor set aside is emitted after the returned chunk and must be stored too.
+                          if (chunk.type !== 'tripwire') {
+                            collectedChunks.push({
+                              type: chunk.type,
+                              payload: 'payload' in chunk ? chunk.payload : undefined,
+                              metadata: (chunk as { metadata?: Record<string, unknown> }).metadata,
+                            });
+                            // The step's text is transcript, not internal state: build it from the same
+                            // chunk memory stores so a redacted reply is never returned unredacted.
+                            if (chunk.type === 'text-delta') {
+                              textDeltas.push(chunk.payload.text);
+                              registryEntry?.streamedStepText?.push(chunk.payload.text);
+                            }
+                          }
                         },
                         onProcessorError: error => {
                           throwIfInterrupted();
@@ -2606,7 +2710,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       throwIfInterrupted();
                       if (error instanceof DurableOutputProcessorError) {
                         const processorError = error.cause instanceof Error ? error.cause : error;
-                        // Keep already-published output and the error record; the failing chunk was never collected.
+                        // Keep already-published output and the error record; only chunks published before the failure were collected.
                         terminalAttemptContext?.recordTerminalError(processorError);
                         return emitFatalErrorBail(processorError, currentModel.modelId);
                       }
@@ -2633,26 +2737,24 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 // providerMetadata carrying OpenAI itemIds) are required to
                 // correctly reconstruct the assistant message and preserve
                 // pairing with subsequent tool-calls (#19365). When output
-                // processors ran, persist the processed payload so memory holds
-                // exactly what the client streamed (default-loop parity, #26335);
-                // otherwise the raw payload. Metadata comes from the client
-                // chunk: the payload transform is purely additive metadata
+                // processors ran, their emitChunk already collected every chunk
+                // the client streamed, set-aside parts included, so memory holds
+                // exactly that (default-loop parity, #26335); otherwise the raw
+                // payload. Metadata comes from the client chunk: the payload
+                // transform is purely additive metadata
                 // (`mastra.toolPayloadTransform`), and buildMessagesFromChunks
                 // layers it into the persisted providerMetadata so transcript
                 // targets apply on recall (L18b). Internal state below (tool
                 // args, finish reason, usage) still reads the raw chunk.
                 ownership?.throwIfLost();
-                if (processedChunk !== null) {
-                  const persistedChunk = processedChunk ?? rawChunk;
+                if (!collectedByProcessors) {
                   collectedChunks.push({
-                    type: persistedChunk.type,
-                    payload: 'payload' in persistedChunk ? persistedChunk.payload : undefined,
+                    type: rawChunk.type,
+                    payload: 'payload' in rawChunk ? rawChunk.payload : undefined,
                     metadata: (clientChunk as { metadata?: Record<string, unknown> }).metadata,
                   });
-                  // The step's text is transcript, not internal state: build it from the same
-                  // chunk memory stores so a redacted reply is never returned unredacted.
-                  if (persistedChunk.type === 'text-delta') {
-                    const text = (persistedChunk.payload as TextDeltaPayload).text;
+                  if (rawChunk.type === 'text-delta') {
+                    const text = (rawChunk.payload as TextDeltaPayload).text;
                     textDeltas.push(text);
                     registryEntry?.streamedStepText?.push(text);
                   }
@@ -2946,7 +3048,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     payload: 'payload' in r.part ? r.part.payload : undefined,
                     metadata: (r.part as { metadata?: Record<string, unknown> }).metadata,
                   });
-                  if (r.part.type === 'text-delta') textDeltas.push(r.part.payload.text);
+                  if (r.part.type === 'text-delta') {
+                    textDeltas.push(r.part.payload.text);
+                    registryEntry?.streamedStepText?.push(r.part.payload.text);
+                  }
                 }
               }
               throwIfInterrupted();
@@ -3058,7 +3163,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               // Clean up any unclosed observability spans after successful stream completion.
               // Pending provider tool calls are only flushed on terminal steps — when the loop
               // continues, the deferred result creates the real span in a later invocation.
-              cleanupToolObservabilitySpans(!(toolCalls.length > 0 && finishReason !== 'stop'));
+              cleanupToolObservabilitySpans(
+                !(toolCalls.length > 0 && finishReason !== 'stop') && !toolCallsContinueLoop(),
+              );
             } catch (error) {
               ownership?.throwIfLost();
               // This attempt is over: whatever processors still hold from it must not be
@@ -3374,28 +3481,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               messageList.enrichLastStepStart(`${currentModel.provider}/${currentModel.modelId}`);
             }
 
-            // 13. Determine if we should continue (has tool calls). Pending
-            // tool calls must never override a terminal finish reason:
-            // `error`, `length`, and `content-filter` all reproduce the same
-            // failure/truncation/refusal when the request is re-sent, so the
-            // loop would spin until maxSteps (#17893, #15717 parity port).
-            //
-            // Deliberate divergence from the main loop: treating
-            // `stop` as terminal here IS reachable with tool calls — some
-            // providers report finishReason 'stop' alongside tool calls, and
-            // no upstream normalization rewrites it (`normalizeFinishReason`
-            // in stream/aisdk/v5/transform.ts is format-only). Main's #17893
-            // gate deliberately does NOT exclude `stop` (see
-            // `hasPendingToolCalls` in loop/workflows/agentic-execution/
-            // llm-execution-step.ts), so main runs the tools AND loops so the
-            // model sees the results. Durable still executes the tools (the
-            // tool-call foreach consumes `toolCalls` regardless of this flag)
-            // and commits their results, but ends the loop without a
-            // follow-up model step — unless a tool errors, in which case
-            // llm-mapping's recovery override forces
-            // continuation. Kept as-is: the narrow #17893 port deliberately
-            // preserved durable's gating; converge only with a pinning test.
-            const isContinued = toolCalls.length > 0 && !TERMINAL_FINISH_REASONS.includes(finishReason);
+            // 13. Determine if we should continue (see toolCallsContinueLoop).
+            const isContinued = toolCallsContinueLoop();
             const hasToolCalls = toolCalls.length > 0;
 
             // 13.5. Run processOutputStep for output processors (runs AFTER LLM response, BEFORE tool execution)
@@ -3578,7 +3665,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // Don't end the spans yet - they will be ended after tool execution
             const stepSpanData =
               hasToolCalls && !processOutputStepTripwire ? modelSpanTracker?.exportCurrentStep() : undefined;
-            if (registryEntry && stepSpanData) registryEntry.openStepSpan = observability?.rebuildSpan(stepSpanData);
+            if (registryEntry && stepSpanData) {
+              registryEntry.openStepSpan = observability?.rebuildSpan(stepSpanData);
+              registryEntry.openStepSpanData = stepSpanData;
+            }
             const stepFinishPayload =
               hasToolCalls && !processOutputStepTripwire ? modelSpanTracker?.getPendingStepFinishPayload() : undefined;
 

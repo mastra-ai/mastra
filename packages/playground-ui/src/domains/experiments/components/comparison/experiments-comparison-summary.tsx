@@ -66,15 +66,15 @@ const columnMetrics = (rows: ComparisonRow[], index: number): ComparisonSideMetr
 
 /** Per-scorer averages for each column; contenders also carry their delta against the baseline. */
 const scorerSummaries = (rows: ComparisonRow[], experimentIds: string[]): ScorerSummary[][] => {
-  const scorerIds = [
-    ...new Set(rows.flatMap(row => row.sides.flatMap(side => side.scores.map(score => score.scorerId)))),
-  ].toSorted();
+  const scores = rows.flatMap(row => row.sides.flatMap(side => side.scores));
+  const scorerNames = new Map(scores.map(score => [score.scorerId, score.scorerName]));
+  const scorerIds = [...scorerNames.keys()].toSorted();
   return experimentIds.map((_, index) =>
     scorerIds.map(scorerId => {
       const value = average(rows, index, scorerId);
       const baseline = average(rows, 0, scorerId);
       const delta = index > 0 && value != null && baseline != null ? value - baseline : null;
-      return { scorerId, average: value, delta };
+      return { scorerId, scorerName: scorerNames.get(scorerId), average: value, delta };
     }),
   );
 };

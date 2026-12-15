@@ -362,6 +362,8 @@ describe('handleToolApprovalRequired', () => {
         },
         hookManager: undefined,
         pendingTools: new Map(),
+        editor: { handleInput: vi.fn() },
+        inlinePromptChoices: new Map(),
       },
       addChildBeforeFollowUps: vi.fn(),
       notify: vi.fn(),
@@ -369,9 +371,9 @@ describe('handleToolApprovalRequired', () => {
 
     handleToolApprovalRequired(ctx, 'call-approve', 'execute_command', { command: 'ls' });
 
-    // The prompt is shown inline in the chat, not as an overlay
+    // The question is shown in the chat and its choices in place of the input
     expect(ctx.addChildBeforeFollowUps).toHaveBeenCalledTimes(1);
-    expect(ctx.state.ui.showOverlay).not.toHaveBeenCalled();
+    expect(ctx.state.inlinePromptChoices.size).toBe(1);
     expect(ctx.notify).not.toHaveBeenCalled();
   });
 
@@ -379,10 +381,16 @@ describe('handleToolApprovalRequired', () => {
     const preview = { updateArgs: vi.fn() };
     const ctx = {
       state: {
-        ui: { requestRender: vi.fn(), terminal: { columns: 120, rows: 40 } },
+        ui: {
+          requestRender: vi.fn(),
+          showOverlay: vi.fn(() => ({ hide: vi.fn() })),
+          terminal: { columns: 120, rows: 40 },
+        },
         hookManager: undefined,
         pendingTools: new Map(),
         pendingAskUserComponents: new Map([['call-ask', preview]]),
+        editor: { handleInput: vi.fn() },
+        inlinePromptChoices: new Map(),
       },
       addChildBeforeFollowUps: vi.fn(),
       notify: vi.fn(),
@@ -392,7 +400,7 @@ describe('handleToolApprovalRequired', () => {
     handleToolApprovalRequired(ctx, 'call-ask', 'ask_user', args);
 
     expect(preview.updateArgs).toHaveBeenCalledWith(args);
-    const card = ctx.addChildBeforeFollowUps.mock.calls[0][0].render(120).join('\n');
+    const card = ctx.addChildBeforeFollowUps.mock.calls[0][0].renderChoices(120).join('\n');
     expect(card).toContain('Allow?');
     expect(card).not.toContain('Where should the tests run?');
   });

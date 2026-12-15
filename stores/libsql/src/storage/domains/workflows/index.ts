@@ -702,37 +702,82 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
   /** The fence to gate a storage v2 write's statements on: set when `#writeRun` sends them as one fenced batch. */
   #batchGate(
     check: RunFenceCheck | undefined,
-    { expectedStatus, stateBase }: { expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[]; stateBase?: StateRef },
+    {
+      expectedStatus,
+      stateBase,
+      expectedLastTriggerEventId,
+      requireStoredRun,
+      expectedRunToken,
+    }: {
+      expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+      stateBase?: StateRef;
+      expectedLastTriggerEventId?: string | null;
+      requireStoredRun?: boolean;
+      expectedRunToken?: string;
+    },
   ): RunFenceCheck | undefined {
-    return expectedStatus === undefined && stateBase === undefined ? check : undefined;
+    return expectedStatus === undefined &&
+      stateBase === undefined &&
+      expectedLastTriggerEventId === undefined &&
+      !requireStoredRun &&
+      expectedRunToken === undefined
+      ? check
+      : undefined;
   }
 
   /**
    * Runs a storage v2 write's statements behind the run's fence. With `expectedStatus` or
-   * `stateBase`, in a write transaction that first reads the stored run: it writes nothing
-   * (resolving to null) when the run is stored and its status doesn't match `expectedStatus`, and
-   * throws when the state version `stateBase` names isn't stored. Without either, a fenced write is
-   * one batch, its statements gated on `#batchGate`'s fence.
+   * `stateBase` or `expectedLastTriggerEventId`, in a write transaction that first reads the stored
+   * run: it writes nothing (resolving to null) when the run is stored and its status doesn't match
+   * `expectedStatus` or its last applied trigger event isn't `expectedLastTriggerEventId`, or when
+   * `requireStoredRun` is set and the run isn't stored, or when the stored run's `runToken` isn't
+   * `expectedRunToken` (its id reused after a delete), and throws when the state version
+   * `stateBase` names isn't stored. Without any of them, a fenced write is one batch, its
+   * statements gated on `#batchGate`'s fence.
    */
   #writeRun(
     check: RunFenceCheck | undefined,
     run: RunWrite,
-    { expectedStatus, stateBase }: { expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[]; stateBase?: StateRef },
+    guards: {
+      expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+      stateBase?: StateRef;
+      expectedLastTriggerEventId?: string | null;
+      requireStoredRun?: boolean;
+      expectedRunToken?: string;
+    },
     statements: SqliteStatement[],
   ): Promise<SqliteResultSet[] | null> {
-    const gate = this.#batchGate(check, { expectedStatus, stateBase });
+    const { expectedStatus, stateBase, expectedLastTriggerEventId, requireStoredRun, expectedRunToken } = guards;
+    const gate = this.#batchGate(check, guards);
     if (gate) return runFencedBatch(this.#client, gate, statements);
-    if (expectedStatus === undefined && stateBase === undefined) {
+    const readsRun =
+      expectedStatus !== undefined ||
+      expectedLastTriggerEventId !== undefined ||
+      requireStoredRun ||
+      expectedRunToken !== undefined;
+    if (stateBase === undefined && !readsRun) {
       return withRunFence(this.#client, undefined, writer => writer.batch(statements));
     }
     return inWriteTransaction(this.#client, async tx => {
       if (check) await assertRunFence(tx, check);
-      if (expectedStatus !== undefined) {
+      if (readsRun) {
         const { rows } = await tx.execute({
-          sql: `SELECT status FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
+          sql: `SELECT status, runToken, json_extract(header, '$.appliedTriggerEventIds[#-1]') AS lastTriggerEventId
+            FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
           args: [run.workflowName, run.runId],
         });
-        if (rows[0] && !matchesExpectedWorkflowStatus(rows[0].status as WorkflowRunStatus, expectedStatus)) return null;
+        const stored = rows[0];
+        // A run read and then deleted (finished, its snapshot declined) isn't created again.
+        if (!stored && requireStoredRun) return null;
+        if (stored && expectedRunToken !== undefined && stored.runToken !== expectedRunToken) return null;
+        if (stored && !matchesExpectedWorkflowStatus(stored.status as WorkflowRunStatus, expectedStatus)) return null;
+        if (
+          stored &&
+          expectedLastTriggerEventId !== undefined &&
+          (stored.lastTriggerEventId ?? null) !== expectedLastTriggerEventId
+        ) {
+          return null;
+        }
       }
       if (stateBase !== undefined) {
         // Up to the base run's `lastSeq` as stored before this write: a run can only build on state
@@ -1089,6 +1134,9 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
   async writeWorkflowRunCheckpoint({
     fence,
     expectedStatus,
+    expectedLastTriggerEventId,
+    requireStoredRun,
+    expectedRunToken,
     steps,
     state,
     stateBase,
@@ -1101,12 +1149,22 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     statePatch?: StatePatchOp[];
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
+    expectedRunToken?: string;
   }): Promise<{ lastSeq: number; runToken: string } | null> {
     const entries = journalEntries(steps, { state, stateBase, statePatch }, true);
     const check = this.#runFenceCheck(fence, run.runId, 'writeWorkflowRunCheckpoint');
     try {
       const base = state === undefined ? stateBase : undefined;
-      const gate = this.#batchGate(check, { expectedStatus, stateBase: base });
+      const guards = {
+        expectedStatus,
+        stateBase: base,
+        expectedLastTriggerEventId,
+        requireStoredRun,
+        expectedRunToken,
+      };
+      const gate = this.#batchGate(check, guards);
       const gated = (statement: SqliteStatement) => (gate ? gateOnRunFence(statement, gate) : statement);
       const statements: SqliteStatement[] = [];
       if (base) {
@@ -1128,7 +1186,7 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
         gated(insertEntries(run, entries)),
       );
       const results = await this.executeWithRetry(
-        () => this.#writeRun(check, run, { expectedStatus, stateBase: base }, statements),
+        () => this.#writeRun(check, run, guards, statements),
         'writeWorkflowRunCheckpoint',
       );
       if (!results) return null;
@@ -2218,6 +2276,8 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     updatedAt,
     fence,
     expectedStatus,
+    expectedLastTriggerEventId,
+    requireStoredRun,
   }: {
     workflowName: string;
     runId: string;
@@ -2227,6 +2287,8 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     updatedAt?: Date;
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
   }): Promise<boolean> {
     const now = new Date();
     const createdAtValue = (createdAt ?? now).toISOString();
@@ -2243,12 +2305,28 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
     const expected =
       expectedStatus === undefined ? [] : Array.isArray(expectedStatus) ? expectedStatus : [expectedStatus];
     // An explicit empty list matches no status, so an existing row is never overwritten.
-    const guard =
-      expectedStatus === undefined
-        ? ''
-        : expected.length
-          ? ` WHERE json_extract(${TABLE_WORKFLOW_SNAPSHOT}.snapshot, '$.status') IN (${expected.map(() => '?').join(', ')})`
-          : ' WHERE 0';
+    const conditions: string[] = [];
+    const guardArgs: (string | null)[] = [...expected];
+    if (expectedStatus !== undefined) {
+      conditions.push(
+        expected.length
+          ? `json_extract(${TABLE_WORKFLOW_SNAPSHOT}.snapshot, '$.status') IN (${expected.map(() => '?').join(', ')})`
+          : '0',
+      );
+    }
+    if (expectedLastTriggerEventId !== undefined) {
+      conditions.push(`json_extract(${TABLE_WORKFLOW_SNAPSHOT}.snapshot, '$.appliedTriggerEventIds[#-1]') IS ?`);
+      guardArgs.push(expectedLastTriggerEventId);
+    }
+    const guard = conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '';
+    // Only an update of the stored row, so a run deleted first isn't created again. One statement,
+    // so no delete lands between the check and the write.
+    const stored = requireStoredRun
+      ? {
+          sql: `EXISTS (SELECT 1 FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?)`,
+          args: [workflowName, runId],
+        }
+      : undefined;
     const check = this.#runFenceCheck(fence, runId, 'persistWorkflowSnapshot');
     const row = await serializeFenced(this.#client, check, () => [
       workflowName,
@@ -2267,16 +2345,19 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
                 DO UPDATE SET resourceId = COALESCE(excluded.resourceId, ${TABLE_WORKFLOW_SNAPSHOT}.resourceId), snapshot = excluded.snapshot, updatedAt = excluded.updatedAt${guard}`;
     const result = await this.executeWithRetry(async () => {
       if (!check) {
+        const rows = stored ? `SELECT ?, ?, ?, jsonb(?), ?, ? WHERE ${stored.sql}` : 'VALUES (?, ?, ?, jsonb(?), ?, ?)';
         return withRunFence(this.#client, undefined, writer =>
-          writer.execute({ sql: upsert('VALUES (?, ?, ?, jsonb(?), ?, ?)'), args: [...row, ...expected] }),
+          writer.execute({ sql: upsert(rows), args: [...row, ...(stored?.args ?? []), ...guardArgs] }),
         );
       }
       // Rows affected stays 0 both when the fence refuses and when the status guard does; the
       // batch's fence read tells them apart.
       const [written] = await runFencedBatch(this.#client, check, [
         {
-          sql: upsert(`SELECT ?, ?, ?, jsonb(?), ?, ? WHERE ${runFenceCondition(check)}`),
-          args: [...row, ...runFenceArgs(check), ...expected],
+          sql: upsert(
+            `SELECT ?, ?, ?, jsonb(?), ?, ? WHERE ${runFenceCondition(check)}${stored ? ` AND ${stored.sql}` : ''}`,
+          ),
+          args: [...row, ...runFenceArgs(check), ...(stored?.args ?? []), ...guardArgs],
         },
       ]);
       return written!;

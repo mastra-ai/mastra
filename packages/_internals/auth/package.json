@@ -1,6 +1,6 @@
 {
   "name": "@internal/auth",
-  "version": "0.0.41",
+  "version": "0.0.43",
   "description": "Internal Mastra auth primitives and utilities",
   "private": true,
   "type": "module",
@@ -68,6 +68,16 @@
       "require": {
         "types": "./dist/ee/capabilities.d.ts",
         "default": "./dist/ee/capabilities.cjs"
+      }
+    },
+    "./identity": {
+      "import": {
+        "types": "./dist/identity/index.d.ts",
+        "default": "./dist/identity/index.js"
+      },
+      "require": {
+        "types": "./dist/identity/index.d.ts",
+        "default": "./dist/identity/index.cjs"
       }
     },
     "./package.json": "./package.json"

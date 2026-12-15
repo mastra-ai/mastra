@@ -1,9 +1,12 @@
+import { Notice } from '@mastra/playground-ui/components/Notice';
 import { RepositoryList } from '@mastra/playground-ui/components/RepositoryList';
+import { Link } from 'react-router';
 
 import type {
   FactoryEnvironmentRepository,
   FactoryEnvironmentRepositoryPatch,
 } from '../../../workspaces/services/environment';
+import { buildLogPath } from '../../settingsSections';
 import type { SaveEnvironment } from './CommittedInput';
 
 // Number every link 1..n (dead links last) and send only ids + positions so concurrent edits survive.
@@ -17,6 +20,8 @@ export function reorderPatch(ordered: FactoryEnvironmentRepository[]): FactoryEn
 export type RepositoryProviders = Record<string, 'github' | 'gitlab'>;
 
 export function RepositoriesBlock({
+  factoryId,
+  buildLogs,
   repositories,
   providers,
   disabled,
@@ -25,6 +30,9 @@ export function RepositoriesBlock({
   removingId,
   removeError,
 }: {
+  factoryId: string;
+  /** The sandbox builds templates, so a failure has a build log to link to. */
+  buildLogs: boolean;
   repositories: FactoryEnvironmentRepository[];
   providers: RepositoryProviders;
   disabled: boolean;
@@ -49,6 +57,12 @@ export function RepositoriesBlock({
         teardownCommand: repository.teardownCommand,
         lastBuildFailed: repository.lastBuildStatus === 'failed',
         lastBuildError: repository.lastBuildError,
+        lastBuildErrorLink:
+          buildLogs && repository.slug ? (
+            <Notice.Button render={<Link to={buildLogPath(factoryId, repository.slug)} />}>
+              View in build log
+            </Notice.Button>
+          ) : undefined,
       }))}
       disabled={disabled}
       onReorder={ids => void onSave({ repositories: reorderPatch(ids.flatMap(id => byId.get(id) ?? [])) })}

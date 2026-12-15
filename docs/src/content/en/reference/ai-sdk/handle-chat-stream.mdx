@@ -56,6 +56,10 @@ export async function POST(req: Request) {
 }
 ```
 
+## Cancelling on disconnect
+
+`handleChatStream()` doesn't read the incoming request, so it doesn't cancel the generation when the client disconnects. To cancel it, pass the request's signal in `params`, for example `params: { ...params, abortSignal: req.signal }`. If the agent has memory with message history enabled and `readOnly` isn't set, Mastra still saves the user message and the assistant text produced before the cancellation, see [Aborted runs and saved messages](/docs/memory/memory-processors#aborted-runs-and-saved-messages).
+
 ## Keeping connections alive
 
 Proxies and load balancers often close a connection that sends no bytes for a while, which drops the response during long reasoning bursts or slow tool calls. Wrap the encoded response with [`withSseHeartbeat()`](/reference/ai-sdk/with-sse-heartbeat) to emit periodic SSE comments while the stream is idle:

@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { createVectorTestSuite } from '../../../_test-utils/src';
 import { OracleStore } from '../storage';
 import { tableNameForIndex } from './identifiers';
-import { OracleVector } from '.';
+import { OracleVector } from './index';
 
 // Oracle integration coverage stays opt-in because it requires a reachable database and credentials.
 const runIntegration = process.env.RUN_ORACLE_VECTOR_INTEGRATION === 'true';
@@ -141,6 +141,65 @@ describeIntegration('OracleVector integration', () => {
       await vector.deleteVectors({ indexName, filter: { source_id: 'doc-a' } });
       const remainingStats = await vector.describeIndex({ indexName });
       expect(remainingStats.count).toBe(1);
+    } finally {
+      await vector.deleteIndex({ indexName }).catch(() => undefined);
+      await vector.disconnect();
+    }
+  });
+
+  it('matches metadata filters against the stored JSON type (#32652)', async () => {
+    const vector = new OracleVector({
+      id: 'oracle-vector-json-types',
+      user: process.env.ORACLE_DATABASE_USER,
+      password: process.env.ORACLE_DATABASE_PASSWORD,
+      connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
+      tablePrefix: 'ORACLE_IT_VEC',
+      defaultIndexConfig: { type: 'none' },
+    });
+
+    const indexName = 'oracle_vector_json_types';
+    const rows: Record<string, Record<string, unknown>> = {
+      flag_bool_false: { flag: false },
+      flag_str_false: { flag: 'false' },
+      n_num_1: { n: 1 },
+      n_str_1: { n: '1' },
+      n_str_01: { n: '01' },
+      k_null: { k: null },
+      k_obj: { k: { a: 1 } },
+      k_arr: { k: [1] },
+      k_str: { k: 'x' },
+      missing: {},
+    };
+    const ids = Object.keys(rows);
+    const matching = async (filter: Parameters<OracleVector['query']>[0]['filter']) =>
+      (await vector.query({ indexName, topK: ids.length, filter })).map(result => result.id).sort();
+
+    try {
+      await vector.deleteIndex({ indexName }).catch(() => undefined);
+      await vector.createIndex({ indexName, dimension: 3, metric: 'cosine', buildIndex: false });
+      await vector.upsert({
+        indexName,
+        ids,
+        vectors: ids.map(() => [1, 0, 0]),
+        metadata: ids.map(id => rows[id]!),
+      });
+
+      expect(await matching({ flag: false })).toEqual(['flag_bool_false']);
+      expect(await matching({ flag: 'false' })).toEqual(['flag_str_false']);
+      expect(await matching({ n: 1 })).toEqual(['n_num_1']);
+      expect(await matching({ n: '1' })).toEqual(['n_str_1']);
+      expect(await matching({ n: { $gte: 1 } })).toEqual(['n_num_1']);
+      expect(await matching({ k: null })).toEqual(['k_null']);
+      expect(await matching({ flag: { $ne: false } })).toEqual(['flag_str_false']);
+      expect(await matching({ k: { $ne: null } })).toEqual(['k_arr', 'k_obj', 'k_str']);
+      expect(await matching({ flag: { $in: [false] } })).toEqual(['flag_bool_false']);
+      expect(await matching({ n: { $in: [1, '01'] } })).toEqual(['n_num_1', 'n_str_01']);
+      expect(await matching({ n: { $nin: [1] } })).toEqual(['n_str_01', 'n_str_1']);
+      expect(await matching({ k: { $in: [1] } })).toEqual(['k_arr']);
+
+      // Filter-based deletes share the same predicate builder, so a type mismatch must not delete extra rows.
+      await vector.deleteVectors({ indexName, filter: { flag: false } });
+      expect(await matching({ flag: { $exists: true } })).toEqual(['flag_str_false']);
     } finally {
       await vector.deleteIndex({ indexName }).catch(() => undefined);
       await vector.disconnect();

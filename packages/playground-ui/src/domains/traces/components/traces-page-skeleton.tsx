@@ -26,12 +26,12 @@ export function TracesPageSkeleton({ columnPreferences = DEFAULT_TRACE_COLUMN_PR
     >
       <div className="flex min-h-control-md flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1">
-          <Skeleton className="h-control-sm w-38 rounded-full" />
-          <Skeleton className="h-control-sm w-48 rounded-full" />
+          <Skeleton shape="pill" className="h-control-sm w-38" />
+          <Skeleton shape="pill" className="h-control-sm w-48" />
         </div>
         <div className="flex items-center gap-8">
-          <Skeleton className="h-control-sm w-24 rounded-full" />
-          <Skeleton className="h-control-sm w-20 rounded-full" />
+          <Skeleton shape="pill" className="h-control-sm w-24" />
+          <Skeleton shape="pill" className="h-control-sm w-20" />
         </div>
       </div>
       <DataListSkeleton columns={columns} fit="container" />

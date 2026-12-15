@@ -3,6 +3,7 @@
     "DeepSeek-V4.1-flash",
     "DeepSeek-V4.1-flash-1017",
     "GLM-5.3-Flash",
+    "GLM-5.4",
     "Kimi-K2.7-Code",
     "Kimi-K3",
     "Kimi-K3.1-Pro",
@@ -15,6 +16,7 @@
     "DeepSeek-V4.1-flash-1017",
     "GLM-5.3",
     "GLM-5.3-Flash",
+    "GLM-5.4",
     "MiniMax-M2.7",
     "Qwen3.8-Max",
     "gpt-oss-120b"
@@ -31,25 +33,10 @@
     "gpt-oss-120b"
   ],
   "reasoning": {
-    "DeepSeek-V4.1-flash": [
-      {
-        "type": "toggle"
-      },
+    "gpt-oss-120b": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "GLM-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "high"]
       }
     ],
     "Kimi-K3.1-Pro": [
@@ -58,16 +45,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "gpt-oss-120b": [
+    "GLM-5.3-Flash": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "Kimi-K3": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
     "MiniMax-M2.7": [
@@ -76,10 +57,16 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "DeepSeek-V4-flash": [
+    "DeepSeek-V4-pro": [
       {
         "type": "toggle"
       },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "GLM-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -94,19 +81,40 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "Qwen3.8-Max": [
+    "Kimi-K3": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
-    "DeepSeek-V4-pro": [
+    "DeepSeek-V4-flash": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "GLM-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "DeepSeek-V4.1-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "Qwen3.8-Max": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
       }
     ]
   }

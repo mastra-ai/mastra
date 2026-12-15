@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { TABLE_WORKFLOW_SNAPSHOT } from '@mastra/core/storage';
 import type { WorkflowRunState } from '@mastra/core/workflows';
 import { createClient } from 'redis';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RedisClient } from '../../types';
 import { getKey } from '../utils';
-import { WorkflowsRedis } from '.';
+import { WorkflowsRedis } from './index';
 
 const url = 'redis://:redis_password@localhost:6380';
 
@@ -120,6 +120,32 @@ describe('WorkflowsRedis resourceId keying', () => {
     await store.deleteWorkflowRunById({ workflowName, runId });
     expect(await store.loadWorkflowSnapshot({ workflowName, runId })).toBeNull();
     expect(await runKeys(runId)).toHaveLength(0);
+  });
+
+  it('reads a named run by its canonical key without scanning the keyspace', async () => {
+    const runId = randomUUID();
+    await store.persistWorkflowSnapshot({ workflowName, runId, resourceId: 'r1', snapshot: snapshot(runId) });
+
+    const scan = vi.spyOn(client as any, 'scan');
+    try {
+      const run = await store.getWorkflowRunById({ workflowName, runId });
+      expect(run?.runId).toBe(runId);
+      expect(run?.resourceId).toBe('r1');
+      expect(scan).not.toHaveBeenCalled();
+    } finally {
+      scan.mockRestore();
+    }
+
+    // Lookups that cannot name the key still discover the run.
+    expect((await store.getWorkflowRunById({ runId }))?.runId).toBe(runId);
+  });
+
+  it('does not hand a legacy record to the longer run ID whose canonical key it occupies', async () => {
+    await writeLegacy('r', 'r2', new Date('2025-01-01T00:00:00Z'));
+
+    // The legacy key of run `r` with resource `r2` is the canonical key of run `r:resourceId:r2`.
+    expect(await store.getWorkflowRunById({ workflowName, runId: 'r:resourceId:r2' })).toBeNull();
+    expect((await store.getWorkflowRunById({ workflowName, runId: 'r' }))?.runId).toBe('r');
   });
 
   it('keeps createdAt when re-persisting a legacy run with its resourceId', async () => {

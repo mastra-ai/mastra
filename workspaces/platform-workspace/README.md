@@ -36,7 +36,7 @@ Both providers authenticate through the workspace proxy with `MASTRA_PROJECT_ID`
 
 `PlatformFilesystem` implements the Mastra filesystem interface against a Platform bucket. It supports reading, writing, listing, moving, and deleting files, preserves reserved characters in object names, and can be mounted with `readOnly: true` to reject mutations.
 
-`PlatformSandbox` starts or reconnects to an environment-scoped provider sandbox and implements command execution, lifecycle, and networking operations. The provider defaults to E2B and can be changed to Railway through `sandboxProvider` or `SANDBOX_PROVIDER`. Pass an existing `sandboxId` to reattach to a live sandbox, and `actingUserId` to partition and attribute project-token requests to a stable application user.
+`PlatformSandbox` starts or reconnects to an environment-scoped provider sandbox and implements command execution, lifecycle, and networking operations. Sandboxes run on E2B. Pass an existing `sandboxId` to reattach to a live sandbox, and `actingUserId` to partition and attribute project-token requests to a stable application user.
 
 The exported `Template()` builder creates reusable sandbox images from commands, packages, environment values, repository checkouts, CPU, memory, and working-directory settings. Platform derives a content identity from the serialized template so matching definitions can reuse previous builds. Ephemeral environment values are excluded from that identity and are not persisted into the runtime image.
 
@@ -48,14 +48,13 @@ Proxy failures throw `PlatformApiError`, which includes the HTTP status, parsed 
 
 All options can be passed to the constructor or read from environment variables:
 
-| Option            | Env var                                                        | Required                        |
-| ----------------- | -------------------------------------------------------------- | ------------------------------- |
-| `accessToken`     | `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_PLATFORM_SECRET_KEY` | Yes                             |
-| `projectId`       | `MASTRA_PROJECT_ID`                                            | Yes                             |
-| `environmentId`   | `MASTRA_ENVIRONMENT_ID`                                        | Yes (sandbox)                   |
-| `actingUserId`    | —                                                              | No (sandbox)                    |
-| `sandboxProvider` | `SANDBOX_PROVIDER`                                             | No (sandbox, defaults to `e2b`) |
-| `bucketName`      | `MASTRA_PLATFORM_BUCKET_NAME`                                  | Yes (filesystem)                |
+| Option          | Env var                                                        | Required         |
+| --------------- | -------------------------------------------------------------- | ---------------- |
+| `accessToken`   | `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_PLATFORM_SECRET_KEY` | Yes              |
+| `projectId`     | `MASTRA_PROJECT_ID`                                            | Yes              |
+| `environmentId` | `MASTRA_ENVIRONMENT_ID`                                        | Yes (sandbox)    |
+| `actingUserId`  | —                                                              | No (sandbox)     |
+| `bucketName`    | `MASTRA_PLATFORM_BUCKET_NAME`                                  | Yes (filesystem) |
 
 The proxy URL defaults to `https://workspaces.mastra.ai`. Set `MASTRA_PLATFORM_REGION` to `us` or `eu` (case-insensitive) to route to the regional replica at `https://workspaces.us.mastra.ai` or `https://workspaces.eu.mastra.ai`. An explicit `MASTRA_WORKSPACE_PROXY_URL` (useful for staging) overrides both.
 

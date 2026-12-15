@@ -27,13 +27,16 @@ import './button.css';
 // - `[data-slot=button-icon(-end)]`: the `<Icon>` wrappers the `icon` / `iconEnd` props render.
 // - `>svg`: a bare SVG passed as a leading child, before the label.
 // A button with no label takes an icon-mode size instead: a fixed square with its own
-// `rounded-full`, so it reads as a circle rather than a padded pill (lint rule
+// full radius, so it reads as a circle rather than a padded pill (lint rule
 // `mastra/icon-button-size`).
+// The radius is `--button-radius`, full by default. A button set in the corner of a rounded
+// container (an attachment's action sleeve) sets it to the container's radius minus the inset
+// between them, so the two corners stay concentric.
 // Insets are measured from the outer edge, border included: a variant with a real border (or a
 // segment a ButtonsGroup gives one) sets `--control-border` and the padding gives that width
 // back, so its label sits where a borderless `default` button's does.
 const TEXT_MODE_ADORNMENTS = cn(
-  'rounded-full px-[calc(var(--control-px)-var(--control-border,0px))] [--control-icon-inset:2px]',
+  'rounded-(--button-radius) px-[calc(var(--control-px)-var(--control-border,0px))] [--control-icon-inset:2px]',
   'has-[>[data-slot=button-icon]]:pl-[calc(var(--control-px)-2px-var(--control-border,0px))]',
   'has-[>svg]:pl-[calc(var(--control-px)-2px-var(--control-border,0px))]',
   'has-[>[data-slot=button-icon-end]]:pr-[calc(var(--control-px)-2px-var(--control-border,0px))]',
@@ -56,8 +59,9 @@ const LINK_LABEL = cn(
 // eslint-disable-next-line react-refresh/only-export-components -- exported variant helper is part of Button's public API
 export const buttonVariants = cva(
   cn(
-    'inline-flex cursor-pointer items-center justify-center whitespace-nowrap',
+    'inline-flex cursor-pointer items-center justify-center whitespace-nowrap [--button-radius:calc(infinity*1px)]',
     controlStateColorTransition,
+    '[&[aria-checked]]:transition-none [&[aria-pressed]]:transition-none',
     sharedFormElementDisabledStyle,
     'aria-disabled:pointer-events-none aria-disabled:cursor-not-allowed aria-disabled:text-muted-foreground',
     controlFocusBorderVisible,
@@ -140,9 +144,31 @@ export const buttonVariants = cva(
         // Icon sizes: square dimensions, fully rounded → circle. Active state inherits from variant
         // so icon-mode and text-mode use the same press feedback. The glyph is sized by the `Icon`
         // wrapper the component puts around an icon-mode child, keyed off the same scale.
-        'icon-sm': cn(controlHeight.sm, 'w-control-sm shrink-0 rounded-full'),
-        'icon-md': cn(controlHeight.md, 'w-control-md shrink-0 rounded-full'),
-        'icon-lg': cn(controlHeight.lg, 'w-control-lg shrink-0 rounded-full'),
+        'icon-sm': cn(controlHeight.sm, 'w-control-sm shrink-0 rounded-(--button-radius)'),
+        'icon-md': cn(controlHeight.md, 'w-control-md shrink-0 rounded-(--button-radius)'),
+        'icon-lg': cn(controlHeight.lg, 'w-control-lg shrink-0 rounded-(--button-radius)'),
+      },
+      // After `size`, so its classes win the merge over the rung's.
+      align: {
+        center: '',
+        // Content from the start edge, and an `iconEnd` at the far end: a full-width row such as a
+        // menu-like action, a "show more" row or a disclosure trigger.
+        start: 'justify-start text-start [&>[data-slot=button-icon-end]]:ml-auto',
+      },
+      wrap: {
+        false: '',
+        // The label breaks onto more lines and the button grows to fit it, for a sentence-long label.
+        true: 'h-auto py-2 whitespace-normal',
+      },
+      grip: {
+        false: '',
+        // A drag handle: the open hand at rest, the closed one while it's held.
+        true: 'cursor-grab active:cursor-grabbing',
+      },
+      numeric: {
+        false: '',
+        // Figures of one width, so a count that changes doesn't move the label.
+        true: 'tabular-nums',
       },
     },
     compoundVariants: [
@@ -153,6 +179,10 @@ export const buttonVariants = cva(
     defaultVariants: {
       variant: 'default',
       size: 'md',
+      align: 'center',
+      wrap: false,
+      grip: false,
+      numeric: false,
     },
   },
 );
@@ -169,6 +199,20 @@ export interface ButtonProps
   extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'>, ButtonVariantsProps {
   render?: BaseButton.Props['render'];
   className?: string;
+  /**
+   * Where the content sits: `center` (default), or `start` for a full-width row (a menu-like action, a "show more"
+   * row, a disclosure trigger), whose `iconEnd` then goes to the far end.
+   */
+  align?: ButtonVariantsProps['align'];
+  /** Lets a sentence-long label break onto more lines, the button growing to fit it (a suggested prompt). */
+  wrap?: boolean;
+  /**
+   * The button is a drag handle (a row's or a card's grip): a grab cursor, grabbing while held. Still a button, so
+   * a click or a key can do the same move or open its menu.
+   */
+  grip?: boolean;
+  /** The label holds a count that changes ("3 selected"): its figures keep one width, so the button doesn't shift. */
+  numeric?: boolean;
   children: React.ReactNode;
   /** Leading icon, always rendered on the left of the label inside `<Icon>`. Ignored in icon-mode sizes. */
   icon?: React.ReactNode;
@@ -371,9 +415,17 @@ function flattenChildren(children: React.ReactNode): React.ReactNode[] {
   );
 }
 
+// Text anywhere inside a child makes it a label (`<Txt>3 selected</Txt>`, `<span>Save</span>`), not a glyph.
+function hasText(node: React.ReactNode): boolean {
+  return React.Children.toArray(node).some(child => {
+    if (typeof child === 'string' || typeof child === 'number') return String(child).trim() !== '';
+    return React.isValidElement<{ children?: React.ReactNode }>(child) && hasText(child.props.children);
+  });
+}
+
 function isIconOnly(children: React.ReactNode): boolean {
   const flat = flattenChildren(children);
-  return flat.length > 0 && flat.every(child => React.isValidElement(child));
+  return flat.length > 0 && flat.every(child => React.isValidElement(child)) && !hasText(flat);
 }
 
 // Type guard: narrows `ButtonSize` to `IconButtonSize`, so an icon-mode button can be
@@ -395,6 +447,10 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(
       prefetch,
       size,
       variant = 'default',
+      align,
+      wrap,
+      grip,
+      numeric,
       disabled,
       loading = false,
       children,
@@ -436,7 +492,7 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(
       </>
     );
 
-    const recipe = buttonVariants({ variant, size: resolvedSize });
+    const recipe = buttonVariants({ variant, size: resolvedSize, align, wrap, grip, numeric });
 
     const sharedProps = {
       disabled,

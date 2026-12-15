@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Event } from '@mastra/core/events';
 import { afterEach, describe, expect, it } from 'vitest';
-import { makeXaddDropProxy, REDIS_URL, waitFor } from '../test-fixtures/harness';
+import { makeOutageProxy, makeXaddDropProxy, REDIS_URL, waitFor } from '../test-fixtures/harness';
 import { PublishRetryBudgetExhaustedError, RedisStreamsPubSub } from './index';
 
 // A dropped connection fails the XADD in flight on it. node-redis reconnects
@@ -51,6 +51,49 @@ describe('publish retries when the connection drops mid-XADD', () => {
     },
     30_000,
   );
+});
+
+// node-redis 6 rejects a command that is still queued when its command timeout
+// runs out (5 s by default on an injected client). The command was never
+// sent, so publish must retry it like any other connection failure.
+describe('publish retries when the client times out a queued command', () => {
+  const cleanups: Array<() => Promise<unknown>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length) await cleanups.pop()!().catch(() => {});
+  });
+
+  it('delivers an event published during an outage longer than the command timeout', async () => {
+    const realUrl = new URL(REDIS_URL);
+    const proxy = makeOutageProxy({ host: realUrl.hostname, port: Number(realUrl.port || 6379) });
+    cleanups.push(() => proxy.close());
+    const keyPrefix = `publish-timeout-${randomUUID()}`;
+    const publisher = new RedisStreamsPubSub({
+      url: `redis://127.0.0.1:${await proxy.listening}`,
+      keyPrefix,
+      redisOptions: { commandOptions: { timeout: 200 } },
+    });
+    cleanups.push(() => publisher.close());
+    const subscriber = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix, blockMs: 50 });
+    cleanups.push(() => subscriber.close());
+
+    const received: string[] = [];
+    await subscriber.subscribe('topic', async (event, ack) => {
+      received.push(event.runId!);
+      await ack?.();
+    });
+    await publisher.publish('topic', { type: 'test.event', runId: 'before-outage', data: {} });
+
+    await proxy.stop();
+    const publishing = publisher.publish('topic', { type: 'test.event', runId: 'during-outage', data: {} });
+    // Hold the outage open for several command timeouts.
+    await new Promise(resolve => setTimeout(resolve, 1_000));
+    await proxy.start();
+
+    await publishing;
+    await waitFor(async () => received.includes('during-outage'), 10_000);
+    expect(received).toEqual(['before-outage', 'during-outage']);
+  }, 30_000);
 });
 
 // node-redis parks commands issued while it reconnects in its offline queue,

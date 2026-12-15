@@ -16,6 +16,7 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
 
   readonly #connector: MongoDBConnector;
   readonly #pages: MongoKnowledgePages;
+  #supportsExpectedParent = false;
 
   constructor(config: MongoDBDomainConfig) {
     super();
@@ -39,11 +40,14 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      supportsExpectedParent: this.#supportsExpectedParent,
     } as const;
   }
 
   async init(): Promise<void> {
+    this.#supportsExpectedParent = false;
     await this.#pages.init();
+    this.#supportsExpectedParent = await this.#connector.probeTransactions();
   }
 
   override async inspectSchema() {
@@ -195,6 +199,18 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['countChildPages']>[0],
   ): ReturnType<KnowledgePageStore['countChildPages']> {
     return this.#pages.countChildPages(input);
+  }
+
+  override listItemLinkWindow(
+    input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    return this.#pages.listItemLinkWindow(input);
+  }
+
+  override listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return this.#pages.listItemLinksTo(input);
   }
 
   override countNotes(
