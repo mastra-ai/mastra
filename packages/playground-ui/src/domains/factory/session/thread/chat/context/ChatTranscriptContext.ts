@@ -20,7 +20,8 @@ export interface ChatTranscriptApi {
   /** The thread's first message window is still loading or merging; the transcript is not ready to show. */
   loadingHistory: boolean;
   initialHistoryReady: boolean;
-  localUser: (text: string, steer?: boolean, files?: OutgoingFile[]) => string;
+  /** Shows a message the person sent before it goes out, under `id` when given, and returns the id it shows under. */
+  localUser: (text: string, steer?: boolean, files?: OutgoingFile[], id?: string) => string;
   failLocalUser: (id: string) => void;
   reset: (threadId?: string, state?: SessionStateSnapshot) => void;
   resolvePrompt: (id: string) => void;
