@@ -66,7 +66,7 @@
         "values": ["high", "max"]
       }
     ],
-    "z-ai/glm-5": [
+    "z-ai/glm-5.1": [
       {
         "type": "toggle"
       }
@@ -77,15 +77,20 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "z-ai/glm-5.1": [
-      {
-        "type": "toggle"
-      }
-    ],
     "z-ai/glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "z-ai/glm-5": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "moonshotai/kimi-k2.6": [
+      {
+        "type": "toggle"
       }
     ],
     "moonshotai/kimi-k3": [
@@ -95,11 +100,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "moonshotai/kimi-k2.6": [
-      {
-        "type": "toggle"
       }
     ]
   }
