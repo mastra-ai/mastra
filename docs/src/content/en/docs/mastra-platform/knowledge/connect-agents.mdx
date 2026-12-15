@@ -1,6 +1,6 @@
 ---
 title: "Use with agents"
-description: "Use hosted Knowledge with Mastra agents through PlatformKnowledge, and with Claude Code, Codex, or Cursor through MCP as an agent scope."
+description: "Connect hosted Knowledge to Mastra agents with PlatformKnowledge, or to Claude Code, Codex, or Cursor through MCP using an agent scope."
 packages:
   - "@mastra/core"
   - "@mastra/platform"
@@ -35,7 +35,7 @@ npm install @mastra/platform
 
 ### Add Knowledge to an agent
 
-Give the agent a `PlatformKnowledge` instance and the [scopes](/docs/knowledge/scopes-and-access) its runs use. The **Connect an agent** dialog shows your organization's scopes:
+Give the agent a `PlatformKnowledge` instance and the [scopes](/docs/knowledge/scopes-and-access) its runs use. The project's Knowledge settings show your organization's scopes:
 
 ```typescript title="src/mastra/agents/support-agent.ts"
 import { Agent } from '@mastra/core/agent'
