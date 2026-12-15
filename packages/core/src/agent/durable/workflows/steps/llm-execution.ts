@@ -2166,6 +2166,47 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   )
                 : modelResult;
 
+            // Direct-mode structured output is built here, from the text this step publishes, so every
+            // reader of the run stream gets `object` and `object-result`, also one without the schema
+            // (COR-1547). Only text in final form may feed it: this process ran the output processors,
+            // or none are configured. Otherwise the reader that runs the processors builds it, as before.
+            // The live schema keeps Zod refinements and transforms; a remote worker has only the
+            // persisted one, like finalize.
+            const liveStructuredOutput = registryEntry?.structuredOutput;
+            // A call that passed its own outputProcessors runs them only where the run was prepared.
+            // Elsewhere this process publishes text those processors still rewrite in the reader, so
+            // the reader builds the object from the processed text, as before.
+            const lacksCallOutputProcessors = leavesOutputToCaller;
+            const objectAccumulator =
+              pubsub &&
+              structuredOutputConfig?.schema &&
+              !structuredOutputConfig.structuringModelConfig &&
+              !structuredOutputConfig.hasStructuringModel &&
+              !lacksCallOutputProcessors &&
+              // An input processor or prepareStep may give this step its own schema. Plain validates
+              // the step with it, but the producer only knows the run-level schema and must not fail
+              // the run with the wrong one, so the reader builds, as before this phase.
+              structuredOutput?.schema === structuredOutputConfig.schema &&
+              (effectiveOutputProcessors.length === 0 || registryEntry?.processorStates)
+                ? new StructuredOutputAccumulator<unknown>({
+                    structuredOutput: {
+                      schema:
+                        liveStructuredOutput?.schema ??
+                        toLiveStructuredOutputSchema(
+                          structuredOutputConfig.schema,
+                          structuredOutputConfig.nullToUndefined,
+                        ),
+                      errorStrategy: liveStructuredOutput
+                        ? liveStructuredOutput.errorStrategy
+                        : structuredOutputConfig.errorStrategy,
+                      fallbackValue: liveStructuredOutput
+                        ? liveStructuredOutput.fallbackValue
+                        : structuredOutputConfig.fallbackValue,
+                    },
+                    logger: logger as any,
+                  })
+                : undefined;
+
             // 10. Create output stream to process chunks
             // Note: We cast through any to handle the web/node ReadableStream type mismatch
             const outputStream = new MastraModelOutput({
@@ -2181,6 +2222,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 runId,
                 tracingContext: modelSpanTracker?.getTracingContext() ?? tracingContext,
                 requestContext,
+                // The step validates the answer after this stream ends; a truncated answer fails it
+                // under the strict strategy, so the stream must not record the call it cut off.
+                truncationFailsStep: objectAccumulator?.strict,
               },
             });
 
@@ -2234,46 +2278,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 }
               : undefined;
 
-            // Direct-mode structured output is built here, from the text this step publishes, so every
-            // reader of the run stream gets `object` and `object-result`, also one without the schema
-            // (COR-1547). Only text in final form may feed it: this process ran the output processors,
-            // or none are configured. Otherwise the reader that runs the processors builds it, as before.
-            // The live schema keeps Zod refinements and transforms; a remote worker has only the
-            // persisted one, like finalize.
-            const liveStructuredOutput = registryEntry?.structuredOutput;
-            // A call that passed its own outputProcessors runs them only where the run was prepared.
-            // Elsewhere this process publishes text those processors still rewrite in the reader, so
-            // the reader builds the object from the processed text, as before.
-            const lacksCallOutputProcessors = leavesOutputToCaller;
-            const objectAccumulator =
-              pubsub &&
-              structuredOutputConfig?.schema &&
-              !structuredOutputConfig.structuringModelConfig &&
-              !structuredOutputConfig.hasStructuringModel &&
-              !lacksCallOutputProcessors &&
-              // An input processor or prepareStep may give this step its own schema. Plain validates
-              // the step with it, but the producer only knows the run-level schema and must not fail
-              // the run with the wrong one, so the reader builds, as before this phase.
-              structuredOutput?.schema === structuredOutputConfig.schema &&
-              (effectiveOutputProcessors.length === 0 || registryEntry?.processorStates)
-                ? new StructuredOutputAccumulator<unknown>({
-                    structuredOutput: {
-                      schema:
-                        liveStructuredOutput?.schema ??
-                        toLiveStructuredOutputSchema(
-                          structuredOutputConfig.schema,
-                          structuredOutputConfig.nullToUndefined,
-                        ),
-                      errorStrategy: liveStructuredOutput
-                        ? liveStructuredOutput.errorStrategy
-                        : structuredOutputConfig.errorStrategy,
-                      fallbackValue: liveStructuredOutput
-                        ? liveStructuredOutput.fallbackValue
-                        : structuredOutputConfig.fallbackValue,
-                    },
-                    logger: logger as any,
-                  })
-                : undefined;
             // Publishes the attempt's final structured result once processOutputStep has settled; set
             // when the model stream ends with a result that is not a strict validation failure.
             let heldObjectResult: (() => Promise<void>) | undefined;

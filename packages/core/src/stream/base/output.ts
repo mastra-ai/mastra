@@ -1692,8 +1692,14 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               // A tripwire/abort bail ends the run without the final tool-call; don't record a
               // placeholder no-args call for it.
               // The same holds after a structured-output error: that step is failing, and a
-              // pending call whose input never arrived would run with empty args.
-              if ((chunk.payload.stepResult.reason as string) === 'tripwire' || structuredOutputErrored) {
+              // pending call whose input never arrived would run with empty args. A truncated
+              // answer the caller validates afterwards fails the same way.
+              const finishReason = chunk.payload.stepResult.reason as string;
+              const truncatedAnswer =
+                self.#options.truncationFailsStep &&
+                (finishReason === 'length' || finishReason === 'content-filter') &&
+                self.#bufferedByStep.text.trim().length > 0;
+              if (finishReason === 'tripwire' || structuredOutputErrored || truncatedAnswer) {
                 self.#pendingToolCalls = Object.create(null);
               } else {
                 flushPendingToolCalls(controller);

@@ -851,6 +851,12 @@ export class StructuredOutputAccumulator<OUTPUT = undefined> {
     this.#handler = createOutputHandler<OUTPUT>({ schema: structuredOutput?.schema });
   }
 
+  /** Whether a failed validation (or truncation) fails the step, as `finalize` reports it. */
+  get strict(): boolean {
+    const strategy = this.#structuredOutput?.errorStrategy;
+    return strategy !== 'warn' && strategy !== 'fallback';
+  }
+
   /**
    * Tracks what decides whether and how the step's text becomes the answer: the run id for the
    * chunks it emits, a new step, a pending client tool call and the model's finish reason.
