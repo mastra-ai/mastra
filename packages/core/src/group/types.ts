@@ -18,7 +18,11 @@ export type Participation =
   | 'mention'
   | 'observe'
   | 'always'
-  | ((message: ConversationMessage, context: readonly ConversationMessage[]) => Decision | Promise<Decision>);
+  | ((
+      message: ConversationMessage,
+      context: readonly ConversationMessage[],
+      participant: { handle: string },
+    ) => Decision | Promise<Decision>);
 export type Participants = Record<string, Agent | { agent: Agent; participation?: Participation }>;
 export type Config = {
   groupId?: string;

@@ -664,7 +664,11 @@ export class Conversation {
           checked.add(member);
           const mode = this.participation(member);
           const decision =
-            typeof mode === 'function' ? await mode(latest, this.context) : mode === 'mention' ? 'persist' : 'wake';
+            typeof mode === 'function'
+              ? await mode(latest, this.context, { handle: member })
+              : mode === 'mention'
+                ? 'persist'
+                : 'wake';
           if (decision === 'persist') {
             await persist(this.#agents.get(member)!, this.#stores?.resourceId, this.id, member, latest, turn);
             continue;
