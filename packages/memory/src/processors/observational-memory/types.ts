@@ -7,7 +7,7 @@ import type { InputProcessorOrWorkflow, ProcessorContext, ProcessorStreamWriter 
 import type { RequestContext } from '@mastra/core/request-context';
 import type { MemoryStorage } from '@mastra/core/storage';
 import type { ProviderMetadata } from '@mastra/core/stream';
-import type { Memory } from '../..';
+import type { Memory } from '../../index';
 import type { Extractor } from './extractor';
 import type { ModelByInputTokens } from './model-by-input-tokens';
 

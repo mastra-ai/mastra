@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes, useLocation } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import CmsPromptBlocksEditPage from '..';
+import CmsPromptBlocksEditPage from '../index';
 import {
   activated,
   cmsPackages,

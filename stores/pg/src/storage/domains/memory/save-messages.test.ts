@@ -266,14 +266,16 @@ describe('MemoryPG.saveMessages', () => {
       ],
     });
 
-    expect(client.txClient.queries).toHaveLength(4);
-    const [threadLock, insertQuery, firstThreadUpdate, secondThreadUpdate] = client.txClient.queries;
+    expect(client.txClient.queries).toHaveLength(3);
+    const [threadLock, insertQuery, threadUpdate] = client.txClient.queries;
     // Every touched thread is locked, in one statement, before any message row.
     expect(threadLock!.query).toContain('FOR NO KEY UPDATE');
     expect(threadLock!.values).toEqual([['thread-1', 'thread-2']]);
     expect(insertQuery!.query).toContain('INSERT INTO "public"."mastra_messages"');
-    expect(firstThreadUpdate!.values![2]).toBe('thread-1');
-    expect(secondThreadUpdate!.values![2]).toBe('thread-2');
+    // Every touched thread's updatedAt is set in one statement, with one shared timestamp.
+    expect(threadUpdate!.query).toContain('UPDATE "public"."mastra_threads"');
+    expect(threadUpdate!.query).toContain('WHERE id = ANY($3::text[])');
+    expect(threadUpdate!.values![2]).toEqual(['thread-1', 'thread-2']);
   });
 
   // The thread lock finds missing threads; the save no longer reads each thread before its transaction.

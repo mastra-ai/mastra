@@ -3,8 +3,8 @@ import { FactoryRequestError } from '@mastra/client-js';
 import type { IntakeRouteWriteResult, RouteWrite } from '@mastra/react/hooks/factory';
 import { useState } from 'react';
 
-import { laneRules, reorderWithin } from '..';
-import type { RuleEvent } from '..';
+import { laneRules, reorderWithin } from '../index';
+import type { RuleEvent } from '../index';
 import { boardRulesOf } from './canvas-model';
 import { slotAboveCatchAll } from './rule-draft';
 import type { RuleDraft } from './rule-draft';

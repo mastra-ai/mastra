@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
 import { PG_SEQUENCE_ITEM_CHUNK } from './sequences';
-import { KnowledgePG } from '.';
+import { KnowledgePG } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

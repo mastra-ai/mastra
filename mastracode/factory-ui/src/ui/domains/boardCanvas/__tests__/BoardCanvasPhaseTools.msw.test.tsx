@@ -294,4 +294,43 @@ describe("Granting a phase's tools from the catalog", () => {
     expect(phases.find(phase => phase.key === 'pr-review')?.tools ?? null).toBeNull();
     expect(phases.find(phase => phase.key === 'execute')?.tools).toContain('linear_create_issue');
   });
+  it('groups custom tools a connection owns under that connection, keeping the rest as custom tools', async () => {
+    stubFactory();
+    server.use(
+      http.get('*/web/factory/tools', () =>
+        HttpResponse.json({
+          tools: [
+            ...FACTORY_SESSION_TOOLS,
+            { id: 'deploy_preview', label: 'deploy_preview', description: null, group: 'custom' },
+            { id: 'jira_create_issue', label: 'jira_create_issue', description: null, group: 'custom' },
+            { id: 'jira_search', label: 'jira_search', description: null, group: 'custom' },
+          ],
+        }),
+      ),
+      http.get('*/web/integrations/platform/connect-tools', () =>
+        HttpResponse.json({
+          projectId: 'proj_1',
+          toolsSource: 'custom',
+          connections: [
+            {
+              id: 'conn-jira',
+              integrationId: 'jira',
+              providerName: 'Jira',
+              logoUrl: null,
+              accountLabel: null,
+              status: 'active',
+            },
+          ],
+        }),
+      ),
+    );
+    serveBoard(workReviewGranting(null));
+    const user = userEvent.setup();
+    renderAt(CONFIG);
+
+    const review = await openPhase('Review', user);
+    const tools = within(review.getByRole('region', { name: 'Tools' }));
+    expect(await tools.findByRole('button', { name: 'Jira: 2 of 2' })).toBeInTheDocument();
+    expect(tools.getByRole('button', { name: 'Custom tools: 1 of 1' })).toBeInTheDocument();
+  });
 });

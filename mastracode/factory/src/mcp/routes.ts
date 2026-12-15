@@ -6,6 +6,7 @@ import { registerApiRoute } from '@mastra/core/server';
 import { createTool } from '@mastra/core/tools';
 import type { Tool } from '@mastra/core/tools';
 import { MCPServer } from '@mastra/mcp';
+import { propagateRequestAbort } from '@mastra/server/server-adapter';
 import { toFetchResponse, toReqRes } from 'fetch-to-node';
 import type { Context } from 'hono';
 import { z } from 'zod';
@@ -408,6 +409,9 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
       }
     })
     .finally(() => void server.close());
+  // fetch-to-node ignores Request.signal, so a client that disconnects before any
+  // response bytes would otherwise leave the tool call running to completion.
+  propagateRequestAbort(c.req.raw.signal, res);
   const response = propagateClientDisconnect(await toFetchResponse(res), res);
   if (res.writableEnded) await done;
   return response;

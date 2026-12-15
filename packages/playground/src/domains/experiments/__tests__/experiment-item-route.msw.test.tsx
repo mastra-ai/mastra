@@ -151,7 +151,7 @@ beforeEach(() => {
       const spanId = new URL(request.url).searchParams.get('spanId');
       return HttpResponse.json(spanId ? experimentSpanFeedback : experimentTraceFeedback);
     }),
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
       HttpResponse.json(experimentTraceScores),
     ),
     http.get(`${TEST_BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () => HttpResponse.json(emptyScoresResponse)),
