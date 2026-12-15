@@ -971,11 +971,11 @@ processLLMResponse?(
 
 Handles LLM API rejection errors before they surface as final errors. This runs when the API call fails with a non-retryable error (such as a 400 or 422 status code). Unlike `processOutputStep` which runs after successful responses, this runs when the API rejects the request.
 
-Add processors that implement `processAPIError` to an agent's `errorProcessors` array. On `Agent` and `DurableAgent`, the API-error pass invokes the hook on the direct processor instances in that array and skips the processor workflows those agents build from `inputProcessors` and `outputProcessors`. Registration only in `inputProcessors` or `outputProcessors` therefore does not invoke `processAPIError` on an agent.
+Add processors that implement `processAPIError` to an agent's `errorProcessors` array. On `Agent` and `DurableAgent`, the API-error pass invokes the hook on the direct processor instances in that array and skips the processor workflows those agents build from `inputProcessors` and `outputProcessors`. Registration only in `inputProcessors` or `outputProcessors` therefore doesn't invoke `processAPIError` on an agent.
 
-To handle successful responses and API failures together, register the **same instance** in both lanes: put it in `outputProcessors` for its success hooks and in `errorProcessors` for `processAPIError`. Both registrations share one request-scoped `state`, and the output registration does not add a second error-hook call. See [State lifecycle](#state-lifecycle).
+To handle successful responses and API failures together, register the **same instance** in both lanes: put it in `outputProcessors` for its success hooks and in `errorProcessors` for `processAPIError`. Both registrations share one request-scoped `state`, and the output registration doesn't add a second error-hook call. See [State lifecycle](#state-lifecycle).
 
-Outside an agent, a directly constructed `ProcessorRunner` is not subject to this lane rule: it invokes `processAPIError` on any direct input, output, or error processor that implements the hook, while still skipping processor workflows.
+Outside an agent, a directly constructed `ProcessorRunner` isn't subject to this lane rule: it invokes `processAPIError` on any direct input, output, or error processor that implements the hook, while still skipping processor workflows.
 
 Processors can inspect the error and modify the request, for example by appending messages to the `messageList`. Return `{ retry: true }` to retry with the modified state.
 
@@ -1823,7 +1823,7 @@ Every processor receives a `state` object in `processLLMRequest`, `processLLMRes
 - **Per-request**: A fresh state object is created at the start of every `agent.generate()` or `agent.stream()` call. State doesn't leak between requests or between users.
 - **Shared across methods**: Within one request, the same `state` object is passed to `processLLMRequest` (before the provider call), `processLLMResponse` (after the step completes), `processOutputStream` (for every chunk), `processOutputStep` (after every LLM step), `processOutputResult` (once at the end), and `processAPIError` (when an LLM call fails). For example, `processLLMRequest` can stash a cache key and `processLLMResponse` can read it back to write the response.
 
-A processor registered in two lanes keeps one `state` object. When the same instance is in both `outputProcessors` and `errorProcessors` (see [`processAPIError`](#processapierror)), state written by an output hook is available to `processAPIError` later in the same request, and state written by `processAPIError` is available to output hooks. The state stays scoped to that request and to the processor's `id`; it doesn't persist across requests or durable process restarts.
+A processor registered in two lanes keeps one `state` object. When the same instance is in both `outputProcessors` and `errorProcessors` (see [`processAPIError`](#processapierror)), state written by an output hook is available to `processAPIError` later in the same request, and state written by `processAPIError` is available to output hooks. The state stays scoped to that request and to the processor's `id`. It doesn't persist across requests or durable process restarts.
 
 ```typescript title="src/mastra/processors/usage-accounting.ts"
 import { Agent } from '@mastra/core/agent'

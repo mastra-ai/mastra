@@ -1133,7 +1133,7 @@ export const assistant = new Agent({
 })
 ```
 
-On `Agent` and `DurableAgent`, `processAPIError` runs only for direct instances in `errorProcessors`; a processor registered only in `inputProcessors` or `outputProcessors` never receives the hook. A processor that also implements output hooks such as `processOutputStep` must be registered in both lanes — the same instance in `outputProcessors` and `errorProcessors`. See the [`processAPIError` reference](/reference/processors/processor-interface#processapierror) for the shared-state contract.
+On `Agent` and `DurableAgent`, `processAPIError` runs only for direct instances in `errorProcessors`. A processor registered only in `inputProcessors` or `outputProcessors` never receives the hook. A processor that also implements output hooks such as `processOutputStep` must be registered in both lanes (the same instance in `outputProcessors` and `errorProcessors`). See the [`processAPIError` reference](/reference/processors/processor-interface#processapierror) for the shared-state contract.
 
 ### Recover from attachment download failures
 
