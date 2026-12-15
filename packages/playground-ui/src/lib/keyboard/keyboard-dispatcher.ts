@@ -92,18 +92,33 @@ export const parseKeyBinding = (binding: string): ParsedKeyBinding => {
 };
 
 /**
- * Printable symbols like `?`, `!` or `:` are typed with Shift on most layouts, and
- * `event.key` already reflects the resulting character. For those, the Shift state
- * is irrelevant unless the binding asks for it explicitly.
+ * Printable symbols like `?`, `!` or `[` are typed with Shift or AltGr on many layouts,
+ * and `event.key` already reflects the resulting character. For those, the modifiers
+ * that produce the character are irrelevant unless the binding asks for them explicitly.
  */
-const isShiftedSymbol = (key: string) => key.length === 1 && !/[a-z0-9]/i.test(key);
+const isSymbol = (key: string) => key.length === 1 && !/[a-z0-9]/i.test(key);
 
-export const matchesCombo = (event: KeyboardEvent, combo: ParsedKeyCombo): boolean =>
-  event.metaKey === combo.meta &&
-  event.ctrlKey === combo.ctrl &&
-  (event.shiftKey === combo.shift || (!combo.shift && isShiftedSymbol(combo.key))) &&
-  event.altKey === combo.alt &&
-  event.key.toLowerCase() === combo.key;
+/**
+ * A character typed with AltGr, or Option on macOS: `[` is Option+5 on a German Mac and
+ * AltGr+8 on German Windows, which browsers also report as Ctrl+Alt.
+ */
+const isTypedWithAltGraph = (event: KeyboardEvent) =>
+  event.key.length === 1 &&
+  !event.metaKey &&
+  (event.getModifierState('AltGraph') || (isMacPlatform() && event.altKey && !event.ctrlKey));
+
+export const matchesCombo = (event: KeyboardEvent, combo: ParsedKeyCombo): boolean => {
+  if (event.key.toLowerCase() !== combo.key || event.metaKey !== combo.meta) return false;
+
+  const symbol = isSymbol(combo.key);
+  const typedWithAltGraph = symbol && !combo.ctrl && !combo.alt && isTypedWithAltGraph(event);
+
+  return (
+    (event.ctrlKey === combo.ctrl || typedWithAltGraph) &&
+    (event.altKey === combo.alt || typedWithAltGraph) &&
+    (event.shiftKey === combo.shift || (!combo.shift && symbol))
+  );
+};
 
 const KEYBOARD_CONSUMER_SELECTOR = [
   'input',
@@ -126,15 +141,13 @@ export const isKeyboardConsumer = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest(KEYBOARD_CONSUMER_SELECTOR) !== null;
 
 /**
- * Keys without meta/ctrl/alt (`?`, `g`, `Escape`, arrows…) belong to the
- * focused field or widget, so they must keep typing/navigating there. Combos
- * like `mod+k` are safe to intercept from anywhere.
+ * Keys without meta/ctrl/alt (`?`, `g`, `Escape`, arrows…) and characters typed
+ * with AltGr belong to the focused field or widget, so they must keep
+ * typing/navigating there. Combos like `mod+k` are safe to intercept from anywhere.
  */
 const isTypingInConsumer = (event: KeyboardEvent) =>
   event.target !== event.currentTarget &&
-  !event.metaKey &&
-  !event.ctrlKey &&
-  !event.altKey &&
+  (!(event.metaKey || event.ctrlKey || event.altKey) || isTypedWithAltGraph(event)) &&
   isKeyboardConsumer(event.target);
 
 const sameCombo = (a: ParsedKeyCombo, b: ParsedKeyCombo) =>
