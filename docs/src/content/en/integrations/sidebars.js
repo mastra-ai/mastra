@@ -1385,14 +1385,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'other/gong',
-          label: 'Gong',
-          customProps: {
-            icon: 'https://app.nango.dev/images/template-logos/gong.svg',
-          },
-        },
-        {
-          type: 'doc',
           id: 'other/google-analytics',
           label: 'Google Analytics',
           customProps: {

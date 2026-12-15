@@ -64,7 +64,13 @@ export interface ChannelConnectionDocs {
 }
 
 /** Providers present in src/providers but not part of the documented release. */
-export const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set(['confluence', 'stripe', 'twitter-v2', 'zendesk']);
+export const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set([
+  'confluence',
+  'gong',
+  'stripe',
+  'twitter-v2',
+  'zendesk',
+]);
 
 /** Shared Connect setup that every generated page links to as its prerequisite. */
 export const CONNECT_GUIDE_PATH = '/docs/mastra-platform/connect';
@@ -154,19 +160,6 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     summary:
       'manage projects, groups, issues, merge requests, branches, files, commits, and releases, and run, cancel, and retry pipelines and jobs',
     emit: true,
-  },
-  gong: {
-    name: 'Gong',
-    logo: { src: 'https://app.nango.dev/images/template-logos/gong.svg' },
-    canonicalPage: 'other/gong.mdx',
-    ownership: 'generated-page',
-    category: 'Other providers',
-    summary:
-      'read calls, transcripts, and activity stats, manage Engage flows and tasks, upload calls and CRM data, and handle data-privacy requests',
-    emit: true,
-    warning:
-      'The data-privacy tools permanently erase everything Gong holds for an email address or phone number, and uploaded calls and CRM records have no delete endpoint. The example below requires approval for every Gong tool so a person confirms each call before it runs. To let reads run without approval, list only the write tools by key in `requireApproval`. See [MCP providers](/reference/connect/tools#mcp-providers).',
-    requireApproval: true,
   },
   'google-analytics': {
     name: 'Google Analytics',
