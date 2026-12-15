@@ -2012,6 +2012,7 @@ describe('ToolSearchProcessor', () => {
 
       expect(Object.keys(result.tools ?? {})).toEqual(['search_tools']);
       expect(text).toContain('Available tools:');
+      expect(text).toContain('not in your tool list');
       expect(text).toContain('cannot be called yet');
       expect(text).toContain('Call search_tools with a keyword first');
       expect(text).toContain('can be called in the next step');
@@ -2029,19 +2030,19 @@ describe('ToolSearchProcessor', () => {
       expect(next.tools?.weather).toBeDefined();
     });
 
-    // A loaded tool is offered on the next step, so the autoLoad catalog, which
-    // says its tools cannot be called yet, must no longer list it.
-    it('leaves already-loaded tools out of the autoLoad catalog', async () => {
+    // Loads are append-only so the cached prompt prefix stays stable: loading a
+    // tool must not rewrite the catalog system message.
+    it('keeps the autoLoad catalog text identical after a tool loads', async () => {
       const processor = new ToolSearchProcessor({ tools: tools(), search: { autoLoad: true }, injectCatalog: true });
 
-      const first = await processor.processInputStep(createMockArgs('thread-1'));
+      const { text: before, result: first } = await collectStep(processor, createMockArgs('thread-1'));
       await first.tools?.search_tools!.execute?.({ query: 'weather' }, undefined);
-      const { text, result } = await collectStep(processor, createMockArgs('thread-1'));
+      const { text: after, result: next } = await collectStep(processor, createMockArgs('thread-1'));
 
-      expect(result.tools?.weather).toBeDefined();
-      expect(text).toContain('cannot be called yet');
-      expect(text).toContain('`calendar`');
-      expect(text).not.toContain('`weather`');
+      expect(next.tools?.weather).toBeDefined();
+      expect(after).toBe(before);
+      expect(after).toContain('`weather`');
+      expect(after).toContain('`calendar`');
     });
 
     it('describes search_tools in autoLoad mode as making tools callable now', async () => {
