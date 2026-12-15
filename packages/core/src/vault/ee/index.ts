@@ -132,23 +132,19 @@ type BindingContext = VaultScope & {
   proxyUrl: string;
 };
 
-export type VaultSandboxOptions = BindingContext &
-  VaultPrincipal & {
-    sandboxId: string;
-    delivery:
-      | { type: 'local' | 'remote' | 'e2b' }
-      | { type: 'egressProxy'; address: string }
-      | {
-          type: 'daytona';
-          /** Idempotently remove a secret created by another host. Required for recovery. */
-          removeSecret: (input: { sessionId: string; name: string }) => Promise<void>;
-          createSecret: (input: {
-            token: string;
-            host: string;
-            sessionId: string;
-          }) => Promise<{ name: string; remove: () => Promise<void> }>;
-        };
-  };
+type SandboxDelivery =
+  | { type: 'local' | 'remote' | 'e2b' }
+  | { type: 'egressProxy'; address: string }
+  | {
+      type: 'daytona';
+      /** Idempotently remove a secret created by another host. Required for recovery. */
+      removeSecret: (input: { sessionId: string; name: string }) => Promise<void>;
+      createSecret: (input: {
+        token: string;
+        host: string;
+        sessionId: string;
+      }) => Promise<{ name: string; remove: () => Promise<void> }>;
+    };
 
 export interface VaultSandboxConfig {
   env: Record<string, string>;
@@ -170,7 +166,7 @@ export type VaultBindingOptions = VaultPrincipal &
         target: Extract<VaultTarget, { type: 'server' }>;
         delivery?: { type: 'local' | 'remote' } | { type: 'identity'; subject: string };
       }
-    | { target: Extract<VaultTarget, { type: 'sandbox' }>; delivery: VaultSandboxOptions['delivery'] }
+    | { target: Extract<VaultTarget, { type: 'sandbox' }>; delivery: SandboxDelivery }
   );
 
 export interface VaultBinding {
@@ -188,8 +184,6 @@ export interface VaultBinding {
   renew(): Promise<VaultSandboxConfig>;
   revoke(): Promise<void>;
 }
-
-export type VaultSandboxBinding = VaultBinding;
 
 /** Restricted execution surface for tools. No grant management or credential access. */
 export interface VaultClient {
@@ -257,7 +251,6 @@ export interface Vault {
     revoke(input: PersonalScope & { grantId: string }): Promise<boolean>;
   };
   bind(options: VaultBindingOptions): Promise<VaultBinding>;
-  bindSandbox(options: VaultSandboxOptions): Promise<VaultSandboxBinding>;
   getBinding(options: VaultBindingOptions & { bindingId: string }): Promise<VaultBinding>;
   startSession(input: Omit<VaultSession, 'active' | 'sessionId'> & { sessionId?: string }): Promise<string>;
   endSession(input: { sessionId: string; reason?: string }): Promise<void>;
