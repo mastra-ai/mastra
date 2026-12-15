@@ -634,6 +634,8 @@ The recovery write is conditional on the owner and lease that the scan read, so 
 
 If the pubsub redelivers the unacknowledged dispatch of an abandoned task, the redelivery claims the task once it can be taken over and spends a delivery to run it again. If the task's snapshot already holds a suspension from its current attempt, the redelivery stores the task as `suspended` instead of running it again.
 
+A durable agent whose step is redelivered after its worker died calls `restart()` on the task that worker left running. Once the dead worker's lease has expired, the restart spends a delivery like any other recovery, and fails the task with `Worker process terminated before task completed` when none is left. Restarting a task whose owner still holds a live lease is a deliberate takeover and doesn't spend a delivery.
+
 The manager that runs the recovered task needs an executor for it. See the known limitations under [non-agent owners](#non-agent-owners).
 
 `manager.restart(taskId)` is an explicit takeover. It claims a `running` task even while another manager holds a live lease. Durable agents use it when a redelivered step finds the task for its tool call. The task's results then reach the new stream. A restart on the manager that already runs the task doesn't stop the earlier execution. Both executions share an owner ID, and the earlier one can commit first.

@@ -1774,6 +1774,66 @@ describe('BackgroundTaskManager', () => {
       }
     });
 
+    // A durable step redelivered after its worker died restarts the task that
+    // worker left running. That replays a lost attempt, so it spends a delivery
+    // like any other takeover. Restarting a task whose owner still holds it is
+    // a deliberate takeover and spends nothing.
+    it.each([
+      { lease: 'lapsed', maxDeliveryAttempts: 1, settled: { status: 'failed', deliveryAttempts: 1 }, runs: 0 },
+      { lease: 'lapsed', maxDeliveryAttempts: 2, settled: { status: 'completed', deliveryAttempts: 2 }, runs: 1 },
+      { lease: 'live', maxDeliveryAttempts: 1, settled: { status: 'completed', deliveryAttempts: 1 }, runs: 1 },
+    ])(
+      'restarting a running task with a $lease lease and $maxDeliveryAttempts deliveries ends $settled.status',
+      async ({ lease, maxDeliveryAttempts, settled, runs }) => {
+        const seedStorage = new MockStore();
+        const local = new Mastra({
+          logger: false,
+          storage: seedStorage,
+          backgroundTasks: { enabled: true, recoverStaleTasksOnStart: false },
+        });
+
+        const bgStore = await seedStorage.getStore('backgroundTasks');
+        await bgStore!.createTask({
+          id: 'restarted-row',
+          status: 'running',
+          ownerId: 'other-worker',
+          leaseExpiresAt: new Date(Date.now() + (lease === 'lapsed' ? -30_000 : 30_000)),
+          toolName: 't',
+          toolCallId: 'c',
+          args: {},
+          agentId: 'a',
+          runId: 'r',
+          retryCount: 0,
+          maxRetries: 0,
+          deliveryAttempts: 1,
+          maxDeliveryAttempts,
+          timeoutMs: 5000,
+          createdAt: new Date(),
+          startedAt: new Date(Date.now() - 60_000),
+        });
+        await local.startWorkers();
+
+        const execute = vi.fn(async () => 'done');
+        const onResult = vi.fn();
+        try {
+          await local.backgroundTaskManager!.restart('restarted-row', { ...ctx(execute), onResult });
+          // The restarting caller (the durable step) hears how the task ended.
+          await vi.waitFor(
+            () => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ status: settled.status })),
+            {
+              timeout: 5_000,
+              interval: 50,
+            },
+          );
+          expect(execute).toHaveBeenCalledTimes(runs);
+          await expect(local.backgroundTaskManager!.getTask('restarted-row')).resolves.toMatchObject(settled);
+        } finally {
+          await local.backgroundTaskManager?.shutdown();
+          await local.stopWorkers();
+        }
+      },
+    );
+
     // Crashes and tool errors are counted apart: deliveries lost to crashed
     // workers don't use up the tool's error retries, and each error retry gets
     // its own deliveries.

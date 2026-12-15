@@ -814,7 +814,9 @@ export class BackgroundTaskManager {
    * Restarting a `running` task is an explicit takeover: the claim is fenced on
    * status only, so it succeeds even while another manager holds a live lease.
    * The previous owner's next renewal fails and aborts its run, but that run
-   * may overlap this one until then.
+   * may overlap this one until then. Restarting a `running` task whose owner's
+   * lease lapsed replays an attempt its crashed worker lost, so it spends one
+   * of `maxDeliveryAttempts` and fails the task when none is left.
    */
   async restart(taskId: string, context?: TaskContext): Promise<BackgroundTask> {
     if (this.shuttingDown) {
@@ -1619,9 +1621,13 @@ export class BackgroundTaskManager {
     // over a running task whose owner is still set means its worker died
     // mid-run, which spends a delivery; a clean shutdown clears the owner to
     // hand the task back, which costs nothing. A pending task's earlier
-    // delivery was declined before it started, so it keeps its count too.
+    // delivery was declined before it started, so it keeps its count too. A
+    // restart (a durable step redelivered after its worker died) replays a
+    // lost attempt the same way once the owner's lease lapsed; restarting a
+    // task its owner still holds is a deliberate takeover and spends nothing.
     const handedBack = !task.ownerId;
-    const takesOverCrashedRun = isRunningRedelivery && !isRestart && !handedBack;
+    const ownerLapsed = !!task.leaseExpiresAt && task.leaseExpiresAt.getTime() <= Date.now();
+    const takesOverCrashedRun = !handedBack && (isRestart ? ownerLapsed : isRunningRedelivery);
     const lostDelivery = takesOverCrashedRun ? this.#spendLostDelivery(task) : undefined;
     if (takesOverCrashedRun && !lostDelivery) {
       // The task's worker died mid-run and its attempt has no deliveries left.
@@ -1640,8 +1646,10 @@ export class BackgroundTaskManager {
     // the previously observed owner/lease fences concurrent dispatchers: when
     // two workers race for the same pending task, only the first claim wins and
     // the loser acknowledges without starting a second execution. An explicit
-    // restart skips the owner fence — the caller is deliberately asking this
-    // worker to take the task over from whoever ran it before.
+    // restart of a live lease skips the owner fence — the caller is
+    // deliberately asking this worker to take the task over from whoever ran
+    // it before. Taking over a crashed run keeps the fence, so the delivery it
+    // spends is spent once even when stale recovery races it.
     const started = await storage.updateTask(
       taskId,
       {
@@ -1651,7 +1659,7 @@ export class BackgroundTaskManager {
         ownerId: this.workerId,
         leaseExpiresAt: new Date(Date.now() + this.config.leaseDurationMs),
       },
-      isRestart
+      isRestart && !takesOverCrashedRun
         ? { expectedStatus: task.status }
         : pinnedHere
           ? { expectedStatus: 'pending', expectedOwnerId: this.workerId }
