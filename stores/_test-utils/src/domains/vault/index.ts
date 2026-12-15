@@ -161,8 +161,8 @@ export function createVaultTests({ storage }: { storage: MastraStorage }) {
         ok: false,
       });
 
-      await vault.endSession({ sessionId: 's1' });
-      expect(await domain.getSession('s1')).toMatchObject({ active: false });
+      await vault.endSession({ sessionId: 's1', reason: 'revoked' });
+      expect(await domain.getSession('s1')).toMatchObject({ active: false, inactiveReason: 'revoked' });
       expect(
         await vault.check({ token, request: { method: 'GET', url: new URL('https://api.example.com') } }),
       ).toMatchObject({
