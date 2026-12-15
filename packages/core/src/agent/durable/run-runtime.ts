@@ -1,7 +1,6 @@
 import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
 import type { PubSub } from '../../events/pubsub';
 import { reachesOtherProcesses } from '../../events/reach';
-import type { IMastraLogger } from '../../logger';
 import { TOOL_ABORT_GRACE_MS, TOOL_SETTLE_MARGIN_MS } from '../../loop/shared/tool-abort-grace';
 import {
   DEADLINE_SAVE_CLAIM_HOLD_MS,
@@ -10,16 +9,14 @@ import {
   isMastraTimeoutError,
   settledOrElapsed,
 } from '../../loop/timeout';
-import type { Mastra } from '../../mastra';
 import { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
 import { runOutsideRunFenceScope } from '../../storage/run-fencing';
 import { ChunkFrom } from '../../stream';
 import type { ChunkType, ToolCallChunk } from '../../stream/types';
 import type { WorkflowRunState } from '../../workflows/types';
-import type { Agent } from '../agent';
 import { whenRunStepsSettle } from '../run-lease-fence';
-import type { AgentStreamBus } from '../streams/bus';
+import type { AgentRunRequest, AgentRunRuntime, RunHooks, RunRuntimeHost } from '../run-runtime';
 import { AGENT_STREAM_TOPIC } from '../streams/constants';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { releaseRemoteAbortListener } from './abort-transport';
@@ -48,49 +45,25 @@ import type { ProducedThreadWrite } from './execution-stream-publisher';
 import { persistDurableRunInput } from './persist-run-input';
 import { endRunSpansWithError, getRunRegistryEntry } from './run-registry';
 import type { ExtendedRunRegistry } from './run-registry';
+import { startDurableRun } from './run-start';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun } from './stored-signal-drain';
 import { createRunGenerationFilter, emitAbortEvent, emitErrorEvent } from './stream-adapter';
 import type { DurableStreamAdapterOptions } from './stream-adapter';
 import { threadPartsOfEvent } from './stream-parts';
-import type { AgentStreamEvent, DurableAgenticWorkflowInput, RunRegistryEntry } from './types';
+import type {
+  AgentStreamEvent,
+  DurableAgentStreamResult,
+  DurableAgenticWorkflowInput,
+  RunRegistryEntry,
+} from './types';
 import { deadlineMessageListState, runDurableDeadlineOutputPass, transcriptSignalIds } from './workflows/finalize-run';
 import { hydrateMessageListState, loadMessageListStateForResume } from './workflows/shared/message-list-state';
 
-/**
- * What a durable run reads from its agent. The agent also owns the run's stream
- * publisher (see `getExecutionStreamOwner`), so the runtime hands the same object on.
- */
-export type DurableRunAgent = Pick<
-  Agent,
-  'id' | 'name' | 'getPubSub' | 'getMemory' | '__getStreamBus' | '__getRunOwner' | '__usesSharedRunLog'
->;
-
-export interface DurableRunRuntimeOptions {
-  agent: DurableRunAgent;
-  /** The agent's local run registry; a subclass may redeclare it. */
-  registry: () => ExtendedRunRegistry;
-  getMastra: () => Mastra | undefined;
-  engine: () => DefaultAgentExecutionEngine;
-  streamBus: () => AgentStreamBus;
-  logger: () => IMastraLogger;
-  guardrailLogger: () => IMastraLogger;
-  /** The agent's workflow; a subclass may configure it. */
-  workflow: () => ReturnType<DefaultAgentExecutionEngine['getWorkflow']>;
-  /** The agent's protected settlement hooks, called through the agent so subclass overrides run. */
-  hooks: DurableRunHooks;
-}
-
 export type DurableRunOutcome = { status?: string; error?: Error; state?: unknown; ran?: boolean };
 
-export interface DurableRunHooks {
-  emitError(runId: string, error: Error, generation?: number, thread?: 'end' | 'none'): Promise<void>;
-  settleExecution(runId: string, fence: ExecutionFence | undefined, outcome: DurableRunOutcome): Promise<void>;
-  deleteRunSnapshots(runId: string): Promise<void>;
-}
-
 /**
- * Bookkeeping of the durable runs one agent instance drives in this process:
- * execution claims, stream segments, reader and topic ownership, replay
+ * Starts the durable runs of one agent instance and keeps their bookkeeping in
+ * this process: execution claims, stream segments, reader and topic ownership, replay
  * floors, the history a resumed or recovered run reloads, run deadlines, and
  * settlement.
  *
@@ -99,10 +72,11 @@ export interface DurableRunHooks {
  * forward here, and the runtime calls back through `hooks`, so an override
  * still runs.
  */
-export class DurableRunRuntime {
-  readonly #agent: DurableRunAgent;
-  readonly #options: DurableRunRuntimeOptions;
-  readonly #hooks: DurableRunHooks;
+export class DurableRunRuntime implements AgentRunRuntime {
+  readonly #agent: RunRuntimeHost['agent'];
+  readonly #options: RunRuntimeHost;
+  readonly #hooks: RunHooks;
+  readonly #engineInstance: DefaultAgentExecutionEngine;
   /** The stream segment that currently owns each run's shared state. */
   readonly #segmentOwner = new Map<string, symbol>();
   /** Fences whose reader could not verify terminal ownership; they leave the run's topics alone. */
@@ -111,10 +85,19 @@ export class DurableRunRuntime {
   readonly #canceledRunTerminals = new Set<string>();
   readonly #recoveryAttempts = new Map<string, Promise<unknown>>();
 
-  constructor(options: DurableRunRuntimeOptions) {
-    this.#options = options;
-    this.#agent = options.agent;
-    this.#hooks = options.hooks;
+  constructor(host: RunRuntimeHost, engine: DefaultAgentExecutionEngine) {
+    this.#options = host;
+    this.#agent = host.agent;
+    this.#hooks = host.hooks;
+    this.#engineInstance = engine;
+  }
+
+  start<OUTPUT>(request: AgentRunRequest<OUTPUT>): Promise<DurableAgentStreamResult<OUTPUT>> {
+    return startDurableRun({ runtime: this, host: this.#options, engine: this.#engine }, request);
+  }
+
+  suspendSaved(runId: string): Promise<unknown> | undefined {
+    return getRunRegistryEntry(runId, this.#mastra)?.workflowExecution;
   }
 
   /** The agent's local run registry. */
@@ -142,7 +125,7 @@ export class DurableRunRuntime {
   }
 
   get #engine() {
-    return this.#options.engine();
+    return this.#engineInstance;
   }
 
   get #executionStreamBus() {

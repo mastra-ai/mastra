@@ -14,6 +14,8 @@ import type { WorkflowRunState, WorkflowRunStatus } from '../workflows/types';
 import { waitForSuspendedSnapshot } from '../workflows/utils';
 import { AgentExecutionEngine } from './execution-engine';
 import type { AgentRunLog, AgentRunOwner, SuspendedRequestContextLookup } from './execution-engine';
+import { PlainRunRuntime } from './plain-run-runtime';
+import type { RunRuntimeHost } from './run-runtime';
 import type { AgentStreamBus } from './streams/bus';
 import type { AgentStreamPublisher } from './streams/publisher';
 import { createAgentStreamPublisher } from './streams/publisher';
@@ -74,6 +76,10 @@ export class PlainAgentExecutionEngine extends AgentExecutionEngine {
 
   get durable(): false {
     return false;
+  }
+
+  createRunRuntime(host: RunRuntimeHost): PlainRunRuntime {
+    return new PlainRunRuntime(host);
   }
 
   /** Plain runs publish their own frames from the process that runs them. */
