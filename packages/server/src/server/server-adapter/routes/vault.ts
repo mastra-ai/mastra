@@ -41,7 +41,18 @@ export const VAULT_ROUTES = [
     description: 'Stores a personal bearer token as a static grant for the listed hosts. The token is not returned.',
     bodySchema: z.strictObject({
       label: z.string().trim().min(1).max(128),
-      hosts: z.array(z.hostname().toLowerCase()).min(1).max(32),
+      // Keep hostname validation compatible with the Zod bundled in 3.25.
+      hosts: z
+        .array(
+          z
+            .string()
+            .regex(
+              /^(?=.{1,253}\.?$)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[-0-9a-zA-Z]{0,61}[0-9a-zA-Z])?)*\.?$/,
+            )
+            .toLowerCase(),
+        )
+        .min(1)
+        .max(32),
       token: z
         .string()
         .regex(/^[!-~]+$/)
