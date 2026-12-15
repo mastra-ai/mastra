@@ -174,6 +174,32 @@ describe('stopCardRuns', () => {
     );
   });
 
+  it('keeps a chat stop that lands while its own failed abort rolls back', async () => {
+    const { storage, agent, runElsewhere, pubsub } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    const { orgId } = seat.card;
+    runElsewhere(seat.threadId, 'run-a');
+    const chatStopDuringAbort: StopCardRunsOptions['storage'] = {
+      listRunBindings: (...args) => storage.listRunBindings(...args),
+      requestRunBindingStopById: async input => {
+        const claimed = await storage.requestRunBindingStopById(input);
+        await storage.requestRunBindingStop({
+          orgId,
+          sessionId: seat.sessionId,
+          at: new Date(input.at.getTime() + 1000),
+        });
+        pubsub.unreadableThread = seat.threadId;
+        return claimed;
+      },
+      clearRunBindingStopRequest: input => storage.clearRunBindingStopRequest(input),
+    };
+
+    await expect(
+      stopCardRuns({ storage: chatStopDuringAbort, agentFor: async () => agent })(seat.card),
+    ).rejects.toThrow('lease backend unreachable');
+    await expect(storage.runBindingStopRequested({ orgId, bindingId: seat.bindingId })).resolves.toBe(true);
+  });
+
   async function stopStreamingRun(executor: PubSub, remote?: RedisStreamsPubSub) {
     const storage = (await createFactoryStorageForTests()).workItems;
     const seat = await seatOn(storage, { name: 'a' });
