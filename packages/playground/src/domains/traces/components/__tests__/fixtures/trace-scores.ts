@@ -1,6 +1,6 @@
 import type { ClientScoreRowData, ListScoresResponse } from '@mastra/client-js';
 
-/** One scoring of the trace's root span, as `listScoresBySpan` returns it. */
+/** One score of the trace, as `listScoresByTrace` returns it. */
 export function buildScore(overrides: Partial<ClientScoreRowData>): ClientScoreRowData {
   return {
     id: 'score-1',
@@ -25,5 +25,5 @@ export function scoresResponse(scores: ClientScoreRowData[], hasMore = false, pa
   return { scores, pagination: { total, page, perPage: 10, hasMore } };
 }
 
-/** A root span nobody scored yet. */
-export const emptyRootSpanScores: ListScoresResponse = scoresResponse([]);
+/** A trace nobody scored yet. */
+export const emptyTraceScores: ListScoresResponse = scoresResponse([]);

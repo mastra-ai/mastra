@@ -42,6 +42,8 @@ import {
   emptyTags,
   metricsCapableCapabilities,
   metricsUnavailableCapabilities,
+  noTraceScoresCapabilities,
+  rootSpanScores,
   noTraceScoreByIdCapabilities,
   threadedTraceSpans,
   traceSpans,
@@ -59,6 +61,7 @@ import { ObservabilityLayout } from '@/domains/observability/observability-layou
 import { useMockIntersectionObserver } from '@/test/intersection-observer';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
+import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
 const TRACE_COLUMN_STORAGE_KEY = `mastra:traces:columns:${TEST_BASE_URL}:/api`;
@@ -93,7 +96,7 @@ const setTracePageHandlers = (capabilities: GetObservabilityCapabilitiesResponse
     http.get(`${TEST_BASE_URL}/api/observability/discovery/entity-names`, () => HttpResponse.json(emptyEntityNames)),
     http.get(`${TEST_BASE_URL}/api/observability/discovery/service-names`, () => HttpResponse.json(emptyServiceNames)),
     http.get(`${TEST_BASE_URL}/api/observability/discovery/environments`, () => HttpResponse.json(emptyEnvironments)),
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
       HttpResponse.json(emptyTraceSpanScores),
     ),
     // Opening a trace reads the whole trace. Registered after the literal `traces/light`
@@ -886,12 +889,12 @@ describe('Traces panel scores popover', () => {
     server.use(
       // First, so they win over the defaults below.
       ...handlers,
-      http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a`, () => HttpResponse.json(traceSpans)),
+      http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a`, () => HttpResponse.json(traceSpansWithPayload)),
       http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(emptyFeedback)),
+      http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () => HttpResponse.json(scoresResponse)),
       http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
         HttpResponse.json(scoresResponse),
       ),
-      // The score drawer loads the picked score by id.
       http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores/:scoreId`, ({ params }) =>
         HttpResponse.json({ score: scoresResponse.scores.find(score => score.id === params.scoreId) ?? null }),
       ),
@@ -925,7 +928,7 @@ describe('Traces panel scores popover', () => {
     it('opens a score picked on the second page', async () => {
       const scores = await openScores(traceSpanScoresFirstPage);
       server.use(
-        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, ({ request }) =>
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, ({ request }) =>
           HttpResponse.json(
             new URL(request.url).searchParams.get('page') === '1'
               ? traceSpanScoresSecondPage
@@ -946,7 +949,7 @@ describe('Traces panel scores popover', () => {
     it.each([
       ['sends no `traceScoreById` capability', () => HttpResponse.json(noTraceScoreByIdCapabilities)],
       ['predates the capabilities endpoint', () => HttpResponse.json({ error: 'Not Found' }, { status: 404 })],
-    ])("opens a score from the root span's first page when the server %s", async (_, capabilities) => {
+    ])('opens a score from the first page when the server %s', async (_, capabilities) => {
       const byIdRequests = vi.fn<() => void>();
       const scores = await openScores(
         traceSpanScores,
@@ -963,7 +966,7 @@ describe('Traces panel scores popover', () => {
       expect(byIdRequests).not.toHaveBeenCalled();
     });
 
-    it('lists each scorer against its value', async () => {
+    it("lists each scorer against its value, a child span's score included", async () => {
       const scores = await openScores(traceSpanScores);
 
       await within(scores).findByText('Toxicity');
@@ -977,6 +980,28 @@ describe('Traces panel scores popover', () => {
           .getAllByRole('definition')
           .map(value => value.textContent),
       ).toEqual(['0.40', '0.80', '1.00']);
+    });
+
+    it.each([
+      ['sends no `traceScores` capability', () => HttpResponse.json(noTraceScoresCapabilities)],
+      ['predates the capabilities endpoint', () => HttpResponse.json({ error: 'Not Found' }, { status: 404 })],
+    ])("lists the root span's scores when the server %s", async (_, capabilities) => {
+      const requests = recordRequests();
+      const scores = await openScores(
+        traceSpanScores,
+        http.get(`${TEST_BASE_URL}/api/observability/capabilities`, capabilities),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/trace-a/span-a/scores`, () =>
+          HttpResponse.json(rootSpanScores),
+        ),
+      );
+
+      await within(scores).findAllByText('Relevance');
+      expect(
+        within(scores)
+          .getAllByRole('definition')
+          .map(value => value.textContent),
+      ).toEqual(['0.40', '0.80']);
+      expect(requests).not.toContain('/api/observability/traces/trace-a/scores');
     });
 
     it('reveals a score reason on hover', async () => {
