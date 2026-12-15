@@ -53,12 +53,13 @@ fi
 printf 'nvim=%s\\n' "$dir/bin/nvim"`;
 
 // What changed under $DIR since HEAD, tracked or new, each with HEAD's copy (empty for a new file)
-// under $OUT/<n>/ with the file's own name, so the base side gets the same syntax.
+// under $OUT/<n>/ with the file's own name, so the base side gets the same syntax. Names are read
+// unquoted so non-ASCII ones survive.
 const DIFF = `cd "$DIR" 2>/dev/null || exit 3
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 4
 rm -rf "$OUT" && mkdir -p "$OUT" || exit 5
 n=0
-{ git diff --name-only --relative HEAD; git ls-files --others --exclude-standard; } | sort -u | while IFS= read -r file; do
+{ git -c core.quotePath=false diff --name-only --relative HEAD; git -c core.quotePath=false ls-files --others --exclude-standard; } | sort -u | while IFS= read -r file; do
   n=$((n + 1))
   if [ "$n" -le "$LIMIT" ]; then
     mkdir -p "$OUT/$n"

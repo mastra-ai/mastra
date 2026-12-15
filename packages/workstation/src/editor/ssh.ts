@@ -156,6 +156,14 @@ export interface SshConnection {
 }
 
 /**
+ * A path as one value of an ssh option, which ssh would otherwise split on spaces (home directories
+ * can have them) and expand `%` tokens in.
+ */
+function sshPath(path: string): string {
+  return `"${path.replace(/[\\"]/g, '\\$&').replace(/%/g, '%%')}"`;
+}
+
+/**
  * Leases SSH access and opens a one-connection loopback listener that carries it over the lease's
  * WebSocket, so the credential stays in this process: off ssh's command line and out of any shell.
  * A refused or expiring lease is replaced once, then the connection fails.
@@ -204,7 +212,7 @@ export async function connectSsh(options: SshConnectOptions): Promise<SshConnect
     '-i',
     options.key.path,
     '-o',
-    `UserKnownHostsFile=${options.knownHosts}`,
+    `UserKnownHostsFile=${sshPath(options.knownHosts)}`,
     '-o',
     'StrictHostKeyChecking=accept-new',
     '-o',

@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { projectId, startTestPlatform } from '../test-server.js';
 import { startEcho, startSshBridge, startSshd } from '../test-ssh.js';
 import type { SshBridgeFixture } from '../test-ssh.js';
@@ -137,7 +137,8 @@ describe('ensureSshKey', () => {
 describe('connectSsh', () => {
   it.skipIf(!withSshd)('logs in to the sandbox through the lease, with the install key', async () => {
     useBridge('sshd');
-    const knownHosts = join(mkdtempSync(join(tmpdir(), 'workstation-known-')), 'known_hosts');
+    // A home directory can have spaces, and ssh expands `%` tokens in this option.
+    const knownHosts = join(mkdtempSync(join(tmpdir(), 'workstation known %h-')), 'known_hosts');
     const connection = await open({ command: 'echo signed-in-as-$(id -un)', knownHosts });
     const result = await runSsh(connection);
     expect(result.stdout).toContain(`signed-in-as-${withSshd!.user}`);
@@ -215,6 +216,28 @@ describe('connectSsh', () => {
     await first.received(3);
     const second = client(connection);
     await expect(second.received(1)).rejects.toThrow('Socket closed');
+  });
+
+  it.skipIf(!withSshd)('ends ssh when the tunnel drops mid-session, and a new connection leases again', async () => {
+    useBridge('sshd');
+    const first = await open({ command: 'echo up; exec sleep 30' });
+    const ssh = spawn(first.file, first.args);
+    let out = '';
+    ssh.stdout.on('data', chunk => (out += String(chunk)));
+    await vi.waitFor(() => expect(out).toContain('up'), { timeout: 10_000 });
+    expect(bridge.open).toBe(1);
+
+    // The sandbox goes away under a live session: ssh ends instead of hanging on a dead tunnel.
+    bridge.drop();
+    const code = await new Promise<number | null>(resolve => ssh.on('close', resolve));
+    expect(code).not.toBe(0);
+    first.close();
+
+    // Reconnecting asks the Platform for a fresh lease rather than reusing the old one.
+    const leases = server.sandboxes.state.sshLeases.length;
+    const later = await runSsh(await open({ command: 'echo back' }));
+    expect(later).toMatchObject({ code: 0, stdout: expect.stringContaining('back') });
+    expect(server.sandboxes.state.sshLeases).toHaveLength(leases + 1);
   });
 
   it('ends the session when closed', async () => {

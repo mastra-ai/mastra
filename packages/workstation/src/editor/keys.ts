@@ -71,7 +71,7 @@ function encode(id: string, modes: InputModes): string | undefined {
     else if (/^[a-z]$/i.test(name)) base = String.fromCharCode(name.toLowerCase().charCodeAt(0) & 0x1f);
     else if (CONTROL_PUNCTUATION[name]) base = CONTROL_PUNCTUATION[name];
     // Ctrl with anything else has no legacy byte; CSI u is the one encoding that carries it.
-    else return `\x1b[${name.codePointAt(0)};${modifier}u`;
+    else return `\x1b[${base.codePointAt(0)};${modifier}u`;
   }
   return alt ? `\x1b${base}` : base;
 }

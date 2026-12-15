@@ -34,6 +34,14 @@ describe('terminalInput', () => {
     expect(terminalInput('\x1b[32;5u', normal)).toBe('\x00'); // Ctrl+Space
     expect(terminalInput('\x1b[97:65;2u', normal)).toBe('A'); // Shift+A, with its shifted key
     expect(terminalInput('\x1b[27;5;114~', normal)).toBe('\x12'); // modifyOtherKeys Ctrl+R
+
+    // Ctrl with a key that has no control byte stays CSI u, numbered by that key, never by its name.
+    expect(terminalInput('\x1b[13;5u', normal)).toBe('\x1b[13;5u'); // Ctrl+Enter
+    expect(terminalInput('\x1b[9;5u', normal)).toBe('\x1b[9;5u'); // Ctrl+Tab
+    expect(terminalInput('\x1b[127;5u', normal)).toBe('\x1b[127;5u'); // Ctrl+Backspace
+    expect(terminalInput('\x1b[27;5u', normal)).toBe('\x1b[27;5u'); // Ctrl+Escape
+    expect(terminalInput('\x1b[49;5u', normal)).toBe('\x1b[49;5u'); // Ctrl+1
+    expect(terminalInput('\x1b[27;5;13~', normal)).toBe('\x1b[13;5u'); // modifyOtherKeys Ctrl+Enter
   });
 
   it('keeps modifiers on navigation and function keys', () => {

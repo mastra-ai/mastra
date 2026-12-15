@@ -48,7 +48,7 @@ const keyHelp = [
   ['Ctrl+N', 'New conversation in the open agent'],
   ['Ctrl+R', 'Refresh the visible data'],
   ['Ctrl+P', 'Projects: ↑↓ then Enter switches; each keeps its place'],
-  ['Ctrl+Q', 'Quit (runs keep going on Platform)'],
+  ['Ctrl+Q', 'Quit: agent runs keep going on Platform; a coding run is stopped'],
 ];
 
 export interface ProjectWorkspaceHandlers {
@@ -376,6 +376,11 @@ export class ProjectWorkspace extends Screen {
     if (this.#domain === 'connections') return this.#connections;
     if (this.#domain === 'assistant') return this.#editing ? this.#editor : this.#assistant;
     return undefined;
+  }
+
+  /** See `EditorView.settleUnsaved`. */
+  settleUnsaved(): Promise<void> | undefined {
+    return this.#editor?.settleUnsaved();
   }
 
   /** The editor has focus: every key but the one back to the thread goes to Neovim. */

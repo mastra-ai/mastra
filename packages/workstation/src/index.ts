@@ -331,8 +331,20 @@ export class Workstation implements Component {
       this.host.requestRender();
       return;
     }
-    if (isKey(data, 'ctrl+q')) this.#shell.guard('q', 'quit', () => this.host.exit());
-    else if (this.#dialog && !this.#tooSmall) this.#dialog.handleKey(data);
+    if (isKey(data, 'ctrl+q')) {
+      const quit = () => this.#shell.guard('q', 'quit', () => this.host.exit());
+      // Keys just sent to Neovim may have left a buffer unsaved that the guard doesn't know of yet.
+      const settling =
+        this.#confirmation?.key === 'q'
+          ? []
+          : [...this.#slots.values()].flatMap(slot => slot.workspace.settleUnsaved() ?? []);
+      if (!settling.length) quit();
+      else
+        void Promise.all(settling).then(() => {
+          quit();
+          this.host.requestRender();
+        });
+    } else if (this.#dialog && !this.#tooSmall) this.#dialog.handleKey(data);
     // The editor takes every key but quit, including the ones the shell would otherwise act on.
     else if (this.#current?.workspace.capturesKeys && !this.#confirmation && !this.#tooSmall)
       this.#current.workspace.handleKey(data);

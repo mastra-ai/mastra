@@ -63,6 +63,13 @@ describe('TerminalPane', () => {
     expect(cursor(await showing('hidden'))).toBe(false);
   });
 
+  it('shows the cursor on text the program draws inverse by drawing that cell normally', async () => {
+    const { showing } = open(String.raw`printf '\033[7mselected\033[0m done\033[1;3H'; sleep 5`);
+    const lines = await showing('done');
+    // "se" and "ected" stay inverse; the cursor's "l" is the one cell drawn without it.
+    expect(lines[0]).toMatch(/^\x1b\[0;7mse\x1b\[0ml\x1b\[0;7mected\x1b\[0m done/);
+  });
+
   it('switches to the alternate screen and back', async () => {
     const { pane, showing, until } = open(
       String.raw`printf 'main screen'; printf '\033[?1049h\033[Hfull-screen app'; read x; printf '\033[?1049l'; sleep 5`,

@@ -58,19 +58,22 @@ describe.skipIf(!hasNvim)('EditorSession', () => {
   it('opens a tab per changed file, each diffed against HEAD', async () => {
     const { home, session } = await open();
     const repo = join(home, 'workspace', 'demo');
-    repository(repo, { 'changed.ts': 'export const a = 1;\n', 'same.ts': 'unchanged\n' });
+    repository(repo, { 'changed.ts': 'export const a = 1;\n', 'same.ts': 'unchanged\n', 'café.ts': 'old\n' });
     writeFileSync(join(repo, 'changed.ts'), 'export const a = 2;\n');
     writeFileSync(join(repo, 'new file.ts'), 'brand new\n');
+    writeFileSync(join(repo, 'café.ts'), 'new\n');
 
-    expect(await session.diff(repo)).toEqual({ status: 'opened', files: 2, shown: 2 });
-    expect(await session.remote("tabpagenr('$')")).toBe('3');
+    expect(await session.diff(repo)).toEqual({ status: 'opened', files: 3, shown: 3 });
+    expect(await session.remote("tabpagenr('$')")).toBe('4');
     const tab = (number: number) =>
       session.remote(
         `join(map(gettabinfo(${number})[0].windows, {i, w -> fnamemodify(bufname(winbufnr(w)), ':t') . '=' . join(getbufline(winbufnr(w), 1, '$'), '|') . '=' . getbufvar(winbufnr(w), '&modifiable') . '=' . gettabwinvar(${number}, i + 1, '&diff')}), ' ')`,
       );
     // Each tab holds HEAD's copy (read-only, left) beside the working copy (editable), both in diff mode.
-    expect(await tab(2)).toBe('changed.ts=export const a = 1;=0=1 changed.ts=export const a = 2;=1=1');
-    expect(await tab(3)).toBe('new file.ts==0=1 new file.ts=brand new=1=1');
+    // Git quotes a non-ASCII name unless told not to; it still gets HEAD's copy.
+    expect(await tab(2)).toBe('café.ts=old=0=1 café.ts=new=1=1');
+    expect(await tab(3)).toBe('changed.ts=export const a = 1;=0=1 changed.ts=export const a = 2;=1=1');
+    expect(await tab(4)).toBe('new file.ts==0=1 new file.ts=brand new=1=1');
   });
 
   it('reports a clean tree, a directory outside git, and diffs at most 20 files', async () => {

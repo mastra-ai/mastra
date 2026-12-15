@@ -21,15 +21,18 @@ export interface TerminalExit {
 
 const ESC = '\x1b[';
 
-/** The SGR parameters for a cell's colors and attributes. */
-function sgr(cell: IBufferCell): string {
+/**
+ * The SGR parameters for a cell's colors and attributes. The cursor is the cell drawn the other way
+ * round, so it stays visible on text the program already shows inverse (a selection, a status line).
+ */
+function sgr(cell: IBufferCell, isCursor = false): string {
   const params: (number | string)[] = [];
   if (cell.isBold()) params.push(1);
   if (cell.isDim()) params.push(2);
   if (cell.isItalic()) params.push(3);
   if (cell.isUnderline()) params.push(4);
   if (cell.isBlink()) params.push(5);
-  if (cell.isInverse()) params.push(7);
+  if (Boolean(cell.isInverse()) !== isCursor) params.push(7);
   if (cell.isInvisible()) params.push(8);
   if (cell.isStrikethrough()) params.push(9);
   if (cell.isOverline()) params.push(53);
@@ -170,8 +173,7 @@ export class TerminalPane {
         // The second half of a wide character; its first half already painted both columns.
         if (cellWidth === 0) continue;
         if (used + cellWidth > width) break;
-        let next = sgr(cell);
-        if (row === cursorRow && col === buffer.cursorX) next = next ? `${next};7` : '7';
+        const next = sgr(cell, row === cursorRow && col === buffer.cursorX);
         if (next !== style) {
           out += `${ESC}0${next ? `;${next}` : ''}m`;
           style = next;
