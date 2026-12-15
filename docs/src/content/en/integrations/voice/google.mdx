@@ -1148,7 +1148,8 @@ The GeminiLiveVoice class emits the following events:
   {
     name: 'speaking',
     type: 'event',
-    description: 'Emitted with audio metadata. Callback receives { audioData?: Int16Array, sampleRate?: number }.',
+    description:
+      'Emitted with audio metadata. Callback receives { audio?: string, audioData?: Int16Array, sampleRate?: number }.',
   },
   {
     name: 'writing',
@@ -1166,7 +1167,7 @@ The GeminiLiveVoice class emits the following events:
     name: 'session',
     type: 'event',
     description:
-      "Emitted on session state changes. Callback receives { state: 'connecting' | 'connected' | 'disconnected' | 'disconnecting' | 'updated', config?: object }.",
+      "Emitted on session state changes. Callback receives { state: 'connecting' | 'connected' | 'disconnected' | 'disconnecting' | 'error' | 'updated', config?: object }.",
   },
   {
     name: 'turnComplete',

@@ -22,7 +22,6 @@ overrides:
   '@mastra/memory': link:../../packages/memory
   '@mastra/client-js': link:../../client-sdks/client-js
   '@mastra/mcp': link:../../packages/mcp
-  '@mastra/mcp-apps-components': link:../../packages/mcp-apps-components
   '@mastra/libsql': link:../../stores/libsql
   '@mastra/observability': link:../../observability/mastra
   '@mastra/playground-ui': link:../../packages/playground-ui
@@ -147,9 +146,6 @@ importers:
       '@mastra/mcp':
         specifier: link:../../packages/mcp
         version: link:../../packages/mcp
-      '@mastra/mcp-apps-components':
-        specifier: link:../../packages/mcp-apps-components
-        version: link:../../packages/mcp-apps-components
       '@mastra/memory':
         specifier: link:../../packages/memory
         version: link:../../packages/memory

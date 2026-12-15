@@ -98,9 +98,10 @@ Use stagehand_extract to get data from pages.`,
   {
     name: 'verbose',
     type: '0 | 1 | 2',
-    description: 'Logging verbosity level. 0 = silent, 1 = errors only, 2 = verbose.',
+    description:
+      'Logging verbosity level. 0 suppresses INFO and DEBUG logs, 1 includes INFO logs, 2 includes DEBUG logs.',
     isOptional: true,
-    defaultValue: '1',
+    defaultValue: '0',
   },
   {
     name: 'systemPrompt',

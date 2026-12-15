@@ -13,6 +13,8 @@ import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 
 import { SlackManifestClient } from './client';
+import { encrypt } from './crypto';
+import { DEFAULT_BOT_SCOPES } from './manifest';
 import { SlackProvider, stripTrailingSlash, resolveSlackAdapterConfig, hashConfig } from './provider';
 import type { SlackConnectOptions, SlackProviderConfig } from './types';
 
@@ -129,6 +131,94 @@ describe('connect config hash', () => {
     expect(record?.configHash).toBe(
       hashConfig({ slashCommands: record!.data.slashCommands }, 'https://example.com', 'Helper', 'Helps'),
     );
+  });
+
+  it('changes the hash when the default scope set changes, triggering a manifest drift update', () => {
+    const stored = hashConfig({ slashCommands: undefined }, 'https://example.com', 'Helper', 'Helps');
+    // Simulates a future @mastra/slack release adding a scope: an installation
+    // whose hash was stored against the old scope set no longer matches, so
+    // #checkConfigDrift calls apps.manifest.update with the wider manifest.
+    const afterScopeAddition = hashConfig({ slashCommands: undefined }, 'https://example.com', 'Helper', 'Helps', [
+      ...DEFAULT_BOT_SCOPES,
+      'made-up:scope',
+    ]);
+    expect(afterScopeAddition).not.toBe(stored);
+  });
+
+  it('fingerprints DEFAULT_BOT_SCOPES by default so stored hashes stay reproducible', () => {
+    const implicit = hashConfig({ slashCommands: undefined }, 'https://example.com', 'Helper', 'Helps');
+    const explicit = hashConfig(
+      { slashCommands: undefined },
+      'https://example.com',
+      'Helper',
+      'Helps',
+      DEFAULT_BOT_SCOPES,
+    );
+    expect(explicit).toBe(implicit);
+  });
+});
+
+describe('getAgentBotToken', () => {
+  const encryptionKey = 'k'.repeat(32);
+
+  async function setupProvider() {
+    const store = new InMemoryStore();
+    await store.init();
+    const provider = new SlackProvider({
+      baseUrl: 'https://example.com',
+      tokenResolver: async () => 'config-token',
+      encryptionKey,
+    });
+    provider.__attach({
+      getStorage: () => store,
+      getAgentById: () => ({ name: 'Helper', getDescription: () => 'Helps' }),
+    } as unknown as Mastra);
+    const channels = (await store.getStore('channels'))!;
+    return { provider, channels };
+  }
+
+  function activeRecord(agentId: string, botTokenEncrypted: string) {
+    return {
+      id: `install-${agentId}`,
+      platform: 'slack',
+      agentId,
+      status: 'active' as const,
+      webhookId: `wh-${agentId}`,
+      configHash: 'hash',
+      data: {
+        appId: 'A1',
+        clientId: 'client-id',
+        clientSecret: encrypt('client-secret', encryptionKey),
+        signingSecret: encrypt('signing-secret', encryptionKey),
+        teamId: 'T1',
+        botToken: botTokenEncrypted,
+        botUserId: 'U1',
+      },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+  }
+
+  it('returns the decrypted bot token for an active installation', async () => {
+    const { provider, channels } = await setupProvider();
+    await channels.saveInstallation(activeRecord('agent-1', encrypt('xoxb-secret-bot-token', encryptionKey)));
+
+    await expect(provider.getAgentBotToken('agent-1')).resolves.toBe('xoxb-secret-bot-token');
+  });
+
+  it('returns null when the agent has no installation', async () => {
+    const { provider } = await setupProvider();
+    await expect(provider.getAgentBotToken('agent-none')).resolves.toBeNull();
+  });
+
+  it('returns null when the installation is not active', async () => {
+    const { provider, channels } = await setupProvider();
+    await channels.saveInstallation({
+      ...activeRecord('agent-pending', encrypt('xoxb-not-yet', encryptionKey)),
+      status: 'pending' as const,
+    });
+
+    await expect(provider.getAgentBotToken('agent-pending')).resolves.toBeNull();
   });
 });
 

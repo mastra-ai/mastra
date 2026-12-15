@@ -1777,7 +1777,7 @@ describe('default model routes with a tenant', () => {
     defaultModelPackId: 'default',
   });
 
-  function buildApp(user: { workosId: string; organizationId?: string } | null, includeStorage = true) {
+  function buildApp(user: { workosId: string; organizationId?: string } | null, includeStorage = true, signIn = true) {
     const app = new Hono();
     app.use('*', async (c, next) => {
       if (user) c.set('factoryAuthUser' as never, user as never);
@@ -1786,7 +1786,7 @@ describe('default model routes with a tenant', () => {
     mountApiRoutes(
       app as any,
       new ConfigRoutes({
-        auth: fakeRouteAuth(),
+        auth: fakeRouteAuth({ enabled: signIn }),
         controller,
         modelDefaults: includeStorage ? seed.modelDefaults : undefined,
       }).routes(),
@@ -1812,6 +1812,16 @@ describe('default model routes with a tenant', () => {
   it('rejects unauthenticated access when web auth is enabled', async () => {
     const res = await buildApp(null).request('/web/config/default-model');
     expect(res.status).toBe(401);
+  });
+
+  it('keeps one local default model when sign-in is off', async () => {
+    const saved = await putDefault(buildApp(null, true, false), { modelId: 'openai/gpt-5.6' });
+    expect(saved.status).toBe(200);
+    expect(await seed.modelDefaults.get({ orgId: 'local', userId: 'local' })).toMatchObject({
+      modelId: 'openai/gpt-5.6',
+    });
+    const read = await buildApp(null, true, false).request('/web/config/default-model');
+    expect(await read.json()).toEqual(singleModelDefaults('openai/gpt-5.6', 'medium'));
   });
 
   it('returns 503 when default-model storage is unavailable', async () => {

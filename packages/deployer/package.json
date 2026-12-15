@@ -97,7 +97,6 @@
   "dependencies": {
     "@babel/core": "^8.1.4",
     "@babel/preset-typescript": "^8.0.7",
-    "@hono/node-ws": "^1.3.1",
     "@mastra/schema-compat": "workspace:*",
     "@mastra/server": "workspace:*",
     "@optimize-lodash/rollup-plugin": "^6.0.0",
