@@ -7,6 +7,8 @@ import type { DbClient } from '../../client';
 import { PgDB, generateIndexSQL, generateTableSQL, resolvePgConfig } from '../../db';
 import type { PgDomainConfig } from '../../db';
 import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
+import { isDuplicateRelationError } from '../../db/pg-errors';
+import { getSchemaSnapshot } from '../../db/schema-snapshot';
 import { getSchemaName, getTableName } from '../utils';
 
 const ownerIndex = (schemaPrefix: string) =>
@@ -49,6 +51,7 @@ export class VaultPG extends VaultStorage {
   #db: PgDB;
   #schemaPrefix: string;
   #skipDefaultIndexes?: boolean;
+  #schemaName?: string;
   #bindings: string;
   #sessions: string;
   #grants: string;
@@ -56,6 +59,7 @@ export class VaultPG extends VaultStorage {
   constructor(config: PgDomainConfig) {
     super();
     const { client, readClient, schemaName, skipDefaultIndexes } = resolvePgConfig(config);
+    this.#schemaName = schemaName;
     this.#client = client;
     this.#db = new PgDB({ client, readClient, schemaName, skipDefaultIndexes });
     this.#skipDefaultIndexes = skipDefaultIndexes;
@@ -71,7 +75,7 @@ export class VaultPG extends VaultStorage {
     const parsed = schemaName ? schemaNamePrefix(schemaName) : '';
     const schemaPrefix = parsed && parsed !== 'public' ? `${parsed}_` : '';
     return [
-      `CREATE TABLE IF NOT EXISTS ${getTableName({ indexName: 'mastra_vault_bindings', schemaName: getSchemaName(schemaName) })} (id TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS ${getTableName({ indexName: 'mastra_vault_bindings', schemaName: getSchemaName(schemaName) })} (id TEXT PRIMARY KEY, value TEXT NOT NULL);`,
       generateTableSQL({
         tableName: TABLE_VAULT_SESSIONS,
         schema: TABLE_SCHEMAS[TABLE_VAULT_SESSIONS],
@@ -103,7 +107,14 @@ export class VaultPG extends VaultStorage {
   }
   async init(): Promise<void> {
     await this.#db.createTable({ tableName: TABLE_VAULT_SESSIONS, schema: TABLE_SCHEMAS[TABLE_VAULT_SESSIONS] });
-    await this.#client.none(`CREATE TABLE IF NOT EXISTS ${this.#bindings} (id TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+    if (!getSchemaSnapshot(this.#client, this.#schemaName)?.tables.has('mastra_vault_bindings')) {
+      try {
+        await this.#client.none(`CREATE TABLE IF NOT EXISTS ${this.#bindings} (id TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+      } catch (error) {
+        if (!isDuplicateRelationError(error)) throw error;
+        await this.#client.none(`SELECT id, value FROM ${this.#bindings} LIMIT 0`);
+      }
+    }
     await this.#db.createTable({ tableName: TABLE_VAULT_GRANTS, schema: TABLE_SCHEMAS[TABLE_VAULT_GRANTS] });
     if (!this.#skipDefaultIndexes) await this.#db.createIndex(ownerIndex(this.#schemaPrefix));
   }
