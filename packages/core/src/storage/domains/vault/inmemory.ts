@@ -1,10 +1,14 @@
-import type { VaultSession } from '../../../vault/ee';
+import type { VaultSession, VaultScope, VaultSubject } from '../../../vault/ee/index';
 import type { InMemoryDB } from '../inmemory-db';
 import { VaultStorage } from './base';
 import type { StorageVaultGrant, StorageVaultOwnerKey } from './base';
 
 const isOwner = (g: StorageVaultGrant, o: StorageVaultOwnerKey) =>
-  g.orgId === o.orgId && g.ownerKind === o.ownerKind && g.ownerId === o.ownerId;
+  g.orgId === o.orgId &&
+  g.projectId === o.projectId &&
+  g.environmentId === o.environmentId &&
+  g.ownerKind === o.ownerKind &&
+  g.ownerId === o.ownerId;
 
 export class InMemoryVaultStorage extends VaultStorage {
   private db: InMemoryDB;
@@ -30,7 +34,7 @@ export class InMemoryVaultStorage extends VaultStorage {
     this.db.vaultBindings.set(input.id, input.value);
     return true;
   }
-  async getSession(sessionId: string) {
+  async getSession({ sessionId }: { sessionId: string }) {
     const s = this.db.vaultSessions.get(sessionId);
     return s ? structuredClone(s) : null;
   }
@@ -40,6 +44,7 @@ export class InMemoryVaultStorage extends VaultStorage {
   }
 
   async insertGrant(grant: StorageVaultGrant) {
+    if (this.db.vaultGrants.has(grant.id)) throw new Error('Vault grant ID already exists');
     this.db.vaultGrants.set(grant.id, structuredClone(grant));
   }
 
@@ -49,10 +54,10 @@ export class InMemoryVaultStorage extends VaultStorage {
       .map(g => structuredClone(g));
   }
 
-  async listActiveGrantsForOwners({ orgId, owners }: { orgId: string; owners: { kind: string; id: string }[] }) {
+  async listActiveGrantsForOwners({ owners, ...scope }: VaultScope & { owners: readonly VaultSubject[] }) {
     return owners.flatMap(o =>
       [...this.db.vaultGrants.values()]
-        .filter(g => !g.revokedAt && isOwner(g, { orgId, ownerKind: o.kind, ownerId: o.id }))
+        .filter(g => !g.revokedAt && isOwner(g, { ...scope, ownerKind: o.kind, ownerId: o.id }))
         .map(g => structuredClone(g)),
     );
   }
@@ -60,7 +65,7 @@ export class InMemoryVaultStorage extends VaultStorage {
   async revokeGrant({ id, revokedAt, ...owner }: StorageVaultOwnerKey & { id: string; revokedAt: Date }) {
     const g = this.db.vaultGrants.get(id);
     if (!g || g.revokedAt || !isOwner(g, owner)) return false;
-    g.revokedAt = revokedAt;
+    g.revokedAt = new Date(revokedAt);
     return true;
   }
 }

@@ -1,30 +1,23 @@
 import { MastraBase } from '../../../base';
-import type { VaultCredential, VaultSession } from '../../../vault/ee';
+import type { VaultCredential, VaultSession, VaultScope, VaultSubject } from '../../../vault/ee/index';
 
 /** A persisted vault grant. `secretCiphertext` is encrypted by the vault before it reaches storage. */
-export interface StorageVaultGrant {
+export interface StorageVaultGrant extends StorageVaultOwnerKey {
   id: string;
-  orgId: string;
-  ownerKind: string;
-  ownerId: string;
   label: string;
   hosts: string[];
-  credential: VaultCredential & { scope?: { projectId?: string; environmentId?: string } };
+  credential: VaultCredential;
   secretCiphertext?: string;
   createdAt: Date;
   revokedAt?: Date;
 }
 
-export interface StorageVaultOwnerKey {
-  orgId: string;
-  ownerKind: string;
+export interface StorageVaultOwnerKey extends VaultScope {
+  ownerKind: VaultSubject['kind'];
   ownerId: string;
 }
 
-/**
- * Rows for the credential vault: sessions and grants. Adapters store opaque rows only;
- * encryption and host matching happen in `StorageVaultStore`.
- */
+/** Stores sessions, grants and opaque binding records. The caller handles encryption and host matching. */
 export abstract class VaultStorage extends MastraBase {
   constructor() {
     super({ component: 'STORAGE', name: 'VAULT' });
@@ -34,21 +27,23 @@ export abstract class VaultStorage extends MastraBase {
 
   abstract getBinding(input: { id: string }): Promise<string | null>;
   abstract compareAndSetBinding(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
-  abstract getSession(sessionId: string): Promise<VaultSession | null>;
+  abstract getSession(input: { sessionId: string }): Promise<VaultSession | null>;
 
   /** Insert or replace a session by `sessionId`. */
   abstract saveSession(session: VaultSession): Promise<void>;
 
+  /** Reject duplicate IDs, including revoked grants. */
   abstract insertGrant(grant: StorageVaultGrant): Promise<void>;
 
-  /** Grants for one owner that have not been revoked. */
+  /** Active grants for one owner in the exact scope. Omitted scope fields are not wildcards. */
   abstract listActiveGrants(owner: StorageVaultOwnerKey): Promise<StorageVaultGrant[]>;
 
-  /** Grants not yet revoked for any of `owners` in `orgId`. Used to resolve a request. */
-  abstract listActiveGrantsForOwners(input: {
-    orgId: string;
-    owners: { kind: string; id: string }[];
-  }): Promise<StorageVaultGrant[]>;
+  /** Active grants in the exact scope, grouped in the supplied owner priority order. */
+  abstract listActiveGrantsForOwners(
+    input: VaultScope & {
+      owners: readonly VaultSubject[];
+    },
+  ): Promise<StorageVaultGrant[]>;
 
   /** Marks the grant revoked. Returns false when no active grant matched. */
   abstract revokeGrant(input: StorageVaultOwnerKey & { id: string; revokedAt: Date }): Promise<boolean>;
