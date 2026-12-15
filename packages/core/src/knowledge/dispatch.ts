@@ -138,15 +138,19 @@ export async function dispatchKnowledgeAction(
       nested?.check();
       const result = await toStandardSchema(action.outputSchema)['~standard'].validate(output);
       if (result.issues || isJsonValue(result.value, 32) !== true) return refuse('invalid_output');
-      for (const { ref, value } of inputs) {
-        signal.throwIfAborted();
-        try {
-          if (!isDeepStrictEqual(value, await read(ref))) return refuse('conflict');
-        } catch (error) {
-          if (error instanceof KnowledgeNotFoundError) return refuse('conflict');
-          throw error;
+      const inputsCurrent = async () => {
+        for (const { ref, value } of inputs) {
+          signal.throwIfAborted();
+          try {
+            if (!isDeepStrictEqual(value, await read(ref))) return false;
+          } catch (error) {
+            if (error instanceof KnowledgeNotFoundError) return false;
+            throw error;
+          }
         }
-      }
+        return true;
+      };
+      if (!(await inputsCurrent())) return refuse('conflict');
       if (!(await current())) return refuse('conflict');
       if (scoped) {
         signal.throwIfAborted();
@@ -160,6 +164,8 @@ export async function dispatchKnowledgeAction(
           committing = false;
           throw error;
         }
+        // Indexing can outlive access to inputs even when the binding is still callable.
+        if (!(await Promise.race([inputsCurrent(), cancelled]))) return pending();
         if (!(await Promise.race([current(), cancelled])) || signal.aborted) return pending();
       }
       return { status: 'success' as const, invocationId, result: result.value };
