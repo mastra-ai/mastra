@@ -648,7 +648,6 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
   constructor(
     options: {
-
       /** GitHub App slug used to recognize Factory's own webhook writes. */
       slug?: string;
       /** Connect client, or options for one; defaults to the platform environment. */
@@ -1411,7 +1410,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
             'GET',
             repositoryPath(`${owner}/${repo}`, `pulls/${pull_number}`),
           );
-          return { data: { base: { repo: { id: data.base.repo.id } }, head: { ref: data.head.ref } } };
+          return {
+            data: {
+              number: data.number,
+              html_url: data.htmlUrl,
+              base: { repo: { id: data.base.repo.id } },
+              head: { ref: data.head.ref },
+            },
+          };
         },
       },
     } as unknown as ReturnType<GithubIntegration['getInstallationOctokit']>;

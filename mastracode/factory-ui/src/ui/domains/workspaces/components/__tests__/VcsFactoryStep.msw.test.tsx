@@ -50,7 +50,7 @@ function renderStep(props: Partial<VcsFactoryStepProps> = {}) {
         onDismissGithubCallback={vi.fn()}
         onConnect={vi.fn()}
         onManageConnection={vi.fn()}
-        onSelectRepository={vi.fn()}
+        onContinue={vi.fn()}
         {...props}
       />
     </MemoryRouter>,
@@ -67,7 +67,7 @@ function StepWithDismissableCallback({ callback }: { callback: GitHubAppCallback
       onDismissGithubCallback={() => setCurrent(undefined)}
       onConnect={vi.fn()}
       onManageConnection={vi.fn()}
-      onSelectRepository={vi.fn()}
+      onContinue={vi.fn()}
     />
   );
 }
@@ -77,20 +77,127 @@ describe('VCS Factory step', () => {
     server.use(http.get(`${TEST_BASE_URL}/web/github/repos`, () => HttpResponse.json({ repos: [repo] })));
   });
 
-  it('requires an explicit selection and Continue, and clears selection when searching', async () => {
-    server.use(http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(connectedGithub)));
-    const onSelectRepository = vi.fn();
-    renderStep({ onSelectRepository });
+  it('requires at least one picked repository and Continue, then passes every pick in order', async () => {
+    const webApp = { ...repo, id: 2, name: 'web-app', fullName: 'octo/web-app' };
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(connectedGithub)),
+      http.get(`${TEST_BASE_URL}/web/github/repos`, () => HttpResponse.json({ repos: [repo, webApp] })),
+    );
+    const onContinue = vi.fn();
+    renderStep({ onContinue });
     const user = userEvent.setup();
-    const radio = await screen.findByRole('radio', { name: 'octo/hello' });
-    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+    const hello = await screen.findByRole('checkbox', { name: 'octo/hello' });
+    const continueButton = screen.getByRole('button', { name: 'Continue' });
+    expect(continueButton).toBeDisabled();
+    expect(screen.getByText('Pick one or more repositories. You can add more later in Settings.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('checkbox', { name: 'octo/web-app' }));
     await user.click(screen.getByText('octo/hello'));
-    expect(radio).toBeChecked();
-    expect(onSelectRepository).not.toHaveBeenCalled();
+    expect(hello).toBeChecked();
+    expect(screen.getByText('2 repositories selected. You can add more later in Settings.')).toBeInTheDocument();
+    expect(onContinue).not.toHaveBeenCalled();
+
+    await user.click(continueButton);
+    expect(onContinue).toHaveBeenCalledExactlyOnceWith([webApp, repo]);
+
+    await user.click(hello);
+    await user.click(screen.getByRole('checkbox', { name: 'octo/web-app' }));
+    expect(continueButton).toBeDisabled();
+    expect(screen.getByText('Pick one or more repositories. You can add more later in Settings.')).toBeInTheDocument();
+  });
+
+  it('keeps picks a search hides, listed with a way to remove them', async () => {
+    const webApp = { ...repo, id: 2, name: 'web-app', fullName: 'octo/web-app' };
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(connectedGithub)),
+      http.get(`${TEST_BASE_URL}/web/github/repos`, ({ request }) => {
+        const query = new URL(request.url).searchParams.get('q');
+        return HttpResponse.json({ repos: query ? [webApp] : [repo, webApp] });
+      }),
+    );
+    const onContinue = vi.fn();
+    renderStep({ onContinue });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('checkbox', { name: 'octo/hello' }));
+    await user.type(screen.getByLabelText('Search repositories'), 'web');
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'octo/hello' })).not.toBeInTheDocument());
+
+    const selected = within(screen.getByRole('group', { name: 'Selected repositories' }));
+    expect(selected.getByText('octo/hello')).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: 'octo/web-app' }));
     await user.click(screen.getByRole('button', { name: 'Continue' }));
-    expect(onSelectRepository).toHaveBeenCalledExactlyOnceWith(repo);
-    await user.type(screen.getByLabelText('Search repositories'), 'other');
-    expect(radio).not.toBeChecked();
+    expect(onContinue).toHaveBeenLastCalledWith([repo, webApp]);
+
+    await user.click(selected.getByRole('button', { name: 'Remove octo/hello' }));
+    expect(selected.queryByText('octo/hello')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(onContinue).toHaveBeenLastCalledWith([webApp]);
+  });
+
+  it('keeps the picks through Refresh and hands them to Manage access', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(connectedGithub)),
+      http.get(`${TEST_BASE_URL}/web/github/repos`, () => HttpResponse.json({ repos: [repo] })),
+    );
+    const onManageConnection = vi.fn();
+    const { client } = renderStep({ onManageConnection });
+    const user = userEvent.setup();
+    const hello = await screen.findByRole('checkbox', { name: 'octo/hello' });
+    await user.click(hello);
+
+    await user.click(screen.getByRole('button', { name: 'Refresh GitHub repositories' }));
+    await waitForMutationsIdle(client);
+    expect(await screen.findByRole('checkbox', { name: 'octo/hello' })).toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: 'Manage access' }));
+    expect(onManageConnection).toHaveBeenCalledExactlyOnceWith([repo]);
+  });
+
+  it('picks several GitLab projects, and switching hosts starts the pick over', async () => {
+    const other = {
+      id: 'gitlab-2',
+      name: 'web',
+      projectId: '43',
+      projectPath: 'group/web',
+      installationStorageId: 'gl',
+      defaultBranch: 'main',
+    };
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(connectedGithub)),
+      http.get(`${TEST_BASE_URL}/web/gitlab/status`, () =>
+        HttpResponse.json({ enabled: true, configured: true, reauthRequired: false, reason: 'ready' }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/gitlab/projects`, () =>
+        HttpResponse.json({
+          projects: [
+            {
+              id: 'gitlab-1',
+              name: 'api',
+              projectId: '42',
+              projectPath: 'group/api',
+              installationStorageId: 'gl',
+              defaultBranch: 'main',
+            },
+            other,
+          ],
+        }),
+      ),
+    );
+    const onContinue = vi.fn();
+    renderStep({ onContinue });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('checkbox', { name: 'octo/hello' }));
+    await user.click(screen.getByRole('radio', { name: 'GitLab' }));
+    await user.click(await screen.findByRole('checkbox', { name: 'group/api' }));
+    await user.click(screen.getByRole('checkbox', { name: 'group/web' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(onContinue.mock.lastCall?.[0].map((repository: { fullName: string }) => repository.fullName)).toEqual([
+      'group/api',
+      'group/web',
+    ]);
+
+    await user.click(screen.getByRole('radio', { name: 'GitHub' }));
+    expect(await screen.findByRole('checkbox', { name: 'octo/hello' })).not.toBeChecked();
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
   });
 
@@ -164,7 +271,7 @@ describe('VCS Factory step', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('503');
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByRole('radio', { name: 'octo/hello' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/hello' })).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(calls).toBe(2);
   });
@@ -252,7 +359,7 @@ describe('VCS Factory step', () => {
       ),
     );
     renderStep({
-      initialRepository: gitlabRepository,
+      initialRepositories: [gitlabRepository],
       githubCallback: { kind: 'error', code: 'github_app_installation_not_owned', message: 'Only the owner can link.' },
     });
 
@@ -323,7 +430,7 @@ describe('VCS Factory step', () => {
     server.use(http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(connectedGithub)));
     renderStep({ githubCallback: { kind: 'installed' } });
 
-    expect(await screen.findByRole('radio', { name: 'octo/hello' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/hello' })).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
@@ -362,7 +469,7 @@ describe('VCS Factory step', () => {
     linkedInPlatform = true;
     await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
 
-    expect(await screen.findByRole('radio', { name: 'octo/hello' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/hello' })).toBeInTheDocument();
     expect(onDismissGithubCallback).toHaveBeenCalledOnce();
   });
 
@@ -482,19 +589,19 @@ describe('VCS Factory step', () => {
 
     renderStep();
 
-    expect(await screen.findByRole('radio', { name: 'octo/hello' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/hello' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'GitHub' })).toBeChecked();
 
     await userEvent.click(screen.getByRole('radio', { name: 'GitLab' }));
 
-    expect(await screen.findByRole('radio', { name: 'group/project' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'group/project' })).toBeInTheDocument();
     expect(screen.getByLabelText('Search repositories')).toBeInTheDocument();
-    expect(screen.queryByRole('radio', { name: 'octo/hello' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: 'octo/hello' })).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('radio', { name: 'GitHub' }));
 
-    expect(await screen.findByRole('radio', { name: 'octo/hello' })).toBeInTheDocument();
-    expect(screen.queryByRole('radio', { name: 'group/project' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/hello' })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: 'group/project' })).not.toBeInTheDocument();
   });
 
   it('prefers the deployment GitHub connect flow when it is configured', async () => {
@@ -532,7 +639,7 @@ describe('VCS Factory step', () => {
       ),
     );
 
-    renderStep({ initialRepository: repo });
+    renderStep({ initialRepositories: [repo] });
 
     expect(await screen.findByRole('button', { name: 'Connect GitHub' })).toBeEnabled();
     expect(screen.queryByLabelText('Search repositories')).not.toBeInTheDocument();
@@ -694,7 +801,7 @@ describe('VCS Factory step', () => {
     approved = true;
     await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
 
-    expect(await screen.findByRole('radio', { name: 'octo/hello' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/hello' })).toBeInTheDocument();
     expect(onDismissGithubCallback).toHaveBeenCalledOnce();
   });
 
@@ -714,7 +821,7 @@ describe('VCS Factory step', () => {
     });
 
     await userEvent.click(await screen.findByRole('button', { name: 'Refresh GitHub repositories' }));
-    expect(await screen.findByRole('radio', { name: 'octo/new' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/new' })).toBeInTheDocument();
     await waitForMutationsIdle(client);
     expect(onDismissGithubCallback).not.toHaveBeenCalled();
   });
@@ -745,7 +852,7 @@ describe('VCS Factory step', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
 
-    expect(await screen.findByRole('radio', { name: 'octo/hello' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/hello' })).toBeInTheDocument();
     await waitForMutationsIdle(client);
     expect(refreshes).toHaveLength(1);
     expect(statusCalls).toBe(before + 1);
@@ -772,10 +879,10 @@ describe('VCS Factory step', () => {
     const onDismissGithubCallback = vi.fn();
     const { client } = renderStep({ githubCallback: { kind: 'requested' }, onDismissGithubCallback });
 
-    expect(await screen.findByRole('radio', { name: 'octo/recent-7' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/recent-7' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Refresh GitHub repositories' }));
 
-    expect(await screen.findByRole('radio', { name: 'octo/granted' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/granted' })).toBeInTheDocument();
     await waitForMutationsIdle(client);
     expect(onDismissGithubCallback).toHaveBeenCalledOnce();
   });
@@ -803,10 +910,10 @@ describe('VCS Factory step', () => {
     const onDismissGithubCallback = vi.fn();
     const { client } = renderStep({ githubCallback: { kind: 'requested' }, onDismissGithubCallback });
 
-    expect(await screen.findByRole('radio', { name: 'octo/recent-7' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/recent-7' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Refresh GitHub repositories' }));
 
-    expect(await screen.findByRole('radio', { name: 'octo/just-pushed' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/just-pushed' })).toBeInTheDocument();
     await waitForMutationsIdle(client);
     expect(onDismissGithubCallback).not.toHaveBeenCalled();
   });
@@ -815,7 +922,7 @@ describe('VCS Factory step', () => {
     server.use(http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(connectedGithub)));
     renderStep({ githubCallback: { kind: 'requested' } });
 
-    expect(await screen.findByRole('radio', { name: 'octo/hello' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/hello' })).toBeInTheDocument();
     expect(screen.getByText('GitHub App installation requested')).toBeInTheDocument();
   });
 
@@ -842,23 +949,31 @@ describe('VCS Factory step', () => {
     expect(refreshStatuses).toEqual([503, 200]);
   });
 
-  it('defaults the factory name to the selected repository and preserves a custom name', async () => {
+  it('defaults the factory name from the picks and preserves a custom name', async () => {
     const secondRepo = { ...repo, id: 2, name: 'web-app', fullName: 'octo/web-app' };
+    const otherOwner = { ...repo, id: 3, name: 'tools', owner: 'acme', fullName: 'acme/tools' };
     server.use(
       http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(connectedGithub)),
-      http.get(`${TEST_BASE_URL}/web/github/repos`, () => HttpResponse.json({ repos: [repo, secondRepo] })),
+      http.get(`${TEST_BASE_URL}/web/github/repos`, () => HttpResponse.json({ repos: [repo, secondRepo, otherOwner] })),
     );
     const onNameChange = vi.fn();
     renderStep({ onNameChange });
 
-    expect(await screen.findByRole('radio', { name: 'octo/hello' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'octo/hello' })).toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: 'Factory name' })).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('radio', { name: 'octo/hello' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'octo/hello' }));
     const nameInput = screen.getByRole('textbox', { name: 'Factory name' });
     expect(nameInput).toHaveValue('hello');
 
-    await userEvent.click(screen.getByRole('radio', { name: 'octo/web-app' }));
+    // Several repositories of one account default to the account, not to one of them.
+    await userEvent.click(screen.getByRole('checkbox', { name: 'octo/web-app' }));
+    expect(nameInput).toHaveValue('octo');
+    // Across accounts, the first pick names it.
+    await userEvent.click(screen.getByRole('checkbox', { name: 'acme/tools' }));
+    expect(nameInput).toHaveValue('hello');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'acme/tools' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'octo/hello' }));
     expect(nameInput).toHaveValue('web-app');
 
     await userEvent.clear(nameInput);
@@ -866,14 +981,14 @@ describe('VCS Factory step', () => {
     expect(nameInput).toHaveValue('Platform Team');
     expect(onNameChange).toHaveBeenLastCalledWith('Platform Team');
 
-    await userEvent.click(screen.getByRole('radio', { name: 'octo/hello' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'octo/hello' }));
     expect(nameInput).toHaveValue('Platform Team');
 
     await userEvent.clear(nameInput);
     await userEvent.type(nameInput, 'web-app');
     expect(onNameChange).toHaveBeenLastCalledWith('web-app');
-    await userEvent.click(screen.getByRole('radio', { name: 'octo/web-app' }));
-    await userEvent.click(screen.getByRole('radio', { name: 'octo/hello' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'octo/web-app' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'acme/tools' }));
     expect(nameInput).toHaveValue('web-app');
   });
 });

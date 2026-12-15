@@ -244,7 +244,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
 
   it('tells the model, in the same words everywhere, to link with the full ref it was given', () => {
     const link =
-      'Link a page with the `ref` a Knowledge result or pinned page shows for it, as in [[org:acme#policies/refund]]; never invent a scope address or write a bare [[a/b]] path.';
+      'Link a page with the `ref` a Knowledge result or pinned page shows for it, as in [[org:acme#policies/refund]] or [[org:acme#policies/refund|refund policy]] with a display label; never invent a scope address or write a bare [[a/b]] path.';
     const body = (
       standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }) as {
         properties: Record<string, { description?: string }>;
