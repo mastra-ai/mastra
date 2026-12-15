@@ -3315,7 +3315,13 @@ export function buildKnowledgePageTools(host: KnowledgePageToolHost, groups: Kno
           dispatchKnowledgeAction(
             actions,
             input as KnowledgeCallInput,
-            () => start(host, context),
+            tx =>
+              tx
+                ? KnowledgeRun.start(host.runtime.forTransaction(tx), tx, context, {
+                    principals: host.principals,
+                    author: host.author,
+                  })
+                : start(host, context),
             async ref => reader.execute!({ page: ref }, context),
             host.schemas,
             context,

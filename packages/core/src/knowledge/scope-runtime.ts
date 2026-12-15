@@ -98,6 +98,17 @@ export class KnowledgeScopeRuntime {
     this.#resolved = { stored: '{}', compiled: this.#configCompiled, skipped: new Map() };
   }
 
+  forTransaction(tx: KnowledgeStorage) {
+    const schemas = this.schemas?.forTransaction(tx);
+    return new KnowledgeScopeRuntime(
+      this.#config,
+      async () => tx,
+      this.warn,
+      schemas && (() => schemas.sensitiveItemTypes()),
+      schemas,
+    );
+  }
+
   /** The declarations as last resolved: the config's, plus the store's from the latest {@link resolve}. */
   get compiled(): CompiledKnowledgeScopes {
     return this.#resolved.compiled;

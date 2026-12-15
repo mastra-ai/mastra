@@ -49,6 +49,10 @@ export class KnowledgeSchemaRuntime {
     this.#config = config;
   }
 
+  forTransaction(tx: KnowledgeStorage) {
+    return new KnowledgeSchemaRuntime(this.#config, async () => tx, this.warn);
+  }
+
   /** The schema `name` resolves to, or null when neither config nor the store declares it. */
   async schema(name: string): Promise<KnowledgePropertySchema | null> {
     if (Object.hasOwn(this.#config, name)) return this.#config[name]!;

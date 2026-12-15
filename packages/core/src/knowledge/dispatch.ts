@@ -38,12 +38,14 @@ type Refusal = 'not_found' | 'unavailable' | 'invalid_input' | 'invalid_output' 
 export async function dispatchKnowledgeAction(
   registry: KnowledgeActions,
   input: KnowledgeCallInput,
-  start: () => Promise<KnowledgeRun>,
+  start: (tx?: KnowledgeRun['storage']) => Promise<KnowledgeRun>,
   read: (ref: string) => Promise<unknown>,
   schemas: KnowledgeSchemaRuntime | undefined,
   context?: KnowledgeRunContext & { abortSignal?: AbortSignal; agent?: { runId?: string } },
 ) {
   const invocationId = randomUUID();
+  let committing = false;
+  const pending = () => ({ status: 'pending' as const, invocationId });
   const refuse = (code: Refusal) => ({ status: 'refused' as const, code, invocationId });
   const lookup = async () => {
     const run = await start();
@@ -134,20 +136,45 @@ export async function dispatchKnowledgeAction(
       }
       if (!(await current())) return refuse('conflict');
       if (scoped) {
-        await scoped.commit(current, nested);
-        if (!(await current())) return refuse('conflict');
+        committing = true;
+        try {
+          await scoped.commit(start, nested);
+        } catch (error) {
+          if (!(error instanceof KnowledgeConflictError)) return pending();
+          committing = false;
+          throw error;
+        }
+        if (signal.aborted || !(await current())) return pending();
       }
       return { status: 'success' as const, invocationId, result: result.value };
     };
     const timer = setTimeout(() => controller.abort(), action.timeoutMs);
     try {
       if (signal.aborted) return refuse('cancelled');
-      return await Promise.race([
-        invoke(),
-        new Promise<ReturnType<typeof refuse>>(resolve =>
-          signal.addEventListener('abort', () => resolve(refuse('cancelled')), { once: true }),
+      const outcome = await Promise.race([
+        invoke().catch(error => {
+          if (committing) return pending();
+          if (error instanceof KnowledgeConflictError) return refuse('conflict');
+          return refuse(signal.aborted ? 'cancelled' : 'unavailable');
+        }),
+        new Promise<ReturnType<typeof refuse | typeof pending>>(resolve =>
+          signal.addEventListener('abort', () => resolve(committing ? pending() : refuse('cancelled')), { once: true }),
         ),
       ]);
+      if (binding.execution && outcome.status === 'refused') {
+        await initial.run.storage.transaction(async tx => {
+          await tx.coordination?.insert(
+            `execution-refusal:${invocationId}`,
+            JSON.stringify({
+              caller: JSON.stringify(principals),
+              bindingId: binding.id,
+              executor: `binding:${binding.delegate?.bindingId ?? binding.id}`,
+              code: outcome.code,
+            }),
+          );
+        });
+      }
+      return outcome;
     } finally {
       clearTimeout(timer);
       controller.abort();

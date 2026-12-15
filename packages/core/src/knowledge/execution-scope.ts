@@ -1,8 +1,9 @@
 import { KnowledgeConflictError } from '../storage/domains/knowledge';
 import type { KnowledgeActionBinding, KnowledgePage } from '../storage/domains/knowledge/pages';
 import { coordinateKnowledge } from './coordination';
+import { knowledgeRoleAtLeast } from './declarations';
 import { pageRecord } from './page-record';
-import { KnowledgeRun } from './run';
+import type { KnowledgeRun } from './run';
 import type { KnowledgeSchemaRuntime } from './schema-runtime';
 
 /** Only the dispatcher owns commit. The importer can propose one body edit, never activate a principal. */
@@ -38,7 +39,7 @@ export function executionScope(
     seal() {
       sealed = true;
     },
-    async commit(current: () => Promise<{ page: KnowledgePage } | undefined>, nested?: { check(): void }) {
+    async commit(start: (tx: KnowledgeRun['storage']) => Promise<KnowledgeRun>, nested?: { check(): void }) {
       const edit = pending;
       if (!edit) throw new KnowledgeConflictError('missing submission');
       await coordinateKnowledge(
@@ -54,13 +55,21 @@ export function executionScope(
         {
           policyRevision: binding.id,
           authorize: async tx => {
-            if (signal.aborted || (await current())?.page.version !== source.version) return false;
+            if (signal.aborted) return false;
             nested?.check();
-            const live = await KnowledgeRun.start(run.runtime, tx, undefined, { principals: run.principals });
+            const live = await start(tx);
+            if (JSON.stringify(live.principals) !== caller) return false;
             const origin = await tx.getPage({ id: source.id, read: live.directRead });
             const target = await tx.getPage({ id: grant.targetId, read: live.directRead });
+            if (!origin) return false;
+            const role = await live.runtime.pageRoleOn(live.principals, await live.scopeOf(origin), origin);
+            const recipient = origin.actionBindings?.find(b => b.id === binding.delegate?.bindingId);
+            if (
+              !knowledgeRoleAtLeast(role, binding.minimumRole) ||
+              (binding.delegate && (!recipient || !knowledgeRoleAtLeast(role, recipient.minimumRole)))
+            )
+              return false;
             return (
-              !!origin &&
               origin.version === source.version &&
               origin.scopeId === grant.scopeId &&
               origin.parentId === grant.sourceParent &&
@@ -80,7 +89,7 @@ export function executionScope(
           apply: async tx => {
             const target = await tx.getPage({ id: grant.targetId, read: 'all' });
             if (!target) throw new KnowledgeConflictError('target');
-            const record = await pageRecord(tx, schemas, {}, { current: target });
+            const record = await pageRecord(tx, schemas?.forTransaction(tx), {}, { current: target });
             signal.throwIfAborted();
             const updated = await tx.updatePage({
               id: target.id,

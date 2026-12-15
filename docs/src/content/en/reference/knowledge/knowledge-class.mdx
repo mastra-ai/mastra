@@ -144,6 +144,10 @@ Each `KnowledgeAction` declares `description`, `revision`, `inputSchema`, `outpu
 
 Set `acceptsDelegation: true` on a recipient with no write grant. On the issuing binding, set `writeTargetId` and `delegate: { bindingId, expiresAt }`. Supply the recipient's binding ID on the same page and a future expiry in epoch milliseconds. The issuer receives `context.delegate(args): Promise<void>` instead of `submission`. It must call the recipient once. The recipient gets the submission capability and can't delegate again. Both minimum roles apply. The earliest of the grant expiry and the two action deadlines limits the submission. Replacing the recipient requires updating the issuer to use the new binding ID.
 
+The child deadline bounds submission eligibility. The parent signal controls cancellation, so a handler must also observe the shorter deadline itself. The transaction rechecks both minimum roles.
+
+For a pending submission, the trusted host can read `execution:<invocationId>` and `receipt:<invocationId>` from the transaction's coordination ledger. These entries confirm the target version and committed outcome without rerunning the action. A missing entry while work is in flight leaves the outcome unknown. After binding resolution, `execution-refusal:<invocationId>` records scoped refusals without arguments or results. Keep ledger details private.
+
 ### Host search
 
 #### `searchPages()`

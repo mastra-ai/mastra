@@ -4,7 +4,7 @@ import { InMemoryStore } from '../../storage/mock';
 import type { KnowledgeActionContext } from '../index';
 import { Knowledge, KnowledgeImporter } from '../index';
 
-async function setup(afterStage?: () => Promise<void>, repeat = false) {
+async function setup(afterStage?: () => Promise<void>, repeat = false, downgrade = false) {
   const scope = 'org:test';
   let captured: KnowledgeActionContext['submission'];
   class Source extends KnowledgeImporter({ id: 'cases', label: 'Cases' }) {
@@ -41,19 +41,30 @@ async function setup(afterStage?: () => Promise<void>, repeat = false) {
   }
   const kb = new Knowledge({
     storage: new InMemoryStore(),
-    scopes: {
-      'guest:$id': {},
-      'org:$id': {
-        access: [
-          { principal: 'self', role: 'owner' },
-          { principal: 'guest:$id', role: 'viewer' },
-        ],
-      },
-    },
+    scopes: downgrade
+      ? { 'guest:$id': {} }
+      : {
+          'guest:$id': {},
+          'org:$id': {
+            access: [
+              { principal: 'self', role: 'owner' },
+              { principal: 'guest:$id', role: 'viewer' },
+            ],
+          },
+        },
     tools: true,
     importers: [new Source({ id: 'local', target: 'org:test#source' })],
   });
   const store = await kb.getStorage();
+  if (downgrade)
+    vi.spyOn(store, 'getScopeDeclarations').mockResolvedValue({
+      'org:$id': {
+        access: [
+          { principal: 'self', role: 'owner' },
+          { principal: 'guest:$id', role: 'owner' },
+        ],
+      },
+    });
   const create = async (path: string) => (await kb.upsertPage({ scope, path, name: path, body: 'original' })).page;
   const source = await create('source'),
     target = await create('submission'),
@@ -81,6 +92,16 @@ async function setup(afterStage?: () => Promise<void>, repeat = false) {
     const transaction = store.transaction.bind(store);
     vi.spyOn(store, 'transaction').mockImplementation(fn =>
       transaction(async tx => {
+        const grant = downgrade
+          ? vi.spyOn(tx, 'getScopeDeclarations').mockResolvedValue({
+              'org:$id': {
+                access: [
+                  { principal: 'self', role: 'owner' },
+                  { principal: 'guest:$id', role: 'viewer' },
+                ],
+              },
+            })
+          : undefined;
         const spy = vi.spyOn(tx, 'coordination', 'get').mockReturnValue({
           read: async key => ledger.get(key) ?? null,
           insert: async (key, value) => {
@@ -93,6 +114,7 @@ async function setup(afterStage?: () => Promise<void>, repeat = false) {
           return await fn(tx);
         } finally {
           spy.mockRestore();
+          grant?.mockRestore();
         }
       }),
     );
@@ -195,3 +217,14 @@ it.each(['role', 'scope', 'cost', 'expiry', 'revocation'])(
     }
   },
 );
+
+it('denies a viewer when only the recipient needs the role lost at commit', async () => {
+  const staged = vi.fn(async () => {});
+  const f = await setup(staged, false, true);
+  f.fixture();
+  await f.issue(Date.now() + 60000, 'owner');
+  expect(await f.call()).toMatchObject({ status: 'refused', code: 'conflict' });
+  expect(staged).toHaveBeenCalledOnce();
+  expect(await f.read(f.target.id)).toEqual(f.target);
+  expect([...f.ledger.keys()].some(k => k.startsWith('execution-refusal:'))).toBe(true);
+});
