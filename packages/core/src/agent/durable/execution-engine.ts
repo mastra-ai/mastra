@@ -500,10 +500,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    *
    * Runs leave and enter these statuses while the scan pages, so it doesn't page by offset alone: a run leaving the
    * set would shift a later one past a batch boundary. Each batch instead ends at the oldest `createdAt` read so far,
-   * which a run leaving or a newer run starting doesn't move. When a batch is too full of one or two milliseconds of
-   * runs for that bound to move, the window is read again in one larger batch rather than by offset, so runs changing
-   * status within it can't shift one past a page. `pending` is scanned before `running` so a run that starts between
-   * the two scans is still listed, and each run is yielded once.
+   * which a run leaving or a newer run starting doesn't move. `pending` is scanned before `running` so a run that
+   * starts between the two scans is still listed, and each run is yielded once.
    */
   async *listRunningSnapshots(
     workflowsStore: WorkflowsStorage,
@@ -511,18 +509,19 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   ) {
     const seen = new Set<string>();
     for (const status of ['pending', 'running'] as const) {
+      // Offset paging, at a fixed `toDate`, is the fallback when ties or the adapter's ordering stop the bound moving.
       let toDate = options.toDate;
       let storagePage = 0;
-      let batchSize = ACTIVE_RUNS_STORAGE_BATCH_SIZE;
-      // Offset paging, at a fixed `toDate`, is the fallback for adapters that don't list newest first.
       let newestFirst = true;
+      // The fewest matches seen at this `toDate`, so a run leaving the window is noticed while paging by offset.
+      let windowTotal = Infinity;
       for (;;) {
         const { runs, total } = await workflowsStore.listWorkflowRuns({
           workflowName: DurableStepIds.AGENTIC_LOOP,
           status,
           ...options,
           toDate,
-          perPage: batchSize,
+          perPage: ACTIVE_RUNS_STORAGE_BATCH_SIZE,
           page: storagePage,
         });
         for (const run of runs) {
@@ -539,9 +538,19 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
           seen.add(run.runId);
           yield { run, snapshot };
         }
+        // Paging by offset within one window, a run leaving it may have shifted an unread run before this page, so
+        // read the window again from its start; runs already listed are skipped. A sorted window is at most a few
+        // milliseconds of runs, so this rereads little. Adapters that don't sort page their whole table by offset, so
+        // rereading it on every run that finishes might never end; they keep plain offset paging.
+        const shrank = total < windowTotal;
+        windowTotal = Math.min(windowTotal, total);
+        if (shrank && storagePage > 0 && newestFirst) {
+          storagePage = 0;
+          continue;
+        }
         // Stop also when an adapter ignores pagination and returns everything.
-        if (runs.length !== batchSize) break;
-        if ((storagePage + 1) * batchSize >= total) break;
+        if (runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE) break;
+        if ((storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total) break;
 
         // The bound relies on `listWorkflowRuns()` listing newest `createdAt` first, which adapters that sort do. A batch
         // that isn't in that order turns the bound off, so adapters that don't sort keep offset paging. A batch sharing
@@ -556,12 +565,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         if (newestFirst && oldestTime < createdAt[0]! && (!toDate || nextToDate < toDate)) {
           toDate = nextToDate;
           storagePage = 0;
-          batchSize = ACTIVE_RUNS_STORAGE_BATCH_SIZE;
-        } else if (newestFirst) {
-          // The batch is all one or two milliseconds of runs, so the bound can't move. Read the window again in one
-          // larger batch: a single read lists every run that stays active, while offset pages would let a run that
-          // changes status shift an unread one past a page. Runs already listed are skipped above.
-          batchSize *= 2;
+          windowTotal = Infinity;
         } else {
           storagePage++;
         }
