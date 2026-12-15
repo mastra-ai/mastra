@@ -3,4 +3,4 @@
 '@mastra/valkey': patch
 ---
 
-Looking up a workflow run by ID with its workflow name now reads the run's key directly instead of scanning the whole keyspace when the run is stored under the current key format, so these lookups no longer slow down as the database grows. Runs stored under older key formats are still found through the previous scan-based lookup, and lookups for runs that don't exist still scan before returning nothing.
+Improved workflow-run lookups by ID and workflow name. When the run uses the current key format, the lookup reads its key directly instead of scanning the keyspace, so it no longer slows down as the database grows. Runs stored in older key formats and runs that don't exist still require a scan.
