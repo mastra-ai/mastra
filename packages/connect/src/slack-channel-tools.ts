@@ -147,11 +147,27 @@ async function resolveAgentBotToken(
   }
 
   // Path 2: outside a Slack conversation — the calling agent's active
-  // installation on the registered Slack channel provider.
+  // installation on the registered Slack channel provider. Prefer
+  // `resolveChannels()` over the synchronous snapshot: with a ChannelsResolver
+  // (the `channels()` setup) the snapshot can be undefined before the first
+  // resolution and stale after connections change.
   const agentId = context?.agent?.agentId;
-  const mastra = context?.mastra as { getChannelProviders?(): Record<string, unknown> | undefined } | undefined;
-  if (agentId) {
-    for (const provider of Object.values(mastra?.getChannelProviders?.() ?? {})) {
+  const mastra = context?.mastra as
+    | {
+        resolveChannels?(): Promise<Record<string, unknown>>;
+        getChannelProviders?(): Record<string, unknown> | undefined;
+      }
+    | undefined;
+  if (agentId && mastra) {
+    let providers: Record<string, unknown> | undefined;
+    try {
+      providers = await mastra.resolveChannels?.();
+    } catch {
+      // Resolution failure (e.g. platform unreachable): the last snapshot may
+      // still hold a usable provider.
+    }
+    providers ??= mastra.getChannelProviders?.();
+    for (const provider of Object.values(providers ?? {})) {
       if (isSlackTokenSource(provider)) {
         const token = await provider.getAgentBotToken(agentId);
         if (token) return token;

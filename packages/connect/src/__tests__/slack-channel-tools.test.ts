@@ -146,6 +146,49 @@ describe('slackChannelTools', () => {
 
       expect(seen).toEqual(['Bearer xoxb-a', 'Bearer xoxb-b']);
     });
+
+    it('resolves providers via resolveChannels() when the snapshot is not populated yet (cold start)', async () => {
+      const fetch = fetchMock(async (_url, init) => {
+        expect((init.headers as Record<string, string>).authorization).toBe('Bearer xoxb-resolved');
+        return slackOk({ team: { id: 'T1', name: 'Acme', domain: 'acme' } });
+      });
+      const provider = { id: 'slack', getAgentBotToken: async () => 'xoxb-resolved' };
+      const context = {
+        requestContext: undefined,
+        agent: { agentId: 'agent-1' },
+        mastra: {
+          // ChannelsResolver setup before the first resolution: snapshot is undefined.
+          getChannelProviders: () => undefined,
+          resolveChannels: async () => ({ 'slack-channels': provider }),
+        },
+      } as never;
+      const tools = slackChannelTools({ fetch });
+
+      const result = await exec(tools, 'slack_get_team_info')({}, context);
+
+      expect(result).toMatchObject({ team: { id: 'T1' } });
+    });
+
+    it('falls back to the snapshot when resolveChannels() rejects', async () => {
+      const fetch = fetchMock(async () => slackOk({ team: { id: 'T1', name: 'Acme', domain: 'acme' } }));
+      const provider = { id: 'slack', getAgentBotToken: async () => 'xoxb-snapshot' };
+      const context = {
+        requestContext: undefined,
+        agent: { agentId: 'agent-1' },
+        mastra: {
+          getChannelProviders: () => ({ 'slack-channels': provider }),
+          resolveChannels: async () => {
+            throw new Error('platform unreachable');
+          },
+        },
+      } as never;
+      const tools = slackChannelTools({ fetch });
+
+      await exec(tools, 'slack_get_team_info')({}, context);
+
+      const [, init] = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0]!;
+      expect((init as RequestInit).headers).toMatchObject({ authorization: 'Bearer xoxb-snapshot' });
+    });
   });
 
   describe('conversation token path', () => {
