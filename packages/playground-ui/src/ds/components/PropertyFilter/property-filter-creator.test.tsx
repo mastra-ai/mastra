@@ -408,19 +408,19 @@ describe('PropertyFilterCreator — a pick-multi property', () => {
     await waitFor(() => expect(screen.queryByRole('radio', { name: /Agent/i })).toBeNull());
   });
 
-  it('turns its chevron to the front while the panel is open', async () => {
+  it('keeps its chevron after the label while the panel is open', async () => {
     render(<PropertyFilterCreator fields={FIELDS} tokens={[]} onTokensChange={vi.fn()} />);
     openMenu();
 
     const item = screen.getByRole('menuitem', { name: /Primitive Type/i });
-    // Closed, the chevron trails the label as an invitation to open it.
+    expect(item.firstElementChild?.textContent).toBe('Primitive Type');
     expect(item.lastElementChild?.querySelector('svg')).toBeTruthy();
-    expect(item.firstElementChild?.tagName).toBe('SPAN');
 
     fireEvent.click(item);
     await screen.findByRole('radio', { name: /Agent/i });
 
-    expect(item.firstElementChild?.tagName).toBe('svg');
+    expect(item.firstElementChild?.textContent).toBe('Primitive Type');
+    expect(item.lastElementChild?.querySelector('svg')).toBeTruthy();
   });
 
   it('adds the value that was chosen', async () => {
