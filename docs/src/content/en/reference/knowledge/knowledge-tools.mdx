@@ -268,6 +268,8 @@ Pass a `KnowledgeCallInput` with that `ref`, an `args` object and a nonempty `re
 }
 ```
 
+The host can grant a binding one staged body update. Callers use the same input shape. They can't choose the executor or transfer its grant. A nested action returns no private result to the caller.
+
 Dispatch checks the caller's current page access and minimum role. The response includes `invocationId` and either `status: 'success'` with `result` or `status: 'refused'` with `code`. Hidden targets and unknown actions return `not_found`. Other codes are `invalid_input`, `invalid_output`, `unavailable`, `cancelled` and `conflict`. A refusal after execution doesn't establish whether an external effect occurred.
 
 ## `knowledge_activity`
