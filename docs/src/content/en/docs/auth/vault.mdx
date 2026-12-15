@@ -225,7 +225,9 @@ const mastra = new Mastra({
 
 `githubPlatformVault()` maps GitHub REST, GraphQL, and Git requests. To map another HTTPS host, add `{ host: 'code.example.org', prefix: '/api/v3' }` to the adapters array. This doesn't create a server rule or grant. The client rejects unmapped origins.
 
-`PlatformVault` only routes requests made through the client. The `egressProxy` delivery mode provides configuration for an external forward proxy. It doesn't start a proxy or configure TLS trust inside the sandbox.
+`PlatformVault` only routes requests made through the client. The `egressProxy` delivery mode returns credentials for a TLS-wrapped SOCKS5 or HTTPS CONNECT listener. On the trusted host, call `createVaultForwardProxy({ vault, tls, destinations })` and start the returned server with `.listen()`. Supply the listener's key and certificate in `tls` and a `Map` of destination hostnames to `{ key, cert }` pairs in `destinations`.
+
+The listener terminates TLS for configured HTTPS destinations on port 443. Configure sandbox egress to use the listener and trust its certificates. Keep private keys on the host. Plain SOCKS5 clients can't connect directly.
 
 ## Manage personal grants
 

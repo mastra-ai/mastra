@@ -6,3 +6,4 @@ export * from './client';
 export * from './routes';
 export * from './storage-store';
 export * from './github';
+export * from './forward-proxy';

@@ -23,7 +23,8 @@ export class PlatformVault implements VaultClient {
   readonly #routes = new Map<string, PlatformVaultAdapter>();
   constructor(
     options: { proxyUrl: string; adapters: PlatformVaultAdapter[] } & (
-      { getGrant: () => string | Promise<string>; egress?: never } | { egress: true; getGrant?: never }
+      | { getGrant: () => string | Promise<string>; egress?: never }
+      | { egress: true; getGrant?: never }
     ),
   ) {
     for (const adapter of options.adapters) {
