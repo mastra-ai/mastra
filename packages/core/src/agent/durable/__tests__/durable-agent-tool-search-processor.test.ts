@@ -422,5 +422,15 @@ describe('ToolSearchProcessor recovery guidance for a direct catalog call (#3295
       expect(message).toContain('call load_tool with its name first');
       expect(message).not.toContain('search_tools');
     });
+
+    // activeTools can allow load_tool while auto-load mode never offers it; the
+    // message must only name tools the step actually offers.
+    it('does not recommend an allowed but unoffered load_tool in autoLoad mode', async () => {
+      const message = await errorMessage(path, `${path}-autoload-allow-load`, true, ['search_tools', 'load_tool']);
+
+      expect(message).toContain('Available tools: search_tools.');
+      expect(message).toContain('call search_tools with a keyword first');
+      expect(message).not.toContain('load_tool');
+    });
   });
 });

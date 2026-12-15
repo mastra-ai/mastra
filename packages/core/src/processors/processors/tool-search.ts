@@ -331,7 +331,11 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
    * `filter` hook (phase `'search'`) so disallowed tools are not advertised.
    * Returns an empty string when no tools are available/allowed.
    */
-  private async formatCatalog(catalog: ToolCatalog, requestContext: RequestContext | undefined): Promise<string> {
+  private async formatCatalog(
+    catalog: ToolCatalog,
+    requestContext: RequestContext | undefined,
+    excludeNames?: Set<string>,
+  ): Promise<string> {
     const lines: string[] = [];
 
     for (const name of Object.keys(catalog.tools)) {
@@ -342,6 +346,7 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
       if (!isAllowed) continue;
 
       const toolName = tool.id || name;
+      if (excludeNames?.has(toolName)) continue;
       const raw = catalog.descriptions.get(toolName) ?? '';
       const description = raw.length > 150 ? raw.slice(0, 147) + '...' : raw;
       lines.push(description ? `- \`${toolName}\`: ${description}` : `- \`${toolName}\``);
@@ -630,7 +635,13 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
     // load tools directly. Only inject when a meta-tool can act on it: load_tool
     // in manual mode, search_tools in auto-load mode.
     if (this.injectCatalog && (autoLoad ? searchAvailable : loadAvailable)) {
-      const catalogList = await this.formatCatalog(catalog, args.requestContext);
+      // In auto-load mode the catalog says its tools cannot be called yet, so leave
+      // out tools already loaded and offered this step.
+      const catalogList = await this.formatCatalog(
+        catalog,
+        args.requestContext,
+        autoLoad ? loadedToolNames : undefined,
+      );
       if (catalogList) {
         messageList.addSystem(
           (autoLoad

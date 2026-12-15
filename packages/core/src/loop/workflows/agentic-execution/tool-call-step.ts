@@ -540,7 +540,12 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
       // Reject if tool doesn't exist or isn't in the active set for this step
       const isHiddenByActiveTools = stepActiveTools && toolKey && !stepActiveTools.includes(toolKey);
       if (!tool || isHiddenByActiveTools) {
-        const availableToolNames = stepActiveTools ?? Object.keys(stepTools || {});
+        // Only name tools this step actually offers: an activeTools allowlist can
+        // list tools (such as load_tool in auto-load mode) that are not in the tool map.
+        const offeredToolNames = Object.keys(stepTools || {});
+        const availableToolNames = stepActiveTools
+          ? stepActiveTools.filter(name => offeredToolNames.includes(name))
+          : offeredToolNames;
         return {
           // The workflow step output crosses the evented engine's pubsub boundary, where
           // `JSON.stringify` reduces Error instances to `{}`. Serialize to a plain object
