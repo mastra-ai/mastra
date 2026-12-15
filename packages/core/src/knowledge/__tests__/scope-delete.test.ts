@@ -1,5 +1,8 @@
-import { expect, it } from 'vitest';
-import { InMemoryStore } from '../../storage';
+import { describe, expect, it } from 'vitest';
+import { InMemoryStore, MastraCompositeStore } from '../../storage';
+import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge';
+import type { KnowledgeStorage } from '../../storage/domains/knowledge';
+import type { KnowledgeChangeEvent } from '../changes';
 import { Knowledge } from '../index';
 
 function setup() {
@@ -82,4 +85,80 @@ it('clears outgoing links while preserving links from live pages', async () => {
   expect(links.map(link => link.fromPageId)).toEqual([live.id]);
   expect(await storage.listPageBodyLinkSources({ toPageIds: [target.id] })).toEqual([live.id]);
   expect(await storage.listPageLinks({ pageIds: [source.id], direction: 'out', read: 'all' })).toEqual([]);
+});
+
+// What a caller may not do on a hosted store: open a transaction, or hold or write inside one.
+const TRANSACTION_ONLY = new Set(['transaction', 'lockScopeDeletion', 'retireScope', 'deletePage', 'removeNote']);
+
+/** A store like a hosted one: scope deletion runs where the data lives (here, on `inner`). */
+function storeSideScopeDelete(inner: KnowledgeStorage): KnowledgeStorage {
+  return new Proxy(inner, {
+    get(target, key) {
+      if (typeof key === 'string' && TRANSACTION_ONLY.has(key)) {
+        return () => Promise.reject(new KnowledgeUnsupportedCapabilityError(key));
+      }
+      if (key === 'getCapabilities') return () => ({ ...target.getCapabilities(), supportsTransactions: false });
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+describe('scope deletion on a store without caller transactions', () => {
+  async function hosted() {
+    const inner = (await new InMemoryStore().getStore('knowledge'))!;
+    const storage = new MastraCompositeStore({ id: 'remote', domains: { knowledge: storeSideScopeDelete(inner) } });
+    const knowledge = new Knowledge({
+      storage,
+      scopes: { 'docs:$orgId': { access: [{ principal: 'self', role: 'owner' }] } },
+    });
+    return { inner, knowledge };
+  }
+
+  it('deletes the scope, its pages and their notes, reporting each change once', async () => {
+    const { inner, knowledge } = await hosted();
+    const { page } = await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide' });
+    const note = await knowledge.addNote({ scope: 'docs:acme', path: 'guide', text: 'Keep this short' });
+    const changes: KnowledgeChangeEvent[] = [];
+    knowledge.onChange(event => void changes.push(event));
+
+    expect(await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 2 })).toMatchObject({
+      status: 'completed',
+      deleted: 2,
+      kept: 0,
+    });
+    expect(await inner.getPage({ id: page.id, read: 'all' })).toMatchObject({ deletedAt: expect.any(Date) });
+    expect(await inner.getScopesByAddress(['docs:acme'])).toEqual([]);
+    expect(changes.map(({ kind, op, pageId }) => [kind, op, pageId])).toEqual([
+      ['note', 'remove', page.id],
+      ['page', 'delete', page.id],
+      ['page', 'delete', page.scopeId],
+    ]);
+    expect(changes[0]).toMatchObject({ noteId: note.id });
+  });
+
+  it('keeps a page whose children were added after the count, and the new children', async () => {
+    const { inner, knowledge } = await hosted();
+    const { page: guide } = await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide' });
+    await knowledge.upsertPage({ scope: 'docs:acme', path: 'other', name: 'Other' });
+    // Added between the count and the delete: the store finds it under its lock.
+    const realChunk = inner.deleteScopeChunk.bind(inner);
+    inner.deleteScopeChunk = async input => {
+      await inner.createPage({
+        parentId: guide.id,
+        key: 'late',
+        name: 'Late',
+        provenance: { author: 'host' },
+      });
+      inner.deleteScopeChunk = realChunk;
+      return realChunk(input);
+    };
+
+    expect(await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3 })).toMatchObject({
+      status: 'completed',
+      deleted: 1,
+      kept: 3,
+    });
+    expect((await inner.getPage({ id: guide.id, read: 'all' }))?.deletedAt).toBeFalsy();
+  });
 });
