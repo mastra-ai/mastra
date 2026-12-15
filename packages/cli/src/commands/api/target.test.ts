@@ -791,6 +791,17 @@ describe('resolveTarget', () => {
       });
     });
 
+    it.each(['/web/user-sessions/:sessionId', '/web/user-sessions/:sessionId/title'])(
+      'sends the selected organization for Factory session routes at %s',
+      async path => {
+        await expect(
+          resolveTarget(options({ url: 'https://shipyard.factory.mastra.cloud' }), undefined, path),
+        ).resolves.toMatchObject({
+          headers: { 'X-Mastra-Organization-Id': 'org-current' },
+        });
+      },
+    );
+
     it('preserves an explicit organization header for an explicit hosted Factory route', async () => {
       await expect(
         resolveTarget(

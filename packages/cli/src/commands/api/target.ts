@@ -367,7 +367,9 @@ function isLearningPath(path?: string): boolean {
 }
 
 function isFactoryPath(path?: string): boolean {
-  return path?.startsWith('/web/factory/') || path === '/web/factory';
+  if (!path) return false;
+  // Session routes live outside `/web/factory` but still belong to one organization.
+  return path.startsWith('/web/factory/') || path === '/web/factory' || path.startsWith('/web/user-sessions/');
 }
 
 function loadDotenv(cwd: string): Record<string, string> {
