@@ -535,6 +535,11 @@ describeForAllEngines('Support agent output stream processors', engine => {
           data?: unknown;
         }>;
         expect(names(saved)).toEqual(['Ada']);
+        // Saved where it streamed: in the reply's step, ahead of the text.
+        const layout = (await savedAssistant(memory)).map(m =>
+          m.content.parts.map(p => (p.type === 'data-customer' ? (p as { data: { name: string } }).data.name : p.type)),
+        );
+        expect(layout).toEqual([['tool-invocation', 'step-start', 'Ada', 'text']]);
       },
     );
   }
