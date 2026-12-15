@@ -1,5 +1,6 @@
 import type { LanguageModelV2, LanguageModelV2CallOptions } from '@ai-sdk/provider-v5';
-import { prepareJsonSchemaForOpenAIStrictMode } from '@mastra/schema-compat';
+import { OpenAISchemaCompatLayer, prepareJsonSchemaForOpenAIStrictMode } from '@mastra/schema-compat';
+import type { JSONSchema7 } from 'json-schema';
 import { hasFreeFormObject } from '../../free-form-object';
 import type { MastraLanguageModelV2 } from '../../shared.types';
 import { createStreamFromGenerateResult } from '../generate-to-stream';
@@ -7,6 +8,7 @@ import { createStreamFromGenerateResult } from '../generate-to-stream';
 type StreamResult = Awaited<ReturnType<LanguageModelV2['doStream']>>;
 
 const isAzureOpenAIModel = (provider: string) => provider === 'azure.chat' || provider === 'azure.responses';
+const isNativeOpenAIModel = (provider: string) => /^openai(\.|$)/.test(provider);
 
 /**
  * Prepares function tool schemas for strict mode when an AI SDK 5 `@ai-sdk/azure` request is strict.
@@ -18,6 +20,14 @@ const isAzureOpenAIModel = (provider: string) => provider === 'azure.chat' || pr
  * preparing would move into descriptions.
  */
 export function prepareAzureStrictToolSchemas(options: LanguageModelV2CallOptions): LanguageModelV2CallOptions {
+  return prepareStrictToolSchemas(options, () => true, prepareJsonSchemaForOpenAIStrictMode);
+}
+
+function prepareStrictToolSchemas(
+  options: LanguageModelV2CallOptions,
+  shouldPrepare: (toolName: string) => boolean,
+  prepare: (schema: JSONSchema7) => JSONSchema7,
+): LanguageModelV2CallOptions {
   if (!options.tools?.length || options.providerOptions?.openai?.strictJsonSchema !== true) {
     return options;
   }
@@ -26,11 +36,11 @@ export function prepareAzureStrictToolSchemas(options: LanguageModelV2CallOption
     ...options,
     tools: options.tools.map(tool => {
       // Preparing a free-form object (`z.record()`) would leave it no allowed keys, so it is sent as before.
-      if (tool.type !== 'function' || hasFreeFormObject(tool.inputSchema)) {
+      if (tool.type !== 'function' || !shouldPrepare(tool.name) || hasFreeFormObject(tool.inputSchema)) {
         return tool;
       }
       try {
-        return { ...tool, inputSchema: prepareJsonSchemaForOpenAIStrictMode(tool.inputSchema) };
+        return { ...tool, inputSchema: prepare(tool.inputSchema) };
       } catch {
         // Schemas strict mode cannot express (such as conflicting `allOf` branches) are sent as before.
         return tool;
@@ -45,12 +55,17 @@ export function prepareAzureStrictToolSchemas(options: LanguageModelV2CallOption
  * the OpenAI provider options so the V2 OpenAI provider enables strict mode
  * globally for all tools.
  */
-function applyStrictForV2(options: LanguageModelV2CallOptions, provider: string): LanguageModelV2CallOptions {
+function applyStrictForV2(
+  options: LanguageModelV2CallOptions,
+  provider: string,
+  modelId: string,
+): LanguageModelV2CallOptions {
   if (!options.tools?.length) {
     return options;
   }
 
   let hasStrictTool = false;
+  const nonStrictTools = new Set<string>();
   const sanitizedTools = options.tools.map((tool: Record<string, unknown>) => {
     if (tool.type !== 'function' || !('strict' in tool)) {
       return tool;
@@ -58,6 +73,8 @@ function applyStrictForV2(options: LanguageModelV2CallOptions, provider: string)
 
     if (tool.strict === true) {
       hasStrictTool = true;
+    } else if (tool.strict === false && typeof tool.name === 'string') {
+      nonStrictTools.add(tool.name);
     }
 
     const { strict: _strict, ...rest } = tool;
@@ -89,7 +106,22 @@ function applyStrictForV2(options: LanguageModelV2CallOptions, provider: string)
     }
   }
 
-  return isAzureOpenAIModel(provider) ? prepareAzureStrictToolSchemas(result) : result;
+  if (isAzureOpenAIModel(provider)) {
+    return prepareAzureStrictToolSchemas(result);
+  }
+  // Native OpenAI models also copy `strictJsonSchema` into every tool. A tool sent with `strict: false` keeps its
+  // optional fields, so when the request is strict anyway (strict structured output, or another tool that asked for
+  // strict) it gets the OpenAI strict rewrite here: optional fields become required and nullable. Tools the schema
+  // compat layer already made strict are left alone.
+  if (!isNativeOpenAIModel(provider) || nonStrictTools.size === 0) {
+    return result;
+  }
+  const strictLayer = new OpenAISchemaCompatLayer({ provider, modelId, supportsStructuredOutputs: false });
+  return prepareStrictToolSchemas(
+    result,
+    name => nonStrictTools.has(name),
+    schema => strictLayer.processToJSONSchema(structuredClone(schema)) as JSONSchema7,
+  );
 }
 
 /**
@@ -143,7 +175,7 @@ export class AISDKV5LanguageModel implements MastraLanguageModelV2 {
   }
 
   async doGenerate(options: LanguageModelV2CallOptions) {
-    const result = await this.#model.doGenerate(applyStrictForV2(options, this.provider));
+    const result = await this.#model.doGenerate(applyStrictForV2(options, this.provider, this.modelId));
 
     return {
       ...result,
@@ -154,7 +186,7 @@ export class AISDKV5LanguageModel implements MastraLanguageModelV2 {
   }
 
   async doStream(options: LanguageModelV2CallOptions) {
-    return await this.#model.doStream(applyStrictForV2(options, this.provider));
+    return await this.#model.doStream(applyStrictForV2(options, this.provider, this.modelId));
   }
 
   /**

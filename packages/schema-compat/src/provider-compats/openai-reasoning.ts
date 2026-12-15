@@ -33,6 +33,9 @@ export class OpenAIReasoningSchemaCompatLayer extends OpenAISchemaCompatLayer {
   }
 
   processZodType(value: ZodType): ZodType {
+    if (!this.strictMode && isOptional(z)(value)) {
+      return this.processOptionalAsWritten(value);
+    }
     if (isOptional(z)(value)) {
       // For OpenAI reasoning models strict mode, convert .optional() to .nullable() with transform
       // The transform converts null -> undefined to match original .optional() semantics
@@ -55,7 +58,7 @@ export class OpenAIReasoningSchemaCompatLayer extends OpenAISchemaCompatLayer {
       // Handle nullable: if inner is optional, strip it and add transform
       // This converts .optional().nullable() -> .nullable() with transform
       const innerType = '_def' in value ? value._def.innerType : (value as any)._zod?.def?.innerType;
-      if (innerType && isOptional(z)(innerType)) {
+      if (this.strictMode && innerType && isOptional(z)(innerType)) {
         const innerInnerType = '_def' in innerType ? innerType._def.innerType : (innerType as any)._zod?.def?.innerType;
         if (innerInnerType) {
           const processedInnerInner = this.processZodType(innerInnerType);

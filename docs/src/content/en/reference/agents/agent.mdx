@@ -1185,7 +1185,7 @@ SystemMessage types: string | string[] | CoreSystemMessage | CoreSystemMessage[]
     isOptional: true,
     defaultValue: 'true',
     description:
-      "Set to `false` to send every tool's input schema as written. By default, Mastra rewrites tool schemas for the agent's model. For OpenAI models it lists every optional field as required and nullable, and some models then fill optional fields with placeholder values. For Gemini, Anthropic, DeepSeek and Llama models it removes schema keywords those providers don't support. `false` turns off the rewrites for every provider, so these providers may reject a schema that uses such keywords. This also covers tools that processors add during a step. To turn the rewrite off for one tool, set `strict: false` on that tool.",
+      "Set to `false` to send every tool's input schema as written. By default, Mastra rewrites tool schemas for the agent's model. For OpenAI models it removes string formats and patterns OpenAI doesn't accept, and for tools with `strict: true` it lists every optional field as required and nullable. For Gemini, Anthropic, DeepSeek and Llama models it removes schema keywords those providers don't support. `false` turns off the rewrites for every provider, so these providers may reject a schema that uses such keywords. This also covers tools that processors add during a step. To turn the rewrite off for one tool, set `strict: false` on that tool.",
   },
   {
     name: 'durable',

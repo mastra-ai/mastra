@@ -340,7 +340,7 @@ const modelsToTestV2 = [
   openrouter_v5('anthropic/claude-haiku-4.5'),
   openrouter_v5('openai/gpt-4o-mini'),
   openrouter_v5('openai/gpt-4.1-mini'),
-  openrouter_v5('openai/o3-mini'),
+  // openai/o3-mini was delisted from OpenRouter; o3-mini is still covered through openai_v5 below
   openai_v5('o3-mini'),
   openai_v5('o4-mini'),
   openrouter_v5('google/gemini-2.5-pro'),

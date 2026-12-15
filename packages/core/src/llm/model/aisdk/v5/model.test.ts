@@ -164,6 +164,62 @@ describe('AISDKV5LanguageModel', () => {
     expect(prepared.tools?.[0]).toEqual(tool);
   });
 
+  describe('native OpenAI strict requests', () => {
+    const openaiModel = () => Object.assign(createMockV2Model(), { provider: 'openai.responses' });
+    const optionalSchema = {
+      type: 'object',
+      properties: { query: { type: 'string' }, limit: { type: 'number' } },
+      required: ['query'],
+    };
+    const strictReadySchema = {
+      type: 'object',
+      properties: { id: { type: 'string', minLength: 3 } },
+      required: ['id'],
+      additionalProperties: false,
+    };
+
+    it('prepares a tool sent with strict: false when another tool makes the request strict', async () => {
+      const model = openaiModel();
+      await new AISDKV5LanguageModel(model).doGenerate({
+        prompt: [],
+        tools: [
+          { type: 'function', name: 'search', strict: false, inputSchema: optionalSchema },
+          { type: 'function', name: 'lookup', strict: true, inputSchema: strictReadySchema },
+        ],
+      } as any);
+
+      const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      expect(call.providerOptions.openai.strictJsonSchema).toBe(true);
+      expect(call.tools[0].inputSchema.required).toEqual(['query', 'limit']);
+      expect(call.tools[0].inputSchema.properties.limit.anyOf).toContainEqual({ type: 'null' });
+      expect(call.tools[0].inputSchema.additionalProperties).toBe(false);
+      expect(call.tools[1].inputSchema).toEqual(strictReadySchema);
+    });
+
+    it('prepares a tool sent with strict: false when strict structured output makes the request strict', async () => {
+      const model = openaiModel();
+      await new AISDKV5LanguageModel(model).doGenerate({
+        prompt: [],
+        providerOptions: { openai: { strictJsonSchema: true } },
+        tools: [{ type: 'function', name: 'search', strict: false, inputSchema: optionalSchema }],
+      } as any);
+
+      const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      expect(call.tools[0].inputSchema.required).toEqual(['query', 'limit']);
+    });
+
+    it('sends a tool with strict: false as written when the request is not strict', async () => {
+      const model = openaiModel();
+      await new AISDKV5LanguageModel(model).doGenerate({
+        prompt: [],
+        tools: [{ type: 'function', name: 'search', strict: false, inputSchema: optionalSchema }],
+      } as any);
+
+      const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      expect(call.tools[0].inputSchema).toEqual(optionalSchema);
+    });
+  });
+
   describe('supportsStructuredOutputs', () => {
     it('exposes the wrapped model capability', () => {
       const wrapped = new AISDKV5LanguageModel(Object.assign(createMockV2Model(), { supportsStructuredOutputs: true }));

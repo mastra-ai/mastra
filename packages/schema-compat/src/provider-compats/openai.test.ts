@@ -1007,3 +1007,64 @@ describe('OpenAISchemaCompatLayer', () => {
     });
   });
 });
+
+describe('OpenAISchemaCompatLayer without strict mode', () => {
+  const modelInfo: ModelInformation = {
+    provider: 'openai',
+    modelId: 'gpt-4o-mini',
+    supportsStructuredOutputs: false,
+  };
+
+  it.each([
+    ['chat', new OpenAISchemaCompatLayer(modelInfo, { strict: false })],
+    ['reasoning', new OpenAIReasoningSchemaCompatLayer({ ...modelInfo, modelId: 'o3' }, { strict: false })],
+  ])('keeps optional fields out of required for %s models', (_name, compat) => {
+    const result = compat.processToAISDKSchema(z.object({ query: z.string(), limit: z.number().optional() }))
+      .jsonSchema as Record<string, any>;
+
+    expect(result.required).toEqual(['query']);
+    expect(result).not.toHaveProperty('x-optional');
+    expect(result.properties.limit).toEqual({ type: 'number' });
+  });
+
+  it('keeps optional fields out of required for an external JSON Schema', () => {
+    const compat = new OpenAISchemaCompatLayer(modelInfo, { strict: false });
+    const result = compat.processToJSONSchema({
+      type: 'object',
+      properties: { query: { type: 'string' }, filters: { type: 'object', additionalProperties: { type: 'string' } } },
+      required: ['query'],
+    } as any) as Record<string, any>;
+
+    expect(result.required).toEqual(['query']);
+    expect(result.properties.filters.additionalProperties).toEqual({ type: 'string' });
+  });
+
+  it('still removes string checks and formats OpenAI rejects', () => {
+    const compat = new OpenAISchemaCompatLayer(modelInfo, { strict: false });
+    const result = compat.processToAISDKSchema(z.object({ icon: z.string().emoji(), code: z.string().regex(/^a/) }))
+      .jsonSchema as Record<string, any>;
+
+    expect(result.properties.icon).not.toHaveProperty('pattern');
+    expect(result.properties.icon.format).toBeUndefined();
+    expect(result.properties.code).not.toHaveProperty('pattern');
+  });
+
+  it('accepts a call that leaves optional fields out', () => {
+    const compat = new OpenAISchemaCompatLayer(modelInfo, { strict: false });
+    const schema = compat.processToAISDKSchema(z.object({ query: z.string(), limit: z.number().optional() }));
+
+    expect(schema.validate!({ query: 'refunds' })).toEqual({ success: true, value: { query: 'refunds' } });
+  });
+
+  it('accepts null for an optional field and keeps null for a nullable one', () => {
+    const compat = new OpenAISchemaCompatLayer(modelInfo, { strict: false });
+    const schema = compat.processToAISDKSchema(
+      z.object({ query: z.string(), limit: z.number().optional(), cursor: z.string().nullable() }),
+    );
+
+    expect(schema.validate!({ query: 'refunds', limit: null, cursor: null })).toEqual({
+      success: true,
+      value: { query: 'refunds', limit: undefined, cursor: null },
+    });
+  });
+});

@@ -733,7 +733,7 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
       supportsStructuredOutputs: true,
     } as const;
 
-    const requiredKeysFor = (strict?: boolean) => {
+    const buildFor = (strict?: boolean, model: Record<string, unknown> = openaiModelConfig) => {
       const tool = createTool({
         id: 'partial-update-tool',
         description: 'Accepts partial updates',
@@ -745,17 +745,50 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
         execute: async () => ({ ok: true }),
       });
 
-      const coreTool = buildCoreTool(tool, 'partialUpdateTool', openaiModelConfig);
+      const coreTool = buildCoreTool(tool, 'partialUpdateTool', model);
       const jsonSchema = (coreTool.parameters as any).jsonSchema ?? coreTool.parameters;
-      return (jsonSchema.required as string[] | undefined) ?? [];
+      return { required: (jsonSchema.required as string[] | undefined) ?? [], strict: coreTool.strict };
     };
 
-    it('promotes optional properties to required by default on OpenAI strict mode', () => {
-      expect(requiredKeysFor(undefined)).toEqual(expect.arrayContaining(['name', 'city']));
+    it('keeps optional properties optional and sends strict: false when the tool does not ask for strict', () => {
+      expect(buildFor(undefined)).toEqual({ required: [], strict: false });
+    });
+
+    it('keeps optional properties optional for OpenAI reasoning models', () => {
+      expect(buildFor(undefined, { ...openaiModelConfig, modelId: 'o3' })).toEqual({ required: [], strict: false });
+    });
+
+    it('promotes optional properties to required when the tool sets strict: true', () => {
+      const { required, strict } = buildFor(true);
+      expect(required).toEqual(expect.arrayContaining(['name', 'city']));
+      expect(strict).toBe(true);
+    });
+
+    it('promotes optional properties to required on Groq, which validates tool calls strictly', () => {
+      const { required, strict } = buildFor(undefined, {
+        ...openaiModelConfig,
+        provider: 'groq',
+        modelId: 'openai/gpt-oss-120b',
+      });
+      expect(required).toEqual(expect.arrayContaining(['name', 'city']));
+      expect(strict).toBeUndefined();
     });
 
     it('keeps optional properties optional when the tool sets strict: false', () => {
-      expect(requiredKeysFor(false)).toEqual([]);
+      expect(buildFor(false)).toEqual({ required: [], strict: false });
+    });
+
+    it('still removes string checks OpenAI rejects when the tool is not strict', () => {
+      const tool = createTool({
+        id: 'emoji-tool',
+        description: 'Takes an emoji',
+        inputSchema: z.object({ icon: z.string().emoji().optional() }),
+        execute: async () => ({ ok: true }),
+      });
+      const coreTool = buildCoreTool(tool, 'emojiTool', openaiModelConfig);
+      const icon = ((coreTool.parameters as any).jsonSchema ?? coreTool.parameters).properties.icon;
+      expect(icon).not.toHaveProperty('pattern');
+      expect(icon.format).not.toBe('emoji');
     });
   });
 });

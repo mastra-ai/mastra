@@ -17,6 +17,7 @@ import { SchemaCompatLayer } from '../schema-compatibility';
 import type { PublicSchema, ZodType } from '../schema.types';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
+import type { ModelInformation } from '../types';
 import { isOptional, isObj, isUnion, isArr, isString, isNullable, isDefault, isIntersection } from '../zodTypes';
 
 // @see https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas
@@ -120,7 +121,23 @@ export function isOpenAICompatibleModel(model: { provider?: string; modelId?: st
   );
 }
 
+export interface OpenAISchemaCompatOptions {
+  /**
+   * Set to `false` when the schema is sent without OpenAI strict mode. Optional fields then stay optional
+   * and objects keep their own `additionalProperties`; unsupported string formats and checks are still
+   * removed. Defaults to `true`: every field is listed as required and nullable, as strict mode requires.
+   */
+  strict?: boolean;
+}
+
 export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
+  protected readonly strictMode: boolean;
+
+  constructor(model: ModelInformation, options: OpenAISchemaCompatOptions = {}) {
+    super(model);
+    this.strictMode = options.strict ?? true;
+  }
+
   getSchemaTarget(): Targets | undefined {
     return `jsonSchema7`;
   }
@@ -141,6 +158,9 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
   }
 
   processZodType(value: ZodType): ZodType {
+    if (!this.strictMode && (isOptional(z)(value) || isDefault(z)(value))) {
+      return this.processOptionalAsWritten(value);
+    }
     if (isOptional(z)(value)) {
       // For OpenAI strict mode, convert .optional() to .nullable() with transform
       // This ensures all fields are in the required array but can accept null values
@@ -226,6 +246,16 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       'ZodUndefined',
       'ZodTuple',
     ]);
+  }
+
+  /** Without strict mode an optional or defaulted field stays as written; only its inner type is processed. */
+  protected processOptionalAsWritten(value: ZodType): ZodType {
+    const def = '_def' in value ? value._def : (value as any)._zod?.def;
+    if (!def?.innerType) return value;
+    const processedInner = this.processZodType(def.innerType);
+    if (!isDefault(z)(value)) return processedInner.optional();
+    const defaultValue = typeof def.defaultValue === 'function' ? def.defaultValue() : def.defaultValue;
+    return (processedInner as any).default(defaultValue);
   }
 
   /**
@@ -321,6 +351,11 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
           type: 'null',
         },
       ];
+    }
+
+    // The rewrites below exist only for strict mode, which needs every field required and every object closed.
+    if (!this.strictMode) {
+      return;
     }
 
     // Ensure bare {"type":"object"} nodes (e.g., inside anyOf) have additionalProperties: false.
@@ -528,7 +563,11 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     }
 
     const obj = value as Record<string, unknown>;
-    const optionalProperties = (resolved['x-optional'] ?? []) as string[];
+    // Without strict mode optional fields stay out of `required`, and a model may still send null for them.
+    const required = (resolved.required ?? []) as string[];
+    const optionalProperties = (
+      this.strictMode ? (resolved['x-optional'] ?? []) : Object.keys(properties).filter(key => !required.includes(key))
+    ) as string[];
     for (const key in obj) {
       if (optionalProperties.includes(key) && obj[key] === null) {
         obj[key] = undefined;

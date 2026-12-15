@@ -10,9 +10,9 @@ import { Agent } from '../agent';
 import { createDurableAgent } from '../durable/create-durable-agent';
 
 /**
- * Story: provider schema compat rewrites tool schemas for the agent's model. For OpenAI models it
- * moves every optional field into `required` as nullable, so models fill optional fields they
- * should leave out. `toolSchemaCompat: false` sends every tool the agent offers with its own schema.
+ * Story: provider schema compat rewrites tool schemas for the agent's model, for example moving
+ * number bounds into descriptions. `toolSchemaCompat: false` sends every tool the agent offers
+ * with its own schema.
  */
 
 type SentTool = { name: string; inputSchema: { required?: string[]; properties?: Record<string, unknown> } };
@@ -89,10 +89,11 @@ async function sentTools(config: { toolSchemaCompat?: boolean }, durable = false
 }
 
 describe('Agent toolSchemaCompat', () => {
-  it('rewrites optional fields as required for OpenAI models by default', async () => {
+  it('rewrites tool schemas for OpenAI models by default', async () => {
     const tools = await sentTools({});
 
-    expect(tools.assigned?.required).toEqual(['query', 'section', 'limit']);
+    expect(tools.assigned?.required).toEqual(['query']);
+    expect(tools.assigned?.properties?.limit).not.toHaveProperty('minimum');
   });
 
   it.each([
