@@ -2374,6 +2374,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                             if (chunk.type === 'step-start') {
                               await publishStepStartChunk(pubsub, runId, chunk, true, inputData.stepIndex ?? 0);
                             } else {
+                              persistProcessorDataChunk(messageList, currentMessageId, chunk);
                               await emitChunkEvent(pubsub, runId, chunk, true);
                             }
                           } catch (error) {
