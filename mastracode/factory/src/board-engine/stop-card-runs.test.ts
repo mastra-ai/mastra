@@ -231,6 +231,28 @@ describe('stopCardRuns', () => {
     await expect(storage.runBindingStopRequested({ orgId, bindingId: seat.bindingId })).resolves.toBe(true);
   });
 
+  it('lets only one of two overlapping card moves send the stop', async () => {
+    const { storage, agent, log, runElsewhere, recording } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    runElsewhere(seat.threadId, 'run-a');
+    const stopAgain = stopCardRuns({ storage, agentFor: async () => agent });
+    async function overlap(input: Parameters<WorkItemsStorage['requestRunBindingStopById']>[0]) {
+      const marker = await storage.requestRunBindingStopById(input);
+      await expect(stopAgain(seat.card)).resolves.toBe(false);
+      return marker;
+    }
+    const stop = stopCardRuns({
+      storage: { ...recording, requestRunBindingStopById: overlap },
+      agentFor: async () => agent,
+    });
+
+    await expect(stop(seat.card)).resolves.toBe(true);
+    expect(log).toEqual(['abort run-a']);
+    await expect(storage.runBindingStopRequested({ orgId: seat.card.orgId, bindingId: seat.bindingId })).resolves.toBe(
+      true,
+    );
+  });
+
   it("doesn't mark or abort a run when the initial lease lookup fails", async () => {
     const { storage, recording, agent, log, runElsewhere, pubsub } = await board();
     const seat = await seatOn(storage, { name: 'a' });

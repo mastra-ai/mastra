@@ -3721,24 +3721,14 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     );
   }
 
-  /** One managed agent serves many cards. Only the caller that recorded a stop may take it back. */
-  async requestRunBindingStopById(input: {
-    orgId: string;
-    bindingId: string;
-    at: Date;
-  }): Promise<'recorded' | 'already-requested' | 'inactive'> {
-    let recorded = false;
-    const binding = await this.#db.updateAtomic<GovernanceDbRow>(
+  /** One managed agent serves many cards. Only the first stop on this binding owns the abort. */
+  async requestRunBindingStopById(input: { orgId: string; bindingId: string; at: Date }): Promise<boolean> {
+    const recorded = await this.#db.updateMany(
       'factory_run_bindings',
-      { id: input.bindingId, org_id: input.orgId, status: 'active' },
-      current => {
-        if (current.stop_requested_at != null) return null;
-        recorded = true;
-        return { stop_requested_at: input.at };
-      },
+      { id: input.bindingId, org_id: input.orgId, status: 'active', stop_requested_at: null },
+      { stop_requested_at: input.at },
     );
-    if (!binding) return 'inactive';
-    return recorded ? 'recorded' : 'already-requested';
+    return recorded === 1;
   }
 
   /** A failed stop rolls back only its own marker. A new kickoff clears any earlier stop. */

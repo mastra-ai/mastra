@@ -55,8 +55,7 @@ async function findSeatRun(
 async function stopSeatRun(storage: StopCardRunsOptions['storage'], { agent, seat, runId }: SeatRun) {
   // The dispatcher needs the marker before the run ends so it won't retry a deliberate stop.
   const request = { orgId: seat.orgId, bindingId: seat.id, at: new Date() };
-  const marker = await storage.requestRunBindingStopById(request);
-  if (marker === 'inactive') return false;
+  if (!(await storage.requestRunBindingStopById(request))) return false;
   let asked = false;
   try {
     asked = await agent.__abortThreadStreamAcrossProcesses({
@@ -66,6 +65,6 @@ async function stopSeatRun(storage: StopCardRunsOptions['storage'], { agent, sea
     });
     return asked;
   } finally {
-    if (!asked && marker === 'recorded') await storage.clearRunBindingStopRequest(request);
+    if (!asked) await storage.clearRunBindingStopRequest(request);
   }
 }
