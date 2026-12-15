@@ -11,7 +11,7 @@ import { ProviderLogo } from '@site/src/components/connect/provider-logo';
 
 # Provider toolsets
 
-This page documents generated toolsets for 36 providers (1419 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
+This page documents generated toolsets for 35 providers (1263 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
 
 Tool keys are stable identifiers of the form `<provider>_<action>` and are the values accepted by `allowTools` and `disallowTools`. Toolsets are versioned with the package: the exact list depends on the installed `@mastra/connect` version, and this page reflects the version it was generated from.
 
@@ -50,7 +50,6 @@ MCP providers ([Attio](/integrations/crm/attio), [Canva](/integrations/other/can
 | <ProviderLogo slug="resend" mono /> [Resend](#resend) | `resend` | 80 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/sendgrid.svg" /> [SendGrid](#sendgrid) | `sendgrid` | 53 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/sharepoint-online.svg" /> [SharePoint Online](#sharepoint-online) | `sharepoint-online` | 53 |
-| <ProviderLogo slug="shopify" /> [Shopify](#shopify) | `shopify` | 156 |
 | <ProviderLogo src="https://svgl.app/library/slack.svg" /> [Slack](#slack) | `slack` | 52 |
 | <ProviderLogo slug="snowflake" /> [Snowflake](#snowflake) | `snowflake` | 15 |
 | <ProviderLogo slug="supabase" /> [Supabase](#supabase) | `supabase` | 27 |
@@ -1425,169 +1424,6 @@ Provider ID: `sharepoint-online` · 53 tools
 | `sharepoint_online_update_site_column` | Update a site-level column definition. |
 | `sharepoint_online_update_site_page` | Update a modern site page draft. |
 | `sharepoint_online_upload_drive_item` | Upload small file content directly to a site drive (≤4 MB). For larger files use create-drive-upload-session. |
-
-## Shopify
-
-Provider ID: `shopify` · 156 tools
-
-| Tool | Description |
-| - | - |
-| `shopify_accept_fulfillment_request` | Accept a fulfillment request for a Shopify fulfillment order. |
-| `shopify_activate_automatic_discount` | Activate an automatic Shopify discount. |
-| `shopify_activate_discount_code` | Activate a code-based Shopify discount |
-| `shopify_activate_inventory_item_at_location` | Activate tracking for a Shopify inventory item at a location. |
-| `shopify_approve_return` | Approve a return request on a Shopify order. |
-| `shopify_calculate_draft_order` | Calculate totals and taxes for a Shopify draft order without creating it. |
-| `shopify_calculate_refund` | Calculate a suggested refund amount for a Shopify order. |
-| `shopify_cancel_fulfillment` | Cancel a Shopify fulfillment |
-| `shopify_cancel_fulfillment_request` | Cancel a pending fulfillment request on a Shopify fulfillment order. |
-| `shopify_cancel_order` | Cancel a Shopify order. |
-| `shopify_cancel_return` | Cancel a return on a Shopify order. |
-| `shopify_close_order` | Close a Shopify order to prevent further changes. |
-| `shopify_close_return` | Close a return on a Shopify order. |
-| `shopify_complete_draft_order` | Complete a Shopify draft order and convert it into an order. |
-| `shopify_create_automatic_discount` | Create an automatic basic Shopify discount. |
-| `shopify_create_automatic_discount_bxgy` | Create an automatic buy X get Y Shopify discount. |
-| `shopify_create_automatic_discount_free_shipping` | Create an automatic free shipping Shopify discount. |
-| `shopify_create_collection` | Create a Shopify collection. |
-| `shopify_create_company` | Create a B2B company in Shopify. |
-| `shopify_create_customer` | Create a Shopify customer record. |
-| `shopify_create_customer_address` | Add an address to a Shopify customer. |
-| `shopify_create_discount_code_basic` | Create a basic code discount in Shopify. |
-| `shopify_create_discount_code_bxgy` | Create a buy X get Y code discount in Shopify. |
-| `shopify_create_discount_code_free_shipping` | Create a free shipping code discount in Shopify. |
-| `shopify_create_draft_order` | Create a Shopify draft order with line items and customer details. |
-| `shopify_create_file` | Create a file resource in Shopify after staging an upload |
-| `shopify_create_fulfillment` | Create a fulfillment for fulfillable order line items. |
-| `shopify_create_gift_card` | Create a Shopify gift card. |
-| `shopify_create_market` | Create a Shopify market for international selling. |
-| `shopify_create_metafield_definition` | Create a Shopify metafield definition for a resource type. |
-| `shopify_create_metaobject` | Create a Shopify metaobject entry. |
-| `shopify_create_metaobject_definition` | Create a Shopify metaobject definition. |
-| `shopify_create_product` | Create a Shopify product. |
-| `shopify_create_product_media` | Attach media to an existing Shopify product |
-| `shopify_create_product_options` | Create one or more options on a Shopify product. |
-| `shopify_create_product_variants` | Create one or more variants for a Shopify product. |
-| `shopify_create_refund` | Create a refund for a Shopify order |
-| `shopify_create_return` | Create a return for a Shopify order. |
-| `shopify_create_staged_upload` | Request staged upload targets before uploading files to Shopify. |
-| `shopify_create_url_redirect` | Create a URL redirect in a Shopify store. |
-| `shopify_create_webhook_subscription` | Create a webhook subscription in Shopify. |
-| `shopify_deactivate_automatic_discount` | Deactivate an automatic Shopify discount. |
-| `shopify_deactivate_discount_code` | Deactivate a code-based Shopify discount. |
-| `shopify_deactivate_inventory_item_at_location` | Deactivate tracking for a Shopify inventory item at a location. |
-| `shopify_decline_return` | Decline a return request on a Shopify order. |
-| `shopify_delete_automatic_discount` | Delete an automatic Shopify discount. |
-| `shopify_delete_collection` | Delete a Shopify collection by GraphQL ID. |
-| `shopify_delete_customer` | Delete a Shopify customer record. |
-| `shopify_delete_customer_address` | Delete an address from a Shopify customer. |
-| `shopify_delete_discount_code` | Delete a code-based Shopify discount. |
-| `shopify_delete_draft_order` | Delete a Shopify draft order. |
-| `shopify_delete_files` | Delete one or more Shopify file resources. |
-| `shopify_delete_market` | Delete a Shopify market. |
-| `shopify_delete_metafield_definition` | Delete a Shopify metafield definition. |
-| `shopify_delete_metafields` | Delete Shopify metafields in one call. |
-| `shopify_delete_metaobject` | Delete a Shopify metaobject entry. |
-| `shopify_delete_metaobject_definition` | Delete a Shopify metaobject definition. |
-| `shopify_delete_product` | Delete a Shopify product by GraphQL ID. |
-| `shopify_delete_product_media` | Delete media from a Shopify product. |
-| `shopify_delete_product_options` | Delete one or more options from a Shopify product. |
-| `shopify_delete_product_variants` | Delete one or more variants from a Shopify product. |
-| `shopify_delete_url_redirect` | Delete a URL redirect from a Shopify store. |
-| `shopify_delete_webhook_subscription` | Delete a Shopify webhook subscription. |
-| `shopify_disable_gift_card` | Disable a Shopify gift card. |
-| `shopify_generate_customer_activation_url` | Generate an account activation URL for a Shopify customer. |
-| `shopify_get_collection` | Retrieve a Shopify collection by GraphQL ID. |
-| `shopify_get_company` | Retrieve a Shopify B2B company by GraphQL ID. |
-| `shopify_get_customer` | Retrieve a Shopify customer by GraphQL ID. |
-| `shopify_get_customer_by_identifier` | Retrieve a Shopify customer by email, phone, or other supported identifier. |
-| `shopify_get_customer_segment` | Retrieve a Shopify customer segment by GraphQL ID. |
-| `shopify_get_discount` | Retrieve a Shopify discount node by GraphQL ID. |
-| `shopify_get_draft_order` | Retrieve a Shopify draft order by GraphQL ID. |
-| `shopify_get_file` | Retrieve a Shopify file resource by GraphQL ID. |
-| `shopify_get_fulfillment` | Retrieve a Shopify fulfillment by GraphQL ID. |
-| `shopify_get_fulfillment_order` | Retrieve a Shopify fulfillment order by GraphQL ID. |
-| `shopify_get_gift_card` | Retrieve a Shopify gift card by GraphQL ID. |
-| `shopify_get_inventory_item` | Retrieve a Shopify inventory item by GraphQL ID. |
-| `shopify_get_location` | Retrieve a Shopify location by GraphQL ID. |
-| `shopify_get_market` | Retrieve a Shopify market by GraphQL ID. |
-| `shopify_get_metaobject` | Retrieve a Shopify metaobject by GraphQL ID. |
-| `shopify_get_metaobject_by_handle` | Retrieve a Shopify metaobject by type and handle. |
-| `shopify_get_order` | Retrieve a Shopify order by GraphQL ID. |
-| `shopify_get_order_by_identifier` | Retrieve a Shopify order by the documented order identifier input. |
-| `shopify_get_product` | Retrieve a Shopify product by GraphQL ID. |
-| `shopify_get_product_by_identifier` | Retrieve a Shopify product by handle or another supported identifier. |
-| `shopify_get_return` | Retrieve a Shopify return by GraphQL ID. |
-| `shopify_get_shop` | Retrieve Shopify shop metadata for the connected store. |
-| `shopify_hold_fulfillment_order` | Place a hold on a Shopify fulfillment order to pause fulfillment. |
-| `shopify_list_abandoned_checkouts` | List abandoned checkouts in a Shopify store. |
-| `shopify_list_collections` | List Shopify collections with cursor pagination. |
-| `shopify_list_companies` | List Shopify B2B companies with cursor pagination. |
-| `shopify_list_customer_segments` | List Shopify customer segments with cursor pagination. |
-| `shopify_list_customers` | List Shopify customers with cursor pagination and optional search query. |
-| `shopify_list_discounts` | List Shopify discount nodes with pagination. |
-| `shopify_list_draft_orders` | List Shopify draft orders with cursor pagination. |
-| `shopify_list_events` | List Shopify store events for the activity feed. |
-| `shopify_list_files` | List Shopify file resources with cursor pagination. |
-| `shopify_list_fulfillment_orders` | List fulfillment orders visible to the app. |
-| `shopify_list_gift_cards` | List Shopify gift cards with cursor pagination. |
-| `shopify_list_inventory_levels` | List inventory levels for a location or inventory item. |
-| `shopify_list_locations` | List Shopify locations for the connected store. |
-| `shopify_list_markets` | List Shopify markets for the connected store. |
-| `shopify_list_metafield_definitions` | List Shopify metafield definitions for a resource type. |
-| `shopify_list_metaobject_definitions` | List Shopify metaobject definitions with pagination. |
-| `shopify_list_metaobjects` | List Shopify metaobjects by type with pagination. |
-| `shopify_list_order_transactions` | List payment transactions for a Shopify order. |
-| `shopify_list_orders` | List Shopify orders with cursor pagination and query filters. |
-| `shopify_list_products` | List Shopify products with cursor pagination and optional search query. |
-| `shopify_list_publications` | List available Shopify sales channel publications. |
-| `shopify_list_refunds` | List refunds for a Shopify order. |
-| `shopify_list_url_redirects` | List URL redirects in a Shopify store. |
-| `shopify_list_webhook_subscriptions` | List webhook subscriptions registered for the Shopify app. |
-| `shopify_mark_order_as_paid` | Mark a Shopify order as fully paid. |
-| `shopify_move_fulfillment_order` | Move a Shopify fulfillment order to a different location. |
-| `shopify_move_inventory_quantities` | Move inventory quantities between Shopify locations. |
-| `shopify_open_order` | Reopen a closed Shopify order |
-| `shopify_publish_resource` | Publish a Shopify resource to one or more sales channels. |
-| `shopify_reject_fulfillment_request` | Reject a fulfillment request on a Shopify fulfillment order. |
-| `shopify_release_fulfillment_hold` | Release a hold on a Shopify fulfillment order. |
-| `shopify_send_customer_account_invite` | Send an account invite email to a Shopify customer. |
-| `shopify_send_draft_order_invoice` | Send the invoice email for a Shopify draft order. |
-| `shopify_set_customer_email_marketing_consent` | Update email marketing consent for a Shopify customer. |
-| `shopify_set_customer_sms_marketing_consent` | Update SMS marketing consent for a Shopify customer. |
-| `shopify_set_inventory_quantities` | Set absolute inventory quantities for tracked items. |
-| `shopify_set_metafields` | Create or update Shopify metafields in one call. |
-| `shopify_submit_fulfillment_request` | Submit a fulfillment request to a third-party fulfillment service. |
-| `shopify_tags_add` | Add tags to a Shopify resource. |
-| `shopify_tags_remove` | Remove tags from a Shopify resource. |
-| `shopify_unpublish_resource` | Unpublish a Shopify resource from one or more sales channels. |
-| `shopify_update_automatic_discount` | Update an automatic basic Shopify discount. |
-| `shopify_update_automatic_discount_bxgy` | Update an automatic buy X get Y Shopify discount. |
-| `shopify_update_automatic_discount_free_shipping` | Update an automatic free shipping Shopify discount. |
-| `shopify_update_collection` | Update a Shopify collection. |
-| `shopify_update_company` | Update a Shopify B2B company. |
-| `shopify_update_customer` | Update a Shopify customer. |
-| `shopify_update_customer_address` | Update an address on a Shopify customer |
-| `shopify_update_discount_code_basic` | Update a basic code discount in Shopify. |
-| `shopify_update_discount_code_bxgy` | Update a buy X get Y code discount in Shopify. |
-| `shopify_update_discount_code_free_shipping` | Update a free shipping code discount in Shopify. |
-| `shopify_update_draft_order` | Update a Shopify draft order. |
-| `shopify_update_file` | Update metadata for a Shopify file resource. |
-| `shopify_update_fulfillment_tracking` | Update tracking details on a Shopify fulfillment. |
-| `shopify_update_gift_card` | Update a Shopify gift card. |
-| `shopify_update_inventory_item` | Update mutable fields on a Shopify inventory item. |
-| `shopify_update_market` | Update a Shopify market. |
-| `shopify_update_metafield_definition` | Update a Shopify metafield definition. |
-| `shopify_update_metaobject` | Update a Shopify metaobject entry. |
-| `shopify_update_metaobject_definition` | Update a Shopify metaobject definition. |
-| `shopify_update_order` | Update editable Shopify order fields. |
-| `shopify_update_product` | Update a Shopify product. |
-| `shopify_update_product_media` | Update media details for a Shopify product |
-| `shopify_update_product_options` | Update options on a Shopify product. |
-| `shopify_update_product_variants` | Update one or more variants for a Shopify product. |
-| `shopify_update_url_redirect` | Update a URL redirect in a Shopify store. |
-| `shopify_update_webhook_subscription` | Update a Shopify webhook subscription. |
-| `shopify_upsert_metaobject` | Create or update a Shopify metaobject by type and handle. |
 
 ## Slack
 

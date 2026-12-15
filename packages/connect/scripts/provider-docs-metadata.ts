@@ -64,7 +64,13 @@ export interface ChannelConnectionDocs {
 }
 
 /** Providers present in src/providers but not part of the documented release. */
-export const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set(['confluence', 'stripe', 'twitter-v2', 'zendesk']);
+export const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set([
+  'confluence',
+  'shopify',
+  'stripe',
+  'twitter-v2',
+  'zendesk',
+]);
 
 /** Shared Connect setup that every generated page links to as its prerequisite. */
 export const CONNECT_GUIDE_PATH = '/docs/mastra-platform/connect';
@@ -355,18 +361,6 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     ownership: 'generated-page',
     category: 'Documents',
     summary: 'search sites and files, manage lists, list items, and site pages, and share drive items',
-    emit: true,
-  },
-  shopify: {
-    name: 'Shopify',
-    logo: { slug: 'shopify' },
-    canonicalPage: 'other/shopify.mdx',
-    ownership: 'generated-page',
-    category: 'Other providers',
-    summary:
-      'manage products, inventory, collections, customers, orders, discounts, gift cards, metafields, files, redirects, webhooks, and markets',
-    warning:
-      'These tools write to a live store: activating a discount makes it apply to carts immediately, publishing a product makes it visible on the sales channel, and refund, order, and gift card tools move real money. Review which write tools the agent gets, or require approval for them. See [Tools](/reference/connect/tools).',
     emit: true,
   },
   slack: {
