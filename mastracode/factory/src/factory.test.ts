@@ -3458,8 +3458,11 @@ describe('MastraFactory.prepare', () => {
     const viewerTools = await toolNames('viewer');
     expect(viewerTools).toEqual(expect.arrayContaining(['factory_board_catalog', 'factory_intake_route_list']));
     expect(viewerTools).not.toContain('factory_board_create');
+    expect(viewerTools).toEqual(expect.arrayContaining(['factory_session_list', 'factory_session_get']));
+    expect(viewerTools).not.toContain('factory_session_delete');
     const memberTools = await toolNames('member');
     expect(memberTools).toContain('factory_decision_approve');
+    expect(memberTools).toEqual(expect.arrayContaining(['factory_session_title_update', 'factory_session_delete']));
     // Settings only an admin may change aren't offered to anyone else.
     for (const adminTool of ['factory_project_update', 'factory_board_create', 'factory_skill_create']) {
       expect(memberTools).not.toContain(adminTool);

@@ -791,16 +791,18 @@ describe('resolveTarget', () => {
       });
     });
 
-    it.each(['/web/config/default-model', '/web/config/model-packs'])(
-      'sends the selected organization for personal Factory settings at %s',
-      async path => {
-        await expect(
-          resolveTarget(options({ url: 'https://shipyard.factory.mastra.cloud' }), undefined, path),
-        ).resolves.toMatchObject({
-          headers: { 'X-Mastra-Organization-Id': 'org-current' },
-        });
-      },
-    );
+    it.each([
+      '/web/config/default-model',
+      '/web/config/model-packs',
+      '/web/user-sessions/:sessionId',
+      '/web/user-sessions/:sessionId/title',
+    ])('sends the selected organization for Factory routes outside /web/factory at %s', async path => {
+      await expect(
+        resolveTarget(options({ url: 'https://shipyard.factory.mastra.cloud' }), undefined, path),
+      ).resolves.toMatchObject({
+        headers: { 'X-Mastra-Organization-Id': 'org-current' },
+      });
+    });
 
     it('does not send the organization for other config routes', async () => {
       const target = await resolveTarget(

@@ -105,6 +105,22 @@ export const FACTORY_API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "DELETE /web/user-sessions/:sessionId": {
+    "contractKey": "sessionDelete",
+    "method": "DELETE",
+    "path": "/web/user-sessions/:sessionId",
+    "description": "Delete a session you own and its sandbox. Its stored conversation is kept",
+    "pathParams": [
+      "sessionId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "GET /web/config/default-model": {
     "contractKey": "defaultModelGet",
     "method": "GET",
@@ -530,6 +546,23 @@ export const FACTORY_API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "GET /web/factory/projects/:id/sessions": {
+    "contractKey": "sessionList",
+    "method": "GET",
+    "path": "/web/factory/projects/:id/sessions",
+    "description": "List a project's sessions you can see, with the cards each one follows",
+    "pathParams": [
+      "id"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "sessions"
+    }
+  },
   "GET /web/factory/projects/:id/work-items": {
     "contractKey": "workItemList",
     "method": "GET",
@@ -670,6 +703,22 @@ export const FACTORY_API_ROUTE_METADATA = {
     "responseShape": {
       "kind": "object-property",
       "listProperty": "tools"
+    }
+  },
+  "GET /web/user-sessions/:sessionId": {
+    "contractKey": "sessionGet",
+    "method": "GET",
+    "path": "/web/user-sessions/:sessionId",
+    "description": "Show a session you can see, the memory resource it runs on, and what you may do with it",
+    "pathParams": [
+      "sessionId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
     }
   },
   "PATCH /web/factory/projects/:id": {
@@ -1243,6 +1292,90 @@ export const FACTORY_API_ROUTE_METADATA = {
       "kind": "record"
     }
   },
+  "POST /web/user-sessions/:sessionId/parked-approval": {
+    "contractKey": "sessionApprovalAnswer",
+    "method": "POST",
+    "path": "/web/user-sessions/:sessionId/parked-approval",
+    "description": "Approve or decline the tool call a session waits on; its owner, an org admin, or someone following its card may",
+    "pathParams": [
+      "sessionId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "decision",
+      "reason",
+      "toolCallId"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /web/user-sessions/:sessionId/sandbox/recreate": {
+    "contractKey": "sessionSandboxRecreate",
+    "method": "POST",
+    "path": "/web/user-sessions/:sessionId/sandbox/recreate",
+    "description": "Replace a session's sandbox with a fresh one, losing its files, stopping any run first; the owner or an org admin may",
+    "pathParams": [
+      "sessionId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /web/user-sessions/:sessionId/sandbox/restart": {
+    "contractKey": "sessionSandboxRestart",
+    "method": "POST",
+    "path": "/web/user-sessions/:sessionId/sandbox/restart",
+    "description": "Reboot a session's sandbox keeping its files, stopping any run first; the owner or an org admin may",
+    "pathParams": [
+      "sessionId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /web/user-sessions/:sessionId/sandbox/start": {
+    "contractKey": "sessionSandboxStart",
+    "method": "POST",
+    "path": "/web/user-sessions/:sessionId/sandbox/start",
+    "description": "Start a session's sandbox without sending it a message; the owner or an org admin may",
+    "pathParams": [
+      "sessionId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /web/user-sessions/:sessionId/title": {
+    "contractKey": "sessionTitleGenerate",
+    "method": "POST",
+    "path": "/web/user-sessions/:sessionId/title",
+    "description": "Have a model name a session you own from its conversation",
+    "pathParams": [
+      "sessionId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "PUT /web/config/default-model": {
     "contractKey": "defaultModelUpdate",
     "method": "PUT",
@@ -1347,6 +1480,42 @@ export const FACTORY_API_ROUTE_METADATA = {
     "bodyParams": [
       "expectedRevision",
       "pullRequest"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "PUT /web/user-sessions/:sessionId/title": {
+    "contractKey": "sessionTitleUpdate",
+    "method": "PUT",
+    "path": "/web/user-sessions/:sessionId/title",
+    "description": "Rename a session you own; automatic naming leaves the title alone after",
+    "pathParams": [
+      "sessionId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "title"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "PUT /web/user-sessions/:sessionId/visibility": {
+    "contractKey": "sessionVisibilityUpdate",
+    "method": "PUT",
+    "path": "/web/user-sessions/:sessionId/visibility",
+    "description": "Share a session you own with the Factory (`org`) or make it yours alone (`private`); runs and Slack sessions keep theirs",
+    "pathParams": [
+      "sessionId"
+    ],
+    "queryParams": [],
+    "bodyParams": [
+      "visibility"
     ],
     "hasQuery": false,
     "hasBody": true,
@@ -1551,6 +1720,35 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       },
       "required": [
         "ok"
+      ]
+    }
+  },
+  "DELETE /web/user-sessions/:sessionId": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "removed": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "removed"
       ]
     }
   },
@@ -5878,6 +6076,147 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       }
     }
   },
+  "GET /web/factory/projects/:id/sessions": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "projectRepositoryId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "factoryProjectId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "orgId": {
+                "type": "string"
+              },
+              "userId": {
+                "type": "string"
+              },
+              "owner": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "avatarUrl": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name"
+                ]
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "visibility": {
+                "type": "string",
+                "enum": [
+                  "private",
+                  "org"
+                ]
+              },
+              "branch": {
+                "type": "string"
+              },
+              "baseBranch": {
+                "type": "string"
+              },
+              "originSessionId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sandboxId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sandboxWorkdir": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "followedWorkItemIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "sessionId",
+              "projectRepositoryId",
+              "factoryProjectId",
+              "orgId",
+              "userId",
+              "title",
+              "visibility",
+              "branch",
+              "baseBranch",
+              "originSessionId",
+              "sandboxId",
+              "sandboxWorkdir",
+              "createdAt",
+              "updatedAt",
+              "followedWorkItemIds"
+            ]
+          }
+        }
+      },
+      "required": [
+        "sessions"
+      ]
+    }
+  },
   "GET /web/factory/projects/:id/work-items": {
     "path": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -6505,6 +6844,174 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       },
       "required": [
         "tools"
+      ]
+    }
+  },
+  "GET /web/user-sessions/:sessionId": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "projectRepositoryId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "factoryProjectId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "orgId": {
+              "type": "string"
+            },
+            "userId": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "avatarUrl": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "visibility": {
+              "type": "string",
+              "enum": [
+                "private",
+                "org"
+              ]
+            },
+            "branch": {
+              "type": "string"
+            },
+            "baseBranch": {
+              "type": "string"
+            },
+            "originSessionId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sandboxId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sandboxWorkdir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "createdAt": {
+              "type": "string"
+            },
+            "updatedAt": {
+              "type": "string"
+            },
+            "resourceId": {
+              "type": "string"
+            },
+            "capabilities": {
+              "type": "object",
+              "properties": {
+                "recreateSandbox": {
+                  "type": "boolean"
+                },
+                "restartSandbox": {
+                  "type": "boolean"
+                },
+                "takeOwnership": {
+                  "type": "boolean"
+                },
+                "switchModel": {
+                  "type": "boolean"
+                },
+                "ownershipLock": {
+                  "type": "string",
+                  "enum": [
+                    "card",
+                    "slack-thread",
+                    "side-session"
+                  ]
+                }
+              },
+              "required": [
+                "recreateSandbox",
+                "restartSandbox",
+                "takeOwnership",
+                "switchModel"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "sessionId",
+            "projectRepositoryId",
+            "factoryProjectId",
+            "orgId",
+            "userId",
+            "title",
+            "visibility",
+            "branch",
+            "baseBranch",
+            "originSessionId",
+            "sandboxId",
+            "sandboxWorkdir",
+            "createdAt",
+            "updatedAt",
+            "resourceId",
+            "capabilities"
+          ]
+        }
+      },
+      "required": [
+        "session"
       ]
     }
   },
@@ -14293,6 +14800,203 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       "additionalProperties": {}
     }
   },
+  "POST /web/user-sessions/:sessionId/parked-approval": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "body": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "decline"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "toolCallId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "decision"
+      ],
+      "additionalProperties": false
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "answered": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "decline"
+          ]
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "toolCallId": {
+          "type": "string"
+        },
+        "toolName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "answered",
+        "sessionId",
+        "toolCallId",
+        "toolName"
+      ]
+    }
+  },
+  "POST /web/user-sessions/:sessionId/sandbox/recreate": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "recreated": {
+          "type": "boolean",
+          "const": true
+        },
+        "aborted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "recreated",
+        "aborted"
+      ]
+    }
+  },
+  "POST /web/user-sessions/:sessionId/sandbox/restart": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "restarted": {
+          "type": "boolean"
+        },
+        "recreated": {
+          "type": "boolean"
+        },
+        "aborted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "restarted",
+        "recreated",
+        "aborted"
+      ]
+    }
+  },
+  "POST /web/user-sessions/:sessionId/sandbox/start": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "started": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "started"
+      ]
+    }
+  },
+  "POST /web/user-sessions/:sessionId/title": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ]
+    }
+  },
   "PUT /web/config/default-model": {
     "body": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -14877,6 +15581,195 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         "workItem"
       ]
     }
+  },
+  "PUT /web/user-sessions/:sessionId/title": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "body": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "title"
+      ]
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ]
+    }
+  },
+  "PUT /web/user-sessions/:sessionId/visibility": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "sessionId"
+      ]
+    },
+    "body": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "visibility": {
+          "type": "string",
+          "enum": [
+            "private",
+            "org"
+          ]
+        }
+      },
+      "required": [
+        "visibility"
+      ]
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "projectRepositoryId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "factoryProjectId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "orgId": {
+              "type": "string"
+            },
+            "userId": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "avatarUrl": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "visibility": {
+              "type": "string",
+              "enum": [
+                "private",
+                "org"
+              ]
+            },
+            "branch": {
+              "type": "string"
+            },
+            "baseBranch": {
+              "type": "string"
+            },
+            "originSessionId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sandboxId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sandboxWorkdir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "createdAt": {
+              "type": "string"
+            },
+            "updatedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "sessionId",
+            "projectRepositoryId",
+            "factoryProjectId",
+            "orgId",
+            "userId",
+            "title",
+            "visibility",
+            "branch",
+            "baseBranch",
+            "originSessionId",
+            "sandboxId",
+            "sandboxWorkdir",
+            "createdAt",
+            "updatedAt"
+          ]
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
   }
 } as const;
 
@@ -14887,6 +15780,7 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "projectSandboxEnvDelete": "DELETE /web/factory/projects/:id/sandbox-envs/:name",
   "skillOverrideRevert": "DELETE /web/factory/projects/:id/skills/:name",
   "workItemDelete": "DELETE /web/factory/work-items/:id",
+  "sessionDelete": "DELETE /web/user-sessions/:sessionId",
   "defaultModelGet": "GET /web/config/default-model",
   "projectList": "GET /web/factory/projects",
   "projectGet": "GET /web/factory/projects/:id",
@@ -14910,6 +15804,7 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "projectSandboxEnvsList": "GET /web/factory/projects/:id/sandbox-envs",
   "sessionActivity": "GET /web/factory/projects/:id/session-activity",
   "sessionRows": "GET /web/factory/projects/:id/session-rows",
+  "sessionList": "GET /web/factory/projects/:id/sessions",
   "workItemList": "GET /web/factory/projects/:id/work-items",
   "workItemRunState": "GET /web/factory/projects/:id/work-items/:workItemId/run-state",
   "workItemSessionRepository": "GET /web/factory/projects/:id/work-items/:workItemId/session-repository",
@@ -14918,6 +15813,7 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "workItemStarters": "GET /web/factory/projects/:id/work-items/starters",
   "skillList": "GET /web/factory/skills",
   "toolCatalog": "GET /web/factory/tools",
+  "sessionGet": "GET /web/user-sessions/:sessionId",
   "projectUpdate": "PATCH /web/factory/projects/:id",
   "boardReplace": "PATCH /web/factory/projects/:id/boards/:boardKey",
   "projectEnvironmentUpdate": "PATCH /web/factory/projects/:id/environment",
@@ -14946,10 +15842,17 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "workItemCreate": "POST /web/factory/projects/:id/work-items",
   "workItemAutomationRun": "POST /web/factory/projects/:id/work-items/:workItemId/automation-runs",
   "workItemTransition": "POST /web/factory/projects/:id/work-items/:workItemId/transition",
+  "sessionApprovalAnswer": "POST /web/user-sessions/:sessionId/parked-approval",
+  "sessionSandboxRecreate": "POST /web/user-sessions/:sessionId/sandbox/recreate",
+  "sessionSandboxRestart": "POST /web/user-sessions/:sessionId/sandbox/restart",
+  "sessionSandboxStart": "POST /web/user-sessions/:sessionId/sandbox/start",
+  "sessionTitleGenerate": "POST /web/user-sessions/:sessionId/title",
   "defaultModelUpdate": "PUT /web/config/default-model",
   "modelPacksUpdate": "PUT /web/config/model-packs",
   "intakeOrderUpdate": "PUT /web/factory/projects/:id/intake-order",
   "projectSandboxEnvSet": "PUT /web/factory/projects/:id/sandbox-envs/:name",
   "skillOverrideSave": "PUT /web/factory/projects/:id/skills/:name",
-  "workItemWorkingPullRequest": "PUT /web/factory/projects/:id/work-items/:workItemId/working-pull-request"
+  "workItemWorkingPullRequest": "PUT /web/factory/projects/:id/work-items/:workItemId/working-pull-request",
+  "sessionTitleUpdate": "PUT /web/user-sessions/:sessionId/title",
+  "sessionVisibilityUpdate": "PUT /web/user-sessions/:sessionId/visibility"
 } as const;

@@ -30,6 +30,7 @@ import { modelDefaultsRoutes } from './model-pack-routes.js';
 import { ProjectRoutes } from './projects.js';
 import { SandboxEnvRoutes } from './sandbox-envs.js';
 import { SkillRoutes } from './skills.js';
+import { buildSourceControlSessionRoutes } from './source-control-sessions.js';
 import { buildToolCatalogRoute } from './tool-catalog.js';
 import { WorkItemRoutes } from './work-items.js';
 
@@ -90,6 +91,7 @@ function registeredFactoryRoutes() {
     sandboxEnvs: {},
     writable: true,
   } as never).routes();
+  const sessions = buildSourceControlSessionRoutes({ auth: {}, sourceControls: [] } as never);
   const toolCatalog = buildToolCatalogRoute({} as never, { builtins: () => [] });
   const modelDefaults = modelDefaultsRoutes({ auth: {} as never });
   return [
@@ -101,6 +103,7 @@ function registeredFactoryRoutes() {
     ...skills,
     ...intakeRoutes,
     ...sandboxEnvs,
+    ...sessions,
     toolCatalog,
     ...modelDefaults,
   ];

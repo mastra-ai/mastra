@@ -371,7 +371,13 @@ const FACTORY_ORGANIZATION_PATHS = ['/web/config/default-model', '/web/config/mo
 
 function isFactoryPath(path?: string): boolean {
   if (!path) return false;
-  return path.startsWith('/web/factory/') || path === '/web/factory' || FACTORY_ORGANIZATION_PATHS.includes(path);
+  // Session routes live outside `/web/factory` but still belong to one organization.
+  return (
+    path.startsWith('/web/factory/') ||
+    path === '/web/factory' ||
+    FACTORY_ORGANIZATION_PATHS.includes(path) ||
+    path.startsWith('/web/user-sessions/')
+  );
 }
 
 function loadDotenv(cwd: string): Record<string, string> {

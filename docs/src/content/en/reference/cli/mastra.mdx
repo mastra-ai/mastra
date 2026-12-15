@@ -1691,12 +1691,19 @@ If hosted observability returns `401` or `403`, the error's `details.hint` sugge
 
 ### Factory commands
 
-Use `mastra api factory` to manage Factory projects, work items, decisions, attention items, and queue health. These commands use the same JSON input, output, authentication, headers, timeout, and target resolution as other `mastra api` commands.
+Use `mastra api factory` to manage Factory projects, work items, decisions, attention items, sessions, and queue health. These commands use the same JSON input, output, authentication, headers, timeout, and target resolution as other `mastra api` commands.
 
 List the Factory projects available to the current organization:
 
 ```bash
 mastra api factory project list
+```
+
+List a project's sessions, then rename one you own:
+
+```bash
+mastra api factory session list <project-id>
+mastra api factory session rename <session-id> '{"title":"Fix the login redirect"}'
 ```
 
 List the tools Factory sessions get. Board phases grant tools by the `id` shown here:
