@@ -41,8 +41,10 @@
   pointer-events: none;
 }
 
-/* A flat tint, faded out from the left edge by the mask. Keep this layer square:
- * its owner clips the background and content together. */
+/* A flat tint, faded out from the left edge by the mask. The mask's stops follow
+ * one smooth curve: straight segments between a few stops show as rings now that
+ * no grain hides them. Keep this layer square: its owner clips the background and
+ * content together. */
 [data-gradient-tone]::after {
   content: '';
   position: absolute;
@@ -51,8 +53,13 @@
   mask-image: radial-gradient(
     ellipse 120% 160% at -20% 65%,
     white 0%,
-    color-mix(in srgb, white 60%, transparent) 28%,
+    color-mix(in srgb, white 86%, transparent) 10%,
+    color-mix(in srgb, white 72%, transparent) 20%,
+    color-mix(in srgb, white 57%, transparent) 30%,
+    color-mix(in srgb, white 41%, transparent) 40%,
+    color-mix(in srgb, white 25%, transparent) 50%,
     color-mix(in srgb, white 13%, transparent) 60%,
+    color-mix(in srgb, white 5%, transparent) 70%,
     transparent 85%
   );
   mask-size: var(--gradient-width) max(var(--gradient-height), 100%);
