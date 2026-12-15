@@ -2,7 +2,7 @@
 '@mastra/server': minor
 ---
 
-Added `expectedItemVersion` to dataset item updates. A stale edit returns HTTP 409. Storage that cannot check the version atomically returns HTTP 501.
+Added `expectedItemVersion` to dataset item updates. A stale edit returns HTTP 409. The server returns HTTP 501 without saving if Core or the storage adapter cannot check the version atomically.
 
 ```ts
 // PATCH /datasets/:datasetId/items/:itemId

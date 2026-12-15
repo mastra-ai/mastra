@@ -2478,6 +2478,29 @@ describe('Datasets Handlers', () => {
       expect((await dataset.listVersions()).versions).toHaveLength(2);
     });
 
+    it('leaves the draft unsaved on older Core until the reviewer chooses an unchecked save', async () => {
+      const dataset = await mastra.datasets.create({ name: 'Review' });
+      const item = await dataset.addItem({ input: '2 + 2?' });
+      const update = (body: Record<string, unknown>) =>
+        invokeRoute(UPDATE_ITEM_ROUTE, {
+          mastra,
+          requestContext: new RequestContext(),
+          pathParams: { datasetId: dataset.id, itemId: item.id },
+          body,
+        });
+
+      coreFeatures.delete('dataset-item-version-check');
+      try {
+        expect((await update({ groundTruth: '4', expectedItemVersion: item.datasetVersion })).status).toBe(501);
+        expect((await dataset.getItem({ itemId: item.id }))?.groundTruth).toBeUndefined();
+        expect((await update({ groundTruth: '4' })).status).toBe(200);
+        expect((await dataset.getItem({ itemId: item.id }))?.groundTruth).toBe('4');
+        expect((await dataset.listVersions()).versions).toHaveLength(2);
+      } finally {
+        coreFeatures.add('dataset-item-version-check');
+      }
+    });
+
     it('rejects invalid item versions and still accepts updates without a version', async () => {
       const dataset = await mastra.datasets.create({ name: 'Review' });
       const item = await dataset.addItem({ input: '2 + 2?' });

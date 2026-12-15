@@ -156,7 +156,7 @@ describe('DatasetItemPanel', () => {
     });
   });
 
-  describe('when storage cannot check versions', () => {
+  describe('when Core or storage cannot check versions', () => {
     it('only saves unconditionally after the reviewer explicitly chooses to do so', async () => {
       const requests: unknown[] = [];
       server.use(
@@ -166,15 +166,17 @@ describe('DatasetItemPanel', () => {
           return HttpResponse.json({ ...baseItem, datasetVersion: 2 });
         }),
       );
-      renderPanel(baseItem);
+      renderPanel({ ...baseItem, groundTruth: 'draft' });
       await enterEditMode();
       fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
       const save = await screen.findByRole('button', { name: 'Save without checking' });
-      expect(requests).toEqual([expect.objectContaining({ expectedItemVersion: 1 })]);
+      expect(screen.getByRole('alert').textContent).toContain('Upgrade');
+      expect(requests).toEqual([expect.objectContaining({ expectedItemVersion: 1, groundTruth: 'draft' })]);
       fireEvent.click(save);
       await waitFor(() => expect(screen.queryByText('Edit Item')).toBeNull());
       expect(requests).toHaveLength(2);
+      expect(requests[1]).toMatchObject({ groundTruth: 'draft' });
       expect(requests[1]).not.toHaveProperty('expectedItemVersion');
     });
   });

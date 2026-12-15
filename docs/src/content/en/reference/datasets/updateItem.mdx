@@ -46,7 +46,9 @@ await dataset.updateItem({
 
 If another editor has changed the item, the update fails with `DATASET_ITEM_VERSION_CONFLICT` (HTTP 409). The item and dataset version stay unchanged. Read the latest item and review your changes before trying again.
 
-Storage adapters that can't check the version atomically, including standalone MongoDB, reject conditional updates with `DATASET_ITEM_VERSION_UNSUPPORTED` (HTTP 501).
+Upgrade `@mastra/core`, `@mastra/server`, and your storage adapter together before relying on version checks. Older servers can ignore `expectedItemVersion`.
+
+If Core or the storage adapter can't check the version atomically, the updated server returns HTTP 501 without saving. This includes standalone MongoDB. Studio keeps your draft open and offers **Save without checking**, which can overwrite another editor's changes. The SDK reports `DATASET_ITEM_VERSION_UNSUPPORTED` when the storage adapter can't perform the check.
 
 ## Parameters
 

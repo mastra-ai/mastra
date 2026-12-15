@@ -584,6 +584,15 @@ export class MongoDBDatasetsStorage extends DatasetsStorage {
   }
 
   protected async _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem> {
+    if (args.expectedItemVersion !== undefined && typeof this.assertItemVersion !== 'function') {
+      throw new MastraError({
+        id: 'DATASET_ITEM_VERSION_UNSUPPORTED',
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: 'Upgrade @mastra/core to check for newer edits to this dataset item.',
+      });
+    }
+
     try {
       const hasChanges =
         args.input !== undefined ||

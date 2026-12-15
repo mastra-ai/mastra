@@ -628,6 +628,12 @@ export const UPDATE_ITEM_ROUTE = createRoute({
   requiresAuth: true,
   handler: async ({ mastra, datasetId, itemId, ...params }) => {
     assertDatasetsAvailable();
+    // Older cores can pass the version through to a store that silently ignores it.
+    if (params.expectedItemVersion !== undefined && !coreFeatures.has('dataset-item-version-check')) {
+      throw new HTTPException(501, {
+        message: 'Upgrade @mastra/core to check for newer edits to this dataset item.',
+      });
+    }
     try {
       const {
         expectedItemVersion,

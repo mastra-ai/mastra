@@ -781,6 +781,15 @@ export class DatasetsPG extends DatasetsStorage {
   }
 
   protected async _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem> {
+    if (args.expectedItemVersion !== undefined && typeof this.assertItemVersion !== 'function') {
+      throw new MastraError({
+        id: 'DATASET_ITEM_VERSION_UNSUPPORTED',
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        text: 'Upgrade @mastra/core to check for newer edits to this dataset item.',
+      });
+    }
+
     try {
       const datasetsTable = getTableName({ indexName: TABLE_DATASETS, schemaName: getSchemaName(this.#schema) });
       const itemsTable = getTableName({ indexName: TABLE_DATASET_ITEMS, schemaName: getSchemaName(this.#schema) });

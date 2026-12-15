@@ -141,8 +141,8 @@ export function DatasetItemEditForm({ item, onSave, onDone }: DatasetItemEditFor
         {versionError === 'conflict' && <ItemVersionConflict item={item} />}
         {versionError === 'unsupported' && (
           <Notice variant="warning" role="alert" title="Version checks unavailable">
-            This storage adapter can’t check for newer edits. Saving without a check could overwrite someone else’s
-            changes.
+            Upgrade @mastra/core and use a storage adapter that supports version checks. Saving without checking could
+            overwrite someone else’s changes.
           </Notice>
         )}
         <div ref={versionError ? revealActions : undefined} className="flex flex-wrap gap-2 pt-4">
