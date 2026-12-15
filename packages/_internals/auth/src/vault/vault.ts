@@ -26,6 +26,24 @@ import type {
 export const VAULT_TOKEN_HEADER = 'x-mastra-vault-token';
 
 const STRIPPED_REQUEST_HEADERS = ['authorization', 'cookie', 'proxy-authorization', VAULT_TOKEN_HEADER];
+function stripTransportHeaders(headers: Headers) {
+  for (const name of (headers.get('connection') ?? '').split(',')) {
+    const key = name.trim();
+    if (/^[a-z0-9!#$%&'*+.^_`|~-]+$/i.test(key)) headers.delete(key);
+  }
+  for (const name of [
+    'connection',
+    'keep-alive',
+    'proxy-connection',
+    'proxy-authenticate',
+    'te',
+    'trailer',
+    'transfer-encoding',
+    'upgrade',
+    ...STRIPPED_REQUEST_HEADERS,
+  ])
+    headers.delete(name);
+}
 /** Re-resolve cached credentials this long before they expire. */
 const REFRESH_MARGIN_MS = 60_000;
 /** Largest request body the proxy will buffer or forward. Larger bodies return HTTP 413. */
@@ -366,7 +384,14 @@ export class Vault extends MastraBase {
       return Response.json({ error: 'Request body too large' }, { status: 413 });
     }
 
-    let decision = await this.check({ token, request: target });
+    const authorize = async (forceRefresh = false) => {
+      try {
+        return await this.check({ token, request: target, forceRefresh });
+      } catch {
+        return { ok: false, status: 502, rejection: 'source_failed', sessionId: undefined } as const;
+      }
+    };
+    let decision = await authorize();
     if (!decision.ok) {
       await audit(decision.status, { sessionId: decision.sessionId, rejection: decision.rejection });
       return Response.json({ error: `vault: ${decision.rejection}` }, { status: decision.status });
@@ -387,7 +412,8 @@ export class Vault extends MastraBase {
     }
     const send = (headers: Record<string, string>) => {
       const out = new Headers(request.headers);
-      for (const h of STRIPPED_REQUEST_HEADERS) out.delete(h);
+      stripTransportHeaders(out);
+      out.delete('host');
       for (const [k, v] of Object.entries(headers)) out.set(k, v);
       out.delete('content-length');
       const init: RequestInit = {
@@ -414,6 +440,13 @@ export class Vault extends MastraBase {
         fields.target = session.metadata?.vaultTarget === 'server' ? 'server' : 'sandbox';
         await audit(200, { ...fields, phase: 'forward' });
         fields.phase = 'result';
+        const latest = await authorize();
+        if (!latest.ok || latest.session.sessionId !== session.sessionId || latest.grant.id !== grant.id) {
+          const status = latest.ok ? 403 : latest.status;
+          await audit(status, fields);
+          return Response.json({ error: 'Vault authorization unavailable' }, { status });
+        }
+        approved = latest;
       }
       let response: Response;
       try {
@@ -431,7 +464,7 @@ export class Vault extends MastraBase {
     };
     let upstream = await forward(decision);
     if (upstream.status === 401 && decision.grant.credential.type === 'source') {
-      const retry = await this.check({ token, request: target, forceRefresh: true });
+      const retry = await authorize(true);
       if (retry.ok && retry.grant.id === decision.grant.id && retry.session.sessionId === decision.session.sessionId) {
         await upstream.body?.cancel();
         decision = retry;
@@ -439,8 +472,8 @@ export class Vault extends MastraBase {
       }
     }
     const headers = new Headers(upstream.headers);
-    for (const name of [...STRIPPED_REQUEST_HEADERS, 'set-cookie', ...Object.keys(decision.headers)])
-      headers.delete(name);
+    stripTransportHeaders(headers);
+    for (const name of ['set-cookie', ...Object.keys(decision.headers)]) headers.delete(name);
     return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
   }
 }

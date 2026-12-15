@@ -542,3 +542,62 @@ it('compensates a late grant insert after a second host closes the binding', asy
   ).rejects.toThrow('binding revoked');
   expect(await store.listGrants({ orgId: 'org', owner: { kind: 'sandbox', id: binding.id } })).toEqual([]);
 });
+
+it('retries failed retirement and removes a recovered Daytona secret', async () => {
+  const store = new InMemoryVaultStore();
+  const vault = new Vault({ store, signer, onAudit: () => {} });
+  const removed: string[] = [];
+  const options = {
+    target: { type: 'sandbox', id: 'box' },
+    orgId: 'org',
+    userId: 'user',
+    proxyUrl: 'https://vault.test',
+    delivery: {
+      type: 'daytona',
+      createSecret: async () => ({ name: 'secret-name', remove: async () => {} }),
+      removeSecret: async ({ name }: { name: string }) => {
+        removed.push(name);
+      },
+    },
+  } as const;
+  const binding = await vault.bind(options);
+  const recovered = await vault.getBinding({ ...options, bindingId: binding.id });
+  const save = store.saveSession.bind(store);
+  store.saveSession = async () => {
+    throw new Error('offline');
+  };
+  await expect(recovered.revoke()).rejects.toThrow('offline');
+  store.saveSession = save;
+  await recovered.revoke();
+  expect(removed).toEqual(['secret-name']);
+});
+
+it('does not dispatch when the binding is revoked during audit', async () => {
+  let close: () => Promise<void>;
+  let sent = false;
+  const vault = new Vault({
+    signer,
+    onAudit: async r => {
+      if (r.phase === 'forward') await close();
+    },
+    fetch: async () => {
+      sent = true;
+      return new Response();
+    },
+  });
+  const binding = await vault.bindSandbox({
+    sandboxId: 'box',
+    orgId: 'org',
+    userId: 'user',
+    proxyUrl: 'https://vault.test',
+    delivery: { type: 'local' },
+  });
+  close = binding.revoke;
+  await binding.grants.add({ label: 'test', hosts: ['api.test'], credential: { type: 'static', secret: 'secret' } });
+  const result = await vault.fetch({
+    token: binding.config.env.MASTRA_VAULT_TOKEN,
+    request: new Request('https://api.test'),
+  });
+  expect(result.status).toBe(401);
+  expect(sent).toBe(false);
+});
