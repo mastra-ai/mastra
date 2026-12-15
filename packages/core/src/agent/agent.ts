@@ -12171,7 +12171,7 @@ export class Agent<
       this.getPubSub(),
     );
     try {
-      return await this.#resumeStream<OUTPUT>(resumeData, streamOptions, false);
+      return await this.#resumeStream<OUTPUT>(resumeData, streamOptions, 'resumeStream');
     } finally {
       releaseResumeHold();
     }
@@ -12211,24 +12211,27 @@ export class Agent<
           toolCallId?: string;
         } & { model?: DynamicArgument<MastraModelConfig> })
       | undefined,
-    recover: boolean,
+    method: 'resumeStream' | 'resumeGenerate' | 'recoverResume',
   ): Promise<MastraModelOutput<OUTPUT>> {
-    const method = recover ? 'recoverResume' : 'resumeStream';
+    const recover = method === 'recoverResume';
+    const methodType = method === 'resumeGenerate' ? 'generate' : 'stream';
     const { defaultOptions, mergedOptions } = await this.#mergeDefaultOptions(streamOptions, { validate: false });
     const mergedStreamOptions = mergedOptions as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
     const loopStreamOptions = { ...mergedStreamOptions };
     const actor = mergedStreamOptions.actor;
     delete loopStreamOptions.actor;
 
-    // An until-idle resume also takes the run ID from defaultOptions, as the idle wrapper always has.
-    const runId = (mergedStreamOptions.untilIdle ? mergedStreamOptions.runId : streamOptions?.runId) ?? '';
+    // A generate() resume doesn't wait for idle. An until-idle resume also takes the run ID from defaultOptions, as
+    // the idle wrapper always has.
+    const idleResume = methodType === 'stream' && mergedStreamOptions.untilIdle;
+    const runId = (idleResume ? mergedStreamOptions.runId : streamOptions?.runId) ?? '';
     const existingSnapshot = await this.#loadAgenticLoopSnapshotOrThrow({ runId, method });
     const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
 
     // Delegate to the idle-loop wrapper when `untilIdle` is set (from
     // per-call options OR defaultOptions). Strip `untilIdle` before passing
     // to the wrapper so its internal agent.stream() call doesn't recurse.
-    if (mergedStreamOptions.untilIdle) {
+    if (idleResume) {
       const { untilIdle, ...rest } = mergedStreamOptions;
       const maxIdleMs = typeof untilIdle === 'object' ? untilIdle.maxIdleMs : undefined;
       const runThreadId = snapshotMemoryInfo?.threadId;
@@ -12266,7 +12269,7 @@ export class Agent<
             : undefined,
           continuationOptions: idleContinuationOptions(streamOptions?.memory, runOptions.memory, runScopes),
         },
-        recover ? opts => this.#resumeStream<OUTPUT>(undefined, opts, true) : undefined,
+        recover ? opts => this.#resumeStream<OUTPUT>(undefined, opts, 'recoverResume') : undefined,
       );
     }
 
@@ -12346,24 +12349,7 @@ export class Agent<
         model: mergedStreamOptions.model as DynamicArgument<MastraModelConfig, TRequestContext> | undefined,
       });
 
-      if (!isSupportedLanguageModel(llm.getModel())) {
-        const modelInfo = llm.getModel();
-        const specVersion = modelInfo.specificationVersion;
-        throw new MastraError({
-          id: 'AGENT_STREAM_V1_MODEL_NOT_SUPPORTED',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.USER,
-          text:
-            specVersion === 'v1'
-              ? 'V1 models are not supported for resumeStream. Please use streamLegacy instead.'
-              : `Model has unrecognized specificationVersion "${specVersion}". Supported versions: v1 (legacy), v2 (AI SDK v5), v3 (AI SDK v6), v4 (AI SDK v7). Please ensure your AI SDK provider is compatible with this version of Mastra.`,
-          details: {
-            modelId: modelInfo.modelId,
-            provider: modelInfo.provider,
-            specificationVersion: specVersion,
-          },
-        });
-      }
+      assertSupportedLanguageModel(llm.getModel(), { agentName: this.name, method: methodType });
 
       // A parked run whose thread lease lapsed must hold it again before it runs: a successor that now holds the
       // thread refuses this resume instead of running beside it, and the run stays parked.
@@ -12392,7 +12378,7 @@ export class Agent<
             snapshot: resumeSnapshot,
             claim: resumeClaim,
           },
-          methodType: 'stream',
+          methodType,
           // Use agent's maxProcessorRetries as default, allow options to override
           maxProcessorRetries: mergedStreamOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
           _threadStreamPubSub: threadStreamPubSub,
@@ -12402,7 +12388,7 @@ export class Agent<
           if (result.status === 'failed') {
             throw new MastraError(
               {
-                id: 'AGENT_STREAM_FAILED',
+                id: methodType === 'generate' ? 'AGENT_GENERATE_FAILED' : 'AGENT_STREAM_FAILED',
                 domain: ErrorDomain.AGENT,
                 category: ErrorCategory.USER,
               },
@@ -12411,10 +12397,19 @@ export class Agent<
             );
           }
           throw new MastraError({
-            id: 'AGENT_STREAM_UNKNOWN_ERROR',
+            id: methodType === 'generate' ? 'AGENT_GENERATE_UNKNOWN_ERROR' : 'AGENT_STREAM_UNKNOWN_ERROR',
             domain: ErrorDomain.AGENT,
             category: ErrorCategory.USER,
             text: 'An unknown error occurred while streaming',
+          });
+        }
+
+        if (methodType === 'generate' && typeof result.result?.getFullOutput !== 'function') {
+          throw new MastraError({
+            id: 'AGENT_GENERATE_MALFORMED_RESULT',
+            domain: ErrorDomain.AGENT,
+            category: ErrorCategory.SYSTEM,
+            text: 'Execution workflow produced a result without getFullOutput',
           });
         }
 
@@ -12510,181 +12505,14 @@ export class Agent<
   ): Promise<FullOutput<OUTPUT> | FullOutput<TOutput>> {
     if (this.#resolveExecutionEngine()) return this.#resumeDurableGenerate(args);
     const [resumeData, options] = args;
-    // The resumed run doesn't register with the thread runtime, so its parked record is held until the run settles:
-    // a follow-up sent meanwhile would otherwise start a turn beside the resumed tool. That record still shows the
-    // first suspension, so only a run that completed lets queued input start a turn; one that parked again or failed
-    // leaves it queued. (#30190)
     const releaseResumeHold = agentThreadStreamRuntime.holdParkedRunForResume(options?.runId ?? '', this.getPubSub());
-    let completed = false;
+    let output: MastraModelOutput<OUTPUT>;
     try {
-      const output = await this.#resumePlainGenerate<OUTPUT>(resumeData, options);
-      completed = output.finishReason !== 'suspended';
-      return output;
+      output = await this.#resumeStream<OUTPUT>(resumeData, options, 'resumeGenerate');
     } finally {
-      releaseResumeHold({ startQueuedTurn: completed });
+      releaseResumeHold();
     }
-  }
-
-  async #resumePlainGenerate<OUTPUT>(
-    resumeData: any,
-    options:
-      | (AgentExecutionOptionsBase<any> & {
-          structuredOutput?: PublicStructuredOutputOptions<any>;
-          toolCallId?: string;
-        } & { model?: DynamicArgument<MastraModelConfig> })
-      | undefined,
-  ): Promise<FullOutput<OUTPUT>> {
-    const resolution = await this.#mergeDefaultOptions(options, { validate: false });
-    const defaultOptions = resolution.defaultOptions;
-    const mergedOptions = resolution.mergedOptions as typeof defaultOptions & {
-      model?: DynamicArgument<MastraModelConfig>;
-    };
-    const loopOptions = { ...mergedOptions };
-    const actor = mergedOptions.actor;
-    delete loopOptions.actor;
-
-    const runId = options?.runId ?? '';
-    const existingSnapshot = await this.#loadAgenticLoopSnapshotOrThrow({ runId, method: 'resumeGenerate' });
-    // Precedence: resume call > the run's own flag > defaultOptions (merged above).
-    const persistedReturnScorerData =
-      options?.returnScorerData === undefined ? getSnapshotReturnScorerData(existingSnapshot) : undefined;
-    if (persistedReturnScorerData !== undefined) {
-      mergedOptions.returnScorerData = loopOptions.returnScorerData = persistedReturnScorerData;
-    }
-    const persistedAutoResume =
-      options?.autoResumeSuspendedTools === undefined ? findLatestSuspendedAutoResume(existingSnapshot) : undefined;
-    if (persistedAutoResume !== undefined) {
-      mergedOptions.autoResumeSuspendedTools = loopOptions.autoResumeSuspendedTools = persistedAutoResume;
-    }
-    const { options: scopedOptions, resolved: resolvedScopes } = await this.#resolveRunScopes(mergedOptions, {
-      callScopes: options?.scopes,
-      defaultScopes: defaultOptions?.scopes,
-      existingSnapshot,
-    });
-    mergedOptions.memory = loopOptions.memory = scopedOptions.memory;
-    mergedOptions.requestContext = loopOptions.requestContext = scopedOptions.requestContext;
-    await this.requireAgentExecutionFGA({
-      requestContext: mergedOptions.requestContext,
-      memory: mergedOptions.memory,
-      runId: mergedOptions.runId,
-      snapshotMemoryInfo: getSnapshotMemoryInfo(existingSnapshot),
-      actor,
-    });
-    const resumeSnapshot = await this.#validateSuspendedToolCallTarget({
-      snapshot: existingSnapshot,
-      toolCallId: options?.toolCallId,
-      runId,
-      method: 'resumeGenerate',
-    });
-    await this.#validateToolResumeData({
-      snapshot: resumeSnapshot,
-      toolCallId: options?.toolCallId,
-      resumeData,
-      requestContext: mergedOptions.requestContext,
-      toolsets: mergedOptions.toolsets,
-      clientTools: mergedOptions.clientTools,
-      runId,
-      method: 'resumeGenerate',
-    });
-    const resumeClaim = await this.#claimSuspendedAgenticLoopRun({
-      snapshot: resumeSnapshot,
-      runId,
-      toolCallId: options?.toolCallId,
-      resumeData,
-      method: 'resumeGenerate',
-    });
-
-    let fullOutput: Awaited<ReturnType<MastraModelOutput<OUTPUT>['getFullOutput']>>;
-    try {
-      const llm = await this.getLLM({
-        requestContext: mergedOptions.requestContext,
-        model: mergedOptions.model as DynamicArgument<MastraModelConfig, TRequestContext> | undefined,
-      });
-
-      const modelInfo = llm.getModel();
-
-      if (!isSupportedLanguageModel(modelInfo)) {
-        const modelId = modelInfo.modelId || 'unknown';
-        const provider = modelInfo.provider || 'unknown';
-        const specVersion = modelInfo.specificationVersion;
-        throw new MastraError({
-          id: 'AGENT_GENERATE_V1_MODEL_NOT_SUPPORTED',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.USER,
-          text:
-            specVersion === 'v1'
-              ? `Agent "${this.name}" is using AI SDK v4 model (${provider}:${modelId}) which is not compatible with generate(). Please use AI SDK v5+ models or call the generateLegacy() method instead. See https://mastra.ai/en/docs/streaming/overview for more information.`
-              : `Agent "${this.name}" has a model (${provider}:${modelId}) with unrecognized specificationVersion "${specVersion}". Supported versions: v1 (legacy), v2 (AI SDK v5), v3 (AI SDK v6), v4 (AI SDK v7). Please ensure your AI SDK provider is compatible with this version of Mastra.`,
-          details: {
-            agentName: this.name,
-            modelId,
-            provider,
-            specificationVersion: specVersion,
-          },
-        });
-      }
-
-      // A parked run whose thread lease lapsed must hold it again before it runs: a successor that now holds the
-      // thread refuses this resume instead of running beside it, and the run stays parked.
-      await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub());
-      const result = await this.#prepareAndStartPlainWorkflow({
-        ...loopOptions,
-        actor,
-        structuredOutput: mergedOptions.structuredOutput
-          ? {
-              ...mergedOptions.structuredOutput,
-              schema: toStandardSchema(mergedOptions.structuredOutput.schema),
-            }
-          : undefined,
-        messages: [],
-        resolvedScopes: resolvedScopes.scopes,
-        resumeContext: {
-          resumeData,
-          snapshot: resumeSnapshot,
-          claim: resumeClaim,
-        },
-        methodType: 'generate',
-        // Use agent's maxProcessorRetries as default, allow options to override
-        maxProcessorRetries: mergedOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
-      } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
-
-      if (result.status !== 'success') {
-        if (result.status === 'failed') {
-          throw new MastraError(
-            {
-              id: 'AGENT_GENERATE_FAILED',
-              domain: ErrorDomain.AGENT,
-              category: ErrorCategory.USER,
-            },
-            // pass original error to preserve stack trace
-            result.error,
-          );
-        }
-        throw new MastraError({
-          id: 'AGENT_GENERATE_UNKNOWN_ERROR',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.USER,
-          text: 'An unknown error occurred while generating',
-        });
-      }
-
-      if (typeof result.result?.getFullOutput !== 'function') {
-        throw new MastraError({
-          id: 'AGENT_GENERATE_MALFORMED_RESULT',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.SYSTEM,
-          text: 'Execution workflow produced a result without getFullOutput',
-        });
-      }
-
-      fullOutput = (await result.result.getFullOutput()) as Awaited<
-        ReturnType<MastraModelOutput<OUTPUT>['getFullOutput']>
-      >;
-    } catch (error) {
-      await resumeClaim.release();
-      throw error;
-    }
-
+    const fullOutput = await output.getFullOutput();
     if (fullOutput.error) throw fullOutput.error;
     return fullOutput;
   }
@@ -12724,7 +12552,7 @@ export class Agent<
       });
     const releaseResumeHold = agentThreadStreamRuntime.holdParkedRunForResume(options.runId, this.getPubSub());
     try {
-      return await this.#resumeStream<OUTPUT>(undefined, options, true);
+      return await this.#resumeStream<OUTPUT>(undefined, options, 'recoverResume');
     } finally {
       releaseResumeHold();
     }
