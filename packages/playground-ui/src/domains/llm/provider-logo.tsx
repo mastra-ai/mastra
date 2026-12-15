@@ -4,6 +4,7 @@ import { cleanProviderId as cleanProviderIdUtil } from './clean-provider-id';
 import { modelsDevLogoSlugs } from './models-dev-logo-slugs';
 import { ProviderLogoMonogram } from './provider-logo-monogram';
 import { providerMapToIcon } from './provider-map-icon';
+import { AiIcon } from '@/ds/icons/AiIcon';
 import { ByteDanceIcon } from '@/ds/icons/ByteDanceIcon';
 import { ClaudeIcon } from '@/ds/icons/ClaudeIcon';
 import { CohereBrandIcon } from '@/ds/icons/CohereBrandIcon';
@@ -36,7 +37,8 @@ import { ZaiIcon } from '@/ds/icons/ZaiIcon';
 import { cn } from '@/utils/cn';
 
 interface ProviderLogoProps {
-  providerId: string;
+  /** None when the usage names no single provider: a generic model icon stands in, at the same size. */
+  providerId: string | undefined;
   className?: string;
   size?: IconSize | number;
   style?: CSSProperties;
@@ -96,15 +98,21 @@ const fallbackProviderIcons = new Map<string, keyof typeof providerMapToIcon>([
 export const ProviderLogo = ({ providerId, className = '', size = 'lg', style }: ProviderLogoProps) => {
   const [failedLogoSlug, setFailedLogoSlug] = useState<string>();
 
+  const iconSize = iconSizes.find(name => name === size);
+  const sizeClassName = iconSize && iconSizeClassNames[iconSize];
+  const sizeStyle = iconSize ? undefined : { width: size, height: size, minWidth: size, minHeight: size };
+
+  if (!providerId) {
+    return (
+      <AiIcon aria-hidden className={cn('shrink-0', sizeClassName, className)} style={{ ...sizeStyle, ...style }} />
+    );
+  }
+
   const cleanedProviderId = cleanProviderIdUtil(providerId);
   const normalizeProviderId = (id: string) => id.replace(/^~/, '').replace(/\//g, '-').toLowerCase();
   const cleanProviderId = normalizeProviderId(cleanedProviderId);
   const exactProviderId = normalizeProviderId(providerId);
   const logoSlug = modelsDevLogoSlugs.has(exactProviderId) ? exactProviderId : cleanProviderId;
-
-  const iconSize = iconSizes.find(name => name === size);
-  const sizeClassName = iconSize && iconSizeClassNames[iconSize];
-  const sizeStyle = iconSize ? undefined : { width: size, height: size, minWidth: size, minHeight: size };
 
   const BrandMark = brandMarks.get(cleanProviderId);
   if (BrandMark) {

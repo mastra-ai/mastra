@@ -2,8 +2,8 @@ import { ProviderLogo } from './provider-logo';
 import { SeriesMark } from '@/ds/components/SeriesMark';
 
 export type ProviderMarkProps = {
-  /** The provider id, e.g. `openai` or `anthropic.messages`. */
-  provider: string;
+  /** The provider id, e.g. `openai` or `anthropic.messages`; none for a generic model icon. */
+  provider: string | undefined;
   /** The row's series color on a chart; neutral without one. */
   color?: string;
 };
