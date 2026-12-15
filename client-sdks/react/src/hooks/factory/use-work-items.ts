@@ -15,7 +15,7 @@ import type {
   WorkItemStageEntry,
   WorkItemStartersResponse,
 } from '@mastra/client-js';
-import type { QueryClient, QueryKey, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
+import type { QueryClient, QueryKey, UseQueryOptions } from '@tanstack/react-query';
 import {
   keepPreviousData,
   queryOptions,
@@ -258,14 +258,6 @@ export function workItemStartersQueryOptions(
     // Refreshed with the board, by the feed provider and on return to a hidden tab.
     refetchOnWindowFocus: true,
   });
-}
-
-/**
- * What a new session's starters count on the project's default board. A server too old to count them
- * answers 404, and the query then holds an error.
- */
-export function useWorkItemStarters(factoryProjectId: string): UseQueryResult<WorkItemStartersResponse> {
-  return useQuery(workItemStartersQueryOptions(useFactory(factoryProjectId)));
 }
 
 /**

@@ -6,19 +6,15 @@ Added `NewSessionStart`, the empty thread of a new Factory session, so any host 
 
 ```tsx
 import { NewSessionStart, activityDepth, DEFAULT_ACTIVITY_PERIOD } from '@mastra/playground-ui/domains/factory';
-import { useBoardCatalog, useFactoryActivity, useWorkItemStarters } from '@mastra/react/hooks/factory';
+import { useFactoryActivity, useNewSessionStarters } from '@mastra/react/hooks/factory';
 
-const counts = useWorkItemStarters(factoryId);
-const board = useBoardCatalog(factoryId).data?.find(entry => entry.id === 'work');
+const starters = useNewSessionStarters(factoryId);
 const [period, setPeriod] = useState(DEFAULT_ACTIVITY_PERIOD);
 const activity = useFactoryActivity(factoryId, activityDepth(period));
 
 <NewSessionStart
   heading="What should we ship?"
-  starters={
-    counts.data &&
-    board && <NewSessionStart.Starters board={board} counts={counts.data} countedAt={counts.dataUpdatedAt} />
-  }
+  starters={starters && <NewSessionStart.Starters {...starters} />}
   activity={<NewSessionStart.Activity period={period} onPeriodChange={setPeriod} activity={activity} />}
 />;
 ```
