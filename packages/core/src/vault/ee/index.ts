@@ -261,3 +261,6 @@ export interface Vault {
   }): Promise<VaultDecision>;
   fetch(input: { token: string | null | undefined; request: Request }): Promise<Response>;
 }
+
+export { VaultEngine } from './engine';
+export { HmacGrantSigner } from './token';
