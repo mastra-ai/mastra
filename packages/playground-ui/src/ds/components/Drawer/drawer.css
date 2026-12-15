@@ -167,6 +167,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .drawer-popup,
+  /* Its own rule above restates the duration, so it is named here too: a DataPanel resizes at once, as the
+   * content that resizes with it does (`TracePanel.Body`'s span column). */
+  .drawer-popup[data-slot='data-panel-popup'],
   .drawer-backdrop {
     transition-duration: 0ms;
   }
