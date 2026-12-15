@@ -6,6 +6,9 @@ import {
   CommandsApiProcessHandle,
   CommandsApiProcessManager,
   SANDBOX_TIMEOUT_GRACE_MS,
+  SandboxAsleepError,
+  SandboxGoneError,
+  SandboxUnresponsiveError,
 } from '@internal/workspace';
 import type { CommandsApi, CommandsApiHandle, CommandsApiOperation } from '@internal/workspace';
 import type { RequestContext } from '@mastra/core/di';
@@ -164,6 +167,8 @@ export interface SandboxTemplatePending {
  * or surface the error.
  */
 export class SandboxExecTransportError extends Error {
+  /** Why the connection ended, as a sandbox error code that reports the command's failure reason. */
+  readonly code: 'SANDBOX_GONE' | 'SANDBOX_UNRESPONSIVE' | 'SANDBOX_CONNECTION_LOST';
   readonly sandboxId: string | undefined;
   readonly command: string;
   readonly attempts: number;
@@ -179,10 +184,12 @@ export class SandboxExecTransportError extends Error {
       attempts: number;
       closeReason?: string;
       wsEndpoint: string;
+      code?: SandboxExecTransportError['code'];
     },
   ) {
     super(message);
     this.name = 'SandboxExecTransportError';
+    this.code = diagnostics.code ?? 'SANDBOX_CONNECTION_LOST';
     this.sandboxId = diagnostics.sandboxId;
     this.command = diagnostics.command;
     this.attempts = diagnostics.attempts;
@@ -238,7 +245,7 @@ export interface SandboxPortAuthCookie {
  * instance are cleared, so the next `ensureRunning()` on a reused instance
  * will re-provision cleanly.
  */
-export class SandboxDestroyedError extends Error {
+export class SandboxDestroyedError extends SandboxGoneError {
   readonly sandboxId: string | undefined;
   readonly command: string;
   readonly attempts: number;
@@ -351,6 +358,16 @@ function isLeaseStreamDrop(error: unknown): error is TimeoutError {
 }
 
 /**
+ * The sandbox didn't answer in time: a request to it timed out (the SDK's handshake or
+ * command deadline), or this client's own request timeout fired. A command that fails this
+ * way usually ran on a sandbox out of memory or CPU.
+ */
+function isUnresponsiveSandboxError(error: unknown): error is Error {
+  if (error instanceof DOMException && error.name === 'TimeoutError') return true;
+  return error instanceof TimeoutError && !isLeaseStreamDrop(error);
+}
+
+/**
  * The process left the VM while no stream was attached, so envd can't say how
  * it ended. Carries an exit code so the handle reads as exited: it shows in
  * `list()` and is released like any other finished process.
@@ -419,10 +436,9 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
         if (!this.timeLimited && !this.slept && (await this.manager.sandbox[isAsleep](error))) {
           this.exited = undefined;
           this.slept = true;
-          throw new SandboxError(
+          throw new SandboxAsleepError(
             `The sandbox went to sleep while process ${this.pid} was running. It's paused, not ended: ` +
               `read its output with get_process_output to wake the sandbox and keep waiting.`,
-            'SANDBOX_ASLEEP',
             { pid: this.pid },
           );
         }
@@ -444,6 +460,12 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
               attempts,
               closeReason: error.message,
               wsEndpoint: this.manager.sandbox[leaseEndpoint](),
+              code:
+                error instanceof SandboxNotRunningError
+                  ? 'SANDBOX_GONE'
+                  : error instanceof SandboxUnreachableError
+                    ? 'SANDBOX_UNRESPONSIVE'
+                    : 'SANDBOX_CONNECTION_LOST',
             },
           );
         }
@@ -475,6 +497,8 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
 
 /** An attach that drops sooner than this didn't reach a running sandbox. */
 const QUICK_REATTACH_DROP_MS = 10_000;
+/** How long past a command's own limit to wait for a sandbox that has stopped answering. */
+const UNRESPONSIVE_GRACE_MS = 10_000;
 /** How many quick drops in a row end the reattaching. */
 const MAX_QUICK_REATTACH_DROPS = 2;
 
@@ -632,7 +656,7 @@ export class PlatformSandbox extends MastraSandbox {
     // A background process with no timeout lets the sandbox sleep, but a command
     // run to completion has a caller waiting on it: wake the sandbox and keep waiting.
     const runToCompletion = this.executeCommand;
-    this.executeCommand = async (command, args, opts) => {
+    const runOrWake: typeof runToCompletion = async (command, args, opts) => {
       try {
         return await runToCompletion(command, args, opts);
       } catch (error) {
@@ -655,6 +679,39 @@ export class PlatformSandbox extends MastraSandbox {
         } finally {
           this.processes.release(pid);
         }
+      }
+    };
+    // A sandbox that stops answering can hold a request open far past the command's own
+    // limit, so give up shortly after that limit and report the sandbox as unresponsive.
+    // Starting the sandbox (provisioning, setup) doesn't count against the limit.
+    this.executeCommand = async (command, args, opts) => {
+      const limit = opts?.timeout ?? this._timeout;
+      if (limit) await this.ensureRunning();
+      const giveUp = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const unanswered = new Promise<never>((_, reject) => {
+        if (!limit) return;
+        timer = setTimeout(() => {
+          reject(
+            new SandboxUnresponsiveError(
+              `The sandbox didn't respond within ${Math.round((limit + UNRESPONSIVE_GRACE_MS) / 1000)}s, past the command's ${Math.round(limit / 1000)}s limit.`,
+            ),
+          );
+          giveUp.abort();
+        }, limit + UNRESPONSIVE_GRACE_MS);
+      });
+      const abortSignal = opts?.abortSignal ? AbortSignal.any([opts.abortSignal, giveUp.signal]) : giveUp.signal;
+      const run = runOrWake(command, args, limit ? { ...opts, abortSignal } : opts);
+      run.catch(() => {});
+      try {
+        return await Promise.race([run, unanswered]);
+      } catch (error) {
+        if (isUnresponsiveSandboxError(error)) {
+          throw new SandboxUnresponsiveError(error.message, { cause: error });
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
       }
     };
     this._instructionsOverride = options.instructions;

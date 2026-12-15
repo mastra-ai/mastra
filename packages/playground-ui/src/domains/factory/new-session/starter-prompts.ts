@@ -1,6 +1,8 @@
-import type { WorkItemStarters } from '../../../api/types';
-import type { BoardInfo } from '@mastra/playground-ui/domains/factory';
-import { phaseLabel, triageDecisions } from '@mastra/playground-ui/domains/factory';
+import type { WorkItemStartersResponse } from '@mastra/client-js';
+
+import type { BoardInfo } from '../card/board-flow';
+import { phaseLabel } from '../card/board-stages';
+import { triageDecisions } from '../card/card-primary-action';
 
 export type StarterKind = 'unblock' | 'feedback' | 'review' | 'decide' | 'triage' | 'bug' | 'sweep' | 'stale';
 
@@ -48,7 +50,10 @@ function theBatch(total: number, verb: string, which: string): string {
   return total === 1 ? `${verb} it` : `${verb} the ${Math.min(BATCH, total)} ${which}`;
 }
 
-function reviewWait({ count, oldestOpenedAt }: WorkItemStarters['review'], now: number): StarterFact | undefined {
+function reviewWait(
+  { count, oldestOpenedAt }: WorkItemStartersResponse['review'],
+  now: number,
+): StarterFact | undefined {
   if (oldestOpenedAt === undefined) return undefined;
   const days = Math.floor((now - Date.parse(oldestOpenedAt)) / DAY_MS);
   return {
@@ -67,7 +72,7 @@ export function starterPrompts({
 }: {
   /** The project's default board; without it there is nothing to suggest. */
   board: BoardInfo | undefined;
-  starters: WorkItemStarters;
+  starters: WorkItemStartersResponse;
   now: Date;
 }): StarterPrompt[] {
   if (!board) return [];

@@ -1,7 +1,9 @@
+import type { RunStarts } from '@mastra/react/hooks/factory';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { ACTIVITY_KIND_ORDER, periodActivity } from './periodActivity';
-import type { Activity, RunStarts } from './periodActivity';
+import { ACTIVITY_KIND_ORDER } from './activity-model';
+import type { Activity } from './activity-model';
+import { periodActivity } from './period-activity';
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
