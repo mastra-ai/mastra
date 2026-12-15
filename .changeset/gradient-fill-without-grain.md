@@ -11,8 +11,8 @@ Removed the grain texture from the decorative tinted fill, so it renders as a fl
   ```tsx
   // Before
   import { GrainFill } from '@mastra/playground-ui/components/GrainFill';
-  <GrainFill tone="success" width={464} height={200} />
+  <GrainFill tone="success" width={464} height={200} />;
   // After
   import { GradientFill } from '@mastra/playground-ui/components/GradientFill';
-  <GradientFill tone="success" width={464} height={200} />
+  <GradientFill tone="success" width={464} height={200} />;
   ```
