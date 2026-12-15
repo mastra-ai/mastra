@@ -120,6 +120,19 @@ export function createDestructurableOutput<OUTPUT = undefined>(
   }) as MastraModelOutput<OUTPUT>;
 }
 
+/** Tool calls built from tool input a model never finished because its step stopped on a length or content-filter limit. */
+const truncatedToolCalls = new WeakSet<object>();
+
+/**
+ * Whether `chunk` is a tool call this stream built from tool input the model never finished,
+ * because its step stopped on a length or content-filter limit. The durable engine validates
+ * structured output after this stream ends, and holds such calls until it knows whether the
+ * answer failed as truncated.
+ */
+export function isTruncatedToolCall(chunk: unknown): boolean {
+  return !!chunk && typeof chunk === 'object' && truncatedToolCalls.has(chunk);
+}
+
 /**
  * Persist a non-transient `data-*` chunk emitted by an output processor's
  * `writer.custom()` onto the assistant message, so the chunk survives in
@@ -1134,6 +1147,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       args: Record<string, unknown>,
       runId: string,
       from: ToolCallChunk['from'],
+      truncated: boolean,
     ) => {
       const synthetic: ToolCallChunk = {
         type: 'tool-call',
@@ -1153,6 +1167,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       self.#toolCalls.push(synthetic);
       self.#bufferedByStep.toolCalls.push(synthetic);
       self.#toolCallRepeats.record(synthetic.payload.toolCallId);
+      if (truncated) truncatedToolCalls.add(synthetic);
       self.#emitChunk(synthetic);
       controller.enqueue(synthetic);
     };
@@ -1162,18 +1177,19 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     const flushPendingToolCall = (
       controller: TransformStreamDefaultController<ChunkType<OUTPUT>>,
       toolCallId: string,
+      truncated = false,
     ) => {
       const pending = self.#pendingToolCalls[toolCallId];
       if (!pending) return;
       delete self.#pendingToolCalls[toolCallId];
-      emitSyntheticToolCall(controller, toolCallId, pending.meta, pending.args, pending.runId, pending.from);
+      emitSyntheticToolCall(controller, toolCallId, pending.meta, pending.args, pending.runId, pending.from, truncated);
     };
     const flushPendingToolCalls = (
       controller: TransformStreamDefaultController<ChunkType<OUTPUT>>,
-      { onlyStreamed = false }: { onlyStreamed?: boolean } = {},
+      { onlyStreamed = false, truncated = false }: { onlyStreamed?: boolean; truncated?: boolean } = {},
     ) => {
       for (const [toolCallId, pending] of Object.entries(self.#pendingToolCalls)) {
-        if (!onlyStreamed || pending.streamed) flushPendingToolCall(controller, toolCallId);
+        if (!onlyStreamed || pending.streamed) flushPendingToolCall(controller, toolCallId, truncated);
       }
     };
 
@@ -1692,17 +1708,15 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               // A tripwire/abort bail ends the run without the final tool-call; don't record a
               // placeholder no-args call for it.
               // The same holds after a structured-output error: that step is failing, and a
-              // pending call whose input never arrived would run with empty args. A truncated
-              // answer the caller validates afterwards fails the same way.
-              const finishReason = chunk.payload.stepResult.reason as string;
-              const truncatedAnswer =
-                self.#options.truncationFailsStep &&
-                (finishReason === 'length' || finishReason === 'content-filter') &&
-                self.#bufferedByStep.text.trim().length > 0;
-              if (finishReason === 'tripwire' || structuredOutputErrored || truncatedAnswer) {
+              // pending call whose input never arrived would run with empty args.
+              if ((chunk.payload.stepResult.reason as string) === 'tripwire' || structuredOutputErrored) {
                 self.#pendingToolCalls = Object.create(null);
               } else {
-                flushPendingToolCalls(controller);
+                // Marked so a caller that validates the answer after this stream ends can drop
+                // them when it reports the answer as truncated (see isTruncatedToolCall).
+                flushPendingToolCalls(controller, {
+                  truncated: ['length', 'content-filter'].includes(chunk.payload.stepResult.reason as string),
+                });
               }
               // 'suspended' is not terminal: a resume leg rehydrates the persisted 'suspended'
               // status and must be able to finish as 'success'. Only 'failed' and 'canceled'

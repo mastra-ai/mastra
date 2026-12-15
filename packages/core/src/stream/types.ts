@@ -1374,13 +1374,6 @@ export type MastraModelOutputOptions<OUTPUT = undefined> = {
    * running output processors on the error once recovery has been ruled out.
    */
   deferErrorChunks?: boolean;
-  /**
-   * When true, a step that streams text and then finishes with 'length' or 'content-filter'
-   * drops its pending tool calls instead of recording them. The caller validates structured
-   * output after this stream ends, and a truncated answer fails that validation, so a tool input
-   * the truncation cut off would otherwise be recorded as a call with empty args.
-   */
-  truncationFailsStep?: boolean;
   returnScorerData?: boolean;
   /** Loads response messages the run pruned from its message list (kept there by id only) for scorer data. */
   loadStoredMessages?: StoredMessageLoader;

@@ -117,12 +117,14 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
    * @param options.threadId - The thread the run saves to
    */
   async function runTruncatedStepWithToolInput({
+    text = '{"name":"Jo',
     toolInput = '{"query":"ad',
     agentOutputProcessors,
     pubsub,
     memory,
     threadId,
   }: {
+    text?: string;
     toolInput?: string;
     agentOutputProcessors?: Processor[];
     pubsub?: EventEmitterPubSub;
@@ -145,7 +147,7 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
           { type: 'stream-start', warnings: [] },
           { type: 'response-metadata', id: 'r-1', modelId: 'mock', timestamp: new Date(0) },
           { type: 'text-start', id: 't' },
-          { type: 'text-delta', id: 't', delta: '{"name":"Jo' },
+          { type: 'text-delta', id: 't', delta: text },
           { type: 'text-end', id: 't' },
           { type: 'tool-input-start', id: 'call-1', toolName: 'lookup' },
           { type: 'tool-input-delta', id: 'call-1', delta: toolInput },
@@ -206,8 +208,9 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
 
   // On plain, the structured-output error reaches the step's stream before its finish, so the
   // stream drops the pending tool input instead of turning it into a call. A durable step validates
-  // after its model stream ended, so that stream drops the input itself when the step will fail
-  // (COR-1706): neither the run stream nor the saved thread may hold a call with empty args.
+  // after its model stream ended, so it holds a call built from truncated tool input until it has
+  // validated the answer, and drops it when the step fails (COR-1706): neither the run stream nor
+  // the saved thread may hold a call with empty args.
   it('records no tool call from a step that failed structured output validation', async () => {
     const memory = new MockMemory();
     const threadId = `truncated-tool-input-${engine}`;
@@ -225,6 +228,64 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
       return parts;
     });
     expect(assistantParts.filter(part => part.type === 'tool-invocation')).toEqual([]);
+  });
+
+  // A durable step judges the answer its output processors produced, so whether a truncated tool
+  // input becomes a call depends on that answer, as on plain (COR-1706).
+  const savedAssistantParts = async (memory: MockMemory, threadId: string) => {
+    const { messages } = await memory.recall({ threadId, resourceId: RESOURCE });
+    return messages.filter(message => message.role === 'assistant').flatMap(message => message.content.parts);
+  };
+
+  it('records no tool call when an output processor turns blank text into an answer that fails validation', async () => {
+    const memory = new MockMemory();
+    const threadId = `processor-fills-text-${engine}`;
+    const { output, chunks } = await runTruncatedStepWithToolInput({
+      text: ' ',
+      memory,
+      threadId,
+      agentOutputProcessors: [
+        {
+          id: 'fill-text',
+          processOutputStream: async ({ part }) =>
+            part.type === 'text-delta' ? { ...part, payload: { ...part.payload, text: '{"name":"Jo' } } : part,
+        },
+      ],
+    });
+
+    expect(chunks.filter(chunk => chunk.type === 'error')).toHaveLength(1);
+    expect(chunks.filter(chunk => chunk.type === 'tool-call')).toEqual([]);
+    expect(await output.toolCalls).toEqual([]);
+    const parts = await vi.waitFor(async () => {
+      const parts = await savedAssistantParts(memory, threadId);
+      expect(parts.some(part => part.type === 'error')).toBe(true);
+      return parts;
+    });
+    expect(parts.filter(part => part.type === 'tool-invocation')).toEqual([]);
+  });
+
+  it('keeps the tool call when an output processor removes the text that would fail validation', async () => {
+    const memory = new MockMemory();
+    const threadId = `processor-blanks-text-${engine}`;
+    const { output, chunks } = await runTruncatedStepWithToolInput({
+      memory,
+      threadId,
+      agentOutputProcessors: [
+        { id: 'drop-text', processOutputStream: async ({ part }) => (part.type === 'text-delta' ? null : part) },
+      ],
+    });
+
+    expect(chunks.filter(chunk => chunk.type === 'error')).toEqual([]);
+    expect(await output.finishReason).toBe('length');
+    expect(chunks.filter(chunk => chunk.type === 'tool-call')).toHaveLength(1);
+    expect(chunks.filter(chunk => chunk.type === 'tool-result')).toHaveLength(1);
+    expect(await output.toolCalls).toHaveLength(1);
+    const parts = await vi.waitFor(async () => {
+      const parts = await savedAssistantParts(memory, threadId);
+      expect(parts.some(part => part.type === 'tool-invocation')).toBe(true);
+      return parts;
+    });
+    expect(parts.filter(part => part.type === 'tool-invocation')).toHaveLength(1);
   });
 
   // COR-1547 (D1): a caller that cancels while the error processors handle the validation failure
