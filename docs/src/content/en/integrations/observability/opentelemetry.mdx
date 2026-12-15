@@ -686,7 +686,7 @@ The `OtelBridge` provides two-way integration:
 
 - Reads from OTEL ambient context (AsyncLocalStorage) automatically
 - Inherits trace ID and parent span ID from active OTEL spans
-- Respects OTEL sampling decisions: if a trace isn't sampled, Mastra won't create spans for it
+- Respects OTEL sampling decisions: Mastra still creates its OTEL spans, and the configured sampler decides whether they record and export
 - No manual trace ID passing required when OTEL auto-instrumentation is active
 
 **From Mastra to OTEL:**
