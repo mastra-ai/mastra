@@ -1,4 +1,4 @@
-import { spawn } from 'node-pty';
+import { spawn } from '@lydell/node-pty';
 import { describe, expect, it } from 'vitest';
 
 function run(file: string, args: string[], options: { cols?: number; rows?: number } = {}) {

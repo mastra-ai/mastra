@@ -27,9 +27,9 @@
   },
   "dependencies": {
     "@earendil-works/pi-tui": "0.80.6",
+    "@lydell/node-pty": "1.2.0-beta.19",
     "@mastra/platform": "workspace:*",
     "chalk": "^5.6.2",
-    "node-pty": "1.2.0-beta.19",
     "wrap-ansi": "^9.0.2"
   },
   "devDependencies": {
