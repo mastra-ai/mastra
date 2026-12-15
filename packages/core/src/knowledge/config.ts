@@ -7,6 +7,7 @@ import type { KnowledgeInstructionsOption } from './instructions';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export interface KnowledgeConfig {
+  ownerTransport?: import('./owner-transport').KnowledgeOwnerTransport;
   id?: string;
   name?: string;
   /** Prose context for agents. */

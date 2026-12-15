@@ -139,6 +139,7 @@ export interface KnowledgeHiddenItemTypes {
 }
 
 export interface KnowledgeActionBinding {
+  owner?: string;
   acceptsDelegation?: boolean;
   delegate?: { bindingId: string; expiresAt: number };
   execution?: { targetId: string; scopeId: string; sourceParent: string; targetParent: string };

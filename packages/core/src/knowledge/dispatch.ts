@@ -156,10 +156,18 @@ export async function dispatchKnowledgeAction(
         binding.delegate && scoped
           ? boundedDelegation(binding.delegate, registry, page, actionContext, scoped.submission, current)
           : undefined;
-      const output = await action.execute({
-        ...actionContext,
-        ...(nested ? { delegate: nested.invoke } : scoped ? { submission: scoped.submission } : {}),
-      });
+      if (binding.owner !== undefined && !registry.ownerTransport) return refuse('unavailable');
+      const output =
+        binding.owner !== undefined && registry.ownerTransport
+          ? await registry.ownerTransport.dispatch(
+              binding,
+              actionContext,
+              async () => (await current())?.page.version === page.version,
+            )
+          : await action.execute({
+              ...actionContext,
+              ...(nested ? { delegate: nested.invoke } : scoped ? { submission: scoped.submission } : {}),
+            });
       scoped?.seal();
       nested?.check();
       const result = await toStandardSchema(action.outputSchema)['~standard'].validate(output);
