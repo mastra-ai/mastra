@@ -19,12 +19,15 @@ export interface PanelToggleButtonProps {
 /** Ghost button that hides or shows a side panel, shared by the panel's own hide control and its collapsed expand hint. */
 export const PanelToggleButton = ({ side, label, shortcut, onClick, className }: PanelToggleButtonProps) => (
   <Tooltip>
-    <TooltipTrigger asChild>
-      <button type="button" aria-label={label} onClick={onClick} className={cn(panelIconButtonClass, className)}>
-        <Icon>
-          <PanelEdgeIcon side={side} />
-        </Icon>
-      </button>
+    <TooltipTrigger
+      render={<button type="button" />}
+      aria-label={label}
+      onClick={onClick}
+      className={cn(panelIconButtonClass, className)}
+    >
+      <Icon>
+        <PanelEdgeIcon side={side} />
+      </Icon>
     </TooltipTrigger>
     <TooltipContent side={side === 'left' ? 'right' : 'left'}>
       <span className="inline-flex items-center gap-1.5">
