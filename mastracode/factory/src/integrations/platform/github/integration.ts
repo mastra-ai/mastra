@@ -1374,8 +1374,9 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         token = await this.#client.request<{ token: string }>('POST', path, {
           body: { repositories, permissions: BASE_REPOSITORY_TOKEN_PERMISSIONS },
         });
-      } catch {
-        throw err;
+      } catch (retryErr) {
+        // A dead installation must still reach the reinstall recovery in `getRepositoryAccess`.
+        throw isDeadInstallation(retryErr) ? retryErr : err;
       }
       logPlatformWarn('GitHub installation has not granted the workflows permission; minted without it', {
         installationId,

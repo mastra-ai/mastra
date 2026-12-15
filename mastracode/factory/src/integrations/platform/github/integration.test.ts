@@ -1129,6 +1129,18 @@ describe('PlatformGithubIntegration', () => {
       expect(fetchImpl).toHaveBeenCalledTimes(2);
     });
 
+    it('lets a dead installation on the retry reach reinstall recovery', async () => {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(json(TOKEN_MINT_REJECTED, 502))
+        .mockResolvedValueOnce(json({ detail: 'Installation not found' }, 404));
+      const { integration, repositoryId } = await seedRepository(fetchImpl);
+
+      await expect(
+        integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId }),
+      ).rejects.toMatchObject({ status: 404 });
+    });
+
     it.each([
       ['a generic 502', json({ detail: 'Bad gateway' }, 502)],
       ['a 422', json({ detail: 'The permissions requested are not granted to this installation.' }, 422)],
