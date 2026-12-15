@@ -4,7 +4,7 @@ import { assertType, describe, expectTypeOf, it } from 'vitest';
 import { z as z3 } from 'zod/v3';
 import { z } from 'zod/v4';
 import type { RequestContext } from '../request-context';
-import type { PublicSchema } from '../schema';
+import type { PublicSchema, StandardSchemaWithJSON } from '../schema';
 import { createTool, webSearchTool } from '../tools';
 import { Agent } from './agent';
 import type { AgentExecutionOptions, PublicAgentExecutionOptions } from './agent.types';
@@ -17,6 +17,62 @@ import type { AgentConfig } from './types';
  *
  * Issue #9657: defaultOptions.structuredOutput should accept Zod schemas
  */
+
+declare const standardSchema: StandardSchemaWithJSON<{ date: string }, { date: Date }>;
+
+describe('Parsed structured output (#32981)', () => {
+  const agent = new Agent({ id: 'events', name: 'Events', instructions: 'Extract events', model: 'openai/gpt-5' });
+
+  it('requires categories filled by a Zod v3 default', async () => {
+    const schema = z3.object({ secondaryCategories: z3.array(z3.string()).default([]) });
+    const result = await agent.generate('Categorize the article', { structuredOutput: { schema } });
+    expectTypeOf(result.object.secondaryCategories).toEqualTypeOf<string[]>();
+  });
+
+  it('returns defaulted and transformed fields across generation, streaming and resume', async () => {
+    const schema = z.object({
+      tags: z.array(z.string()).default([]),
+      date: z.string().transform(value => new Date(value)),
+    });
+
+    const options = { structuredOutput: { schema } };
+    type Output = z.output<typeof schema>;
+
+    expectTypeOf((await agent.generate('Extract the event', options)).object).toEqualTypeOf<Output>();
+    expectTypeOf((await agent.resumeGenerate({}, options)).object).toEqualTypeOf<Output>();
+    expectTypeOf(await (await agent.stream('Extract the event', options)).object).toEqualTypeOf<Output>();
+    expectTypeOf(await (await agent.resumeStream({}, options)).object).toEqualTypeOf<Output>();
+    expectTypeOf(await (await agent.streamUntilIdle('Extract the event', options)).object).toEqualTypeOf<Output>();
+    expectTypeOf(await (await agent.resumeStreamUntilIdle({}, options)).object).toEqualTypeOf<Output>();
+  });
+
+  it('infers the decoded Standard Schema output', async () => {
+    const result = await agent.generate('Extract the date', { structuredOutput: { schema: standardSchema } });
+    expectTypeOf(result.object).toEqualTypeOf<{ date: Date }>();
+  });
+
+  it('accepts a JSON Schema with an explicit result type', async () => {
+    const result = await agent.generate<{ score: number }>('Score the article', {
+      structuredOutput: { schema: { type: 'object', properties: { score: { type: 'number' } } } },
+    });
+
+    expectTypeOf(result.object).toEqualTypeOf<{ score: number }>();
+  });
+
+  it('checks fallbacks against the explicit output type', async () => {
+    const schema = z3.object({ date: z3.string().transform(value => new Date(value)) });
+    const result = await agent.generate<{ date: Date }>('Extract the date', {
+      structuredOutput: { schema, errorStrategy: 'fallback', fallbackValue: { date: new Date(0) } },
+    });
+
+    expectTypeOf(result.object).toEqualTypeOf<{ date: Date }>();
+    await agent.generate<{ date: Date }>('Extract the date', {
+      // @ts-expect-error A fallback must already be decoded.
+      structuredOutput: { schema, errorStrategy: 'fallback', fallbackValue: { date: '1970-01-01' } },
+    });
+  });
+});
+
 describe('Agent Type Tests', () => {
   describe('Issue #9657: defaultOptions.structuredOutput should accept Zod schemas', () => {
     it('should allow Zod schema in AgentExecutionOptions.structuredOutput when OUTPUT is specified', () => {
