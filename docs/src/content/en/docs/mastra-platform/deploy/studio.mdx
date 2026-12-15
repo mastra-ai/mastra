@@ -84,7 +84,7 @@ If you keep platform auth enabled and also configure your own `studio.auth`, bot
 
 ## Environment files
 
-A local env file is optional. The deploy bundles the environment variables from an eligible `.env` or `.env.*` file in the project directory. `.env.example`, `.env.test`, and files ending in `.local`, such as `.env.local`, aren't eligible. When no eligible file exists, the deploy uploads no local variables and uses the ones already stored on the project. To upload one of those files, pass it with `--env-file` (or `--env local` for `.env.local`). The CLI still reads `.env.local` to resolve `MASTRA_PROJECT_ID` and `MASTRA_ORG_ID`.
+A local env file is optional. The deploy bundles the environment variables from an eligible `.env` or `.env.*` file in the project directory. `.env.example`, `.env.test`, and files ending in `.local`, such as `.env.local`, aren't eligible. When no eligible file exists, the deploy uploads no local variables and uses the ones already stored on the environment. To upload one of those files, pass it with `--env-file`. The CLI still reads `.env.local` to resolve `MASTRA_PROJECT_ID` and `MASTRA_ORG_ID`.
 
 When multiple eligible env files are present, the CLI prompts you to pick one. To select non-interactively, pass `--env-file`:
 

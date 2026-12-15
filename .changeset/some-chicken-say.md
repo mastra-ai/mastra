@@ -8,4 +8,4 @@ Deploy commands (`mastra deploy`, `mastra studio deploy`, `mastra server deploy`
 mastra deploy --env-file .env.local
 ```
 
-`mastra deploy --env <name>` still picks `.env.<name>` when it exists, so `--env local` uploads `.env.local`. When no other env file is left, the deploy notice names the skipped files.
+When no other env file is left, the deploy notice names the skipped files.
