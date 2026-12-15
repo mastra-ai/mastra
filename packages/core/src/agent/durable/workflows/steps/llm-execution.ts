@@ -3043,6 +3043,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   }
                   if (r.part == null) continue;
                   trackOpenReasoning(r.part, openReasoningIds);
+                  // A held data part was not saved when written: the processors had not released it yet.
+                  persistProcessorDataChunk(messageList, currentMessageId, r.part);
                   // Released text never passed through processAndEmitChunk, but it is part of the answer.
                   const marks = await publishObjectFor(r.part);
                   await emitChunkEvent(pubsub, runId, r.part, true, marks);
@@ -3509,10 +3511,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 args: tc.args,
               }));
 
-              // Persist non-transient data-* chunks into the workflow-side
-              // messageList (serialized into messageListState and flushed to
-              // memory at finalize) before streaming them, mirroring the main
-              // loop's outputWriter behavior (#19375 parity port).
+              // Non-transient data-* chunks are saved into the workflow-side messageList
+              // (serialized into messageListState and flushed to memory at finalize) in the
+              // form the output processors accept, mirroring the main loop's outputWriter
+              // (#19375 parity port).
               const outputStepWriter = pubsub
                 ? {
                     custom: async (
@@ -3592,7 +3594,11 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     );
                     break;
                   }
-                  if (r.part != null) await emitChunkEvent(pubsub, runId, r.part, true);
+                  if (r.part != null) {
+                    // The hook's data was held, so it was not saved when written; save it as released.
+                    persistProcessorDataChunk(messageList, currentMessageId, r.part);
+                    await emitChunkEvent(pubsub, runId, r.part, true);
+                  }
                 }
               }
             }

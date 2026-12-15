@@ -5,6 +5,8 @@ import { SpanType } from '../../../../observability';
 import { captureOutcomeEvents } from '../outcome-test-utils';
 import { MockMemory } from '../../../../memory/mock';
 import type { Processor } from '../../../../processors';
+import { FLUSH_HELD_PARTS_KEY } from '../../../../processors/stream-reprocess';
+import type { ChunkType } from '../../../../stream/types';
 import { createTool } from '../../../../tools';
 import {
   describeForAllEngines,
@@ -406,6 +408,74 @@ describeForAllEngines('Support agent output stream processors', engine => {
       ),
     ).toEqual([['tool-invocation', 'Ada', 'Bea', 'step-start', 'text', 'Cy']]);
   });
+
+  // Technical: a processDataParts processor that holds data parts (a batcher) releases them when
+  // the stream ends; the processOutputStep part is released by the flush after that hook. A
+  // released part is streamed and saved, as written parts are. Plain saves no released data part,
+  // and never releases one held after processOutputStep, so the case fails there.
+  const itFailsOnPlain = engine === 'normal' || engine === 'fs' ? it.fails : it;
+  itFailsOnPlain(
+    'customer cards a batcher holds until the reply ends are still saved to the thread (COR-1712)',
+    async () => {
+      const memory = new MockMemory();
+      const lookupCustomer = createTool({
+        id: 'lookupCustomer',
+        description: 'Look up the customer on the order.',
+        inputSchema: z.object({ orderId: z.string() }),
+        execute: async (_, context) => {
+          await context?.writer?.custom({ type: 'data-customer', data: { name: 'Ada' } });
+          return { found: true };
+        },
+      });
+      const writeFromStep: Processor = {
+        id: 'step-writer',
+        processOutputStep: async ({ messageList, writer, toolCalls }) => {
+          if (toolCalls?.length) return messageList;
+          await writer?.custom({ type: 'data-customer', data: { name: 'Cy' } });
+          return messageList;
+        },
+      };
+      const holder: Processor = {
+        id: 'customer-holder',
+        processDataParts: true,
+        processOutputStream: async ({ part, state }) => {
+          if (part.type !== 'data-customer') return part;
+          const held = ((state.held as unknown[]) ??= []);
+          held.push(part);
+          state[FLUSH_HELD_PARTS_KEY] ??= () => (state.held as ChunkType[]).splice(0);
+          return null;
+        },
+      };
+
+      const { chunks } = await runLoopScenario({
+        engine,
+        llm: getMock(),
+        prompt: CUSTOMER_QUESTION,
+        tools: { lookupCustomer },
+        stopWhen: stepCountIs(5),
+        collectChunks: true,
+        memory,
+        ...THREAD,
+        outputProcessors: [writeFromStep, holder],
+        fixtures: llm => {
+          llm.on(
+            { endpoint: 'chat', hasToolResult: false },
+            { toolCalls: [{ id: 'call_1', name: 'lookupCustomer', arguments: { orderId: '4821' } }] },
+          );
+          llm.on({ endpoint: 'chat', hasToolResult: true }, { content: 'The order is under Ada.' });
+        },
+      });
+
+      const names = (items: Array<{ type: string; data?: unknown }>) =>
+        items.filter(p => p.type === 'data-customer').map(p => (p.data as { name: string }).name);
+      expect(names(chunks! as Array<{ type: string; data?: unknown }>).sort()).toEqual(['Ada', 'Cy']);
+      const saved = (await savedAssistant(memory)).flatMap(m => m.content.parts) as Array<{
+        type: string;
+        data?: unknown;
+      }>;
+      expect(names(saved).sort()).toEqual(['Ada', 'Cy']);
+    },
+  );
 
   // Technical: processToolResult runs once per tool result, before the result is streamed,
   // sent back to the model, and saved. All three must see the processed result.
