@@ -717,7 +717,10 @@ async function runQueuedNotification() {
     const recording: AsyncIterator<any> = {
       next: async () => {
         const next = await iterator.next();
-        if (!next.done) observed.push({ runId: next.value.runId, type: next.value.type });
+        if (!next.done) {
+          // A pushed prompt suggestion belongs to the thread, not to a run.
+          observed.push({ runId: 'runId' in next.value ? next.value.runId : undefined, type: next.value.type });
+        }
         return next;
       },
     };

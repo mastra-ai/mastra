@@ -47,6 +47,7 @@ import { assertThreadOwnedByResource } from '../memory-thread-ownership';
 import { MessageList } from '../message-list';
 import type { MessageListInput } from '../message-list';
 import { modelSpanAttributes } from '../model-span-attributes';
+import { suggestNextPromptForRun } from '../prompt-suggestion/types';
 import { snapshotRequestContextEntries } from '../request-context-snapshot';
 import { validateAgentRequestContext } from '../request-context-validation';
 import { openAgentRunSpan } from '../run-span';
@@ -364,10 +365,16 @@ async function prepareInScope<OUTPUT>(
       {}) as AgentExecutionOptions<OUTPUT>);
   let execOptions: PreparationExecutionOptions<OUTPUT> = optionsAreResolved
     ? ((rawExecOptions ?? {}) as PreparationExecutionOptions<OUTPUT>)
-    : (deepMerge(
-        withDefaultToolCallConcurrencyLimit(await loadDefaultOptions(), rawExecOptions) as Record<string, unknown>,
-        (rawExecOptions ?? {}) as Record<string, unknown>,
-      ) as PreparationExecutionOptions<OUTPUT>);
+    : ({
+        ...deepMerge(
+          withDefaultToolCallConcurrencyLimit(await loadDefaultOptions(), rawExecOptions) as Record<string, unknown>,
+          (rawExecOptions ?? {}) as Record<string, unknown>,
+        ),
+        suggestNextPrompt: suggestNextPromptForRun(
+          rawExecOptions?.suggestNextPrompt,
+          (await loadDefaultOptions()).suggestNextPrompt,
+        ),
+      } as PreparationExecutionOptions<OUTPUT>);
 
   // An explicit `callScopes`, even undefined, means `options` already carry the Agent defaults.
   const callScopes = 'callScopes' in options ? options.callScopes : rawExecOptions?.scopes;
@@ -419,6 +426,7 @@ async function prepareInScope<OUTPUT>(
       : execOptions?.memory?.thread && withoutApprovalMetadata(execOptions.memory.thread);
   const threadId = thread?.id;
   const resourceId = execOptions?.memory?.resource;
+  if (threadId && resourceId) agent.__abortPromptSuggestion(threadId, resourceId);
   let threadObject: StorageThreadType | undefined;
   let threadExists = false;
   const memoryConfig = execOptions?.memory?.options;
@@ -1041,6 +1049,9 @@ async function prepareInScope<OUTPUT>(
   });
 
   // 14. Create registry entry for non-serializable state
+  const promptSuggestionConfig = execOptions?.structuredOutput?.schema
+    ? undefined
+    : suggestNextPromptForRun(execOptions?.suggestNextPrompt);
   const registryEntry: RunRegistryEntry = {
     mastra,
     tools,
@@ -1115,6 +1126,16 @@ async function prepareInScope<OUTPUT>(
       !!memory &&
       !!agent.resolveTitleGenerationConfig(memory.getMergedThreadConfig(memoryConfig).generateTitle).emitEvent,
     onTitleGenerated: execOptions?.memory?.onTitleGenerated,
+    startPromptSuggestion:
+      memory && promptSuggestionConfig
+        ? args =>
+            agent.__suggestNextPromptAfterRun({
+              config: promptSuggestionConfig,
+              memory,
+              ...args,
+              onPromptSuggestion: execOptions.onPromptSuggestion,
+            })
+        : undefined,
     // Signal messages already in the messageList at run start (from persisted
     // history). Echoed as data-signal parts on the first LLM step so the client
     // sees them without refetching. Spliced once, never re-emitted.

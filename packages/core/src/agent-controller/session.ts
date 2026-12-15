@@ -4357,6 +4357,7 @@ class SessionState<TState = unknown> {
       case 'thread_created':
       case 'thread_deleted':
       case 'thread_title_updated':
+      case 'prompt_suggestion':
       case 'om_thread_title_updated':
       case 'workspace_status_changed':
       case 'workspace_ready':
@@ -7764,6 +7765,8 @@ export class Session<TState = unknown> {
     const promise = (async () => {
       try {
         for await (const chunk of subscription.stream) {
+          // Not run output: the session gets the suggestion as a `prompt_suggestion` event.
+          if (chunk.type === 'data-prompt-suggestion') continue;
           const marker = subscription.__getCurrentRunRequestContext?.()?.get(markerKey);
           // Durable runs deliver their last chunks after the run's request context is released.
           // Once this attempt's run has streamed, its remaining chunks still belong to it.

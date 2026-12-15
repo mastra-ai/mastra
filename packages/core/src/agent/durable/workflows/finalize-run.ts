@@ -576,6 +576,33 @@ export async function runDurableFinishSideEffects({
       });
   }
 
+  // Not awaited, so it never holds FINISH. Durable runs carry no `serverless.waitUntil`
+  // (see durable-parity.test-d.ts), so nothing keeps it alive on serverless.
+  // A regular run already passed the memory write check above. An OM run skipped it, so like its
+  // title, a denied suggestion is skipped rather than failing the completed turn.
+  const startPromptSuggestion = registryEntry?.startPromptSuggestion;
+  const finishReason = outputResult?.finishReason;
+  if (
+    startPromptSuggestion &&
+    durableState?.threadId &&
+    durableState?.resourceId &&
+    !durableState.memoryConfig?.readOnly &&
+    finishReason !== 'abort' &&
+    finishReason !== 'error' &&
+    finishReason !== 'suspended'
+  ) {
+    const { threadId, resourceId, observationalMemory } = durableState;
+    void (async () => {
+      if (observationalMemory) {
+        await authorizeMemory!(MastraFGAPermissions.MEMORY_READ);
+        await authorizeMemory!(MastraFGAPermissions.MEMORY_WRITE);
+      }
+      await startPromptSuggestion({ threadId, resourceId, requestContext: effectiveRequestContext });
+    })().catch(error => {
+      effectiveLogger.warn('[DurableAgent] Skipped the prompt suggestion', { runId, error });
+    });
+  }
+
   return {
     messageListState: messageList.serialize(),
     outputText,

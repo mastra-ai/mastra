@@ -165,7 +165,10 @@ const SLOTS: Record<string, ModelSlot> = {
     kind: 'chat',
     curated: true,
   },
+  GOOGLE_MODEL_FLASH_LITE: { router: 'google/gemini-3.5-flash-lite' },
   GOOGLE_VIDEO_MODEL: { gatewayApi: 'google/veo-3.1' },
+
+  DEEPSEEK_MODEL_FLASH: { router: 'deepseek/deepseek-flash' },
 
   COHERE_RERANK_MODEL: { gatewayApi: 'cohere/rerank-v5-fast' },
 

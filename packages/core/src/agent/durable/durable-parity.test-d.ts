@@ -50,6 +50,9 @@ type ConsumedDuringPreparation =
   // extracted and stored in workflow state + registry
   | 'memory'
   | 'scopes'
+  // Read during preparation and parked on the registry as `startPromptSuggestion`
+  | 'suggestNextPrompt'
+  | 'onPromptSuggestion'
   // savePerStep is extracted and stored in workflow state during preparation
   | 'savePerStep'
   // RunId is generated/used during preparation, not forwarded as an "option"
