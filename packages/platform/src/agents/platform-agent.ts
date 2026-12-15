@@ -5,16 +5,24 @@ import type {
   StreamParamsBaseWithoutMessages,
 } from '@mastra/client-js';
 import { Agent, MessageList } from '@mastra/core/agent';
-import type { AgentExecutionOptionsBase, PublicStructuredOutputOptions, ToolsInput } from '@mastra/core/agent';
+import type {
+  AgentExecutionOptionsBase,
+  PublicStructuredOutputOptions,
+  StructuredOutputOptions,
+  ToolsInput,
+} from '@mastra/core/agent';
 import type { AIV5ResponseMessage, MessageListInput } from '@mastra/core/agent/message-list';
-import { getErrorFromUnknown } from '@mastra/core/error';
+import { getErrorFromUnknown, MastraError } from '@mastra/core/error';
 import type { LanguageModel } from '@mastra/core/llm';
+import type { IMastraLogger } from '@mastra/core/logger';
 import type { MastraMemory } from '@mastra/core/memory';
 import { MASTRA_RESOURCE_ID_KEY, RequestContext, withoutLiveRequestKeys } from '@mastra/core/request-context';
-import { toStandardSchema } from '@mastra/core/schema';
+import { standardSchemaToJSONSchema, toStandardSchema } from '@mastra/core/schema';
+import type { StandardSchemaIssue, StandardSchemaWithJSON } from '@mastra/core/schema';
 import { MastraModelOutput } from '@mastra/core/stream';
 import type { ChunkType, FullOutput } from '@mastra/core/stream';
 import { createTool } from '@mastra/core/tools';
+import { isZodType } from '@mastra/core/utils';
 import { MastraPlatformError } from '../provisioning/index';
 
 type ClientAgent = ReturnType<MastraClient['getAgent']>;
@@ -136,6 +144,51 @@ function platformModel(model: string | undefined) {
       doStream: refuse,
     };
   };
+}
+
+async function parseStructuredOutput(schema: StandardSchemaWithJSON, value: unknown): Promise<unknown> {
+  let issues: readonly StandardSchemaIssue[];
+  // Zod's Standard Schema validator tries sync parsing first and can run an async transform twice.
+  if (isZodType(schema)) {
+    const result = await schema.safeParseAsync(value);
+    if (result.success) return result.data;
+    issues = result.error.issues;
+  } else {
+    const result = await schema['~standard'].validate(value);
+    if (!result.issues) return result.value;
+    issues = result.issues;
+  }
+
+  const message = issues.map(issue => `- ${issue.path?.join('.') || 'root'}: ${issue.message}`).join('\n');
+  throw new MastraError({
+    domain: 'AGENT',
+    category: 'SYSTEM',
+    id: 'STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED',
+    text: `Structured output validation failed: ${message}`,
+  });
+}
+
+async function resolveObjectResult(
+  chunk: Extract<ChunkType<unknown>, { type: 'object-result' }>,
+  options: StructuredOutputOptions<unknown>,
+  logger: IMastraLogger,
+) {
+  if (chunk.metadata?.fallback && options.errorStrategy === 'fallback') {
+    return { ...chunk, object: options.fallbackValue };
+  }
+
+  try {
+    return { ...chunk, object: await parseStructuredOutput(options.schema, chunk.object) };
+  } catch (error) {
+    if (options.errorStrategy === 'fallback') {
+      return { ...chunk, object: options.fallbackValue, metadata: { ...chunk.metadata, fallback: true } };
+    }
+    if (options.errorStrategy === 'warn') {
+      logger.warn(getErrorFromUnknown(error).message);
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 /** A schema the Platform sent through superjson; plain JSON Schema keeps its body under `json`. */
@@ -366,8 +419,22 @@ export class PlatformAgent extends Agent<string> {
     if (resourceId !== undefined) body.resourceId = resourceId;
     const requestContext = wireRequestContext(options.requestContext);
     if (requestContext && Object.keys(requestContext).length > 0) body.requestContext = requestContext;
-    // The model that would repair structured output locally cannot cross the wire.
-    if (options.structuredOutput) body.structuredOutput = { ...options.structuredOutput, model: undefined };
+
+    // The Platform produces the input to the caller's schema. Only the caller can run its transforms.
+    const structuredOutput = options.structuredOutput && {
+      ...options.structuredOutput,
+      model: undefined,
+      schema: toStandardSchema(options.structuredOutput.schema),
+    };
+
+    if (structuredOutput) {
+      body.structuredOutput = {
+        ...structuredOutput,
+        schema: standardSchemaToJSONSchema(structuredOutput.schema, { io: 'input' }),
+        // The server marks fallback chunks. Keep the actual value local, even when it isn't JSON-safe.
+        fallbackValue: structuredOutput.errorStrategy === 'fallback' ? null : undefined,
+      };
+    }
 
     const cancel = new AbortController();
     const signals = [cancel.signal, options.abortSignal].filter((signal): signal is AbortSignal => !!signal);
@@ -413,6 +480,7 @@ export class PlatformAgent extends Agent<string> {
         this.logger.error('onError callback failed', callbackError);
       }
     };
+    const logger = this.logger;
     const chunks = new ReadableStream<ChunkType<any>>({
       start(controller) {
         response
@@ -433,8 +501,15 @@ export class PlatformAgent extends Agent<string> {
               if (chunk.type === 'error') {
                 await onError(chunk.payload.error);
               }
-              await onChunk?.(chunk as never);
-              controller.enqueue(chunk as ChunkType<any>);
+
+              const result =
+                chunk.type === 'object-result' && structuredOutput
+                  ? await resolveObjectResult(chunk, structuredOutput, logger)
+                  : chunk;
+
+              if (!result) return;
+              await onChunk?.(result as never);
+              controller.enqueue(result as ChunkType<any>);
             },
           })
           .then(
@@ -458,13 +533,8 @@ export class PlatformAgent extends Agent<string> {
       messageId: crypto.randomUUID(),
       options: {
         runId,
-        logger: this.logger,
-        // Without the schema, `object` resolves to `undefined` before the Platform's object arrives.
-        structuredOutput: options.structuredOutput && {
-          ...options.structuredOutput,
-          model: undefined,
-          schema: toStandardSchema(options.structuredOutput.schema),
-        },
+        logger,
+        structuredOutput,
         requestContext: localContext,
         onFinish: options.onFinish,
         onStepFinish: options.onStepFinish,
