@@ -15,6 +15,7 @@ import { AgentController } from '@mastra/core/agent-controller';
 import type { MastraBrowser } from '@mastra/core/browser';
 import { AgentControllerChannels } from '@mastra/core/channels';
 import { Knowledge } from '@mastra/core/knowledge';
+import { MastraGateway } from '@mastra/core/llm';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute, AuthInitContext, IMastraAuthProvider, ServerConfig } from '@mastra/core/server';
@@ -3559,7 +3560,10 @@ describe('MastraFactory.prepare', () => {
     expect(badPacks.isError).toBe(true);
 
     // Model discovery: what a default model or a pack can name is what the caller's own credentials
-    // reach, the same answer the settings pickers get over HTTP.
+    // reach, the same answer the settings pickers get over HTTP. A signed-in caller's catalog also
+    // asks the Mastra Gateway for its models; this test keeps that off the network.
+    const gatewayCatalog = vi.spyOn(MastraGateway.prototype, 'fetchProviders').mockResolvedValue({});
+    onTestFinished(() => gatewayCatalog.mockRestore());
     expect(viewerTools).toEqual(expect.arrayContaining(['factory_model_list', 'factory_provider_list']));
     expect(hints.factory_model_list).toMatchObject({ readOnlyHint: true });
     expect(hints.factory_provider_list).toMatchObject({ readOnlyHint: true });
@@ -3576,6 +3580,7 @@ describe('MastraFactory.prepare', () => {
       expect.objectContaining({ id: 'openai/gpt-5.6', credentialHolder: 'personal' }),
     ]);
     expect(memberModels).toEqual(await servedTo('member', '/web/config/models'));
+    expect(gatewayCatalog).toHaveBeenCalled();
     // The member's key is theirs: the viewer can run none of these models.
     expect(JSON.parse((await callTool('viewer', 'factory_model_list')).text)).toEqual({ models: [] });
     // A Factory project answers with the credentials its sessions run on.
