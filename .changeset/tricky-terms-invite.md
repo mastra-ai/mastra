@@ -2,14 +2,10 @@
 'mastra': patch
 ---
 
-Require explicit permissions when creating API tokens. Use `mastra auth tokens create ci --permissions agents:read` and select the grants needed by your workload. The legacy `--permission` spelling remains supported with the same nonempty validation. Add `--projects project_1,project_2` to request access to selected projects. The platform applies the token's scope. Preserve actionable platform errors when token creation is rejected.
+Add optional `--permissions` (comma-separated and repeatable) and `--projects` flags to API token creation. The existing `--permission` alias remains supported. Name-only creation sends no permissions or project restrictions, and the CLI does not add permission defaults. The platform validates and applies the requested scope; restricted project access requires explicit permissions. Keep the existing revoke-on-missing-permissions protection for explicitly requested grants.
 
-Update existing token creation scripts to include the permissions the workload needs. For a deployment token:
+For a deployment token scoped to a project:
 
 ```bash
-# Before
-mastra auth tokens create ci-deploy
-
-# After
-mastra auth tokens create ci-deploy --permissions org:read,deploys:write
+mastra auth tokens create ci-deploy --permissions org:read,deploys:write --projects project_1
 ```

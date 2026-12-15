@@ -11,6 +11,7 @@ let lastBody: Record<string, unknown> | undefined;
 let respond: (body: Record<string, unknown>) => Record<string, unknown>;
 let requests: string[];
 let createStatus: number;
+let revokeStatus: number;
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -31,7 +32,7 @@ beforeAll(async () => {
     req.on('end', () => {
       requests.push(`${req.method} ${req.url}`);
       if (req.method === 'DELETE') {
-        res.writeHead(204);
+        res.writeHead(revokeStatus);
         res.end();
         return;
       }
@@ -58,6 +59,7 @@ beforeEach(() => {
   lastBody = undefined;
   requests = [];
   createStatus = 201;
+  revokeStatus = 204;
   vi.stubEnv('MASTRA_API_TOKEN', 'tok');
   vi.stubEnv('MASTRA_ORG_ID', 'org_1');
   vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -78,25 +80,39 @@ describe('createToken', () => {
     expect(result).toEqual({ id: 'api_key_1', secret: 'sk_test_secret', permissions: ['databases:write'] });
   });
 
-  it.each([{ permissions: undefined }, { permissions: [] }, { permissions: [''] }, { permissions: [' ', ','] }])(
-    'rejects missing or empty permissions ($permissions) without minting a key',
+  it.each([{ permissions: undefined }, { permissions: [] }])(
+    'preserves name-only creation with no requested permissions ($permissions)',
     async ({ permissions }) => {
       const { createToken } = await import('./tokens.js');
-
-      await expect(createToken('tok', 'org_1', 'ci', permissions)).rejects.toThrow(/--permissions/);
-      expect(lastBody).toBeUndefined();
+      respond = body => ({ token: { id: 'api_key_1', name: body.name }, secret: 'sk_test_secret' });
+      const result = await createToken('tok', 'org_1', 'ci', permissions);
+      expect(lastBody).toEqual({ name: 'ci' });
+      expect(result).toEqual({ id: 'api_key_1', secret: 'sk_test_secret', permissions: [] });
+      expect(requests).toEqual(['POST /v1/auth/tokens']);
     },
   );
 
   it.each([{ permissions: undefined }, { permissions: [] }, { permissions: ['agents:read'] }])(
-    'returns the server-issued secret without cleanup when response permissions are $permissions',
+    'revokes and withholds the secret when explicit grants are missing ($permissions)',
     async ({ permissions }) => {
       respond = body => ({ token: { id: 'api_key_1', name: body.name, permissions }, secret: 'sk_test_secret' });
-      await runCreate(['--permissions', 'agents:read,memory:write']);
-      expect(console.info).toHaveBeenCalledWith('  Secret:  sk_test_secret');
-      expect(requests).toEqual(['POST /v1/auth/tokens']);
+      await expect(runCreate(['--permissions', 'agents:read,memory:write'])).rejects.toThrow(
+        /created without .*It has been revoked/,
+      );
+      expect(console.info).not.toHaveBeenCalled();
+      expect(requests).toEqual(['POST /v1/auth/tokens', 'DELETE /v1/auth/tokens/api_key_1']);
     },
   );
+
+  it('reports a manual revoke command if cleanup of a key missing requested grants fails', async () => {
+    revokeStatus = 500;
+    respond = body => ({ token: { id: 'api_key_1', name: body.name }, secret: 'sk_test_secret' });
+    await expect(runCreate(['--permission', 'agents:read'])).rejects.toThrow(
+      /Revoking it also failed .*mastra auth tokens revoke api_key_1/,
+    );
+    expect(console.info).not.toHaveBeenCalled();
+    expect(requests).toEqual(['POST /v1/auth/tokens', 'DELETE /v1/auth/tokens/api_key_1']);
+  });
 
   it('sends each permission once when the same one is passed twice', async () => {
     const { createToken } = await import('./tokens.js');
@@ -132,9 +148,22 @@ it('still revokes a token when explicitly requested', async () => {
 });
 
 describe('auth tokens create command', () => {
-  it('requires --permissions before sending a mint request', async () => {
-    await expect(runCreate([])).rejects.toThrow(/--permissions/);
-    expect(lastBody).toBeUndefined();
+  it('creates a token by name without adding permission defaults', async () => {
+    await runCreate([]);
+    expect(lastBody).toEqual({ name: 'ci' });
+    expect(console.info).toHaveBeenCalledWith('  Secret:  sk_test_secret');
+    expect(requests).toEqual(['POST /v1/auth/tokens']);
+  });
+
+  it('surfaces server validation for a project allowlist without inventing permissions', async () => {
+    createStatus = 400;
+    respond = () => ({ detail: 'Restricted projects require explicit permissions.' });
+    await expect(runCreate(['--projects', 'project_1'])).rejects.toThrow(
+      /Restricted projects require explicit permissions/,
+    );
+    expect(lastBody).toEqual({ name: 'ci', projects: ['project_1'] });
+    expect(console.info).not.toHaveBeenCalled();
+    expect(requests).toEqual(['POST /v1/auth/tokens']);
   });
 
   it.each(['', ' ', ','])('rejects empty --permissions %j', async value => {

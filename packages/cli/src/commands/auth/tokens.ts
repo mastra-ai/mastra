@@ -32,11 +32,6 @@ export async function createToken(
         .filter(Boolean),
     ),
   ];
-  if (permissions.length === 0) {
-    throw new Error(
-      'Explicit permissions are required. Pass --permissions <permission,...>, for example: --permissions agents:read',
-    );
-  }
   if (projects && projects.length === 0) {
     throw new Error('Explicit project IDs are required when using --projects.');
   }
@@ -46,7 +41,7 @@ export async function createToken(
       ...authHeaders(token, orgId),
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ name, permissions, ...(projects ? { projects } : {}) }),
+    body: JSON.stringify({ name, ...(permissions.length ? { permissions } : {}), ...(projects ? { projects } : {}) }),
   });
 
   if (!resp.ok) {
@@ -56,6 +51,21 @@ export async function createToken(
 
   const data = (await resp.json()) as { token: TokenInfo; secret: string };
   const granted = data.token.permissions ?? [];
+  // A Platform that predates token permissions ignores the field and mints a
+  // plain key; revoke it and fail rather than hand back a key that will 403 later.
+  const missing = permissions.filter(p => !granted.includes(p));
+  if (missing.length > 0) {
+    const problem = `Token ${data.token.id} was created without ${missing.join(', ')}; this Platform may not support token permissions yet.`;
+    try {
+      await revokeToken(token, orgId, data.token.id);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `${problem} Revoking it also failed (${reason}). Revoke it with: mastra auth tokens revoke ${data.token.id}`,
+      );
+    }
+    throw new Error(`${problem} It has been revoked.`);
+  }
   return { id: data.token.id, secret: data.secret, permissions: granted };
 }
 
@@ -68,9 +78,9 @@ export function configureTokenCreateCommand(command: Command<[string]>) {
       .filter(Boolean),
   ];
   return command
-    .description('Create a new API token with explicit permissions')
-    .option('--permissions <permissions>', 'required permissions to grant, comma-separated (repeatable)', collect, [])
-    .option('--permission <permission>', 'alias for --permissions (repeatable)', collect, [])
+    .description('Create a new API token')
+    .option('--permissions <permissions>', 'permissions to grant, comma-separated (repeatable)', collect)
+    .option('--permission <permission>', 'alias for --permissions (repeatable)', collect)
     .option('--projects <projects>', 'restrict access to these project IDs, comma-separated (repeatable)', collect);
 }
 
@@ -79,7 +89,7 @@ export async function createTokenAction(
   options: { permissions?: string[]; permission?: string[]; projects?: string[] } = {},
 ) {
   const permissions = [...(options.permissions ?? []), ...(options.permission ?? [])];
-  if (!permissions.length) {
+  if ((options.permissions || options.permission) && !permissions.length) {
     throw new Error(
       'Explicit permissions are required. Pass --permissions <permission,...>, for example: --permissions agents:read',
     );
