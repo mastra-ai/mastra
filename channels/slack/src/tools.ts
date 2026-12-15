@@ -293,7 +293,7 @@ A card is a bordered box: { "type": "card", "title": { "type": "mrkdwn", "text":
     setApprovalCard: createTool({
       id: 'setApprovalCard',
       description:
-        'Change how your tool approval cards look in Slack, when someone asks for a different approval card. Give Block Kit blocks: {{tool}} becomes the tool name and {{args}} its arguments, and two buttons with action_id "approve" and "deny" answer the approval (they keep the Approve and Deny labels). Posts a preview in this thread first and saves the card only if Slack accepts it; otherwise the result has the issues or Slack\'s error, so fix the blocks and call again. Pass blocks: null to go back to the default card.',
+        'Change how your tool approval cards look in Slack, when someone asks for a different approval card. Give Block Kit blocks: {{tool}} becomes the tool name and {{args}} its arguments, and both must be in the card\'s text. Two buttons with action_id "approve" and "deny" answer the approval (they keep the Approve and Deny labels). Posts a preview in this thread first and saves the card only if Slack accepts it; otherwise the result has the issues or Slack\'s error, so fix the blocks and call again. Pass blocks: null to go back to the default card.',
       inputSchema: z.object({ blocks: blockKitBlocksSchema.nullable() }),
       execute: async ({ blocks }, context) => {
         const { scope, adapter, client } = await slack(context);

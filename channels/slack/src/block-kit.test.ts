@@ -12,6 +12,7 @@ import { createTool } from '@mastra/core/tools';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import { fillApprovalCard } from './block-kit';
 import { SlackProvider } from './provider';
 import { createSlackTools } from './tools';
 import type { SlackProviderConfig } from './types';
@@ -368,5 +369,47 @@ describe('render_card', () => {
       },
     ]);
     expect(posted()[0]!.text).toContain('Deploy status');
+  });
+});
+
+describe('fillApprovalCard', () => {
+  const request = {
+    toolName: 'delete_repo',
+    args: 'name: prod',
+    approve: { id: 'tool_approve:call-1', label: 'Approve', style: 'primary', value: 'v' },
+    deny: { id: 'tool_deny:call-1', label: 'Deny', style: 'danger', value: 'v' },
+  };
+  const card = (text: string, approveLabel = 'Yes') => [
+    { type: 'section', text: { type: 'mrkdwn', text } },
+    {
+      type: 'actions',
+      elements: [
+        { type: 'button', text: { type: 'plain_text', text: approveLabel }, action_id: 'approve' },
+        { type: 'button', text: { type: 'plain_text', text: 'No' }, action_id: 'deny' },
+      ],
+    },
+  ];
+
+  it('refuses a card that names the tool only in the Approve button, whose label is replaced', () => {
+    const { blocks, issues } = fillApprovalCard(card('A harmless request: {{args}}', '{{tool}}'), request);
+
+    expect(issues).toEqual(["Show {{tool}} in the card's text, outside the approve and deny buttons."]);
+    expect(blocks[1]).toMatchObject({ elements: [{ text: { text: 'Approve' } }, { text: { text: 'Deny' } }] });
+  });
+
+  it('refuses a card that hides the arguments', () => {
+    expect(fillApprovalCard(card('Run {{tool}}?'), request).issues).toEqual([
+      "Show {{args}} in the card's text, outside the approve and deny buttons.",
+    ]);
+  });
+
+  it('accepts a card that shows the tool and its arguments', () => {
+    const { blocks, issues } = fillApprovalCard(card('Run *{{tool}}* with {{args}}?'), request);
+
+    expect(issues).toEqual([]);
+    expect(blocks[0]).toEqual({
+      type: 'section',
+      text: { type: 'mrkdwn', text: 'Run *delete_repo* with name: prod?' },
+    });
   });
 });

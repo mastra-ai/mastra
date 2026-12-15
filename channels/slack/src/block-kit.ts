@@ -50,6 +50,8 @@ export function approvalCardKey(adapter: SlackAdapter): string {
  * the tool and its arguments, and the buttons with action_id `approve` and
  * `deny` get the request's action ids and values. The buttons keep Mastra's
  * labels and styles, so a template can't make Deny look like Approve.
+ * `{{tool}}` and `{{args}}` must be in the card's text outside those buttons,
+ * so the approver always sees what they approve.
  */
 export function fillApprovalCard(blocks: SlackBlock[], request: ApprovalRequest) {
   // A value JSON-encoded without its quotes can go anywhere inside a JSON string.
@@ -59,14 +61,7 @@ export function fillApprovalCard(blocks: SlackBlock[], request: ApprovalRequest)
     .replaceAll('{{args}}', inJson(request.args));
   const found = new Set<string>();
   const filled: SlackBlock[] = JSON.parse(json, (_key, value) => {
-    const button =
-      value?.type !== 'button'
-        ? undefined
-        : value.action_id === 'approve'
-          ? request.approve
-          : value.action_id === 'deny'
-            ? request.deny
-            : undefined;
+    const button = answerButton(value, request);
     if (!button) return value;
     found.add(value.action_id);
     const { style: _style, ...rest } = value;
@@ -81,9 +76,29 @@ export function fillApprovalCard(blocks: SlackBlock[], request: ApprovalRequest)
   const issues = [
     ...(found.has('approve') ? [] : ['Add a button with action_id "approve".']),
     ...(found.has('deny') ? [] : ['Add a button with action_id "deny".']),
-    ...(JSON.stringify(blocks).includes('{{tool}}') ? [] : ['Show the tool name with {{tool}}.']),
+    ...(['{{tool}}', '{{args}}'] as const)
+      .filter(placeholder => !shownText(blocks, request).includes(placeholder))
+      .map(placeholder => `Show ${placeholder} in the card's text, outside the approve and deny buttons.`),
   ];
   return { blocks: filled, issues };
+}
+
+/** The approval's Approve or Deny button a template button stands for, if it is one. */
+function answerButton(value: { type?: unknown; action_id?: unknown } | null, request: ApprovalRequest) {
+  if (value?.type !== 'button') return undefined;
+  return value.action_id === 'approve' ? request.approve : value.action_id === 'deny' ? request.deny : undefined;
+}
+
+/** The `text` strings a template shows, leaving out the Approve and Deny buttons, whose text is replaced. */
+function shownText(blocks: SlackBlock[], request: ApprovalRequest): string {
+  const texts: string[] = [];
+  JSON.stringify(blocks, (key, value) => {
+    if (answerButton(value, request)) return undefined;
+    const text = key === 'text' ? z.string().safeParse(value) : undefined;
+    if (text?.success) texts.push(text.data);
+    return value;
+  });
+  return texts.join('\n');
 }
 
 type PostResult = { ok: true; messageId: string } | { ok: false; error: string; details?: string[] };
