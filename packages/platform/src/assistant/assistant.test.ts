@@ -121,6 +121,7 @@ async function startPlatform() {
   let agents = seedAgents();
   const patches: Array<{ agentId: string; body: Record<string, unknown> }> = [];
   const reads: string[] = [];
+  const sends: Array<{ route: 'send-message' | 'signals'; agentId: string; body: Record<string, unknown> }> = [];
   const app = new Hono();
 
   app.use('*', async (c, next) => {
@@ -159,6 +160,15 @@ async function startPlatform() {
     return c.json({ ok: true });
   });
 
+  for (const route of ['send-message', 'signals'] as const) {
+    app.post(`${PREFIX}/agents/:agentId/${route}`, async c => {
+      const agentId = c.req.param('agentId');
+      if (!agents[agentId as keyof typeof agents]) return c.json({ error: 'not found' }, 404);
+      sends.push({ route, agentId, body: (await c.req.json()) as Record<string, unknown> });
+      return c.json({ accepted: true, runId: `run-${sends.length}` });
+    });
+  }
+
   const server = await new Promise<ServerType>(resolve => {
     const started = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, () => resolve(started));
   });
@@ -167,10 +177,12 @@ async function startPlatform() {
     apiUrl: `http://127.0.0.1:${port}`,
     patches,
     reads,
+    sends,
     seed() {
       agents = seedAgents();
       patches.length = 0;
       reads.length = 0;
+      sends.length = 0;
     },
     close: () => server.close(),
   };
@@ -381,6 +393,96 @@ describe('workstation assistant', () => {
       'Hello',
     );
     expect(gateway.calls[0]!.toolNames).not.toContain('start_coding_task');
+    expect(gateway.calls[0]!.toolNames).not.toContain('delegate_task');
+    expect(gateway.calls[0]!.toolNames).not.toContain('signal_agent');
+  });
+
+  describe('with the person’s resource', () => {
+    const fleet = (answers: boolean[], asked: WorkstationAssistantAction[]) =>
+      project().getAssistant({
+        confirm: action => {
+          asked.push(action);
+          return Promise.resolve(answers.shift() ?? false);
+        },
+        gatewayUrl: gateway.url,
+        gatewayApiKey: GATEWAY_KEY,
+        resourceId: 'user-ada',
+      });
+    const call = (name: string, args: Record<string, unknown>, text: string) =>
+      gateway.setScript(messages =>
+        messages.some(message => message.role === 'tool') ? { text } : { toolCall: { name, arguments: args } },
+      );
+
+    it('delegates a task into a new thread under the resource, naming the agent before it asks', async () => {
+      const asked: WorkstationAssistantAction[] = [];
+      call('delegate_task', { agentId: 'agent_publisher', task: 'Cut the 1.4 release notes.' }, 'Sent.');
+      await run(fleet([true], asked), 'Have Publisher cut the release notes.');
+
+      expect(asked).toHaveLength(1);
+      expect(asked[0]!.summary).toContain('"Publisher" (agent_publisher)');
+      expect(asked[0]!.summary).toContain('a new thread');
+      expect(platform.sends).toHaveLength(1);
+      const sent = platform.sends[0]!;
+      expect(sent.route).toBe('send-message');
+      expect(sent.agentId).toBe('agent_publisher');
+      expect(sent.body.resourceId).toBe('user-ada');
+      expect(sent.body.threadId).toBe(asked[0]!.details.threadId);
+      expect(String(sent.body.threadId)).toMatch(/^delegation-/);
+      expect(sent.body.message).toEqual({ contents: 'Cut the 1.4 release notes.' });
+      // The model gets the thread id back so it can point the person at it.
+      const result = JSON.stringify(gateway.calls.find(sawToolResult)!.messages);
+      expect(result).toContain(String(sent.body.threadId));
+      expect(result).toContain('run-1');
+    });
+
+    it('continues a named thread and sends nothing when declined', async () => {
+      const asked: WorkstationAssistantAction[] = [];
+      call(
+        'delegate_task',
+        { agentId: 'agent_support', task: 'Follow up on invoice 88.', threadId: 'thread-7' },
+        'Left it.',
+      );
+      await run(fleet([false], asked), 'Tell Support to follow up.');
+
+      expect(asked[0]!.summary).toContain('thread thread-7');
+      expect(platform.sends).toHaveLength(0);
+      expect(JSON.stringify(gateway.calls.find(sawToolResult)!.messages)).toContain('declined');
+    });
+
+    it('fails on an unknown agent before asking anything', async () => {
+      const asked: WorkstationAssistantAction[] = [];
+      call('delegate_task', { agentId: 'agent_ghost', task: 'Anything.' }, 'No such agent.');
+      await run(fleet([true], asked), 'Delegate to ghost.');
+
+      expect(asked).toHaveLength(0);
+      expect(platform.sends).toHaveLength(0);
+    });
+
+    it('signals a thread, keeping the note for the next turn unless told to wake the agent', async () => {
+      const asked: WorkstationAssistantAction[] = [];
+      call('signal_agent', { agentId: 'agent_support', threadId: 'thread-7', text: 'The customer paid.' }, 'Noted.');
+      await run(fleet([true, true], asked), 'Let Support know the customer paid.');
+      call(
+        'signal_agent',
+        { agentId: 'agent_support', threadId: 'thread-7', text: 'Close it out now.', wake: true },
+        'Woken.',
+      );
+      await run(fleet([true], asked), 'Wake Support to close it.');
+
+      expect(asked.map(action => action.summary)).toEqual([
+        'Signal agent "Support" (agent_support) in thread thread-7; an idle thread keeps it for the next turn',
+        'Signal agent "Support" (agent_support) in thread thread-7; an idle thread starts a turn',
+      ]);
+      expect(platform.sends.map(send => [send.route, send.body.ifIdle])).toEqual([
+        ['signals', { behavior: 'persist' }],
+        ['signals', { behavior: 'wake' }],
+      ]);
+      expect(platform.sends[0]!.body).toMatchObject({
+        resourceId: 'user-ada',
+        threadId: 'thread-7',
+        signal: { type: 'user-message', contents: 'The customer paid.' },
+      });
+    });
   });
 
   it('needs a Gateway API key and says how to get one', () => {

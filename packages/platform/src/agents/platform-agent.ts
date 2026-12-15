@@ -362,10 +362,15 @@ export class PlatformAgent extends Agent<string> {
     return this.#client.listMemoryThreads({ ...params, agentId: this.id });
   }
 
-  /** Messages in one of the end user's threads with this agent. */
+  /** Messages in one of the end user's threads with this agent; `orderBy` DESC reads the newest first. */
   listMessages(
     threadId: string,
-    params: { resourceId: string; page?: number; perPage?: number },
+    params: {
+      resourceId: string;
+      page?: number;
+      perPage?: number;
+      orderBy?: { field: 'createdAt'; direction: 'ASC' | 'DESC' };
+    },
   ): Promise<Omit<ListMemoryThreadMessagesResponse, 'messages'> & { messages: MastraDBMessage[] }> {
     return this.#client.listThreadMessages(threadId, { ...params, agentId: this.id });
   }
