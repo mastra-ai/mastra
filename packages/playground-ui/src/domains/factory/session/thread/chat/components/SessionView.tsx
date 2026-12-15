@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
-import { useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 
 import { useWiderThan } from '../../workspace-viewer/hooks/useWiderThan';
 import { RAIL_MIN_REM } from '../../workspace-viewer/layout';
 import { useOnWorkspaceFilesChanged } from '../../workspace-viewer/useOnWorkspaceFilesChanged';
 import { useOnWorkspaceRunCompleted } from '../../workspace-viewer/useOnWorkspaceRunCompleted';
+import { useChatCommands } from '../context/ChatCommandsContext';
 import { DraftSessionStartContext } from '../context/DraftSessionStartContext';
 import type { DraftSessionStart } from '../context/DraftSessionStartContext';
 import { useSessionHost } from '../context/SessionHostContext';
@@ -35,11 +36,13 @@ export function SessionView({
   const { workspacePath } = useSessionHost();
   const { transcript } = useChatTranscript();
   const conversationStarted = transcript.entries.some(entry => entry.kind !== 'notice');
+  const showDraftStart = Boolean(draftStart) && !conversationStarted;
+  useComposerFocusHandoff(showDraftStart);
   return (
     <SessionEffects workspacePath={workspacePath}>
       <PageTitle />
       <DraftSessionStartContext.Provider value={start}>
-        {draftStart && !conversationStarted ? (
+        {showDraftStart ? (
           draftStart
         ) : (
           <SessionChatSurface
@@ -54,6 +57,20 @@ export function SessionView({
       </DraftSessionStartContext.Provider>
     </SessionEffects>
   );
+}
+
+/**
+ * The draft start's composer, or the starter someone clicked, leaves the page with the first message, which drops
+ * focus. Focus then moves to the thread's composer, so someone can keep typing.
+ */
+function useComposerFocusHandoff(showDraftStart: boolean) {
+  const { composerInputRef } = useChatCommands();
+  const shownDraftStart = useRef(showDraftStart);
+  useLayoutEffect(() => {
+    const handedOff = shownDraftStart.current && !showDraftStart;
+    shownDraftStart.current = showDraftStart;
+    if (handedOff && document.activeElement === document.body) composerInputRef.current?.focus();
+  }, [composerInputRef, showDraftStart]);
 }
 
 function ThreadRailSlot() {

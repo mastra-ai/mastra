@@ -238,6 +238,19 @@ describe('DraftStart on a new session', () => {
     expect(onStart.mock.calls[0]?.[0]).toMatch(/^Look at the open cards whose last run failed/);
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'What should we ship, Ada?' })).toBeNull());
     expect(screen.getByText(/^Look at the open cards whose last run failed/)).toBeTruthy();
+    // The clicked starter left with the draft: typing goes on in the thread's composer.
+    expect(document.activeElement).toBe(screen.getByRole('textbox'));
+  });
+
+  it('keeps the composer focused as its first message hands the page to the transcript', async () => {
+    serveFactory();
+    const { onStart } = renderPage();
+
+    await userEvent.type(await screen.findByRole('textbox'), 'Fix the login flow{Enter}');
+
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith('Fix the login flow'));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'What should we ship, Ada?' })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole('textbox'));
   });
 
   it('leaves out the band while the project has no cards', async () => {

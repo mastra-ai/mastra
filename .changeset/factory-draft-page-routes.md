@@ -14,3 +14,5 @@ const routes = [
 ```
 
 Deployed Factory serves both routes as before.
+
+`AuditDomain` now takes a project lookup with just `ensureReady` and `get`, like the route classes, so a host can serve the audit trail for one project only.
