@@ -40,7 +40,7 @@ overrides:
   '@fastify/forwarded@<=3.0.1': 3.0.2
   brace-expansion@>=1.0.0 <1.1.22: 1.1.22
   jose@>=4.14.0 <6.2.12: 6.2.12
-  hono@<4.13.23: 4.13.23
+  hono@<4.13.27: 4.13.27
   '@hono/node-server@<2.1.11': 2.1.11
   better-auth: ^1.7.7
   '@better-auth/drizzle-adapter@<1.7.7': 1.7.7
@@ -67,7 +67,7 @@ importers:
     devDependencies:
       '@hono/otel':
         specifier: ^1.1.0
-        version: 1.1.0(hono@4.13.23)
+        version: 1.1.0(hono@4.13.27)
       '@types/node':
         specifier: ^20.19.30
         version: 20.19.30
@@ -103,7 +103,7 @@ importers:
         version: 3.0.0(@opentelemetry/api@1.9.0)(@opentelemetry/core@2.12.1(@opentelemetry/api@1.9.0))(@opentelemetry/resources@2.12.1(@opentelemetry/api@1.9.0))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.0))
       '@hono/otel':
         specifier: ^1.1.0
-        version: 1.1.0(hono@4.13.23)
+        version: 1.1.0(hono@4.13.27)
       '@opentelemetry/api':
         specifier: ^1.9.0
         version: 1.9.0
@@ -167,13 +167,13 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: 2.1.11
-        version: 2.1.11(hono@4.13.23)
+        version: 2.1.11(hono@4.13.27)
       '@hono/otel':
         specifier: ^1.1.0
-        version: 1.1.0(hono@4.13.23)
+        version: 1.1.0(hono@4.13.27)
       '@hono/swagger-ui':
         specifier: ^0.5.2
-        version: 0.5.3(hono@4.13.23)
+        version: 0.5.3(hono@4.13.27)
       '@mastra/core':
         specifier: link:../../../../../packages/core
         version: link:../../../../../packages/core
@@ -202,8 +202,8 @@ importers:
         specifier: ^17.2.3
         version: 17.2.3
       hono:
-        specifier: 4.13.23
-        version: 4.13.23
+        specifier: 4.13.27
+        version: 4.13.27
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -228,10 +228,10 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: 2.1.11
-        version: 2.1.11(hono@4.13.23)
+        version: 2.1.11(hono@4.13.27)
       '@hono/otel':
         specifier: ^1.1.0
-        version: 1.1.0(hono@4.13.23)
+        version: 1.1.0(hono@4.13.27)
       '@mastra/hono-multi-instrumentation':
         specifier: workspace:*
         version: link:../instrumentation
@@ -242,8 +242,8 @@ importers:
         specifier: ^0.223.2
         version: 0.223.2(@opentelemetry/api@1.9.0)
       hono:
-        specifier: 4.13.23
-        version: 4.13.23
+        specifier: 4.13.27
+        version: 4.13.27
     devDependencies:
       '@types/node':
         specifier: ^20.19.30
@@ -262,10 +262,10 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: 2.1.11
-        version: 2.1.11(hono@4.13.23)
+        version: 2.1.11(hono@4.13.27)
       '@hono/otel':
         specifier: ^1.1.0
-        version: 1.1.0(hono@4.13.23)
+        version: 1.1.0(hono@4.13.27)
       '@mastra/hono-multi-instrumentation':
         specifier: workspace:*
         version: link:../instrumentation
@@ -276,8 +276,8 @@ importers:
         specifier: ^0.223.2
         version: 0.223.2(@opentelemetry/api@1.9.0)
       hono:
-        specifier: 4.13.23
-        version: 4.13.23
+        specifier: 4.13.27
+        version: 4.13.27
     devDependencies:
       '@types/node':
         specifier: ^20.19.30
@@ -507,17 +507,17 @@ packages:
     resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
     engines: {node: '>=20'}
     peerDependencies:
-      hono: 4.13.23
+      hono: 4.13.27
 
   '@hono/otel@1.1.0':
     resolution: {integrity: sha512-3lXExGP+odVTF3W1kTHgRGw4d4xdiYpeRs8dnTwfnHfw5uGEXgUzmkB4/ZQd3tDxYRt7eUhnWuBk5ChV97eqkA==}
     peerDependencies:
-      hono: 4.13.23
+      hono: 4.13.27
 
   '@hono/swagger-ui@0.5.3':
     resolution: {integrity: sha512-Hn90DOOJ62ICJQplQvCDVpi9Jcn6EhtRaiffyJIS53wA5RmRLtMCDQGVc0bor8vQD7JIwpkweWjs+3cycp+IvA==}
     peerDependencies:
-      hono: 4.13.23
+      hono: 4.13.27
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
     resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
@@ -1154,8 +1154,8 @@ packages:
     resolution: {integrity: sha512-+CqsMbHPiSTdtSO14O51eMNlrp9N79gmeqmXeouJOhfucAedHw9noVe/n5uJk3tbKE6a+6ZCQg3RPhVhHByAIw==}
     engines: {node: '>=18'}
 
-  hono@4.13.23:
-    resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
+  hono@4.13.27:
+    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
     engines: {node: '>=16.9.0'}
 
   http-proxy-agent@5.0.0:
@@ -1800,19 +1800,19 @@ snapshots:
       protobufjs: 8.8.0
       yargs: 18.2.0
 
-  '@hono/node-server@2.1.11(hono@4.13.23)':
+  '@hono/node-server@2.1.11(hono@4.13.27)':
     dependencies:
-      hono: 4.13.23
+      hono: 4.13.27
 
-  '@hono/otel@1.1.0(hono@4.13.23)':
+  '@hono/otel@1.1.0(hono@4.13.27)':
     dependencies:
       '@opentelemetry/api': 1.9.0
       '@opentelemetry/semantic-conventions': 1.38.0
-      hono: 4.13.23
+      hono: 4.13.27
 
-  '@hono/swagger-ui@0.5.3(hono@4.13.23)':
+  '@hono/swagger-ui@0.5.3(hono@4.13.27)':
     dependencies:
-      hono: 4.13.23
+      hono: 4.13.27
 
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
 
@@ -2509,7 +2509,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  hono@4.13.23: {}
+  hono@4.13.27: {}
 
   http-proxy-agent@5.0.0:
     dependencies:

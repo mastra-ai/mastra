@@ -369,7 +369,8 @@ overrides:
   'cross-spawn@>=7.0.0 <7.1.0': 7.1.2
   # Vanta 2026-11-13: hono <4.13.16 advisories; 4.13.18 is the latest 4.x
   # Vanta 2026-12-07: raised to 4.13.23 (Aikido hono 4.13.18 advisories).
-  hono@<4.13.23: 4.13.23
+  # 2026-12-15: raised to 4.13.27 (router middleware-bypass fixes).
+  hono@<4.13.27: 4.13.27
   # @mastra/server imports @mastra/mcp-apps-components only when an app installs it (an optional peer).
   # Keep the published one out of the workspace: the server's tests mock it, and @mastra/hono's resolve
   # the workspace build (see its vitest config).
