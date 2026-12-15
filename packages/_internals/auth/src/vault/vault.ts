@@ -43,34 +43,6 @@ function isBodyTooLarge(error: unknown): boolean {
   return error instanceof Error && (error.message === 'body_too_large' || isBodyTooLarge(error.cause));
 }
 
-function capStream(stream: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
-  const reader = stream.getReader();
-  let total = 0;
-  return new ReadableStream({
-    async pull(controller) {
-      try {
-        const { done, value } = await reader.read();
-        if (done) {
-          controller.close();
-          return;
-        }
-        total += value.byteLength;
-        if (total > maxBytes) {
-          void reader.cancel().catch(() => {});
-          controller.error(new Error('body_too_large'));
-          return;
-        }
-        controller.enqueue(value);
-      } catch (error) {
-        controller.error(error);
-      }
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
-  });
-}
-
 /** Read at most `maxBytes`. Throws before allocating when `Content-Length` already exceeds the cap. */
 async function readCappedBody(request: Request, maxBytes: number): Promise<ArrayBuffer> {
   if (contentLengthExceeds(request.headers.get('content-length'), maxBytes)) {
@@ -85,7 +57,10 @@ async function readCappedBody(request: Request, maxBytes: number): Promise<Array
       if (done) break;
       if (!value?.byteLength) continue;
       total += value.byteLength;
-      if (total > maxBytes) throw new Error('body_too_large');
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => {});
+        throw new Error('body_too_large');
+      }
       chunks.push(value);
     }
   } finally {
@@ -384,15 +359,11 @@ export class Vault extends MastraBase {
       return Response.json({ error: `vault: ${decision.rejection}` }, { status: decision.status });
     }
 
-    // Source grants buffer so a 401 can replay once. Static grants stream when Content-Length is
-    // already within the cap, and still abort if the stream exceeds it. An undeclared length is
-    // counted before forward so it cannot bypass the cap.
-    const declaredLength = request.headers.get('content-length');
-    const canStream = decision.grant.credential.type !== 'source' && declaredLength != null && declaredLength !== '';
-    let body: ArrayBuffer | ReadableStream<Uint8Array> | undefined;
+    // A caller-provided length cannot establish the size of a stream.
+    let body: ArrayBuffer | undefined;
     if (request.body) {
       try {
-        body = canStream ? capStream(request.body, maxBodyBytes) : await readCappedBody(request, maxBodyBytes);
+        body = await readCappedBody(request, maxBodyBytes);
       } catch (error) {
         if (isBodyTooLarge(error)) {
           await audit(413, { sessionId: decision.session.sessionId, grantId: decision.grant.id });
@@ -405,13 +376,14 @@ export class Vault extends MastraBase {
       const out = new Headers(request.headers);
       for (const h of STRIPPED_REQUEST_HEADERS) out.delete(h);
       for (const [k, v] of Object.entries(headers)) out.set(k, v);
-      const init: RequestInit & { duplex?: 'half' } = {
+      out.delete('content-length');
+      const init: RequestInit = {
+        signal: request.signal,
         method: request.method,
         headers: out,
         body,
         redirect: 'manual',
       };
-      if (body instanceof ReadableStream) init.duplex = 'half';
       return this.#fetch(url, init);
     };
 
@@ -447,7 +419,7 @@ export class Vault extends MastraBase {
     let upstream = await forward(decision);
     if (upstream.status === 401 && decision.grant.credential.type === 'source') {
       const retry = await this.check({ token, request: target, forceRefresh: true });
-      if (retry.ok) {
+      if (retry.ok && retry.grant.id === decision.grant.id && retry.session.sessionId === decision.session.sessionId) {
         await upstream.body?.cancel();
         decision = retry;
         upstream = await forward(retry);

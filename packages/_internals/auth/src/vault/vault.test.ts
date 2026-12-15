@@ -315,7 +315,7 @@ describe('Vault', () => {
   });
 
   it('uses a custom limit for a declared body above the default cap', async () => {
-    const { vault, upstream } = setup([], { maxBodyBytes: 8 });
+    const { vault, upstream } = setup([], { maxBodyBytes: 2_097_152 });
     await vault.addGrant({
       orgId: 'org1',
       owner: session.user,
@@ -328,7 +328,7 @@ describe('Vault', () => {
       token,
       request: new Request('https://api.x.com/user', {
         method: 'POST',
-        headers: { 'content-length': '9' },
+        headers: { 'content-length': '2097153' },
         body: new ReadableStream({
           pull(controller) {
             controller.close();
@@ -339,7 +339,11 @@ describe('Vault', () => {
     });
     const under = await vault.fetch({
       token,
-      request: new Request('https://api.x.com/user', { method: 'POST', body: 'hello' }),
+      request: new Request('https://api.x.com/user', {
+        method: 'POST',
+        headers: { 'content-length': '1048577' },
+        body: new Uint8Array(1_048_577),
+      }),
     });
 
     expect(over.status).toBe(413);
@@ -375,22 +379,7 @@ describe('Vault', () => {
   });
 
   it('returns 413 when a streamed body exceeds its declared length and the cap', async () => {
-    let reads = 0;
-    const vault = new Vault({
-      signer,
-      maxBodyBytes: 4,
-      fetch: async (_url, init) => {
-        if (init?.body instanceof ReadableStream) {
-          const reader = init.body.getReader();
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            reads += value?.byteLength ?? 0;
-          }
-        }
-        return new Response('ok');
-      },
-    });
+    const { vault, upstream } = setup([], { maxBodyBytes: 4 });
     await vault.addGrant({
       orgId: 'org1',
       owner: session.user,
@@ -414,7 +403,7 @@ describe('Vault', () => {
     const res = await vault.fetch({ token, request });
 
     expect(res.status).toBe(413);
-    expect(reads).toBeLessThanOrEqual(4);
+    expect(upstream).toHaveLength(0);
   });
 
   it('attaches a credential on the default port and denies another port before grant lookup', async () => {
