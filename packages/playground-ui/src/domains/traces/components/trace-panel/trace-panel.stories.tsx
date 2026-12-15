@@ -408,9 +408,15 @@ const workflowRoot: LightSpanRecord = {
   entityName: 'Daily report',
 };
 
-/** The rendered width of a trace column (`main` or `span`); the span column is always there, closed at 0. */
-const columnWidth = (canvasElement: HTMLElement, column: 'main' | 'span') =>
-  canvasElement.querySelector<HTMLElement>(`[data-trace-column="${column}"]`)?.getBoundingClientRect().width ?? 0;
+/**
+ * The rendered width of a trace column (`main` or `span`). The span column is always there, closed at 0: a
+ * column that is missing fails the check rather than passing for a closed one.
+ */
+const columnWidth = (canvasElement: HTMLElement, column: 'main' | 'span') => {
+  const element = canvasElement.querySelector<HTMLElement>(`[data-trace-column="${column}"]`);
+  if (!element) throw new Error(`the ${column} column is not rendered`);
+  return element.getBoundingClientRect().width;
+};
 
 /**
  * A kept span column in a drawer too narrow for it (a wide drawer at a 960px viewport): it stays closed
