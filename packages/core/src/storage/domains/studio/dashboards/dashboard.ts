@@ -91,7 +91,8 @@ export const ANNOTATION_AGGREGATE_DIMENSIONS = [
 ] as const;
 /**
  * `value.avg|min|max` read continuous answers and `value.trueRate` the share of boolean answers that
- * are true; each averages per trace first, so a trace annotated many times counts once.
+ * are true. `value.avg` and `value.trueRate` average per trace first, so a trace annotated many times
+ * counts once; `value.min` and `value.max` are the lowest and highest answer.
  */
 export const ANNOTATION_AGGREGATE_MEASURES = [
   'count',

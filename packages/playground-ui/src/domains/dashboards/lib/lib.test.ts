@@ -7,7 +7,10 @@ import {
   TRACE_AGGREGATE_MAX_ROWS,
 } from '@mastra/core/storage';
 import type { TraceAggregateInterval } from '@mastra/core/storage';
-import { dashboardQuerySchema } from '@mastra/core/storage/dashboards';
+import {
+  ANNOTATION_AGGREGATE_MAX_LIMIT as CORE_ANNOTATION_AGGREGATE_MAX_LIMIT,
+  dashboardQuerySchema,
+} from '@mastra/core/storage/dashboards';
 import { sendRequest } from '@mastra/react/hooks/dashboards';
 import { describe, expect, it } from 'vitest';
 import { kpisIssues } from '../kinds/kpis/options';
@@ -16,7 +19,7 @@ import { scoresIssues } from '../kinds/scores/options';
 import type { ResolvedView } from '../widget-kind';
 import { dashboardDefaults, inScope, targetScope, viewDrilldown } from './definition';
 import { intersectFilters } from './filters';
-import { buildPreviousRequest, buildRequest, pageQuery } from './requests';
+import { ANNOTATION_AGGREGATE_MAX_LIMIT, buildPreviousRequest, buildRequest, pageQuery } from './requests';
 import type { DashboardAnswer, DashboardPageContext, DashboardRequest, DashboardRequestOptions } from './requests';
 import {
   buildTableRows,
@@ -295,6 +298,10 @@ describe('an annotation aggregate', () => {
     expect(built(query, { interval: '1h' }).args).toMatchObject({ interval: '1h', limit: 1000 });
     expect(built({ ...query, interval: '1d' }, {}).args).toMatchObject({ interval: '1d', limit: 1000 });
     expect(built(query, {}).args).toMatchObject({ limit: 10 });
+  });
+
+  it("keeps the bucketed row cap equal to core's annotation limit", () => {
+    expect(ANNOTATION_AGGREGATE_MAX_LIMIT).toBe(CORE_ANNOTATION_AGGREGATE_MAX_LIMIT);
   });
 
   it('reads the previous window as a request of its own when compared', () => {

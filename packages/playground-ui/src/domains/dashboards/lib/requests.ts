@@ -1,12 +1,17 @@
 import type { AggregateSpansArgs, AggregateTracesArgs, DashboardQuery } from '@mastra/client-js';
 import type { TraceAggregateInterval } from '@mastra/core/storage';
-import { ANNOTATION_AGGREGATE_MAX_LIMIT } from '@mastra/core/storage/dashboards';
 import {
   countTraceAggregateBuckets,
   TRACE_AGGREGATE_DEFAULT_LIMIT,
   TRACE_AGGREGATE_MAX_ROWS,
 } from '@mastra/core/storage/trace-aggregate-limits';
 import type { DashboardRequest } from '@mastra/react/hooks/dashboards';
+
+/**
+ * The most rows `/observability/annotations/aggregate` returns. A copy of core's
+ * `ANNOTATION_AGGREGATE_MAX_LIMIT` (a test keeps them equal): older cores in the peer range don't export it.
+ */
+export const ANNOTATION_AGGREGATE_MAX_LIMIT = 1000;
 import { AGGREGATE_PRIORITY } from '@mastra/react/hooks/metrics';
 import type { AggregatePriority, MetricsQueryFilters } from '@mastra/react/hooks/metrics';
 import { bucketPlan } from '../../metrics/lib/metrics-buckets';

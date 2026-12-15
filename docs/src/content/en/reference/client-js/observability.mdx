@@ -147,12 +147,12 @@ Each row has `dimensions`, `measures`, and a `bucket` when `interval` is set. Th
 | - | - |
 | `count` | Number of annotations |
 | `countDistinct.traceId` | Number of distinct traces annotated |
-| `value.avg` | Average of continuous answers |
+| `value.avg` | Average of continuous answers, averaged per trace first so a trace annotated many times counts once |
 | `value.min` | Lowest continuous answer |
 | `value.max` | Highest continuous answer |
-| `value.trueRate` | Share of boolean answers that are `true` |
+| `value.trueRate` | Share of boolean answers that are `true`, averaged per trace first like `value.avg` |
 
-Value measures average per trace first, so a trace annotated many times counts once. Unlike `aggregateTraces()`, `limit` counts rows rather than groups, and `truncated` is `true` when it cut rows off. Built-in storage doesn't serve annotation aggregates, so check `capabilities.annotationAggregate` before calling.
+Unlike `aggregateTraces()`, `limit` counts rows rather than groups, and `truncated` is `true` when it cut rows off. Servers that predate the flag omit it, so a missing `truncated` doesn't mean the rows are complete. Built-in storage doesn't serve annotation aggregates, so check `capabilities.annotationAggregate` before calling.
 
 :::note
 
