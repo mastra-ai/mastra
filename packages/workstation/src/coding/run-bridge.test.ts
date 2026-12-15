@@ -238,16 +238,18 @@ describe('startCodingRun', () => {
 
   it('never yields the credentials it was given, however the agent prints them', async () => {
     const key = 'msk_live_9f8e7d6c5b4a39281706f5e4d3c2b1a0';
-    const run = await start('leak', { credentials: { MASTRA_GATEWAY_API_KEY: key } });
+    const gitToken = 'ghs_0123456789abcdefghijklmnopqrstuvwxyz';
+    const run = await start('leak', { credentials: { MASTRA_GATEWAY_API_KEY: key, GIT_TOKEN: gitToken } });
     const events = await collect(run);
 
     const serialized = JSON.stringify(events);
     expect(serialized).not.toContain(key);
+    expect(serialized).not.toContain(gitToken);
     expect(text(events)).toBe('key=[redacted]');
     expect(events).toContainEqual({
       type: 'tool_output',
       toolCallId: 'c',
-      output: 'MASTRA_GATEWAY_API_KEY=[redacted]\n',
+      output: 'MASTRA_GATEWAY_API_KEY=[redacted]\nGIT_TOKEN=[redacted]\n',
     });
     // The credential reached the runner: it was scrubbed, not missing.
     expect(events.at(-2)).toEqual({ type: 'result', status: 'completed', text: 'done [redacted]' });

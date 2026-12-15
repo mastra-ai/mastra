@@ -12,8 +12,28 @@ const { values } = parseArgs({
     output: { type: 'string' },
     'permission-mode': { type: 'string' },
     'approvals-file': { type: 'string' },
+    model: { type: 'string' },
+    help: { type: 'boolean' },
+    version: { type: 'boolean' },
   },
 });
+if (values.version) {
+  process.stdout.write('0.53.0\n');
+  process.exit(0);
+}
+if (values.help) {
+  // mastracode@0.52.1 predates --approvals-file; FIXTURE_NO_APPROVALS_FILE plays that release.
+  process.stdout.write(
+    `Usage: mastracode --prompt <text> [options]\n  --permission-mode <auto|deny>\n${
+      process.env.FIXTURE_NO_APPROVALS_FILE ? '' : '  --approvals-file <path>\n'
+    }  --output <human|json|jsonl>\n  --model <id>\n`,
+  );
+  process.exit(0);
+}
+if (process.env.FIXTURE_NO_APPROVALS_FILE && values['approvals-file']) {
+  process.stderr.write('Unknown flag: --approvals-file\n');
+  process.exit(2);
+}
 if (values.output !== 'jsonl') {
   process.stderr.write('fixture runner only speaks --output jsonl\n');
   process.exit(2);
@@ -42,6 +62,12 @@ emit({ type: 'agent_start' });
 switch (process.env.FIXTURE_SCENARIO) {
   case 'happy': {
     emit({ type: 'message_update', id: 'm1', event: { type: 'text-delta', delta: `Working on: ${values.prompt}` } });
+    if (values.model)
+      emit({
+        type: 'message_update',
+        id: 'm0',
+        event: { type: 'text-delta', delta: ` [${values.model} in ${process.cwd()}]` },
+      });
     emit({ type: 'tool_start', toolCallId: 'call-1', toolName: 'execute_command', args: { command: 'pnpm test' } });
     emit({ type: 'shell_output', toolCallId: 'call-1', output: '1 passed\n', stream: 'stdout' });
     emit({ type: 'tool_end', toolCallId: 'call-1', result: '1 passed', isError: false });
@@ -81,7 +107,7 @@ switch (process.env.FIXTURE_SCENARIO) {
     emit({
       type: 'shell_output',
       toolCallId: 'c',
-      output: `MASTRA_GATEWAY_API_KEY=${process.env.MASTRA_GATEWAY_API_KEY}\n`,
+      output: `MASTRA_GATEWAY_API_KEY=${process.env.MASTRA_GATEWAY_API_KEY}\nGIT_TOKEN=${process.env.GIT_TOKEN}\n`,
       stream: 'stdout',
     });
     emit({ type: 'tool_end', toolCallId: 'c', result: { env: process.env.MASTRA_GATEWAY_API_KEY }, isError: false });
