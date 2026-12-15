@@ -15,4 +15,4 @@ export const mastra = new Mastra({
 });
 ```
 
-Studio's observability requests are answered from the project with its access token, scoped to the app's environment. The middleware only runs under `mastra dev`, because server middleware runs before server authentication.
+Studio's observability requests are answered from the project with its access token, scoped to the app's environment. Scores, feedback, and annotations written in local Studio change the project's data; deleting traces isn't supported. Only requests to a loopback host from the same origin are answered. The middleware only runs under `mastra dev`, because server middleware runs before server authentication.

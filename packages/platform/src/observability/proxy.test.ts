@@ -235,6 +235,82 @@ describe('getObservabilityMiddleware under mastra dev', () => {
   });
 });
 
+describe("getObservabilityMiddleware only answers this machine's Studio", () => {
+  it.each(['GET', 'DELETE'])('refuses a %s from another web page', async method => {
+    const app = await startApp();
+
+    const response = await app.request('/api/observability/scores', {
+      method,
+      headers: { origin: 'https://evil.example' },
+    });
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Cross-origin observability requests are not allowed' });
+    expect(upstream.received).toHaveLength(0);
+  });
+
+  it('refuses a page on another localhost port', async () => {
+    const app = await startApp();
+
+    const response = await app.request('/api/observability/traces', { headers: { origin: 'http://localhost:3000' } });
+
+    expect(response.status).toBe(403);
+    expect(upstream.received).toHaveLength(0);
+  });
+
+  it('refuses a host name that only resolves to this machine', async () => {
+    const app = await startApp();
+
+    const response = await app.request('http://evil.example:4111/api/observability/traces');
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: 'The Platform observability proxy is only available on loopback hosts',
+    });
+    expect(upstream.received).toHaveLength(0);
+  });
+
+  it('answers Studio on the same origin', async () => {
+    const app = await startApp();
+
+    const response = await app.request('http://127.0.0.1:4111/api/observability/traces', {
+      headers: { origin: 'http://127.0.0.1:4111' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstream.received).toHaveLength(1);
+  });
+});
+
+describe('getObservabilityMiddleware with missing configuration', () => {
+  it('keeps the rest of the app working without a project ID and names it on observability routes', async () => {
+    vi.stubEnv('MASTRA_PROJECT_ID', '');
+    const app = await startApp({ project: new MastraProject({ accessToken: ACCESS_TOKEN }) });
+
+    const agents = await app.request('/api/agents');
+    const traces = await app.request('/api/observability/traces');
+
+    expect(agents.status).toBe(200);
+    expect(traces.status).toBe(503);
+    expect(((await traces.json()) as { error: string }).error).toContain('projectId is required');
+    expect(upstream.received).toHaveLength(0);
+  });
+
+  it('keeps the rest of the app working when the endpoint is not a URL', async () => {
+    vi.stubEnv('MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT', 'eu.observability.example.com');
+    const app = await startApp();
+
+    const agents = await app.request('/api/agents');
+    const traces = await app.request('/api/observability/traces');
+
+    expect(agents.status).toBe(200);
+    expect(traces.status).toBe(503);
+    expect(((await traces.json()) as { error: string }).error).toContain(
+      'MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT must be a valid URL',
+    );
+  });
+});
+
 describe('getObservabilityMiddleware outside mastra dev', () => {
   it("leaves observability to the app's own storage and warns once", async () => {
     vi.stubEnv('MASTRA_DEV', '');

@@ -17,7 +17,12 @@ import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
 import { PlatformMemory } from './memory/platform-memory';
 import type { PlatformMemoryOptions } from './memory/platform-memory';
-import { forwardObservabilityRequest, observabilityUrl } from './observability/proxy';
+import {
+  forwardObservabilityRequest,
+  observabilityPath,
+  observabilityUrl,
+  refuseNonLocalRequest,
+} from './observability/proxy';
 import {
   MastraPlatformError,
   PlatformApi,
@@ -420,7 +425,9 @@ export class MastraProject {
    *
    * Requests go to `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, or `https://observability.mastra.ai`, with
    * this project's access token, and default to the app's environment (`Mastra({ environment })`,
-   * `'development'` under `mastra dev`). Trace deletes are refused.
+   * `'development'` under `mastra dev`). Scores, feedback, annotations and review items written in
+   * local Studio change the project's data; only trace deletes are refused. It only answers requests to
+   * a loopback host from the same origin, so other web pages can't use the project's token.
    *
    * It only runs under `mastra dev`: server middleware runs before `server.auth`, so in any other
    * server it would hand this project's token to every caller. Elsewhere it logs a warning once and
@@ -454,16 +461,29 @@ export class MastraProject {
           }
           return next();
         }
-        const response = await forwardObservabilityRequest(c.req.raw, {
-          url: observabilityUrl(),
+        const path = observabilityPath(c.req.raw, mastra?.getServer()?.apiPrefix ?? '/api');
+        if (path === undefined) return next();
+        const refused = refuseNonLocalRequest(c.req.raw);
+        if (refused) return refused;
+
+        if (!this.#projectId) {
+          return c.json({ error: 'MastraProject: projectId is required. Pass it or set MASTRA_PROJECT_ID' }, 503);
+        }
+        const url = observabilityUrl();
+        if (!url) {
+          return c.json(
+            { error: 'MASTRA_CLOUD_TRACES_ENDPOINT or MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT must be a valid URL' },
+            503,
+          );
+        }
+        return forwardObservabilityRequest(c.req.raw, path, {
+          url,
           accessToken: this.#accessToken,
-          projectId: this.projectId,
+          projectId: this.#projectId,
           organizationId: this.#organizationId,
           environment: mastra?.getEnvironment(),
-          apiPrefix: mastra?.getServer()?.apiPrefix ?? '/api',
           fetch: this.#options.fetch,
         });
-        return response ?? next();
       },
     };
   }

@@ -128,7 +128,11 @@ export const mastra = new Mastra({
 
 `MastraProject` reads `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID` like the exporter. The middleware sends requests to `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, or the US endpoint when it's unset, so set that variable for a project in another region.
 
-Studio shows data from the app's environment by default: `development` under `mastra dev`, or the `environment` you set on `Mastra`. Studio shows a trace once the exporter sends its batch, up to five seconds after the run. Deleting traces isn't supported.
+Studio shows data from the app's environment by default: `development` under `mastra dev`, or the `environment` you set on `Mastra`. Studio shows a trace once the exporter sends its batch, up to five seconds after the run.
+
+Scores, feedback, annotations, and review items you create, change, or delete in local Studio change the project's hosted data. Only deleting traces isn't supported.
+
+The middleware only answers requests to `localhost`, `127.0.0.1`, or `[::1]` that come from the same origin, so other web pages can't use your project's token. Open Studio at one of those addresses.
 
 :::warning
 

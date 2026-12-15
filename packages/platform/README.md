@@ -240,7 +240,7 @@ export const mastra = new Mastra({
 });
 ```
 
-Requests go to `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` (default `https://observability.mastra.ai`) with the project's token and default to the app's environment. Trace deletes are refused. The middleware only runs under `mastra dev`: server middleware runs before server auth, so elsewhere it logs a warning and leaves requests to the app's own storage.
+Requests go to `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` (default `https://observability.mastra.ai`) with the project's token and default to the app's environment. Scores, feedback, annotations and review items you create, change or delete in local Studio change the project's data; only trace deletes are refused. Only requests to a loopback host (`localhost`, `127.0.0.1`, `[::1]`) from the same origin are answered, so other web pages can't use the project's token. The middleware only runs under `mastra dev`: server middleware runs before server auth, so elsewhere it logs a warning and leaves requests to the app's own storage.
 
 ### Hosted browser
 
