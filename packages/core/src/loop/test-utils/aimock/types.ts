@@ -159,6 +159,8 @@ export interface RunLoopScenarioOptions {
    * Applied to the Agent constructor via `defaultOptions` config.
    */
   defaultOptions?: AgentConfig['defaultOptions'];
+  /** Schema the agent validates each call's request context against. */
+  requestContextSchema?: AgentConfig['requestContextSchema'];
   /** Per-call tool hooks forwarded to agent.stream(). */
   hooks?: ToolHooks;
   /** Tools available to the loop. Tool ids must match the scripted tool-call names. */

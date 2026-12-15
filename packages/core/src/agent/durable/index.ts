@@ -103,6 +103,7 @@ export {
 export { prepareForDurableExecution, type PreparationOptions, type PreparationResult } from './preparation';
 export { persistDurableRunInput } from './persist-run-input';
 export { validateModelTimeoutSettings } from '../../llm/model/model-settings';
+export { validateAgentRequestContext } from '../request-context-validation';
 
 // Run registry for non-serializable state
 export {

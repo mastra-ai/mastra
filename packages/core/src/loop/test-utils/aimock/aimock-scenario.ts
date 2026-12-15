@@ -127,6 +127,7 @@ export async function createSharedAgent(
     | 'model'
     | 'errorProcessors'
     | 'defaultOptions'
+    | 'requestContextSchema'
     | 'pubsub'
     | 'cache'
     | 'streamReplay'
@@ -185,6 +186,7 @@ async function buildScenarioAgent({
   model,
   errorProcessors,
   defaultOptions,
+  requestContextSchema,
   pubsub,
   cache,
   streamReplay,
@@ -222,6 +224,7 @@ async function buildScenarioAgent({
   | 'model'
   | 'errorProcessors'
   | 'defaultOptions'
+  | 'requestContextSchema'
   | 'pubsub'
   | 'cache'
   | 'streamReplay'
@@ -286,6 +289,7 @@ async function buildScenarioAgent({
         ...(goal ? { goal } : {}),
         ...(errorProcessors ? { errorProcessors } : {}),
         ...(defaultOptions ? { defaultOptions } : {}),
+        ...(requestContextSchema ? { requestContextSchema } : {}),
         ...(maxRetries === undefined ? {} : { maxRetries }),
         ...(inputProcessorsOnAgent && inputProcessors ? { inputProcessors } : {}),
         ...(agentOutputProcessors ? { outputProcessors: agentOutputProcessors } : {}),
@@ -311,6 +315,7 @@ async function buildScenarioAgent({
       ...(goal ? { goal } : {}),
       ...(errorProcessors ? { errorProcessors } : {}),
       ...(defaultOptions ? { defaultOptions } : {}),
+      ...(requestContextSchema ? { requestContextSchema } : {}),
       ...(maxRetries === undefined ? {} : { maxRetries }),
       ...(agentOutputProcessors ? { outputProcessors: agentOutputProcessors } : {}),
       ...(durable ? { durable } : {}),

@@ -344,15 +344,17 @@ async function prepareInScope<OUTPUT>(
   // 2. Get request context
   let requestContext = providedRequestContext ?? new RequestContext();
 
-  // 2a. Validate the request context against the agent's requestContextSchema,
-  // mirroring Agent.stream()/generate(). Without this, schema violations are
-  // silently ignored on the durable path.
-  await validateAgentRequestContext({
-    schema: typedAgent.requestContextSchema,
-    requestContext,
-    agentId: publicAgentId,
-    agentName: publicAgentName,
-  });
+  // 2a. Validate the request context against the agent's requestContextSchema before
+  // reading defaultOptions, which may rely on it. Callers that resolved the options
+  // read the defaults themselves, so they validated first.
+  if (!optionsAreResolved) {
+    await validateAgentRequestContext({
+      schema: typedAgent.requestContextSchema,
+      requestContext,
+      agentId: publicAgentId,
+      agentName: publicAgentName,
+    });
+  }
 
   // 2a. Merge the wrapped agent's defaultOptions under the per-request options,
   // mirroring the non-durable Agent.stream()/generate() paths. Without this the

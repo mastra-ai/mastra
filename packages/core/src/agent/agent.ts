@@ -14330,19 +14330,29 @@ export class Agent<
 
   async #resolveDurableRunOptions(
     options?: DurableAgentStreamOptions<TOutput>,
-    snapshot?: AgentScopesSnapshot,
+    resume?: { snapshot?: AgentScopesSnapshot },
   ): Promise<DurableAgentStreamOptions<TOutput>> {
     if ((options as any)?.[RESOLVED_EXECUTION_OPTIONS]) {
       return options!;
     }
 
+    // `defaultOptions` may rely on the schema, so a start validates before reading them, as plain runs do.
+    if (!resume) {
+      await validateAgentRequestContext({
+        // Read through the getter: wrappers like DurableAgent return the wrapped agent's schema.
+        schema: this.requestContextSchema,
+        requestContext: options?.requestContext,
+        agentId: this.id,
+        agentName: this.name,
+      });
+    }
     const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
     const resolvedOptions = mergeRunOptions(defaultOptions, options) as DurableAgentStreamOptions<TOutput>;
     this.#warnInheritedExecutionOptions(resolvedOptions);
     const scopedOptions = await this.#applyScopes(resolvedOptions, {
       callScopes: options?.scopes,
       defaultScopes: defaultOptions?.scopes,
-      snapshot,
+      snapshot: resume?.snapshot,
     });
     // Preserve the marker when the until-idle wrapper spreads these options.
     Object.defineProperty(scopedOptions, RESOLVED_EXECUTION_OPTIONS, { value: true, enumerable: true });
@@ -15493,7 +15503,7 @@ export class Agent<
         requestContext: resumeRequestContext as DurableAgentStreamOptions<TOutput>['requestContext'],
         memory: registeredMemory ?? options?.memory,
       },
-      resumeScopesSnapshot,
+      { snapshot: resumeScopesSnapshot },
     )) as DurableAgentResumeOptions<TOutput>;
     validateModelTimeoutSettings(resolvedOptions.modelSettings?.timeout);
     // The first call's trace settings hold unless this resume call sets its own. The agent's
