@@ -1,5 +1,6 @@
 import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
 import type { PubSub } from '../../events/pubsub';
+import { reachesOtherProcesses } from '../../events/reach';
 import type { IMastraLogger } from '../../logger';
 import { TOOL_ABORT_GRACE_MS, TOOL_SETTLE_MARGIN_MS } from '../../loop/shared/tool-abort-grace';
 import {
@@ -10,36 +11,47 @@ import {
   settledOrElapsed,
 } from '../../loop/timeout';
 import type { Mastra } from '../../mastra';
-import type { RequestContext } from '../../request-context';
+import { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
 import { runOutsideRunFenceScope } from '../../storage/run-fencing';
 import { ChunkFrom } from '../../stream';
-import type { ToolCallChunk } from '../../stream/types';
+import type { ChunkType, ToolCallChunk } from '../../stream/types';
 import type { WorkflowRunState } from '../../workflows/types';
 import type { Agent } from '../agent';
 import { whenRunStepsSettle } from '../run-lease-fence';
 import type { AgentStreamBus } from '../streams/bus';
 import { AGENT_STREAM_TOPIC } from '../streams/constants';
+import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { releaseRemoteAbortListener } from './abort-transport';
 import { AgentStreamEventTypes, DurableStepIds, shouldRejectStream } from './constants';
 import type { DefaultAgentExecutionEngine, TerminalPublishWrapper } from './execution-engine';
-import type { ExecutionFence, UntrackedRunLiveness } from './execution-fence';
+import type { DurableExecutionClaim, ExecutionFence, UntrackedRunLiveness } from './execution-fence';
 import {
   assertExecutionOwned,
   DurableExecutionFenceError,
   EXECUTION_UNVERIFIED_ERROR_ID,
   executionLeaseKey,
+  getExecutionClaim,
+  producedThreadStream,
   readRunGeneration,
   resolveLeaseProvider,
+  setExecutionClaim,
   supportsRunFencing,
 } from './execution-fence';
-import { getExecutionStreamOwner } from './execution-stream-publisher';
+import {
+  boundedThreadWrite,
+  getExecutionStreamOwner,
+  producedThreadWrite,
+  writeProducedThreadParts,
+} from './execution-stream-publisher';
+import type { ProducedThreadWrite } from './execution-stream-publisher';
 import { persistDurableRunInput } from './persist-run-input';
 import { endRunSpansWithError, getRunRegistryEntry } from './run-registry';
 import type { ExtendedRunRegistry } from './run-registry';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun } from './stored-signal-drain';
 import { createRunGenerationFilter, emitAbortEvent, emitErrorEvent } from './stream-adapter';
 import type { DurableStreamAdapterOptions } from './stream-adapter';
+import { threadPartsOfEvent } from './stream-parts';
 import type { AgentStreamEvent, DurableAgenticWorkflowInput, RunRegistryEntry } from './types';
 import { deadlineMessageListState, runDurableDeadlineOutputPass, transcriptSignalIds } from './workflows/finalize-run';
 import { hydrateMessageListState, loadMessageListStateForResume } from './workflows/shared/message-list-state';
@@ -932,5 +944,242 @@ export class DurableRunRuntime {
     } catch (error) {
       this.#logger.warn(`Failed to delete the start snapshot of failed run ${runId}`, { runId, error });
     }
+  }
+
+  /**
+   * Mark a resumed or recovered produced run as one whose execution other processes may hold, as a first start marks
+   * a shared execution. Shutdown then detaches from the run instead of abandoning its claim: the workers keep running
+   * it and write its output to the thread, as for a run this process started.
+   * @param entry - The registry entry of the resume or recovery driving the run here. A resume keeps its own entry
+   *   next to the global one shutdown reads, so both are marked.
+   */
+  detachProducedRunOnShutdown(entry: RunRegistryEntry | undefined, executionFence: ExecutionFence): void {
+    const { sharedExecution } = this.#engine.prepareExecution(
+      this.#mastra?.pubsub ?? this.#agent.getPubSub(),
+      executionFence,
+      this.#logger,
+      this.#guardrailLogger,
+    );
+    if (!sharedExecution) return;
+    for (const registered of new Set([entry, getRunRegistryEntry(executionFence.runId, this.#mastra)])) {
+      if (registered) registered.eventedExecution = true;
+    }
+  }
+
+  /**
+   * Record on this execution's claim the thread stream its process registered. Call it before the workflow is
+   * dispatched: the claim travels on every workflow event of the run, so a process that never saw the registration
+   * learns the stream from it. A claim another execution of the run put on the context is left alone.
+   *
+   * A produced stream also names its thread and mode on the claim, so workers write it and the end helpers find it;
+   * a fenced one names its thread on the claim itself as well, so workers renew the thread lease under the claim.
+   * @param stream - The stream the registration (or the continued record) names, with the thread it resolved
+   * @param produced - The stream's producers write it to the thread
+   */
+  setClaimThreadStream(
+    requestContext: RequestContext | undefined,
+    runId: string,
+    executionFence: ExecutionFence,
+    stream: { streamId: string; threadId: string; resourceId?: string } | undefined,
+    produced = false,
+  ): void {
+    if (!requestContext || stream === undefined) return;
+    const { streamId } = stream;
+    const current = getExecutionClaim(requestContext, runId);
+    if (current && current.executionId !== executionFence.executionId) return;
+    const claim = current ?? executionFence.claim;
+    // From the registration itself: a lookup by run id could find a record a later registration put there.
+    const thread = produced ? stream : undefined;
+    setExecutionClaim(requestContext, runId, {
+      ...claim,
+      threadStream: {
+        streamId,
+        ...(thread
+          ? {
+              mode: 'produced',
+              threadId: thread.threadId,
+              ...(thread.resourceId ? { resourceId: thread.resourceId } : {}),
+            }
+          : {}),
+      },
+      // A fenced produced run is renewed by its workers under the claim, also after a resume or recovery whose
+      // starting process may be gone, and settle releases the thread lease for it. A first start gets the same
+      // fields in EventedAgentExecutionEngine.beforeStart.
+      ...(thread && claim.generation !== undefined
+        ? { threadId: thread.threadId, ...(thread.resourceId ? { resourceId: thread.resourceId } : {}) }
+        : {}),
+    });
+  }
+
+  /**
+   * Write the `start` part of a produced stream from the process that registered it, after its `run-registered`.
+   * The registering process publishes `start` outside the execution's producer queue, so it writes the thread part
+   * itself, first, as the queue does for every other part. A lost claim writes nothing, as `fencePubSub` publishes
+   * nothing for it. Does nothing for a relayed stream, whose relay writes `start` from the run stream.
+   *
+   * The write is bounded and best-effort, like a terminal's: it runs before the dispatch, and a refused or stalled
+   * write must not keep the run from starting, resuming or recovering, which would leave the stream it just
+   * registered without an end. Followers that miss the part open the stream from its next one.
+   */
+  async publishProducedStart(
+    requestContext: RequestContext | undefined,
+    runId: string,
+    executionFence: ExecutionFence,
+    part: ChunkType<any>,
+  ): Promise<void> {
+    const claim = getExecutionClaim(requestContext, runId);
+    const stream = producedThreadStream(claim);
+    const bus = this.#agent.getPubSub();
+    if (!claim || !stream || !bus || executionFence.isLost()) return;
+    await boundedThreadWrite(
+      () =>
+        agentThreadStreamRuntime.publishProducedPart(bus, stream, {
+          runId,
+          streamId: stream.streamId,
+          part,
+          sourceId: `exec:${claim.executionId}`,
+          generation: claim.generation,
+        }),
+      error => this.#logger.warn('Failed to write the start of a produced thread stream', { runId, error }),
+    );
+  }
+
+  /**
+   * Where this process writes a produced run's thread stream when it publishes one of the run's terminal events itself,
+   * or `undefined` when the run's current stream is relayed or unknown here. The candidates are the claim the run's
+   * entry here carries, this process's record of the stream, and the claim saved with the run's workflow snapshot.
+   *
+   * A process reporting an error of an execution it just dispatched or recovered knows the run's stream: the first
+   * candidate it has wins. A cancel can land on a process whose entry and record describe an earlier segment, after
+   * another process resumed the run into a newer stream, so `latest` reads the snapshot too and takes the claim with
+   * the highest generation: ending the older stream would leave the current one open.
+   * @param options.snapshot - The run's snapshot when the caller already read it
+   */
+  async producedRunWrite(
+    runId: string,
+    options: { latest?: boolean; snapshot?: WorkflowRunState | null } = {},
+  ): Promise<ProducedThreadWrite | undefined> {
+    // An agent whose runs can never be produced reads nothing, storage included.
+    if (!this.producesThreadStream(false)) return undefined;
+    const candidates: DurableExecutionClaim[] = [];
+    const entry = getRunRegistryEntry(runId, this.#mastra);
+    const entryClaim = getExecutionClaim(entry?.requestContext, runId);
+    if (entryClaim?.threadStream) candidates.push(entryClaim);
+    const pubsub = this.#agent.getPubSub();
+    const streamId = agentThreadStreamRuntime.getThreadRunStreamId(runId, pubsub);
+    const thread = agentThreadStreamRuntime.getThreadRunTarget(runId, pubsub);
+    if (streamId !== undefined && thread && streamId !== entryClaim?.threadStream?.streamId) {
+      const generation = agentThreadStreamRuntime.getThreadRunGeneration(runId, pubsub);
+      candidates.push({
+        executionId: entry?.executionFence?.executionId ?? runId,
+        ...(generation === undefined ? {} : { generation }),
+        threadStream: {
+          streamId,
+          ...(agentThreadStreamRuntime.isThreadRunProduced(runId, pubsub) ? { mode: 'produced' as const } : {}),
+          ...thread,
+        },
+      });
+    }
+    if (options.latest || candidates.length === 0) {
+      const snapshot =
+        options.snapshot !== undefined
+          ? options.snapshot
+          : await this.#engine.loadRunSnapshot(runId).catch(() => undefined);
+      const saved = snapshot?.requestContext
+        ? getExecutionClaim(new RequestContext<unknown>(Object.entries(snapshot.requestContext)), runId)
+        : undefined;
+      if (saved?.threadStream) candidates.push(saved);
+    }
+    // The newest execution's stream is the one followers read; an equal or unknown generation keeps the first found.
+    const current = candidates.reduce<DurableExecutionClaim | undefined>(
+      (best, claim) => (best === undefined || (claim.generation ?? -1) > (best.generation ?? -1) ? claim : best),
+      undefined,
+    );
+    return producedThreadWrite({
+      runId,
+      agentId: this.#agent.id,
+      mastra: this.#mastra,
+      agent: this.#agent,
+      claim: current,
+    });
+  }
+
+  /**
+   * Publish a terminal run-stream event that this process sends outside the run's steps and outside settle, where
+   * nothing else will end the run's stream (a failure before or instead of a dispatch, a recovered finish, the abort
+   * of a canceled parked run). For a produced stream the event's thread parts go first, as the producer queue writes
+   * them, and the stream's end follows. Both thread writes are bounded and only log on failure: the run-stream event
+   * is this process's own caller's terminal, which it waits for whatever the thread bus does.
+   * @param resolved - The thread to write to, when the caller looked it up already
+   */
+  async publishTerminal(
+    runId: string,
+    event: { type: string; runId: string; data: unknown },
+    publish: () => Promise<void>,
+    end: { status: 'success' | 'failed' | 'canceled' },
+    resolved?: ProducedThreadWrite,
+  ): Promise<void> {
+    const write = resolved ?? (await this.producedRunWrite(runId));
+    const stream = producedThreadStream(write?.claim);
+    if (!write || !stream) return publish();
+    const logFailure = (error: unknown) =>
+      this.#logger.warn('Failed to write the end of a durable run to its thread', { runId, error });
+    await boundedThreadWrite(() => writeProducedThreadParts(write, event), logFailure);
+    // The run topic and the thread can be on different buses: followers still get the end when the run-stream event
+    // is refused, and the refusal still reaches the caller, whose retry publishes it again.
+    let publishFailure: { error: unknown } | undefined;
+    try {
+      await publish();
+    } catch (error) {
+      publishFailure = { error };
+    }
+    const failure =
+      end.status === 'failed' && event.type === AgentStreamEventTypes.ERROR ? threadPartsOfEvent(event)[0] : undefined;
+    await boundedThreadWrite(
+      () =>
+        agentThreadStreamRuntime.publishProducedEnd(write.bus, stream, {
+          runId,
+          streamId: stream.streamId,
+          status: end.status,
+          ...(failure ? { failure } : {}),
+          agent: this.#agent,
+          requestContext: getRunRegistryEntry(runId, this.#mastra)?.requestContext,
+        }),
+      logFailure,
+    );
+    if (publishFailure) throw publishFailure.error;
+  }
+
+  /**
+   * Publishes the abort of a parked run this process canceled, ending a produced stream as canceled: nothing settles a
+   * parked run once storage canceled it. The stream is the newest one the run's claims name (see
+   * {@link producedRunWrite}), since another process may have resumed the run into a newer stream.
+   * @param write - The thread to write to when the caller read it before deleting the run's snapshot
+   */
+  canceledRunTerminal(runId: string, write?: ProducedThreadWrite): TerminalPublishWrapper {
+    return async (publish, event) => {
+      const target = write ?? (await this.producedRunWrite(runId, { latest: true }));
+      if (!target) return publish();
+      return this.publishTerminal(runId, event, publish, { status: 'canceled' }, target);
+    };
+  }
+
+  /**
+   * Whether a thread stream this agent registers is written by the run's producers rather than relayed by this
+   * process. Producers write their output to the thread themselves only when the run executes on the evented engine
+   * and the thread is on Mastra's own pubsub, which reaches other processes: then followers keep receiving the run
+   * after the process that started it is gone. A run whose call or resume replaced the output processors stays relayed, because
+   * only this process holds those processors and its reader applies them to every chunk.
+   * @param callOutputProcessors - The run's call, or the resume registering the stream, passed its own `outputProcessors`
+   */
+  producesThreadStream(callOutputProcessors: boolean): boolean {
+    if (callOutputProcessors) return false;
+    if (this.#engine.resolveWorkflowEngine(this.#logger) !== 'evented') return false;
+    const runBus = this.#mastra?.pubsub;
+    const threadBus = this.#agent.getPubSub();
+    // Workers renew and release the thread lease on Mastra's pubsub, so the thread must be registered on that same
+    // bus: an agent with a pubsub of its own may lease on another backend, and stays relayed. Compared unwrapped, as
+    // Mastra wraps the bus it is given, which an agent may also be given.
+    return !!runBus && !!threadBus && threadBus.__rawBus() === runBus.__rawBus() && reachesOtherProcesses(runBus);
   }
 }
