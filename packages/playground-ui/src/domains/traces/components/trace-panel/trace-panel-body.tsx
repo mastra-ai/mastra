@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { ReactNode, RefObject } from 'react';
+import type { ReactNode } from 'react';
 import { Group, Panel, useGroupRef } from 'react-resizable-panels';
 import type { Layout } from 'react-resizable-panels';
 
@@ -29,51 +29,6 @@ function useElementWidth() {
     return () => observer.disconnect();
   }, [element]);
   return { ref: setElement, width };
-}
-
-/**
- * Holds the columns at the width the body ends at while the drawer resizes around them, as it does when
- * the span column comes or goes (`trigger`). The drawer takes its new width at once and only animates its
- * box (`DataPanel`), so here, before that animation starts, the body measures its final width. The columns
- * are held there, clipped by the body, until the drawer gets there: the main column keeps its width and
- * the span column comes into view as the drawer grows, instead of the main column stretching with it.
- */
-function useHoldColumnsWhileResizing(
-  body: RefObject<HTMLElement | null>,
-  columns: RefObject<HTMLElement | null>,
-  trigger: unknown,
-) {
-  useLayoutEffect(() => {
-    const bodyElement = body.current;
-    const columnsElement = columns.current;
-    if (!bodyElement || !columnsElement || !('ResizeObserver' in globalThis)) return;
-    // Fractional and untransformed (a drawer stacked under another is scaled down), unlike `clientWidth`
-    // or `getBoundingClientRect`: a rounded width would nudge the columns by a pixel on release.
-    const target = parseFloat(getComputedStyle(bodyElement).width);
-    if (!target) return;
-    const hold = (width: string) => {
-      columnsElement.style.minWidth = width;
-      columnsElement.style.maxWidth = width;
-    };
-    // Released once the body gets there, or as soon as it heads away (the resize was cut short). Where the
-    // drawer does not resize, the first observation already finds the body there.
-    let distance = Infinity;
-    const observer = new ResizeObserver(([entry]) => {
-      const next = Math.abs((entry?.borderBoxSize[0]?.inlineSize ?? target) - target);
-      if (next >= 0.5 && next <= distance) {
-        distance = next;
-        return;
-      }
-      observer.disconnect();
-      hold('');
-    });
-    hold(`${target}px`);
-    observer.observe(bodyElement);
-    return () => {
-      observer.disconnect();
-      hold('');
-    };
-  }, [body, columns, trigger]);
 }
 
 /** The span column's width in pixels, persisted per trace entity type. */
@@ -115,10 +70,8 @@ export interface TracePanelBodyProps {
 /**
  * Lays its slots out side by side: main, span. The span column is resizable (down to a minimum width) and
  * keeps its pixel width when the drawer resizes, remembered per trace entity type; the main column takes
- * the rest. While the drawer resizes as the span column opens or closes, the columns keep the widths they
- * end at, so the span column comes into view rather than the main column stretching. Search matches are
- * highlighted across every column while a query is active, and the first match in the span column is
- * brought into view when it opens.
+ * the rest. Search matches are highlighted across every column while a query is active,
+ * and the first match in the span column is brought into view when it opens.
  */
 export function TracePanelBody({ main, span }: TracePanelBodyProps) {
   const { query, layoutKey, selectedSpanId, keepSpan } = useTracePanel();
@@ -141,9 +94,6 @@ export function TracePanelBody({ main, span }: TracePanelBodyProps) {
   // library lays panels out in percentages, so the pixel widths are owned here.
   const groupRef = useGroupRef();
   const columnsRef = useRef<HTMLDivElement>(null);
-  const bodyRef = useRef<HTMLDivElement | null>(null);
-  // The drawer widens as the span column opens (and narrows as it closes).
-  useHoldColumnsWhileResizing(bodyRef, columnsRef, showSpan);
   const storageKey = layoutKey ? `mastra:trace-panel-widths:${layoutKey}` : undefined;
   const widths = useRef<{ key?: string; value: TraceColumnWidths }>({ value: {} });
   if (widths.current.key !== storageKey) {
@@ -211,14 +161,11 @@ export function TracePanelBody({ main, span }: TracePanelBodyProps) {
   return (
     <div
       ref={element => {
-        bodyRef.current = element;
         highlightRef(element);
         measureRef(element);
       }}
       data-trace-columns
-      // Clips the columns while they are held wider than the drawer, as it grows to fit the span column.
-      // `clip`, not `hidden`: focusing a row would scroll a hidden-overflow body and shift the columns.
-      className="flex min-h-0 flex-1 overflow-clip"
+      className="flex min-h-0 flex-1"
       onPointerDownCapture={markUserResize}
       onKeyDownCapture={markUserResize}
     >
