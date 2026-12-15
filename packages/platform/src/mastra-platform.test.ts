@@ -159,6 +159,15 @@ async function startPlatform() {
     if (!mastra.removeAgent(c.req.param('agentId'))) return c.json({ error: 'agent_not_found' }, 404);
     return c.body(null, 204);
   });
+  // The Platform serves stored skills under `/agents/stored/skills`, forwarding to Mastra's own
+  // stored-skills routes — reproduce the forwarding around the real handlers.
+  const forwardSkills = (c: Context) => {
+    const url = new URL(c.req.url);
+    url.pathname = url.pathname.replace(`${prefix}/agents/stored/skills`, `${prefix}/stored/skills`);
+    return app.fetch(new Request(url, c.req.raw));
+  };
+  app.all(`${prefix}/agents/stored/skills`, forwardSkills);
+  app.all(`${prefix}/agents/stored/skills/:skillId`, forwardSkills);
   await new MastraServer({ app, mastra, prefix }).init();
 
   const server = await new Promise<ServerType>(resolve => {
@@ -580,6 +589,64 @@ describe('MastraPlatform managed agents', () => {
       { kind: 'sent', requestId: 'mine' },
       { kind: 'received', fromAgentId: 'qa', fromThreadId: 'q-1', inReplyTo: 'mine' },
     ]);
+  });
+});
+
+describe('agent schedules', () => {
+  it('creates, lists, pauses, resumes, and deletes an agent schedule', async () => {
+    const client = platform();
+    const agent = await client.createAgent({ name: 'Reporter', instructions: 'Write the weekly report.' });
+
+    const created = await client.schedules.create({
+      agentId: agent.id,
+      cron: '0 9 * * 1',
+      prompt: 'Summarize last week.',
+      name: 'weekly-report',
+    });
+    expect(created.status).toBe('active');
+    expect(created.agentId).toBe(agent.id);
+
+    expect((await client.schedules.list({ agentId: agent.id })).map(s => s.id)).toEqual([created.id]);
+    expect(await client.schedules.list({ agentId: 'someone-else' })).toEqual([]);
+    expect(await client.schedules.get(created.id)).toMatchObject({ name: 'weekly-report' });
+
+    expect((await client.schedules.pause(created.id)).status).toBe('paused');
+    expect((await client.schedules.resume(created.id)).status).toBe('active');
+    expect(await client.schedules.listTriggers(created.id)).toEqual([]);
+
+    await client.schedules.delete(created.id);
+    expect(await client.schedules.list({ agentId: agent.id })).toEqual([]);
+    await expect(client.schedules.get(created.id)).rejects.toThrow(/404/);
+  });
+
+  it('refuses a schedule for an agent that does not exist', async () => {
+    await expect(
+      platform().schedules.create({ agentId: 'nobody', cron: '* * * * *', prompt: 'wake up' }),
+    ).rejects.toThrow(/404/);
+  });
+});
+
+describe('stored skills', () => {
+  it('creates, lists, updates, and deletes a stored skill', async () => {
+    const client = platform();
+    const skill = await client.skills.create({
+      name: 'Release notes',
+      description: 'How this team writes release notes.',
+      instructions: '# Release notes\nLead with the user-facing change.',
+    });
+    expect(skill.name).toBe('Release notes');
+
+    const page = await client.skills.list();
+    expect(page.skills.map(s => s.id)).toContain(skill.id);
+    expect(page.hasMore).toBe(false);
+
+    const updated = await client.skills.update(skill.id, { instructions: '# Release notes\nName the agent too.' });
+    expect(updated.instructions).toBe('# Release notes\nName the agent too.');
+
+    await client.skills.delete(skill.id);
+    expect((await client.skills.list()).skills.map(s => s.id)).not.toContain(skill.id);
+    await expect(client.skills.update(skill.id, { description: 'gone' })).rejects.toThrow(/404/);
+    await expect(client.skills.delete(skill.id)).rejects.toThrow(/404/);
   });
 });
 

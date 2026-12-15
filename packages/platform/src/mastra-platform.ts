@@ -37,6 +37,8 @@ import {
   waitUntilReady,
 } from './provisioning/index';
 import type { WaitOptions } from './provisioning/index';
+import { PlatformSchedules } from './schedules';
+import { PlatformSkills } from './skills';
 
 export interface PlatformStorageOptions {
   /** The storage's id in Mastra. Defaults to the database id. */
@@ -153,6 +155,8 @@ export class MastraProject {
   readonly #projectId: string | undefined;
   #project: ProjectServices | undefined;
   #datasets: PlatformDatasets | undefined;
+  #schedules: PlatformSchedules | undefined;
+  #skills: PlatformSkills | undefined;
 
   constructor(options: MastraProjectOptions = {}) {
     const { accessToken, apiUrl, organizationId, api } = resolveOptions(options, new.target.name);
@@ -314,6 +318,24 @@ export class MastraProject {
   get datasets(): PlatformDatasets {
     this.#datasets ??= new PlatformDatasets(this.#services.client);
     return this.#datasets;
+  }
+
+  /**
+   * The project's agent schedules — standing instructions that run a managed agent on a cadence.
+   * Needs managed agents set up.
+   */
+  get schedules(): PlatformSchedules {
+    this.#schedules ??= new PlatformSchedules(this.#services.client);
+    return this.#schedules;
+  }
+
+  /**
+   * The project's stored skills — reusable instruction sets managed agents attach by reference.
+   * Needs managed agents set up.
+   */
+  get skills(): PlatformSkills {
+    this.#skills ??= new PlatformSkills(this.#services.client);
+    return this.#skills;
   }
 
   /** Whether the project is set up to run managed agents. */
