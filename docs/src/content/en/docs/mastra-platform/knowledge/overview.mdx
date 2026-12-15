@@ -18,11 +18,9 @@ Hosted Knowledge is in beta. The open source Knowledge API in `@mastra/core` tha
 
 ## Set up Knowledge
 
-Open your project in [Mastra platform](https://projects.mastra.ai) and select **Knowledge** and select **Set up Knowledge**. Only organization admins can set it up.
+Only organization admins can set up Knowledge. Create an instance from a project's Knowledge area, or from the organization's Knowledge area and choose a project. You can connect the tools you want to import from during setup. For a project that holds only Knowledge, with no repository, agent, or environment, create a project and choose Knowledge.
 
-To start from the organization instead, open **Knowledge** in the organization, select **Set up Knowledge**, and choose a project. You can also connect the tools you want to import from on that page. For a project that holds only Knowledge, with no repository, agent, or environment, select **Create project**, then **Knowledge**.
-
-The platform creates a dedicated Postgres database for the project. It usually takes under a minute, and you can leave the page while it runs. If the database can't be created, the page shows the error and a link to contact support.
+The platform creates a dedicated Postgres database for the project. It usually takes under a minute, and you can leave the page while it runs. If the database can't be created, the platform shows the error and a link to contact support.
 
 ## Fill your knowledge base
 
@@ -37,7 +35,7 @@ A new Knowledge instance is empty. Fill it in any of these ways:
 
 The project's **Knowledge** page shows every scope as a tree and as a graph. Open a page to see its body, notes, and the pages that link to it. Sequence pages list their items, and activity shows recent changes and who made them.
 
-Select **Configure** to see the scopes, who can access each one, and the importers. Scopes change through the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp), which previews each change before applying it.
+The Knowledge configuration view shows scopes, their access rules, and importers. Scopes change through the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp), which previews each change before applying it.
 
 ## Scopes
 

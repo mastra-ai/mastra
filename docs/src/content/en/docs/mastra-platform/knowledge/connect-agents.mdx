@@ -24,7 +24,7 @@ npm install @mastra/platform
   <details>
     <summary>Running locally</summary>
 
-    To run locally, copy the instance ID from the **Connect an agent** dialog on your project's **Knowledge** page, [create an access token](/docs/mastra-platform/access-tokens#create-an-access-token), and add both to your `.env.local` file:
+    To run locally, copy the instance ID from the project's Knowledge settings, [create an access token](/docs/mastra-platform/access-tokens#create-an-access-token), and add both to your `.env.local` file:
 
     ```bash title=".env.local"
     MASTRA_KNOWLEDGE_INSTANCE_ID=your-instance-id
@@ -80,8 +80,7 @@ Pinned context needs [Memory](/docs/memory/overview) on the agent. [Pinned conte
 Coding agents like Claude Code, Codex, or Cursor can read and write Knowledge through MCP, acting as one of the instance's `agent:` scopes, for example `agent:claude-code`. They get the same Knowledge tools as a Mastra agent, with the access that scope declares.
 
 1. Ask the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp) to declare an `agent:` scope for the coding agent and grant it access to the scopes it should read or write.
-1. Open your project's **Knowledge** page and select **Connect an agent**.
-1. Under **Claude Code, Codex or Cursor**, choose the **Agent scope**, then copy the command for your client.
+1. In the project's Knowledge area, open the coding-agent connection flow for your client, choose the agent scope, and copy the generated connection command.
 
 The scope is part of the server URL, so to act as another scope, add the server again with that scope. Each connection signs in with your Mastra account in the browser, and what the agent can write also follows your organization role.
 

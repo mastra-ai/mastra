@@ -29,13 +29,9 @@ For any other tool, [run your own importer](#run-your-own-importers) from your a
 
 ## Add an importer
 
-Each importer reads through a [Connect](/docs/mastra-platform/connect) connection, so connect the tool's account first. You can also connect it while you add the importer.
+Each importer reads through a [Connect](/docs/mastra-platform/connect) connection, so connect the tool's account first. You can also connect it while adding the importer.
 
-1. Open your project's **Knowledge** page, then select **Importers**.
-1. Select **Add importer**.
-1. Choose the **Source** and the **Account** to read from. If the account isn't connected yet, connect it from the dialog.
-1. Choose a schedule, then select **Add importer**.
-1. On the importer's page, select **Run first import**.
+Add an importer in the project's Knowledge area. Choose the source and account to read from, choose a schedule, and run the first import.
 
 Pages show up after the first run finishes. An importer you add in Studio writes under a page named after its source in your organization's scope, for example `org:<orgId>#notion`. To send an importer's pages to another scope, such as a team or customer scope, set it up with the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp).
 
@@ -43,21 +39,21 @@ PostHog also needs the IDs of the projects to import. Find each one in the proje
 
 ## Schedule runs
 
-The **Repeat** setting runs an importer manually, hourly, daily, or weekly. Choose **Custom** to enter a cron expression instead. Schedules use UTC, and an importer can run at most every 5 minutes. On the Free plan, an importer can run at most hourly. See [plan limits](/docs/mastra-platform/knowledge/overview#plan-limits).
+An importer can run manually, hourly, daily, weekly, or on a custom cron schedule. Schedules use UTC, and an importer can run at most every 5 minutes. On the Free plan, an importer can run at most hourly. See [plan limits](/docs/mastra-platform/knowledge/overview#plan-limits).
 
-Turn on **Paused** to stop scheduled runs. **Run now** still works while an importer is paused.
+Pausing stops scheduled runs. Manual runs still work while an importer is paused.
 
 ## Watch and stop runs
 
-The importer's page lists its runs with the pages each one created, updated, and removed. Open a run to read its log.
+An importer's run history lists each run with the pages it created, updated, and removed. Each run has a log.
 
-Select **Run now** to start a run, or **Stop run** to stop one that's going. Stopping a run also pauses the importer's schedule.
+Start a run manually or stop a run in progress. Stopping a run also pauses the importer's schedule.
 
 ## Change or remove an importer
 
 An importer always writes to the place it was set up with. To move its pages somewhere else, remove the importer and add a new one with the new target. The new importer imports everything again, and the pages the old one wrote stay where they are.
 
-To remove an importer, open its page and select **Delete importer**. Its schedule and run history go with it. Pages it already imported stay in Knowledge.
+Removing an importer deletes its schedule and run history. Pages it already imported stay in Knowledge.
 
 ## Run your own importers
 
@@ -90,7 +86,7 @@ export const mastra = new Mastra({
 })
 ```
 
-Deploy the app to your project. Then select **Add importer**, choose your importer as the source, and choose the environment it **Runs in**.
+Deploy the app to your project. Then add your importer to the project's Knowledge area and choose the environment it runs in.
 
 The platform sends a token for one run. `handleImporterRun()` uses it to claim the run, read the importer's settings, and write pages back to this instance. It answers at once and runs the import in the background. Credentials stay in your app: the platform names an environment variable for each one, and the app reads its value. A run whose variable isn't set fails with a missing-credential error.
 
