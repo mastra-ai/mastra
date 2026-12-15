@@ -21,6 +21,7 @@ async function read(socket: TLSSocket, size: number): Promise<Buffer> {
 
 const hop = new Set([
   'connection',
+  'expect',
   'upgrade',
   'proxy-authorization',
   'proxy-authenticate',

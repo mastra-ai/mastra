@@ -39,6 +39,8 @@ it('routes a CLI request through the sandbox grant until revocation', async () =
       onAudit: () => {},
       fetch: async (input, init) => {
         const request = new Request(input, init);
+        if (request.method === 'POST')
+          return new Response(await request.text(), { status: request.headers.has('expect') ? 400 : 200 });
         seen.push(`${request.url} ${request.headers.get('authorization')}`);
         return new Response('profile');
       },
@@ -62,7 +64,7 @@ it('routes a CLI request through the sandbox grant until revocation', async () =
       const address = proxy.address();
       if (!address || typeof address === 'string') throw new Error('Missing TCP address');
       const { username, password } = binding.config.egressProxy!;
-      const cli = () =>
+      const cli = (...args: string[]) =>
         run('curl', [
           '-q',
           '-fsS',
@@ -78,9 +80,10 @@ it('routes a CLI request through the sandbox grant until revocation', async () =
           cert,
           '--cacert',
           cert,
+          ...args,
           'https://api.test/user',
         ]);
-      const socks = async () => {
+      const socks = async (name = username, secret = password, host = 'api.test') => {
         const socket = connect({ host: '127.0.0.1', port: address.port, ca: tls.cert });
         try {
           await once(socket, 'secureConnect');
@@ -91,14 +94,39 @@ it('routes a CLI request through the sandbox grant until revocation', async () =
           };
           const field = (value: string) => [Buffer.byteLength(value), ...Buffer.from(value)];
           expect(await exchange([5, 1, 2])).toEqual(Buffer.from([5, 2]));
-          expect(await exchange([1, ...field(username), ...field(password)])).toEqual(Buffer.from([1, 0]));
-          const reply = await exchange([5, 1, 0, 3, ...field('api.test'), 1, 187]);
+          expect(await exchange([1, ...field(name), ...field(secret)])).toEqual(Buffer.from([1, 0]));
+          const reply = await exchange([5, 1, 0, 3, ...field(host), 1, 187]);
           return reply[1];
         } finally {
           socket.destroy();
         }
       };
+      const server = await vault.bind({
+        target: { type: 'server', id: 'app' },
+        orgId: 'org',
+        userId: 'user',
+        proxyUrl: 'https://vault.test',
+        delivery: { type: 'remote' },
+      });
+      try {
+        await server.grants.add({
+          label: 'api',
+          hosts: ['api.test'],
+          credential: { type: 'static', secret: 'server' },
+        });
+        expect(await socks(server.id, server.config.env.MASTRA_VAULT_TOKEN!)).toBe(2);
+      } finally {
+        await server.revoke();
+      }
+      expect(await socks('wrong')).toBe(2);
+      await binding.grants.add({
+        label: 'other',
+        hosts: ['other.test'],
+        credential: { type: 'static', secret: 'other' },
+      });
+      expect(await socks(username, password, 'other.test')).toBe(2);
       expect(await socks()).toBe(0);
+      expect((await cli('-H', 'Expect: 100-continue', '--data', 'payload')).stdout).toBe('payload');
       expect((await cli()).stdout).toBe('profile');
       await binding.grants.revoke({ grantId: grant.id });
       expect(await socks()).toBe(2);
