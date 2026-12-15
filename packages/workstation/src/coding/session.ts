@@ -134,6 +134,8 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 export class CodingSession {
   #sandbox?: CodingSandbox;
   #ensuring?: Promise<CodingSandbox>;
+  /** Claimed before a start's first await, so two starts can't both launch. */
+  #starting = false;
   #active?: CodingRun;
 
   constructor(private readonly options: CodingSessionOptions) {}
@@ -267,7 +269,27 @@ export class CodingSession {
     autonomous?: boolean;
     gitToken?: string;
   }): Promise<CodingRun> {
-    if (this.#active) throw new CodingSetupError('run_active', 'A coding run is already in progress. Stop it first.');
+    if (this.#active || this.#starting)
+      throw new CodingSetupError('run_active', 'A coding run is already in progress. Stop it first.');
+    this.#starting = true;
+    try {
+      return await this.#start({ prompt, cwd, autonomous, gitToken });
+    } finally {
+      this.#starting = false;
+    }
+  }
+
+  async #start({
+    prompt,
+    cwd,
+    autonomous,
+    gitToken,
+  }: {
+    prompt: string;
+    cwd: string;
+    autonomous: boolean;
+    gitToken?: string;
+  }): Promise<CodingRun> {
     const sandbox = await this.ensure();
     if (!autonomous && !sandbox.runner.approvals)
       throw new CodingSetupError(

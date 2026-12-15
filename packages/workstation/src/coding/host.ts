@@ -37,8 +37,10 @@ const REPORTED_CHARACTERS = 2_000;
  * through `onEvent`; approvals the run asks for are answered with `respondApproval`.
  */
 export class CodingHost implements WorkstationCodingHost {
-  #session?: CodingSession;
+  #session?: Promise<CodingSession | undefined>;
   #sandbox?: CodingSandbox;
+  /** Claimed before a start's first await, so a second start can't slip in during setup. */
+  #starting = false;
   #active?: { record: CodingRunRecord; run: CodingRun };
   /** Where the latest run worked. */
   #cwd?: string;
@@ -87,10 +89,13 @@ export class CodingHost implements WorkstationCodingHost {
   async start(task: WorkstationCodingTask): Promise<Record<string, unknown>> {
     if (this.#active)
       return { started: false, message: `Run ${this.#active.record.runId} is still in progress; stop it first.` };
+    if (this.#starting) return { started: false, message: 'Another coding task is still starting; wait for it.' };
+    this.#starting = true;
     const setup = this.options.onSetup ?? (() => {});
     try {
       return await this.#start(task, setup);
     } finally {
+      this.#starting = false;
       setup(undefined);
     }
   }
@@ -152,7 +157,7 @@ export class CodingHost implements WorkstationCodingHost {
   async stop(): Promise<Record<string, unknown>> {
     const active = this.#active;
     if (!active) {
-      const leftovers = await this.#session?.stopLeftovers();
+      const leftovers = await (await this.#session)?.stopLeftovers();
       if (leftovers?.live.length)
         return { stopped: false, message: `Couldn't stop Mastra Code (process ${leftovers.live.join(', ')}).` };
       if (leftovers?.stopped.length)
@@ -167,9 +172,10 @@ export class CodingHost implements WorkstationCodingHost {
     return { stopped: active.record.runId, ended: { reason, exitCode, ...(message ? { message } : {}) } };
   }
 
-  /** Answers an approval the active run asked for. */
+  /** Answers an approval the active run asked for; an answer for any other run can't land, and says so. */
   async respondApproval(runId: string, toolCallId: string, approved: boolean): Promise<void> {
-    if (this.#active?.record.runId !== runId) return;
+    if (this.#active?.record.runId !== runId)
+      throw new Error(`Run ${runId} isn't running, so it can't take an answer.`);
     await this.#active.run.respondApproval(toolCallId, approved);
   }
 
@@ -191,14 +197,29 @@ export class CodingHost implements WorkstationCodingHost {
     this.#active?.run.detach();
   }
 
-  async #ensureSession(): Promise<CodingSession | undefined> {
-    if (this.#session) return this.#session;
+  /** One session per host: concurrent callers share one lookup; a failed or empty one is retried. */
+  #ensureSession(): Promise<CodingSession | undefined> {
+    this.#session ??= this.#createSession().then(
+      session => {
+        // No environment yet: look again next time, as one may be created.
+        if (!session) this.#session = undefined;
+        return session;
+      },
+      error => {
+        this.#session = undefined;
+        throw error;
+      },
+    );
+    return this.#session;
+  }
+
+  async #createSession(): Promise<CodingSession | undefined> {
     const environments = await this.options.project.environments.list();
     // Coding prefers a non-production environment; a project with only production codes there.
     const environment = environments.find(env => env.type !== 'production') ?? environments[0];
     if (!environment) return undefined;
     const gateway = this.options.gateway;
-    this.#session = new CodingSession({
+    return new CodingSession({
       project: this.options.project,
       environmentId: environment.id,
       // Read when each run starts, so a run always carries the key Operator holds then.
@@ -207,7 +228,6 @@ export class CodingHost implements WorkstationCodingHost {
       },
       ...this.options.session,
     });
-    return this.#session;
   }
 
   async #follow(record: CodingRunRecord, run: CodingRun, edits: EditedFiles) {

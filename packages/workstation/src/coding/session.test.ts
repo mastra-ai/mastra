@@ -272,6 +272,22 @@ describe('coding session', () => {
     expect(existsSync(join(coding.sandbox!.home, '.mastra-workstation/runs', run.runId))).toBe(false);
   });
 
+  it('launches one run when two starts race', async () => {
+    const coding = session();
+    const repo = await coding.prepareRepo({ url: `${apiUrl}/git/demo` });
+    if (repo.status !== 'ready') throw new Error(repo.message);
+    server.sandboxes.state.scenario = 'hang';
+
+    const [first, second] = await Promise.allSettled([
+      coding.start({ prompt: 'one', cwd: repo.path }),
+      coding.start({ prompt: 'two', cwd: repo.path }),
+    ]);
+    expect(first.status).toBe('fulfilled');
+    expect(second).toMatchObject({ status: 'rejected', reason: { code: 'run_active' } });
+    expect(readdirSync(join(coding.sandbox!.home, '.mastra-workstation/runs'))).toHaveLength(1);
+    await coding.stop();
+  });
+
   it('finds a run an earlier session left running, refuses to start beside it, and stops it on request', async () => {
     let saved: string | undefined;
     const sandboxStore = { load: () => saved, save: (id: string) => void (saved = id) };
