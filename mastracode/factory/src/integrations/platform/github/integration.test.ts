@@ -1067,6 +1067,14 @@ describe('PlatformGithubIntegration', () => {
   });
 
   describe('when the installation has not granted the workflows permission', () => {
+    // The exact body Platform's token route sends (as plain `application/json`) when GitHub refuses a mint.
+    const TOKEN_MINT_REJECTED = {
+      type: 'github_app_token_mint_failed',
+      title: 'GitHub Rejected the Token Request',
+      status: 502,
+      detail:
+        'GitHub rejected the installation token request. Verify the requested repositories and permissions are granted to the installation.',
+    };
     async function seedRepository(fetchImpl: typeof fetch) {
       const { sourceControl } = await createPlatformStorageForTests();
       const integration = createIntegration(fetchImpl);
@@ -1087,15 +1095,7 @@ describe('PlatformGithubIntegration', () => {
     it('mints the token without workflows instead of failing', async () => {
       const fetchImpl = vi
         .fn<typeof fetch>()
-        .mockResolvedValueOnce(
-          json(
-            {
-              type: 'unprocessable_entity',
-              detail: 'The permissions requested are not granted to this installation.',
-            },
-            422,
-          ),
-        )
+        .mockResolvedValueOnce(json(TOKEN_MINT_REJECTED, 502))
         .mockResolvedValueOnce(json({ token: 'ghs_without_workflows', expiresAt: '2026-07-21T18:00:00Z' }));
       const { integration, repositoryId } = await seedRepository(fetchImpl);
 
@@ -1116,13 +1116,29 @@ describe('PlatformGithubIntegration', () => {
       });
     });
 
-    it('does not retry other token failures', async () => {
-      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(json({ detail: 'Bad gateway' }, 502));
+    it('surfaces the original refusal when the retry fails too', async () => {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(json(TOKEN_MINT_REJECTED, 502))
+        .mockResolvedValueOnce(json({ type: 'github_app_token_rate_limited', detail: 'Slow down.' }, 429));
       const { integration, repositoryId } = await seedRepository(fetchImpl);
 
       await expect(
         integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId }),
-      ).rejects.toMatchObject({ status: 502 });
+      ).rejects.toMatchObject({ status: 502, detail: TOKEN_MINT_REJECTED.detail });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['a generic 502', json({ detail: 'Bad gateway' }, 502)],
+      ['a 422', json({ detail: 'The permissions requested are not granted to this installation.' }, 422)],
+    ])('does not retry %s', async (_name, response) => {
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(response);
+      const { integration, repositoryId } = await seedRepository(fetchImpl);
+
+      await expect(
+        integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId }),
+      ).rejects.toMatchObject({ status: response.status });
       expect(fetchImpl).toHaveBeenCalledTimes(1);
     });
   });

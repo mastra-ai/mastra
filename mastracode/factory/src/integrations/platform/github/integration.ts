@@ -1,3 +1,4 @@
+import { MastraConnectError } from '@mastra/connect';
 import type { ConnectClient } from '@mastra/connect';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
@@ -86,7 +87,7 @@ import { settleOrAbort } from '../../github/settle-or-abort.js';
 import type { GithubSubscriptionStorage } from '../../github/subscriptions.js';
 import { parseAuthorizedBotsEnv } from '../../github/webhook.js';
 import { logPlatformBootInfo, logPlatformInfo, logPlatformWarn } from '../logging.js';
-import { createPlatformConnectClient, platformErrorStatus, platformErrorMessage } from '../platform-connect.js';
+import { createPlatformConnectClient, platformErrorStatus } from '../platform-connect.js';
 import type { PlatformConnectOption } from '../platform-connect.js';
 import { PlatformGithubEventWorker } from './event-worker.js';
 import type { PlatformGithubEventStorage } from './event-worker.js';
@@ -1357,7 +1358,8 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   /**
    * Mints an installation token with {@link REPOSITORY_TOKEN_PERMISSIONS}. An installation that has
    * not accepted the `workflows` permission rejects that request outright, so retry without it
-   * rather than lose every token for the installation.
+   * rather than lose every token for the installation. If the retry fails too, the original
+   * failure surfaces.
    */
   async #requestInstallationToken(installationId: number, repositories: string[]): Promise<{ token: string }> {
     const path = `${API_PREFIX}/github-app/installations/${installationId}/token`;
@@ -1366,13 +1368,19 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         body: { repositories, permissions: REPOSITORY_TOKEN_PERMISSIONS },
       });
     } catch (err) {
-      if (!isPermissionNotGranted(err)) throw err;
-      logPlatformWarn('GitHub installation has not granted the workflows permission; minting without it', {
+      if (!isTokenMintRejected(err)) throw err;
+      let token: { token: string };
+      try {
+        token = await this.#client.request<{ token: string }>('POST', path, {
+          body: { repositories, permissions: BASE_REPOSITORY_TOKEN_PERMISSIONS },
+        });
+      } catch {
+        throw err;
+      }
+      logPlatformWarn('GitHub installation has not granted the workflows permission; minted without it', {
         installationId,
       });
-      return this.#client.request<{ token: string }>('POST', path, {
-        body: { repositories, permissions: BASE_REPOSITORY_TOKEN_PERMISSIONS },
-      });
+      return token;
     }
   }
 
@@ -2097,7 +2105,13 @@ function isDeadInstallation(error: unknown): boolean {
   return status === 404 || status === 409;
 }
 
-// GitHub answers 422 "The permissions requested are not granted to this installation."
-function isPermissionNotGranted(error: unknown): boolean {
-  return platformErrorStatus(error) === 422 || /permissions? .*not granted/i.test(platformErrorMessage(error));
+// The Platform token endpoint hides GitHub's 422 "permissions requested are not granted" behind
+// an opaque 502 `github_app_token_mint_failed`, sent as plain JSON so `problemCode` stays unset.
+// The same answer follows GitHub 5xx retries Platform gave up on, so this can also match an outage.
+const TOKEN_MINT_REJECTED_PROBLEM = 'github_app_token_mint_failed';
+const TOKEN_MINT_REJECTED_DETAIL = 'GitHub rejected the installation token request';
+
+function isTokenMintRejected(error: unknown): boolean {
+  if (platformErrorStatus(error) !== 502 || !(error instanceof MastraConnectError)) return false;
+  return error.problemCode === TOKEN_MINT_REJECTED_PROBLEM || !!error.detail?.startsWith(TOKEN_MINT_REJECTED_DETAIL);
 }
