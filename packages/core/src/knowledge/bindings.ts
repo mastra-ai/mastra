@@ -23,6 +23,7 @@ export interface KnowledgeAction {
 }
 
 export interface BindKnowledgeAction {
+  owner?: string;
   pageId: string;
   expectedVersion: number;
   instanceId: string;
@@ -69,7 +70,10 @@ function describe(action: KnowledgeAction): {
 
 export class KnowledgeActions {
   readonly #instances = new Map<string, KnowledgeImporterBase>();
-  constructor(importers: readonly KnowledgeImporterBase[] = []) {
+  constructor(
+    importers: readonly KnowledgeImporterBase[] = [],
+    readonly ownerTransport?: import('./owner-transport').KnowledgeOwnerTransport,
+  ) {
     for (const instance of importers) {
       for (const [name, action] of Object.entries(instance.actions ?? {})) {
         if (!localName.test(name)) throw new TypeError('Invalid local action name.');
@@ -85,7 +89,9 @@ export class KnowledgeActions {
 
   resolve(binding: Pick<KnowledgeActionBinding, 'instanceId' | 'definition' | 'revision'>) {
     const instance = this.#instances.get(binding.instanceId);
-    const [namespace, name, extra] = binding.definition.split('/');
+    const storedOwner = 'owner' in binding && binding.owner !== undefined;
+    if (storedOwner && !binding.definition.startsWith('owned/')) return;
+    const [namespace, name, extra] = (storedOwner ? binding.definition.slice(6) : binding.definition).split('/');
     if (
       !instance ||
       namespace !== instance.binding.importer ||
@@ -101,7 +107,16 @@ export class KnowledgeActions {
 
   async bind(storage: KnowledgeStorage, schemas: KnowledgeSchemaRuntime, input: BindKnowledgeAction) {
     const { pageId, expectedVersion, instanceId, definition, revision, minimumRole } = input;
-    if (!this.resolve(input)) throw new Error('Action implementation unavailable.');
+    if (
+      input.owner !== undefined &&
+      (!localName.test(input.owner) ||
+        typeof input.owner !== 'string' ||
+        input.writeTargetId !== undefined ||
+        input.acceptsDelegation ||
+        input.delegate)
+    )
+      throw new TypeError('Expected a named owner on a caller-only binding.');
+    if (!this.resolve({ instanceId, definition, revision })) throw new Error('Action implementation unavailable.');
     if (input.action !== undefined && !localName.test(input.action)) throw new TypeError('Invalid action name.');
     if (!['viewer', 'contributor', 'editor', 'owner'].includes(minimumRole))
       throw new TypeError('Invalid minimum role.');
@@ -163,7 +178,9 @@ export class KnowledgeActions {
       id: randomUUID(),
       pageId,
       instanceId,
-      definition,
+      // Older dispatchers reject three-part names instead of executing pinned code locally.
+      definition: input.owner ? `owned/${definition}` : definition,
+      ...(input.owner && { owner: input.owner }),
       revision,
       action,
       minimumRole,
@@ -193,7 +210,7 @@ export class KnowledgeActions {
           ref: page.id,
           bindingId: binding.id,
           action: binding.action,
-          definition: binding.definition,
+          definition: binding.owner ? binding.definition.slice(6) : binding.definition,
           revision: binding.revision,
           ...describe(action),
         },

@@ -8,6 +8,7 @@ import type { KnowledgeActions } from './bindings';
 import { knowledgeRoleAtLeast } from './declarations';
 import { boundedDelegation } from './delegation';
 import { executionScope } from './execution-scope';
+import { OwnerOutcomePending } from './owner-transport';
 import { KnowledgeNotFoundError } from './run';
 import type { KnowledgeRun, KnowledgeRunContext } from './run';
 import type { KnowledgeSchemaRuntime } from './schema-runtime';
@@ -113,6 +114,7 @@ export async function dispatchKnowledgeAction(
       if (signal.aborted) resolve(false);
       else signal.addEventListener('abort', () => resolve(false), { once: true });
     });
+    let routing = false;
     let projected = false;
     const project = async (updated: KnowledgePage) => {
       projected = true;
@@ -156,10 +158,21 @@ export async function dispatchKnowledgeAction(
         binding.delegate && scoped
           ? boundedDelegation(binding.delegate, registry, page, actionContext, scoped.submission, current)
           : undefined;
-      const output = await action.execute({
-        ...actionContext,
-        ...(nested ? { delegate: nested.invoke } : scoped ? { submission: scoped.submission } : {}),
-      });
+      if (binding.owner !== undefined && !registry.ownerTransport) return refuse('unavailable');
+      routing = binding.owner !== undefined && !!registry.ownerTransport?.recovery;
+      const output =
+        binding.owner !== undefined && registry.ownerTransport
+          ? await registry.ownerTransport.dispatch(
+              binding,
+              actionContext,
+              async () => (await current())?.page.version === page.version,
+            )
+          : await action.execute({
+              ...actionContext,
+              ...(nested ? { delegate: nested.invoke } : scoped ? { submission: scoped.submission } : {}),
+            });
+      routing = false;
+      if (signal.aborted && binding.owner && registry.ownerTransport?.recovery) return pending();
       scoped?.seal();
       nested?.check();
       const result = await toStandardSchema(action.outputSchema)['~standard'].validate(output);
@@ -209,7 +222,7 @@ export async function dispatchKnowledgeAction(
       if (signal.aborted) return refuse('cancelled');
       const outcome = await Promise.race([
         invoke().catch(error => {
-          if (committing) return pending();
+          if (committing || error instanceof OwnerOutcomePending) return pending();
           if (error instanceof KnowledgeConflictError) return refuse('conflict');
           return refuse(signal.aborted ? 'cancelled' : 'unavailable');
         }),
@@ -218,7 +231,7 @@ export async function dispatchKnowledgeAction(
             'abort',
             () => {
               // Once a write starts, settle its transaction before deciding what to report.
-              if (!committing) resolve(refuse('cancelled'));
+              if (!committing && !routing) resolve(refuse('cancelled'));
             },
             { once: true },
           ),
