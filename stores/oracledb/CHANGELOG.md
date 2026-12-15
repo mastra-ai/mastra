@@ -1,5 +1,14 @@
 # @mastra/oracledb
 
+## 0.5.9-alpha.0
+
+### Patch Changes
+
+- Fixed metadata filters in `@mastra/oracledb` matching values of the wrong JSON type. `{ flag: false }` no longer matches the string `"false"`, `{ n: 1 }` no longer matches `"1"`, and `{ k: null }` only matches an explicit `null` (not missing keys, arrays or objects). Each `$in`/`$nin` value is compared using its own type. `$ne` and `$nin` now match arrays and objects, and still skip records where the key is missing or `null`. The fix also applies to filter-based `deleteVectors` and `updateVector`, so they no longer change records of the wrong type. ([#33353](https://github.com/mastra-ai/mastra/pull/33353))
+
+- Updated dependencies [[`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7)]:
+  - @mastra/core@1.90.0-alpha.10
+
 ## 0.5.8
 
 ### Patch Changes

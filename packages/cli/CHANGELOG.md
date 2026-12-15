@@ -1,5 +1,14 @@
 # mastra
 
+## 1.43.1-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7)]:
+  - @mastra/core@1.90.0-alpha.10
+  - @mastra/platform@0.5.0-alpha.11
+  - @mastra/deployer@1.90.0-alpha.10
+
 ## 1.43.1-alpha.10
 
 ### Patch Changes

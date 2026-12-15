@@ -1,5 +1,15 @@
 # @mastra/react
 
+## 1.19.0-alpha.10
+
+### Patch Changes
+
+- Fixed `useChat` showing the chat as idle right after you approve or decline a tool call while subscribed to a thread. `isRunning` and `activeRunId` now stay set until the resumed run finishes, including after a server restart when the run sends no new start event ([#32954](https://github.com/mastra-ai/mastra/issues/32954)). ([#33344](https://github.com/mastra-ai/mastra/pull/33344))
+
+- Updated dependencies [[`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7)]:
+  - @mastra/core@1.90.0-alpha.10
+  - @mastra/client-js@1.66.0-alpha.10
+
 ## 1.19.0-alpha.9
 
 ### Patch Changes
