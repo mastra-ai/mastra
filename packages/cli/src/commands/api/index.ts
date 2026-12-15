@@ -988,6 +988,73 @@ Target:
     routePlacement: 'origin',
   });
 
+  addAction(factory, 'models', FACTORY_API_ROUTE_CATALOG.modelList, {
+    description: "List the models you can run; pass a factoryId to list what a Factory project's sessions can run",
+    input: 'optional',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: "List the models a Factory project's sessions can run",
+        command: `mastra api factory models '{"factoryId":"<project-id>"}'`,
+      },
+    ],
+  });
+
+  addAction(factory, 'providers', FACTORY_API_ROUTE_CATALOG.providerList, {
+    description: 'List model providers and which credential each one runs on for you',
+    routePlacement: 'origin',
+  });
+
+  const factoryMemory = factory
+    .command('memory')
+    .description(
+      "Read or change memory settings: yours, or the Factory's shared ones when factoryId names the project (admins only to change)",
+    );
+  addAction(factoryMemory, 'get', FACTORY_API_ROUTE_CATALOG.memorySettingsGet, {
+    description: "Show your memory settings, or the Factory's with a factoryId",
+    input: 'optional',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: "Show the Factory's shared memory settings",
+        command: `mastra api factory memory get '{"factoryId":"<project-id>"}'`,
+      },
+    ],
+  });
+  addAction(factoryMemory, 'model', FACTORY_API_ROUTE_CATALOG.memoryModelUpdate, {
+    description: "Set the observer or reflector model, or 'auto' to follow the session's model",
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Let your observer follow the session model',
+        command: `mastra api factory memory model observer '{"modelId":"auto"}'`,
+      },
+    ],
+  });
+  addAction(factoryMemory, 'thresholds', FACTORY_API_ROUTE_CATALOG.memoryThresholdsUpdate, {
+    description: 'Set how many tokens of conversation memory observes and reflects after',
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Observe after 30,000 tokens',
+        command: `mastra api factory memory thresholds '{"observationThreshold":30000}'`,
+      },
+    ],
+  });
+  addAction(factoryMemory, 'attachments', FACTORY_API_ROUTE_CATALOG.memoryAttachmentsUpdate, {
+    description: "Set whether memory reads files and images: 'auto', true or false",
+    input: 'required',
+    routePlacement: 'origin',
+    examples: [
+      {
+        description: 'Stop memory from reading attachments',
+        command: `mastra api factory memory attachments '{"value":false}'`,
+      },
+    ],
+  });
+
   const factoryDefaultModel = factory
     .command('default-model')
     .description('Read or set your own default model and model packs, which your new sessions start on');

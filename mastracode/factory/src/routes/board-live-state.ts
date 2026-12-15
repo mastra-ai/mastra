@@ -1,29 +1,39 @@
 /**
- * What the board shows about rule decisions and queued runs, read from storage.
- * Split from the work-item routes so a host that serves the board needs only auth, audit, the
- * projects and work-items domains, the project's boards, and (when it runs Factory work) its run slots.
- * Also settles decisions from the board: approve or dismiss a proposed run, retry a failed one.
+ * What the board shows about rule decisions and queued runs, and what a new session's starters and
+ * activity band count, read from storage. Split from the work-item routes so a host that serves the
+ * board needs only auth, audit, the projects and work-items domains, the project's boards, and (when it
+ * runs Factory work) its run slots. Also settles decisions from the board: approve or dismiss a proposed
+ * run, retry a failed one.
  */
 
 import type { ApiRoute } from '@mastra/core/server';
 
 import { operationRoute } from '../api/http.js';
-import { defineOperation, json } from '../api/operation.js';
+import { defineOperation, empty, json, text } from '../api/operation.js';
 import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
 import { requireProject } from '../api/project.js';
 
+import { DEFAULT_BOARD_ID } from '../boards/index.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import { overtakenDecisionIds } from '../rules/decision-applicability.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { resolveFactoryProposal, retryFactoryDecision } from '../work-items/decision-actions.js';
+import { hashedBody, matchesEtag } from './board-snapshot.js';
 import { emitCommitted } from './board-work-items.js';
 import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import { decisionSummary, encodeDecisionCursor } from './decision-wire.js';
 import type { RouteDependencies } from './route.js';
 import { Route } from './route.js';
 import { readRunQueue } from './run-queue.js';
+import { workItemActivity } from './work-item-activity.js';
+import {
+  CARD_DECISION_PAGE_SIZE,
+  CARD_DECISION_STATUSES,
+  cardsWithFailedRun,
+  workItemStarters,
+} from './work-item-starters.js';
 
 export interface BoardLiveStateRoutesDeps extends RouteDependencies {
   projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
@@ -145,6 +155,55 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
             decisions: page.decisions.map(decision => decisionSummary(registry, decision, overtaken.has(decision.id))),
             ...(page.hasMore && last ? { nextCursor: encodeDecisionCursor(last) } : {}),
           });
+        },
+      }),
+
+      // ── What a new session's starters count on the default board ─────────────
+      defineOperation('workItemStarters', {
+        access: 'read',
+        effect: 'read',
+        handle: async (input, ctx) => {
+          const resolved = await this.#resolve(input, ctx);
+          const project = { orgId: resolved.orgId, factoryProjectId: resolved.factoryProjectId };
+          await workItems.ensureReady();
+          const [cards, registry, { decisions }] = await Promise.all([
+            workItems.listShared(project),
+            boards.load(project),
+            workItems.listDeferredDecisionPage({
+              ...project,
+              statuses: [...CARD_DECISION_STATUSES],
+              limit: CARD_DECISION_PAGE_SIZE,
+            }),
+          ]);
+          return json(
+            workItemStarters({
+              board: registry.get(DEFAULT_BOARD_ID),
+              cards,
+              failedCardIds: cardsWithFailedRun(decisions),
+              now: Date.now(),
+            }),
+          );
+        },
+      }),
+
+      // ── When cards were created and completed, for a new session's band ─────
+      defineOperation('workItemActivity', {
+        access: 'read',
+        effect: 'read',
+        handle: async (input, ctx) => {
+          const resolved = await this.#resolve(input, ctx);
+          const query = FACTORY_ROUTE_CONTRACTS.workItemActivity.querySchema.safeParse({
+            since: input.query('since'),
+          });
+          if (!query.success) return json({ error: 'invalid_activity_since' }, 400);
+          const project = { orgId: resolved.orgId, factoryProjectId: resolved.factoryProjectId };
+          await workItems.ensureReady();
+          const [cards, registry] = await Promise.all([workItems.listShared(project), boards.load(project)]);
+          const answer = hashedBody(workItemActivity(cards, registry, query.data.since));
+          // A draft tab asks again on each feed frame; most frames change no card of the period.
+          const headers = { ETag: answer.etag, 'Cache-Control': 'private, no-cache' };
+          if (matchesEtag(ctx.ifNoneMatch, answer.etag)) return empty(304, headers);
+          return text(answer.json, 200, { ...headers, 'Content-Type': 'application/json; charset=UTF-8' });
         },
       }),
 
