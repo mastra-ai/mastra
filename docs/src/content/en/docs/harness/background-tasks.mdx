@@ -189,16 +189,19 @@ A task can run again for two reasons, and each has its own budget:
 
 Crashes don't spend `maxRetries`, and tool errors don't spend `maxDeliveryAttempts`. A task with `maxRetries: 3` that loses two deliveries to crashed workers can still retry three tool errors, and each retry starts with fresh deliveries. A graceful shutdown spends neither. See [Recover a task from a dead owner](#recover-a-task-from-a-dead-owner).
 
-Set `maxDeliveryAttempts: 1` on a tool that must never run twice, such as one that sends an email:
+Set `maxDeliveryAttempts: 1` to stop a lost attempt from running again. A tool that must run at most once, such as one that sends an email, also needs `maxRetries: 0`, the default, because a retry after a tool error runs the tool again:
 
 ```typescript title="src/mastra/tools/send-email.ts"
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+import { sendEmail } from '../lib/email'
+
 export const sendEmailTool = createTool({
   id: 'send-email',
   description: 'Send an email',
   inputSchema: z.object({ to: z.string(), body: z.string() }),
   background: {
     enabled: true,
-    maxRetries: 2,
     // highlight-next-line
     maxDeliveryAttempts: 1,
   },
@@ -206,7 +209,7 @@ export const sendEmailTool = createTool({
 })
 ```
 
-The tool still retries its own errors, but a crash while it runs fails the task instead of sending the email again. Set [`maxDeliveryAttempts`](/reference/configuration#backgroundtasks) on the manager to change the default for every task.
+A crash while the tool runs fails the task instead of sending the email again, and an error fails it without a retry. Set [`maxDeliveryAttempts`](/reference/configuration#backgroundtasks) on the manager to change the default for every task.
 
 ## Background tasks related stream chunks
 

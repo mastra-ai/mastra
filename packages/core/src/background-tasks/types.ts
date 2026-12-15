@@ -179,8 +179,8 @@ export interface EnqueueOptions {
    * If this worker dies and the lease lapses, the in-flight work is lost, so the
    * row counts as a lost delivery, like a `running` task whose worker died: it
    * is re-dispatched if `deliveryAttempts < maxDeliveryAttempts`, otherwise it
-   * fails. It never re-runs on another worker for free, so a task with
-   * `maxDeliveryAttempts: 1` is never run elsewhere. Workers with
+   * fails. It never re-runs on another worker for free, so a lapsed pin of a
+   * task with `maxDeliveryAttempts: 1` fails it instead. Workers with
    * `recoverStaleTasksOnStart` check for lapsed pins at startup and then every
    * `leaseDurationMs`.
    *
@@ -326,8 +326,9 @@ export interface BackgroundTaskManagerConfig {
    * lost when its worker crashes, its lease lapses, or a pinned task's worker
    * stops renewing the pin; the next worker then runs the attempt again. Lost
    * deliveries don't spend `maxRetries`, and a retry after a tool error gets a
-   * fresh set of deliveries. Tools can set their own. Set `1` for tools that
-   * must never run twice, such as sending an email. Default: 5.
+   * fresh set of deliveries. Tools can set their own. Set `1` to stop a lost
+   * attempt from running again; a tool that must run at most once also needs
+   * `maxRetries: 0`, since a retry after a tool error runs it again. Default: 5.
    */
   maxDeliveryAttempts?: number;
   /** Cleanup configuration for old task records */
@@ -450,7 +451,10 @@ export interface ToolBackgroundConfig {
   timeoutMs?: number;
   /** Override retry config for this tool */
   maxRetries?: number;
-  /** Override the manager's `maxDeliveryAttempts` for this tool. Set `1` if the tool must never run twice. */
+  /**
+   * Override the manager's `maxDeliveryAttempts` for this tool. Set `1` to stop a
+   * lost attempt from running again; with `maxRetries: 0` the tool runs at most once.
+   */
   maxDeliveryAttempts?: number;
   /** Override how long the loop waits for this tool's background task to complete (in ms) */
   waitTimeoutMs?: number;

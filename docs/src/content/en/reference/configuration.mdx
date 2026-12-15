@@ -169,7 +169,7 @@ export const mastra = new Mastra({
     isOptional: true,
     defaultValue: '5',
     description:
-      "How many times a task attempt can be delivered to a worker. A delivery is lost when the worker running the task crashes or stops renewing its lease, and another worker then runs the attempt again. Lost deliveries don't spend `maxRetries`, a retry after a tool error starts with fresh deliveries, and a graceful shutdown spends neither. A tool's `background.maxDeliveryAttempts` overrides it. Set `1` for tasks that must never run twice. Must be an integer of at least `1`. See [Retries and deliveries](/docs/harness/background-tasks#retries-and-deliveries).",
+      "How many times a task attempt can be delivered to a worker. A delivery is lost when the worker running the task crashes or stops renewing its lease, and another worker then runs the attempt again. Lost deliveries don't spend `maxRetries`, a retry after a tool error starts with fresh deliveries, and a graceful shutdown spends neither. A tool's `background.maxDeliveryAttempts` overrides it. Set `1` to stop a lost attempt from running again. A task that must run at most once also needs `maxRetries: 0`, because a retry after a tool error runs the tool again. Must be an integer of at least `1`. See [Retries and deliveries](/docs/harness/background-tasks#retries-and-deliveries).",
   },
   {
     name: 'cleanup',
