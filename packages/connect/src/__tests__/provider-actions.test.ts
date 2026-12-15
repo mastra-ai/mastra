@@ -128,8 +128,7 @@ describe('generated modules never reference the upstream SDK', () => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const full = join(dir, entry.name);
         if (entry.isDirectory()) walk(full);
-        else if (entry.name.endsWith('.ts') && readFileSync(full, 'utf8').includes('@nangohq/'))
-          offenders.push(full);
+        else if (entry.name.endsWith('.ts') && readFileSync(full, 'utf8').includes('@nangohq/')) offenders.push(full);
       }
     };
     walk(providersRoot);
