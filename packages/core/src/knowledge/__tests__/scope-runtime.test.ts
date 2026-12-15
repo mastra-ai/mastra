@@ -87,12 +87,16 @@ describe('Knowledge scope materialization', () => {
     const scopes = new KnowledgeScopeRuntime(
       {
         'agent:$id': {},
-        'org:$orgId': { children: [{ name: 'releases', access: [{ principal: 'agent:publisher', role: 'viewer' }] }] },
+        'org:$orgId': { children: [{ name: 'releases' }] },
+        'org:other': { children: [{ name: 'releases', access: [{ principal: 'agent:publisher', role: 'viewer' }] }] },
         'org:acme': {
           children: [
             {
               name: 'releases',
-              access: [{ principal: 'agent:blocked', role: 'none' }],
+              access: [
+                { principal: 'agent:publisher', role: 'viewer' },
+                { principal: 'agent:blocked', role: 'none' },
+              ],
               itemTypeAccess: { release: { access: [{ principal: 'agent:publisher', role: 'editor' }] } },
             },
           ],
@@ -104,6 +108,7 @@ describe('Knowledge scope materialization', () => {
     const acme = await scopes.materializeScope('org:acme/releases', ['org:acme/releases'], provenance);
     const other = await scopes.materializeScope('org:other/releases', ['org:other/releases'], provenance);
     const blocked = ['agent:publisher', 'agent:blocked'];
+    expect(await scopes.roleOn(['agent:publisher'], acme)).toBe('viewer');
     expect(await scopes.roleOn(blocked, acme)).toBeNull();
     expect(await scopes.roleOn(blocked, other)).toBe('viewer');
     expect(await scopes.itemTypeRoleOn(['agent:publisher'], acme, 'release')).toBe('editor');

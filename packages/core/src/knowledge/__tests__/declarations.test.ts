@@ -306,6 +306,16 @@ describe('compileKnowledgeScopes: validation', () => {
     ).toThrow(`Knowledge child scope "org:acme/releases" cannot override ${field}`);
   });
 
+  it('rejects a concrete child exclusion that would split a shared pattern grant', () => {
+    expect(() =>
+      compileKnowledgeScopes({
+        'agent:$id': {},
+        'org:$orgId': { children: [{ name: 'releases', access: [{ principal: 'agent:publisher', role: 'viewer' }] }] },
+        'org:acme': { children: [{ name: 'releases', access: [{ principal: 'agent:blocked', role: 'none' }] }] },
+      }),
+    ).toThrow(/org:acme\/releases.*would hide only part/);
+  });
+
   it('only overlays existing children once and preserves parent exclusions', () => {
     const pattern = { 'agent:$id': {}, 'org:$orgId': { children: [{ name: 'releases' }] } };
     const child = { name: 'releases' };
