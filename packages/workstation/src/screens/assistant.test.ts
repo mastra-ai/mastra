@@ -223,6 +223,16 @@ describe('Assistant', () => {
       expect(existsSync(`${server.sandboxes.home(sandboxId!)}/workspace/demo/fix.txt`)).toBe(false);
     });
 
+    it('says that approving a subagent lets it run its own tools', async () => {
+      const { app, repo } = await openWithRepo('approval-subagent');
+
+      await ask(app, `code: write the fix repo ${repo}`, 'Allow?');
+      await press(app, 'y', 'Mastra Code wants to run subagent', SANDBOX_STEP_MS);
+      expect(frame(app)).toContain('; the subagent then edits and runs');
+      expect(frame(app)).toContain('commands without asking');
+      await press(app, 'n', /Run \w{8} finished\./, SANDBOX_STEP_MS);
+    });
+
     it('queues approvals: Operator’s own waits behind the coding run’s, answered oldest first', async () => {
       const { app, server, repo } = await openWithRepo('approval');
 
@@ -268,6 +278,21 @@ describe('Assistant', () => {
       expect(() => process.kill(child, 0)).toThrow();
       // Esc with nothing running goes back to the rail, as before.
       await press(app, keys.escape, '↑↓ move');
+    });
+
+    it('quitting stops the coding run before the app is done', async () => {
+      const { app, server } = await openWithRepo('hang');
+
+      await ask(app, 'code: think forever autonomously', 'Allow?');
+      await press(app, 'y', '● Coding', SANDBOX_STEP_MS);
+      const [sandboxId] = server.sandboxes.ids();
+      const pidFile = `${server.sandboxes.home(sandboxId!)}/child.pid`;
+      await see(app, () => expect(existsSync(pidFile)).toBe(true), SANDBOX_STEP_MS);
+      const child = Number(readFileSync(pidFile, 'utf8'));
+
+      app.unmount();
+      await app.done;
+      expect(() => process.kill(child, 0)).toThrow();
     });
 
     it('never shows the Gateway key the run was given, nor sends it back to the model', async () => {

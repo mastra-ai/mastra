@@ -75,12 +75,14 @@ switch (process.env.FIXTURE_SCENARIO) {
     result('Fixed.');
     break;
   }
-  case 'approval': {
+  case 'approval':
+  case 'approval-subagent': {
     const permission = values['permission-mode'];
-    emit({ type: 'tool_approval_required', toolCallId: 'call-1', toolName: 'write_file', args: { path: 'fix.txt' } });
+    const toolName = process.env.FIXTURE_SCENARIO === 'approval-subagent' ? 'subagent' : 'write_file';
+    emit({ type: 'tool_approval_required', toolCallId: 'call-1', toolName, args: { path: 'fix.txt' } });
     const decision = permission === 'auto' ? 'approve' : await waitForAnswer('call-1');
     if (decision === 'approve') {
-      emit({ type: 'tool_start', toolCallId: 'call-1', toolName: 'write_file', args: { path: 'fix.txt' } });
+      emit({ type: 'tool_start', toolCallId: 'call-1', toolName, args: { path: 'fix.txt' } });
       writeFileSync('fix.txt', 'fixed\n');
       emit({ type: 'tool_end', toolCallId: 'call-1', result: 'wrote fix.txt', isError: false });
     } else {
@@ -111,6 +113,16 @@ switch (process.env.FIXTURE_SCENARIO) {
       stream: 'stdout',
     });
     emit({ type: 'tool_end', toolCallId: 'c', result: { env: process.env.MASTRA_GATEWAY_API_KEY }, isError: false });
+    // A model streams a few characters at a time, so a key it repeats arrives in pieces.
+    for (const piece of chunks(`, split: ${process.env.MASTRA_GATEWAY_API_KEY}!`, 3)) {
+      emit({ type: 'message_update', id: 'm2', event: { type: 'text-delta', delta: piece } });
+    }
+    emit({ type: 'message_end', id: 'm2' });
+    emit({ type: 'tool_start', toolCallId: 'd', toolName: 'execute_command', args: {} });
+    for (const piece of chunks(`again: ${process.env.GIT_TOKEN} and ${process.env.MASTRA_GATEWAY_API_KEY}.\n`, 5)) {
+      emit({ type: 'shell_output', toolCallId: 'd', output: piece, stream: 'stdout' });
+    }
+    emit({ type: 'tool_end', toolCallId: 'd', result: 'ok', isError: false });
     result(`done ${process.env.MASTRA_GATEWAY_API_KEY}`);
     break;
   }
@@ -124,6 +136,7 @@ switch (process.env.FIXTURE_SCENARIO) {
     const child = spawn('sleep', ['1000'], { stdio: 'ignore' });
     writeFileSync('child.pid', String(child.pid));
     emit({ type: 'message_update', id: 'm1', event: { type: 'text-delta', delta: 'thinking' } });
+    emit({ type: 'message_end', id: 'm1' });
     await sleep(1_000_000);
     break;
   }
@@ -134,6 +147,7 @@ switch (process.env.FIXTURE_SCENARIO) {
   }
   case 'vanish': {
     emit({ type: 'message_update', id: 'm1', event: { type: 'text-delta', delta: 'about to vanish' } });
+    emit({ type: 'message_end', id: 'm1' });
     // Take the recording subshell down with us, as a sandbox restart would.
     process.kill(process.ppid, 'SIGKILL');
     process.kill(process.pid, 'SIGKILL');
@@ -142,4 +156,10 @@ switch (process.env.FIXTURE_SCENARIO) {
   default:
     process.stderr.write(`unknown FIXTURE_SCENARIO ${process.env.FIXTURE_SCENARIO}\n`);
     process.exit(2);
+}
+
+function chunks(text, size) {
+  const pieces = [];
+  for (let i = 0; i < text.length; i += size) pieces.push(text.slice(i, i + size));
+  return pieces;
 }

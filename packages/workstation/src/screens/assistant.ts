@@ -110,9 +110,13 @@ export class Assistant extends Screen {
   override dispose(): void {
     this.#declinePending(() => true);
     this.#abort?.abort();
-    // A run left behind would wait on approvals nobody can answer.
-    void this.#coding?.dispose();
+    void this.stopCoding();
     super.dispose();
+  }
+
+  /** Stops the coding run, if any: a run left behind would wait on approvals nobody can answer. */
+  async stopCoding(): Promise<void> {
+    await this.#coding?.dispose();
   }
 
   /** A pending approval never outlives the screen or a stopped turn: unanswered means declined. */
@@ -348,8 +352,11 @@ export class Assistant extends Screen {
       this.#ask({
         runId: run.runId,
         action: {
-          tool: event.toolName,
-          summary: `Mastra Code wants to run ${event.toolName} in the coding sandbox`,
+          tool: safeText(event.toolName),
+          summary:
+            `Mastra Code wants to run ${safeText(event.toolName)} in the coding sandbox` +
+            // A subagent's own tools don't ask again.
+            (event.toolName === 'subagent' ? '; the subagent then edits and runs commands without asking' : ''),
           details: (event.args ?? {}) as Record<string, unknown>,
         },
         resolve: approved =>

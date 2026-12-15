@@ -406,12 +406,19 @@ export class Workstation implements Component {
     });
   }
 
+  /** Stops every project's coding run, so none keeps running in its sandbox after the app. */
+  stopCoding(): Promise<void> {
+    return Promise.all([...this.#slots.values()].map(slot => slot.workspace.stopCoding())).then(() => undefined);
+  }
+
   dispose(): void {
     this.#disposed = true;
     for (const slot of this.#slots.values()) slot.workspace.dispose();
     this.#slots.clear();
   }
 }
+
+const QUIT_WAIT_MS = 10_000;
 
 /** Runs the workspace on `terminal` until the user quits. Exposed for tests; use `launchWorkstation`. */
 export function startWorkstation(
@@ -425,9 +432,13 @@ export function startWorkstation(
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    const stopping = app.stopCoding();
     app.dispose();
     tui.stop();
-    finish();
+    // Wait for coding runs to stop, but never hold the terminal for long on a slow sandbox.
+    void Promise.race([stopping, new Promise(resolve => setTimeout(resolve, QUIT_WAIT_MS).unref())])
+      .catch(() => {})
+      .finally(finish);
   };
   const app = new Workstation(options, {
     rows: () => terminal.rows,

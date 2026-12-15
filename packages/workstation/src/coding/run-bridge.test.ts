@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,15 +11,20 @@ import type { CodingEvent, CodingExec, CodingRun, CodingRunOptions } from './run
 const runnerScript = fileURLToPath(new URL('./test-runner.mjs', import.meta.url));
 const runner = `${shellQuote(process.execPath)} ${shellQuote(runnerScript)}`;
 
+// `/bin/sh` is bash on macOS and dash on Debian and Ubuntu, which handle background jobs
+// differently; the bridge has to stop runs under both.
+const shells = ['sh', ...(existsSync('/bin/dash') ? ['/bin/dash'] : [])];
+
 let root: string;
 let workdir: string;
 let runs: CodingRun[];
+let shell = 'sh';
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'ws-bridge-'));
   workdir = join(root, 'repo');
   runs = [];
-  localExec()(`mkdir -p ${shellQuote(workdir)}`);
+  mkdirSync(workdir);
 });
 
 afterEach(async () => {
@@ -29,7 +34,7 @@ afterEach(async () => {
 
 async function start(scenario: string, options: Partial<CodingRunOptions> = {}) {
   const run = await startCodingRun({
-    exec: localExec(),
+    exec: localExec(process.env, shell),
     prompt: 'fix the failing test',
     cwd: workdir,
     runner,
@@ -55,6 +60,12 @@ function text(events: CodingEvent[]): string {
   return events.map(event => (event.type === 'text' ? event.delta : '')).join('');
 }
 
+function output(events: CodingEvent[], toolCallId: string): string {
+  return events
+    .map(event => (event.type === 'tool_output' && event.toolCallId === toolCallId ? event.output : ''))
+    .join('');
+}
+
 function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -64,7 +75,11 @@ function isAlive(pid: number): boolean {
   }
 }
 
-describe('startCodingRun', () => {
+describe.each(shells)('startCodingRun under %s', name => {
+  beforeEach(() => {
+    shell = name;
+  });
+
   it('streams a run from launch to exit', async () => {
     const run = await start('happy');
     const events = await collect(run);
@@ -161,6 +176,23 @@ describe('startCodingRun', () => {
     expect(events.at(-1)).toMatchObject({ reason: 'exited', exitCode: 0 });
   });
 
+  it('reports a run that exited before the stop as exited', async () => {
+    const run = await start('happy');
+    await expect.poll(() => existsSync(join(root, 'runs', run.runId, 'exit'))).toBe(true);
+    await run.abort();
+    await expect(run.ended).resolves.toEqual({ type: 'ended', reason: 'exited', exitCode: 0 });
+  });
+
+  it('reads the exit code past whatever else the shell prints', async () => {
+    const local = localExec(process.env, shell);
+    const exec: CodingExec = async (command, options) => {
+      const result = await local(command, options);
+      return { ...result, stderr: `motd: welcome\n${result.stderr}` };
+    };
+    const events = await collect(await start('happy', { exec }));
+    expect(events.at(-1)).toEqual({ type: 'ended', reason: 'exited', exitCode: 0 });
+  });
+
   it('stops the runner and everything it started', async () => {
     const run = await start('hang');
     const seen: CodingEvent[] = [];
@@ -194,7 +226,7 @@ describe('startCodingRun', () => {
   });
 
   it('reports a sandbox the Platform no longer has as lost', async () => {
-    const local = localExec();
+    const local = localExec(process.env, shell);
     let gone = false;
     const exec: CodingExec = async (command, options) => {
       if (gone) throw Object.assign(new Error('Platform proxy request failed with 410'), { status: 410 });
@@ -213,7 +245,7 @@ describe('startCodingRun', () => {
   });
 
   it('retries a flaky transport, then gives up', async () => {
-    const local = localExec();
+    const local = localExec(process.env, shell);
     let failures = 0;
     let broken = false;
     const exec: CodingExec = async (command, options) => {
@@ -227,13 +259,41 @@ describe('startCodingRun', () => {
     const events = await collect(run, event => {
       if (event.type === 'text') broken = true;
     });
-    expect(failures).toBe(3);
+    // Three reads, then one attempt to stop the runner it can no longer watch.
+    expect(failures).toBe(4);
     expect(events.at(-1)).toEqual({
       type: 'ended',
       reason: 'transport_failed',
       exitCode: null,
-      message: 'socket hang up',
+      message: 'socket hang up Mastra Code may still be running in the sandbox.',
     });
+  });
+
+  it('stops a runner it can no longer watch once the transport gives up', async () => {
+    const local = localExec(process.env, shell);
+    let reads = 0;
+    let broken = false;
+    const exec: CodingExec = async (command, options) => {
+      // Reads fail; the stop still reaches the sandbox.
+      if (broken && command.includes('workstation-exit')) {
+        reads++;
+        throw Object.assign(new Error('socket hang up'), { status: 502 });
+      }
+      return local(command, options);
+    };
+    const run = await start('hang', { exec });
+    const events = await collect(run, event => {
+      if (event.type === 'text') broken = true;
+    });
+    const childPid = Number(readFileSync(join(workdir, 'child.pid'), 'utf8'));
+    expect(reads).toBe(3);
+    expect(events.at(-1)).toEqual({
+      type: 'ended',
+      reason: 'transport_failed',
+      exitCode: null,
+      message: 'socket hang up Mastra Code was stopped.',
+    });
+    expect(isAlive(childPid)).toBe(false);
   });
 
   it('never yields the credentials it was given, however the agent prints them', async () => {
@@ -245,14 +305,13 @@ describe('startCodingRun', () => {
     const serialized = JSON.stringify(events);
     expect(serialized).not.toContain(key);
     expect(serialized).not.toContain(gitToken);
-    expect(text(events)).toBe('key=[redacted]');
-    expect(events).toContainEqual({
-      type: 'tool_output',
-      toolCallId: 'c',
-      output: 'MASTRA_GATEWAY_API_KEY=[redacted]\nGIT_TOKEN=[redacted]\n',
-    });
+    expect(text(events)).toBe('key=[redacted], split: [redacted]!');
+    expect(output(events, 'c')).toBe('MASTRA_GATEWAY_API_KEY=[redacted]\nGIT_TOKEN=[redacted]\n');
     // The credential reached the runner: it was scrubbed, not missing.
     expect(events.at(-2)).toEqual({ type: 'result', status: 'completed', text: 'done [redacted]' });
+    // Streamed a few characters at a time, the key never arrives whole in one event.
+    expect(events).toContainEqual({ type: 'tool_start', toolCallId: 'd', toolName: 'execute_command', args: {} });
+    expect(output(events, 'd')).toBe('again: [redacted] and [redacted].\n');
     // And nothing persisted it into the run directory's inputs.
     expect(readFileSync(join(root, 'runs', run.runId, 'approvals.jsonl'), 'utf8')).toBe('');
   });

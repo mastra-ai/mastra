@@ -581,7 +581,13 @@ export class ProjectWorkspace extends Screen {
     ];
   }
 
+  /** Resolves once the project's coding run, if any, has stopped. */
+  stopCoding(): Promise<void> {
+    return this.#assistant?.stopCoding() ?? Promise.resolve();
+  }
+
   override dispose(): void {
+    this.#assistant?.dispose();
     if (this.#agents !== this.#agentList) this.#agents?.dispose();
     this.#agentList?.dispose();
     this.#traces?.dispose();

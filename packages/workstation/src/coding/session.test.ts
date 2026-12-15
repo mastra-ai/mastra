@@ -164,11 +164,8 @@ describe('coding session', () => {
     const events = await collect(run);
 
     // The agent printed both; the runner had them, and nothing it yielded carries them.
-    expect(events).toContainEqual({
-      type: 'tool_output',
-      toolCallId: 'c',
-      output: 'MASTRA_GATEWAY_API_KEY=[redacted]\nGIT_TOKEN=[redacted]\n',
-    });
+    const output = events.map(event => (event.type === 'tool_output' ? event.output : '')).join('');
+    expect(output).toContain('MASTRA_GATEWAY_API_KEY=[redacted]\nGIT_TOKEN=[redacted]\n');
     const serialized = JSON.stringify(events);
     expect(serialized).not.toContain(gatewayKey);
     expect(serialized).not.toContain(gitToken);

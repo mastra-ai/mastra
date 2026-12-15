@@ -28,10 +28,10 @@ export interface CodingExecResult {
 export type CodingExec = (command: string, options?: CodingExecOptions) => Promise<CodingExecResult>;
 
 /** Runs commands with the local `sh`, for tests and for running the bridge against this machine. */
-export function localExec(baseEnv: Record<string, string | undefined> = process.env): CodingExec {
+export function localExec(baseEnv: Record<string, string | undefined> = process.env, shell = 'sh'): CodingExec {
   return (command, options = {}) =>
     new Promise((resolve, reject) => {
-      const child = spawn('sh', ['-c', command], {
+      const child = spawn(shell, ['-c', command], {
         cwd: options.cwd,
         env: { ...baseEnv, ...options.env },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -111,6 +111,8 @@ const DEFAULT_RUN_ROOT = '/tmp/mastra-workstation/runs';
 const FIRST_READ_BYTES = 256 * 1024;
 const MAX_READ_BYTES = 16 * 1024 * 1024;
 const TRANSPORT_RETRIES = 3;
+/** Every exec but the launch is a short shell step; a stalled request must not hang the run. */
+const STEP_TIMEOUT_SECONDS = 30;
 
 /** Single-quotes a value for `sh`. */
 export function shellQuote(value: string): string {
@@ -127,12 +129,16 @@ export async function startCodingRun(options: CodingRunOptions): Promise<CodingR
     options.autonomous ? '--permission-mode auto' : `--approvals-file ${q(`${dir}/approvals.jsonl`)}`,
     ...(options.runnerArgs ?? []).map(q),
   ].join(' ');
-  // `set -m` puts the background job in its own process group, so stopping it reaches every
-  // process the agent started. The subshell records the runner's exit code once it exits.
+  // The run gets its own process group, so stopping it reaches every process the agent started.
+  // Job control (`set -m`) can't do that: dash, `/bin/sh` on Debian and Ubuntu, turns it off
+  // without a terminal. `setsid` (Linux) or `perl` (macOS) leads a new group instead. The shell it
+  // starts records the runner's exit code once it exits.
+  const run = `${options.runner ?? 'mastracode'} ${args} > ${q(`${dir}/events.jsonl`)} 2> ${q(`${dir}/stderr.log`)} < /dev/null; echo $? > ${q(`${dir}/exit`)}`;
   const launch = [
     `mkdir -p ${q(dir)} && : > ${q(`${dir}/approvals.jsonl`)} && cd -- ${q(options.cwd)} || exit 1`,
-    'set -m',
-    `( ${options.runner ?? 'mastracode'} ${args} > ${q(`${dir}/events.jsonl`)} 2> ${q(`${dir}/stderr.log`)} < /dev/null; echo $? > ${q(`${dir}/exit`)} ) > /dev/null 2>&1 < /dev/null &`,
+    `if command -v setsid > /dev/null 2>&1; then setsid sh -c ${q(run)} > /dev/null 2>&1 < /dev/null &`,
+    `elif command -v perl > /dev/null 2>&1; then perl -e 'setpgrp(0, 0); exec @ARGV or die' sh -c ${q(run)} > /dev/null 2>&1 < /dev/null &`,
+    `else echo "Neither setsid nor perl is available to run Mastra Code in its own process group." >&2; exit 1; fi`,
     'echo $!',
   ].join('\n');
   const launched = await options.exec(launch, {
@@ -155,9 +161,13 @@ class RunFollower implements CodingRun {
   #readBytes = FIRST_READ_BYTES;
   #pending = new Set<string>();
   #secrets: string[];
+  /** Streamed text not yet yielded, held back by one secret's length so a split secret is whole. */
+  #held: { key: string; text: string; event: (text: string) => CodingEvent } | undefined;
+  #holdBack: number;
   #stopping = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #reading: Promise<void> = Promise.resolve();
+  #aborting: Promise<void> | undefined;
 
   constructor(
     readonly runId: string,
@@ -171,6 +181,7 @@ class RunFollower implements CodingRun {
       .filter(value => value.length >= 8)
       .flatMap(value => [value, JSON.stringify(value).slice(1, -1)])
       .sort((a, b) => b.length - a.length);
+    this.#holdBack = Math.max(0, (this.#secrets[0]?.length ?? 0) - 1);
     this.ended = new Promise(resolve => (this.#resolveEnded = resolve));
     this.#push({ type: 'started', runId });
     this.#schedule(0);
@@ -182,26 +193,66 @@ class RunFollower implements CodingRun {
     const answer = JSON.stringify({ toolCallId, decision: approved ? 'approve' : 'deny' });
     const result = await this.options.exec(`printf '%s\\n' "$ANSWER" >> ${shellQuote(`${this.dir}/approvals.jsonl`)}`, {
       env: { ANSWER: answer },
+      timeoutSeconds: STEP_TIMEOUT_SECONDS,
     });
     if (result.exitCode !== 0) throw new Error(`Couldn't send the answer: ${result.stderr.trim()}`);
     this.#pending.delete(toolCallId);
   }
 
-  async abort(): Promise<void> {
+  abort(): Promise<void> {
+    this.#aborting ??= this.#abort();
+    return this.#aborting;
+  }
+
+  async #abort(): Promise<void> {
     if (this.#closed) return;
     this.#stopping = true;
     if (this.#timer) clearTimeout(this.#timer);
     await this.#reading;
     if (this.#closed) return;
     try {
-      // TERM the whole group, give it two seconds, then KILL what is left.
-      await this.options.exec(
-        `kill -TERM -- -${this.pid} 2>/dev/null; i=0; while kill -0 -- -${this.pid} 2>/dev/null && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; kill -KILL -- -${this.pid} 2>/dev/null; true`,
-      );
+      // A runner that already exited has nothing to stop: report how it ended.
+      const exit = await this.#read();
+      if (typeof exit === 'number') return await this.#finish(exit);
+      const stopped = await this.#kill();
       await this.#drain();
-      this.#end({ type: 'ended', reason: 'stopped', exitCode: null });
+      this.#end(
+        stopped
+          ? { type: 'ended', reason: 'stopped', exitCode: null }
+          : {
+              type: 'ended',
+              reason: 'transport_failed',
+              exitCode: null,
+              message: `Couldn't stop Mastra Code (process ${this.pid}); it may still be running in the sandbox.`,
+            },
+      );
     } catch (error) {
       this.#end(this.#transportEnd(error));
+    }
+  }
+
+  /** TERMs the run's process group, gives it two seconds, KILLs what is left. True once it is gone. */
+  async #kill(): Promise<boolean> {
+    // `kill -SIG -PID` names the group; dash's `kill` refuses `--`.
+    const group = `-${this.pid}`;
+    const result = await this.options.exec(
+      [
+        `kill -TERM ${group} 2>/dev/null`,
+        `i=0; while kill -0 ${group} 2>/dev/null && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done`,
+        `kill -KILL ${group} 2>/dev/null; sleep 0.1`,
+        `if kill -0 ${this.pid} 2>/dev/null || kill -0 ${group} 2>/dev/null; then echo running; else echo gone; fi`,
+      ].join('\n'),
+      { timeoutSeconds: STEP_TIMEOUT_SECONDS },
+    );
+    return result.stdout.trim() === 'gone';
+  }
+
+  /** A transport that gave up mid-run still tries to stop the runner, so nothing runs unobserved. */
+  async #stopUnobserved(): Promise<boolean> {
+    try {
+      return await this.#kill();
+    } catch {
+      return false;
     }
   }
 
@@ -225,6 +276,7 @@ class RunFollower implements CodingRun {
 
   #end(event: Extract<CodingEvent, { type: 'ended' }>): void {
     if (this.#closed) return;
+    this.#flush();
     this.#push(event);
     this.#closed = true;
     this.#wake?.();
@@ -242,9 +294,10 @@ class RunFollower implements CodingRun {
     try {
       const exit = await this.#read();
       if (exit === undefined) return this.#schedule(this.options.pollMs ?? 1000);
-      // The runner has exited, so the stream is complete: read what is left, then end.
-      await this.#drain();
       if (exit === 'lost') {
+        // The runner is gone without an exit code; anything it started goes too.
+        await this.#drain();
+        await this.#stopUnobserved();
         this.#end({
           type: 'ended',
           reason: 'sandbox_lost',
@@ -253,16 +306,22 @@ class RunFollower implements CodingRun {
         });
         return;
       }
-      this.#end({
-        type: 'ended',
-        reason: 'exited',
-        exitCode: exit,
-        ...(exit === 0 ? {} : { message: await this.#stderrTail() }),
-      });
+      await this.#finish(exit);
     } catch (error) {
       const status = statusOf(error);
-      if (status === 404 || status === 410 || failures + 1 >= TRANSPORT_RETRIES) {
+      if (status === 404 || status === 410) {
         this.#end(this.#transportEnd(error));
+        return;
+      }
+      if (failures + 1 >= TRANSPORT_RETRIES) {
+        const end = this.#transportEnd(error);
+        const stopped = await this.#stopUnobserved();
+        this.#end({
+          ...end,
+          message: `${end.message ?? 'The sandbox stopped answering.'} ${
+            stopped ? 'Mastra Code was stopped.' : 'Mastra Code may still be running in the sandbox.'
+          }`,
+        });
         return;
       }
       if (!this.#stopping) {
@@ -271,6 +330,17 @@ class RunFollower implements CodingRun {
         }, this.options.pollMs ?? 1000);
       }
     }
+  }
+
+  /** The runner has exited, so the stream is complete: read what is left, then end. */
+  async #finish(exitCode: number): Promise<void> {
+    await this.#drain();
+    this.#end({
+      type: 'ended',
+      reason: 'exited',
+      exitCode,
+      ...(exitCode === 0 ? {} : { message: await this.#stderrTail() }),
+    });
   }
 
   #transportEnd(error: unknown): Extract<CodingEvent, { type: 'ended' }> {
@@ -283,7 +353,9 @@ class RunFollower implements CodingRun {
 
   /** The end of the runner's stderr, to explain a failed exit. */
   async #stderrTail(): Promise<string> {
-    const result = await this.options.exec(`tail -c 2000 ${shellQuote(`${this.dir}/stderr.log`)} 2>/dev/null`);
+    const result = await this.options.exec(`tail -c 2000 ${shellQuote(`${this.dir}/stderr.log`)} 2>/dev/null`, {
+      timeoutSeconds: STEP_TIMEOUT_SECONDS,
+    });
     return this.#scrub(result.stdout.trim()) || 'Mastra Code exited without saying why.';
   }
 
@@ -308,15 +380,17 @@ class RunFollower implements CodingRun {
       `code=$(cat ${exitFile} 2>/dev/null)`,
       `if [ -z "$code" ] && ! kill -0 ${this.pid} 2>/dev/null; then code=$(cat ${exitFile} 2>/dev/null); [ -n "$code" ] || code=lost; fi`,
       `tail -c +${this.#offset + 1} ${q(`${this.dir}/events.jsonl`)} 2>/dev/null | head -c ${this.#readBytes}`,
-      `printf '%s' "$code" >&2`,
+      `printf '\\nworkstation-exit:%s\\n' "$code" >&2`,
     ].join('\n');
-    const result = await this.options.exec(command);
+    const result = await this.options.exec(command, { timeoutSeconds: STEP_TIMEOUT_SECONDS });
+    // A login shell can print to stderr too, so only the marked line counts.
+    const marked = /^workstation-exit:(\d*|lost)$/m.exec(result.stderr);
+    if (!marked)
+      throw new Error(`Unexpected answer from the sandbox: ${this.#scrub(result.stderr.trim()).slice(0, 200)}`);
     this.#consume(result.stdout);
-    const code = result.stderr.trim();
+    const code = marked[1]!;
     if (!code) return undefined;
-    if (code === 'lost') return 'lost';
-    const exitCode = Number(code);
-    return Number.isInteger(exitCode) ? exitCode : 'lost';
+    return code === 'lost' ? 'lost' : Number(code);
   }
 
   #consume(chunk: string): void {
@@ -335,9 +409,33 @@ class RunFollower implements CodingRun {
     const complete = chunk.slice(0, end + 1);
     this.#offset += Buffer.byteLength(complete);
     for (const line of complete.split('\n')) {
+      if (!line.trim()) continue;
       const event = this.#parse(line);
-      if (event) this.#push(event);
+      if (event?.type === 'text') this.#stream('text', event.delta, delta => ({ type: 'text', delta }));
+      else if (event?.type === 'tool_output') {
+        const { toolCallId } = event;
+        this.#stream(`tool:${toolCallId}`, event.output, output => ({ type: 'tool_output', toolCallId, output }));
+      } else {
+        // Anything else ends the streamed text before it.
+        this.#flush();
+        if (event) this.#push(event);
+      }
     }
+  }
+
+  /** Yields streamed text, holding back its end until the next piece shows whether it starts a secret. */
+  #stream(key: string, piece: string, event: (text: string) => CodingEvent): void {
+    if (this.#held && this.#held.key !== key) this.#flush();
+    const text = this.#scrub((this.#held?.text ?? '') + piece);
+    const cut = Math.max(0, text.length - this.#holdBack);
+    this.#held = { key, text: text.slice(cut), event };
+    if (cut > 0) this.#push(event(text.slice(0, cut)));
+  }
+
+  #flush(): void {
+    const held = this.#held;
+    this.#held = undefined;
+    if (held?.text) this.#push(held.event(this.#scrub(held.text)));
   }
 
   #scrub(text: string): string {
@@ -347,7 +445,6 @@ class RunFollower implements CodingRun {
   }
 
   #parse(line: string): CodingEvent | undefined {
-    if (!line.trim()) return undefined;
     let raw: unknown;
     try {
       // Scrub the raw line so no field can carry a credential through.

@@ -141,7 +141,7 @@ export class CodingHost implements WorkstationCodingHost {
   async #ensureSession(): Promise<CodingSession | undefined> {
     if (this.#session) return this.#session;
     const environments = await this.options.project.environments.list();
-    // Coding never needs production; any other environment hosts the sandbox.
+    // Coding never needs production, so another environment hosts the sandbox when there is one.
     const environment = environments.find(env => env.type !== 'production') ?? environments[0];
     if (!environment) return undefined;
     const gateway = this.options.gateway;
@@ -172,6 +172,8 @@ export class CodingHost implements WorkstationCodingHost {
           if (!record.reported) record.reported = event.text.slice(-REPORTED_CHARACTERS);
         } else if (event.type === 'ended') {
           record.status = 'ended';
+          // The next task creates a new sandbox; until then there is none to name.
+          if (event.reason === 'sandbox_lost') this.#sandbox = undefined;
           record.ended = {
             reason: event.reason,
             exitCode: event.exitCode,
