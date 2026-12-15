@@ -193,6 +193,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         parentId?: unknown;
         pageId?: unknown;
         pages?: unknown;
+        address?: unknown;
       } = {};
       try {
         const parsed: unknown = JSON.parse(text);
