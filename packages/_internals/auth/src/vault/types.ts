@@ -100,6 +100,24 @@ export interface CredentialSourceRequest {
   forceRefresh: boolean;
 }
 
+export interface ConnectionRef {
+  providerId: string;
+  connectionId: string;
+  integrationId: string;
+}
+
+export interface ConnectionProvider {
+  readonly id: string;
+  readonly orgId: string;
+  allowedHosts(input: { integrationId: string }): readonly string[];
+  getConnection(input: { connectionId: string; userId?: string }): Promise<ConnectionRef>;
+  authorize(input: {
+    connection: ConnectionRef;
+    session: VaultSession;
+    request: CredentialSourceRequest['request'];
+  }): Promise<ResolvedCredential>;
+}
+
 /** Produces a credential at request time (OAuth brokers, cloud token exchange, agent identity, ...). */
 export interface CredentialSource {
   /** Referenced by `{ type: 'source', source: id }` grants. */

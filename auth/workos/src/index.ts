@@ -89,4 +89,5 @@ export type {
 // Re-export helper function
 export { mapWorkOSUserToEEUser } from './types';
 export { WorkOSPipesSource, WorkOSPipesConnectionError } from './vault-pipes';
+export { WorkOSPipesProvider } from './pipes-provider';
 export type { WorkOSPipesSourceOptions } from './vault-pipes';

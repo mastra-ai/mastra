@@ -220,3 +220,98 @@ await binding.grants.add(workos.githubGit())
 ```
 
 `workos.githubGit()` grants access to `github.com` separately from `workos.github()` for `api.github.com`. Local and remote fallback modes don't inject headers for CLI programs. Don't set a global Git authorization header.
+
+## Grant access to existing Mastra Connect accounts
+
+Configure `MastraConnectProvider` on the trusted Vault proxy. Mastra Connect manages the accounts. A connection reference identifies an account without storing its token in a grant. Use the authenticated user's Connect resource ID as `userId`.
+
+```ts
+import { MastraConnectProvider } from '@mastra/connect'
+import { Vault } from '@mastra/core/vault/ee'
+
+const connect = new MastraConnectProvider({ projectId, orgId, accessToken })
+const vault = new Vault({ connections: [connect], onAudit })
+const server = await vault.bind({
+  orgId,
+  userId,
+  proxyUrl,
+  target: { type: 'server', id: 'signals' },
+})
+const sandbox = await vault.bindSandbox({
+  orgId,
+  userId,
+  proxyUrl,
+  sandboxId,
+  delivery: { type: 'local' },
+})
+
+const github = await connect.getConnection({ connectionId: githubId, userId })
+const attio = await connect.getConnection({ connectionId: attioId, userId })
+for (const binding of [server, sandbox]) {
+  await binding.grants.add({ connection: github, hosts: ['api.github.com'] })
+}
+await server.grants.add({ connection: attio, hosts: ['api.attio.com'] })
+```
+
+Both bindings can use GitHub, but only the server can use Attio. On each request, the proxy checks that the account is active and belongs to the project or the binding's user.
+
+To remove access without disconnecting the account, revoke the binding grant.
+
+## Select a WorkOS Pipes account
+
+For a user with multiple accounts, register a provider per integration and select the connected account by ID. Use a WorkOS user ID for `userId` and the same organization for the provider and binding.
+
+```ts
+import { WorkOSPipesProvider } from '@mastra/auth-workos'
+import { Vault } from '@mastra/core/vault/ee'
+
+const github = new WorkOSPipesProvider({ orgId, integration: 'github' })
+const attio = new WorkOSPipesProvider({ orgId, integration: 'attio' })
+const vault = new Vault({ connections: [github, attio], onAudit })
+const server = await vault.bind({
+  orgId,
+  userId,
+  proxyUrl,
+  target: { type: 'server', id: 'signals' },
+})
+const connection = await github.getConnection({ connectionId: connectedAccountId, userId })
+await server.grants.add({ connection, hosts: ['api.github.com'] })
+```
+
+The provider checks the selected account before each token request. It only sends credentials to the matching API host.
+
+## Bind the authenticated user
+
+In an authenticated request handler, import `vaultPrincipalFromAuth` from `@mastra/core/vault/ee`. Pass the server's request context, not values from the request body. Your middleware must set `organizationId` after verifying the user's access to the organization. The helper rejects missing users, agent callers, and missing organizations.
+
+```ts
+const principal = vaultPrincipalFromAuth({ requestContext })
+const server = await vault.bind({
+  ...principal,
+  target: { type: 'server', id: 'worker' },
+  proxyUrl,
+})
+const sandbox = await vault.bindSandbox({
+  ...principal,
+  sandboxId,
+  proxyUrl,
+  delivery: { type: 'local' },
+})
+```
+
+## Bind an authenticated agent
+
+After `AgentIdentityAuth` verifies the token and required scopes, use the server's request context to bind the agent. The provider must supply a verified `organizationId`. If middleware sets a different organization, the helper rejects the request.
+
+```ts
+import { vaultPrincipalFromAgentIdentity } from '@mastra/core/vault/ee'
+
+const principal = vaultPrincipalFromAgentIdentity({ requestContext })
+const server = await vault.bind({
+  ...principal,
+  target: { type: 'server', id: 'worker' },
+  proxyUrl,
+})
+```
+
+The agent ID combines the provider and verified subject so it stays consistent across servers. Only a verified `actingFor` user supplies a `userId`, so an autonomous agent doesn't inherit its owner's personal connections. The helper checks expiry at binding setup. Revoke the binding when execution ends.

@@ -5,6 +5,7 @@ import type { AgentCaller } from '@internal/auth/identity';
 import { Mastra } from '@mastra/core';
 import { agentAuthDiscoveryRoutes, agentClientId, PROTECTED_RESOURCE_PATH } from '@mastra/core/identity/ee';
 import { registerApiRoute } from '@mastra/core/server';
+import { vaultPrincipalFromAgentIdentity } from '@mastra/core/vault/ee';
 import { MastraServer } from '@mastra/hono';
 import type { WorkOS as WorkOSClient } from '@workos-inc/node';
 import { Hono } from 'hono';
@@ -26,7 +27,7 @@ describe('agent-to-agent calls with WorkOS agent identity', () => {
       organizationId: 'org_1',
     });
 
-  async function startReceiver(requiredScopes?: string[]) {
+  async function startReceiver(requiredScopes?: string[], tenant?: string) {
     const identity = newIdentity();
     const mastra = new Mastra({
       logger: false,
@@ -37,7 +38,16 @@ describe('agent-to-agent calls with WorkOS agent identity', () => {
           registerApiRoute('/whoami', {
             method: 'GET',
             handler: c => {
-              const caller = c.get('requestContext').get('user') as AgentCaller;
+              const requestContext = c.get('requestContext');
+              if (tenant) {
+                requestContext.set('organizationId', tenant);
+                try {
+                  return c.json(vaultPrincipalFromAgentIdentity({ requestContext }));
+                } catch {
+                  return c.text('Denied', 403);
+                }
+              }
+              const caller = requestContext.get('user') as AgentCaller;
               return c.json({ id: caller.id, kind: caller.kind, scopes: caller.scopes, actingFor: caller.actingFor });
             },
           }),
@@ -67,6 +77,16 @@ describe('agent-to-agent calls with WorkOS agent identity', () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ id: 'agent_reg_1', kind: 'agent', scopes: ['tickets:read', 'tickets:write'] });
+  });
+
+  it('binds only verified delegation and rejects a different Vault tenant', async () => {
+    const call = await startReceiver(['tickets:read'], 'org_1');
+    const principal = { orgId: 'org_1', agentId: JSON.stringify(['workos', 'agent_reg_1']) };
+    expect(await (await call(signJwt(agentClaims({})))).json()).toEqual(principal);
+    const delegated = signJwt(agentClaims({ act: { sub: 'user_42' } }));
+    expect(await (await call(delegated)).json()).toEqual({ ...principal, userId: 'user_42' });
+    const other = await startReceiver(['tickets:read'], 'org_2');
+    expect((await other(delegated)).status).toBe(403);
   });
 
   it('exposes the user a delegated agent acts for', async () => {
