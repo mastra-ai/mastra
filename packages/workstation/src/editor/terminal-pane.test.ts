@@ -1,4 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TerminalPane } from './terminal-pane.js';
@@ -159,7 +162,13 @@ describe('TerminalPane', () => {
   if (!nvim) console.info('Skipping the Neovim test: nvim --version failed, so nvim is not installed here.');
 
   it.skipIf(!nvim)('runs Neovim on its alternate screen', async () => {
-    const { pane, showing, until } = open('exec nvim --clean', { cols: 100, rows: 30 });
+    // Its own state directory, made up front: Neovim racing another to create it writes nvim.log to the cwd.
+    const state = mkdtempSync(join(tmpdir(), 'workstation-nvim-state-'));
+    const { pane, showing, until } = open('mkdir -p "$XDG_STATE_HOME/nvim/logs" && exec nvim --clean', {
+      cols: 100,
+      rows: 30,
+      env: { XDG_STATE_HOME: state },
+    });
     const lines = await showing('NVIM v');
     // Neovim's intro screen starts every empty line with a tilde.
     expect(lines.filter(line => plain(line).startsWith('~')).length).toBeGreaterThan(10);
