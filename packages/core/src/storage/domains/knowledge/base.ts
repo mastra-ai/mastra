@@ -121,6 +121,36 @@ export function inspectKnowledgeSchema(snapshot: KnowledgeSchemaSnapshot): Knowl
 }
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
+/** @experimental The input to {@link KnowledgeStorage.deleteScopeChunk}. */
+export interface DeleteKnowledgeScopeChunkInput {
+  /** The scope being deleted. */
+  address: string;
+  scopeId: string;
+  /** Pages still to delete, children before parents, as the caller confirmed them. */
+  remaining: Pick<KnowledgePage, 'id' | 'version' | 'parentId' | 'scopeId' | 'isScope'>[];
+  /** Ids the caller has already seen, kept or deleted; a child outside these and `remaining` is new. */
+  known: string[];
+  /** How many new pages the walk may find before the scope is over the deletion page limit. */
+  maxNew: number;
+  deletedBy: string;
+  /** Pages to delete in this chunk. Default 500. */
+  limit?: number;
+}
+
+/** @experimental What {@link KnowledgeStorage.deleteScopeChunk} did. */
+export interface DeleteKnowledgeScopeChunkResult {
+  /** Ids of the pages deleted or retired, from `remaining`. */
+  deleted: string[];
+  /** Ids from `remaining` now kept because a writer added children under them. */
+  kept: string[];
+  /** Ids of the pages found since the caller's count. */
+  found: string[];
+  /** Notes removed with the deleted pages. */
+  notes: { id: string; pageId: string }[];
+  /** `<pageId>/<itemId>` of the sequence items on the deleted pages. */
+  itemRefs: string[];
+}
+
 export class KnowledgeConflictError extends Error {
   constructor(id: string) {
     super(`Knowledge record version conflict: ${id}`);
@@ -614,6 +644,100 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
 
   retireScope(_input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('deleteScope'));
+  }
+
+  /**
+   * Deletes the next chunk of a confirmed scope deletion in one write: holds the scope's deletion
+   * fence, rechecks every remaining page is as the caller confirmed it, keeps pages a writer has
+   * since added children under (with those children's ancestors), removes the chunk's notes and
+   * retires or deletes its pages. A store that can't hold a transaction for its caller runs this
+   * itself. The default runs it in {@link transaction}.
+   *
+   * @experimental
+   */
+  deleteScopeChunk(input: DeleteKnowledgeScopeChunkInput): Promise<DeleteKnowledgeScopeChunkResult> {
+    const { remaining, deletedBy } = input;
+    const known = new Set(input.known);
+    return this.transaction(async tx => {
+      await tx.lockScopeDeletion({ address: input.address, scopeId: input.scopeId });
+      await tx.lockPages(remaining.map(page => page.id));
+      const current = new Map(
+        (await tx.getPages({ ids: remaining.map(page => page.id), read: 'all' })).map(page => [page.id, page]),
+      );
+      for (const page of remaining) {
+        const now = current.get(page.id);
+        if (
+          !now ||
+          now.deletedAt ||
+          now.version !== page.version ||
+          now.parentId !== page.parentId ||
+          now.scopeId !== page.scopeId
+        ) {
+          throw new KnowledgeConflictError(page.id);
+        }
+      }
+      // Writers can add children after confirmation. Keep those children and their original
+      // ancestors instead of aborting the whole delete or orphaning the new content.
+      const parentOf = new Map(remaining.map(page => [page.id, page.parentId]));
+      const kept = new Set<string>();
+      const found: string[] = [];
+      const candidates = remaining.slice(0, input.limit ?? 500);
+      const live: { id: string }[] = [...candidates];
+      for (let index = 0; index < live.length; index++) {
+        for (const list of ['listChildPages', 'listChildScopes'] as const) {
+          let cursor: string | undefined;
+          do {
+            const result = await tx[list]({ parentId: live[index]!.id, read: 'all', cursor, limit: 500 });
+            for (const child of result.pages) {
+              if (known.has(child.id) || parentOf.has(child.id)) continue;
+              known.add(child.id);
+              found.push(child.id);
+              if (found.length > input.maxNew) throw new Error('Scope exceeds the deletion page limit');
+              live.push(child);
+              let ancestor: string | null | undefined = child.parentId;
+              while (ancestor && parentOf.has(ancestor) && !kept.has(ancestor)) {
+                kept.add(ancestor);
+                ancestor = parentOf.get(ancestor);
+              }
+            }
+            cursor = result.nextCursor;
+          } while (cursor);
+        }
+      }
+      const chunk = candidates.filter(page => !kept.has(page.id));
+      const notes: { id: string; pageId: string }[] = [];
+      const itemRefs: string[] = [];
+      for (const page of chunk) {
+        if (tx.sequences && (await tx.sequences.getSequence({ pageId: page.id }))) {
+          let itemCursor: string | undefined;
+          do {
+            const batch = await tx.sequences.listItems({
+              sequenceId: page.id,
+              read: 'all',
+              limit: 100,
+              cursor: itemCursor,
+            });
+            itemRefs.push(...batch.items.map(item => `${page.id}/${item.id}`));
+            itemCursor = batch.nextCursor ?? undefined;
+          } while (itemCursor);
+        }
+        let cursor: string | undefined;
+        const pageNotes: string[] = [];
+        do {
+          const batch = await tx.listNotes({ pageId: page.id, read: 'all', cursor, limit: 500 });
+          pageNotes.push(...batch.notes.map(note => note.id));
+          cursor = batch.nextCursor;
+        } while (cursor);
+        for (const id of pageNotes) {
+          await tx.removeNote({ id, deletedBy, provenance: { author: deletedBy } });
+        }
+        notes.push(...pageNotes.map(id => ({ id, pageId: page.id })));
+        const target = { id: page.id, expectedVersion: page.version, deletedBy };
+        if (page.isScope) await tx.retireScope(target);
+        else await tx.deletePage(target);
+      }
+      return { deleted: chunk.map(page => page.id), kept: [...kept], found, notes, itemRefs };
+    });
   }
 
   deletePage(_input: Parameters<KnowledgePageStore['deletePage']>[0]): ReturnType<KnowledgePageStore['deletePage']> {
