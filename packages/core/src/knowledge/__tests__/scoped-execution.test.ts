@@ -11,6 +11,7 @@ async function setup(
   downgrade = false,
   readReview = false,
   readTarget = false,
+  longBody = false,
 ) {
   const scope = 'org:test';
   let captured: KnowledgeActionContext['submission'];
@@ -81,7 +82,14 @@ async function setup(
       },
     });
   const create = async (path: string) =>
-    (await kb.upsertPage({ scope, path, name: path, body: path === 'submission' ? 'vacation' : 'original' })).page;
+    (
+      await kb.upsertPage({
+        scope,
+        path,
+        name: path,
+        body: path === 'submission' ? (longBody ? 'vacation\n'.repeat(4000) : 'vacation') : 'original',
+      })
+    ).page;
   const source = await create('source'),
     target = await create('submission'),
     review = await create('review');
@@ -358,8 +366,13 @@ it('withholds results when a separate input disappears during committed indexing
   expect(reply).toEqual({ status: 'pending', invocationId: expect.any(String) });
 });
 
-it.each([false, true])('rechecks the submitted target after indexing (later edit: %s)', async later => {
-  const f = await setup(undefined, false, false, false, true);
+it.each([
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+])('rechecks the submitted target after indexing (later edit: %s, long body: %s)', async (later, longBody) => {
+  const f = await setup(undefined, false, false, false, true, longBody);
   f.fixture();
   await f.bind();
   if (later)
@@ -374,5 +387,6 @@ it.each([false, true])('rechecks the submitted target after indexing (later edit
     });
   const reply = await f.call();
   expect(await f.read(f.target.id)).toMatchObject({ version: later ? 3 : 2 });
-  expect(reply.status).toBe(later ? 'pending' : 'success');
+  if (later) expect(reply).toEqual({ status: 'pending', invocationId: expect.any(String) });
+  else expect(reply).toMatchObject({ status: 'success', result: 'private reply' });
 });

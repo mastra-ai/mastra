@@ -55,7 +55,11 @@ function comparableInput(value: unknown, target: KnowledgePage | undefined, vers
       ([key]) => !['version', 'body', 'lines', 'range', 'lineCount', 'outline'].includes(key),
     ),
   );
-  return { ...value, page: metadata };
+  const more =
+    'more' in value && Array.isArray(value.more)
+      ? value.more.filter(message => typeof message !== 'string' || !message.startsWith('body:'))
+      : [];
+  return { ...value, page: metadata, more };
 }
 
 export async function dispatchKnowledgeAction(
