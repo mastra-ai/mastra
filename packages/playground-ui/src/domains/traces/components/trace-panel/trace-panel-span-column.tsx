@@ -2,7 +2,6 @@ import { useId } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 
 import { TracePanelContext, useTracePanel } from './trace-panel-context';
-import { useHeldSpan } from './use-held-span';
 import { useSpanColumnWidth } from './use-span-column-width';
 import { useScrollToFirstHighlight } from '@/hooks/use-scroll-to-first-highlight';
 import { PixelSeparator } from '@/lib/resize/pixel-separator';
@@ -26,17 +25,16 @@ export interface TracePanelSpanColumnProps {
  */
 export function TracePanelSpanColumn({ children }: TracePanelSpanColumnProps) {
   const panel = useTracePanel();
-  const { traceId, selectedSpanId, keepSpan, layoutKey, query } = panel;
+  const { selectedSpanId, closedSpanId, clearClosedSpan, keepSpan, layoutKey, query } = panel;
   const open = !!selectedSpanId || keepSpan;
   const kept = !selectedSpanId && keepSpan;
   const { width, resize, commit } = useSpanColumnWidth(layoutKey);
-  const { spanId, release } = useHeldSpan({ traceId, selectedSpanId, collapsed: !open });
   // A match deep in a large payload sits below the fold; the span tree must never be scrolled by this.
   const { ref: scrollToMatchRef } = useScrollToFirstHighlight<HTMLDivElement>(query, selectedSpanId);
   const id = useId();
   const style: SpanColumnStyle = { '--trace-span-width': `${width}px` };
-  // While the column collapses, its content still draws the span that was open.
-  const shownPanel = spanId === selectedSpanId ? panel : { ...panel, selectedSpanId: spanId };
+  // While the column collapses, its content still draws the span the reader closed, so it fades out with it.
+  const shownPanel = open || !closedSpanId ? panel : { ...panel, selectedSpanId: closedSpanId };
 
   return (
     <>
@@ -62,7 +60,7 @@ export function TracePanelSpanColumn({ children }: TracePanelSpanColumnProps) {
         aria-hidden={!open || undefined}
         style={style}
         onTransitionEnd={event => {
-          if (!open && event.target === event.currentTarget && event.propertyName === 'width') release();
+          if (!open && event.target === event.currentTarget && event.propertyName === 'width') clearClosedSpan();
         }}
         className={cn(
           // Shrinks past the room the main column leaves it (`min-w-96` there).

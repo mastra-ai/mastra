@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { SeparatorGrip } from './separator-grip';
 import { cn } from '@/lib/utils';
@@ -26,7 +26,7 @@ export type PixelSeparatorProps = {
   className?: string;
 };
 
-type Drag = { pointerId: number; startX: number; startWidth: number; width: number; max?: number };
+type Drag = { pointerId: number; startX: number; startWidth: number; max?: number };
 
 /**
  * A vertical separator that sets the width, in pixels, of the element after it: dragging it left widens that
@@ -45,8 +45,7 @@ export function PixelSeparator({
   variant = 'line',
   className,
 }: PixelSeparatorProps) {
-  const drag = useRef<Drag | undefined>(undefined);
-  const [dragging, setDragging] = useState(false);
+  const [drag, setDrag] = useState<Drag>();
   // The widest the element may be, as last measured; unknown where nothing lays out (no upper bound then).
   const [max, setMax] = useState<number>();
   const clamp = (next: number, bound = max) => Math.round(Math.max(min, Math.min(next, bound ?? Infinity)));
@@ -59,12 +58,15 @@ export function PixelSeparator({
     return next;
   };
 
+  // The width a drag sets with the pointer at `clientX`.
+  const dragWidth = (current: Drag, clientX: number) =>
+    clamp(current.startWidth + current.startX - clientX, current.max);
+
   const endDrag = (event: PointerEvent<HTMLDivElement>) => {
-    const current = drag.current;
-    if (!current || event.pointerId !== current.pointerId) return;
-    drag.current = undefined;
-    setDragging(false);
-    if (current.width !== current.startWidth) onResizeEnd(current.width);
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    setDrag(undefined);
+    const next = dragWidth(drag, event.clientX);
+    if (next !== drag.startWidth) onResizeEnd(next);
   };
 
   // Toward the element after the separator (right) narrows it; away from it widens it.
@@ -94,7 +96,7 @@ export function PixelSeparator({
       aria-valuemin={min}
       aria-valuemax={max}
       tabIndex={0}
-      data-separator={dragging ? 'active' : 'inactive'}
+      data-separator={drag ? 'active' : 'inactive'}
       className={cn(
         'group/separator peer/separator relative z-10 w-0 shrink-0 bg-transparent',
         'focus:outline-hidden focus-visible:outline-hidden',
@@ -110,15 +112,11 @@ export function PixelSeparator({
           // The pointer may have ended before capture.
         }
         const bound = measureMax(event.currentTarget);
-        const startWidth = clamp(width, bound);
-        drag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth, width: startWidth, max: bound };
-        setDragging(true);
+        setDrag({ pointerId: event.pointerId, startX: event.clientX, startWidth: clamp(width, bound), max: bound });
       }}
       onPointerMove={event => {
-        const current = drag.current;
-        if (!current || event.pointerId !== current.pointerId) return;
-        current.width = clamp(current.startWidth + current.startX - event.clientX, current.max);
-        onResize(current.width);
+        if (!drag || event.pointerId !== drag.pointerId) return;
+        onResize(dragWidth(drag, event.clientX));
       }}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
