@@ -435,8 +435,10 @@ export const create = async (args: CreateOptions): Promise<void> => {
       }
       materializationController.signal.throwIfAborted();
       await publishStagedProject({ projectPath: staging.projectPath, targetPath, projectName });
+      materializationSettled = true;
     } catch (error) {
       materializationError = error;
+      materializationSettled = true;
       platformSetupController?.abort();
     } finally {
       if (process.cwd() !== invocationCwd) {
@@ -449,7 +451,6 @@ export const create = async (args: CreateOptions): Promise<void> => {
           `Warning: Failed to clean up staging directory: ${cleanupError instanceof Error ? cleanupError.message : 'Unknown error'}`,
         );
       }
-      materializationSettled = true;
     }
   })();
 
