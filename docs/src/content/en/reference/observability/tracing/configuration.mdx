@@ -18,6 +18,7 @@ interface ObservabilityRegistryConfig {
   configs?: Record<string, Omit<ObservabilityInstanceConfig, 'name'> | ObservabilityInstance>
   configSelector?: ConfigSelector
   sensitiveDataFilter?: boolean | SensitiveDataFilterOptions
+  reader?: ObservabilityReader
 }
 ```
 
@@ -47,6 +48,13 @@ interface ObservabilityRegistryConfig {
     type: 'boolean | SensitiveDataFilterOptions',
     description:
       'Controls whether a [SensitiveDataFilter](/reference/observability/tracing/processors/sensitive-data-filter) is auto-applied to every configured instance. Defaults to `true`. Pass `false` to opt out, or pass a `SensitiveDataFilterOptions` object to customize fields, redaction token, or redaction style. If a config already includes a `SensitiveDataFilter` in `spanOutputProcessors`, it is not duplicated. Pre-instantiated instances are not modified.',
+    required: false,
+  },
+  {
+    name: 'reader',
+    type: 'ObservabilityReader',
+    description:
+      "Answers the app's observability API (`/api/observability/*`, which Studio reads) from somewhere other than the app's observability storage, such as a [Mastra Platform project](/docs/mastra-platform/observability/overview#view-hosted-data-in-studio). The server calls `reader.handle(request, { path, environment })` after its auth and permission checks; returning `undefined` leaves the request to the app's storage. Without `server.auth`, the server only uses the reader for requests to a loopback host from the same origin.",
     required: false,
   },
 ]}

@@ -813,6 +813,8 @@ export class MastraServer extends MastraServerBase<Elysia, Request, Response> {
       }
 
       const params = { urlParams, queryParams, body, bodyParseError };
+      // The route's input as received, before schema validation fills defaults.
+      const routeInput = { pathParams: urlParams, query: queryParams, body };
 
       // Return 400 Bad Request if body parsing failed
       if (params.bodyParseError) {
@@ -933,6 +935,7 @@ export class MastraServer extends MastraServerBase<Elysia, Request, Response> {
         abortSignal: ctx.abortSignal,
         routePrefix: prefix,
         request: ctx.request,
+        routeInput,
       };
 
       try {

@@ -225,6 +225,24 @@ Always add both: experiment rows reference dataset ids and versions.
 
 Platform failures throw `PlatformDatasetsStorageError`, a `MastraError` with `operation`, `status`, and `retrySafe`. Calls are retried only when that can't duplicate a write; other writes are sent once, and when their outcome is unknown the error says they may have been applied. `batchInsertItems` sends large imports in chunks of up to 500 items or 4 MiB, each creating one dataset version; a failure after the first chunk throws `PlatformDatasetsStorageBatchError` with how many items are saved. Re-running a failed import is safe only when every item has an `externalId`.
 
+### Observability in Studio
+
+`project.getObservabilityReader()` answers your app's observability API, which Studio reads, from this project. Pass it as `reader` to `Observability`, send observability with `MastraPlatformExporter`, and no local observability storage is needed:
+
+```ts
+const project = new MastraProject();
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: { default: { serviceName: 'mastra', exporters: [new MastraPlatformExporter()] } },
+    reader: project.getObservabilityReader(),
+  }),
+  server: { auth: myAuthProvider },
+});
+```
+
+The server calls it after `server.auth` and its permission checks (`observability:read`, `observability:write`); without `server.auth` it only answers Studio on `localhost`. Requests use the exporter's host (`MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT`, else `https://observability.mastra.ai`) and default to the app's environment; anyone who may read observability can still filter for other environments. Scores and feedback written in Studio change the project's data; trace deletes are refused.
+
 ### Hosted browser
 
 `PlatformBrowser` starts hosted browsers in your Mastra Platform project and connects the agent to them. `createBrowser` returns one for the project; it needs an `environmentId` or `MASTRA_ENVIRONMENT_ID`.

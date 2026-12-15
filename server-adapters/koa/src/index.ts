@@ -404,6 +404,8 @@ export class MastraServer extends MastraServerBase<Koa, Context, Context> {
     }
 
     const params = await this.getParams(route, ctx);
+    // The route's input as received, before schema validation fills defaults.
+    const routeInput = { pathParams: params.urlParams, query: params.queryParams, body: params.body };
 
     // Return 400 Bad Request if body parsing failed (e.g., malformed multipart data)
     if (params.bodyParseError) {
@@ -493,6 +495,7 @@ export class MastraServer extends MastraServerBase<Koa, Context, Context> {
       abortSignal: ctx.state.abortSignal,
       routePrefix: prefix,
       request: toWebRequest(ctx),
+      routeInput,
     };
 
     // Check route permission (RBAC) and FGA authorization (EE features)

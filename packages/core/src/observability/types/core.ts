@@ -325,6 +325,26 @@ export interface ObservabilityInstance {
 }
 
 // ============================================================================
+// ObservabilityReader
+// ============================================================================
+
+/**
+ * Answers the app's observability API from somewhere other than its own storage, such as a
+ * hosted Mastra Platform project. The server calls it from its observability routes after auth
+ * and permission checks, so it only sees requests the caller was allowed to make.
+ */
+export interface ObservabilityReader {
+  /**
+   * Answer one observability API request, or return `undefined` to let the app's own storage answer it.
+   *
+   * @param request The request as the client sent it: method, headers, query and JSON body (before schema validation).
+   * @param context.path The path below the app's `/observability` route prefix, e.g. `/traces/abc`.
+   * @param context.environment The app's environment (`mastra.getEnvironment()`).
+   */
+  handle(request: Request, context: { path: string; environment?: string }): Promise<Response | undefined>;
+}
+
+// ============================================================================
 // ObservabilityEntrypoint
 // ============================================================================
 
@@ -401,6 +421,9 @@ export interface ObservabilityEntrypoint {
    * client observability" and skip inject/receive accordingly.
    */
   getClientObservabilityProxy?(): ClientObservabilityProxy | undefined;
+
+  /** The reader that answers the app's observability API, when one is configured. */
+  getReader?(): ObservabilityReader | undefined;
 
   // Registry management methods
   registerInstance(name: string, instance: ObservabilityInstance, isDefault?: boolean): void;
@@ -553,6 +576,8 @@ export interface ObservabilityRegistryConfig {
   configs?: Record<string, Omit<ObservabilityInstanceConfig, 'name'> | ObservabilityInstance>;
   /** Optional selector function to choose which tracing instance to use */
   configSelector?: ConfigSelector;
+  /** Answers the app's observability API from somewhere other than its own storage. */
+  reader?: ObservabilityReader;
 }
 
 // ============================================================================

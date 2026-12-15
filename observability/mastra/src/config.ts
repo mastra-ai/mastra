@@ -16,6 +16,7 @@ import type {
   CardinalityConfig,
   LogLevel,
   AnyExportedSpan,
+  ObservabilityReader,
 } from '@mastra/core/observability';
 import { SpanType } from '@mastra/core/observability';
 import { z } from 'zod/v4';
@@ -221,6 +222,12 @@ export interface ObservabilityRegistryConfig {
    * Pre-instantiated `ObservabilityInstance` values are not modified.
    */
   sensitiveDataFilter?: boolean | SensitiveDataFilterOptions;
+  /**
+   * Answers the app's observability API (Studio's traces, scores, metrics and logs pages) from
+   * somewhere other than the app's own storage, such as a Mastra Platform project:
+   * `reader: project.getObservabilityReader()`. The server calls it after auth and permission checks.
+   */
+  reader?: ObservabilityReader;
 }
 
 // ============================================================================
@@ -356,6 +363,7 @@ export const observabilityRegistryConfigSchema = z
     configs: z.union([z.record(z.string(), z.any()), z.array(z.any()), z.null()]).optional(),
     configSelector: functionSchema.optional(),
     sensitiveDataFilter: z.union([z.boolean(), sensitiveDataFilterOptionsSchema]).optional(),
+    reader: z.object({ handle: functionSchema }).passthrough().optional(),
   })
   .passthrough() // Allow additional properties
   .refine(

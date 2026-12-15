@@ -25,6 +25,7 @@ import type { ServerRoute } from '../server-adapter/routes';
 import { createRoute, pickParams, wrapSchemaForQueryParams } from '../server-adapter/routes/route-builder';
 import { handleError } from './error';
 import { paginationArgsSchema } from './observability-list-query-schemas';
+import { withObservabilityReader } from './observability-reader';
 import {
   assertObservabilityDeltaSupported,
   createObservabilityListQuerySchema,
@@ -119,7 +120,11 @@ const tracesListFilterSchema = tracesFilterSchema.extend({
 const listTracesQueryParamSchema = createObservabilityListQuerySchema(tracesListFilterSchema, tracesOrderBySchema);
 
 /** Route: GET /observability/traces - paginated trace listing with filtering and sorting. */
-export const LIST_TRACES_ROUTE: ServerRoute = createRoute({
+/** `createRoute`, answered by the app's observability reader when one is configured. */
+const createObservabilityRoute = ((config: Parameters<typeof createRoute>[0]) =>
+  withObservabilityReader(createRoute(config))) as typeof createRoute;
+
+export const LIST_TRACES_ROUTE: ServerRoute = createObservabilityRoute({
   method: 'GET',
   path: '/observability/traces',
   mcp: {
@@ -164,7 +169,7 @@ export const LIST_TRACES_ROUTE: ServerRoute = createRoute({
 });
 
 /** Route: GET /observability/traces/light - paginated lightweight trace listing with filtering and sorting. */
-export const LIST_TRACES_LIGHT_ROUTE = createRoute({
+export const LIST_TRACES_LIGHT_ROUTE = createObservabilityRoute({
   method: 'GET',
   path: '/observability/traces/light',
   responseType: 'json',
@@ -217,7 +222,7 @@ export const LIST_TRACES_LIGHT_ROUTE = createRoute({
 });
 
 /** Route: GET /observability/branches - paginated branch-anchor span listing across all traces. */
-export const LIST_BRANCHES_ROUTE = createRoute({
+export const LIST_BRANCHES_ROUTE = createObservabilityRoute({
   method: 'GET',
   path: '/observability/branches',
   responseType: 'json',
@@ -252,7 +257,7 @@ export const LIST_BRANCHES_ROUTE = createRoute({
 });
 
 /** Route: GET /observability/traces/:traceId/branches/:spanId - retrieve the subtree rooted at a span. */
-export const GET_BRANCH_ROUTE = createRoute({
+export const GET_BRANCH_ROUTE = createObservabilityRoute({
   method: 'GET',
   path: '/observability/traces/:traceId/branches/:spanId',
   responseType: 'json',
@@ -280,7 +285,7 @@ export const GET_BRANCH_ROUTE = createRoute({
   },
 });
 /** Route: GET /observability/traces/:traceId - retrieve a single trace with all spans. */
-export const GET_TRACE_ROUTE: ServerRoute = createRoute({
+export const GET_TRACE_ROUTE: ServerRoute = createObservabilityRoute({
   method: 'GET',
   path: '/observability/traces/:traceId',
   responseType: 'json',
@@ -309,7 +314,7 @@ export const GET_TRACE_ROUTE: ServerRoute = createRoute({
 });
 
 /** Route: GET /observability/traces/:traceId/light - lightweight trace for timeline rendering. */
-export const GET_TRACE_LIGHT_ROUTE: ServerRoute = createRoute({
+export const GET_TRACE_LIGHT_ROUTE: ServerRoute = createObservabilityRoute({
   method: 'GET',
   path: '/observability/traces/:traceId/light',
   mcp: {
@@ -344,7 +349,7 @@ export const GET_TRACE_LIGHT_ROUTE: ServerRoute = createRoute({
 });
 
 /** Route: GET /observability/traces/:traceId/spans/:spanId - get a single span with full details. */
-export const GET_SPAN_ROUTE: ServerRoute = createRoute({
+export const GET_SPAN_ROUTE: ServerRoute = createObservabilityRoute({
   method: 'GET',
   path: '/observability/traces/:traceId/spans/:spanId',
   mcp: {
@@ -377,7 +382,7 @@ export const GET_SPAN_ROUTE: ServerRoute = createRoute({
 });
 
 /** Route: GET /observability/traces/:traceId/trajectory - extract trajectory from a trace. */
-export const GET_TRACE_TRAJECTORY_ROUTE = createRoute({
+export const GET_TRACE_TRAJECTORY_ROUTE = createObservabilityRoute({
   method: 'GET',
   path: '/observability/traces/:traceId/trajectory',
   mcp: {
@@ -416,7 +421,7 @@ export const GET_TRACE_TRAJECTORY_ROUTE = createRoute({
 });
 
 /** Route: POST /observability/traces/delete - batch delete traces with cross-signal cascade. */
-export const DELETE_TRACES_ROUTE: ServerRoute = createRoute({
+export const DELETE_TRACES_ROUTE: ServerRoute = createObservabilityRoute({
   method: 'POST',
   path: '/observability/traces/delete',
   responseType: 'json',
@@ -440,7 +445,7 @@ export const DELETE_TRACES_ROUTE: ServerRoute = createRoute({
 });
 
 /** Route: POST /observability/traces/score - score traces using a specified scorer (fire-and-forget). */
-export const SCORE_TRACES_ROUTE = createRoute({
+export const SCORE_TRACES_ROUTE = createObservabilityRoute({
   method: 'POST',
   path: '/observability/traces/score',
   responseType: 'json',
@@ -482,7 +487,7 @@ export const SCORE_TRACES_ROUTE = createRoute({
   },
 });
 
-export const LIST_SCORES_BY_SPAN_ROUTE = createRoute({
+export const LIST_SCORES_BY_SPAN_ROUTE = createObservabilityRoute({
   method: 'GET',
   path: '/observability/traces/:traceId/:spanId/scores',
   responseType: 'json',
@@ -513,7 +518,7 @@ export const LIST_SCORES_BY_SPAN_ROUTE = createRoute({
 
 const getTraceScoreArgsSchema = z.object({ traceId: z.string().min(1), scoreId: z.string().min(1) });
 
-export const GET_TRACE_SCORE_ROUTE = createRoute({
+export const GET_TRACE_SCORE_ROUTE = createObservabilityRoute({
   method: 'GET',
   path: '/observability/traces/:traceId/scores/:scoreId',
   responseType: 'json',

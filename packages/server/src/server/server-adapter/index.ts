@@ -2215,10 +2215,19 @@ async function runRoutePipeline(
           taskStore: undefined,
           routePrefix: undefined,
           request: undefined,
+          routeInput: undefined,
           ...context,
         }
       : context;
-    return { ok: true, result: await route.handler({ ...params, ...serverContext, waitUntil: context.waitUntil }) };
+    return {
+      ok: true,
+      result: await route.handler({
+        ...params,
+        ...serverContext,
+        routeInput: { pathParams: input.pathParams, query: input.query, body: input.body },
+        waitUntil: context.waitUntil,
+      }),
+    };
   } catch (error) {
     const customResponse = policy.customErrorResponses ? getCustomHTTPExceptionResponse(error) : undefined;
     if (customResponse) {

@@ -15,6 +15,8 @@ import { PlatformKnowledge } from './knowledge/index';
 import type { PlatformKnowledgeOptions } from './knowledge/index';
 import { PlatformMemory } from './memory/platform-memory';
 import type { PlatformMemoryOptions } from './memory/platform-memory';
+import { createObservabilityReader } from './observability/reader';
+import type { PlatformObservabilityReader } from './observability/reader';
 import {
   MastraPlatformError,
   PlatformApi,
@@ -407,6 +409,39 @@ export class MastraProject {
    */
   getExperimentsStorage(): ExperimentsStorage {
     return new ExperimentsPlatform(this.#storageDomainOptions());
+  }
+
+  /**
+   * Answers your app's observability API (Studio's traces, scores, metrics, logs and feedback pages)
+   * from this project on Mastra Platform. Pass it as `reader` to `Observability` and send
+   * observability with `MastraPlatformExporter`; no local observability storage is needed.
+   *
+   * The server calls it from its observability routes after `server.auth` and permission checks
+   * (`observability:read`, `observability:write`). Without a signed-in user it only answers Studio on
+   * a loopback host. Requests go to the same host the exporter sends to, with this project's access
+   * token, and default to the app's environment; that is a default filter, not a boundary, so anyone
+   * who may read observability can read every environment in the project. Scores and feedback written
+   * in Studio change the project's data. Deleting traces isn't supported.
+   *
+   * @example
+   * ```ts
+   * const project = new MastraProject();
+   * export const mastra = new Mastra({
+   *   observability: new Observability({
+   *     configs: { default: { serviceName: 'mastra', exporters: [new MastraPlatformExporter()] } },
+   *     reader: project.getObservabilityReader(),
+   *   }),
+   *   server: { auth: myAuthProvider },
+   * });
+   * ```
+   */
+  getObservabilityReader(): PlatformObservabilityReader {
+    return createObservabilityReader({
+      accessToken: this.#accessToken,
+      projectId: () => this.#projectId,
+      organizationId: this.#organizationId,
+      fetch: this.#options.fetch,
+    });
   }
 
   #storageDomainOptions() {

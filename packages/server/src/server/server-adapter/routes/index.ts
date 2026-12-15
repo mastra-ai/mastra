@@ -62,11 +62,22 @@ export type ServerContext = {
   /** The web-standard Request object for accessing headers, cookies, etc. */
   request?: Request;
   /**
+   * The route's path params, query params and body as received, before schema validation
+   * coerces them and fills defaults. Set by the adapters and by in-process dispatch.
+   */
+  routeInput?: RouteInput;
+  /**
    * The platform's `waitUntil` for this request (Cloudflare and Netlify execution context, Vercel
    * `@vercel/functions`). Keeps background work such as thread title generation alive after the response.
    */
   waitUntil?: WaitUntilFn;
 };
+
+export interface RouteInput {
+  pathParams?: Record<string, unknown>;
+  query?: Record<string, unknown>;
+  body?: unknown;
+}
 
 /**
  * Utility type to infer parameters from Zod schemas.

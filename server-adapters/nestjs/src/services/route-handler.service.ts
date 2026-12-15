@@ -269,6 +269,7 @@ export class RouteHandlerService {
       abortSignal: params.abortSignal,
       routePrefix: this.options.prefix,
       request: params.request,
+      routeInput: { pathParams: params.pathParams, query: params.queryParams, body: params.body },
     };
 
     const handlerParams = {

@@ -576,6 +576,8 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
       }
 
       const params = await this.getParams(route, request);
+      // The route's input as received, before schema validation fills defaults.
+      const routeInput = { pathParams: params.urlParams, query: params.queryParams, body: params.body };
 
       // Return 400 Bad Request if body parsing failed (e.g., malformed multipart data)
       if (params.bodyParseError) {
@@ -651,6 +653,7 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
         abortSignal: request.abortSignal,
         routePrefix: prefix,
         request: toWebRequest(request),
+        routeInput,
       };
 
       // Check route permission (RBAC) and FGA authorization (EE features)

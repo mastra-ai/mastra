@@ -99,6 +99,38 @@ export const mastra = new Mastra({
 
 See [Mastra storage exporter](/docs/observability/integrations/exporters/mastra-storage) for storage requirements and configuration.
 
+### View hosted data in Studio
+
+Studio reads observability from your app's `/api/observability` routes. To answer them from your project instead of local storage, pass `project.getObservabilityReader()` from `@mastra/platform` as the `reader`. You don't need `MastraStorageExporter` or an observability storage domain:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+import { MastraPlatformExporter, Observability } from '@mastra/observability'
+import { MastraProject } from '@mastra/platform'
+
+const project = new MastraProject()
+
+export const mastra = new Mastra({
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'my-service',
+        exporters: [new MastraPlatformExporter()],
+      },
+    },
+    reader: project.getObservabilityReader(),
+  }),
+})
+```
+
+This works under `mastra dev` and in a deployed app, on every server adapter. The reader uses the project's access token and the same host as the exporter: `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` if set, otherwise `https://observability.mastra.ai`. Studio shows a trace once the exporter sends its batch, up to five seconds after the run.
+
+The server calls the reader only after its own auth and permission checks, so callers need `observability:read` to read and `observability:write` to add scores or feedback. Keep these in mind:
+
+- Results default to the app's environment (`Mastra({ environment })`, `development` under `mastra dev`). Anyone who may read observability can still filter for any other environment in the project.
+- Scores and feedback you add or change in Studio change the project's data. Deleting traces isn't supported.
+- Without `server.auth`, the server only uses the reader for requests to a loopback host from the same origin, so open Studio at `localhost`. Other callers get a 403.
+
 ## View observability data
 
 Open your project in [Mastra Platform](https://projects.mastra.ai) to inspect exported traces, logs, metrics, and scores. A Studio or Server deployment isn't required. Query exported feedback through the hosted feedback API described below.
