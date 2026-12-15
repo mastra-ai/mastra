@@ -237,7 +237,7 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
    * are posted as header and section blocks. Button action ids and the
    * notification text are the same either way. Set `false` to post every card
    * as header and section blocks. An approval card saved with the
-   * `setApprovalCard` tool from `createSlackTools()` is used either way.
+   * `setApprovalCard` tool from `createSlackBlockKitTools()` is used either way.
    *
    * @default true
    */

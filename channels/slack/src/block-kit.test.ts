@@ -14,7 +14,7 @@ import { z } from 'zod';
 
 import { fillApprovalCard } from './block-kit';
 import { SlackProvider } from './provider';
-import { createSlackTools } from './tools';
+import { createSlackBlockKitTools, createSlackTools } from './tools';
 import type { SlackProviderConfig } from './types';
 
 type SlackCall = { method: string; text?: string; blocks?: SlackBlock[] };
@@ -206,7 +206,7 @@ async function slackApp(config: SlackProviderConfig = {}) {
     name: 'Helper',
     instructions: 'Helps',
     model: scriptedModel(),
-    tools: { ...createSlackTools(), refund },
+    tools: { ...createSlackTools(), ...createSlackBlockKitTools(), refund },
   });
   const mastra = new Mastra({ storage: store, agents: { agent }, logger: false });
   const provider = new SlackProvider({ baseUrl: 'https://example.com', ...config });
@@ -418,5 +418,17 @@ describe('fillApprovalCard', () => {
       type: 'section',
       text: { type: 'mrkdwn', text: 'Run *delete_repo* with name: prod?' },
     });
+  });
+});
+
+describe('createSlackTools', () => {
+  it('gives an agent only read tools, so upgrading adds no way to post or change approval cards', () => {
+    expect(Object.keys(createSlackTools()).sort()).toEqual([
+      'downloadSlackAttachment',
+      'findChannel',
+      'findUser',
+      'searchMessages',
+    ]);
+    expect(Object.keys(createSlackBlockKitTools()).sort()).toEqual(['postBlocks', 'setApprovalCard']);
   });
 });

@@ -438,7 +438,7 @@ const result = await slack.connect('example-agent')
 
 ## Slack tools
 
-`createSlackTools()` returns Slack-only tools that sit alongside the [channel tools](/reference/agents/channels#channel-tools): `findChannel` (find channels by name), `findUser` (find people by name), `searchMessages` (search recent top-level messages in channels) and `downloadSlackAttachment` (show a JPEG, PNG or WebP attachment to the model), `postBlocks` (post a message built from [Block Kit](https://docs.slack.dev/reference/block-kit/blocks) blocks) and `setApprovalCard` (change how tool approval cards look). They take the same options as `createChannelTools()`. `searchMessages` and `downloadSlackAttachment` only read channels those options allow, and `postBlocks` only posts where they allow. `findChannel` and `findUser` look up the whole workspace, so they can return channels and people outside them.
+`createSlackTools()` returns Slack-only tools that sit alongside the [channel tools](/reference/agents/channels#channel-tools): `findChannel` (find channels by name), `findUser` (find people by name), `searchMessages` (search recent top-level messages in channels) and `downloadSlackAttachment` (show a JPEG, PNG or WebP attachment to the model). They take the same options as `createChannelTools()`. `searchMessages` and `downloadSlackAttachment` only read channels those options allow. `findChannel` and `findUser` look up the whole workspace, so they can return channels and people outside them.
 
 ```typescript title="src/mastra/agents/slack-tools.ts"
 import { Agent } from '@mastra/core/agent'
@@ -453,6 +453,23 @@ const agent = new Agent({
   instructions: 'You are a helpful assistant.',
   model: '__ROUTER_OPENAI_MODEL__',
   tools: { ...(await createChannelTools(limits)), ...createSlackTools(limits) },
+})
+```
+
+### Tools that post
+
+`createSlackBlockKitTools()` returns two tools that post to Slack, so you add them on purpose: `postBlocks` (post a message built from [Block Kit](https://docs.slack.dev/reference/block-kit/blocks) blocks) and `setApprovalCard` (change how tool approval cards look). They take the same options as `createChannelTools()`, and `postBlocks` only posts where those options allow.
+
+```typescript title="src/mastra/agents/slack-block-kit.ts"
+import { Agent } from '@mastra/core/agent'
+import { createSlackBlockKitTools, createSlackTools } from '@mastra/slack'
+
+const agent = new Agent({
+  id: 'slack-block-kit-agent',
+  name: 'Slack Block Kit Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  tools: { ...createSlackTools(), ...createSlackBlockKitTools() },
 })
 ```
 

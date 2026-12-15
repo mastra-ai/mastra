@@ -78,14 +78,26 @@ function matchesImageFormat(mimeType: string, data: Buffer): boolean {
   );
 }
 
+/** Resolves the Slack conversation a tool call runs in, from the same options as `createChannelTools`. */
+function slackToolScope(options: CreateChannelToolsOptions) {
+  const { resolve } = channelToolScopeResolver(options);
+  const slack = async (context: Parameters<typeof resolve>[0]) => {
+    const scope: ChannelToolScope = await resolve(context);
+    if (scope.platform !== 'slack') throw new Error('Slack tools only work in a Slack conversation.');
+    // SAFETY: the platform check above means the conversation runs on the Slack adapter.
+    const adapter = scope.adapter as unknown as SlackAdapter;
+    return { scope, adapter, client: adapter.webClient };
+  };
+  return { slack, note: options.scope ? ` ${options.scope.describe()}` : '' };
+}
+
 /**
  * Slack-only tools for an agent with Slack channels: findChannel, findUser,
- * searchMessages, downloadSlackAttachment, postBlocks and setApprovalCard.
- * They take the same options as `createChannelTools` from
- * `@mastra/core/channels`. searchMessages and downloadSlackAttachment only read
- * channels those options allow, and postBlocks only posts where they allow;
- * findChannel and findUser look up the whole workspace as the app. Nothing is
- * added to the agent for you:
+ * searchMessages and downloadSlackAttachment. They take the same options as
+ * `createChannelTools` from `@mastra/core/channels`. searchMessages and
+ * downloadSlackAttachment only read channels those options allow; findChannel
+ * and findUser look up the whole workspace as the app. Nothing is added to the
+ * agent for you:
  *
  * ```ts
  * const agent = new Agent({
@@ -95,14 +107,7 @@ function matchesImageFormat(mimeType: string, data: Buffer): boolean {
  * ```
  */
 export function createSlackTools(options: CreateChannelToolsOptions = {}): ChannelTools {
-  const { resolve } = channelToolScopeResolver(options);
-  const slack = async (context: Parameters<typeof resolve>[0]) => {
-    const scope: ChannelToolScope = await resolve(context);
-    if (scope.platform !== 'slack') throw new Error('Slack tools only work in a Slack conversation.');
-    const adapter = scope.adapter as unknown as SlackAdapter;
-    return { scope, adapter, client: adapter.webClient };
-  };
-  const note = options.scope ? ` ${options.scope.describe()}` : '';
+  const { slack, note } = slackToolScope(options);
 
   return {
     findChannel: createTool({
@@ -270,7 +275,28 @@ export function createSlackTools(options: CreateChannelToolsOptions = {}): Chann
         value: [{ type: 'image-data', data: base64, mediaType: mimeType }],
       }),
     }),
+  };
+}
 
+/**
+ * Slack tools that post Block Kit for an agent with Slack channels:
+ * postBlocks posts any blocks where the options allow, and setApprovalCard
+ * changes how the Slack app's tool approval cards look. They take the same
+ * options as `createChannelTools` from `@mastra/core/channels`. Anyone the
+ * agent talks to can ask it to change the approval card for every approval
+ * the app posts, so add them only to agents whose users you trust:
+ *
+ * ```ts
+ * const agent = new Agent({
+ *   tools: { ...createSlackTools(), ...createSlackBlockKitTools() },
+ *   channels: { adapters: { slack: createSlackAdapter() } },
+ * });
+ * ```
+ */
+export function createSlackBlockKitTools(options: CreateChannelToolsOptions = {}): ChannelTools {
+  const { slack, note } = slackToolScope(options);
+
+  return {
     postBlocks: createTool({
       id: 'postBlocks',
       description: `Post a Slack message built from Block Kit blocks, for layouts a reply can't show: a card, a container with code blocks (rich_text_preformatted), an alert, a carousel of cards, a table. text is the notification and screen reader text. If Slack rejects the blocks, the result has its error and details; fix the blocks and call again. Posts in this conversation's thread unless you give threadId.${note}
