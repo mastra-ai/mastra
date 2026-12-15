@@ -697,6 +697,8 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
 
   async listChildScopes(input: {
     parentId: string | null;
+    /** Include scopes at every depth instead of filtering by parentId. */
+    allParents?: boolean;
     read?: KnowledgeReadScope;
     cursor?: string;
     limit?: number;
@@ -704,7 +706,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const core = await loadPagesCore();
     const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const cursor = decodeCursor(input.cursor, 2);
-    const args: InValue[] = [input.parentId];
+    const args: InValue[] = input.allParents ? [] : [input.parentId];
     let filter = '';
     if (input.read) {
       const readable = pageReadable('p', input.read);
@@ -719,7 +721,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     args.push(limit + 1);
     const rows = await this.#query(
       this.#read,
-      `SELECT p.* FROM ${T.pages} p WHERE p.isScope = 1 AND p.parentId <=> ?${filter}${after} ORDER BY p.position, p.id LIMIT ?`,
+      `SELECT p.* FROM ${T.pages} p WHERE p.isScope = 1${input.allParents ? '' : ' AND p.parentId <=> ?'}${filter}${after} ORDER BY p.position, p.id LIMIT ?`,
       args,
     );
     return this.#pageOutput(rows, limit, row => [String(row.position), String(row.id)]);

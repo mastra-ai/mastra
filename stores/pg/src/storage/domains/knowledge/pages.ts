@@ -1117,6 +1117,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
 
   async listChildScopes(input: {
     parentId: string | null;
+    /** Include scopes at every depth instead of filtering by parentId. */
+    allParents?: boolean;
     read?: KnowledgeReadScope;
     cursor?: string;
     limit?: number;
@@ -1125,7 +1127,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const params = new Params();
     const where = [`"isScope"`, `"deletedAt" IS NULL`];
-    where.push(input.parentId === null ? `"parentId" IS NULL` : `"parentId" = ${params.add(input.parentId)}`);
+    if (!input.allParents)
+      where.push(input.parentId === null ? `"parentId" IS NULL` : `"parentId" = ${params.add(input.parentId)}`);
     if (input.read && input.read !== 'all') {
       where.push(`"id" IN (${new ReadFilter(input.read, params, this.#pages).readableIds()})`);
     }

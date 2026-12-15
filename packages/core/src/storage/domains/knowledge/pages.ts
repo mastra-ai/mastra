@@ -965,6 +965,8 @@ export interface KnowledgePageStore {
    */
   listChildScopes(input: {
     parentId: string | null;
+    /** Include scopes at every depth instead of filtering by parentId. */
+    allParents?: boolean;
     read?: KnowledgeReadScope;
     cursor?: string;
     limit?: number;

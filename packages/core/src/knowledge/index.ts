@@ -103,6 +103,8 @@ export type KnowledgeCreateToolsOptions = KnowledgeToolSelection & {
    * principals. Never take them from the request.
    */
   principals?: readonly string[];
+  /** List readable scopes instead of only held scopes at the root of knowledge_list. Does not change access. */
+  listReadableScopes?: boolean;
   /** Author recorded on writes made through these tools. Defaults to `agent:<id>` of the run, or `agent`. */
   author?: string;
   /**
@@ -347,6 +349,7 @@ export class Knowledge extends MastraBase {
         maxTokens: this.#tools.maxTokens,
         ...(this.#tools.allowBulkEdits ? { allowBulkEdits: true } : {}),
         ...(principals ? { principals } : {}),
+        ...(options?.listReadableScopes ? { listReadableScopes: true } : {}),
         ...(options?.author ? { author: options.author } : {}),
         ...(options?.requireExpectedVersion ? { requireExpectedVersion: true } : {}),
       },

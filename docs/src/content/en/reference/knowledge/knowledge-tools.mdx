@@ -118,7 +118,7 @@ These searches also return `more`:
 
 ## `knowledge_list`
 
-Lists the page tree under a starting point, so an agent can see how a scope or section is organized before it searches or reads. Without `from`, it lists every scope the run holds. Each entry has its `role` when there is one, and `can` says what the run may do there: `write`, `read` or `none`. Scopes with no page the run can read yet are listed too, with `empty: true`. A held scope the run can't read shows only its address, not its stored name or description.
+Lists the page tree under a starting point, so an agent can see how a scope or section is organized before it searches or reads. Without `from`, it lists every scope the run holds by default. Hosts can set `listReadableScopes: true` in `knowledge.createTools()` to list every scope the run can read instead. For example, an agent with a viewer grant on `team:support` can discover that scope without knowing its address. This option doesn't change the run's principals or permissions. Each entry has its `role` when there is one, and `can` says what the run may do there: `write`, `read` or `none`. Scopes with no page the run can read yet are listed too, with `empty: true`. A held scope the run can't read shows only its address, not its stored name or description.
 
 <PropertiesTable
   content={[
