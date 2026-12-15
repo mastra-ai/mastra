@@ -7,7 +7,7 @@ description: "Browse Hugging Face model IDs, capabilities, context windows, and 
 
 # <img src="https://models.dev/logos/huggingface.svg" alt="Hugging Face logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Hugging Face
 
-Access 107 Hugging Face models through Mastra's model router. Authentication is handled automatically using the `HF_TOKEN` environment variable.
+Access 110 Hugging Face models through Mastra's model router. Authentication is handled automatically using the `HF_TOKEN` environment variable.
 
 Learn more in the [Hugging Face documentation](https://huggingface.co).
 
@@ -68,6 +68,42 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 0.1,
     "outputCost": 0.2
+  },
+  {
+    "model": "huggingface/CohereLabs/c4ai-command-a-03-2025",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 256000,
+    "maxOutput": 8192,
+    "inputCost": 2.5,
+    "outputCost": 10
+  },
+  {
+    "model": "huggingface/CohereLabs/c4ai-command-r-plus-08-2024",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 128000,
+    "maxOutput": 4000,
+    "inputCost": 2.5,
+    "outputCost": 10
+  },
+  {
+    "model": "huggingface/CohereLabs/c4ai-command-r7b-12-2024",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 128000,
+    "maxOutput": 4000,
+    "inputCost": 0.0375,
+    "outputCost": 0.15
   },
   {
     "model": "huggingface/CohereLabs/command-a-plus-05-2026-bf16",
@@ -186,7 +222,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 393216,
-    "inputCost": 0.762212,
+    "inputCost": 0.75038,
     "outputCost": 1.5625
   },
   {
@@ -234,8 +270,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.018,
-    "outputCost": 0.45
+    "inputCost": 0.1,
+    "outputCost": 0.39
   },
   {
     "model": "huggingface/dphn/Dolphin-Mistral-24B-Venice-Edition",
@@ -306,8 +342,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 32768,
-    "inputCost": 0.06,
-    "outputCost": 0.26
+    "inputCost": 0.0765,
+    "outputCost": 0.2295
   },
   {
     "model": "huggingface/google/gemma-4-31B-it",
@@ -630,8 +666,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 0.45,
-    "outputCost": 3.5
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "huggingface/moonshotai/Kimi-K3.1-Pro",
@@ -1002,8 +1038,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.085,
-    "outputCost": 0.125
+    "inputCost": 0.08,
+    "outputCost": 0.117
   },
   {
     "model": "huggingface/Qwen/Qwen3.6-27B",
@@ -1062,8 +1098,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 262144,
-    "inputCost": 0.04,
-    "outputCost": 0.3
+    "inputCost": 0.048,
+    "outputCost": 0.288
   },
   {
     "model": "huggingface/RadixArk/DaisyRose-27B",
