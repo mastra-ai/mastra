@@ -210,10 +210,16 @@ test.describe('Sidebar navigation', () => {
 
     const scroller = mobileSidebar.locator('.navbar-sidebar__item.menu:not([inert])').first()
     const lastLink = scroller.locator('a.menu__link:not(.menu__link--sublist)[href]').last()
-    await scroller.evaluate(element => {
+    const scrollState = await scroller.evaluate(element => {
+      const overflowY = getComputedStyle(element).overflowY
+      const hasOverflow = element.scrollHeight > element.clientHeight
       element.scrollTop = element.scrollHeight
+      return { overflowY, hasOverflow, scrollTop: element.scrollTop }
     })
 
+    expect(scrollState.hasOverflow).toBe(true)
+    expect(['auto', 'scroll']).toContain(scrollState.overflowY)
+    expect(scrollState.scrollTop).toBeGreaterThan(0)
     await expect(lastLink).toBeInViewport()
   })
 })
