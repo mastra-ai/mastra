@@ -381,3 +381,96 @@ describe('Project workspace navigation', () => {
     await press(app, keys.escape, 'Managed agents');
   });
 });
+
+describe('Organizations and project creation', () => {
+  // The dialog sits centered in the 120-column frame, so this column is always inside its box.
+  const inDialog = 45;
+
+  it('switches organizations from the rail: the projects reload and the choice is persisted', async () => {
+    server = await startTestPlatform();
+    const changes: string[] = [];
+    const app = track(
+      renderApp({ platform: server.platform, resourceId, onOrganizationChange: id => void changes.push(id) }),
+    );
+    await press(app, '', 'Ask in plain language');
+    // The rail names the organization once the list arrives.
+    await vi.waitFor(() => expect(frame(app)).toContain('⌂ Local org'));
+
+    click(app, rowOf(app, '⌂ Local org', true), 4);
+    await vi.waitFor(() => expect(frame(app)).toContain('Switch organization'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Acme EU'));
+    // The organization in effect is marked in the list.
+    expect(frame(app)).toContain('▸ Local org');
+
+    click(app, rowOf(app, 'Acme EU'), inDialog);
+    await vi.waitFor(() => expect(frame(app)).toContain('EU rollout'));
+    expect(frame(app)).toContain('⌂ Acme EU');
+    // Nothing of the old organization leaks into the new one's rail.
+    expect(frame(app)).not.toContain('Local project');
+    expect(changes).toEqual(['second-org']);
+  });
+
+  it('asks before a switch discards a draft; backing out keeps the draft and the organization', async () => {
+    const { app } = await openProject();
+    await openSupport(app);
+    await press(app, 'half a thought', 'half a thought');
+
+    await jump(app, 'Switch organization', 'Switch organization');
+    await vi.waitFor(() => expect(frame(app)).toContain('Acme EU'));
+    click(app, rowOf(app, 'Acme EU'), inDialog);
+    await vi.waitFor(() => expect(frame(app)).toContain('will be discarded'));
+
+    // Escape backs out of the confirmation: same organization, draft intact.
+    app.stdin.write(keys.escape);
+    await gone(app, 'will be discarded');
+    expect(frame(app)).toContain('⌂ Local org');
+    expect(frame(app)).toContain('half a thought');
+
+    await jump(app, 'Switch organization', 'Switch organization');
+    await vi.waitFor(() => expect(frame(app)).toContain('Acme EU'));
+    click(app, rowOf(app, 'Acme EU'), inDialog);
+    await vi.waitFor(() => expect(frame(app)).toContain('will be discarded'));
+    // Enter on the focused Switch button goes through with the discard.
+    await press(app, '\r', 'EU rollout');
+    expect(frame(app)).not.toContain('half a thought');
+  });
+
+  it('creates a project from a dialog and opens it; cancel and failure create nothing', async () => {
+    server = await startTestPlatform();
+    const app = track(renderApp({ platform: server.platform, resourceId }));
+    await press(app, '', 'Ask in plain language');
+
+    click(app, rowOf(app, '+ New project', true), 4);
+    await vi.waitFor(() => expect(frame(app)).toContain('[ Create ]'));
+    // Escape cancels: nothing was created.
+    app.stdin.write(keys.escape);
+    await gone(app, '[ Create ]');
+    expect(server.projectCreates).toHaveLength(0);
+
+    click(app, rowOf(app, '+ New project', true), 4);
+    await vi.waitFor(() => expect(frame(app)).toContain('[ Create ]'));
+    // A blank name is refused before any request.
+    await press(app, '\r', 'Name is required.');
+    expect(server.projectCreates).toHaveLength(0);
+
+    await press(app, 'growth-eu', 'growth-eu');
+    app.stdin.write(keys.tab);
+    await press(app, 'eu-west', 'eu-west');
+    // The first attempt fails; what was typed stays for the retry.
+    server.failNextProjectCreate(403);
+    await press(app, '\r', 'Project limit reached');
+    expect(frame(app)).toContain('growth-eu');
+
+    // A second Enter mid-flight cannot create a second project.
+    const resume = server.holdProjectCreates();
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(frame(app)).toContain('Working…'));
+    app.stdin.write('\r');
+    resume();
+    await vi.waitFor(() => expect(frame(app)).toContain('⌂ Local org'));
+    await vi.waitFor(() => expect(rowOf(app, 'growth-eu', true)).toBeGreaterThan(0));
+    expect(server.projectCreates).toEqual([
+      { organizationId: 'local-org', body: { name: 'growth-eu', region: 'eu-west' } },
+    ]);
+  });
+});

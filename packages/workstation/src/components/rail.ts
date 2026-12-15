@@ -20,6 +20,8 @@ export interface ProjectList {
 
 export interface RailOptions {
   projects: ProjectList;
+  /** The organization the rail sits in; clicking the row opens the switcher. */
+  organization?: string;
   currentProject: string;
   /** Index into `projects.items` highlighted while the projects part has focus. */
   projectCursor: number;
@@ -35,7 +37,11 @@ export interface RailOptions {
 }
 
 /** What sits on one rail row, so clicks can land on it. */
-export type RailTarget = { kind: 'project'; index: number } | { kind: 'section'; index: number };
+export type RailTarget =
+  | { kind: 'project'; index: number }
+  | { kind: 'section'; index: number }
+  | { kind: 'organization' }
+  | { kind: 'new-project' };
 
 /** The entry the rail highlights as current: the open section, by category for Infrastructure. */
 export function currentEntryIndex(domain: DomainId, category?: InfrastructureCategory): number {
@@ -64,8 +70,18 @@ function initials(entry: RailEntry): string {
  * lines and, per line, what a click on it should do.
  */
 export function rail(theme: Theme, options: RailOptions): { lines: string[]; targets: (RailTarget | undefined)[] } {
-  const { projects, currentProject, projectCursor, domain, category, sectionCursor, focus, collapsed, height } =
-    options;
+  const {
+    projects,
+    organization,
+    currentProject,
+    projectCursor,
+    domain,
+    category,
+    sectionCursor,
+    focus,
+    collapsed,
+    height,
+  } = options;
   const width = collapsed ? 5 : EXPANDED_WIDTH;
   const inner = width - 3;
   const border = paint('│', { color: focus ? theme.accent : theme.borderMuted });
@@ -96,8 +112,8 @@ export function rail(theme: Theme, options: RailOptions): { lines: string[]; tar
         color: state.kind === 'loading' ? theme.muted : theme.error,
       })
     : undefined;
-  // Headings, the gap and the sections always fit; projects get the rest.
-  const fixed = sections.length + (collapsed ? 1 : 2) + (stateLine ? 1 : 0);
+  // The organization, headings, the gap, "+ New project" and the sections always fit; projects get the rest.
+  const fixed = sections.length + (collapsed ? 3 : 5) + (stateLine ? 1 : 0);
   const room = Math.max(1, height - fixed);
   const cursor = focus === 'projects' ? projectCursor : projects.items.findIndex(entry => entry.id === currentProject);
   const [start, end] = windowAround(Math.max(0, cursor), projects.items.length, room);
@@ -111,11 +127,27 @@ export function rail(theme: Theme, options: RailOptions): { lines: string[]; tar
     });
   });
   if (stateLine) rows.push({ text: stateLine });
+  // Projects are created right here; the row opens a dialog, it never creates by itself.
+  rows.push({
+    text: paint(fitLine(collapsed ? '+' : '+ New project', inner), { color: theme.muted }),
+    target: { kind: 'new-project' },
+  });
   if (collapsed) rows.push({ text: paint('──', { color: theme.borderMuted }) });
   else {
     rows.unshift({ text: heading('Projects') });
     rows.push({ text: '' });
   }
+  // The organization sits above everything: clicking it switches the whole workspace.
+  rows.unshift(
+    {
+      text: paint(fitLine(collapsed ? '⌂' : `⌂ ${safeText(organization ?? 'Organization')}`, inner), {
+        color: theme.secondary,
+        bold: true,
+      }),
+      target: { kind: 'organization' },
+    },
+    ...(collapsed ? [] : [{ text: '' }]),
+  );
   rows.push(...sections);
 
   const lines: string[] = [];

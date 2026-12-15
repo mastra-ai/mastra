@@ -164,6 +164,11 @@ export class MastraProject {
     this.#projectId = options.projectId ?? env('MASTRA_PROJECT_ID') ?? tokenProjectId(accessToken);
   }
 
+  /** The organization this client acts in, when one was given or resolved. */
+  get organizationId(): string | undefined {
+    return this.#organizationId;
+  }
+
   /** The project this client works in. Throws when none was given or found. */
   get projectId(): string {
     if (!this.#projectId) {
@@ -610,6 +615,15 @@ function gatewayModel(provider: string | undefined, modelId: string | undefined)
   return modelId.includes('/') || !provider || provider === 'mastra' ? modelId : `${provider}/${modelId}`;
 }
 
+/** One organization the signed-in user belongs to, as `/v1/auth/orgs` reports it. */
+export interface PlatformOrganization {
+  id: string;
+  name: string;
+  role: string;
+  /** Whether the server's saved session currently points at this organization. */
+  isCurrent: boolean;
+}
+
 /**
  * Client for the Mastra Platform API: the organization's projects, plus everything a
  * `MastraProject` has for the project the credentials name (`projectId`, `MASTRA_PROJECT_ID`, or a
@@ -626,12 +640,14 @@ export class MastraPlatform extends MastraProject {
   /** The organization's projects. */
   readonly projects: PlatformProjects;
   readonly #options: MastraPlatformOptions;
+  readonly #api: PlatformApi;
 
   constructor(options: MastraPlatformOptions = {}) {
     super(options);
     const { accessToken, apiUrl, organizationId, api } = resolveOptions(options, 'MastraPlatform');
     // Projects keep what this client resolved, even if the environment changes later.
     this.#options = { ...options, accessToken, apiUrl, organizationId };
+    this.#api = api;
     this.projects = new PlatformProjects(api);
   }
 
@@ -641,5 +657,23 @@ export class MastraPlatform extends MastraProject {
    */
   getProject(projectId: string): MastraProject {
     return new MastraProject({ ...this.#options, projectId });
+  }
+
+  /**
+   * The organizations the signed-in user belongs to. Needs a user session token; an organization
+   * API key that cannot list organizations gets the server's error.
+   */
+  async listOrganizations(options?: { signal?: AbortSignal }): Promise<PlatformOrganization[]> {
+    return (
+      await this.#api.request<{ organizations: PlatformOrganization[] }>('GET', '/v1/auth/orgs', undefined, options)
+    ).organizations;
+  }
+
+  /**
+   * The same credentials acting in another organization. Makes no request. The new client starts
+   * without a project: organizations don't share project IDs.
+   */
+  withOrganization(organizationId: string): MastraPlatform {
+    return new MastraPlatform({ ...this.#options, organizationId, projectId: undefined });
   }
 }

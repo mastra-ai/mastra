@@ -1,6 +1,7 @@
 export { MastraPlatform, MastraProject } from './mastra-platform';
 export type {
   MastraPlatformOptions,
+  PlatformOrganization,
   MastraProjectOptions,
   ManagedAgentsSetupStatus,
   PlatformStorageOptions,

@@ -222,6 +222,14 @@ const files = await project.filesystems.create({ environmentId: production.id, n
 
 Creating Memory instances, Knowledge instances, and databases requires the `admin` role.
 
+With a user-session token, `platform.listOrganizations()` lists the organizations the signed-in user belongs to, and `platform.withOrganization(orgId)` returns a new `MastraPlatform` scoped to one of them with the same credentials — the original handle is unchanged, and any default project does not carry over. `platform.organizationId` reads the scope a handle was built with.
+
+```ts
+const organizations = await platform.listOrganizations();
+const eu = platform.withOrganization(organizations.find(org => org.name === 'Acme EU')!.id);
+const projects = await eu.projects.list();
+```
+
 ### Environments
 
 `project.environments` manages a project's environments: their variables, deploys, and lifecycle.

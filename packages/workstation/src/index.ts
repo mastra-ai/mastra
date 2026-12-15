@@ -3,6 +3,7 @@ import type { Component, Terminal } from '@earendil-works/pi-tui';
 import type { MastraPlatform } from '@mastra/platform';
 import { errorState, footer, header, stateView } from './components/chrome.js';
 import type { ViewState } from './components/chrome.js';
+import { Dialog } from './components/dialog.js';
 import { isKey } from './components/keys.js';
 import type { ProjectList } from './components/rail.js';
 import type { Env } from './components/screen.js';
@@ -32,6 +33,11 @@ export interface WorkstationOptions {
    * `keyStore` when given).
    */
   assistant?: AssistantGatewayOptions;
+  /**
+   * Called after the user switches organizations in the rail, so the launcher can persist the
+   * choice for the next start. The session already switched; a failure here only affects later launches.
+   */
+  onOrganizationChange?: (organizationId: string) => void | Promise<void>;
 }
 
 /** What the app needs from its terminal: its height, a repaint and a way to finish. */
@@ -56,6 +62,12 @@ interface ProjectSlot {
  */
 export class Workstation implements Component {
   #themeName: ThemeName;
+  /** Replaced wholesale when the user switches organizations. */
+  #platform: MastraPlatform;
+  #organization?: { id: string; name: string };
+  #dialog?: Dialog;
+  /** Where the open dialog sat in the last render, so clicks can find it. */
+  #dialogBox?: { top: number; left: number; width: number; height: number };
   #projects: { id: string; name: string }[] = [];
   #projectsState?: ViewState = { kind: 'loading', message: 'Loading projects…' };
   #projectLoads = 0;
@@ -74,6 +86,7 @@ export class Workstation implements Component {
     private readonly host: WorkstationHost,
   ) {
     this.#themeName = options.theme ?? 'dark';
+    this.#platform = options.platform;
     applyThemeMode(this.#themeName);
     const app = this;
     this.#projectList = {
@@ -105,7 +118,115 @@ export class Workstation implements Component {
     // A project asked for by ID opens at once; the list names it when it arrives.
     if (options.projectId) this.#open(options.projectId);
     this.#loadProjects();
+    this.#nameOrganization();
   }
+
+  /** Names the rail's organization row. Failing is fine: the row still opens the switcher. */
+  #nameOrganization() {
+    void this.#platform
+      .listOrganizations()
+      .then(organizations => {
+        if (this.#disposed) return;
+        const id = this.#platform.organizationId;
+        const current = (id && organizations.find(org => org.id === id)) || organizations.find(org => org.isCurrent);
+        if (current && !this.#organization) this.#organization = { id: current.id, name: current.name };
+        this.host.requestRender();
+      })
+      .catch(() => {});
+  }
+
+  #switchOrganization = () => {
+    const dialog = new Dialog({
+      title: 'Switch organization',
+      note: 'The workspace reloads with the organization you choose.',
+      state: { kind: 'loading', message: 'Loading organizations…' },
+      onSubmit: ({ choice }) => {
+        if (!choice) return;
+        if (choice.id === (this.#organization?.id ?? this.#platform.organizationId)) {
+          this.#dialog = undefined;
+          return;
+        }
+        const unsaved = this.#dirty.describe();
+        if (unsaved) this.#confirmSwitch(choice, unsaved);
+        else this.#applyOrganization(choice);
+      },
+      onCancel: () => (this.#dialog = undefined),
+      onChange: () => this.host.requestRender(),
+    });
+    this.#dialog = dialog;
+    void this.#platform
+      .listOrganizations()
+      .then(organizations => {
+        if (this.#disposed || this.#dialog !== dialog) return;
+        const id = this.#organization?.id ?? this.#platform.organizationId;
+        dialog.choices = organizations.map(org => ({
+          id: org.id,
+          label: org.name,
+          hint: org.role,
+          current: id ? org.id === id : org.isCurrent,
+        }));
+        this.host.requestRender();
+      })
+      .catch(error => {
+        if (this.#disposed || this.#dialog !== dialog) return;
+        dialog.state = errorState(error);
+        this.host.requestRender();
+      });
+  };
+
+  /** Unsaved drafts would be dropped with their workspaces, so the switch asks first. */
+  #confirmSwitch(choice: { id: string; label: string }, unsaved: string) {
+    this.#dialog = new Dialog({
+      title: `Switch to ${choice.label}?`,
+      note: `${unsaved} will be discarded.`,
+      submitLabel: 'Switch',
+      onSubmit: () => this.#applyOrganization(choice),
+      onCancel: () => (this.#dialog = undefined),
+      onChange: () => this.host.requestRender(),
+    });
+  }
+
+  #applyOrganization(choice: { id: string; label: string }) {
+    this.#dialog = undefined;
+    this.#platform = this.#platform.withOrganization(choice.id);
+    this.#organization = { id: choice.id, name: choice.label };
+    for (const slot of this.#slots.values()) slot.workspace.dispose();
+    this.#slots.clear();
+    this.#current = undefined;
+    this.#dirty.clear();
+    this.#confirmation = undefined;
+    this.#projects = [];
+    this.#projectsState = { kind: 'loading', message: 'Loading projects…' };
+    this.#loadProjects();
+    // The session already switched; persisting is for the next launch and may quietly fail.
+    void Promise.resolve(this.options.onOrganizationChange?.(choice.id)).catch(() => {});
+    this.host.requestRender();
+  }
+
+  #newProject = () => {
+    this.#dialog = new Dialog({
+      title: 'New project',
+      note: this.#organization ? `Created in ${this.#organization.name}.` : undefined,
+      fields: [
+        { id: 'name', label: 'Name', required: true, placeholder: 'my-project' },
+        { id: 'region', label: 'Region (optional)', placeholder: 'us-east' },
+      ],
+      submitLabel: 'Create',
+      onSubmit: async ({ values }) => {
+        const project = await this.#platform.projects.create({
+          name: values.name!,
+          ...(values.region ? { region: values.region } : {}),
+        });
+        this.#dialog = undefined;
+        this.#projects = [...this.#projects, { id: project.id, name: project.name }];
+        this.#projectsState = undefined;
+        this.#open(project.id);
+        this.#loadProjects();
+      },
+      onCancel: () => (this.#dialog = undefined),
+      onChange: () => this.host.requestRender(),
+    });
+  };
 
   #toggleTheme = () => {
     this.#themeName = this.#themeName === 'dark' ? 'light' : 'dark';
@@ -116,7 +237,7 @@ export class Workstation implements Component {
   #loadProjects() {
     const token = ++this.#projectLoads;
     if (!this.#projects.length) this.#projectsState = { kind: 'loading', message: 'Loading projects…' };
-    void this.options.platform.projects
+    void this.#platform.projects
       .list()
       .then(projects => {
         if (this.#disposed || token !== this.#projectLoads) return;
@@ -173,7 +294,7 @@ export class Workstation implements Component {
     };
     workspace = new ProjectWorkspace(
       env,
-      this.options.platform.getProject(projectId),
+      this.#platform.getProject(projectId),
       projectId,
       name,
       this.options.resourceId,
@@ -181,6 +302,9 @@ export class Workstation implements Component {
         onTheme: this.#toggleTheme,
         onOpenProject: id => this.#open(id),
         projects: () => this.#projectList,
+        organization: () => this.#organization?.name,
+        onSwitchOrganization: this.#switchOrganization,
+        onNewProject: this.#newProject,
       },
       this.options.assistant,
     );
@@ -199,12 +323,15 @@ export class Workstation implements Component {
       if (!this.#tooSmall && !this.#confirmation)
         for (const report of reports) {
           const event = parseSgrMouse(report);
-          if (event) this.#current?.workspace.mouse(event, this.#width, this.host.rows());
+          if (!event) continue;
+          if (this.#dialog) this.#dialogMouse(event);
+          else this.#current?.workspace.mouse(event, this.#width, this.host.rows());
         }
       this.host.requestRender();
       return;
     }
     if (isKey(data, 'ctrl+q')) this.#shell.guard('q', 'quit', () => this.host.exit());
+    else if (this.#dialog && !this.#tooSmall) this.#dialog.handleKey(data);
     else if (isKey(data, 'ctrl+p')) {
       if (!this.#confirmation) this.#current?.workspace.focusProjects();
     } else if (isKey(data, 'ctrl+r')) {
@@ -217,6 +344,22 @@ export class Workstation implements Component {
     // Content stays switched off while too small, but keeps its state for when the terminal grows.
     else if (!this.#tooSmall) this.#current?.workspace.handleKey(data);
     this.host.requestRender();
+  }
+
+  /** Clicks inside the box reach the dialog; a press anywhere else backs out of it. */
+  #dialogMouse(event: { kind: string; button?: number; row: number; col: number }) {
+    const dialog = this.#dialog;
+    const box = this.#dialogBox;
+    if (!dialog || !box) return;
+    if (event.kind === 'wheelUp') return dialog.wheel(-1);
+    if (event.kind === 'wheelDown') return dialog.wheel(1);
+    if (event.kind !== 'press' || event.button !== 0) return;
+    // SGR rows and columns are 1-based; the recorded box is in 0-based frame coordinates.
+    const row = event.row - 1;
+    const col = event.col - 1;
+    const inside = row >= box.top && row < box.top + box.height && col >= box.left && col < box.left + box.width;
+    if (inside) dialog.click(row - box.top, col - box.left);
+    else dialog.cancel();
   }
 
   invalidate(): void {}
@@ -246,6 +389,17 @@ export class Workstation implements Component {
         ),
         footer(theme, width, 'Ctrl+R refresh · Ctrl+Q quit'),
       ];
+    if (this.#dialog && !this.#tooSmall) {
+      // The dialog lies over the frame; the rows it covers are cleared edge to edge.
+      const box = this.#dialog.render(theme, width);
+      const top = Math.max(1, Math.floor((rows - box.lines.length) / 2));
+      const left = Math.max(0, Math.floor((width - box.width) / 2));
+      this.#dialogBox = { top, left, width: box.width, height: box.lines.length };
+      while (lines.length < top) lines.push('');
+      box.lines.forEach((line, index) => {
+        if (top + index < rows) lines[top + index] = ' '.repeat(left) + line;
+      });
+    } else this.#dialogBox = undefined;
     return block(lines, rows).map(line => {
       const fitted = fitLine(line, width, true);
       return theme.background ? withBackground(fitted, theme.background, width) : fitted;

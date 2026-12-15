@@ -899,3 +899,77 @@ describe('MastraPlatform credentials', () => {
     );
   });
 });
+
+describe('MastraPlatform organizations', () => {
+  // A stand-in for the Platform's auth/orgs and projects routes, recording the org each request acts in.
+  const orgsSeen: Array<string | undefined> = [];
+  let server: ServerType;
+  let apiUrl: string;
+
+  beforeAll(async () => {
+    const app = new Hono();
+    app.get('/v1/auth/orgs', c => {
+      if (c.req.header('authorization') !== `Bearer ${ACCESS_TOKEN}`) return c.json({ error: 'Unauthorized' }, 401);
+      return c.json({
+        organizations: [
+          { id: 'org_1', name: 'First org', role: 'admin', isCurrent: true },
+          { id: 'org_2', name: 'Second org', role: 'member', isCurrent: false },
+        ],
+      });
+    });
+    app.get('/v1/server/projects', c => {
+      orgsSeen.push(c.req.header('x-organization-id'));
+      return c.json({ projects: [] });
+    });
+    server = await new Promise<ServerType>(resolve => {
+      const s = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, () => resolve(s));
+    });
+    const { port } = server.address() as AddressInfo;
+    apiUrl = `http://127.0.0.1:${port}`;
+  });
+
+  afterAll(() => server.close());
+
+  it('lists the organizations the session belongs to', async () => {
+    const client = new MastraPlatform({ accessToken: ACCESS_TOKEN, organizationId: 'org_1', apiUrl });
+
+    const organizations = await client.listOrganizations();
+
+    expect(organizations.map(o => o.id)).toEqual(['org_1', 'org_2']);
+    expect(organizations[0]).toMatchObject({ name: 'First org', role: 'admin', isCurrent: true });
+  });
+
+  it('surfaces the server error when the token cannot list organizations', async () => {
+    const client = new MastraPlatform({ accessToken: 'sk_org_key', organizationId: 'org_1', apiUrl });
+
+    await expect(client.listOrganizations()).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('acts in another organization through withOrganization, without changing the original', async () => {
+    delete process.env.MASTRA_PROJECT_ID;
+    const first = new MastraPlatform({ accessToken: ACCESS_TOKEN, organizationId: 'org_1', apiUrl });
+    const second = first.withOrganization('org_2');
+
+    expect(first.organizationId).toBe('org_1');
+    expect(second.organizationId).toBe('org_2');
+
+    orgsSeen.length = 0;
+    await second.projects.list();
+    await first.projects.list();
+    expect(orgsSeen).toEqual(['org_2', 'org_1']);
+  });
+
+  it('does not carry the project into the other organization', () => {
+    delete process.env.MASTRA_PROJECT_ID;
+    const first = new MastraPlatform({
+      accessToken: 'sk_session',
+      organizationId: 'org_1',
+      projectId: 'proj_a',
+      apiUrl,
+    });
+    const second = first.withOrganization('org_2');
+
+    expect(first.projectId).toBe('proj_a');
+    expect(() => second.projectId).toThrow('projectId is required');
+  });
+});

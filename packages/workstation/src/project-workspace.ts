@@ -46,6 +46,12 @@ export interface ProjectWorkspaceHandlers {
   onOpenProject: (projectId: string) => void;
   /** Every project the user can open, shared by all projects' rails. */
   projects: () => ProjectList;
+  /** The organization's name for the rail, once known. */
+  organization: () => string | undefined;
+  /** Opens the shell's organization switcher dialog. */
+  onSwitchOrganization: () => void;
+  /** Opens the shell's new-project dialog. */
+  onNewProject: () => void;
 }
 
 /**
@@ -285,6 +291,24 @@ export class ProjectWorkspace extends Screen {
           close();
         },
       },
+      {
+        id: 'org:switch',
+        label: 'Switch organization…',
+        hint: 'workspace',
+        run: () => {
+          close();
+          this.handlers.onSwitchOrganization();
+        },
+      },
+      {
+        id: 'project:new',
+        label: 'New project…',
+        hint: 'workspace',
+        run: () => {
+          close();
+          this.handlers.onNewProject();
+        },
+      },
       ...this.#environments.map(environment => ({
         id: `scope:${environment.id}`,
         label: `Environment: ${environment.name}`,
@@ -466,7 +490,9 @@ export class ProjectWorkspace extends Screen {
         this.#projectCursor = target.index;
         const project = this.handlers.projects().items[target.index];
         if (project && project.id !== this.projectId) this.handlers.onOpenProject(project.id);
-      } else this.#chooseEntry(target.index);
+      } else if (target.kind === 'organization') this.handlers.onSwitchOrganization();
+      else if (target.kind === 'new-project') this.handlers.onNewProject();
+      else this.#chooseEntry(target.index);
       this.changed();
       return;
     }
@@ -530,6 +556,7 @@ export class ProjectWorkspace extends Screen {
     }
     const railView = rail(theme, {
       projects: this.handlers.projects(),
+      organization: this.handlers.organization(),
       currentProject: this.projectId,
       projectCursor: this.#projectCursor,
       domain: this.#domain,

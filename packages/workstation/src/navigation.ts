@@ -135,6 +135,11 @@ export class DirtyRegistry implements DirtyMarks {
     const items = [...this.#dirty.values()];
     return items.length ? items.join(', ') : undefined;
   }
+
+  /** Dropped along with the workspaces that held the drafts, when an organization switch discards them. */
+  clear(): void {
+    this.#dirty.clear();
+  }
 }
 
 export interface Shell {

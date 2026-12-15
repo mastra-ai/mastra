@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -18,6 +18,7 @@ const launched = vi.hoisted(() => ({
             save(projectId: string, key: { keyId: string; apiKey: string }): Promise<void>;
           };
         };
+        onOrganizationChange?: (organizationId: string) => void | Promise<void>;
       },
 }));
 vi.mock('@mastra/workstation', () => ({
@@ -26,7 +27,14 @@ vi.mock('@mastra/workstation', () => ({
   },
 }));
 
-const env = ['HOME', 'MASTRA_PLATFORM_ACCESS_TOKEN', 'MASTRA_API_TOKEN', 'MASTRA_ORG_ID', 'MASTRA_RESOURCE_ID'];
+const env = [
+  'HOME',
+  'MASTRA_PLATFORM_ACCESS_TOKEN',
+  'MASTRA_API_TOKEN',
+  'MASTRA_ORG_ID',
+  'MASTRA_RESOURCE_ID',
+  'MASTRA_PLATFORM_API_URL',
+];
 const saved = Object.fromEntries(env.map(name => [name, process.env[name]]));
 const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
 
@@ -108,5 +116,25 @@ describe('mastra workstation', { timeout: 30_000 }, () => {
     // The file holds keys, so only the user can read it.
     const file = await stat(join(home, '.mastra', 'workstation-gateway-keys.json'));
     expect(file.mode & 0o777).toBe(0o600);
+  });
+
+  it('persists an in-app organization switch to the saved login', async () => {
+    delete process.env.MASTRA_API_TOKEN;
+    // The saved token is verified against the auth API; the fixture answers for it.
+    process.env.MASTRA_PLATFORM_API_URL = apiUrl;
+    await launch();
+    // First the token verify (no org header), then the project list under the saved organization.
+    expect(orgHeaders).toEqual([undefined, 'org_saved']);
+    await launched.options!.onOrganizationChange!('org_next');
+    const credentials = JSON.parse(await readFile(join(home, '.mastra', 'credentials.json'), 'utf-8'));
+    expect(credentials.currentOrgId).toBe('org_next');
+    // The token itself is untouched: only the chosen organization moves.
+    expect(credentials.token).toBe('saved-token');
+  });
+
+  it('keeps an environment-token organization switch for the session only', async () => {
+    await launch();
+    // An environment token is not tied to the saved login, so there is nothing durable to update.
+    expect(launched.options!.onOrganizationChange).toBeUndefined();
   });
 });

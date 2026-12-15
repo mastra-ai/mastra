@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { getCurrentOrgId, getToken, loadCredentials } from '../auth/credentials.js';
+import { getCurrentOrgId, getToken, loadCredentials, setCurrentOrgId } from '../auth/credentials.js';
 
 const KEYS_DIR = join(homedir(), '.mastra');
 const KEYS_FILE = join(KEYS_DIR, 'workstation-gateway-keys.json');
@@ -55,5 +55,8 @@ export async function workstationAction(options: { project?: string; resourceId?
     projectId: options.project || process.env.MASTRA_PROJECT_ID,
     resourceId,
     assistant: { keyStore: workstationGatewayKeyStore },
+    // An environment token's organization comes from MASTRA_ORG_ID, not the saved login, so an
+    // in-app switch is kept for the session only in that case.
+    onOrganizationChange: envToken ? undefined : organizationId => setCurrentOrgId(organizationId),
   });
 }

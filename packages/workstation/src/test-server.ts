@@ -235,15 +235,45 @@ export async function startTestPlatform({
   const app = new Hono();
   const holds = new Map<string, { promise: Promise<void>; resume: () => void }>();
   let projectsFailure: number | undefined;
+  // Two organizations: switching in the rail lands on the second one's own projects.
+  const projectsByOrg: Record<string, { id: string; name: string }[]> = {
+    'local-org': [
+      { id: projectId, name: 'Local project' },
+      { id: secondProjectId, name: 'Second project' },
+    ],
+    'second-org': [{ id: 'eu-project', name: 'EU rollout' }],
+  };
+  const projectCreates: { organizationId: string | undefined; body: { name: string; region?: string } }[] = [];
+  let projectCreateFailure: number | undefined;
+  let projectCreateHold: Promise<void> | undefined;
+  app.get('/v1/auth/orgs', c => {
+    if (!c.req.header('authorization')?.startsWith('Bearer ')) return c.json({ error: 'Unauthorized' }, 401);
+    const current = c.req.header('x-organization-id') ?? 'local-org';
+    return c.json({
+      organizations: [
+        { id: 'local-org', name: 'Local org', role: 'admin', isCurrent: current === 'local-org' },
+        { id: 'second-org', name: 'Acme EU', role: 'member', isCurrent: current === 'second-org' },
+      ],
+    });
+  });
+  app.post('/v1/server/projects', async c => {
+    await projectCreateHold;
+    if (projectCreateFailure) {
+      const status = projectCreateFailure;
+      projectCreateFailure = undefined;
+      return c.json({ error: 'Project limit reached' }, status as 403);
+    }
+    const organizationId = c.req.header('x-organization-id');
+    const body = (await c.req.json()) as { name: string; region?: string };
+    projectCreates.push({ organizationId, body });
+    const project = { id: `created-${projectCreates.length}`, name: body.name };
+    (projectsByOrg[organizationId ?? 'local-org'] ??= []).push(project);
+    return c.json({ project }, 201);
+  });
   app.get('/v1/server/projects', c =>
     projectsFailure
       ? c.json({ error: 'Projects unavailable' }, projectsFailure as 403)
-      : c.json({
-          projects: [
-            { id: projectId, name: 'Local project' },
-            { id: secondProjectId, name: 'Second project' },
-          ],
-        }),
+      : c.json({ projects: projectsByOrg[c.req.header('x-organization-id') ?? 'local-org'] ?? [] }),
   );
   const environmentReads: Record<string, number> = {};
   const resourceRows = infrastructureRows(projectId, secondProjectId);
@@ -256,6 +286,8 @@ export async function startTestPlatform({
       ...row,
       envVars: resourceRows[id]?.envVars[row.id] ?? null,
     }));
+    // Projects of the second org, and projects created during the session, have none yet.
+    if (!environments && (id === 'eu-project' || id.startsWith('created-'))) return c.json({ environments: [] });
     return environments ? c.json({ environments }) : c.json({ error: 'Project not found' }, 404);
   });
   app.get('/v1/regions', c => c.json({ regions }));
@@ -512,6 +544,23 @@ export async function startTestPlatform({
     /** Fails the project list with `status` until called again with undefined. */
     failProjects: (status: number | undefined) => {
       projectsFailure = status;
+    },
+    /** Every project created through the API, with the organization it was created in. */
+    projectCreates,
+    /** Fails the next project creation with `status`. */
+    failNextProjectCreate: (status: number) => {
+      projectCreateFailure = status;
+    },
+    /** Delays project creations until the returned function is called. */
+    holdProjectCreates: () => {
+      let resume = () => {};
+      projectCreateHold = new Promise<void>(resolve => {
+        resume = resolve;
+      });
+      return () => {
+        projectCreateHold = undefined;
+        resume();
+      };
     },
     /** How many times each project's environment list has been read. */
     environmentReads: (id: string) => environmentReads[id] ?? 0,
