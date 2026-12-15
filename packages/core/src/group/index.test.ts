@@ -9,7 +9,7 @@ it('restores only the parent prefix and publishes only the selected result', asy
   const room = await Conversation.create(options);
   const [anchor] = await room.send({ sender: 'abhi', content: 'Relay' });
   await room.send({ sender: 'abhi', content: 'later' });
-  const child = await room.branch({ messageId: anchor!.id });
+  const child = await room.thread({ messageId: anchor!.id });
   await child.send({ sender: 'saba', content: 'draft' });
   const [result] = await child.send({ sender: 'saba', content: 'approved' });
   const restored = await Conversation.load({ ...options, id: child.id });
@@ -35,7 +35,7 @@ it('still answers a mention when the agent makes an invalid conversation action'
                 type: 'tool-call',
                 toolCallId: 't1',
                 toolCallType: 'function',
-                toolName: 'conversation_branch',
+                toolName: 'group_thread',
                 input: JSON.stringify({ content: 'Check this', target: 'writer' }),
               },
               { ...finish, finishReason: 'tool-calls' },
@@ -92,7 +92,7 @@ it('closes an unresolved side discussion and brings its outcome back', async () 
           type: 'tool-call',
           toolCallId: 't1',
           toolCallType: 'function',
-          toolName: 'conversation_branch',
+          toolName: 'group_thread',
           input: JSON.stringify({ content: 'v1 is offline-only, please fix', target: 'writer' }),
         },
         { ...finish, finishReason: 'tool-calls' },
@@ -120,7 +120,7 @@ it('closes an unresolved side discussion and brings its outcome back', async () 
   expect(thread.resolved).toBe(true);
 });
 
-it('does not route mentions to removed agents after reloading a branch', async () => {
+it('does not route mentions to removed agents after reloading a thread', async () => {
   const scout = new Agent({
     id: 'scout',
     name: 'Scout',
@@ -141,12 +141,12 @@ it('does not route mentions to removed agents after reloading a branch', async (
   const options = { storage: new InMemoryStore(), resourceId: 'team', agents: { scout } };
   const room = await Conversation.create(options);
   const [anchor] = await room.send({ sender: 'abhi', content: 'Relay' });
-  const child = await room.branch({ messageId: anchor!.id });
+  const child = await room.thread({ messageId: anchor!.id });
   await child.remove('scout');
   const restored = await Conversation.load({ ...options, id: child.id });
-  expect(restored.members).toEqual([]);
+  expect(restored.handles).toEqual([]);
   expect(await restored.send({ sender: 'abhi', content: '@scout hello' })).toHaveLength(1);
-  expect((await Conversation.load({ ...options, id: room.id })).members).toEqual(['scout']);
+  expect((await Conversation.load({ ...options, id: room.id })).handles).toEqual(['scout']);
 });
 
 it('accepts overlapping posts, isolates replies and cancels without losing the post', async () => {

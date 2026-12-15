@@ -3,9 +3,9 @@ import type { Classifier } from '../classifier';
 import { GroupChannels } from './channels';
 import type { GroupChannelsConfig } from './channels';
 import { Conversation } from './conversation';
-import { isGateSpec } from './gate';
 import { routers } from './routing';
 import type { Router, RouterSpec, StopCondition } from './routing';
+import { isStoredReplyCheck } from './should-reply';
 import { stores } from './storage';
 import type { Location } from './storage';
 import type { Participants } from './types';
@@ -77,8 +77,8 @@ export class Group {
     });
     return this.#channels;
   }
-  /** Roster keyed by handle, referencing each participant's agent id. */
-  get roster() {
+  /** Participants keyed by handle, referencing each agent by id. */
+  get participants() {
     return Object.fromEntries(
       Object.entries(this.#participants).map(([handle, value]) =>
         'agent' in value
@@ -87,14 +87,14 @@ export class Group {
               {
                 id: value.agent.id,
                 ...(value.participation && { participation: value.participation }),
-                ...(value.gate && isGateSpec(value.gate) && { gate: value.gate }),
+                ...(value.shouldReply && isStoredReplyCheck(value.shouldReply) && { shouldReply: value.shouldReply }),
               },
             ]
           : [handle, { id: value.id }],
       ),
     );
   }
-  get members() {
+  get handles() {
     return Object.keys(this.#participants);
   }
   async createConversation({ title, id }: { title?: string; id?: string } = {}) {

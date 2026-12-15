@@ -5,7 +5,7 @@ import { Agent } from '../agent';
 import { Classifier } from '../classifier';
 import { Mastra } from '../mastra';
 import { InMemoryStore } from '../storage/mock';
-import { Conversation, gate } from './index';
+import { Conversation, replyWhen } from './index';
 
 const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
 const agent = (id: string, text: string) => {
@@ -43,7 +43,7 @@ const decisions = (answers: (state: any) => Awaited<ReturnType<DecisionModelV4['
 it('does not run an observer when the classifier says no', async () => {
   const writer = agent('writer', 'Works offline.');
   const reviewer = agent('reviewer', 'Looks good to me!');
-  const { model, doDecide } = decisions(() => ({ respond: { type: 'boolean', probability: 0.1 } }));
+  const { model, doDecide } = decisions(() => ({ reply: { type: 'boolean', probability: 0.1 } }));
   const room = await Conversation.create({
     storage: new InMemoryStore(),
     resourceId: 'team',
@@ -51,7 +51,7 @@ it('does not run an observer when the classifier says no', async () => {
       writer: writer.agent,
       reviewer: {
         agent: reviewer.agent,
-        gate: gate({ classifier: new Classifier({ id: 'gate', model }) }),
+        shouldReply: { classifier: new Classifier({ id: 'reply-check', model }) },
       },
     },
   });
@@ -70,8 +70,8 @@ it('runs an observer when the classifier flags a problem', async () => {
   const reviewer = agent('reviewer', 'v1 is offline-only.');
   const { model } = decisions(state =>
     state.message.content.includes('cloud')
-      ? { respond: { type: 'boolean', probability: 0.9 } }
-      : { respond: { type: 'boolean', probability: 0.1 } },
+      ? { reply: { type: 'boolean', probability: 0.9 } }
+      : { reply: { type: 'boolean', probability: 0.1 } },
   );
   const room = await Conversation.create({
     storage: new InMemoryStore(),
@@ -80,7 +80,7 @@ it('runs an observer when the classifier flags a problem', async () => {
       writer: writer.agent,
       reviewer: {
         agent: reviewer.agent,
-        gate: gate({ classifier: new Classifier({ id: 'gate', model }) }),
+        shouldReply: { classifier: new Classifier({ id: 'reply-check', model }) },
       },
     },
   });
@@ -110,7 +110,7 @@ it('maps answers from a classifier with its own questions', async () => {
       writer: writer.agent,
       pricing: {
         agent: pricing.agent,
-        gate: gate({ classifier, decide: answers => answers.topic.choice === 'pricing' }),
+        shouldReply: replyWhen(classifier, answers => answers.topic.choice === 'pricing'),
       },
     },
   });
@@ -120,7 +120,7 @@ it('maps answers from a classifier with its own questions', async () => {
   expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'writer', 'pricing']);
 });
 
-it('emits the gate result and keeps the exchange going when a gate fails', async () => {
+it('emits the reply check result and keeps the run going when a check fails', async () => {
   const writer = agent('writer', 'Done.');
   const reviewer = agent('reviewer', 'Never runs.');
   const room = await Conversation.create({
@@ -130,27 +130,27 @@ it('emits the gate result and keeps the exchange going when a gate fails', async
       writer: writer.agent,
       reviewer: {
         agent: reviewer.agent,
-        gate: () => {
+        shouldReply: () => {
           throw new Error('boom');
         },
       },
     },
   });
   const events: any[] = [];
-  room.subscribe(e => void (e.type === 'participant.gated' && events.push(e)));
+  room.subscribe(e => void (e.type === 'participant.checked' && events.push(e)));
   const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 
   await room.send({ sender: 'abhi', content: '@writer go' });
 
   expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'writer']);
-  expect(events.map(e => [e.handle, e.respond, e.error?.message])).toEqual([['reviewer', false, 'boom']]);
+  expect(events.map(e => [e.handle, e.reply, e.error?.message])).toEqual([['reviewer', false, 'boom']]);
   error.mockRestore();
 });
 
-it('lets an addressed observer reply without asking its gate', async () => {
+it('lets an addressed observer reply without running its reply check', async () => {
   const reviewer = agent('reviewer', 'Here.');
   const check = vi.fn(() => false);
-  const room = new Conversation({ participants: { reviewer: { agent: reviewer.agent, gate: check } } });
+  const room = new Conversation({ participants: { reviewer: { agent: reviewer.agent, shouldReply: check } } });
 
   await room.send({ sender: 'abhi', content: '@reviewer you there?' });
 
@@ -158,20 +158,20 @@ it('lets an addressed observer reply without asking its gate', async () => {
   expect(check).not.toHaveBeenCalled();
 });
 
-it('rejects a gate on a participant that is not an observer', () => {
+it('rejects shouldReply on a participant that is not an observer', () => {
   expect(
     () =>
       new Conversation({
-        participants: { r: { agent: agent('r', '').agent, participation: 'always', gate: () => true } },
+        participants: { r: { agent: agent('r', '').agent, participation: 'always', shouldReply: () => true } },
       }),
-  ).toThrow(/gates only apply to observers/);
+  ).toThrow(/shouldReply only applies to observers/);
 });
 
-it('stores a gate that references a registered classifier', async () => {
+it('stores a reply check that references a registered classifier', async () => {
   const writer = agent('writer', 'Syncs to the cloud.');
   const reviewer = agent('reviewer', 'v1 is offline-only.');
   const { model } = decisions(state => ({
-    respond: { type: 'boolean', probability: state.message.content.includes('cloud') ? 0.9 : 0.1 },
+    reply: { type: 'boolean', probability: state.message.content.includes('cloud') ? 0.9 : 0.1 },
   }));
   const mastra = new Mastra({
     storage: new InMemoryStore(),
@@ -184,18 +184,21 @@ it('stores a gate that references a registered classifier', async () => {
     mastra.groups.create({
       resourceId: 'team',
       name: 'Bad',
-      participants: { writer: { id: 'writer' }, reviewer: { id: 'reviewer', gate: { classifier: 'missing' } } },
+      participants: { writer: { id: 'writer' }, reviewer: { id: 'reviewer', shouldReply: { classifier: 'missing' } } },
     }),
   ).rejects.toThrow();
   const created = await mastra.groups.create({
     resourceId: 'team',
     name: 'Launch',
-    participants: { writer: { id: 'writer' }, reviewer: { id: 'reviewer', gate: { classifier: 'review-gate' } } },
+    participants: {
+      writer: { id: 'writer' },
+      reviewer: { id: 'reviewer', shouldReply: { classifier: 'review-gate' } },
+    },
   });
   const group = await mastra.groups.get(created.id, { resourceId: 'team' });
-  expect(group.roster.reviewer).toEqual({
+  expect(group.participants.reviewer).toEqual({
     id: 'reviewer',
-    gate: { classifier: 'review-gate' },
+    shouldReply: { classifier: 'review-gate' },
   });
 
   const room = await group.createConversation();

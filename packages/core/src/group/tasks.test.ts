@@ -35,7 +35,7 @@ it('runs an assigned task in its own thread and brings the result back as the ta
     name: 'Scout',
     instructions: 'Research',
     model: scripted([
-      () => call('team_task_create', { content: 'Draft the Relay tagline', assignee: 'writer' }),
+      () => call('group_task_create', { content: 'Draft the Relay tagline', assignee: 'writer' }),
       () => text('Logged a task for @writer.'),
     ]),
   });
@@ -45,7 +45,7 @@ it('runs an assigned task in its own thread and brings the result back as the ta
     instructions: 'Write',
     model: scripted([
       () =>
-        call('team_task_update', {
+        call('group_task_update', {
           id: 'task_draft_the_relay_tagline',
           status: 'completed',
           result: 'Debug offline. Ship faster.',
@@ -89,7 +89,7 @@ it('runs an assigned task in its own thread and brings the result back as the ta
     'completed',
   ]);
 
-  const thread = await room.branch({ messageId: replies[0]!.id });
+  const thread = await room.thread({ messageId: replies[0]!.id });
   await thread.createTask({ actor: 'abhi', content: 'Review copy', assignee: 'scout' });
   const reloaded = await Conversation.load({ ...options, id: thread.id });
   expect((await reloaded.listTasks()).map(t => t.content)).toEqual(['Draft the Relay tagline', 'Review copy']);
@@ -109,14 +109,14 @@ it('does not run the assignee again in the main conversation when the creator al
           type: 'tool-call',
           toolCallId: 'a',
           toolCallType: 'function',
-          toolName: 'team_task_create',
+          toolName: 'group_task_create',
           input: JSON.stringify({ content: 'Draft the Relay tagline', assignee: 'writer' }),
         },
         {
           type: 'tool-call',
           toolCallId: 'b',
           toolCallType: 'function',
-          toolName: 'conversation_handoff',
+          toolName: 'group_handoff',
           input: JSON.stringify({ to: 'writer' }),
         },
         { ...finish, finishReason: 'tool-calls' },
@@ -132,7 +132,7 @@ it('does not run the assignee again in the main conversation when the creator al
     model: scripted([
       () => {
         writerTurns++;
-        return call('team_task_update', {
+        return call('group_task_update', {
           id: 'task_draft_the_relay_tagline',
           status: 'completed',
           result: 'Debug offline. Ship faster.',
@@ -161,7 +161,7 @@ it('completes an assigned task with the final reply when the assignee never mark
     name: 'Scout',
     instructions: 'Research',
     model: scripted([
-      () => call('team_task_create', { content: 'List competitors', assignee: 'writer' }),
+      () => call('group_task_create', { content: 'List competitors', assignee: 'writer' }),
       () => text('Logged.'),
     ]),
   });
@@ -229,14 +229,14 @@ it("does not let a participant complete another participant's task", async () =>
     id: 'writer',
     name: 'Writer',
     instructions: 'Write',
-    model: scripted([() => call('team_task_create', { content: 'Draft the tagline' }), () => text('On it.')]),
+    model: scripted([() => call('group_task_create', { content: 'Draft the tagline' }), () => text('On it.')]),
   });
   const reviewer = new Agent({
     id: 'reviewer',
     name: 'Reviewer',
     instructions: 'Review',
     model: scripted([
-      () => call('team_task_update', { id: 'task_draft_the_tagline', status: 'completed', result: 'Reviewer copy' }),
+      () => call('group_task_update', { id: 'task_draft_the_tagline', status: 'completed', result: 'Reviewer copy' }),
       () => text('PASS'),
     ]),
   });

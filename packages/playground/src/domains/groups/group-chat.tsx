@@ -32,7 +32,7 @@ type Snapshot = {
   }[];
   room?: {
     id: string;
-    members: string[];
+    handles: string[];
     messages: { id: string; sender: string; content: string; taskId?: string }[];
     waiting?: { handle: string; messageId: string };
     resolved: boolean;
@@ -43,12 +43,12 @@ type Snapshot = {
 type Command = { id?: string; title?: string; messageId?: string; content?: string };
 type ManagedRoom = NonNullable<Snapshot['room']>;
 function responders(text: string, room: ManagedRoom) {
-  return room.members.filter(n => new RegExp(`(^|\\s)@${n}\\b`, 'i').test(text));
+  return room.handles.filter(n => new RegExp(`(^|\\s)@${n}\\b`, 'i').test(text));
 }
 /** Bold the room's @handles so references stand out from prose. */
-function withMentions(text: string, members: string[]) {
-  if (!members.length) return text;
-  return text.replace(new RegExp(`(^|[\\s(])@(${members.join('|')})\\b`, 'g'), '$1**@$2**');
+function withMentions(text: string, handles: string[]) {
+  if (!handles.length) return text;
+  return text.replace(new RegExp(`(^|[\\s(])@(${handles.join('|')})\\b`, 'g'), '$1**@$2**');
 }
 /** One line of plain text for list previews. */
 function preview(text: string) {
@@ -88,7 +88,7 @@ function ChatInput({
   const input = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const match = draft.match(/(?:^|\s)@([\w-]*)$/);
-  const options = match ? room.members.filter(name => name.startsWith(match[1].toLowerCase())) : [];
+  const options = match ? room.handles.filter(name => name.startsWith(match[1].toLowerCase())) : [];
   function mention(name: string) {
     setDraft(draft.replace(/@[\w-]*$/, `@${name} `));
     choose(0);
@@ -300,7 +300,7 @@ function Transcript({
                     )}
                   </div>
                   <MarkdownRenderer>
-                    {withMentions(m.taskId ? m.content.replace(/^Completed ".*":\n/, '') : m.content, room.members)}
+                    {withMentions(m.taskId ? m.content.replace(/^Completed ".*":\n/, '') : m.content, room.handles)}
                   </MarkdownRenderer>
                   {m.taskId && (
                     <TaskCard
@@ -343,7 +343,7 @@ function Transcript({
               {!live.length && (
                 <div role="status" className="mt-4 flex items-center gap-3">
                   <div className="flex -space-x-1">
-                    {(responders(pending, room).length ? responders(pending, room) : room.members.slice(0, 3)).map(
+                    {(responders(pending, room).length ? responders(pending, room) : room.handles.slice(0, 3)).map(
                       n => (
                         <Face key={n} name={n} small />
                       ),
@@ -379,7 +379,7 @@ function Transcript({
                   </Txt>
                   <Txt tone="muted">Typing…</Txt>
                 </div>
-                <MarkdownRenderer>{withMentions(m.text, room.members)}</MarkdownRenderer>
+                <MarkdownRenderer>{withMentions(m.text, room.handles)}</MarkdownRenderer>
               </div>
             </article>
           ))}
@@ -438,7 +438,7 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
     const group = api.getGroup(groupId);
     let room: ManagedRoom | undefined;
     if (title) room = await (await group.createConversation({ title })).details();
-    else if (id && messageId) room = await (await group.getConversation(id).branch({ messageId })).details();
+    else if (id && messageId) room = await (await group.getConversation(id).thread({ messageId })).details();
     else if (id && content) {
       const stream = await group.getConversation(id).stream({ content });
       setLive({});
@@ -446,7 +446,7 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
         for await (const event of stream) {
           if (event.type === 'error') throw new Error(event.message);
           if (event.type === 'done') room = event.conversation;
-          if (event.type === 'branch') void client.invalidateQueries({ queryKey });
+          if (event.type === 'thread') void client.invalidateQueries({ queryKey });
           if (event.type === 'delta')
             setLive(old => {
               const list = [...(old[event.conversationId] ?? [])];
@@ -551,7 +551,7 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
     return () => abort.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groupId, rootId]);
-  const roster = useQuery({
+  const group = useQuery({
     queryKey: ['group', groupId],
     queryFn: () => api.getGroup(groupId).details(),
   });
@@ -664,7 +664,7 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
                       setPanel(panel === 'people' ? undefined : 'people');
                     }}
                   >
-                    {root.members.length} agents
+                    {root.handles.length} agents
                   </Button>
                 </div>
               </header>
@@ -696,7 +696,7 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
                   </Button>
                 </header>
                 {panel === 'tasks' ? (
-                  <TaskBoard key={root.id} groupId={groupId} conversationId={root.id} members={root.members} />
+                  <TaskBoard key={root.id} groupId={groupId} conversationId={root.id} handles={root.handles} />
                 ) : thread ? (
                   <Transcript
                     key={thread.id}
@@ -710,14 +710,14 @@ export function GroupChat({ groupId, conversationId, onOpenConversation }: Group
                   />
                 ) : (
                   <div className="min-h-0 overflow-y-auto">
-                    {root.members.map(name => (
+                    {root.handles.map(name => (
                       <div key={name} className="flex items-center gap-3 p-4">
                         <Face name={name} />
                         <div>
                           <Txt tone="ink">@{name}</Txt>
                           <div>
                             <Txt tone="muted">
-                              {participation[roster.data?.participants[name]?.participation ?? 'mention']}
+                              {participation[group.data?.participants[name]?.participation ?? 'mention']}
                             </Txt>
                           </div>
                         </div>

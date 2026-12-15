@@ -35,7 +35,7 @@ const model = (steps: (() => object[])[]) => {
 it('pauses for a human answer across a reload, then the asker and queued agents continue', async () => {
   const storage = new InMemoryStore();
   const scoutModel = model([
-    () => call('conversation_ask_human', { content: 'Is Relay offline-only?' }),
+    () => call('group_ask_human', { content: 'Is Relay offline-only?' }),
     () => text(''),
     () => text('Got it: offline-only. Writer, go ahead.'),
   ]);
@@ -51,7 +51,7 @@ it('pauses for a human answer across a reload, then the asker and queued agents 
   await room.send({ sender: 'abhi', content: '@scout research, @writer draft after' });
   expect(events).toEqual(['scout:Is Relay offline-only?']);
   expect(writerModel.prompts).toHaveLength(0);
-  expect((await room.pending())?.waiting?.handle).toBe('scout');
+  expect((await room.interrupted())?.waiting?.handle).toBe('scout');
   expect(await room.resume()).toBeUndefined();
 
   const restored = await Conversation.load({ storage, resourceId: 'team', id: room.id, agents });
@@ -63,5 +63,5 @@ it('pauses for a human answer across a reload, then the asker and queued agents 
     ['writer', 'Relay: debug anywhere, no network needed.'],
   ]);
   expect(scoutModel.prompts.at(-1)).toContain('Yes, offline-only.');
-  expect(await restored.pending()).toBeUndefined();
+  expect(await restored.interrupted()).toBeUndefined();
 });

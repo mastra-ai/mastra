@@ -33,7 +33,7 @@ it('restores a group without mixing its conversations or exposing it to another 
   await launch.send({ sender: 'You', content: 'Private draft' });
   const restored = await mastra.groups.get(group.id, scope);
   const brand = await restored.createConversation({ title: 'Brand' });
-  expect(brand.members).toEqual(['writer']);
+  expect(brand.handles).toEqual(['writer']);
   expect((await restored.getConversation(brand.id)).messages).toEqual([]);
   expect((await restored.getConversation(launch.id)).messages[0]?.content).toBe('Private draft');
   expect(await restored.listConversations()).toHaveLength(2);

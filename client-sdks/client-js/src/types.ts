@@ -2663,7 +2663,7 @@ export type {
 
 export type GroupMessageStreamEvent =
   | { type: 'delta'; conversationId: string; sender: string; text: string; replace: boolean }
-  | { type: 'branch'; conversation: RouteResponse<'GET /groups/:groupId/conversations/:conversationId'> }
+  | { type: 'thread'; conversation: RouteResponse<'GET /groups/:groupId/conversations/:conversationId'> }
   | { type: 'done'; conversation: RouteResponse<'GET /groups/:groupId/conversations/:conversationId'> }
   | { type: 'error'; message: string };
 
@@ -2677,6 +2677,6 @@ export type GroupConversationEvent =
   | { type: 'task.updated'; task: GroupTask }
   | { type: 'human.requested'; handle: string; messageId: string; question: string }
   | { type: 'handoff'; from: string; to: string; reason?: string }
-  | { type: 'participant.gated'; handle: string; messageId: string; respond: boolean; probability?: number };
+  | { type: 'participant.checked'; handle: string; messageId: string; reply: boolean; probability?: number };
 
 export type GroupTask = RouteResponse<'POST /groups/:groupId/conversations/:conversationId/tasks'>;

@@ -8,10 +8,10 @@ export type ConversationEvent =
   | { type: 'task.updated'; task: ConversationTask }
   | { type: 'human.requested'; handle: string; messageId: string; question: string }
   | {
-      type: 'participant.gated';
+      type: 'participant.checked';
       handle: string;
       messageId: string;
-      respond: boolean;
+      reply: boolean;
       probability?: number;
       error?: unknown;
     }

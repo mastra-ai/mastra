@@ -1,5 +1,5 @@
 import type { Conversation, ConversationEvent, Group } from '@mastra/core/group';
-import { gateSpecSchema, GroupManager, routerSpecSchema } from '@mastra/core/group';
+import { GroupManager, routerSpecSchema, storedReplyCheckSchema } from '@mastra/core/group';
 import { z } from 'zod/v4';
 import { HTTPException } from '../http-exception';
 import type { ServerContext } from '../server-adapter/routes';
@@ -13,7 +13,7 @@ const pathParamSchema = z.object({ groupId: id, conversationId: id });
 const link = z.object({ threadId: id, messageId: id });
 const roomSchema = z.object({
   id,
-  members: z.array(id),
+  handles: z.array(id),
   resolved: z.boolean(),
   waiting: z.object({ handle: id, messageId: id }).optional(),
   parent: link.optional(),
@@ -48,7 +48,7 @@ function describeRegistered(group: Group) {
   return {
     id: group.id,
     name: group.name,
-    participants: group.roster,
+    participants: group.participants,
     router: group.routerSpec,
     createdAt: at,
     updatedAt: at,
@@ -80,8 +80,8 @@ async function load(ctx: ServerContext & { groupId: string; conversationId: stri
     throw error;
   }
 }
-function snapshot({ id, members, resolved, parent, messages }: Awaited<ReturnType<typeof load>>) {
-  return { id, members, resolved, parent, messages };
+function snapshot({ id, handles, resolved, parent, messages }: Awaited<ReturnType<typeof load>>) {
+  return { id, handles, resolved, parent, messages };
 }
 export const LIST_GROUP_CONVERSATIONS_ROUTE = createRoute({
   ...base,
@@ -120,7 +120,7 @@ export const GET_GROUP_CONVERSATION_ROUTE = createRoute({
   responseSchema: roomSchema,
   handler: async ctx => {
     const room = await load(ctx);
-    const waiting = (await room.pending())?.waiting;
+    const waiting = (await room.interrupted())?.waiting;
     return { ...snapshot(room), ...(waiting && { waiting }) };
   },
 });
@@ -144,7 +144,7 @@ export const SEND_GROUP_MESSAGE_ROUTE = createRoute({
     return snapshot(room);
   },
 });
-// Only in-flight exchanges share a writer. An idle subscriber must not pin request-scoped agents.
+// Only in-flight runs share a writer. An idle subscriber must not pin request-scoped agents.
 type Channel = {
   listeners: Set<(event: ConversationEvent | { type: 'turn.completed'; messageId: string }) => void>;
   active?: { room: Conversation; pending: number; unsubscribe: () => void };
@@ -211,15 +211,15 @@ export const RESUME_GROUP_CONVERSATION_ROUTE = createRoute({
   ...base,
   method: 'POST',
   path: '/groups/:groupId/conversations/:conversationId/resume',
-  summary: 'Continue an exchange that was interrupted by a crash or failure',
+  summary: 'Continue an run that was interrupted by a crash or failure',
   pathParamSchema,
   responseSchema: z.object({ resumed: z.boolean() }),
   handler: async ctx => {
     const room = await load(ctx);
-    const state = await room.pending();
+    const state = await room.interrupted();
     if (!state) return { resumed: false };
     const { channel, cleanup } = channelFor(ctx);
-    if (channel.active) throw new HTTPException(409, { message: 'Conversation has an exchange in progress' });
+    if (channel.active) throw new HTTPException(409, { message: 'Conversation has an run in progress' });
     const unsubscribe = room.subscribe(event => {
       for (const listener of channel.listeners) listener(event);
     });
@@ -295,7 +295,7 @@ export const STREAM_GROUP_MESSAGE_ROUTE = createRoute({
   responseType: 'stream',
   summary: 'Send a group message and stream replies',
   description:
-    'Streams `delta` events as participants reply, `branch` events when a side discussion opens, then a final `done` or `error` event.',
+    'Streams `delta` events as participants reply, `thread` events when a side thread opens, then a final `done` or `error` event.',
   pathParamSchema,
   bodySchema: z.object({ content: z.string().trim().min(1) }),
   responseSchema: z.unknown(),
@@ -312,7 +312,7 @@ export const STREAM_GROUP_MESSAGE_ROUTE = createRoute({
             requestContext: ctx.requestContext,
             onDelta: (sender, text, target, replace) =>
               controller.enqueue({ type: 'delta', conversationId: target.id, sender, text, replace: !!replace }),
-            onBranch: child => controller.enqueue({ type: 'branch', conversation: snapshot(child) }),
+            onThread: child => controller.enqueue({ type: 'thread', conversation: snapshot(child) }),
           });
           controller.enqueue({ type: 'done', conversation: snapshot(room) });
         } catch (error) {
@@ -323,11 +323,11 @@ export const STREAM_GROUP_MESSAGE_ROUTE = createRoute({
     });
   },
 });
-export const BRANCH_GROUP_CONVERSATION_ROUTE = createRoute({
+export const THREAD_GROUP_CONVERSATION_ROUTE = createRoute({
   ...base,
   method: 'POST',
-  path: '/groups/:groupId/conversations/:conversationId/branches',
-  summary: 'Branch a group conversation',
+  path: '/groups/:groupId/conversations/:conversationId/threads',
+  summary: 'Open a thread on a group conversation',
   pathParamSchema,
   bodySchema: z.object({ messageId: id, title: z.string().trim().min(1).optional() }),
   responseSchema: roomSchema,
@@ -335,20 +335,27 @@ export const BRANCH_GROUP_CONVERSATION_ROUTE = createRoute({
     const room = await load(ctx);
     if (!room.messages.some(m => m.id === ctx.messageId))
       throw new HTTPException(404, { message: 'Parent message not found' });
-    return snapshot(await room.branch({ messageId: ctx.messageId, title: ctx.title }));
+    return snapshot(await room.thread({ messageId: ctx.messageId, title: ctx.title }));
   },
 });
 
-const rosterSchema = z.record(
+const participantsSchema = z.record(
   z.string().regex(/^[a-z][a-z0-9_-]*$/),
   z
-    .object({ id, participation: z.enum(['mention', 'observe', 'always']).optional(), gate: gateSpecSchema.optional() })
-    .refine(p => !p.gate || (p.participation ?? 'observe') === 'observe', 'Gates only apply to observers'),
+    .object({
+      id,
+      participation: z.enum(['mention', 'observe', 'always']).optional(),
+      shouldReply: storedReplyCheckSchema.optional(),
+    })
+    .refine(
+      p => !p.shouldReply || (p.participation ?? 'observe') === 'observe',
+      'shouldReply only applies to observers',
+    ),
 );
 const groupSchema = z.object({
   id,
   name: z.string(),
-  participants: rosterSchema,
+  participants: participantsSchema,
   router: routerSpecSchema.optional(),
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),
@@ -439,13 +446,13 @@ export const CREATE_GROUP_ROUTE = createRoute({
   bodySchema: z
     .object({
       name: z.string().trim().min(1),
-      participants: rosterSchema,
+      participants: participantsSchema,
       router: routerSpecSchema.optional(),
     })
     .refine(
       ({ participants, router }) =>
         !router || !('order' in router) || !router.order || router.order.every(h => h in participants),
-      { message: 'Router order must list group members', path: ['router'] },
+      { message: 'Router order must list group handles', path: ['router'] },
     ),
   responseSchema: groupSchema,
   handler: async ctx => {

@@ -66,17 +66,17 @@ Each participant has a participation mode:
 - `observe`: the agent reads every new message and decides on its own whether to respond, mention someone, or open a side thread.
 - `always`: the agent takes a turn on every new message.
 
-### Gate observers with a classifier
+### Decide when observers reply
 
-An `observe` agent runs its full model on every post, even when it ends up not replying. Add a `gate` to make that call with a cheaper [decision model](/docs/classifier) before the agent runs. A participant with a gate is an observer by default. When the gate says no, the post is still delivered to the agent's private thread. When the post addresses the agent directly, it replies without asking the gate.
+An `observe` agent runs its full model on every post, even when it ends up not replying. Add a `shouldReply` check to make that call with a cheaper [decision model](/docs/classifier) before the agent runs. A participant with `shouldReply` is an observer by default. When the check says no, the post is still delivered to the agent's private thread. When the post addresses the agent directly, it replies without running the check.
 
 ```typescript title="src/mastra/groups/launch.ts"
 import { typeSafeAi } from '@ai-sdk/typesafe-ai'
 import { Classifier } from '@mastra/core/classifier'
-import { gate, Group } from '@mastra/core/group'
+import { Group, replyWhen } from '@mastra/core/group'
 
 const reviewGate = new Classifier({
-  id: 'reviewer-gate',
+  id: 'reviewer-check',
   model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
 })
 
@@ -85,13 +85,13 @@ const launchTeam = new Group({
     writer: writerAgent,
     reviewer: {
       agent: reviewerAgent,
-      gate: gate({ classifier: reviewGate, threshold: 0.7 }),
+      shouldReply: { classifier: reviewGate, minProbability: 0.7 },
     },
   },
 })
 ```
 
-The classifier receives the participant's handle, the agent's description, the new message, and the last `window` messages (default `10`). It answers a built-in `respond` question, and the agent replies when the probability reaches `threshold` (default `0.5`). Use `instructions` to add guidance to that question. To use your own questions, pass a classifier built with them and a `decide` function that maps the answers to a reply:
+The classifier receives the participant's handle, the agent's description, the new message, and the last `contextMessages` messages (default `10`). It answers a built-in question about whether the agent should reply, and the agent replies when the probability reaches `minProbability` (default `0.5`). Use `criteria` to describe when this agent should reply. To use your own questions, pass `replyWhen()` a classifier built with them and a function that maps the answers to a reply. `replyWhen()` types the answers from the classifier's questions:
 
 ```typescript title="src/mastra/groups/launch.ts"
 const topic = new Classifier({
@@ -104,16 +104,13 @@ const topic = new Classifier({
 
 const pricing = {
   agent: pricingAgent,
-  gate: gate({
-    classifier: topic,
-    decide: answers => answers.topic.choice === 'pricing',
-  }),
+  shouldReply: replyWhen(topic, answers => answers.topic.choice === 'pricing'),
 }
 ```
 
-A gate can also be a function that receives the same input and returns `true` to reply. Each gate result is emitted as a `participant.gated` event. A gate that throws keeps the observer from replying instead of failing the exchange.
+`shouldReply` can also be a function that receives the same input and returns `true` to reply. Each result is emitted as a `participant.checked` event. A check that throws keeps the observer from replying instead of failing the run.
 
-Groups created at runtime store gates that reference a [registered classifier](/docs/classifier) by id:
+Groups created at runtime store reply checks that reference a [registered classifier](/docs/classifier) by id:
 
 ```typescript
 await mastra.groups.create({
@@ -121,14 +118,17 @@ await mastra.groups.create({
   name: 'Launch',
   participants: {
     writer: { id: 'writer' },
-    reviewer: { id: 'reviewer', gate: { classifier: 'reviewer-gate', threshold: 0.7 } },
+    reviewer: {
+      id: 'reviewer',
+      shouldReply: { classifier: 'reviewer-check', minProbability: 0.7 },
+    },
   },
 })
 ```
 
 A message addresses a participant when it contains their `@handle`. Messages from people also address participants named without the `@`. `@everyone`, `@all`, and `@here` address every member. A message that addresses nobody goes to the agent who spoke last, or to the first member that isn't an observer.
 
-Agents hand off to each other with the `conversation_handoff` tool, which gives the next turn to another participant and records a `handoff` event with an optional reason. An `@handle` in an agent's reply only refers to that participant and doesn't give them a turn, so replies like "Thanks @scout" don't start a loop.
+Agents hand off to each other with the `group_handoff` tool, which gives the next turn to another participant and records a `handoff` event with an optional reason. An `@handle` in an agent's reply only refers to that participant and doesn't give them a turn, so replies like "Thanks @scout" don't start a loop.
 
 ## Routing
 
@@ -151,7 +151,7 @@ export const launchTeam = new Group({
 })
 ```
 
-For a custom policy, pass a function. It receives the `message` being routed, the `members`, the `transcript` before that message, the set of agents that already answered (`spoke`), the members the agent handed off to (`handoffs`), and a `participation(handle)` lookup. Return one handle or a list of handles. Return `undefined` to fall back to the default rules. This group sends every message from a person to a lead agent and keeps the default handoffs between agents:
+For a custom policy, pass a function. It receives the `message` being routed, the `handles` of the members, the `transcript` before that message, the set of agents that already answered (`spoke`), the members the agent handed off to (`handoffs`), and a `participation(handle)` lookup. Return one handle or a list of handles. Return `undefined` to fall back to the default rules. This group sends every message from a person to a lead agent and keeps the default handoffs between agents:
 
 ```typescript title="src/mastra/groups/launch-team.ts"
 export const launchTeam = new Group({
@@ -186,9 +186,9 @@ A condition receives the number of agent `turns` taken and the `messages` added 
 A thread is a child conversation attached to one message. It starts with the parent context up to that message and can have a smaller set of members:
 
 ```typescript
-const thread = await conversation.branch({
+const thread = await conversation.thread({
   messageId: messages[0].id,
-  members: ['writer', 'reviewer'],
+  handles: ['writer', 'reviewer'],
   title: 'Fix cloud claim',
 })
 ```
@@ -197,7 +197,7 @@ Observer agents can also open threads on their own, and an addressed agent opens
 
 ## Tasks
 
-Each conversation has a team board for work participants commit to. In a group turn, agents get `team_task_create`, `team_task_update`, and `team_task_check`. These work like the built-in task tools (same task records, readable IDs such as `task_research_competitors`, same result format) and add `assignee` and `result`. Assigning a task to a participant gives them a turn to work on it in its own thread.
+Each conversation has a team board for work participants commit to. In a group turn, agents get `group_task_create`, `group_task_update`, and `group_task_check`. These work like the built-in task tools (same task records, readable IDs such as `task_research_competitors`, same result format) and add `assignee` and `result`. Assigning a task to a participant gives them a turn to work on it in its own thread.
 
 The team board is separate from an agent's own `task_write` checklist: the board lives in the conversation thread's `task` thread state, the checklist in the agent's thread. Both survive restarts. Use the client SDK to manage team tasks from your app:
 
@@ -221,7 +221,7 @@ Subscribers receive a `task.updated` event whenever a task changes.
 
 ## Ask a human
 
-An agent that can't continue without a decision or missing facts calls `conversation_ask_human`. The question is posted to the conversation, a `human.requested` event fires, and the exchange pauses: the other queued agents wait instead of guessing.
+An agent that can't continue without a decision or missing facts calls `group_ask_human`. The question is posted to the conversation, a `human.requested` event fires, and the run pauses: the other queued agents wait instead of guessing.
 
 ```typescript
 conversation.subscribe(event => {
@@ -229,16 +229,16 @@ conversation.subscribe(event => {
 })
 ```
 
-The paused exchange is saved, so it survives restarts. The next human post answers it. The agent that asked responds first, then the agents that were waiting take their turns. `GET /groups/:groupId/conversations/:conversationId` includes `waiting: { handle, messageId }` while a question is open. Side threads don't offer the tool, since they report back to their parent instead.
+The paused run is saved, so it survives restarts. The next human post answers it. The agent that asked responds first, then the agents that were waiting take their turns. `GET /groups/:groupId/conversations/:conversationId` includes `waiting: { handle, messageId }` while a question is open. Side threads don't offer the tool, since they report back to their parent instead.
 
-## Resuming interrupted exchanges
+## Resuming interrupted runs
 
-While agents are taking turns after a post, the conversation saves the exchange (who still needs to answer, the turn count, and tasks being worked) in its thread's `exchange` thread state. The saved state is cleared when the exchange finishes or is cancelled. If the process crashes or a turn fails, it stays, and you can continue from where the exchange stopped:
+While agents are taking turns after a post, the conversation saves the run (who still needs to answer, the turn count, and tasks being worked) in its thread's `run` thread state. The saved state is cleared when the run finishes or is cancelled. If the process crashes or a turn fails, it stays, and you can continue from where the run stopped:
 
 ```typescript
 const conversation = await group.getConversation(conversationId)
 
-if (await conversation.pending()) {
+if (await conversation.interrupted()) {
   const { done } = await conversation.resume()
   await done
 }
@@ -331,10 +331,10 @@ const conversation = await group.createConversation()
 | POST | `/groups` | Create a group |
 | GET | `/groups/:groupId/conversations` | List a group's conversations |
 | POST | `/groups/:groupId/conversations` | Create a conversation |
-| GET | `/groups/:groupId/conversations/:conversationId` | Get messages, members, and threads |
+| GET | `/groups/:groupId/conversations/:conversationId` | Get messages, participant handles, and threads |
 | POST | `/groups/:groupId/conversations/:conversationId/messages` | Send a message |
 | POST | `/groups/:groupId/conversations/:conversationId/messages/stream` | Send a message and stream events |
-| POST | `/groups/:groupId/conversations/:conversationId/branches` | Open a thread |
+| POST | `/groups/:groupId/conversations/:conversationId/threads` | Open a thread |
 | POST | `/groups/:groupId/conversations/:conversationId/posts` | Post without waiting for replies |
 | GET | `/groups/:groupId/conversations/:conversationId/events` | Subscribe to live events |
 
@@ -347,7 +347,7 @@ const events = await conversation.subscribe()
 await conversation.post({ content: '@writer Draft the launch announcement.' })
 ```
 
-Use `conversation.send()` to wait for replies or `conversation.stream()` to stream a single exchange. `conversation.branch({ messageId })` returns another conversation handle.
+Use `conversation.send()` to wait for replies or `conversation.stream()` to stream a single run. `conversation.thread({ messageId })` returns another conversation handle.
 
 Studio has a **Groups** page where you can create groups, chat with agents, and open threads.
 

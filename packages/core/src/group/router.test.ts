@@ -25,7 +25,7 @@ const agent = (id: string, reply: string) =>
     }),
   });
 
-// Calls conversation_handoff on its first step, then replies with text.
+// Calls group_handoff on its first step, then replies with text.
 const handing = (id: string, to: string, reply: string) => {
   let calls = 0;
   return new Agent({
@@ -43,7 +43,7 @@ const handing = (id: string, to: string, reply: string) => {
                   type: 'tool-call',
                   toolCallId: `h${calls}`,
                   toolCallType: 'function',
-                  toolName: 'conversation_handoff',
+                  toolName: 'group_handoff',
                   input: JSON.stringify({ to, reason: 'needs research' }),
                 },
                 { ...finish, finishReason: 'tool-calls' },
@@ -60,7 +60,7 @@ const handing = (id: string, to: string, reply: string) => {
   });
 };
 
-it('lets a group router decide who answers, in branches and after reload', async () => {
+it('lets a group router decide who answers, in threads and after reload', async () => {
   const seen: string[] = [];
   // Every human post goes to the lead; the lead hands off with the tool as usual.
   const router: Router = input => {
@@ -87,7 +87,7 @@ it('lets a group router decide who answers, in branches and after reload', async
   expect(first[1]!.content).toBe('On it, scout will check competitors.');
 
   const restored = await group.getConversation(room.id);
-  const thread = await restored.branch({ messageId: first[0]!.id });
+  const thread = await restored.thread({ messageId: first[0]!.id });
   const reply = await thread.send({ sender: 'abhi', content: 'scout, anything else?' });
   expect(reply.map(m => m.sender)).toEqual(['abhi', 'lead', 'scout']);
 });

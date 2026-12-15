@@ -35,7 +35,7 @@ const broken = () =>
     },
   });
 
-it('resumes an exchange that failed mid-way from a freshly loaded conversation', async () => {
+it('resumes a run that failed mid-way from a freshly loaded conversation', async () => {
   const storage = new InMemoryStore();
   const scout = (m: MockLanguageModelV2) =>
     new Agent({ id: 'scout', name: 'Scout', instructions: 'Research', model: m });
@@ -46,14 +46,14 @@ it('resumes an exchange that failed mid-way from a freshly loaded conversation',
     resourceId: 'team',
     agents: {
       scout: scout(
-        model([() => call('conversation_handoff', { to: 'writer' }), () => text('Competitors sync to the cloud.')]),
+        model([() => call('group_handoff', { to: 'writer' }), () => text('Competitors sync to the cloud.')]),
       ),
       writer: writer(broken()),
     },
   });
   await expect(room.send({ sender: 'abhi', content: '@scout research, then writer drafts' })).rejects.toThrow();
 
-  const pending = await room.pending();
+  const pending = await room.interrupted();
   expect(pending).toMatchObject({ queue: ['writer'], turns: 1, spoke: ['scout'] });
 
   const restored = await Conversation.load({
@@ -73,11 +73,11 @@ it('resumes an exchange that failed mid-way from a freshly loaded conversation',
     ['scout', 'Competitors sync to the cloud.'],
     ['writer', 'Relay: debug offline.'],
   ]);
-  expect(await restored.pending()).toBeUndefined();
+  expect(await restored.interrupted()).toBeUndefined();
   expect(await restored.resume()).toBeUndefined();
 });
 
-it('clears the stored exchange when it finishes or is cancelled', async () => {
+it('clears the stored run when it finishes or is cancelled', async () => {
   const storage = new InMemoryStore();
   const room = await Conversation.create({
     storage,
@@ -85,7 +85,7 @@ it('clears the stored exchange when it finishes or is cancelled', async () => {
     agents: { scout: new Agent({ id: 'scout', name: 'Scout', instructions: 'R', model: model([() => text('Hi.')]) }) },
   });
   await room.send({ sender: 'abhi', content: '@scout hello' });
-  expect(await room.pending()).toBeUndefined();
+  expect(await room.interrupted()).toBeUndefined();
 
   const slow = new Agent({
     id: 'scout',
@@ -96,8 +96,8 @@ it('clears the stored exchange when it finishes or is cancelled', async () => {
   const other = await Conversation.create({ storage, resourceId: 'team', agents: { scout: slow } });
   const { done, cancel } = await other.post({ sender: 'abhi', content: '@scout hello' });
   await new Promise(r => setTimeout(r, 20));
-  expect(await other.pending()).toMatchObject({ queue: ['scout'], turns: 0 });
+  expect(await other.interrupted()).toMatchObject({ queue: ['scout'], turns: 0 });
   cancel();
   await done.catch(() => {});
-  expect(await other.pending()).toBeUndefined();
+  expect(await other.interrupted()).toBeUndefined();
 });

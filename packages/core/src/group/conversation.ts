@@ -3,11 +3,11 @@ import type { Classifier } from '../classifier';
 import { getOrCreateSpan, SpanType } from '../observability';
 import { deliver, persist } from './delivery';
 import { ConversationEvents } from './events';
-import { runGate } from './gate';
-import type { Gate } from './gate';
 import { retryPrompt, turnPrompt } from './prompts';
 import { maxTurns, routers } from './routing';
 import type { RouteInput, Router, StopCondition } from './routing';
+import { checkReply } from './should-reply';
+import type { ReplyCheck } from './should-reply';
 import { stores } from './storage';
 import type { Stores, Location } from './storage';
 import { TaskBoard } from './tasks';
@@ -26,18 +26,18 @@ import type {
   Turn,
 } from './types';
 type PostOptions = { sender: string; content: string; stopWhen?: StopCondition | StopCondition[] } & Turn;
-type Exchange = Turn & {
+type Run = Turn & {
   messages: ConversationMessage[];
   turns: number;
   stopWhen: StopCondition[];
   /** Tasks whose threads are running; re-worked on resume. */
   working: Set<string>;
-  /** Set when an agent asked the humans a question; the exchange stays stored until a human replies. */
+  /** Set when an agent asked the humans a question; the run stays stored until a human replies. */
   waiting?: { handle: string; messageId: string };
   checkpoint?: () => Promise<void>;
 };
-/** Stored in the conversation thread's `exchange` ThreadState slot while agents are still taking turns. */
-export type PendingExchange = {
+/** Stored in the conversation thread's `run` ThreadState slot while agents are still taking turns. */
+export type InterruptedRun = {
   postId: string;
   latestId: string;
   queue: string[];
@@ -46,16 +46,18 @@ export type PendingExchange = {
   working: string[];
   waiting?: { handle: string; messageId: string };
 };
-const EXCHANGE_STATE_TYPE = 'exchange';
+const RUN_STATE_TYPE = 'run';
 function participant(
   handle: string,
   entry: Participants[string],
-): Required<Omit<Participant, 'gate'>> & Pick<Participant, 'gate'> {
+): Required<Omit<Participant, 'shouldReply'>> & Pick<Participant, 'shouldReply'> {
   if (!('agent' in entry)) return { agent: entry, participation: 'mention' };
-  const participation = entry.participation ?? (entry.gate ? 'observe' : 'mention');
-  if (entry.gate && participation !== 'observe')
-    throw new Error(`@${handle} has a gate but participation '${participation}'; gates only apply to observers`);
-  return { agent: entry.agent, participation, gate: entry.gate };
+  const participation = entry.participation ?? (entry.shouldReply ? 'observe' : 'mention');
+  if (entry.shouldReply && participation !== 'observe')
+    throw new Error(
+      `@${handle} sets shouldReply but participation is '${participation}'; shouldReply only applies to observers`,
+    );
+  return { agent: entry.agent, participation, shouldReply: entry.shouldReply };
 }
 const list = (stop?: StopCondition | StopCondition[]) => (stop === undefined ? undefined : [stop].flat());
 /** Experimental. The host authorizes membership changes and authenticates human senders. Use one writer per room. */
@@ -70,10 +72,10 @@ export class Conversation {
   #stores?: Stores;
   #busy = false;
   #writes = Promise.resolve();
-  #participants = new Map<string, Promise<void>>();
+  #slots = new Map<string, Promise<void>>();
   #lastTime = 0;
   #policies = new Map<string, Participation>();
-  #gates = new Map<string, Gate>();
+  #replyChecks = new Map<string, ReplyCheck>();
   #resolveClassifier?: (id: string) => Classifier;
   #router: Router = routers.mentions();
   #stopWhen: StopCondition[] = [maxTurns(8)];
@@ -91,7 +93,7 @@ export class Conversation {
     }
     return this.#board;
   }
-  get branches() {
+  get threads() {
     return this.#children.slice();
   }
   get resolved() {
@@ -124,11 +126,11 @@ export class Conversation {
     this.#resolveClassifier = resolveClassifier;
     this.#stopWhen = list(stopWhen) ?? this.#stopWhen;
     for (const [handle, entry] of Object.entries(participants)) {
-      const { agent, participation, gate } = participant(handle, entry);
+      const { agent, participation, shouldReply } = participant(handle, entry);
       this.#validate(handle);
       this.#agents.set(handle, agent);
       if (participation !== 'mention') this.#policies.set(handle, participation);
-      if (gate) this.#gates.set(handle, gate);
+      if (shouldReply) this.#replyChecks.set(handle, shouldReply);
     }
     for (const [handle, agent] of Object.entries(agents)) {
       this.#validate(handle);
@@ -244,13 +246,13 @@ export class Conversation {
     const state = await db.state.getState<State>({ threadId: room.id, type: 'conversation' });
     if (!state) throw new Error('Missing conversation state');
     room.#resolved = state.resolved ?? false;
-    for (const [handle, id] of Object.entries(state.members)) {
+    for (const [handle, id] of Object.entries(state.handles)) {
       const entry = options.participants?.[handle];
       const configured = entry && participant(handle, entry);
       const agent = configured?.agent ?? options.agents?.[handle] ?? (await options.resolveAgent?.(id));
       const mode = state.policies?.[handle];
       if (mode === 'observe' || mode === 'always') room.#policies.set(handle, mode);
-      if (configured?.gate) room.#gates.set(handle, configured.gate);
+      if (configured?.shouldReply) room.#replyChecks.set(handle, configured.shouldReply);
       if (!agent || agent.id !== id) throw new Error(`Missing agent for @${handle}`);
       room.#validate(handle);
       room.#agents.set(handle, agent);
@@ -264,7 +266,7 @@ export class Conversation {
   get context() {
     return [...this.#context, ...this.#messages];
   }
-  get members() {
+  get handles() {
     return [...this.#agents.keys()];
   }
   getAgent(handle: string) {
@@ -280,12 +282,12 @@ export class Conversation {
   }
 
   async #saveMembers(agents: Map<string, Agent>) {
-    const members = Object.fromEntries(Array.from(agents, ([handle, agent]) => [handle, agent.id]));
+    const handles = Object.fromEntries(Array.from(agents, ([handle, agent]) => [handle, agent.id]));
     const policies = Object.fromEntries(Array.from(agents.keys(), handle => [handle, this.participation(handle)]));
     await this.#stores?.state.setState<State>({
       threadId: this.id,
       type: 'conversation',
-      value: { members, policies, resolved: this.#resolved },
+      value: { handles, policies, resolved: this.#resolved },
     });
     this.#agents = agents;
   }
@@ -318,20 +320,20 @@ export class Conversation {
     });
   }
 
-  async branch({
+  async thread({
     messageId,
-    members = this.members,
+    handles = this.handles,
     title,
   }: {
     messageId: string;
-    members?: string[];
+    handles?: string[];
     title?: string;
   }) {
     await this.#ready;
     const index = this.#messages.findIndex(m => m.id === messageId);
     if (index < 0) throw new Error('Parent message not found');
     const agents = Object.fromEntries(
-      members.map(handle => {
+      handles.map(handle => {
         const agent = this.#agents.get(handle);
         if (!agent) throw new Error(`Unknown participant: ${handle}`);
         return [handle, agent];
@@ -342,10 +344,10 @@ export class Conversation {
     child.#router = this.#router;
     child.#stopWhen = this.#stopWhen;
     child.#resolveClassifier = this.#resolveClassifier;
-    for (const handle of members) {
+    for (const handle of handles) {
       child.#policies.set(handle, this.participation(handle));
-      const gate = this.#gates.get(handle);
-      if (gate) child.#gates.set(handle, gate);
+      const check = this.#replyChecks.get(handle);
+      if (check) child.#replyChecks.set(handle, check);
     }
     child.#groupId = this.#groupId;
     child.#parent = Object.freeze({ threadId: this.id, messageId });
@@ -403,13 +405,13 @@ export class Conversation {
   }
 
   /** An assigned task gets its own thread off the message that created it; the result comes back as the task card. */
-  async #work(task: ConversationTask, anchor: ConversationMessage, turn: Exchange) {
+  async #work(task: ConversationTask, anchor: ConversationMessage, turn: Run) {
     const assignee = task.assignee!;
     turn.working.add(task.id);
     await turn.checkpoint?.();
-    const child = await this.branch({
+    const child = await this.thread({
       messageId: anchor.id,
-      members: [task.createdBy, assignee].filter((m, i, a) => this.#agents.has(m) && a.indexOf(m) === i),
+      handles: [task.createdBy, assignee].filter((m, i, a) => this.#agents.has(m) && a.indexOf(m) === i),
     });
     await this.#changeTask(task.createdBy, { id: task.id, threadId: child.id });
     const opening = {
@@ -434,12 +436,12 @@ export class Conversation {
   async #discuss(
     child: Conversation,
     { author, text, target, taskId }: { author: string; text: string; target: string; taskId?: string },
-    turn: Exchange,
+    turn: Run,
     conclude: (last: ConversationMessage | undefined) => Promise<void>,
   ) {
     await child.#exclusive(async () => {
       const opening = await child.#append('agent', author, text, undefined, taskId);
-      turn.onBranch?.(child);
+      turn.onThread?.(child);
       await child.#run([target], turn, opening, this);
       // Resolving the thread already reported its outcome back here.
       if (child.#resolved) return;
@@ -548,10 +550,10 @@ export class Conversation {
     if (this.#resolved) throw new Error('Conversation resolved');
     if (!sender.trim() || !content.trim()) throw new Error('Sender and content are required');
     callbacks.signal?.throwIfAborted();
-    const paused = (await this.pending())?.waiting ? await this.pending() : undefined;
+    const paused = (await this.interrupted())?.waiting ? await this.interrupted() : undefined;
     const message = await this.#append('human', sender, content);
     const routed = await this.#route(message, new Set());
-    // A human post answers the open question: the asker goes first, then the exchange picks up where it paused.
+    // A human post answers the open question: the asker goes first, then the run picks up where it paused.
     const handles = paused
       ? [...new Set([paused.waiting!.handle, ...routed, ...paused.queue])].filter(h => this.#agents.has(h))
       : routed;
@@ -566,7 +568,7 @@ export class Conversation {
       requestContext: callbacks.requestContext,
       mastra: [...this.#agents.values()].find(agent => agent.getMastraInstance())?.getMastraInstance(),
     });
-    const turn: Exchange = {
+    const turn: Run = {
       ...callbacks,
       tracingContext: span ? { currentSpan: span } : callbacks.tracingContext,
       turns: paused?.turns ?? 0,
@@ -576,7 +578,7 @@ export class Conversation {
       working: new Set(),
     };
     const spoken = paused?.spoke.filter(h => h !== paused.waiting!.handle);
-    const done = this.#exchange(this.#run(handles, turn, message, undefined, spoken), turn, signal);
+    const done = this.#track(this.#run(handles, turn, message, undefined, spoken), turn, signal);
     done.then(
       messages => span?.end({ output: messages.slice(1).map(({ sender, content }) => ({ sender, content })) }),
       error => span?.error({ error, endSpan: true }),
@@ -585,9 +587,9 @@ export class Conversation {
     return { message, done, cancel: () => controller.abort() };
   }
 
-  /** Clears the stored exchange when it finishes or is cancelled; a failure or crash leaves it for `resume()`. */
-  #exchange(run: Promise<void>, turn: Exchange, signal: AbortSignal) {
-    const clear = () => this.#stores?.state.deleteState({ threadId: this.id, type: EXCHANGE_STATE_TYPE });
+  /** Clears the stored run when it finishes or is cancelled; a failure or crash leaves it for `resume()`. */
+  #track(run: Promise<void>, turn: Run, signal: AbortSignal) {
+    const clear = () => this.#stores?.state.deleteState({ threadId: this.id, type: RUN_STATE_TYPE });
     return run.then(
       async () => {
         if (!turn.waiting) await clear();
@@ -600,29 +602,29 @@ export class Conversation {
     );
   }
 
-  /** The exchange that was still running when this conversation was last saved, if any. */
-  async pending() {
+  /** The run that was still running when this conversation was last saved, if any. */
+  async interrupted() {
     await this.#ready;
-    return this.#stores?.state.getState<PendingExchange>({ threadId: this.id, type: EXCHANGE_STATE_TYPE });
+    return this.#stores?.state.getState<InterruptedRun>({ threadId: this.id, type: RUN_STATE_TYPE });
   }
 
   /**
-   * Continues an exchange interrupted by a crash or failure. A turn that was mid-run starts over, and tasks
+   * Continues an run interrupted by a crash or failure. A turn that was mid-run starts over, and tasks
    * that were being worked are worked again in a new thread. Returns undefined when nothing is pending.
    */
   async resume({ stopWhen, ...callbacks }: Omit<PostOptions, 'sender' | 'content'> = {}) {
-    const state = await this.pending();
+    const state = await this.interrupted();
     if (!state || state.waiting) return undefined;
     if (this.#resolved) throw new Error('Conversation resolved');
     const start = this.#messages.findIndex(m => m.id === state.postId);
     const latest = this.#messages.find(m => m.id === state.latestId);
     if (start < 0 || !latest) {
-      await this.#stores?.state.deleteState({ threadId: this.id, type: EXCHANGE_STATE_TYPE });
+      await this.#stores?.state.deleteState({ threadId: this.id, type: RUN_STATE_TYPE });
       return undefined;
     }
     const controller = new AbortController();
     const signal = callbacks.signal ? AbortSignal.any([controller.signal, callbacks.signal]) : controller.signal;
-    const turn: Exchange = {
+    const turn: Run = {
       ...callbacks,
       turns: state.turns,
       stopWhen: list(stopWhen) ?? this.#stopWhen,
@@ -639,61 +641,61 @@ export class Conversation {
       }
       await this.#run(state.queue.slice(), turn, latest, undefined, state.spoke);
     };
-    const done = this.#exchange(work(), turn, signal);
+    const done = this.#track(work(), turn, signal);
     void done.catch(error => this.#events.emit({ type: 'turn.failed', messageId: state.postId, error }));
     return { done, cancel: () => controller.abort() };
   }
 
-  /** Runs an observer's gate. A failing gate keeps the observer from replying instead of failing the exchange. */
+  /** Runs an observer's reply check. A failing check keeps the observer from replying instead of failing the run. */
   async #passes(handle: string, message: ConversationMessage) {
-    const gate = this.#gates.get(handle);
-    if (!gate) return true;
+    const check = this.#replyChecks.get(handle);
+    if (!check) return true;
     try {
-      const result = await runGate(
-        gate,
+      const result = await checkReply(
+        check,
         { agent: this.#agents.get(handle)!, handle, message, context: this.context },
         this.#resolveClassifier,
       );
-      this.#events.emit({ type: 'participant.gated', handle, messageId: message.id, ...result });
-      return result.respond;
+      this.#events.emit({ type: 'participant.checked', handle, messageId: message.id, ...result });
+      return result.reply;
     } catch (error) {
-      this.#events.emit({ type: 'participant.gated', handle, messageId: message.id, respond: false, error });
-      console.error(`Gate for @${handle} failed`, error);
+      this.#events.emit({ type: 'participant.checked', handle, messageId: message.id, reply: false, error });
+      console.error(`Reply check for @${handle} failed`, error);
       return false;
     }
   }
 
-  async #stopped(turn: Exchange) {
+  async #stopped(turn: Run) {
     for (const stop of turn.stopWhen) if (await stop({ turns: turn.turns, messages: turn.messages })) return true;
     return false;
   }
 
   async #route(message: ConversationMessage, spoke: ReadonlySet<string>, handoffs: readonly string[] = []) {
-    const members = this.members;
+    const handles = this.handles;
     const input: RouteInput = {
       message,
-      members,
+      handles,
       transcript: [...this.#context, ...this.#messages.filter(m => m.id !== message.id)],
       spoke,
       handoffs,
       participation: handle => this.participation(handle),
     };
     const routed = await this.#router(input);
-    const handles = [(routed === undefined ? await routers.mentions()(input) : routed) ?? []].flat();
-    return [...new Set([...handoffs, ...handles])].filter(
-      h => members.includes(h) && !(message.role === 'agent' && h === message.sender),
+    const picked = [(routed === undefined ? await routers.mentions()(input) : routed) ?? []].flat();
+    return [...new Set([...handoffs, ...picked])].filter(
+      h => handles.includes(h) && !(message.role === 'agent' && h === message.sender),
     );
   }
 
-  async #run(queue: string[], turn: Exchange, latest: ConversationMessage, owner?: Conversation, spoken?: string[]) {
+  async #run(queue: string[], turn: Run, latest: ConversationMessage, owner?: Conversation, spoken?: string[]) {
     const checked = new Set<string>();
     const spoke = new Set<string>(spoken);
     const top = !owner && !this.#owner && this.#stores;
     if (top)
       turn.checkpoint = () =>
-        this.#stores!.state.setState<PendingExchange>({
+        this.#stores!.state.setState<InterruptedRun>({
           threadId: this.id,
-          type: EXCHANGE_STATE_TYPE,
+          type: RUN_STATE_TYPE,
           value: {
             postId: turn.messages[0]!.id,
             latestId: latest.id,
@@ -712,7 +714,7 @@ export class Conversation {
       const requested = queue.shift();
       let handle = requested;
       if (!handle) {
-        for (const member of this.members) {
+        for (const member of this.handles) {
           if (checked.has(member) || (latest.role === 'agent' && latest.sender === member)) continue;
           checked.add(member);
           const mode = this.participation(member);
@@ -768,12 +770,12 @@ export class Conversation {
           if (!handoffs.some(h => h.to === to)) handoffs.push({ to, reason });
         },
       );
-      const previous = this.#participants.get(handle);
+      const previous = this.#slots.get(handle);
       let release: () => void;
       const slot = new Promise<void>(resolve => {
         release = resolve;
       });
-      this.#participants.set(handle, slot);
+      this.#slots.set(handle, slot);
       await previous;
       this.#events.emit({ type: 'participant.started', handle });
       let reply: string;
@@ -793,7 +795,7 @@ export class Conversation {
               ? retryPrompt({ handle, transcript: this.context, respondTo: latest.id })
               : turnPrompt({
                   handle,
-                  members: this.members,
+                  handles: this.handles,
                   addressed: !!requested,
                   thread: inThread,
                   transcript: this.context,
@@ -813,7 +815,7 @@ export class Conversation {
         if (requested && !selected.length && !reply.trim()) reply = (await run(true)) ?? '';
       } finally {
         release!();
-        if (this.#participants.get(handle) === slot) this.#participants.delete(handle);
+        if (this.#slots.get(handle) === slot) this.#slots.delete(handle);
         this.#events.emit({ type: 'participant.finished', handle });
       }
       const action = selected[0];
@@ -821,7 +823,7 @@ export class Conversation {
       const delivered = !action && completed.length ? completed.join('\n\n') : undefined;
       const text = delivered ?? action?.content ?? reply.trim();
       for (const h of handoffs) this.#events.emit({ type: 'handoff', from: handle, ...h });
-      if (!text || (!delivered && action?.kind !== 'branch' && /^pass\.?$/i.test(text))) {
+      if (!text || (!delivered && action?.kind !== 'thread' && /^pass\.?$/i.test(text))) {
         for (const task of assigned) {
           await this.#work(task, latest, turn);
           spoke.add(task.assignee!);
@@ -829,8 +831,8 @@ export class Conversation {
         continue;
       }
       if (delivered && requested) turn.onDelta?.(handle, text, this, true);
-      if (action?.kind === 'branch' && action.target) {
-        const child = await this.branch({ messageId: latest.id, members: [handle, action.target] });
+      if (action?.kind === 'thread' && action.target) {
+        const child = await this.thread({ messageId: latest.id, handles: [handle, action.target] });
         await this.#discuss(child, { author: handle, text, target: action.target }, turn, async last => {
           if (last) turn.messages.push(await this.#bringBack(child, last, last));
         });

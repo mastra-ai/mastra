@@ -49,9 +49,9 @@ export class GroupConversation extends BaseResource {
     return this.request(this.path);
   }
 
-  async branch(body: Body<'POST /groups/:groupId/conversations/:conversationId/branches'>) {
-    const room = await this.request<RouteResponse<'POST /groups/:groupId/conversations/:conversationId/branches'>>(
-      `${this.path}/branches`,
+  async thread(body: Body<'POST /groups/:groupId/conversations/:conversationId/threads'>) {
+    const room = await this.request<RouteResponse<'POST /groups/:groupId/conversations/:conversationId/threads'>>(
+      `${this.path}/threads`,
       { method: 'POST', body },
     );
     return new GroupConversation(this.options, this.groupId, room.id);
@@ -71,7 +71,7 @@ export class GroupConversation extends BaseResource {
     return this.request(`${this.path}/posts`, { method: 'POST', body, signal });
   }
 
-  /** Continues an exchange interrupted by a crash or failure. Replies arrive on `subscribe()`. */
+  /** Continues an run interrupted by a crash or failure. Replies arrive on `subscribe()`. */
   public resume(
     signal?: AbortSignal,
   ): Promise<RouteResponse<'POST /groups/:groupId/conversations/:conversationId/resume'>> {

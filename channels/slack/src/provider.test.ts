@@ -289,7 +289,7 @@ describe('slash commands across workers', () => {
   async function callRoute(provider: SlackProvider, mastra: Mastra, path: string, c: Record<string, unknown>) {
     const route = provider.getRoutes().find(r => r.path === path)!;
     const handler = await route.createHandler!({ mastra });
-    // SAFETY: the OAuth and slash command handlers only read the req/json/redirect members this stub provides.
+    // SAFETY: the OAuth and slash command handlers only read the req/json/redirect handles this stub provides.
     return handler(c as never);
   }
 

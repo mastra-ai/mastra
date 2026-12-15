@@ -133,7 +133,7 @@ export function createSlackTools(options: CreateChannelToolsOptions = {}): Chann
         const query = normalize(name);
         const { items: people, incomplete } = await listAll(async cursor => {
           const page = await client.users.list({ limit: 200, cursor });
-          return { items: page.members, response_metadata: page.response_metadata };
+          return { items: page.handles, response_metadata: page.response_metadata };
         });
         const matches = people.filter(
           p =>

@@ -11,7 +11,7 @@ import {
   CREATE_GROUP_CONVERSATION_ROUTE,
   SEND_GROUP_MESSAGE_ROUTE,
   STREAM_GROUP_MESSAGE_ROUTE,
-  BRANCH_GROUP_CONVERSATION_ROUTE,
+  THREAD_GROUP_CONVERSATION_ROUTE,
   GET_GROUP_CONVERSATION_ROUTE,
   LIST_GROUP_CONVERSATIONS_ROUTE,
   LIST_GROUP_TASKS_ROUTE,
@@ -22,7 +22,7 @@ import {
 } from './group-conversations';
 import { createTestServerContext } from './test-utils';
 
-it('restores the group and its branch only for the originating resource', async () => {
+it('restores the group and its thread only for the originating resource', async () => {
   const writer = new Agent({
     id: 'writer',
     name: 'Writer',
@@ -44,11 +44,11 @@ it('restores the group and its branch only for the originating resource', async 
   const params = { ...ctx, groupId: group.id, conversationId: room.id };
   const sent = await SEND_GROUP_MESSAGE_ROUTE.handler({ ...params, content: 'Offline only' });
   const messageId = sent.messages[0]!.id;
-  const child = await BRANCH_GROUP_CONVERSATION_ROUTE.handler({ ...params, messageId });
+  const child = await THREAD_GROUP_CONVERSATION_ROUTE.handler({ ...params, messageId });
   expect(
     await GET_GROUP_CONVERSATION_ROUTE.handler({ ...ctx, groupId: group.id, conversationId: child.id }),
   ).toMatchObject({
-    members: ['writer'],
+    handles: ['writer'],
     parent: { threadId: room.id, messageId },
     messages: [],
   });
@@ -158,7 +158,7 @@ it('manages the conversation task board and notifies subscribers', async () => {
   ).rejects.toMatchObject({ status: 400 });
 });
 
-it('stores a router spec and rejects orders that name non-members', async () => {
+it('stores a router spec and rejects orders that name non-handles', async () => {
   const agent = (id: string) => new Agent({ id, name: id, instructions: id, model: createMockModel({ mockText: id }) });
   const mastra = new Mastra({ storage: new InMemoryStore(), agents: { a: agent('a'), b: agent('b') } });
   const ctx = createTestServerContext({ mastra });
@@ -180,7 +180,7 @@ it('stores a router spec and rejects orders that name non-members', async () => 
   expect(sent.messages.map(m => m.sender)).toEqual(['You', 'a', 'b']);
 });
 
-it('resumes an exchange after the server restarts', async () => {
+it('resumes a run after the server restarts', async () => {
   const storage = new InMemoryStore();
   const writer = (mockText: string, fail = false) =>
     new Agent({

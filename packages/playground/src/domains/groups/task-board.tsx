@@ -73,11 +73,11 @@ export function TaskCard({
 export function TaskBoard({
   groupId,
   conversationId,
-  members,
+  handles,
 }: {
   groupId: string;
   conversationId: string;
-  members: string[];
+  handles: string[];
 }) {
   const { conversation, query, save, update } = useTasks(groupId, conversationId);
   const create = useMutation({
@@ -107,7 +107,7 @@ export function TaskBoard({
             className="flex-1 rounded-md border border-border bg-transparent px-2 text-body-sm"
           >
             <option value="">Unassigned</option>
-            {members.map(m => (
+            {handles.map(m => (
               <option key={m} value={m}>
                 @{m}
               </option>

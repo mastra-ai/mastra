@@ -14,7 +14,7 @@ export function actions(
   const handle = z.string().regex(/^[a-z][a-z0-9_-]*$/);
   function post(kind: 'reply' | 'resolve' | 'report' | 'ask', description: string) {
     return createTool({
-      id: kind === 'ask' ? 'conversation_ask_human' : `conversation_${kind}`,
+      id: kind === 'ask' ? 'group_ask_human' : `conversation_${kind}`,
       description,
       inputSchema: z.object({ content }),
       execute: async input => {
@@ -23,7 +23,7 @@ export function actions(
       },
     });
   }
-  function direct(kind: 'branch', description: string) {
+  function direct(kind: 'thread', description: string) {
     return createTool({
       id: `conversation_${kind}`,
       description,
@@ -35,8 +35,8 @@ export function actions(
     });
   }
   return {
-    team_task_create: createTool({
-      id: 'team_task_create',
+    group_task_create: createTool({
+      id: 'group_task_create',
       description:
         'Add a task to the team board for work someone commits to doing. Assign it to a participant handle to ask them to do it, or leave assignee empty to take it yourself. The team board is shared; keep your own step-by-step checklist in task_write.',
       inputSchema: z.object({
@@ -46,8 +46,8 @@ export function actions(
       }),
       execute: async input => formatTaskListResult(await team.change(input)),
     }),
-    team_task_update: createTool({
-      id: 'team_task_update',
+    group_task_update: createTool({
+      id: 'group_task_update',
       description:
         'Update one team task by ID. Include only the fields that changed. When completing a task, put the full deliverable in result; it is posted to the conversation for you.',
       inputSchema: z
@@ -61,14 +61,14 @@ export function actions(
         .refine(i => i.status !== 'completed' || i.result, { message: 'Include result when completing.' }),
       execute: async input => formatTaskListResult(await team.change(input)),
     }),
-    team_task_check: createTool({
-      id: 'team_task_check',
+    group_task_check: createTool({
+      id: 'group_task_check',
       description: 'Read the team board: every task, its owner and status.',
       inputSchema: z.object({}),
       execute: async () => formatTaskCheckResult(summarizeTaskCheck(team.list())),
     }),
-    conversation_handoff: createTool({
-      id: 'conversation_handoff',
+    group_handoff: createTool({
+      id: 'group_handoff',
       description:
         'Give the next turn to another participant so they respond after you. Writing an @handle in your reply does not do this. Your reply is still posted.',
       inputSchema: z.object({
@@ -80,23 +80,23 @@ export function actions(
         return 'Handed off';
       },
     }),
-    conversation_branch: direct(
-      'branch',
+    group_thread: direct(
+      'thread',
       'Open a separate thread about the latest message with target. Use only when asked to open a thread or when a sub-topic needs its own discussion. Include the issue and ask for a response.',
     ),
-    ...(observing ? { conversation_reply: post('reply', 'Post a public response here.') } : {}),
+    ...(observing ? { group_reply: post('reply', 'Post a public response here.') } : {}),
     ...(child
       ? {}
       : {
-          conversation_ask_human: post(
+          group_ask_human: post(
             'ask',
             'Post a question for the humans and pause until one replies. Use only when you cannot continue without a human decision or missing information. Agents keep their turns until the answer arrives.',
           ),
         }),
     ...(child
       ? {
-          conversation_report: post('report', 'Publish a summary to the parent without closing.'),
-          conversation_resolve: post('resolve', 'Close this discussion and publish the final outcome to the parent.'),
+          group_report: post('report', 'Publish a summary to the parent without closing.'),
+          group_resolve: post('resolve', 'Close this discussion and publish the final outcome to the parent.'),
         }
       : {}),
   };
