@@ -9,7 +9,7 @@ import { encodeCoordination } from './coordination';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import type { KnowledgeImporterBase } from './importers/define';
-import { syncKnowledgePageBodyLinks } from './links';
+import { refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks } from './links';
 import { pageRecord } from './page-record';
 import { KnowledgeRun } from './run';
 import type { KnowledgeSchemaRuntime } from './schema-runtime';
@@ -239,12 +239,15 @@ export async function installKnowledgeTemplate(
     }
     if (publish) {
       await expand(input, input.parameters, input.key, parent);
+      const installed: KnowledgePage[] = [];
       for (const row of receipt.pages) {
         const page = await tx.getPage({ id: row.id, read: 'all' });
         if (!page) throw new KnowledgeConflictError('installation page');
         await syncKnowledgePageBodyLinks(tx, page);
         row.version = page.version;
+        installed.push(page);
       }
+      await refreshKnowledgeLinksTo(tx, installed);
     } else {
       const { template } = resolveTemplate(host, input);
       if (template.destination && template.destination !== scope.address)

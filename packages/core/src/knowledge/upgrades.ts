@@ -6,7 +6,7 @@ import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { checkInstallationAccess, resolveTemplate } from './installations';
 import type { InstallationHost, InstallKnowledgeTemplate, KnowledgeInstallation } from './installations';
-import { syncKnowledgePageBodyLinks } from './links';
+import { refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks } from './links';
 import { pageRecord } from './page-record';
 import { KnowledgeRun } from './run';
 
@@ -73,6 +73,7 @@ export async function upgradeTemplate(host: InstallationHost, request: TemplateU
     const permissions: TemplateReview['permissions'] = [];
     const schemas = host.schemas.forTransaction(tx);
     const changes = [];
+    const formerNames: string[] = [];
     const pending = [{ ...original, revision: input.revision }];
     while (pending.length) {
       const ref = pending.pop()!;
@@ -145,6 +146,7 @@ export async function upgradeTemplate(host: InstallationHost, request: TemplateU
       if (existing.size) throw new KnowledgeConflictError('missing binding');
       const next = { ...row, revision: ref.revision };
       receipt.pages.push(next);
+      if (page.name !== spec.name) formerNames.push(page.name);
       changes.push({ row: next, name: spec.name, body: spec.body ?? '', record, actions });
       const keys = new Set<string>();
       for (const child of spec.children ?? []) {
@@ -191,6 +193,7 @@ export async function upgradeTemplate(host: InstallationHost, request: TemplateU
       };
     if (review.digest !== digest || encodeCoordination(review.permissions) !== encodeCoordination(permissions))
       throw new KnowledgeConflictError('review digest or permission changes');
+    const pages = [];
     for (const change of changes) {
       const { row, record, actions, name, body } = change;
       let updated = await tx.updatePage({
@@ -203,9 +206,11 @@ export async function upgradeTemplate(host: InstallationHost, request: TemplateU
       });
       for (const action of actions)
         updated = await host.actions.bind(tx, schemas, { ...action, pageId: row.id, expectedVersion: updated.version });
-      await syncKnowledgePageBodyLinks(tx, updated);
+      pages.push(updated);
       row.version = updated.version;
     }
+    for (const page of pages) await syncKnowledgePageBodyLinks(tx, page);
+    if (formerNames.length) await refreshKnowledgeLinksTo(tx, pages, { formerNames });
     const result = { request: hash(input), receipt, digest, permissions };
     const encoded = encodeCoordination(result);
     if (!(await ledger.insert(successor, encoded)) || !(await ledger.insert(`${prefix}review:${digest}`, encoded)))

@@ -4,6 +4,8 @@ import { InMemoryStore } from '../../storage/mock';
 import type { InstallKnowledgeTemplate, KnowledgeTemplate } from '../index';
 import { Knowledge, KnowledgeImporter } from '../index';
 
+import { conceptEmbedder, MemoryVector } from './semantic-fixtures';
+
 const parameters = z.strictObject({ title: z.string().min(1) });
 const ref = { definition: 'support/desk', revision: '1', instanceId: 'local' };
 const args = { title: 'Inbox' };
@@ -56,7 +58,10 @@ async function fixture(child = 'desk', deferred = true, malformed = false) {
   }
   const scope = 'org:test';
   const instance = new Support({ id: 'local', target: 'org:test#root' });
+  const vector = new MemoryVector();
   const kb = new Knowledge({
+    vector,
+    embedder: conceptEmbedder({ fail: false, calls: 0 }),
     storage: new InMemoryStore(),
     scopes: { 'org:$id': { access: [{ principal: 'self', role: 'owner' }] } },
     tools: true,
@@ -123,6 +128,7 @@ async function fixture(child = 'desk', deferred = true, malformed = false) {
       };
     },
     input,
+    vector,
     kb,
     store,
     enable,
@@ -241,4 +247,24 @@ it('withholds both receipts after the installed page disappears', async () => {
   await f.store.deletePage({ id, expectedVersion: page!.version, deletedBy: 'agent:a' });
   await expect(f.kb.installTemplate(f.input)).rejects.toThrow(/installation access/);
   await expect(f.kb.upgradeTemplate(request, review)).rejects.toThrow(/installation access/);
+});
+
+it.each(['installation', 'upgrade'])('rechecks %s access after projection', async mode => {
+  const f = await fixture();
+  f.enable();
+  const installed = await f.kb.installTemplate(f.input);
+  f.revise('viewer');
+  const request = { installation: f.input, revision: '2' };
+  const review = await f.kb.upgradeTemplate(request);
+  const id = installed.pages[0]!.id;
+  let removed = false;
+  vi.spyOn(f.vector, 'upsert').mockImplementationOnce(async () => {
+    const page = await f.store.getPage({ id, read: 'all' });
+    await f.store.deletePage({ id, expectedVersion: page!.version, deletedBy: 'agent:a' });
+    removed = true;
+    return [];
+  });
+  const operation = mode === 'installation' ? f.kb.installTemplate(f.input) : f.kb.upgradeTemplate(request, review);
+  await expect(operation).rejects.toThrow(/installation access/);
+  expect(removed).toBe(true);
 });

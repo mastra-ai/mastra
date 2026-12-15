@@ -4,6 +4,7 @@ import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
 import {
   checkKnowledgeSchemas,
+  KnowledgeConflictError,
   KnowledgeUnsupportedCapabilityError,
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
 } from '../storage/domains/knowledge';
@@ -63,7 +64,7 @@ export type { KnowledgeImporterServiceHost, KnowledgeImporterServiceStartOptions
 
 /** Reads a Knowledge's host writer for {@link createKnowledgeImporterHost}; set in the class's static block. */
 let hostWriterOf: (knowledge: Knowledge) => KnowledgeHostWriter;
-import { installKnowledgeTemplate } from './installations';
+import { checkInstallationAccess, installKnowledgeTemplate } from './installations';
 import type { InstallKnowledgeTemplate, KnowledgeInstallation } from './installations';
 export type { InstallKnowledgeTemplate, KnowledgeInstallation, KnowledgeTemplate } from './installations';
 import { buildKnowledgeInstructions } from './instructions';
@@ -255,6 +256,7 @@ export class Knowledge extends MastraBase {
     input: InstallKnowledgeTemplate,
     confirmedProvisioningId?: string,
   ): Promise<KnowledgeInstallation> {
+    input = structuredClone(input);
     const result = await installKnowledgeTemplate(
       {
         storage: await this.getStorage(),
@@ -266,11 +268,12 @@ export class Knowledge extends MastraBase {
       input,
       confirmedProvisioningId,
     );
-    await this.#indexInstallation(result);
+    await this.#deliverInstallation(input, result);
     return result;
   }
 
   async upgradeTemplate(input: TemplateUpgrade, review?: TemplateReview) {
+    input = structuredClone(input);
     const result = await upgradeTemplate(
       {
         storage: await this.getStorage(),
@@ -282,8 +285,25 @@ export class Knowledge extends MastraBase {
       input,
       review,
     );
-    if ('receipt' in result) await this.#indexInstallation(result.receipt);
+    if ('receipt' in result) await this.#deliverInstallation(input.installation, result.receipt);
     return result;
+  }
+
+  async #deliverInstallation(input: InstallKnowledgeTemplate, receipt: KnowledgeInstallation) {
+    await this.#indexInstallation(receipt);
+    const storage = await this.getStorage();
+    await storage.transaction(async tx => {
+      const run = await KnowledgeRun.start(this.#runtime.forTransaction(tx), tx, undefined, {
+        principals: input.principals,
+      });
+      const parent = await tx.getPage({ id: input.parentId, read: run.directRead });
+      if (!parent || parent.deletedAt || !(await run.canReadPage(parent)))
+        throw new KnowledgeConflictError('installation destination');
+      const scope = await run.scopeOf(parent);
+      if ((await run.roleOn(scope)) !== 'owner') throw new KnowledgeConflictError('installation owner');
+      await run.requirePageRole(scope, parent, 'owner');
+      await checkInstallationAccess(run, receipt, parent.scopeId);
+    });
   }
 
   async #indexInstallation(receipt: KnowledgeInstallation) {
