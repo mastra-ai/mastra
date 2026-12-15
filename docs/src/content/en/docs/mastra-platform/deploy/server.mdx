@@ -159,7 +159,7 @@ Create an [access token](/docs/mastra-platform/access-tokens) for CI to authenti
     Run the following command locally:
 
     ```bash
-    mastra auth tokens create ci-deploy
+    mastra auth tokens create ci-deploy --permissions org:read,deploys:write
     ```
 
     The CLI prints the token once. Copy it immediately because it can't be retrieved again.

@@ -53,7 +53,7 @@ npm install @mastra/connect
 Your app authenticates to the platform with an access token. Create one for the app:
 
 ```bash
-mastra auth tokens create my-app
+mastra auth tokens create my-app --permissions org:read,integrations:write
 ```
 
 Save the token as `MASTRA_PLATFORM_ACCESS_TOKEN`, which is the name `@mastra/connect` reads. The CLI suggests `MASTRA_API_TOKEN`, but `@mastra/connect` ignores that name. Add the token and your project ID to the app's environment:

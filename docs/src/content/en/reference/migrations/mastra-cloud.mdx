@@ -312,7 +312,7 @@ Mastra Cloud auto-deployed on push. The Mastra platform uses CLI-driven deploys,
 1. Create an API token:
 
    ```bash
-   mastra auth tokens create ci-deploy
+   mastra auth tokens create ci-deploy --permissions org:read,deploys:write
    ```
 
 1. Store the token as a GitHub Actions secret (e.g. `MASTRA_API_TOKEN`).

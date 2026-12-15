@@ -29,10 +29,14 @@ Log in, then create a token for the current organization:
 
 ```bash
 mastra auth login
-mastra auth tokens create ci-deploy
+mastra auth tokens create ci-deploy --permissions org:read,deploys:write
 ```
 
-The CLI uses the organization set by `mastra auth orgs switch`, or `MASTRA_ORG_ID` when it's set.
+The CLI uses the organization set by `mastra auth orgs switch`, or `MASTRA_ORG_ID` when it's set. Permissions are optional. This example grants organization read access and deploy access for CI. Choose the grants your workload needs. The platform checks that you can grant them.
+
+Pass comma-separated permissions or repeat `--permissions`. The legacy `--permission` alias accepts the same values. Omit both permission flags to send a name-only creation request without CLI defaults. Empty permission values are rejected. To request access to selected projects, add `--projects <project-id,...>` with explicit permissions. See the [token creation reference](/reference/cli/mastra#mastra-auth-tokens-create) for the options.
+
+Run `mastra auth tokens` to confirm the token's name and permissions.
 
 ## Use an access token
 

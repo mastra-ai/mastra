@@ -21,7 +21,12 @@ import { registerAgentsCommand } from './commands/agents/agents.js';
 import { collect, registerApiCommand } from './commands/api/index';
 import { loginAction, logoutAction } from './commands/auth/login';
 import { listOrgsAction, switchOrgAction } from './commands/auth/orgs';
-import { createTokenAction, listTokensAction, revokeTokenAction } from './commands/auth/tokens';
+import {
+  configureTokenCreateCommand,
+  createTokenAction,
+  listTokensAction,
+  revokeTokenAction,
+} from './commands/auth/tokens';
 import { whoamiAction } from './commands/auth/whoami';
 import { registerBrowsersCommand } from './commands/browsers/browsers.js';
 import { connectProviderAction, listProvidersAction, removeConnectionAction } from './commands/connect/connect.js';
@@ -423,11 +428,7 @@ authOrgs.command('switch').description('Switch current organization').action(wra
 
 const authTokens = authCommand.command('tokens').description('Manage API tokens').action(wrapAction(listTokensAction));
 
-authTokens
-  .command('create <name>')
-  .description('Create a new API token')
-  .option('--permission <permission>', 'grant a permission, e.g. databases:write (repeatable)', collect, [])
-  .action(wrapAction(createTokenAction));
+configureTokenCreateCommand(authTokens.command('create <name>')).action(wrapAction(createTokenAction));
 
 authTokens.command('revoke <token-id>').description('Revoke an API token').action(wrapAction(revokeTokenAction));
 
