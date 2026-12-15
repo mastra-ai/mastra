@@ -2,16 +2,16 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { cardToBlockKit } from '@chat-adapter/slack';
+import { cardToBlockKit, createSlackAdapter } from '@chat-adapter/slack';
 import type { SlackBlock } from '@chat-adapter/slack';
 import { Agent } from '@mastra/core/agent';
-import { formatToolApproval } from '@mastra/core/channels';
+import { MastraStateAdapter, formatToolApproval } from '@mastra/core/channels';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { toNativeCardBlock } from './native-cards';
+import { toNativeCardBlock, withNativeCards } from './native-cards';
 import { SlackProvider } from './provider';
 import type { SlackProviderConfig } from './types';
 
@@ -37,6 +37,8 @@ const deployCard: Card = {
 let slackApi: Server;
 let apiUrl: string;
 let calls: SlackCall[];
+/** Whether Slack refuses card blocks, as a workspace or client that doesn't support them yet would. */
+let refuseCards: boolean;
 
 beforeAll(async () => {
   // Stand in for the Slack Web API, so the adapter's own HTTP client sends real requests.
@@ -55,6 +57,10 @@ beforeAll(async () => {
         },
       });
       res.setHeader('content-type', 'application/json');
+      if (refuseCards && blocks?.includes('"type":"card"')) {
+        res.end(JSON.stringify({ ok: false, error: 'invalid_blocks', errors: ['unsupported type: card'] }));
+        return;
+      }
       res.end(JSON.stringify({ ok: true, ts: '200.1', channel: 'C1' }));
     });
   });
@@ -67,6 +73,7 @@ afterAll(() => new Promise(resolve => slackApi.close(resolve)));
 
 beforeEach(() => {
   calls = [];
+  refuseCards = false;
   vi.stubEnv('SLACK_API_URL', apiUrl);
 });
 
@@ -206,6 +213,33 @@ describe('Slack cards by default', () => {
     expect((await postedCard(card)).blocks).toEqual(cardToBlockKit(card));
   });
 
+  it('posts the header and section blocks when Slack refuses a native card', async () => {
+    refuseCards = true;
+    const adapter = await connectedAdapter();
+    await adapter.postMessage('slack:C1:100.1', deployCard);
+    await adapter.editMessage('slack:C1:100.1', '200.1', deployCard);
+
+    const sent = calls.filter(call => call.method === 'chat.postMessage' || call.method === 'chat.update');
+    expect(sent.map(call => [call.method, call.body.blocks?.[0]?.type])).toEqual([
+      ['chat.postMessage', 'card'],
+      ['chat.postMessage', 'header'],
+      ['chat.update', 'card'],
+      ['chat.update', 'header'],
+    ]);
+    expect(sent.at(-1)!.body.blocks).toEqual(cardToBlockKit(deployCard));
+  });
+
+  it('posts an approval when the saved approval card cannot be read', async () => {
+    const state = new MastraStateAdapter((await new InMemoryStore().getStore('memory'))!);
+    vi.spyOn(state, 'get').mockRejectedValue(new Error('state store is down'));
+    const adapter = await connectedAdapter({ state });
+
+    await adapter.postMessage('slack:C1:100.1', formatToolApproval('refund', 'order 42', 'call-1', true));
+
+    const post = calls.find(call => call.method === 'chat.postMessage')!;
+    expect(post.body.blocks).toMatchObject([{ type: 'card', actions: [{ action_id: 'tool_approve:call-1' }, {}] }]);
+  });
+
   it('posts plain text messages unchanged', async () => {
     const adapter = await connectedAdapter();
     await adapter.postMessage('slack:C1:100.1', { markdown: 'Hello **there**' });
@@ -264,5 +298,15 @@ describe('toNativeCardBlock', () => {
       hero_image: { type: 'image', image_url: 'https://example.com/hero.png', alt_text: 'Connect Slack' },
       actions: [{ type: 'button', url: 'https://example.com', action_id: 'link-https://example.com' }],
     });
+  });
+});
+
+describe('withNativeCards', () => {
+  it('leaves an adapter without the withToken step unchanged, instead of failing to create it', () => {
+    const adapter = createSlackAdapter({ botToken: 'xoxb-1', signingSecret: 'signing-secret', logger: undefined });
+    Object.defineProperty(adapter, 'withToken', { value: undefined });
+    const { postMessage } = adapter;
+
+    expect(withNativeCards(adapter, true).postMessage).toBe(postMessage);
   });
 });

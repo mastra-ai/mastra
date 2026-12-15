@@ -56,9 +56,10 @@ export function approvalCardKey(adapter: SlackAdapter): string {
 export function fillApprovalCard(blocks: SlackBlock[], request: ApprovalRequest) {
   // A value JSON-encoded without its quotes can go anywhere inside a JSON string.
   const inJson = (text: string) => JSON.stringify(text).slice(1, -1);
-  const json = JSON.stringify(blocks)
-    .replaceAll('{{tool}}', inJson(request.toolName))
-    .replaceAll('{{args}}', inJson(request.args));
+  // A replacer function, so `$` in the arguments stays literal, and one pass, so a filled value is never refilled.
+  const json = JSON.stringify(blocks).replace(/\{\{(tool|args)\}\}/g, (_match, name) =>
+    inJson(name === 'tool' ? request.toolName : request.args),
+  );
   const found = new Set<string>();
   const filled: SlackBlock[] = JSON.parse(json, (_key, value) => {
     const button = answerButton(value, request);

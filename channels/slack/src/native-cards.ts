@@ -103,28 +103,51 @@ export function withNativeCards(adapter: SlackAdapter, nativeCards: boolean): Sl
   // through, and the adapter has no public hook for it (@chat-adapter/slack 4.44). `chat` and
   // `logger` are its protected Chat instance and logger.
   const internals = adapter as unknown as AdapterInternals;
+  if (!(internals.withToken instanceof Function)) {
+    internals.logger?.warn('This Slack adapter has no withToken step, posting cards as header and section blocks');
+    return adapter;
+  }
   const withToken = internals.withToken.bind(adapter);
   internals.withToken = options => {
     const blocks = cardBlocks.getStore();
     return withToken(blocks && 'blocks' in options ? { ...options, blocks } : options);
   };
 
+  /** The saved approval card. It's optional, so a state store that fails means none. */
+  async function savedApprovalCard(): Promise<SlackBlock[] | null | undefined> {
+    try {
+      return await internals.chat?.getState().get<SlackBlock[]>(approvalCardKey(adapter));
+    } catch (error) {
+      internals.logger.warn('Could not read the saved approval card, posting the default card', { error });
+      return null;
+    }
+  }
+
+  /** Send with these blocks, or `undefined` when Slack refuses them, so the card can fall back. */
+  async function sendWithBlocks<R>(blocks: SlackBlock[], what: string, sendMessage: () => Promise<R>) {
+    try {
+      return { sent: await cardBlocks.run(blocks, sendMessage) };
+    } catch (error) {
+      // A card Slack refuses must still post, above all an approval: fall back to the next card.
+      if (!(error instanceof Error && error.message.includes('invalid_blocks'))) throw error;
+      internals.logger.warn(`Slack rejected the ${what}, falling back`, { error });
+      return undefined;
+    }
+  }
+
   async function send<R>(message: PostableMessage, sendMessage: () => Promise<R>): Promise<R> {
     const card = messageCard(message);
     if (!card) return sendMessage();
     const request = approvalRequestOf(card);
-    const saved = request && (await internals.chat?.getState().get<SlackBlock[]>(approvalCardKey(adapter)));
-    if (request && saved) {
-      try {
-        return await cardBlocks.run(fillApprovalCard(saved, request).blocks, sendMessage);
-      } catch (error) {
-        // A saved card Slack now refuses must not lose the approval: post the default card instead.
-        if (!(error instanceof Error && error.message.includes('invalid_blocks'))) throw error;
-        internals.logger.warn('Slack rejected the saved approval card, posting the default card', { error });
-      }
-    }
+    const saved = request && (await savedApprovalCard());
+    const custom =
+      request &&
+      saved &&
+      (await sendWithBlocks(fillApprovalCard(saved, request).blocks, 'saved approval card', sendMessage));
+    if (custom) return custom.sent;
     const block = nativeCards ? toNativeCardBlock(card) : undefined;
-    return block ? cardBlocks.run([block], sendMessage) : sendMessage();
+    const native = block && (await sendWithBlocks([block], 'native card', sendMessage));
+    return native ? native.sent : sendMessage();
   }
 
   const postMessage = adapter.postMessage.bind(adapter);

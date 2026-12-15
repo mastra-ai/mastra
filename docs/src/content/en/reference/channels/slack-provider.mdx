@@ -147,7 +147,7 @@ await slack.configure({
     isOptional: true,
     defaultValue: 'true',
     description:
-      "Posts cards that fit as Slack's native [card block](https://docs.slack.dev/reference/block-kit/blocks/card-block): a bordered card with a title, subtitle, body, and up to three buttons, like tool approval cards and cards from `render_card`. Other cards are posted as header and section blocks. Button action IDs and notification text stay the same. Set `false` to post every card as header and section blocks. An approval card saved with [`setApprovalCard`](#slack-tools) is used either way.",
+      "Posts cards that fit as Slack's native [card block](https://docs.slack.dev/reference/block-kit/blocks/card-block): a bordered card with a title, subtitle, body, and up to three buttons, like tool approval cards and cards from `render_card`. Other cards, and native cards Slack refuses, are posted as header and section blocks. Button action IDs and notification text stay the same. Set `false` to post every card as header and section blocks. An approval card saved with [`setApprovalCard`](#slack-tools) is used either way.",
   },
   {
     name: 'waitUntil',

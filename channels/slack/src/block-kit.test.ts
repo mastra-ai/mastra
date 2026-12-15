@@ -403,6 +403,13 @@ describe('fillApprovalCard', () => {
     ]);
   });
 
+  it("shows arguments with $ in them as written, such as a shell command's $'...'", () => {
+    const args = "echo $'x' a$&b$$c {{tool}}";
+    const { blocks } = fillApprovalCard(card('Run {{tool}} with {{args}}?'), { ...request, args });
+
+    expect(blocks[0]).toMatchObject({ text: { text: `Run delete_repo with ${args}?` } });
+  });
+
   it('accepts a card that shows the tool and its arguments', () => {
     const { blocks, issues } = fillApprovalCard(card('Run *{{tool}}* with {{args}}?'), request);
 
