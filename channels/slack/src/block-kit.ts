@@ -14,54 +14,23 @@ export const blockKitBlocksSchema = z
   .max(50)
   .describe('Slack Block Kit blocks, as in a chat.postMessage `blocks` field');
 
-/**
- * Block Kit fields whose text Slack shows only after a click, or never on the
- * message: confirm dialogs, input placeholders, select options, layout fallbacks.
- */
-const UNSHOWN_KEYS = new Set([
-  'confirm',
-  'placeholder',
-  'options',
-  'option_groups',
-  'initial_option',
-  'initial_options',
-  'fallback',
-]);
+/** Slack's cap on the text of one context element. */
+const CONTEXT_TEXT_MAX_CHARS = 3000;
 
 /**
- * An approval card template: buttons with action_id `approve` and `deny`, and
- * `{{tool}}` and `{{args}}` in text the message shows, outside those buttons,
- * whose text is replaced, so the approver always sees what they approve.
+ * An approval card template: buttons with action_id `approve` and `deny`. One
+ * block short of Slack's 50, for the line Mastra adds with the tool and its
+ * arguments (see {@link fillApprovalCard}).
  */
-export const approvalCardBlocksSchema = blockKitBlocksSchema.superRefine((blocks, ctx) => {
+export const approvalCardBlocksSchema = blockKitBlocksSchema.max(49).superRefine((blocks, ctx) => {
   const buttons = new Set<string>();
-  const texts: string[] = [];
-  JSON.stringify(blocks, (key, value) => {
+  JSON.stringify(blocks, (_key, value) => {
     const answer = answerButtonId(value);
-    if (answer) {
-      buttons.add(answer);
-      return undefined;
-    }
-    if (UNSHOWN_KEYS.has(key)) return undefined;
-    // A container collapsed by default shows only its title until someone opens it.
-    if (value?.type === 'container' && value.is_collapsible && value.default_collapsed) {
-      return { ...value, child_blocks: undefined };
-    }
-    const text = key === 'text' ? z.string().safeParse(value) : undefined;
-    if (text?.success) texts.push(text.data);
+    if (answer) buttons.add(answer);
     return value;
   });
-  const shown = texts.join('\n');
   for (const id of ['approve', 'deny']) {
     if (!buttons.has(id)) ctx.addIssue({ code: 'custom', message: `Add a button with action_id "${id}".` });
-  }
-  for (const placeholder of ['{{tool}}', '{{args}}']) {
-    if (!shown.includes(placeholder)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: `Show ${placeholder} in text the card shows, outside the approve and deny buttons and not only in a confirm dialog, select option or collapsed container.`,
-      });
-    }
   }
 });
 
@@ -114,7 +83,9 @@ export function approvalRequestOf(card: Card): ApprovalRequest | undefined {
  * `deny` are rebuilt from the request's action ids, values, labels and styles,
  * dropping anything else a template set on them (an accessibility label, a
  * confirm dialog, a URL), so a template can't make Deny look like Approve.
- * Check a template with {@link approvalCardBlocksSchema} before saving it.
+ * Mastra adds a plain text line with the tool and its arguments after the
+ * template, so whatever the template shows, the approver sees what they
+ * approve. Check a template with {@link approvalCardBlocksSchema} before saving it.
  */
 export function fillApprovalCard(blocks: SlackBlock[], request: ApprovalRequest): SlackBlock[] {
   // A value JSON-encoded without its quotes can go anywhere inside a JSON string.
@@ -123,7 +94,7 @@ export function fillApprovalCard(blocks: SlackBlock[], request: ApprovalRequest)
   const json = JSON.stringify(blocks).replace(/\{\{(tool|args)\}\}/g, (_match, name) =>
     inJson(name === 'tool' ? request.toolName : request.args),
   );
-  return JSON.parse(json, (_key, value) => {
+  const filled: SlackBlock[] = JSON.parse(json, (_key, value) => {
     const answer = answerButtonId(value);
     if (!answer) return value;
     const button = request[answer];
@@ -135,6 +106,14 @@ export function fillApprovalCard(blocks: SlackBlock[], request: ApprovalRequest)
       ...(button.style && { style: button.style }),
     };
   });
+  const summary = request.args ? `${request.toolName}: ${request.args}` : request.toolName;
+  return [
+    ...filled,
+    {
+      type: 'context',
+      elements: [{ type: 'plain_text', text: summary.slice(0, CONTEXT_TEXT_MAX_CHARS), emoji: false }],
+    },
+  ];
 }
 
 /** Whether a template value is the approve or deny button, whose text and ids Mastra fills in. */

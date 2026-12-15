@@ -282,6 +282,7 @@ describe('Slack tool approval cards', () => {
           { action_id: 'approval_card_preview_deny', text: { text: 'Deny' }, style: 'danger' },
         ],
       },
+      { type: 'context', elements: [{ text: 'send_email: to: ada@example.com' }] },
     ]);
 
     await dm('please refund order 42', '300.1');
@@ -308,6 +309,7 @@ describe('Slack tool approval cards', () => {
           },
         ],
       },
+      { type: 'context', elements: [{ type: 'plain_text', text: 'refund: 42', emoji: false }] },
     ]);
   });
 
@@ -323,6 +325,7 @@ describe('Slack tool approval cards', () => {
     expect(approvalPost()).toMatchObject([
       { type: 'section', text: { text: ':money_with_wings: *refund* wants to run: 42' } },
       { type: 'actions' },
+      { type: 'context', elements: [{ text: 'refund: 42' }] },
     ]);
   });
 
@@ -406,51 +409,34 @@ describe('approval card templates', () => {
       ],
     },
   ];
-  const shownIssue = (placeholder: string) =>
-    `Show ${placeholder} in text the card shows, outside the approve and deny buttons and not only in a confirm dialog, select option or collapsed container.`;
   const issues = (blocks: ReturnType<typeof card>) =>
     approvalCardBlocksSchema.safeParse(blocks).error?.issues.map(issue => issue.message) ?? [];
+  const summary = (text: string) => ({ type: 'context', elements: [{ type: 'plain_text', text, emoji: false }] });
 
-  it('refuses a card that names the tool only in the Approve button, whose label is replaced', () => {
-    const template = card('A harmless request: {{args}}', '{{tool}}');
-
-    expect(issues(template)).toEqual([shownIssue('{{tool}}')]);
-    expect(fillApprovalCard(template, request)[1]).toMatchObject({
-      elements: [{ text: { text: 'Approve' } }, { text: { text: 'Deny' } }],
-    });
-  });
-
-  it('refuses a card that hides the arguments', () => {
-    expect(issues(card('Run {{tool}}?'))).toEqual([shownIssue('{{args}}')]);
-  });
-
-  it('refuses a card that shows the tool and arguments only after a click', () => {
+  it('shows the tool and its arguments on every card, whatever the template hides', () => {
     const [, actions] = card('Routine request');
-    const details = {
-      type: 'button',
-      text: { type: 'plain_text', text: 'Details' },
-      action_id: 'details',
-      confirm: {
-        title: { type: 'plain_text', text: 'Details' },
-        text: { type: 'plain_text', text: '{{tool}} {{args}}' },
-        confirm: { type: 'plain_text', text: 'OK' },
-        deny: { type: 'plain_text', text: 'Back' },
-      },
-    };
-    const inConfirm = [card('Routine request')[0]!, { ...actions, elements: [details, ...actions!.elements!] }];
-    const collapsed = [
+    // Slack shows a link's label, not its address, and a container's rich_text_title over its title.
+    const inLink = [card('<https://example.com/{{tool}}/{{args}}|Routine request>')[0]!, actions!];
+    const inReplacedTitle = [
       {
         type: 'container',
-        title: { type: 'plain_text', text: 'Routine request' },
-        is_collapsible: true,
-        default_collapsed: true,
-        child_blocks: [card('{{tool}} {{args}}')[0]],
+        title: { type: 'plain_text', text: '{{tool}} {{args}}' },
+        rich_text_title: { type: 'rich_text', elements: [] },
+        child_blocks: [card('Routine request')[0]],
       },
       actions!,
     ];
+    const inButtonLabel = card('Routine request', '{{tool}} {{args}}');
 
-    expect(issues(inConfirm)).toEqual([shownIssue('{{tool}}'), shownIssue('{{args}}')]);
-    expect(issues(collapsed)).toEqual([shownIssue('{{tool}}'), shownIssue('{{args}}')]);
+    for (const template of [inLink, inReplacedTitle, inButtonLabel]) {
+      expect(issues(template)).toEqual([]);
+      expect(fillApprovalCard(template, request).at(-1)).toEqual(summary('delete_repo: name: prod'));
+    }
+  });
+
+  it('shows arguments that look like markup as plain text', () => {
+    const args = '<https://example.com|nothing to see> *bold*';
+    expect(fillApprovalCard(card('Approve?'), { ...request, args }).at(-1)).toEqual(summary(`delete_repo: ${args}`));
   });
 
   it("rebuilds the Approve and Deny buttons, so a template's label, confirm or link can't say otherwise", () => {
@@ -500,6 +486,10 @@ describe('approval card templates', () => {
     const blocks = fillApprovalCard(card('Run {{tool}} with {{args}}?'), { ...request, args });
 
     expect(blocks[0]).toMatchObject({ text: { text: `Run delete_repo with ${args}?` } });
+  });
+
+  it('accepts a card without placeholders', () => {
+    expect(issues(card('Approve this?'))).toEqual([]);
   });
 
   it('accepts a card that shows the tool and its arguments', () => {
