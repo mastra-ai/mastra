@@ -184,6 +184,34 @@ describe('WorkItemsStorage', () => {
     expect(rows.every(row => row.orgId === 'org1')).toBe(true);
   });
 
+  it('records a stop on the one binding it names, not on the other bindings of its session', async () => {
+    const storage = await makeStorage();
+    const start = (orgId: string, externalId: string) =>
+      storage.prepareRunStart({
+        orgId,
+        userId: 'user1',
+        factoryProjectId: 'project1',
+        workItem: { input: { ...input, externalSource: { ...input.externalSource, externalId } } },
+        role: 'work',
+        // One agent serves many cards, as a managed agent does.
+        session: { sessionId: 'agent-1', branch: `factory/${externalId}`, threadId: `thread-${externalId}` },
+        resourceId: 'resource-1',
+        kickoffKey: `kickoff-${externalId}`,
+        kickoffMessage: null,
+      });
+    const { binding: stopped } = await start('org1', '42');
+    const { binding: sameSession } = await start('org1', '43');
+    const { binding: otherOrg } = await start('org2', '44');
+
+    await storage.requestRunBindingStopById({ orgId: 'org1', bindingId: stopped.id, at: new Date() });
+    await storage.requestRunBindingStopById({ orgId: 'org1', bindingId: otherOrg.id, at: new Date() });
+
+    const requested = (orgId: string, bindingId: string) => storage.runBindingStopRequested({ orgId, bindingId });
+    expect(await requested('org1', stopped.id)).toBe(true);
+    expect(await requested('org1', sameSession.id)).toBe(false);
+    expect(await requested('org2', otherOrg.id)).toBe(false);
+  });
+
   it('mints a fresh binding when re-entered after the prior binding is revoked', async () => {
     const storage = await makeStorage();
     const start = (kickoffKey: string) =>

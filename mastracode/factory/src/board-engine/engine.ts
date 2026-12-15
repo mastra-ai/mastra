@@ -202,7 +202,7 @@ export interface FactoryBoardEngineContext {
   era?: () => string | undefined;
 }
 
-type CardAddress = Pick<FactoryTransitionRequest, 'orgId' | 'factoryProjectId' | 'workItemId'>;
+export type CardAddress = Pick<FactoryTransitionRequest, 'orgId' | 'factoryProjectId' | 'workItemId'>;
 
 export interface FactoryCardRuns {
   /** Whether a run is in flight on any of the card's sessions. */
@@ -210,8 +210,8 @@ export interface FactoryCardRuns {
   /**
    * Stops the runs in flight on the card's sessions for the person `by`, as that person's Stop
    * does, or for Factory itself without one; they end on their own time. Answers whether it
-   * stopped any: a run another process holds is out of its reach, and with a run on a session
-   * that person may not drive, it stops none.
+   * stopped any: with a run on a session that person may not drive, it stops none.
+   * `stopCardRuns` builds one on the seats' agent threads.
    */
   stop(card: CardAddress, by?: { userId: string }): Promise<boolean>;
   /**

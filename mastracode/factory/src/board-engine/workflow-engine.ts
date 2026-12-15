@@ -425,8 +425,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const move = runs ? await this.#movable(request) : undefined;
     if (!runs || !move) return false;
     if (!move.stopsRun || !(await runs.inFlight(request))) return false;
-    // A run another process holds, or one on a session the person may not drive, isn't stopped
-    // from here, so the move is refused as busy at once instead of after the wait.
+    // A run that can't be stopped, or one on a session the person may not drive, is refused as
+    // busy at once instead of after the wait.
     if (!(await runs.stop(request, { userId: move.userId }))) return false;
     const deadline = Date.now() + this.#interruptWaitMs;
     for (let wait = 50; await runs.inFlight(request); wait = Math.min(wait * 2, 1_000)) {

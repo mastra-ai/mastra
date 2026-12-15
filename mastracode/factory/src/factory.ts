@@ -72,6 +72,7 @@ import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
 import { createDispatcherBoardEngine } from './board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
+import { stopCardRuns } from './board-engine/stop-card-runs.js';
 import { FACTORY_AGENTS, findUnknownAgentPhases } from './boards/board-agents.js';
 import { projectModelPacksOf } from './boards/board-model-packs.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
@@ -1830,16 +1831,16 @@ export class MastraFactory {
               }
               return false;
             },
-            // A person stops only the runs of sessions they may drive, as the session's Stop does.
-            stop: async (card, by) =>
-              (await this.#dispatcher?.stopRunsOnCard(
-                card,
-                by &&
-                  (async sessionId => {
-                    const session = await sourceControlSessions.getBySessionId(sessionId);
-                    return !session || canViewSourceControlSession(session, { orgId: card.orgId, userId: by.userId });
-                  }),
-              )) ?? false,
+            // Every session runs on the code agent's threads. A person stops only the runs of sessions
+            // they may drive, as the session's Stop does.
+            stop: stopCardRuns({
+              storage: workItemsStorage,
+              agentFor: async () => this.#prepared?.base.codeAgent,
+              mayStop: async ({ card, by, seat }) => {
+                const session = await sourceControlSessions.getBySessionId(seat.sessionId);
+                return !session || canViewSourceControlSession(session, { orgId: card.orgId, userId: by.userId });
+              },
+            }),
           },
         })
       : undefined;

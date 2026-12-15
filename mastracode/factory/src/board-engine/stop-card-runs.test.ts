@@ -1,0 +1,232 @@
+import { Agent } from '@mastra/core/agent';
+import { createDurableAgent } from '@mastra/core/agent/durable';
+import { EventEmitterPubSub } from '@mastra/core/events';
+import type { Event } from '@mastra/core/events';
+import { Mastra } from '@mastra/core/mastra';
+import { InMemoryStore } from '@mastra/core/storage';
+import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
+import { describe, expect, it, vi } from 'vitest';
+
+import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { createFactoryStorageForTests } from '../storage/test-utils.js';
+import { stopCardRuns } from './stop-card-runs.js';
+import type { StopCardRunsOptions } from './stop-card-runs.js';
+
+const PROJECT_ID = '11111111-2222-4333-8444-555555555555';
+
+/** One thread-lease table every replica reads, as replicas share Redis. */
+type SharedLeases = Map<string, string>;
+
+/** A replica's pubsub: leases come from the shared table, and what it publishes is kept in order. */
+class ReplicaPubSub extends EventEmitterPubSub {
+  /** The lease backend fails every read, as when it doesn't answer in time. */
+  leaseBackendDown = false;
+  constructor(
+    private leases: SharedLeases,
+    private log: string[],
+  ) {
+    super();
+  }
+  override async getLeaseOwner(key: string) {
+    if (this.leaseBackendDown) throw new Error('lease backend unreachable');
+    return this.leases.get(key);
+  }
+  override async publish(topic: string, event: Omit<Event, 'id' | 'createdAt'>) {
+    if (event.type === 'run-abort-requested') this.log.push(`abort ${event.runId}`);
+    return super.publish(topic, event);
+  }
+}
+
+/**
+ * A real code agent on a replica that never saw any of the card's runs start. Only a durable one
+ * can stop a run another process executes.
+ */
+function coldReplica(pubsub: ReplicaPubSub, durable: boolean) {
+  const base = new Agent({
+    id: 'code-agent',
+    name: 'code agent',
+    instructions: 'Work cards.',
+    model: 'openai/gpt-4o-mini',
+  });
+  const agent = durable ? createDurableAgent({ agent: base }) : base;
+  const mastra = new Mastra({ agents: { codeAgent: agent }, pubsub, logger: false });
+  return mastra.getAgent('codeAgent');
+}
+
+async function seatOn(
+  storage: WorkItemsStorage,
+  { orgId = 'org-1', name, sessionId = `session-${name}` }: { orgId?: string; name: string; sessionId?: string },
+) {
+  const { item } = await storage.upsert({
+    orgId,
+    userId: 'user-1',
+    factoryProjectId: PROJECT_ID,
+    input: {
+      externalSource: { integrationId: 'github', type: 'issue', externalId: `github-issue:${name}` },
+      title: name,
+      stages: ['execute'],
+      sessions: {},
+      metadata: {},
+    },
+  });
+  const threadId = `thread-${name}`;
+  const prepared = await storage.prepareRunStart({
+    orgId,
+    userId: 'user-1',
+    factoryProjectId: PROJECT_ID,
+    workItem: { id: item.id, input: item.input },
+    role: 'work',
+    session: { sessionId, branch: `factory/${name}`, threadId },
+    resourceId: PROJECT_ID,
+    kickoffKey: `kickoff-${item.id}`,
+    kickoffMessage: null,
+  });
+  await storage.markPendingStart(prepared.binding.id, 'sent');
+  const card = { orgId, factoryProjectId: PROJECT_ID, workItemId: item.id };
+  return { card, sessionId, threadId, bindingId: prepared.binding.id };
+}
+
+async function board({ durable = true }: { durable?: boolean } = {}) {
+  const storage = (await createFactoryStorageForTests()).workItems;
+  const leases: SharedLeases = new Map();
+  const log: string[] = [];
+  const pubsub = new ReplicaPubSub(leases, log);
+  const agent = coldReplica(pubsub, durable);
+  const recording: StopCardRunsOptions['storage'] = {
+    listRunBindings: (...args) => storage.listRunBindings(...args),
+    requestRunBindingStopById: async input => {
+      log.push(`record ${input.bindingId}`);
+      await storage.requestRunBindingStopById(input);
+    },
+    clearRunBindingStopRequest: input => storage.clearRunBindingStopRequest(input),
+  };
+  /** Another replica runs `runId` on the seat's thread and holds its lease. */
+  const runElsewhere = (threadId: string, runId: string) => leases.set(`${PROJECT_ID}\u0000${threadId}`, runId);
+  return { storage, recording, agent, log, runElsewhere, pubsub };
+}
+
+describe('stopCardRuns', () => {
+  it('records the stop on the seat, then stops the run another replica holds on its thread', async () => {
+    const { storage, recording, agent, log, runElsewhere } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    runElsewhere(seat.threadId, 'run-a');
+    const asked: string[] = [];
+    const stop = stopCardRuns({
+      storage: recording,
+      agentFor: async () => agent,
+      mayStop: async ({ by, seat }) => {
+        asked.push(`${by.userId} ${seat.sessionId}`);
+        return true;
+      },
+    });
+
+    await expect(stop(seat.card, { userId: 'user-1' })).resolves.toBe(true);
+
+    expect(asked).toEqual(['user-1 session-a']);
+    expect(log).toEqual([`record ${seat.bindingId}`, 'abort run-a']);
+  });
+
+  it('stops a run this process holds on the seat', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const seat = await seatOn(storage, { name: 'a' });
+    const model = new MastraLanguageModelV2Mock({
+      // The model never answers, so the run stays in flight until it is stopped.
+      doStream: async ({ abortSignal }) => ({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: 'stream-start', warnings: [] });
+            abortSignal?.addEventListener('abort', () => controller.error(abortSignal.reason));
+          },
+        }),
+      }),
+    });
+    const mastra = new Mastra({
+      agents: { codeAgent: new Agent({ id: 'code-agent', name: 'code agent', instructions: 'Work cards.', model }) },
+      pubsub: new EventEmitterPubSub(),
+      storage: new InMemoryStore(),
+      logger: false,
+    });
+    const agent = mastra.getAgent('codeAgent');
+    const run = await agent.stream('Build it', { memory: { thread: seat.threadId, resource: PROJECT_ID } });
+    const ended = run.consumeStream().catch(() => undefined);
+    await vi.waitFor(() =>
+      expect(agent.getActiveThreadRunId({ threadId: seat.threadId, resourceId: PROJECT_ID })).toBeDefined(),
+    );
+
+    await expect(stopCardRuns({ storage, agentFor: async () => agent })(seat.card)).resolves.toBe(true);
+
+    await ended;
+    expect(await run.finishReason).toBe('aborted');
+    await expect(storage.runBindingStopRequested({ orgId: 'org-1', bindingId: seat.bindingId })).resolves.toBe(true);
+  });
+
+  it('takes the stop back when the run it found is out of reach', async () => {
+    // A plain agent can't stop a run another process executes, which keeps going.
+    const { storage, recording, agent, log, runElsewhere } = await board({ durable: false });
+    const seat = await seatOn(storage, { name: 'a' });
+    runElsewhere(seat.threadId, 'run-a');
+
+    await expect(stopCardRuns({ storage: recording, agentFor: async () => agent })(seat.card)).resolves.toBe(false);
+
+    expect(log).toEqual([`record ${seat.bindingId}`]);
+    await expect(storage.runBindingStopRequested({ orgId: 'org-1', bindingId: seat.bindingId })).resolves.toBe(false);
+  });
+
+  it("counts a seat whose thread lease can't be read as having no run", async () => {
+    const { storage, recording, agent, log, runElsewhere, pubsub } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    runElsewhere(seat.threadId, 'run-a');
+    pubsub.leaseBackendDown = true;
+
+    await expect(stopCardRuns({ storage: recording, agentFor: async () => agent })(seat.card)).resolves.toBe(false);
+
+    expect(log).toEqual([]);
+  });
+
+  it("leaves the seat of another card on the same agent unflagged, so that card's run isn't settled as stopped", async () => {
+    const { storage, agent, runElsewhere } = await board();
+    const seat = await seatOn(storage, { name: 'a', sessionId: 'agent-1' });
+    const sameAgent = await seatOn(storage, { name: 'b', sessionId: 'agent-1' });
+    runElsewhere(seat.threadId, 'run-a');
+    runElsewhere(sameAgent.threadId, 'run-b');
+
+    await expect(stopCardRuns({ storage, agentFor: async () => agent })(seat.card)).resolves.toBe(true);
+
+    const requested = (bindingId: string) => storage.runBindingStopRequested({ orgId: 'org-1', bindingId });
+    await expect(requested(seat.bindingId)).resolves.toBe(true);
+    await expect(requested(sameAgent.bindingId)).resolves.toBe(false);
+  });
+
+  it('stops nothing and records no stop on a seat with no run', async () => {
+    const { storage, recording, agent, log } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+
+    await expect(stopCardRuns({ storage: recording, agentFor: async () => agent })(seat.card)).resolves.toBe(false);
+
+    expect(log).toEqual([]);
+  });
+
+  it('stops none of the runs when the person may not stop one of them', async () => {
+    const { storage, recording, agent, log, runElsewhere } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    runElsewhere(seat.threadId, 'run-a');
+    const stop = stopCardRuns({ storage: recording, agentFor: async () => agent, mayStop: async () => false });
+
+    await expect(stop(seat.card, { userId: 'user-2' })).resolves.toBe(false);
+
+    expect(log).toEqual([]);
+  });
+
+  it("leaves the runs of another card and another org's card alone", async () => {
+    const { storage, recording, agent, log, runElsewhere } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    const otherCard = await seatOn(storage, { name: 'b' });
+    const otherOrg = await seatOn(storage, { orgId: 'org-2', name: 'c' });
+    runElsewhere(otherCard.threadId, 'run-b');
+    runElsewhere(otherOrg.threadId, 'run-c');
+
+    await expect(stopCardRuns({ storage: recording, agentFor: async () => agent })(seat.card)).resolves.toBe(false);
+
+    expect(log).toEqual([]);
+  });
+});

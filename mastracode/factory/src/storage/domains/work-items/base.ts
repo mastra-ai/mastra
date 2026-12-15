@@ -3721,6 +3721,18 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     );
   }
 
+  /**
+   * Stops the run of one binding on purpose, as `requestRunBindingStop` does for a session: for a
+   * session that serves many cards' bindings at once, the stop of one card's run is not about the others.
+   */
+  async requestRunBindingStopById(input: { orgId: string; bindingId: string; at: Date }): Promise<void> {
+    await this.#db.updateMany(
+      'factory_run_bindings',
+      { id: input.bindingId, org_id: input.orgId, status: 'active' },
+      { stop_requested_at: input.at },
+    );
+  }
+
   /** Before each kickoff: a stop requested earlier, even with nothing running, is not about the run it starts. */
   async clearRunBindingStopRequest(input: { orgId: string; bindingId: string }): Promise<void> {
     await this.#db.updateMany(

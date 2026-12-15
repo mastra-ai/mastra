@@ -72,6 +72,8 @@ export type { FactoryExitResult } from './rules/exit-result.js';
 export { applyPhaseOutcome } from './rules/phase-outcome-move.js';
 export { RESUME_INTERRUPTED_RUN } from './rules/dispatcher.js';
 export { adoptOpenCards } from './board-engine/adopt-open-cards.js';
+export { stopCardRuns } from './board-engine/stop-card-runs.js';
+export type { StopCardRunsOptions } from './board-engine/stop-card-runs.js';
 export { WorkflowBoardEngine, createWorkflowBoardEngine } from './board-engine/workflow-engine.js';
 export type { WorkflowBoardEngineOptions } from './board-engine/workflow-engine.js';
 export { FACTORY_BOARD_WORKFLOW_ID, FACTORY_CARD_STEP_STATES, boardRunId } from './board-engine/board-workflow.js';
