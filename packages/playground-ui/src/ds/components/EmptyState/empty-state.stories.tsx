@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Button } from '../Button';
 import { EmptyStateIllustration } from './empty-state-illustration';
-import { EmptyState } from './EmptyState';
+import { EmptyState, EmptyStatePrimaryAction } from './EmptyState';
 import { IconInboxEmpty } from '@/ds/icons/central/IconInboxEmpty';
 
 const meta: Meta<typeof EmptyState> = {
@@ -107,6 +107,25 @@ export const Illustrated: Story = {
     descriptionSlot: 'Traces appear here when your agents run.',
     actionSlot: <Button>Open setup</Button>,
   },
+};
+
+/** A full-page empty state: the main step is `primaryAction`, anything beside it goes in `actionSlot`. */
+export const SplitWithPrimaryAction: Story = {
+  parameters: { layout: 'fullscreen' },
+  args: {
+    layout: 'split',
+    variant: 'fill',
+    iconSlot: <EmptyStateIllustration name="environments" />,
+    titleSlot: 'No environments yet',
+    descriptionSlot: 'Create a production environment to deploy this project.',
+    primaryAction: <EmptyStatePrimaryAction>New environment</EmptyStatePrimaryAction>,
+    actionSlot: <Button variant="ghost">Read the docs</Button>,
+  },
+  render: args => (
+    <div className="h-screen">
+      <EmptyState {...args} />
+    </div>
+  ),
 };
 
 export const IllustratedError: Story = {

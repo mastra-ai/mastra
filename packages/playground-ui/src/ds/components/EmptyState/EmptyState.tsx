@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { Button } from '@/ds/components/Button';
+import type { ButtonProps } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
 import { IconCircleBanSign } from '@/ds/icons/central/IconCircleBanSign';
 import { IconCircleX } from '@/ds/icons/central/IconCircleX';
@@ -22,6 +24,12 @@ export type EmptyStateProps = {
   iconSlot?: React.ReactNode;
   titleSlot: React.ReactNode;
   descriptionSlot?: React.ReactNode;
+  /**
+   * The one next step: what creates or sets up the thing that's missing. An `EmptyStatePrimaryAction`, or a
+   * component that renders one, so every empty state's main button looks the same.
+   */
+  primaryAction?: React.ReactNode;
+  /** Actions beside the primary one (docs, support, a second way in), or a recovery action (Try again, Back to …). Never primary. */
   actionSlot?: React.ReactNode;
   statusSlot?: React.ReactNode;
   className?: string;
@@ -43,6 +51,7 @@ export function EmptyState({
   iconSlot = defaultIconByTone[tone],
   titleSlot,
   descriptionSlot,
+  primaryAction,
   actionSlot,
   statusSlot,
   className,
@@ -61,7 +70,18 @@ export function EmptyState({
           {descriptionSlot}
         </Txt>
       )}
-      {actionSlot && <div className={cn('max-w-full', split ? 'mt-6' : 'mt-4')}>{actionSlot}</div>}
+      {(primaryAction || actionSlot) && (
+        <div className={cn('max-w-full', split ? 'mt-6' : 'mt-4')}>
+          {primaryAction ? (
+            <div className={cn('flex flex-wrap items-center gap-3', !split && 'justify-center')}>
+              {primaryAction}
+              {actionSlot}
+            </div>
+          ) : (
+            actionSlot
+          )}
+        </div>
+      )}
       {statusSlot && (
         // A div, not a paragraph: the status is often a Spinner or a loader beside its text.
         <div
@@ -121,4 +141,11 @@ export function EmptyState({
   }
 
   return content;
+}
+
+export type EmptyStatePrimaryActionProps = Omit<ButtonProps, 'variant' | 'size'>;
+
+/** An empty state's main step: always the primary button at the default size. Goes in `primaryAction`. */
+export function EmptyStatePrimaryAction(props: EmptyStatePrimaryActionProps) {
+  return <Button {...props} variant="primary" />;
 }
