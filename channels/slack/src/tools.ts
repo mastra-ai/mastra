@@ -273,7 +273,9 @@ export function createSlackTools(options: CreateChannelToolsOptions = {}): Chann
 
     postBlocks: createTool({
       id: 'postBlocks',
-      description: `Post a Slack message built from Block Kit blocks, for layouts a reply can't show: a card, a container with code blocks (rich_text_preformatted), an alert, a carousel of cards, a table. text is the notification and screen reader text. If Slack rejects the blocks, the result has its error and details; fix the blocks and call again. Posts in this conversation's thread unless you give threadId.${note}`,
+      description: `Post a Slack message built from Block Kit blocks, for layouts a reply can't show: a card, a container with code blocks (rich_text_preformatted), an alert, a carousel of cards, a table. text is the notification and screen reader text. If Slack rejects the blocks, the result has its error and details; fix the blocks and call again. Posts in this conversation's thread unless you give threadId.${note}
+
+A card is a bordered box: { "type": "card", "title": { "type": "mrkdwn", "text": "..." }, "subtitle": {...}, "body": {...}, "subtext": {...}, "hero_image": { "type": "image", "image_url": "https://...", "alt_text": "..." }, "actions": [buttons] }. Every field is optional, but give at least one of title, body, actions or hero_image. Title and subtitle are at most 150 characters; body and subtext at most 200, with no code blocks. At most 3 buttons. A carousel shows up to 10 cards side by side: { "type": "carousel", "elements": [cards] }. Buttons do nothing when clicked unless they have a url.`,
       inputSchema: z.object({
         blocks: blockKitBlocksSchema,
         text: z.string().min(1).describe('Plain text for notifications and screen readers'),

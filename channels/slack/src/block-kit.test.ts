@@ -14,6 +14,7 @@ import { z } from 'zod';
 
 import { SlackProvider } from './provider';
 import { createSlackTools } from './tools';
+import type { SlackProviderConfig } from './types';
 
 type SlackCall = { method: string; text?: string; blocks?: SlackBlock[] };
 type UserMessage = { role: 'user'; content: { type: string; text?: string }[] };
@@ -44,6 +45,15 @@ const codeBlocks = [
     ],
   },
 ];
+
+/** A status card the agent renders with render_card, as json-render elements. */
+const statusCard = {
+  root: 'card',
+  elements: {
+    card: { type: 'Card', props: { title: 'Deploy status' }, children: ['text'] },
+    text: { type: 'Text', props: { content: 'All regions are healthy.' } },
+  },
+};
 
 let slackApi: Server;
 /** The tool results the model saw on its last call. */
@@ -124,21 +134,28 @@ function scriptedModel() {
             { type: 'text-end', id: 't' },
           ]
         : [
-            ask.includes('code')
+            ask.includes('status')
               ? {
                   type: 'tool-call',
-                  toolCallId: 'call-blocks',
-                  toolName: 'postBlocks',
-                  input: JSON.stringify({ blocks: codeBlocks, text: 'Refund result' }),
+                  toolCallId: 'call-render',
+                  toolName: 'render_card',
+                  input: JSON.stringify({ spec: statusCard }),
                 }
-              : ask.includes('refund')
-                ? { type: 'tool-call', toolCallId: 'call-refund', toolName: 'refund', input: '{"order":"42"}' }
-                : {
+              : ask.includes('code')
+                ? {
                     type: 'tool-call',
-                    toolCallId: 'call-card',
-                    toolName: 'setApprovalCard',
-                    input: JSON.stringify({ blocks: savedCard }),
-                  },
+                    toolCallId: 'call-blocks',
+                    toolName: 'postBlocks',
+                    input: JSON.stringify({ blocks: codeBlocks, text: 'Refund result' }),
+                  }
+                : ask.includes('refund')
+                  ? { type: 'tool-call', toolCallId: 'call-refund', toolName: 'refund', input: '{"order":"42"}' }
+                  : {
+                      type: 'tool-call',
+                      toolCallId: 'call-card',
+                      toolName: 'setApprovalCard',
+                      input: JSON.stringify({ blocks: savedCard }),
+                    },
           ];
       const finishReason = answered ? 'stop' : 'tool-calls';
       return {
@@ -156,7 +173,7 @@ function scriptedModel() {
   });
 }
 
-async function slackApp() {
+async function slackApp(config: SlackProviderConfig = {}) {
   const store = new InMemoryStore();
   await (await store.getStore('channels'))!.saveInstallation({
     id: 'inst-1',
@@ -191,7 +208,7 @@ async function slackApp() {
     tools: { ...createSlackTools(), refund },
   });
   const mastra = new Mastra({ storage: store, agents: { agent }, logger: false });
-  const provider = new SlackProvider({ baseUrl: 'https://example.com' });
+  const provider = new SlackProvider({ baseUrl: 'https://example.com', ...config });
   provider.__attach(mastra);
   const route = provider.getRoutes().find(r => r.path === '/slack/events/:webhookId')!;
   const handler = await route.createHandler!({ mastra });
@@ -334,5 +351,22 @@ describe('postBlocks', () => {
 
     await vi.waitFor(() => expect(JSON.stringify(toolResults)).toContain('invalid_blocks'), { timeout: 5000 });
     expect(JSON.stringify(toolResults)).toContain('"ok":false');
+  });
+});
+
+describe('render_card', () => {
+  it('posts a card the agent renders as a native card block', async () => {
+    const dm = await slackApp({ generativeUI: true });
+    await dm('show me the deploy status', '100.1');
+
+    await vi.waitFor(() => expect(posted()).toHaveLength(1), { timeout: 5000 });
+    expect(posted()[0]!.blocks).toEqual([
+      {
+        type: 'card',
+        title: { type: 'plain_text', text: 'Deploy status', emoji: true },
+        body: { type: 'mrkdwn', text: 'All regions are healthy.' },
+      },
+    ]);
+    expect(posted()[0]!.text).toContain('Deploy status');
   });
 });

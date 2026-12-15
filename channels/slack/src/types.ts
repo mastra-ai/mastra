@@ -232,7 +232,8 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
 
   /**
    * Post cards that fit as Slack's native `card` block: a bordered card with a
-   * title, subtitle, body and up to three buttons, like tool approval cards.
+   * title, subtitle, body and up to three buttons, like tool approval cards
+   * and cards from `render_card`.
    * Other cards are posted as header and section blocks. Button action ids and
    * the notification text are the same either way. Set `false` to post every
    * card as header and section blocks. An approval card saved with the
