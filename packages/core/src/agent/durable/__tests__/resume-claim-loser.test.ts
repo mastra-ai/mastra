@@ -234,6 +234,40 @@ describe('DurableAgent resume claim loser (#27365)', () => {
     },
   );
 
+  it('checks execute permission before a cold resume takes over an abandoned run (COR-1644)', async () => {
+    const execute = vi.fn(async () => ({ ok: true }));
+    const fga: IFGAProvider = {
+      check: async () => true,
+      require: async (user, input) => {
+        if (user.id === 'denied') throw new FGADeniedError(user, input.resource, input.permission);
+      },
+      filterAccessible: async () => [],
+    };
+    const { storage, durableAgent } = setup(
+      execute,
+      { requestContext: new RequestContext([['user', { id: 'allowed' }]]) },
+      undefined,
+      { fga, onProcessorContext: () => {} },
+    );
+    const runId = await suspend(durableAgent);
+    const row = (await workflowRow(storage, runId))!;
+    const snapshot = typeof row.snapshot === 'string' ? JSON.parse(row.snapshot) : row.snapshot;
+    // Model a process dying after claiming the suspended run, before continuing it.
+    await rewriteRow(storage, runId, { ...snapshot, status: 'running' });
+    globalRunRegistry.delete(runId);
+    const before = await workflowRow(storage, runId);
+    const coldAgent = createDurableAgent({ agent: durableAgent.agent, pubsub });
+    new Mastra({ agents: { 'loser-agent': coldAgent }, logger: false, storage, pubsub, server: { fga } });
+    const recover = vi.spyOn(coldAgent, 'recoverActiveRuns');
+
+    await expect(
+      coldAgent.resume(runId, { approved: true }, { requestContext: new RequestContext([['user', { id: 'denied' }]]) }),
+    ).rejects.toThrow(FGADeniedError);
+    expect(recover).not.toHaveBeenCalled();
+    expect(await workflowRow(storage, runId)).toEqual(before);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('rejects a terminal cold run before inspecting its input or taking a recovery claim', async () => {
     const execute = vi.fn(async () => ({ ok: true }));
     const { storage, durableAgent } = setup(execute);

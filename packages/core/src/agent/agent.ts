@@ -15390,6 +15390,29 @@ export class Agent<
       }
 
       if (snapshot?.status === 'running' && workflowsStore) {
+        // Taking over the dead claim recovers the run, which can execute its remaining steps, so the
+        // caller must be allowed to run the agent first. Checked against this caller and the run's
+        // persisted thread, the same identity the check below uses. (COR-1644)
+        const runThread = readRunThread(workflowInput);
+        const callerRequestContext =
+          options?.requestContext ??
+          (workflowInput.requestContextEntries
+            ? new RequestContext<unknown>(Object.entries(withoutLiveRequestKeys(workflowInput.requestContextEntries)))
+            : undefined);
+        // Dynamic defaults are only resolved when the check needs the default actor.
+        const actor =
+          options?.actor !== undefined || !this.#mastra?.getServer()?.fga
+            ? options?.actor
+            : (await this.getDefaultOptions({ requestContext: callerRequestContext }))?.actor;
+        await this.requireAgentExecutionFGA({
+          requestContext: callerRequestContext,
+          runId,
+          snapshotMemoryInfo: {
+            threadId: runThread.threadId,
+            resourceId: runThread.resourceId ?? options?.memory?.resource,
+          },
+          actor,
+        });
         // Recovery can execute the run. Dynamic defaults still require the rehydrated context below.
         this.agentForExecution.__validateStaticModelTimeoutSettings(options?.modelSettings);
         validateModelTimeoutSettings((options?.modelSettings ?? workflowInput.options?.modelSettings)?.timeout);
