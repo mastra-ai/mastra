@@ -21,7 +21,7 @@ import type { DurableRunRuntime } from './run-runtime';
 import { createDurableAgentStream, emitChunkEvent } from './stream-adapter';
 import type { DurableAgentStreamOptions, DurableAgentStreamResult, RunRegistryEntry } from './types';
 
-/** What starting a durable run reads: its runtime, the agent that hosts it, and the engine it runs on. */
+/** What starting or resuming a durable run reads: its runtime, the agent that hosts it, and the engine it runs on. */
 export interface DurableRunStart {
   runtime: DurableRunRuntime;
   host: RunRuntimeHost;

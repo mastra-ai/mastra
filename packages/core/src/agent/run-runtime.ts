@@ -6,7 +6,7 @@ import type { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
 import type { FullOutput, MastraModelOutput } from '../stream/base/output';
 import type { DynamicArgument } from '../types';
-import type { WorkflowResult } from '../workflows/types';
+import type { WorkflowResult, WorkflowRunState } from '../workflows/types';
 import type { Agent } from './agent';
 import type { AgentExecutionOptions, InnerAgentExecutionOptions, PublicAgentExecutionOptions } from './agent.types';
 import type { DefaultAgentExecutionEngine } from './durable/execution-engine';
@@ -95,6 +95,18 @@ export interface RunHooks {
   deleteAbortedSuspendedRun(runId: string): Promise<boolean>;
   /** Warns when a durable run's request-context snapshot leaves out a value, if the agent's policy asks for it. */
   omittedRequestContextEntryWarning(): (() => void) | undefined;
+  /** The run's pubsub, fenced so a segment that lost the run stops writing to it. */
+  fenceRunPubSub(fence: ExecutionFence | undefined, abortController: AbortController | undefined): PubSub;
+  /** Rejects resume data the suspended tool call doesn't accept. */
+  validateToolResumeData(check: {
+    snapshot: WorkflowRunState;
+    toolCallId: string | undefined;
+    resumeData: unknown;
+    requestContext: RequestContext | undefined;
+    executableTools?: Record<string, unknown>;
+    runId: string;
+    method: string;
+  }): Promise<void>;
 }
 
 /** What an agent gives the run runtime its engine creates. */
