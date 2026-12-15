@@ -107,7 +107,7 @@ const result = await runEvals({
 })
 ```
 
-Use `threshold: 1` to turn the verdict into a pass or fail: the score is binary, so any lower threshold always passes.
+Use `threshold: 1` to turn the verdict into a pass or fail: the score is binary, so any threshold above 0 passes only when the verdict is satisfied (score 1).
 
 ## Persisting scores
 

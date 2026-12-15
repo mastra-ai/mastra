@@ -1,5 +1,98 @@
 # mastra
 
+## 1.44.0-alpha.13
+
+### Minor Changes
+
+- Added `mastra api factory tools`, which lists the tools Factory sessions get, with the ids board phases use to grant them. ([#33327](https://github.com/mastra-ai/mastra/pull/33327))
+
+  ```bash
+  mastra api factory tools
+  ```
+
+- Added `mastra api factory default-model get`, `mastra api factory default-model update` and `mastra api factory model-packs update`, to read and change the model your own new Factory sessions start on. ([#33332](https://github.com/mastra-ai/mastra/pull/33332))
+
+  ```bash
+  mastra api factory default-model update '{"modelId":"openai/gpt-6.2-sol"}'
+  mastra api factory default-model get
+  ```
+
+- Added `mastra api factory session` commands to manage Factory sessions: `list`, `get`, `rename`, `generate-title`, `visibility`, `delete`, `sandbox-start`, `sandbox-restart`, `sandbox-recreate` and `answer-approval`. ([#33488](https://github.com/mastra-ai/mastra/pull/33488))
+
+  ```bash
+  mastra api factory session list <project-id>
+  mastra api factory session rename <session-id> '{"title":"Fix the login redirect"}'
+  ```
+
+### Patch Changes
+
+- Improved startup speed and made version and help requests faster. Template creation no longer starts an extra package runner process. Numeric options are validated consistently, and diagnostics no longer pass through terminal control sequences. ([#33420](https://github.com/mastra-ai/mastra/pull/33420))
+
+- `create-mastra` now says where your project will appear while it is being set up. The project is prepared in a temporary folder and moved to `./<name>` only after dependencies install, so tools and coding agents that check `./<name>` mid-install no longer find an empty directory without explanation: ([#33416](https://github.com/mastra-ai/mastra/pull/33416))
+
+  ```
+  ●  Preparing files in a temporary folder. Your project will appear at ./demo when setup finishes.
+  ```
+
+- `mastra api` now describes the Factory run queue's new entry `id`, and a `decisionId` that is `null` for a run a host starts itself. ([#33498](https://github.com/mastra-ai/mastra/pull/33498))
+
+- Deploy commands (`mastra deploy`, `mastra studio deploy`, `mastra server deploy`) no longer pick up `.env.test` or files ending in `.local` (like `.env.local` or `.env.production.local`) when looking for an env file to upload. These files usually hold test or personal machine settings, and they no longer show up in the env file prompt or cause "Multiple env files found" errors with `--yes`. Pass `--env-file` to deploy one of them on purpose: ([#33456](https://github.com/mastra-ai/mastra/pull/33456))
+
+  ```sh
+  mastra deploy --env-file .env.local
+  ```
+
+  When no other env file is left, the deploy notice names the skipped files.
+
+- Studio's trace **Scores** popover, its count, the score drawer and a thread turn's Scores view now list every score of the trace. A live scorer on an agent that runs inside a workflow step or as a sub-agent saves its score on that agent's span, and Studio showed **Scores (0)** for it. Against a server older than this read, Studio still lists the root span's scores. Fixes [#32336](https://github.com/mastra-ai/mastra/issues/32336). ([#33230](https://github.com/mastra-ai/mastra/pull/33230))
+
+- Updated dependencies [[`3e275c2`](https://github.com/mastra-ai/mastra/commit/3e275c22ef94c6fc5e2ec13c6bc6310dea7c98c9), [`5af1621`](https://github.com/mastra-ai/mastra/commit/5af1621eb0d99f8f026e6a0c197206feff9425c9), [`f09c626`](https://github.com/mastra-ai/mastra/commit/f09c626c5bf7c3441c799ff80cb0822de2da70b4), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`56a67b0`](https://github.com/mastra-ai/mastra/commit/56a67b0871e1d5d6af4eb122476343120d22bd48), [`8102b70`](https://github.com/mastra-ai/mastra/commit/8102b70ea624ec9bb4abd1263c3b599da6298662), [`30f7747`](https://github.com/mastra-ai/mastra/commit/30f774728632ff87f1f8dd68e1a3b5f6171afe1f), [`0c8d472`](https://github.com/mastra-ai/mastra/commit/0c8d4725cbf57ee239fa157e448170ad8b470d64), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`95deece`](https://github.com/mastra-ai/mastra/commit/95deece3b282a96184786bf29f89129b0fc146a2), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a)]:
+  - @mastra/core@1.90.0-alpha.12
+  - @mastra/deployer@1.90.0-alpha.12
+  - @mastra/platform@0.5.0-alpha.13
+
+## 1.43.1-alpha.12
+
+### Patch Changes
+
+- Updated dependencies [[`21bf680`](https://github.com/mastra-ai/mastra/commit/21bf68014b233372a04e8e809edd86762e0067ac), [`26295ef`](https://github.com/mastra-ai/mastra/commit/26295ef1bcf50053c99e6d99bae27aadbc099d62)]:
+  - @mastra/core@1.90.0-alpha.11
+  - @mastra/platform@0.5.0-alpha.12
+  - @mastra/deployer@1.90.0-alpha.11
+
+## 1.43.1-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7)]:
+  - @mastra/core@1.90.0-alpha.10
+  - @mastra/platform@0.5.0-alpha.11
+  - @mastra/deployer@1.90.0-alpha.10
+
+## 1.43.1-alpha.10
+
+### Patch Changes
+
+- Updated dependencies [[`8995f47`](https://github.com/mastra-ai/mastra/commit/8995f4738eb62f5162e4ae5d3fe60c1aa44a8667), [`7790e0d`](https://github.com/mastra-ai/mastra/commit/7790e0dc9d5d7cf5a01f7274a8bfb199e1242487), [`8e97bc9`](https://github.com/mastra-ai/mastra/commit/8e97bc9e21658c9cbb997aeb147585786156debb), [`460082d`](https://github.com/mastra-ai/mastra/commit/460082dfc918ab9c1070e92e51c8e7e6e5b42c92), [`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`57dd621`](https://github.com/mastra-ai/mastra/commit/57dd621ec829848148b1d405535a115f757b4332), [`e55902d`](https://github.com/mastra-ai/mastra/commit/e55902d4f350d289430176940ba767f488c796d7), [`2b42f55`](https://github.com/mastra-ai/mastra/commit/2b42f5526da1c7baf8a3f788347d796cee58cc26), [`1c071cc`](https://github.com/mastra-ai/mastra/commit/1c071ccc8febdcea6437670bb2c840b357ad14a4), [`c5b8f4d`](https://github.com/mastra-ai/mastra/commit/c5b8f4d960ff8e9eb03cfbac57353b0fc75ba065), [`b72f7f2`](https://github.com/mastra-ai/mastra/commit/b72f7f2921547ca9f1ba66cb02836c18d7db123e), [`c23eaca`](https://github.com/mastra-ai/mastra/commit/c23eacacf81370bab96cdc1942a04bdfb54919f2), [`3e3ea86`](https://github.com/mastra-ai/mastra/commit/3e3ea86f2da9e962fcd3f667d74d74b6043514ad), [`84002dc`](https://github.com/mastra-ai/mastra/commit/84002dc33039206e128123570cfe4d059634af60)]:
+  - @mastra/core@1.90.0-alpha.9
+  - @mastra/deployer@1.90.0-alpha.9
+  - @mastra/platform@0.5.0-alpha.10
+
+## 1.43.1-alpha.9
+
+### Patch Changes
+
+- Factory setup now lets you pick one or more repositories in the Codebase step instead of just one. Your picks stay selected while you search, refresh or manage access. The factory name defaults to the account the repositories share, and creating the factory links every repository you picked. ([#33312](https://github.com/mastra-ai/mastra/pull/33312))
+
+- Raised the `@mastra/core` peer dependency to `>=1.90.0`, which `project.getDatasetsStorage()` and `project.getExperimentsStorage()` in `@mastra/platform` require. ([#33314](https://github.com/mastra-ai/mastra/pull/33314))
+
+- Fixed the score drawer in Studio opening empty for a score picked on the second or later page of a trace's **Scores** popover or of a thread turn's Scores view. The drawer now loads the picked score by ID instead of looking it up on the first page. ([#33238](https://github.com/mastra-ai/mastra/pull/33238))
+
+- Updated dependencies [[`3e8793c`](https://github.com/mastra-ai/mastra/commit/3e8793c95ea4c9a4938732bde9247ff98cf5fddd), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c), [`134c9e8`](https://github.com/mastra-ai/mastra/commit/134c9e89c81ead194be5ed0e81c4f8c488dc3ce5), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`a5dbc7d`](https://github.com/mastra-ai/mastra/commit/a5dbc7d1068583370aa36dfabdbddf7ef93426de), [`be033b1`](https://github.com/mastra-ai/mastra/commit/be033b155fdd73daef0a7d7745a77443744af699), [`9c6d7f3`](https://github.com/mastra-ai/mastra/commit/9c6d7f33312ffe8b69a2bd42133a5b23bcb066fa), [`fe42ae2`](https://github.com/mastra-ai/mastra/commit/fe42ae285d037a9e41e5744a78fc823121ba1e7e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c)]:
+  - @mastra/core@1.90.0-alpha.8
+  - @mastra/platform@0.5.0-alpha.9
+  - @mastra/deployer@1.90.0-alpha.8
+
 ## 1.43.1-alpha.8
 
 ### Patch Changes

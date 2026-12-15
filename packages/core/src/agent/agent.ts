@@ -2,7 +2,6 @@
 
 import type { UIMessage } from '@internal/ai-sdk-v4';
 import type { ModelMessage } from '@internal/ai-sdk-v5';
-import { wrapSchemaWithNullTransform } from '@mastra/schema-compat';
 import type { StandardSchemaWithJSON } from '@mastra/schema-compat/schema';
 import type { JSONSchema7 } from 'json-schema';
 import { z } from 'zod/v4';
@@ -157,7 +156,6 @@ import { getSnapshotMemoryInfo } from '../storage';
 import type { GoalObjectiveRecord } from '../storage/domains/thread-state/base';
 import type { ChunkType, MastraAgentNetworkStream, MastraOnFinishCallback } from '../stream';
 import { ChunkFrom } from '../stream';
-import { usesOpenAIStrictJsonSchema } from '../stream/aisdk/v5/execute';
 import type { FullOutput, MastraModelOutput } from '../stream/base/output';
 import type { ToolCallChunk, DelegatedPauseIdentity, MastraStreamTransformOptions } from '../stream/types';
 import { createTool } from '../tools';
@@ -3073,6 +3071,9 @@ export class Agent<
 
     const committedWorkflow = workflow.commit() as T;
     if (isProcessorWorkflow(committedWorkflow)) {
+      committedWorkflow.__processInput = validProcessors.some(
+        processor => isProcessorWorkflow(processor) || !!processor.processInput,
+      );
       committedWorkflow.__processOutputStream = validProcessors.some(
         processor => isProcessorWorkflow(processor) || !!processor.processOutputStream,
       );
@@ -9449,36 +9450,6 @@ export class Agent<
       this.logger.warn('No memory is configured but resourceId and threadId were passed in args', { agent: this.name });
     }
 
-    // Apply null→undefined transform for OpenAI structured output validation.
-    // OpenAI strict mode sends null for optional fields, but schemas like Zod's .optional()
-    // reject null. The wrapper transforms null→undefined for non-required fields before
-    // validation, working with any schema type (Zod, ArkType, JSON Schema, etc.).
-    //
-    // Skip when structuredOutput.model is provided because the StructuredOutputProcessor will
-    // create its own inner agent call, which will apply its own transform.
-    if ('structuredOutput' in options && options.structuredOutput?.schema && !options.structuredOutput?.model) {
-      const structuredOutputModel = llm.getModel();
-      const targetProvider = structuredOutputModel.provider;
-      const targetModelId = structuredOutputModel.modelId;
-
-      if (
-        targetProvider.includes('openai') ||
-        targetModelId?.includes('openai') ||
-        usesOpenAIStrictJsonSchema(
-          structuredOutputModel,
-          mergeProviderOptions(options.providerOptions, llm.getProviderOptions()),
-        )
-      ) {
-        options = {
-          ...options,
-          structuredOutput: {
-            ...options.structuredOutput,
-            schema: wrapSchemaWithNullTransform(options.structuredOutput.schema as any) as any,
-          },
-        };
-      }
-    }
-
     const runId =
       options.runId ||
       this.#mastra?.generateId({
@@ -15393,9 +15364,42 @@ export class Agent<
       }
 
       if (snapshot?.status === 'running' && workflowsStore) {
-        // Recovery can execute the run. Dynamic defaults still require the rehydrated context below.
+        // Taking over the dead claim recovers the run, which can execute its remaining steps, so the
+        // caller must be allowed to run the agent first. Checked against this caller and the run's
+        // persisted thread, the same identity the check below uses. (COR-1644)
+        // Invalid timeouts are rejected before dynamic defaults are resolved for the check below.
         this.agentForExecution.__validateStaticModelTimeoutSettings(options?.modelSettings);
         validateModelTimeoutSettings((options?.modelSettings ?? workflowInput.options?.modelSettings)?.timeout);
+        const runThread = readRunThread(workflowInput);
+        // Built like the resume context below: the run's persisted values fill keys the caller left
+        // unset. A copy, so a denied takeover leaves the caller's context untouched.
+        const persistedEntries = workflowInput.requestContextEntries
+          ? Object.entries(withoutLiveRequestKeys(workflowInput.requestContextEntries))
+          : undefined;
+        let callerRequestContext: RequestContext<unknown> | undefined;
+        if (options?.requestContext) {
+          callerRequestContext = new RequestContext<unknown>([...options.requestContext.entries()]);
+          for (const [key, value] of persistedEntries ?? []) {
+            if (key === MASTRA_SCOPES_KEY) continue;
+            if (!callerRequestContext.has(key)) callerRequestContext.set(key, value);
+          }
+        } else if (persistedEntries) {
+          callerRequestContext = new RequestContext<unknown>(persistedEntries);
+        }
+        // Dynamic defaults are only resolved when the check needs the default actor.
+        const actor =
+          options?.actor !== undefined || !this.#mastra?.getServer()?.fga
+            ? options?.actor
+            : (await this.getDefaultOptions({ requestContext: callerRequestContext }))?.actor;
+        await this.requireAgentExecutionFGA({
+          requestContext: callerRequestContext,
+          runId,
+          snapshotMemoryInfo: {
+            threadId: runThread.threadId,
+            resourceId: runThread.resourceId ?? options?.memory?.resource,
+          },
+          actor,
+        });
         snapshot = await this.#takeOverResumeClaim(runId, workflowsStore);
         workflowInput = readWorkflowInput(snapshot);
       }
@@ -15406,6 +15410,14 @@ export class Agent<
       const snapshotRequestContext = workflowInput.requestContextEntries
         ? new RequestContext<unknown>(Object.entries(withoutLiveRequestKeys(workflowInput.requestContextEntries)))
         : undefined;
+      // The agent is rebuilt with the caller's context plus the run's saved values (caller wins),
+      // as the resumed segment below is; scopes stay on the run's own context.
+      if (options?.requestContext && snapshotRequestContext) {
+        for (const [key, value] of snapshotRequestContext.entries()) {
+          if (key === MASTRA_SCOPES_KEY) continue;
+          if (!options.requestContext.has(key)) options.requestContext.set(key, value);
+        }
+      }
       const checkpointScopeGrant = await this.executionEngine.loadCheckpointScopeGrant(workflowsStore, snapshot);
       if (snapshotRequestContext) restoreRunAgentScopes(snapshotRequestContext, checkpointScopeGrant);
       rehydratedScopes = readDurableRunScopeGrant(checkpointScopeGrant);
@@ -16180,8 +16192,18 @@ export class Agent<
     await threadRegistration;
 
     // Route the explicit cleanup through the shared performCleanup() so it and
-    // the auto-cleanup timer release the same resources.
-    const cleanup = performCleanup;
+    // the auto-cleanup timer release the same resources. As in stream(), a
+    // cleanup() that arrives while the resumed run is still going waits for it
+    // to settle: releasing the reader first drops the FINISH, so onFinish and
+    // title generation are skipped and the registry entry is left behind.
+    const cleanup = () => {
+      if (runCleanup.done || output.status !== 'running') return performCleanup();
+      void Promise.race([workflowExecution, executionFence.whenSettled])
+        .then(() => this.#executionStreamBus.forRun(this.__usesSharedRunLog()).pubsub.flush())
+        .then(() => waitForEventDelivery())
+        .catch(() => {})
+        .finally(performCleanup);
+    };
 
     const abort = async (reason?: unknown) => {
       if (!abortController.signal.aborted) {

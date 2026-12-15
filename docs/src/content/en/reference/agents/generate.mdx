@@ -358,10 +358,10 @@ const result = await agent.generate('message for agent')
           },
           {
             name: 'requireToolApproval',
-            type: 'boolean',
+            type: 'boolean | ((ctx: { toolName: string; args: Record<string, unknown>; requestContext?: Record<string, unknown>; workspace?: Workspace }) => boolean | Promise<boolean>)',
             isOptional: true,
             description:
-              "When true, all tool calls require explicit approval before execution. The generate() method will return with `finishReason: 'suspended'` and include a `suspendPayload` with tool call details (`toolCallId`, `toolName`, `args`). Use `approveToolCallGenerate()` or `declineToolCallGenerate()` to proceed. See [Agent Approval](/docs/agents/human-in-the-loop#tool-approval-with-generate) for details.",
+              "When true, all tool calls require explicit approval before execution. Pass a function to decide per tool call; return `true` to require approval for that call. The generate() method will return with `finishReason: 'suspended'` and include a `suspendPayload` with tool call details (`toolCallId`, `toolName`, `args`). Use `approveToolCallGenerate()` or `declineToolCallGenerate()` to proceed. See [Agent Approval](/docs/agents/human-in-the-loop#tool-approval-with-generate) for details.",
           },
           {
             name: 'autoResumeSuspendedTools',
@@ -429,7 +429,8 @@ const result = await agent.generate('message for agent')
                     name: 'fallbackValue',
                     type: '<S extends ZodTypeAny>',
                     isOptional: true,
-                    description: "Fallback value to use when schema validation fails and errorStrategy is 'fallback'.",
+                    description:
+                      "Fallback value to use when schema validation fails. Required when errorStrategy is 'fallback'.",
                   },
                 ],
               },

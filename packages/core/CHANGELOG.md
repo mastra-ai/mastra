@@ -1,5 +1,120 @@
 # @mastra/core
 
+## 1.90.0-alpha.12
+
+### Minor Changes
+
+- Added `listScoresByTrace()` to the scores storage domain: a trace's scores whichever of its spans they were saved on, newest first and paged like `listScoresBySpan()`. The in-memory store implements it. Fixes [#32336](https://github.com/mastra-ai/mastra/issues/32336). ([#33230](https://github.com/mastra-ai/mastra/pull/33230))
+
+### Patch Changes
+
+- Browser recording is now labeled Beta in the inline API docs, matching the documentation. ([#33418](https://github.com/mastra-ai/mastra/pull/33418))
+
+- Fixed durable agents recording a tool call with empty arguments when the model hit its output limit partway through a tool call while producing structured output. The run now fails with the truncation error and neither the stream nor the saved thread contains the unfinished tool call, matching regular agents. ([#33356](https://github.com/mastra-ai/mastra/pull/33356))
+
+- Fixed durable agent `resume()` so it checks that the caller may run the agent before taking over a run left behind by a crashed process. Previously, a caller without permission could restart the abandoned run before being rejected. ([#33369](https://github.com/mastra-ai/mastra/pull/33369))
+
+- `resolveWaitUntil` now accepts a request context from any Hono version, so server adapters running on Hono 5 can pass their context without type errors. ([#32870](https://github.com/mastra-ai/mastra/pull/32870))
+
+- Fixed structured output on regular agents when a strict fallback or `prepareStep` model answers in place of a non-strict primary. Optional fields the strict model returns as `null` are now dropped, so they pass validation, as they already were when the primary was strict. A fallback or `prepareStep` model after a non-strict primary still keeps its `null` values when its request is not sent as strict JSON schema, for example with `jsonPromptInjection: true`, a free-form schema such as `z.record()`, or `strictJsonSchema: false`. ([#33250](https://github.com/mastra-ai/mastra/pull/33250))
+
+- Fixed durable agent runs losing `onFinish`, thread title generation, and run cleanup when `cleanup()` is called on a `resume()` result before the resumed run finishes. Cleanup now waits for the run to settle, the same way it does for `stream()`. ([#33364](https://github.com/mastra-ai/mastra/pull/33364))
+
+- Fixed `listActiveRuns()` and `recoverActiveRuns()` missing a durable agent run that stayed running while other runs finished during the scan. Runs that start or finish while the list is being built no longer push a still-running run past the end of a storage batch, a run is no longer listed twice, and a pending run that starts running during the scan is still listed. ([#33349](https://github.com/mastra-ai/mastra/pull/33349))
+
+- Fixed durable agents skipping the run's stored signals for a turn when the check between turns ran on a different server process. An agent memory function that reads session state from the request context's `controller` no longer fails there, so stored signals are delivered on the next turn. ([#33365](https://github.com/mastra-ai/mastra/pull/33365))
+
+- Fixed durable and evented agents saving custom data parts before output processors ran. When a processor with `processDataParts` redacts or drops a non-transient `data-*` part written by a tool, `processInputStep`, `processLLMRequest`, `processLLMResponse`, `processToolResult`, or `processOutputStep`, the thread now stores the redacted part, or nothing when it is dropped, matching what was streamed and what the regular agent saves. ([#33352](https://github.com/mastra-ai/mastra/pull/33352))
+
+- Deprecated the `server.mcp.apps` and `server.mcp.studioUrl` options. They no longer have any effect because the built-in MCP server no longer serves MCP Apps. Remove them from your server config. ([#33448](https://github.com/mastra-ai/mastra/pull/33448))
+
+## 1.90.0-alpha.11
+
+### Patch Changes
+
+- Fixed data parts that an output processor writes with `writer.custom()` going missing from saved conversation history when the processor returns a copy of the messages it was given. The part now stays on the message whether the processor copied the messages before or after writing, so the stored thread and the next turn see the same parts the client saw. A part written during the call stays saved even if the returned copy leaves it out; use `transient: true` for parts that should only be streamed. Fixes #29822. ([#31451](https://github.com/mastra-ai/mastra/pull/31451))
+
+- Fixed `subscribeToThread({ withInitialHistory: true })` missing the start of a reply that another server was still streaming when Mastra uses `CachingPubSub`. Reconnecting clients now get the already-streamed text once, followed by the rest of the reply. Fixes [#33167](https://github.com/mastra-ai/mastra/issues/33167). ([#33350](https://github.com/mastra-ai/mastra/pull/33350))
+
+## 1.90.0-alpha.10
+
+### Patch Changes
+
+- A Knowledge link `[[a|b]]` now always opens page `a` with the label `b`, in agent tools and in Studio. Before, a page whose key or name was `a|b` took the link. Link to such a page by escaping each `|`, as in `[[Q3 \| Q4 plan]]`. Importing a page titled `Rota|On call` no longer moves existing `[[Rota|On call]]` links off `Rota`. Links saved before this change keep their old target in backlinks until their page is written again; run `knowledge.reindexLinks()` once after upgrading to update them all. ([#33331](https://github.com/mastra-ai/mastra/pull/33331))
+
+- Knowledge importers, the `knowledge_page` tool and `knowledge.upsertPage()` now accept page names that contain `|`, such as `Q3 | Q4 plan`, on create and rename, instead of refusing them. Keys that contain `|` are still refused when a page, folder or anchor is created, so labeled links stay unambiguous; a path create whose title would become such a key needs an explicit `key`. Links the importer writes to a page whose saved key already contains `|` now escape it as `\|`, so the link reaches that page instead of reading the rest as a label. ([#33331](https://github.com/mastra-ai/mastra/pull/33331))
+
+  ```ts
+  await knowledge.upsertPage({ scope: 'org:acme', path: 'q3-q4-plan', name: 'Q3 | Q4 plan', body: 'Goals.' });
+  // Link it with [[org:acme#q3-q4-plan]] or [[Q3 \| Q4 plan]].
+  ```
+
+## 1.90.0-alpha.9
+
+### Minor Changes
+
+- Added `AgentIdentity` for issuing and verifying short-lived agent tokens. Configure a provider with `new Mastra({ identity })` and access it through `mastra.getIdentity()`. Use `AgentIdentityAuth` to authenticate inbound agent requests. Discovery helpers publish OAuth metadata and `auth.md`. This feature requires an Enterprise license in production. ([#33063](https://github.com/mastra-ai/mastra/pull/33063))
+
+### Patch Changes
+
+- Aborting a streamed reply now saves its partial text under the message id the stream announced. Before, the saved message had a new id, so clients holding the streamed id couldn't match it. When a step had already called a tool, the text was also saved apart from that tool call. Fixes #32036. ([#33305](https://github.com/mastra-ai/mastra/pull/33305))
+
+- Fixed agent schedules that were already due at startup being dropped. The scheduler's first tick could fire them before the agent-schedule worker had subscribed, so one-off schedules were marked completed without running and recurring ones skipped an occurrence. The agent-schedule worker now starts before the scheduler, both in `startWorkers()` and when scheduling starts lazily. See [#32666](https://github.com/mastra-ai/mastra/issues/32666). ([#33218](https://github.com/mastra-ai/mastra/pull/33218))
+
+- Fixed threads that recorded a blocked tool call before @mastra/core 1.81.0 failing every later run with `Missing required parameter: 'input[N].output'`. Stored tool results without a valid model output are now repaired when the prompt is built, so those threads keep working ([#33027](https://github.com/mastra-ai/mastra/issues/33027)). ([#33219](https://github.com/mastra-ai/mastra/pull/33219))
+
+- Knowledge host writes (`upsertPage`, `movePage` and note stamps) now place a new scope under its `belongsTo` parent when the written address fully binds that parent. The host also creates the parent scope if it doesn't exist yet. Before, such a scope had no parent until an agent run that held the parent wrote to it. A parent that needs a parameter the address lacks still waits for a run. These parents only place the scope: a `none` rule naming them does not refuse the host's write. ([#32894](https://github.com/mastra-ai/mastra/pull/32894))
+
+- Fixed tool validation errors for JSON Schema tools so the model sees which argument is missing or has the wrong type, e.g. `- orderId: required` and `- limit: invalid_type (expected integer)`, instead of a bare `- root: invalid`. Models can now correct their tool calls instead of retrying blindly. Fixes #32643. ([#33296](https://github.com/mastra-ai/mastra/pull/33296))
+
+- Fixed an unhandled rejection when a durable or evented agent run is aborted after a provider error. The terminal finish no longer chains a new promise onto an output promise the abort already caught. ([#33208](https://github.com/mastra-ai/mastra/pull/33208))
+
+- Fixed agent runs aborting with `part.output.value is not iterable` when a `beforeToolCall` hook blocks a workspace sandbox tool (such as `execute_command`) with a structured output like `{ blocked: true, message }`. The model now receives the block output as JSON and the run continues, and `TokenLimiterProcessor` no longer crashes on tool-result outputs it does not recognize. ([#33223](https://github.com/mastra-ai/mastra/pull/33223))
+
+- Sped up processors that return a message array on long message histories. Finding which messages a processor removed now uses a set of the returned message IDs, so the history is no longer scanned once for every previous message. Message removal and ordering are unchanged. Fixes [#32265](https://github.com/mastra-ai/mastra/issues/32265). ([#33334](https://github.com/mastra-ai/mastra/pull/33334))
+
+- Fixed model fallback waiting on retries for errors that say they should not be retried. AI Gateway errors such as an invalid API key (401) now fall back to the next model right away instead of retrying the failing model first. Errors that are marked retryable are still retried as before. Fixes [#31759](https://github.com/mastra-ai/mastra/issues/31759). ([#33298](https://github.com/mastra-ai/mastra/pull/33298))
+
+- Fixed canceled workflow runs retrying failed steps. Once a run is canceled, a failed step is no longer retried and a pending retry delay ends early, so the step's side effects don't run again after cancel ([#33180](https://github.com/mastra-ai/mastra/issues/33180)). ([#33354](https://github.com/mastra-ai/mastra/pull/33354))
+
+- Fixed resuming a suspended agent run on PostgreSQL with semantic recall enabled. The resumed run no longer fails with "JSON keys collide after PostgreSQL normalization", and messages the run already embedded are not embedded again after a resume. Fixes [#32485](https://github.com/mastra-ai/mastra/issues/32485). ([#32917](https://github.com/mastra-ai/mastra/pull/32917))
+
+- Fixed `session.abort()` emitting `tool_end` twice for a tool call waiting on approval. Aborting now emits a single denied `tool_end`, the same as an explicit decline. Fixes [#33171](https://github.com/mastra-ai/mastra/issues/33171). ([#33291](https://github.com/mastra-ai/mastra/pull/33291))
+
+- Agents whose input processors only implement `processInputStep` no longer start an extra, pass-through processor workflow run before the model call. The per-step run is unchanged, and custom processor workflows still run in both phases. ([#33335](https://github.com/mastra-ai/mastra/pull/33335))
+
+- Updated dependencies [[`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`155e55d`](https://github.com/mastra-ai/mastra/commit/155e55d1a2bef582030d44ba093354608583dc54)]:
+  - @mastra/schema-compat@1.4.4-alpha.1
+
+## 1.90.0-alpha.8
+
+### Patch Changes
+
+- Fixed agents running queued tool calls after a run was aborted. Once the abort signal fires, tools that have not started yet no longer run, ask for approval or start background tasks; they return the tool abort notice instead. Background tools the agent was waiting on now also return the abort notice when the run is aborted, instead of an empty result. Fixes [#31160](https://github.com/mastra-ai/mastra/issues/31160). ([#33221](https://github.com/mastra-ai/mastra/pull/33221))
+
+- Removed the date window for agent-written sequence items so historical and future events can keep their actual dates. ([#32929](https://github.com/mastra-ai/mastra/pull/32929))
+
+- Exported `validateDatasetItemPayloadSerialization` from `@mastra/core/storage`, so custom datasets storage can reject payloads that wouldn't survive storage before sending them. ([#33314](https://github.com/mastra-ai/mastra/pull/33314))
+
+- Clarified the `knowledge_list` and `knowledge_pin` tool descriptions. `knowledge_list` now explains that an entry's `children` count includes readable child pages and child scopes. Entries past the last listed level are not in the result: list again from the entry's ref, or raise `depth`. This is separate from `more`, which means the result stopped early. `knowledge_pin` now explains that each turn a run gets the pins for the scopes it holds on that turn, and no option picks pins for one turn or call. ([#32873](https://github.com/mastra-ai/mastra/pull/32873))
+
+- Support `[[ref|label]]` Knowledge links: resolve and index the ref while displaying the label. Preserve labels when correcting page references. ([#32929](https://github.com/mastra-ai/mastra/pull/32929))
+
+  A link whose whole text names an existing page still goes to that page, so links to pages saved with `|` in their key or name keep working. Write `\|` for a literal `|` in a ref; corrected refs escape it. New page keys and names can no longer contain `|`, including imported pages keyed by their source ID or path; a page that already has `|` in its name can still be edited without renaming it. Studio chat, tool cards and page views follow the same rule.
+
+- Improved missing Knowledge page errors with guidance to check the reference and held scopes, without distinguishing missing pages from unreadable pages. Errors recommend `knowledge_read` only when read tools are enabled. ([#32895](https://github.com/mastra-ai/mastra/pull/32895))
+
+- Errors from tools and MCP servers no longer blame the caller by default. A tool that throws used to be wrapped in a `TOOL_EXECUTION_FAILED` error with category `USER` every time, so traces and error dashboards showed a timeout or a crash as a caller mistake. Now the wrapper keeps the category of a `MastraError` the tool threw (for example `THIRD_PARTY`), and uses `UNKNOWN` for any other error. A tool that returns an `{ isError: true }` result (such as a remote MCP tool) is recorded as `TOOL_RESULT_ERROR` with category `UNKNOWN` instead of `USER`. `MCPServer` does the same for failed tool results and task attempts, and reports a failure to handle an HTTP request as `SYSTEM`. ([#33310](https://github.com/mastra-ai/mastra/pull/33310))
+
+  When an MCP tool call is rejected because its arguments (or its resume data) don't match the tool's schema, the request span now records an `MCP_SERVER_TOOL_INVALID_INPUT` error with category `USER` and the paths of the invalid fields, for plain tools, agents and workflows, whether or not the call runs as a task. A tool whose own output fails its output schema is recorded as `MCP_SERVER_TOOL_INVALID_OUTPUT` with category `SYSTEM`. Before, the span only showed a generic failure with the error text.
+
+- Fixed file attachments in AI SDK v4 message conversion, used by `generateLegacy()`, `streamLegacy()`, `MessageList.get.all.core()`, `convertMessages(...).to('AIV4.Core')` and `MessageList.serializeForSpan()` ([#33148](https://github.com/mastra-ai/mastra/issues/33148)): ([#33293](https://github.com/mastra-ai/mastra/pull/33293))
+
+  - Files with `gs:`, `s3:` or app-defined URLs no longer throw `Unsupported URL protocol`. The URL is passed to the model unchanged, as `generate()` and `stream()` already do.
+  - Each file is sent to the model once instead of twice.
+
+- Knowledge sequence activity now records the author supplied to `knowledge.createTools({ author })` for appends, edits and removals. The agent still owns the item and remains the default author. ([#33228](https://github.com/mastra-ai/mastra/pull/33228))
+
 ## 1.90.0-alpha.7
 
 ### Minor Changes

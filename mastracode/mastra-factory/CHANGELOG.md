@@ -1,5 +1,40 @@
 # create-factory
 
+## 0.5.6-alpha.13
+
+### Patch Changes
+
+- Updated dependencies [[`2d7c1b5`](https://github.com/mastra-ai/mastra/commit/2d7c1b5fb61e6c5813ff8603157f740be6a08229), [`a9c3451`](https://github.com/mastra-ai/mastra/commit/a9c34518b988405f39200af1a9d375995b33d5b6), [`6cf011e`](https://github.com/mastra-ai/mastra/commit/6cf011eaa70809df31af5a39e49bb8932adb0ade), [`bcb7d6d`](https://github.com/mastra-ai/mastra/commit/bcb7d6d68a96bf542103c2d06cce6fe01ff9520f), [`2c25762`](https://github.com/mastra-ai/mastra/commit/2c25762d15fb7e8ccdccc6a97a1837d0f56283f1), [`adb7201`](https://github.com/mastra-ai/mastra/commit/adb720126331dd5b6c606667d84ee7ac4e203246), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`a3137a4`](https://github.com/mastra-ai/mastra/commit/a3137a4f8b14c889d16236461abdfb886ccfb1ec)]:
+  - mastra@1.44.0-alpha.13
+
+## 0.5.6-alpha.12
+
+### Patch Changes
+
+- Updated dependencies:
+  - mastra@1.43.1-alpha.12
+
+## 0.5.6-alpha.11
+
+### Patch Changes
+
+- Updated dependencies:
+  - mastra@1.43.1-alpha.11
+
+## 0.5.6-alpha.10
+
+### Patch Changes
+
+- Updated dependencies:
+  - mastra@1.43.1-alpha.10
+
+## 0.5.6-alpha.9
+
+### Patch Changes
+
+- Updated dependencies [[`ec3d92b`](https://github.com/mastra-ai/mastra/commit/ec3d92b8365fbc2797f0ea80483f52c8a094a4b6), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c), [`522f735`](https://github.com/mastra-ai/mastra/commit/522f735b22c22fea91f7ad69810e5ced4c84d6be)]:
+  - mastra@1.43.1-alpha.9
+
 ## 0.5.6-alpha.8
 
 ### Patch Changes

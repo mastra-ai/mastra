@@ -5,16 +5,24 @@ import { createSignal } from '@mastra/core/signals';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+vi.mock('../integrations/github/provenance.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../integrations/github/provenance.js')>()),
+  recordFactoryPullRequestProvenance: vi.fn(async () => undefined),
+}));
+
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import { boardRegistryOf, createBoardRegistry, defineBoard } from '../boards/index.js';
 import { reviewBoard } from '../boards/review.js';
 import { createToolRuleTestRegistry, selfReviewWorkBoard, createTriageWorkRegistry } from '../boards/test-utils.js';
+import type { GithubIntegration } from '../integrations/github/integration.js';
+import { recordFactoryPullRequestProvenance } from '../integrations/github/provenance.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, finishQueuedRunsForTests } from '../storage/test-utils.js';
 import { setFactoryToolsRole } from './binding-context.js';
 import { FactoryDecisionDispatcher } from './dispatcher.js';
 import { exitApproved, exitOutcome, exitRefused } from './exit-result.js';
+import { createFactoryPhaseStateProcessor } from './phase-processor.js';
 import { FactoryPhaseStateProcessor } from './processor.js';
 import { FactoryTransitionService } from './transition-service.js';
 
@@ -467,6 +475,36 @@ describe('FactoryPhaseStateProcessor', () => {
         toolInput: { command: 'gh pr create --title test' },
         status: 'success',
       }),
+    );
+  });
+
+  it('records pull request provenance from a gh pr create step when built for a host with GitHub', async () => {
+    const seeded = await createFactoryStorageForTests();
+    await prepare(seeded.workItems);
+    const github = {} as GithubIntegration;
+    const processor = createFactoryPhaseStateProcessor({
+      configVersion: 'rules-v1',
+      boards: createTriageWorkRegistry(),
+      storage: seeded.workItems,
+      github: { integration: github, sourceControl: seeded.sourceControl, integrations: seeded.integrations },
+    });
+
+    await processor.processInputStep(
+      inputArgs(requestContext(), [
+        toolMessage({
+          toolName: 'execute_command',
+          args: { command: 'gh pr create --title test' },
+          result: { stdout: 'https://github.com/acme/repo/pull/17' },
+        }),
+      ]),
+    );
+
+    expect(recordFactoryPullRequestProvenance).toHaveBeenCalledWith(
+      github,
+      expect.anything(),
+      expect.anything(),
+      seeded.workItems,
+      expect.objectContaining({ toolName: 'execute_command', toolCallId: 'tool-call-1' }),
     );
   });
 

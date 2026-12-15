@@ -1,5 +1,12 @@
 # @mastra/voice-openai-realtime
 
+## 0.14.13-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`155e55d`](https://github.com/mastra-ai/mastra/commit/155e55d1a2bef582030d44ba093354608583dc54)]:
+  - @mastra/schema-compat@1.4.4-alpha.1
+
 ## 0.14.13-alpha.0
 
 ### Patch Changes

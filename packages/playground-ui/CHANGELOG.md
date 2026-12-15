@@ -1,5 +1,138 @@
 # @mastra/playground-ui
 
+## 75.0.0-alpha.12
+
+### Minor Changes
+
+- Added a `width` prop to `DataPanel` and `TracePanel.Frame`, for a drawer that needs a set width rather than one of the `size` presets. It takes any CSS width; the drawer still never grows past the screen, and changing it while open animates the drawer. ([#33455](https://github.com/mastra-ai/mastra/pull/33455))
+
+  ```tsx
+  <DataPanel open={open} onClose={onClose} title="Trace" width={spanOpen ? 'max(50%, 86rem)' : '56rem'}>
+    …
+  </DataPanel>
+  ```
+
+  `useTracesExplorerPanel()` now returns the trace drawer's `width` instead of `size`.
+
+- Added a `hiddenSignals` chat option that leaves named signal rows out of the transcript, such as `['knowledge-scopes']`. A name matches a signal's tag, the state it writes, or a notification's kind. The agent still receives the signals and they are still saved. ([#33494](https://github.com/mastra-ai/mastra/pull/33494))
+
+- The board's run queue indicator now shows how many runs are going as well as how many wait, and lists the runs going with a link to each card. It reads the project-wide counts, so it works on hosts that report no run slots, such as Mastra Platform. Before, it showed nothing while no run waited. Slot usage on the current server still shows in the menu when the host reports it. ([#33498](https://github.com/mastra-ai/mastra/pull/33498))
+
+  `RunQueueMenu` takes `runningCount` and a `running` list of runs going, in place of the `running` text it appended to its label:
+
+  ```tsx
+  // Before
+  <RunQueueMenu queuedCount={3} running=", 2 running on this server" replies={replies} automated={automated} />
+
+  // After
+  <RunQueueMenu runningCount={2} running={runsGoing} queuedCount={3} replies={replies} automated={automated} />
+  ```
+
+### Patch Changes
+
+- The trace drawer on the Traces page now opens at a width that fits its header, so the trace's details (what ran, its status, duration, tokens and cost) are no longer cut off. Opening a span widens it to half the page, or more on smaller screens, so the span tree keeps its width next to the span details. ([#33455](https://github.com/mastra-ai/mastra/pull/33455))
+
+- Fixed icons in the collapsed sidebar sitting 1px right of center. ([#31371](https://github.com/mastra-ai/mastra/pull/31371))
+
+- Show AI SDK UI text and file parts in Studio trace messages. ([#33315](https://github.com/mastra-ai/mastra/pull/33315))
+
+- Fixed the trace panel's span tree stretching and then snapping back when a span opens on the Traces page. The span column now grows in from the edge as the drawer widens, at the same pace, so the span tree keeps its width and the span details fade in beside it. Closing a span reverses this: the details fade out as the column shrinks with the drawer, with no gap on either side. You can still resize the span column by dragging its handle or with the arrow keys, and it remembers its width. ([#33455](https://github.com/mastra-ai/mastra/pull/33455))
+
+- Fixed long text values overflowing details cards. Values truncate to fit and show the full text in a tooltip on hover, keyboard focus, or tap. Added a value icon slot so avatars stay visible beside truncated text. ([#33500](https://github.com/mastra-ai/mastra/pull/33500))
+
+- Fixed the initial shown by `<Avatar name="…">` when there is no image: it now scales with the avatar size, in a medium weight, and stays centered, instead of a fixed 14px letter that overflowed small avatars and looked lost in large ones. ([#33005](https://github.com/mastra-ai/mastra/pull/33005))
+
+- Updated dependencies [[`3e275c2`](https://github.com/mastra-ai/mastra/commit/3e275c22ef94c6fc5e2ec13c6bc6310dea7c98c9), [`5af1621`](https://github.com/mastra-ai/mastra/commit/5af1621eb0d99f8f026e6a0c197206feff9425c9), [`2c25762`](https://github.com/mastra-ai/mastra/commit/2c25762d15fb7e8ccdccc6a97a1837d0f56283f1), [`f09c626`](https://github.com/mastra-ai/mastra/commit/f09c626c5bf7c3441c799ff80cb0822de2da70b4), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`56a67b0`](https://github.com/mastra-ai/mastra/commit/56a67b0871e1d5d6af4eb122476343120d22bd48), [`8102b70`](https://github.com/mastra-ai/mastra/commit/8102b70ea624ec9bb4abd1263c3b599da6298662), [`30f7747`](https://github.com/mastra-ai/mastra/commit/30f774728632ff87f1f8dd68e1a3b5f6171afe1f), [`0c8d472`](https://github.com/mastra-ai/mastra/commit/0c8d4725cbf57ee239fa157e448170ad8b470d64), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`95deece`](https://github.com/mastra-ai/mastra/commit/95deece3b282a96184786bf29f89129b0fc146a2), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a)]:
+  - @mastra/core@1.90.0-alpha.12
+  - @mastra/client-js@1.66.0-alpha.12
+  - @mastra/react@1.19.0-alpha.12
+  - @mastra/ai-sdk@1.12.4-alpha.0
+
+## 75.0.0-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`21bf680`](https://github.com/mastra-ai/mastra/commit/21bf68014b233372a04e8e809edd86762e0067ac), [`26295ef`](https://github.com/mastra-ai/mastra/commit/26295ef1bcf50053c99e6d99bae27aadbc099d62)]:
+  - @mastra/core@1.90.0-alpha.11
+  - @mastra/client-js@1.66.0-alpha.11
+  - @mastra/react@1.19.0-alpha.11
+
+## 75.0.0-alpha.10
+
+### Patch Changes
+
+- A Knowledge link `[[a|b]]` now always opens page `a` with the label `b`, in agent tools and in Studio. Before, a page whose key or name was `a|b` took the link. Link to such a page by escaping each `|`, as in `[[Q3 \| Q4 plan]]`. Importing a page titled `Rota|On call` no longer moves existing `[[Rota|On call]]` links off `Rota`. Links saved before this change keep their old target in backlinks until their page is written again; run `knowledge.reindexLinks()` once after upgrading to update them all. ([#33331](https://github.com/mastra-ai/mastra/pull/33331))
+
+- Updated dependencies [[`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`a13aaee`](https://github.com/mastra-ai/mastra/commit/a13aaee5f9876859a9b7c69f6902dc5bda844c3b)]:
+  - @mastra/core@1.90.0-alpha.10
+  - @mastra/react@1.19.0-alpha.10
+  - @mastra/client-js@1.66.0-alpha.10
+
+## 75.0.0-alpha.9
+
+### Patch Changes
+
+- Updated dependencies [[`8995f47`](https://github.com/mastra-ai/mastra/commit/8995f4738eb62f5162e4ae5d3fe60c1aa44a8667), [`7790e0d`](https://github.com/mastra-ai/mastra/commit/7790e0dc9d5d7cf5a01f7274a8bfb199e1242487), [`8e97bc9`](https://github.com/mastra-ai/mastra/commit/8e97bc9e21658c9cbb997aeb147585786156debb), [`460082d`](https://github.com/mastra-ai/mastra/commit/460082dfc918ab9c1070e92e51c8e7e6e5b42c92), [`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`57dd621`](https://github.com/mastra-ai/mastra/commit/57dd621ec829848148b1d405535a115f757b4332), [`e55902d`](https://github.com/mastra-ai/mastra/commit/e55902d4f350d289430176940ba767f488c796d7), [`2b42f55`](https://github.com/mastra-ai/mastra/commit/2b42f5526da1c7baf8a3f788347d796cee58cc26), [`1c071cc`](https://github.com/mastra-ai/mastra/commit/1c071ccc8febdcea6437670bb2c840b357ad14a4), [`c5b8f4d`](https://github.com/mastra-ai/mastra/commit/c5b8f4d960ff8e9eb03cfbac57353b0fc75ba065), [`b72f7f2`](https://github.com/mastra-ai/mastra/commit/b72f7f2921547ca9f1ba66cb02836c18d7db123e), [`c23eaca`](https://github.com/mastra-ai/mastra/commit/c23eacacf81370bab96cdc1942a04bdfb54919f2), [`3e3ea86`](https://github.com/mastra-ai/mastra/commit/3e3ea86f2da9e962fcd3f667d74d74b6043514ad), [`84002dc`](https://github.com/mastra-ai/mastra/commit/84002dc33039206e128123570cfe4d059634af60)]:
+  - @mastra/core@1.90.0-alpha.9
+  - @mastra/client-js@1.66.0-alpha.9
+  - @mastra/memory@1.45.0-alpha.7
+  - @mastra/react@1.19.0-alpha.9
+  - @mastra/ai-sdk@1.12.4-alpha.0
+
+## 75.0.0-alpha.8
+
+### Minor Changes
+
+- Redesigned `ModelPicker`. It now lists one provider's models at a time, grouped by the lab that made them (Anthropic, OpenAI, Google, …), and opens on each lab's featured models: the newest version of its headline families. A last row, "Show all N models", lists the rest. The provider sits under the list, with a menu to switch it (Mastra Gateway first, then providers with a key) and, when its models can't run, a short status with the fix, e.g. "No API key · How to set it up?". Rows show the model's id on the right when the picker is wide enough, `~…-latest` aliases only while one is picked, and no checkmark: the trigger names the picked model. ([#33283](https://github.com/mastra-ai/mastra/pull/33283))
+
+  **Breaking changes**
+
+  - Removed `openOnSelectedProvider`: the picker always opens on the picked model's provider.
+  - Removed `renderProviderIcon`: rows show the lab's logo, the footer the provider's.
+  - Removed `recommended` from `ModelPickerProvider`: Mastra Gateway (`mastra`) always leads the provider menu.
+  - A provider's `notice.message` is now a few words shown under the list. Use the new `ModelNoticeLink` for its action.
+
+  ```tsx
+  // Before
+  <ModelPicker
+    providers={providers}
+    value={{ provider: 'mastra', model: 'openai/gpt-6.2-sol' }}
+    onValueChange={setValue}
+    renderProviderIcon={id => <ProviderLogo providerId={id} />}
+    openOnSelectedProvider
+  />
+
+  // After
+  <ModelPicker
+    providers={providers}
+    value={{ provider: 'mastra', model: 'openai/gpt-6.2-sol' }}
+    onValueChange={setValue}
+  />
+
+  const notice = {
+    message: 'No API key',
+    action: <ModelNoticeLink onClick={openGuide}>How to set it up?</ModelNoticeLink>,
+  };
+  ```
+
+  Pass `featured` to replace the default featured families (`FEATURED_MODELS`):
+
+  ```tsx
+  <ModelPicker featured={{ openai: [/^gpt-[\d-]+-sol$/] }} {...props} />
+  ```
+
+### Patch Changes
+
+- Support `[[ref|label]]` Knowledge links: resolve and index the ref while displaying the label. Preserve labels when correcting page references. ([#32929](https://github.com/mastra-ai/mastra/pull/32929))
+
+  A link whose whole text names an existing page still goes to that page, so links to pages saved with `|` in their key or name keep working. Write `\|` for a literal `|` in a ref; corrected refs escape it. New page keys and names can no longer contain `|`, including imported pages keyed by their source ID or path; a page that already has `|` in its name can still be edited without renaming it. Studio chat, tool cards and page views follow the same rule.
+
+- Updated dependencies [[`3e8793c`](https://github.com/mastra-ai/mastra/commit/3e8793c95ea4c9a4938732bde9247ff98cf5fddd), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c), [`134c9e8`](https://github.com/mastra-ai/mastra/commit/134c9e89c81ead194be5ed0e81c4f8c488dc3ce5), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`a5dbc7d`](https://github.com/mastra-ai/mastra/commit/a5dbc7d1068583370aa36dfabdbddf7ef93426de), [`be033b1`](https://github.com/mastra-ai/mastra/commit/be033b155fdd73daef0a7d7745a77443744af699), [`9c6d7f3`](https://github.com/mastra-ai/mastra/commit/9c6d7f33312ffe8b69a2bd42133a5b23bcb066fa), [`fe42ae2`](https://github.com/mastra-ai/mastra/commit/fe42ae285d037a9e41e5744a78fc823121ba1e7e), [`522f735`](https://github.com/mastra-ai/mastra/commit/522f735b22c22fea91f7ad69810e5ced4c84d6be), [`522f735`](https://github.com/mastra-ai/mastra/commit/522f735b22c22fea91f7ad69810e5ced4c84d6be)]:
+  - @mastra/core@1.90.0-alpha.8
+  - @mastra/client-js@1.66.0-alpha.8
+  - @mastra/react@1.19.0-alpha.8
+  - @mastra/ai-sdk@1.12.4-alpha.0
+
 ## 75.0.0-alpha.7
 
 ### Minor Changes

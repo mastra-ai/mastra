@@ -19,9 +19,10 @@
     "primalabs-ai/Nemotron-3.5-Super-VL-NVFP4"
   ],
   "reasoning": {
-    "primalabs-ai/Nemotron-3.5-Super-VL-NVFP4": [
+    "primalabs-ai/Kimi-K3.1-Pro": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "primalabs-ai/GLM-5.3-Flash": [
@@ -30,10 +31,14 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "primalabs-ai/DeepSeek-V4.1-Flash-1017": [
+    "primalabs-ai/Nemotron-3.5-Lightning-NVFP4": [
       {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "type": "toggle"
+      }
+    ],
+    "primalabs-ai/Nemotron-3.5-Super-VL-NVFP4": [
+      {
+        "type": "toggle"
       }
     ],
     "primalabs-ai/MiMo-V2.6-Pro": [
@@ -41,12 +46,7 @@
         "type": "toggle"
       }
     ],
-    "primalabs-ai/Nemotron-3.5-Lightning-NVFP4": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "primalabs-ai/Kimi-K3.1-Pro": [
+    "primalabs-ai/DeepSeek-V4.1-Flash-1017": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]

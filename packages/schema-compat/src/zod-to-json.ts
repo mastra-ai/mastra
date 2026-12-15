@@ -174,6 +174,8 @@ function fixAnyOfNullable(schema: JSONSchema7): JSONSchema7 {
     result.allOf = result.allOf.map(s => fixAnyOfNullable(s as JSONSchema7));
   }
 
+  applyToDefinitions(result, fixAnyOfNullable);
+
   return result;
 }
 
@@ -594,7 +596,7 @@ function ensureAdditionalPropertiesFalse(schema: JSONSchema7): JSONSchema7 {
 export function zodToJsonSchema(
   zodSchema: any,
   target: Targets = 'jsonSchema7',
-  strategy: 'none' | 'seen' | 'root' | 'relative' = 'relative',
+  strategy?: 'none' | 'seen' | 'root' | 'relative',
 ): JSONSchema7 {
   // Route based on whether the schema is v4 (has _zod) or v3 (only has _def).
   // We use zV4.toJSONSchema (imported from 'zod/v4') for v4 schemas, since the
@@ -608,6 +610,9 @@ export function zodToJsonSchema(
     const jsonSchema = zV4.toJSONSchema(zodSchema, {
       unrepresentable: 'any',
       io: 'input',
+      // Only an explicitly requested reference strategy hoists reused subschemas into $defs;
+      // an omitted strategy keeps the long-standing inline output for Zod v4.
+      reused: strategy && strategy !== 'none' ? 'ref' : 'inline',
       override: (ctx: any) => {
         // Handle both Zod v4 structures: _def directly or nested in _zod
         const def = ctx.zodSchema?._def || ctx.zodSchema?._zod?.def;
@@ -629,7 +634,7 @@ export function zodToJsonSchema(
   }
   // Zod v3 path - use the original converter
   return zodToJsonSchemaOriginal(zodSchema as ZodSchemaV3, {
-    $refStrategy: strategy,
+    $refStrategy: strategy ?? 'relative',
     target,
   }) as JSONSchema7;
 }
