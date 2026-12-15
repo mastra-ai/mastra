@@ -223,7 +223,7 @@ async function convertPage(
   }
 }
 
-function runConversionWorker(
+export function runConversionWorker(
   pages: Array<{ position: number; route: string; html: string }>,
   options: ResolvedOptions,
 ): Promise<Array<{ position: number; outcome: ConversionOutcome }>> {

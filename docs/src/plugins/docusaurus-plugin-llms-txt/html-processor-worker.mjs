@@ -1,7 +1,5 @@
-// Registers the TypeScript loader before importing the worker module. Passing `--import tsx` to the worker
-// skips registration inside user workers on some supported Node versions (for example Node 22.19).
-import { register } from 'tsx/esm/api'
+// Loads the TypeScript worker module through tsx's explicit import API. Passing `--import tsx` to the worker
+// skips loader registration inside user workers on some supported Node versions (for example Node 22.19).
+import { tsImport } from 'tsx/esm/api'
 
-register()
-
-await import('./html-processor-worker.ts')
+await tsImport('./html-processor-worker.ts', import.meta.url)
