@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { projectId, startTestPlatform } from '../test-server.js';
 import type { CodingEvent, CodingRun } from './run-bridge.js';
-import { CODING_SANDBOX_ID, CodingSession } from './session.js';
+import { CodingSession } from './session.js';
+import type { CodingSessionOptions } from './session.js';
 
 let server: Awaited<ReturnType<typeof startTestPlatform>>;
 let apiUrl: string;
@@ -29,12 +30,13 @@ afterEach(() => {
   });
 });
 
-const session = () =>
+const session = (options: Partial<CodingSessionOptions> = {}) =>
   new CodingSession({
     project: server.platform.getProject(projectId),
     environmentId: 'env-production',
     gateway: { url: `${apiUrl}/gateway`, apiKey: gatewayKey, model: 'openai/gpt-5-mini' },
     pollMs: 25,
+    ...options,
   });
 
 async function collect(run: CodingRun, onEvent?: (event: CodingEvent) => void | Promise<void>) {
@@ -67,10 +69,7 @@ describe('coding session', () => {
     const second = await coding.ensure();
 
     expect(server.sandboxes.state.creates.length).toBe(creates + 1);
-    expect(server.sandboxes.state.creates.at(-1)).toMatchObject({
-      id: CODING_SANDBOX_ID,
-      environmentId: 'env-production',
-    });
+    expect(server.sandboxes.state.creates.at(-1)).toMatchObject({ environmentId: 'env-production' });
     expect(second.sandboxId).toBe(first.sandboxId);
     expect(first.runner).toEqual({ version: '0.53.0', approvals: true, installed: true });
     expect(second.runner.installed).toBe(false);
@@ -79,6 +78,34 @@ describe('coding session', () => {
     expect(readFileSync(join(home, '.fixture-npm.log'), 'utf8')).toBe(
       `install -g --prefix ${home}/.mastra-workstation mastracode@latest\n`,
     );
+  });
+
+  it('gives every session its own recovery key, so no sandbox starts from another’s files', async () => {
+    const before = server.sandboxes.state.creates.length;
+    await session().ensure();
+    await session().ensure();
+    const [a, b] = server.sandboxes.state.creates.slice(before);
+    expect(a!.id).toEqual(expect.any(String));
+    expect(a!.id).not.toBe(b!.id);
+  });
+
+  it('reconnects a later session to the saved sandbox, and replaces one that is gone', async () => {
+    let saved: string | undefined;
+    const sandboxStore = { load: () => saved, save: (id: string) => void (saved = id) };
+    const first = await session({ sandboxStore }).ensure();
+    expect(saved).toBe(first.sandboxId);
+
+    const creates = server.sandboxes.state.creates.length;
+    const later = await session({ sandboxStore }).ensure();
+    expect(later.sandboxId).toBe(first.sandboxId);
+    expect(later.runner.installed).toBe(false);
+    expect(server.sandboxes.state.creates.length).toBe(creates);
+
+    server.sandboxes.destroy(first.sandboxId);
+    const replaced = await session({ sandboxStore }).ensure();
+    expect(replaced.sandboxId).not.toBe(first.sandboxId);
+    expect(replaced.runner.installed).toBe(true);
+    expect(saved).toBe(replaced.sandboxId);
   });
 
   it('concurrent first uses share one sandbox', async () => {

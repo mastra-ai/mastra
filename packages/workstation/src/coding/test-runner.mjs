@@ -113,9 +113,12 @@ switch (process.env.FIXTURE_SCENARIO) {
       stream: 'stdout',
     });
     emit({ type: 'tool_end', toolCallId: 'c', result: { env: process.env.MASTRA_GATEWAY_API_KEY }, isError: false });
-    // A model streams a few characters at a time, so a key it repeats arrives in pieces.
+    // A model streams a few characters at a time, so a key it repeats arrives in pieces, with
+    // events the bridge doesn't show (reasoning, usage) between them.
     for (const piece of chunks(`, split: ${process.env.MASTRA_GATEWAY_API_KEY}!`, 3)) {
       emit({ type: 'message_update', id: 'm2', event: { type: 'text-delta', delta: piece } });
+      emit({ type: 'message_update', id: 'm2', event: { type: 'reasoning-delta', delta: '…' } });
+      emit({ type: 'usage_update', usage: { totalTokens: 1 } });
     }
     emit({ type: 'message_end', id: 'm2' });
     emit({ type: 'tool_start', toolCallId: 'd', toolName: 'execute_command', args: {} });

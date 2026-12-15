@@ -1,6 +1,6 @@
 import type { MastraProject, WorkstationCodingHost, WorkstationCodingTask } from '@mastra/platform';
 import type { CodingEvent, CodingRun } from './run-bridge.js';
-import { CODING_SANDBOX_ID, CodingSession } from './session.js';
+import { CodingSession } from './session.js';
 import type { CodingGateway, CodingSandbox, CodingSessionOptions } from './session.js';
 
 /** One coding run as this session saw it. */
@@ -14,7 +14,7 @@ export interface CodingRunRecord {
   reported: string;
   /** Mastra Code's own verdict, once it gave one. */
   outcome?: { status: string; error?: string };
-  /** How the run ended: `exited`, `stopped`, `sandbox_lost` or `transport_failed`. */
+  /** How the run ended: `exited`, `stopped` or `sandbox_lost`. */
   ended?: { reason: string; exitCode: number | null; message?: string };
 }
 
@@ -26,7 +26,7 @@ export interface CodingHostOptions {
   onEvent: (run: CodingRunRecord, event: CodingEvent) => void;
   /** What setup is doing before a run starts (an install takes a while); `undefined` once it's done. */
   onSetup?: (step: string | undefined) => void;
-  session?: Partial<Pick<CodingSessionOptions, 'runnerVersion' | 'pollMs'>>;
+  session?: Partial<Pick<CodingSessionOptions, 'runnerVersion' | 'pollMs' | 'sandboxStore'>>;
 }
 
 const REPORTED_CHARACTERS = 2_000;
@@ -53,7 +53,7 @@ export class CodingHost implements WorkstationCodingHost {
   }
 
   describe(): string {
-    return `the coding sandbox (${this.#sandbox?.sandboxId ?? CODING_SANDBOX_ID})`;
+    return this.#sandbox ? `the coding sandbox (${this.#sandbox.sandboxId})` : "the project's coding sandbox";
   }
 
   async start(task: WorkstationCodingTask): Promise<Record<string, unknown>> {
@@ -124,7 +124,8 @@ export class CodingHost implements WorkstationCodingHost {
     const active = this.#active;
     if (!active) return { stopped: false, message: 'No coding run is in progress.' };
     await active.run.abort();
-    return { stopped: active.record.runId, ended: active.record.ended };
+    const { reason, exitCode, message } = await active.run.ended;
+    return { stopped: active.record.runId, ended: { reason, exitCode, ...(message ? { message } : {}) } };
   }
 
   /** Answers an approval the active run asked for. */

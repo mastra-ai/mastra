@@ -189,7 +189,9 @@ describe('Assistant', () => {
 
       await ask(app, `code: write the fix repo ${repo}`, 'Allow?');
       expect(frame(app)).toContain('start_coding_task');
-      expect(frame(app)).toContain('asking before each edit and');
+      // The card names the sandbox and the approval mode (it wraps with the pane's width).
+      expect(frame(app)).toContain("in the project's coding sandbox");
+      expect(frame(app)).toContain('before each edit and command');
       // Nothing exists in the Platform until it's approved.
       expect(server.sandboxes.ids()).toHaveLength(0);
 

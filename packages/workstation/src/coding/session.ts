@@ -21,6 +21,15 @@ export interface CodingSessionOptions {
   runnerVersion?: string;
   /** How often runs are read. Defaults to the bridge's interval. */
   pollMs?: number;
+  /**
+   * Where the sandbox's id is kept between sessions. A session reconnects to the saved sandbox, so
+   * its install and clones carry over, and saves the id of any sandbox it creates. Without a store
+   * each session creates its own.
+   */
+  sandboxStore?: {
+    load(): Promise<string | undefined> | string | undefined;
+    save(sandboxId: string): Promise<void> | void;
+  };
 }
 
 /** A sandbox ready to code in. */
@@ -55,8 +64,6 @@ export class CodingSetupError extends Error {
   }
 }
 
-/** The logical id new coding sandboxes carry, so they read as the Workstation's in the Platform. */
-export const CODING_SANDBOX_ID = 'mastra-workstation-coding';
 const PREFIX = '.mastra-workstation';
 const INSTALL_TIMEOUT_SECONDS = 600;
 const GIT_TIMEOUT_SECONDS = 300;
@@ -103,8 +110,8 @@ function fields(stdout: string): Record<string, string> {
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 /**
- * Coding sessions for one project: one sandbox, created on first use and reused for the session,
- * with Mastra Code installed in it. Credentials reach the sandbox only as environment for the
+ * Coding sessions for one project: one sandbox, created on first use (or reconnected to through
+ * `sandboxStore`) and reused, with Mastra Code installed in it. Credentials reach the sandbox only as environment for the
  * command that needs them; nothing writes them to the sandbox's filesystem, and each run's
  * directory is removed once the run ends.
  */
@@ -145,11 +152,16 @@ export class CodingSession {
     }
     let sandboxId: string | undefined;
     try {
+      // No logical id: that's a checkpoint-recovery key, and a shared one would seed this sandbox
+      // with another's files. A saved sandbox is reconnected to by its id instead; one that's gone
+      // is replaced.
+      const saved = await this.options.sandboxStore?.load();
       const sandbox = await this.options.project.createSandbox({
-        id: CODING_SANDBOX_ID,
         environmentId: this.options.environmentId,
+        ...(saved ? { sandboxId: saved, reattach: 'best-effort' as const } : {}),
       });
       sandboxId = sandbox.sandboxId;
+      if (sandboxId && sandboxId !== saved) await this.options.sandboxStore?.save(sandboxId);
     } catch (error) {
       throw new CodingSetupError(
         'sandbox_failed',
@@ -290,7 +302,7 @@ export class CodingSession {
   /** What the agent printed can hold credentials it was given; the run's directory goes with the run. */
   async #removeRunDir(exec: CodingExec, dir: string) {
     try {
-      await exec(`rm -rf -- ${shellQuote(dir)}`);
+      await exec(`rm -rf -- ${shellQuote(dir)}`, { timeoutSeconds: 30 });
     } catch {
       // The run already ended; a sandbox that can't be reached now has nothing more to clean.
     }

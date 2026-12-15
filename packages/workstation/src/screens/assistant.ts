@@ -36,8 +36,19 @@ export interface AssistantGatewayOptions {
     load(projectId: string): Promise<string | undefined> | string | undefined;
     save(projectId: string, key: { keyId: string; apiKey: string }): Promise<void> | void;
   };
-  /** Coding runs: the `mastracode` version a new coding sandbox installs (default `latest`), and how often runs are read. */
-  coding?: { runnerVersion?: string; pollMs?: number };
+  /**
+   * Coding runs: the `mastracode` version a new coding sandbox installs (default `latest`), how
+   * often runs are read, and where each project's coding sandbox id is kept so later sessions
+   * reconnect to it (without a store, each session creates its own).
+   */
+  coding?: {
+    runnerVersion?: string;
+    pollMs?: number;
+    sandboxStore?: {
+      load(projectId: string): Promise<string | undefined> | string | undefined;
+      save(projectId: string, sandboxId: string): Promise<void> | void;
+    };
+  };
 }
 
 const maxEntryCharacters = 20_000;
@@ -115,6 +126,22 @@ export class Assistant extends Screen {
   }
 
   /** Stops the coding run, if any: a run left behind would wait on approvals nobody can answer. */
+  #codingSession() {
+    const { sandboxStore, ...session } = this.gateway.coding ?? {};
+    const { projectId } = this;
+    return {
+      ...session,
+      ...(sandboxStore
+        ? {
+            sandboxStore: {
+              load: () => sandboxStore.load(projectId),
+              save: (sandboxId: string) => sandboxStore.save(projectId, sandboxId),
+            },
+          }
+        : {}),
+    };
+  }
+
   async stopCoding(): Promise<void> {
     await this.#coding?.dispose();
   }
@@ -146,7 +173,7 @@ export class Assistant extends Screen {
           this.#notice = step ?? '';
           this.changed();
         },
-        ...(this.gateway.coding ? { session: this.gateway.coding } : {}),
+        session: this.#codingSession(),
       });
       this.#assistant = this.project.getAssistant({
         confirm: action => new Promise<boolean>(resolve => this.#ask({ action, resolve })),
@@ -386,8 +413,6 @@ export class Assistant extends Screen {
     if (event.reason === 'stopped') note(`Stopped run ${id}. Changes it finished stay in the sandbox.`);
     else if (event.reason === 'sandbox_lost')
       error(`The coding sandbox went away during run ${id}. The next coding task starts a fresh one.`);
-    else if (event.reason === 'transport_failed')
-      error(`Lost contact with run ${id}: ${event.message ?? 'the sandbox stopped answering.'}`);
     else if (event.exitCode === 0 && run.outcome?.status !== 'error') note(`Run ${id} finished.`);
     else
       error(

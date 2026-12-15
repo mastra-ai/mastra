@@ -62,10 +62,13 @@ export type CodingEvent =
   | { type: 'error'; message: string }
   /** The runner's own verdict, from its final `result` line. */
   | { type: 'result'; status: string; text: string; error?: string }
-  /** The run is over. `exitCode` is the runner's; `null` when it was stopped or lost. */
+  /**
+   * The run is over: the runner exited, was stopped, or went with its sandbox. Never sent while it
+   * may still be running. `exitCode` is the runner's; `null` when it was stopped or lost.
+   */
   | {
       type: 'ended';
-      reason: 'exited' | 'stopped' | 'sandbox_lost' | 'transport_failed';
+      reason: 'exited' | 'stopped' | 'sandbox_lost';
       exitCode: number | null;
       message?: string;
     };
@@ -101,7 +104,10 @@ export interface CodingRun extends AsyncIterable<CodingEvent> {
   readonly runId: string;
   /** Answer a pending `approval`. Rejects for an unknown tool call or an autonomous run. */
   respondApproval(toolCallId: string, approved: boolean): Promise<void>;
-  /** Stop the runner and everything it started. Resolves once the run has ended. */
+  /**
+   * Stop the runner and everything it started. Resolves once the run has ended; rejects when the
+   * stop couldn't be confirmed, and the run goes on (call again to retry).
+   */
   abort(): Promise<void>;
   /** Resolves with the last event, once the run has ended. */
   readonly ended: Promise<Extract<CodingEvent, { type: 'ended' }>>;
@@ -110,9 +116,30 @@ export interface CodingRun extends AsyncIterable<CodingEvent> {
 const DEFAULT_RUN_ROOT = '/tmp/mastra-workstation/runs';
 const FIRST_READ_BYTES = 256 * 1024;
 const MAX_READ_BYTES = 16 * 1024 * 1024;
+/** Failed reads in a row before the run says it can't reach the sandbox. It keeps trying. */
 const TRANSPORT_RETRIES = 3;
-/** Every exec but the launch is a short shell step; a stalled request must not hang the run. */
+const MAX_RETRY_MS = 30_000;
+/** Every exec is a short shell step; a stalled request must not hang the run. */
 const STEP_TIMEOUT_SECONDS = 30;
+
+/**
+ * `running PID` succeeds while that process is alive; `running PID g` while any process in its
+ * group is. A zombie doesn't count: nothing may reap it, and it runs nothing.
+ */
+const RUNNING = [
+  'running() {',
+  '  if ps -A -o pid= > /dev/null 2>&1; then',
+  `    ps -A -o pid= -o pgid= -o stat= | awk -v id="$1" -v group="$2" '($1 == id || (group != "" && $2 == id)) && $3 !~ /^Z/ { found = 1 } END { exit !found }'`,
+  '  elif [ -n "$2" ]; then kill -0 -"$1" 2> /dev/null',
+  '  else kill -0 "$1" 2> /dev/null',
+  '  fi',
+  '}',
+].join('\n');
+
+function isGone(error: unknown): boolean {
+  const status = statusOf(error);
+  return status === 404 || status === 410;
+}
 
 /** Single-quotes a value for `sh`. */
 export function shellQuote(value: string): string {
@@ -139,12 +166,14 @@ export async function startCodingRun(options: CodingRunOptions): Promise<CodingR
     `if command -v setsid > /dev/null 2>&1; then setsid sh -c ${q(run)} > /dev/null 2>&1 < /dev/null &`,
     `elif command -v perl > /dev/null 2>&1; then perl -e 'setpgrp(0, 0); exec @ARGV or die' sh -c ${q(run)} > /dev/null 2>&1 < /dev/null &`,
     `else echo "Neither setsid nor perl is available to run Mastra Code in its own process group." >&2; exit 1; fi`,
-    'echo $!',
+    'echo "workstation-pid:$!"',
   ].join('\n');
   const launched = await options.exec(launch, {
     env: { ...options.env, ...options.credentials, WORKSTATION_PROMPT: options.prompt },
+    timeoutSeconds: STEP_TIMEOUT_SECONDS,
   });
-  const pid = Number(launched.stdout.trim());
+  // A login shell can print too, so only the marked line counts.
+  const pid = Number(/^workstation-pid:(\d+)$/m.exec(launched.stdout)?.[1]);
   if (launched.exitCode !== 0 || !Number.isInteger(pid) || pid <= 0) {
     throw new Error(`Couldn't start Mastra Code in ${options.cwd}: ${launched.stderr.trim() || 'no process id'}`);
   }
@@ -210,50 +239,57 @@ class RunFollower implements CodingRun {
     if (this.#timer) clearTimeout(this.#timer);
     await this.#reading;
     if (this.#closed) return;
+    let exit: number | 'lost' | undefined;
     try {
-      // A runner that already exited has nothing to stop: report how it ended.
-      const exit = await this.#read();
-      if (typeof exit === 'number') return await this.#finish(exit);
-      const stopped = await this.#kill();
-      await this.#drain();
-      this.#end(
-        stopped
-          ? { type: 'ended', reason: 'stopped', exitCode: null }
-          : {
-              type: 'ended',
-              reason: 'transport_failed',
-              exitCode: null,
-              message: `Couldn't stop Mastra Code (process ${this.pid}); it may still be running in the sandbox.`,
-            },
-      );
+      exit = await this.#read();
     } catch (error) {
-      this.#end(this.#transportEnd(error));
+      if (isGone(error)) return this.#end(this.#gone());
+      // The stream couldn't be read; the stop is still worth trying.
     }
+    if (typeof exit === 'number') {
+      // A runner that already exited has nothing to stop: report how it ended.
+      try {
+        return await this.#finish(exit);
+      } catch {
+        return this.#resume();
+      }
+    }
+    let stopped = false;
+    try {
+      stopped = await this.#kill();
+    } catch (error) {
+      if (isGone(error)) return this.#end(this.#gone());
+    }
+    if (!stopped) {
+      this.#resume();
+      throw new Error(`Couldn't stop Mastra Code (process ${this.pid}); it may still be running in the sandbox.`);
+    }
+    await this.#drain().catch(() => undefined);
+    this.#end({ type: 'ended', reason: 'stopped', exitCode: null });
+  }
+
+  /** Back to following the run, after a stop that didn't take. */
+  #resume(): void {
+    this.#stopping = false;
+    this.#aborting = undefined;
+    this.#schedule(0);
   }
 
   /** TERMs the run's process group, gives it two seconds, KILLs what is left. True once it is gone. */
   async #kill(): Promise<boolean> {
     // `kill -SIG -PID` names the group; dash's `kill` refuses `--`.
-    const group = `-${this.pid}`;
+    const { pid } = this;
     const result = await this.options.exec(
       [
-        `kill -TERM ${group} 2>/dev/null`,
-        `i=0; while kill -0 ${group} 2>/dev/null && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done`,
-        `kill -KILL ${group} 2>/dev/null; sleep 0.1`,
-        `if kill -0 ${this.pid} 2>/dev/null || kill -0 ${group} 2>/dev/null; then echo running; else echo gone; fi`,
+        RUNNING,
+        `kill -TERM -${pid} 2>/dev/null`,
+        `i=0; while running ${pid} g && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done`,
+        `kill -KILL -${pid} 2>/dev/null; sleep 0.1`,
+        `if running ${pid} g; then echo running; else echo gone; fi`,
       ].join('\n'),
       { timeoutSeconds: STEP_TIMEOUT_SECONDS },
     );
-    return result.stdout.trim() === 'gone';
-  }
-
-  /** A transport that gave up mid-run still tries to stop the runner, so nothing runs unobserved. */
-  async #stopUnobserved(): Promise<boolean> {
-    try {
-      return await this.#kill();
-    } catch {
-      return false;
-    }
+    return /^gone$/m.test(result.stdout);
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<CodingEvent> {
@@ -297,37 +333,35 @@ class RunFollower implements CodingRun {
       if (exit === 'lost') {
         // The runner is gone without an exit code; anything it started goes too.
         await this.#drain();
-        await this.#stopUnobserved();
+        const stopped = await this.#kill().catch(() => false);
         this.#end({
           type: 'ended',
           reason: 'sandbox_lost',
           exitCode: null,
-          message: 'Mastra Code stopped without exiting. The sandbox may have restarted.',
+          message: `Mastra Code stopped without exiting. The sandbox may have restarted.${
+            stopped ? '' : ' Processes it started may still be running.'
+          }`,
         });
         return;
       }
       await this.#finish(exit);
     } catch (error) {
-      const status = statusOf(error);
-      if (status === 404 || status === 410) {
-        this.#end(this.#transportEnd(error));
-        return;
-      }
-      if (failures + 1 >= TRANSPORT_RETRIES) {
-        const end = this.#transportEnd(error);
-        const stopped = await this.#stopUnobserved();
-        this.#end({
-          ...end,
-          message: `${end.message ?? 'The sandbox stopped answering.'} ${
-            stopped ? 'Mastra Code was stopped.' : 'Mastra Code may still be running in the sandbox.'
-          }`,
+      if (isGone(error)) return this.#end(this.#gone());
+      // The runner doesn't depend on being watched, and its events wait in their file: keep
+      // trying, more slowly, rather than end a run that may still be working.
+      const failed = failures + 1;
+      if (failed === TRANSPORT_RETRIES) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.#push({
+          type: 'error',
+          message: `Can't reach the coding sandbox (${this.#scrub(message)}). Still trying; Mastra Code keeps running there.`,
         });
-        return;
       }
       if (!this.#stopping) {
+        const delay = Math.min((this.options.pollMs ?? 1000) * 2 ** (failed - 1), MAX_RETRY_MS);
         this.#timer = setTimeout(() => {
-          this.#reading = this.#poll(failures + 1);
-        }, this.options.pollMs ?? 1000);
+          this.#reading = this.#poll(failed);
+        }, delay);
       }
     }
   }
@@ -343,12 +377,8 @@ class RunFollower implements CodingRun {
     });
   }
 
-  #transportEnd(error: unknown): Extract<CodingEvent, { type: 'ended' }> {
-    const status = statusOf(error);
-    const message = error instanceof Error ? error.message : String(error);
-    return status === 404 || status === 410
-      ? { type: 'ended', reason: 'sandbox_lost', exitCode: null, message: 'The sandbox is gone.' }
-      : { type: 'ended', reason: 'transport_failed', exitCode: null, message: this.#scrub(message) };
+  #gone(): Extract<CodingEvent, { type: 'ended' }> {
+    return { type: 'ended', reason: 'sandbox_lost', exitCode: null, message: 'The sandbox is gone.' };
   }
 
   /** The end of the runner's stderr, to explain a failed exit. */
@@ -377,8 +407,9 @@ class RunFollower implements CodingRun {
     const exitFile = q(`${this.dir}/exit`);
     // Read the exit code before the stream: once it exists, every event is already on disk.
     const command = [
+      RUNNING,
       `code=$(cat ${exitFile} 2>/dev/null)`,
-      `if [ -z "$code" ] && ! kill -0 ${this.pid} 2>/dev/null; then code=$(cat ${exitFile} 2>/dev/null); [ -n "$code" ] || code=lost; fi`,
+      `if [ -z "$code" ] && ! running ${this.pid}; then code=$(cat ${exitFile} 2>/dev/null); [ -n "$code" ] || code=lost; fi`,
       `tail -c +${this.#offset + 1} ${q(`${this.dir}/events.jsonl`)} 2>/dev/null | head -c ${this.#readBytes}`,
       `printf '\\nworkstation-exit:%s\\n' "$code" >&2`,
     ].join('\n');
@@ -411,14 +442,16 @@ class RunFollower implements CodingRun {
     for (const line of complete.split('\n')) {
       if (!line.trim()) continue;
       const event = this.#parse(line);
-      if (event?.type === 'text') this.#stream('text', event.delta, delta => ({ type: 'text', delta }));
+      if (event === 'boundary') this.#flush();
+      else if (event?.type === 'text') this.#stream('text', event.delta, delta => ({ type: 'text', delta }));
       else if (event?.type === 'tool_output') {
         const { toolCallId } = event;
         this.#stream(`tool:${toolCallId}`, event.output, output => ({ type: 'tool_output', toolCallId, output }));
-      } else {
-        // Anything else ends the streamed text before it.
+      } else if (event) {
+        // A message boundary or any other event ends the streamed text before it. Lines this
+        // bridge skips don't: a secret split around one is still whole.
         this.#flush();
-        if (event) this.#push(event);
+        this.#push(event);
       }
     }
   }
@@ -444,7 +477,7 @@ class RunFollower implements CodingRun {
     return scrubbed;
   }
 
-  #parse(line: string): CodingEvent | undefined {
+  #parse(line: string): CodingEvent | 'boundary' | undefined {
     let raw: unknown;
     try {
       // Scrub the raw line so no field can carry a credential through.
@@ -497,6 +530,10 @@ class RunFollower implements CodingRun {
           ...(isRecord(error) && typeof error.message === 'string' ? { error: error.message } : {}),
         };
       }
+      case 'message_start':
+      case 'message_end':
+      case 'agent_end':
+        return 'boundary';
       default:
         return undefined;
     }

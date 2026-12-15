@@ -66,6 +66,10 @@ function output(events: CodingEvent[], toolCallId: string): string {
     .join('');
 }
 
+function sleep(ms: number) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -187,7 +191,9 @@ describe.each(shells)('startCodingRun under %s', name => {
     const local = localExec(process.env, shell);
     const exec: CodingExec = async (command, options) => {
       const result = await local(command, options);
-      return { ...result, stderr: `motd: welcome\n${result.stderr}` };
+      // The launch's stdout carries only the process id, so noise there can't break the stream.
+      const stdout = command.includes('workstation-pid') ? `motd: welcome\n${result.stdout}` : result.stdout;
+      return { ...result, stdout, stderr: `motd: welcome\n${result.stderr}` };
     };
     const events = await collect(await start('happy', { exec }));
     expect(events.at(-1)).toEqual({ type: 'ended', reason: 'exited', exitCode: 0 });
@@ -244,55 +250,68 @@ describe.each(shells)('startCodingRun under %s', name => {
     });
   });
 
-  it('retries a flaky transport, then gives up', async () => {
+  it('keeps following a run through a transport outage, and says so', async () => {
     const local = localExec(process.env, shell);
-    let failures = 0;
     let broken = false;
     const exec: CodingExec = async (command, options) => {
-      if (broken) {
-        failures++;
-        throw Object.assign(new Error('socket hang up'), { status: 502 });
-      }
+      if (broken) throw Object.assign(new Error('socket hang up'), { status: 502 });
       return local(command, options);
     };
     const run = await start('hang', { exec });
-    const events = await collect(run, event => {
+    for await (const event of run) {
       if (event.type === 'text') broken = true;
-    });
-    // Three reads, then one attempt to stop the runner it can no longer watch.
-    expect(failures).toBe(4);
-    expect(events.at(-1)).toEqual({
-      type: 'ended',
-      reason: 'transport_failed',
-      exitCode: null,
-      message: 'socket hang up Mastra Code may still be running in the sandbox.',
-    });
+      if (event.type === 'error') {
+        expect(event.message).toBe(
+          "Can't reach the coding sandbox (socket hang up). Still trying; Mastra Code keeps running there.",
+        );
+        break;
+      }
+    }
+    const childPid = Number(readFileSync(join(workdir, 'child.pid'), 'utf8'));
+    // The runner may still be working, so the run doesn't end.
+    expect(await Promise.race([run.ended, sleep(300).then(() => 'following')])).toBe('following');
+    expect(isAlive(childPid)).toBe(true);
+    broken = false;
+    await run.abort();
+    expect(await run.ended).toEqual({ type: 'ended', reason: 'stopped', exitCode: null });
+    expect(isAlive(childPid)).toBe(false);
   });
 
-  it('stops a runner it can no longer watch once the transport gives up', async () => {
+  it('keeps a run it could not confirm stopped, and stops it on the next try', async () => {
     const local = localExec(process.env, shell);
-    let reads = 0;
-    let broken = false;
+    let refuse = true;
     const exec: CodingExec = async (command, options) => {
-      // Reads fail; the stop still reaches the sandbox.
-      if (broken && command.includes('workstation-exit')) {
-        reads++;
-        throw Object.assign(new Error('socket hang up'), { status: 502 });
-      }
+      if (refuse && command.includes('kill -TERM')) return { exitCode: 0, stdout: 'running\n', stderr: '' };
       return local(command, options);
     };
     const run = await start('hang', { exec });
-    const events = await collect(run, event => {
-      if (event.type === 'text') broken = true;
-    });
+    for await (const event of run) if (event.type === 'text') break;
     const childPid = Number(readFileSync(join(workdir, 'child.pid'), 'utf8'));
-    expect(reads).toBe(3);
-    expect(events.at(-1)).toEqual({
-      type: 'ended',
-      reason: 'transport_failed',
-      exitCode: null,
-      message: 'socket hang up Mastra Code was stopped.',
-    });
+
+    await expect(run.abort()).rejects.toThrow(/^Couldn't stop Mastra Code \(process \d+\); it may still be running/);
+    expect(await Promise.race([run.ended, sleep(200).then(() => 'following')])).toBe('following');
+    expect(isAlive(childPid)).toBe(true);
+
+    refuse = false;
+    await run.abort();
+    expect(await run.ended).toEqual({ type: 'ended', reason: 'stopped', exitCode: null });
+    expect(isAlive(childPid)).toBe(false);
+  });
+
+  it('still stops the runner when the read before the stop fails', async () => {
+    const local = localExec(process.env, shell);
+    let failReads = false;
+    const exec: CodingExec = async (command, options) => {
+      if (failReads && command.includes('workstation-exit'))
+        throw Object.assign(new Error('socket hang up'), { status: 502 });
+      return local(command, options);
+    };
+    const run = await start('hang', { exec });
+    for await (const event of run) if (event.type === 'text') break;
+    const childPid = Number(readFileSync(join(workdir, 'child.pid'), 'utf8'));
+    failReads = true;
+    await run.abort();
+    expect(await run.ended).toEqual({ type: 'ended', reason: 'stopped', exitCode: null });
     expect(isAlive(childPid)).toBe(false);
   });
 
