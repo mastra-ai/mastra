@@ -786,12 +786,17 @@ export class BackgroundTaskMCPTaskStore implements MCPTaskStore, MCPTaskStoreAdm
       expectedOwnerId: row.ownerId ?? null,
       expectedLeaseExpiresAt: row.leaseExpiresAt ?? null,
     };
-    // Rows written before deliveries were counted spent `retryCount` on lost attempts.
-    const deliveryAttempts = (row.deliveryAttempts ?? row.retryCount + 1) + 1;
-    if (envelope.recover && deliveryAttempts <= (row.maxDeliveryAttempts ?? row.maxRetries + 1)) {
+    // Rows written before deliveries were counted spend `retryCount` on lost attempts, as core's recovery does.
+    const lostDelivery =
+      row.maxDeliveryAttempts === undefined
+        ? row.retryCount < row.maxRetries && { retryCount: row.retryCount + 1 }
+        : (row.deliveryAttempts ?? 1) < row.maxDeliveryAttempts && {
+            deliveryAttempts: (row.deliveryAttempts ?? 1) + 1,
+          };
+    if (envelope.recover && lostDelivery) {
       const won = await storage.updateTask(
         row.id,
-        { status: 'pending', deliveryAttempts, ownerId: undefined, leaseExpiresAt: undefined },
+        { status: 'pending', ...lostDelivery, ownerId: undefined, leaseExpiresAt: undefined },
         fence,
       );
       return won;

@@ -1724,6 +1724,56 @@ describe('BackgroundTaskManager', () => {
       }
     });
 
+    // Under the old budget a lost attempt spent a retry, so a row written then
+    // with one retry ran at most twice, whether it crashed or threw. A crash
+    // recovered after upgrading must still use up that retry.
+    it('spends a retry on a crash of a task written before deliveries were counted, so it runs no more often', async () => {
+      const seedStorage = new MockStore();
+      const local = new Mastra({
+        logger: false,
+        storage: seedStorage,
+        backgroundTasks: { enabled: true },
+      });
+
+      const bgStore = await seedStorage.getStore('backgroundTasks');
+      await bgStore!.createTask({
+        id: 'legacy-row',
+        status: 'running',
+        ownerId: 'dead-worker',
+        leaseExpiresAt: new Date(Date.now() - 30_000),
+        toolName: 't',
+        toolCallId: 'c',
+        args: {},
+        agentId: 'a',
+        runId: 'r',
+        retryCount: 0,
+        maxRetries: 1,
+        timeoutMs: 5000,
+        createdAt: new Date(),
+        startedAt: new Date(Date.now() - 60_000),
+      });
+
+      const execute = vi.fn(async () => {
+        throw new Error('tool error');
+      });
+      local.backgroundTaskManager!.registerTaskContext('legacy-row', ctx(execute));
+      await local.startWorkers();
+
+      try {
+        await vi.waitFor(
+          async () => expect((await local.backgroundTaskManager!.getTask('legacy-row'))?.status).toBe('failed'),
+          { timeout: 5_000, interval: 50 },
+        );
+        expect(execute).toHaveBeenCalledTimes(1);
+        const task = await local.backgroundTaskManager!.getTask('legacy-row');
+        expect(task).toMatchObject({ retryCount: 1, error: { message: 'tool error' } });
+        expect(task?.deliveryAttempts).toBeUndefined();
+      } finally {
+        await local.backgroundTaskManager?.shutdown();
+        await local.stopWorkers();
+      }
+    });
+
     // Crashes and tool errors are counted apart: deliveries lost to crashed
     // workers don't use up the tool's error retries, and each error retry gets
     // its own deliveries.
@@ -1750,6 +1800,7 @@ describe('BackgroundTaskManager', () => {
         retryCount: 0,
         maxRetries: 3,
         deliveryAttempts: 3,
+        maxDeliveryAttempts: 5,
         timeoutMs: 5000,
         createdAt: new Date(),
         startedAt: new Date(Date.now() - 60_000),

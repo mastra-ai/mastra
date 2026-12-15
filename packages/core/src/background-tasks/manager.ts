@@ -1622,8 +1622,8 @@ export class BackgroundTaskManager {
     // delivery was declined before it started, so it keeps its count too.
     const handedBack = !task.ownerId;
     const takesOverCrashedRun = isRunningRedelivery && !isRestart && !handedBack;
-    const deliveryAttempts = takesOverCrashedRun ? this.#nextDelivery(task) : task.deliveryAttempts;
-    if (takesOverCrashedRun && deliveryAttempts === undefined) {
+    const lostDelivery = takesOverCrashedRun ? this.#spendLostDelivery(task) : undefined;
+    if (takesOverCrashedRun && !lostDelivery) {
       // The task's worker died mid-run and its attempt has no deliveries left.
       // Fail it, as stale recovery does for a lapsed `running` row
       // (`#reclaimLapsedRunning`), instead of running it again because the
@@ -1647,7 +1647,7 @@ export class BackgroundTaskManager {
       {
         status: 'running',
         startedAt: nextAttemptStart(task.startedAt),
-        ...(takesOverCrashedRun && { deliveryAttempts }),
+        ...lostDelivery,
         ownerId: this.workerId,
         leaseExpiresAt: new Date(Date.now() + this.config.leaseDurationMs),
       },
@@ -2667,8 +2667,8 @@ export class BackgroundTaskManager {
     // shutdown clears the owner to hand the task back, and that costs
     // nothing.
     const handedBack = !task.ownerId;
-    const deliveryAttempts = handedBack ? task.deliveryAttempts : this.#nextDelivery(task);
-    if (handedBack || deliveryAttempts !== undefined) {
+    const lostDelivery = handedBack ? {} : this.#spendLostDelivery(task);
+    if (lostDelivery) {
       // `startedAt` is kept: it names the task's last attempt, and the next
       // claim must name a later one so recovery never takes a suspension that
       // attempt's run saved for the new attempt's (see `#recoverSavedSuspension`).
@@ -2676,7 +2676,7 @@ export class BackgroundTaskManager {
         task.id,
         {
           status: 'pending',
-          deliveryAttempts,
+          ...lostDelivery,
           ownerId: undefined,
           leaseExpiresAt: undefined,
         },
@@ -2772,13 +2772,25 @@ export class BackgroundTaskManager {
   /**
    * The delivery a takeover of `task` runs as, or `undefined` once the current
    * attempt has used all its deliveries. Rows written before deliveries were
-   * counted keep the budget they were written under, where every lost attempt
-   * spent a retry, so a `maxRetries: 0` row in flight during an upgrade still
-   * never runs twice.
+   * counted have no `maxDeliveryAttempts` and keep the budget they were written
+   * under, where every lost attempt spent a retry (see
+   * {@link #spendLostDelivery}): a `maxRetries: 0` row in flight during an
+   * upgrade still never runs twice, and crashes and tool errors together still
+   * run it at most `maxRetries + 1` times.
    */
   #nextDelivery(task: BackgroundTask): number | undefined {
-    const next = (task.deliveryAttempts ?? task.retryCount + 1) + 1;
-    return next > (task.maxDeliveryAttempts ?? task.maxRetries + 1) ? undefined : next;
+    if (task.maxDeliveryAttempts === undefined) {
+      return task.retryCount < task.maxRetries ? task.retryCount + 2 : undefined;
+    }
+    const next = (task.deliveryAttempts ?? 1) + 1;
+    return next > task.maxDeliveryAttempts ? undefined : next;
+  }
+
+  /** The update that spends a lost delivery of `task`, or `undefined` once it has none left. */
+  #spendLostDelivery(task: BackgroundTask): { deliveryAttempts: number } | { retryCount: number } | undefined {
+    const next = this.#nextDelivery(task);
+    if (next === undefined) return undefined;
+    return task.maxDeliveryAttempts === undefined ? { retryCount: task.retryCount + 1 } : { deliveryAttempts: next };
   }
 
   /**
@@ -2823,10 +2835,10 @@ export class BackgroundTaskManager {
       expectedOwnerId: task.ownerId ?? null,
       expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
     };
-    const deliveryAttempts = this.#nextDelivery(task);
-    const retry = deliveryAttempts !== undefined;
+    const lostDelivery = this.#spendLostDelivery(task);
+    const retry = lostDelivery !== undefined;
     const recovered = retry
-      ? await storage.updateTask(task.id, { deliveryAttempts, ownerId: undefined, leaseExpiresAt: undefined }, fence)
+      ? await storage.updateTask(task.id, { ...lostDelivery, ownerId: undefined, leaseExpiresAt: undefined }, fence)
       : await this.#failTerminated(storage, task.id, fence);
     if (recovered) {
       // The lapse only proves the owner stopped renewing. Its adopted work may

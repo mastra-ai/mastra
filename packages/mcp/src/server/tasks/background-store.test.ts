@@ -632,6 +632,63 @@ describe('BackgroundTaskMCPTaskStore', () => {
     },
   );
 
+  // A row written before deliveries were counted spent a retry on each lost attempt, and core's recovery still
+  // reads it that way. The sweep must spend one too, or core would run a twice-lost `recover: true` task a third time.
+  it('spends a retry when it recovers a lost task written before deliveries were counted', async () => {
+    let attempts = 0;
+    const release: Array<() => void> = [];
+    const work: MCPTaskWork = async () => {
+      attempts++;
+      await new Promise<void>(resolve => release.push(resolve));
+      return { status: 'completed', result: { content: [{ type: 'text', text: `attempt ${attempts}` }] } };
+    };
+    const { store, manager, storage } = await setup(work, true);
+    const task = await store.create({ ttlMs: 60_000, principal: 'alice', context: { toolName: 'tool' } });
+    store.run(task.taskId, work);
+    const running = await until(
+      () => rowOf(manager),
+      row => row.status === 'running',
+    );
+    // As written by an earlier version for `recover: true`, then lost.
+    await storage.updateTask(running.id, {
+      maxRetries: 1,
+      deliveryAttempts: undefined,
+      maxDeliveryAttempts: undefined,
+      ownerId: 'dead-worker',
+      leaseExpiresAt: new Date(Date.now() - 60_000),
+    });
+
+    await store.sweep();
+    const rerun = await until(
+      () => rowOf(manager),
+      row => row.status === 'running' && row.ownerId !== 'dead-worker',
+    );
+    expect(rerun).toMatchObject({ status: 'running', retryCount: 1 });
+    expect(rerun.deliveryAttempts).toBeUndefined();
+
+    // Lost again: a peer starting up fails it instead of running it a third time.
+    await storage.updateTask(running.id, { ownerId: 'dead-worker', leaseExpiresAt: new Date(Date.now() - 60_000) });
+    const peer = new Mastra({ logger: false, storage: mastra!.getStorage(), backgroundTasks: { enabled: true } });
+    const peerStore = new BackgroundTaskMCPTaskStore({
+      manager: peer.backgroundTaskManager!,
+      serverId: 's',
+      workFor: () => work,
+      recoverFor: () => true,
+    });
+    peerStore.registerTool('tool');
+    const settled = await until(
+      () => rowOf(manager),
+      row => row.status === 'failed',
+    );
+    expect(settled.status).toBe('failed');
+    await sleep(100);
+    expect(attempts).toBe(2);
+    release.forEach(resolve => resolve());
+    await peerStore.close();
+    await peer.backgroundTaskManager!.shutdown();
+    await store.close();
+  });
+
   /** Rows queued by an instance that died before dispatching them: pending, unowned, a while old. */
   async function abandon(
     storage: Awaited<ReturnType<NonNullable<Mastra['backgroundTaskManager']>['getStorage']>>,

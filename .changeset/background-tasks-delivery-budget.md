@@ -16,7 +16,7 @@ const sendEmail = createTool({
 });
 ```
 
-**A task without retries runs again after a crash.** A task with `maxRetries: 0`, the default, used to fail with `Worker process terminated before task completed` when its worker crashed. It now runs again on another worker, up to `maxDeliveryAttempts` times. Set `maxDeliveryAttempts: 1` to keep the old behavior. Tasks created before upgrading keep the budget they were created with.
+**A task without retries runs again after a crash.** A task with `maxRetries: 0`, the default, used to fail with `Worker process terminated before task completed` when its worker crashed. It now runs again on another worker, up to `maxDeliveryAttempts` times. Set `maxDeliveryAttempts: 1` to keep the old behavior. Tasks created before upgrading keep the budget they were created with: a crash still spends one of their retries.
 
 **Shutdown hands running tasks to the next worker.** A graceful shutdown hands back every running task that can run again, whatever its `maxRetries`, without spending either budget. Only a task with no delivery left, such as one with `maxDeliveryAttempts: 1`, fails on shutdown.
 
