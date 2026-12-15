@@ -1,6 +1,6 @@
 import { TABLE_SCHEMAS, TABLE_VAULT_GRANTS, TABLE_VAULT_SESSIONS, VaultStorage } from '@mastra/core/storage';
 import type { StorageVaultGrant, StorageVaultOwnerKey } from '@mastra/core/storage';
-import type { VaultSession } from '@mastra/core/vault/ee';
+import type { VaultScope, VaultSubject, VaultSession } from '@mastra/core/vault/ee';
 
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import type { DbClient } from '../../client';
@@ -24,8 +24,11 @@ function rowToSession(row: Record<string, any>): VaultSession {
   return {
     sessionId: row.sessionId,
     orgId: row.orgId,
-    user: row.user ?? undefined,
-    agent: row.agent ?? undefined,
+    projectId: row.projectId ?? undefined,
+    environmentId: row.environmentId ?? undefined,
+    principal: row.principal,
+    target: row.target,
+    bindingId: row.bindingId ?? undefined,
     active: row.active,
     inactiveReason: row.inactiveReason ?? undefined,
     metadata: row.metadata ?? undefined,
@@ -36,6 +39,8 @@ function rowToGrant(row: Record<string, any>): StorageVaultGrant {
   return {
     id: row.id,
     orgId: row.orgId,
+    projectId: row.projectId ?? undefined,
+    environmentId: row.environmentId ?? undefined,
     ownerKind: row.ownerKind,
     ownerId: row.ownerId,
     label: row.label,
@@ -129,33 +134,36 @@ export class VaultPG extends VaultStorage {
     await this.#client.none(`DELETE FROM ${this.#grants}`);
   }
 
-  async getSession(sessionId: string) {
+  async getSession({ sessionId }: { sessionId: string }) {
     const row = await this.#client.oneOrNone(`SELECT * FROM ${this.#sessions} WHERE "sessionId" = $1`, [sessionId]);
     return row ? rowToSession(row) : null;
   }
 
   async saveSession(s: VaultSession) {
     await this.#client.none(
-      `INSERT INTO ${this.#sessions} ("sessionId","orgId","user","agent","active","inactiveReason","metadata","updatedAt")
-       VALUES ($1,$2,$3,$4,$5,$6,$7,now())
-       ON CONFLICT ("sessionId") DO UPDATE SET "orgId"=EXCLUDED."orgId", "user"=EXCLUDED."user",
-         "agent"=EXCLUDED."agent", "active"=EXCLUDED."active", "inactiveReason"=EXCLUDED."inactiveReason", "metadata"=EXCLUDED."metadata", "updatedAt"=now()`,
+      `INSERT INTO ${this.#sessions} ("sessionId","orgId","principal","target","active","inactiveReason","metadata","projectId","environmentId","bindingId","updatedAt")
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())
+       ON CONFLICT ("sessionId") DO UPDATE SET "projectId"=excluded."projectId","environmentId"=excluded."environmentId","bindingId"=excluded."bindingId","orgId"=EXCLUDED."orgId", "principal"=EXCLUDED."principal",
+         "target"=EXCLUDED."target", "active"=EXCLUDED."active", "inactiveReason"=EXCLUDED."inactiveReason", "metadata"=EXCLUDED."metadata", "updatedAt"=now()`,
       [
         s.sessionId,
         s.orgId,
-        s.user ? JSON.stringify(s.user) : null,
-        s.agent ? JSON.stringify(s.agent) : null,
+        s.principal ? JSON.stringify(s.principal) : null,
+        s.target ? JSON.stringify(s.target) : null,
         s.active,
         s.inactiveReason ?? null,
         s.metadata ? JSON.stringify(s.metadata) : null,
+        s.projectId ?? null,
+        s.environmentId ?? null,
+        s.bindingId ?? null,
       ],
     );
   }
 
   async insertGrant(g: StorageVaultGrant) {
     await this.#client.none(
-      `INSERT INTO ${this.#grants} ("id","orgId","ownerKind","ownerId","label","hosts","credential","secretCiphertext","createdAt","revokedAt")
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      `INSERT INTO ${this.#grants} ("id","orgId","ownerKind","ownerId","label","hosts","credential","secretCiphertext","createdAt","revokedAt","projectId","environmentId")
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
       [
         g.id,
         g.orgId,
@@ -167,38 +175,49 @@ export class VaultPG extends VaultStorage {
         g.secretCiphertext ?? null,
         g.createdAt,
         g.revokedAt ?? null,
+        g.projectId ?? null,
+        g.environmentId ?? null,
       ],
     );
   }
 
-  async listActiveGrants({ orgId, ownerKind, ownerId }: StorageVaultOwnerKey) {
+  async listActiveGrants({ orgId, projectId, environmentId, ownerKind, ownerId }: StorageVaultOwnerKey) {
     const rows = await this.#client.manyOrNone(
-      `SELECT * FROM ${this.#grants} WHERE "orgId" = $1 AND "ownerKind" = $2 AND "ownerId" = $3 AND "revokedAt" IS NULL ORDER BY "createdAt"`,
-      [orgId, ownerKind, ownerId],
+      `SELECT * FROM ${this.#grants} WHERE "orgId" = $1 AND "ownerKind" = $2 AND "ownerId" = $3 AND "projectId" IS NOT DISTINCT FROM $4 AND "environmentId" IS NOT DISTINCT FROM $5 AND ("revokedAt" IS NULL) ORDER BY "createdAt"`,
+      [orgId, ownerKind, ownerId, projectId ?? null, environmentId ?? null],
     );
     return rows.map(rowToGrant);
   }
 
-  async listActiveGrantsForOwners({ orgId, owners }: { orgId: string; owners: { kind: string; id: string }[] }) {
+  async listActiveGrantsForOwners({
+    orgId,
+    projectId,
+    environmentId,
+    owners,
+  }: VaultScope & { owners: readonly VaultSubject[] }) {
     if (owners.length === 0) return [];
-    const clause = owners.map((_, i) => `("ownerKind" = $${i * 2 + 2} AND "ownerId" = $${i * 2 + 3})`).join(' OR ');
+    const clause = owners.map((_, i) => `("ownerKind" = $${i * 2 + 4} AND "ownerId" = $${i * 2 + 5})`).join(' OR ');
     const rows = await this.#client.manyOrNone(
-      `SELECT * FROM ${this.#grants} WHERE "orgId" = $1 AND "revokedAt" IS NULL AND (${clause}) ORDER BY "createdAt"`,
-      [orgId, ...owners.flatMap(o => [o.kind, o.id])],
+      `SELECT * FROM ${this.#grants} WHERE "orgId" = $1 AND "projectId" IS NOT DISTINCT FROM $2 AND "environmentId" IS NOT DISTINCT FROM $3 AND ("revokedAt" IS NULL) AND (${clause}) ORDER BY "createdAt"`,
+      [orgId, projectId ?? null, environmentId ?? null, ...owners.flatMap(o => [o.kind, o.id])],
     );
-    return rows.map(rowToGrant);
+    const priority = (grant: StorageVaultGrant) =>
+      owners.findIndex(o => o.kind === grant.ownerKind && o.id === grant.ownerId);
+    return rows.map(rowToGrant).sort((a, b) => priority(a) - priority(b));
   }
 
   async revokeGrant({
     id,
     orgId,
+    projectId,
+    environmentId,
     ownerKind,
     ownerId,
     revokedAt,
   }: StorageVaultOwnerKey & { id: string; revokedAt: Date }) {
     const rows = await this.#client.manyOrNone(
-      `UPDATE ${this.#grants} SET "revokedAt" = $1 WHERE "id" = $2 AND "orgId" = $3 AND "ownerKind" = $4 AND "ownerId" = $5 AND "revokedAt" IS NULL RETURNING "id"`,
-      [revokedAt, id, orgId, ownerKind, ownerId],
+      `UPDATE ${this.#grants} SET "revokedAt" = $1 WHERE "id" = $2 AND "orgId" = $3 AND "ownerKind" = $4 AND "ownerId" = $5 AND "projectId" IS NOT DISTINCT FROM $6 AND "environmentId" IS NOT DISTINCT FROM $7 AND ("revokedAt" IS NULL) RETURNING "id"`,
+      [revokedAt, id, orgId, ownerKind, ownerId, projectId ?? null, environmentId ?? null],
     );
     return rows.length > 0;
   }

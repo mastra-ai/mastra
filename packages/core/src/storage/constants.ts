@@ -916,8 +916,11 @@ export const KNOWLEDGE_PROPOSALS_SCHEMA: Record<string, StorageColumn> = {
 export const VAULT_SESSIONS_SCHEMA: Record<string, StorageColumn> = {
   sessionId: { type: 'text', nullable: false, primaryKey: true },
   orgId: { type: 'text', nullable: false },
-  user: { type: 'jsonb', nullable: true },
-  agent: { type: 'jsonb', nullable: true },
+  projectId: { type: 'text', nullable: true },
+  environmentId: { type: 'text', nullable: true },
+  principal: { type: 'jsonb', nullable: false },
+  target: { type: 'jsonb', nullable: false },
+  bindingId: { type: 'text', nullable: true },
   active: { type: 'boolean', nullable: false },
   inactiveReason: { type: 'text', nullable: true },
   metadata: { type: 'jsonb', nullable: true },
@@ -927,6 +930,8 @@ export const VAULT_SESSIONS_SCHEMA: Record<string, StorageColumn> = {
 export const VAULT_GRANTS_SCHEMA: Record<string, StorageColumn> = {
   id: { type: 'text', nullable: false, primaryKey: true },
   orgId: { type: 'text', nullable: false },
+  projectId: { type: 'text', nullable: true },
+  environmentId: { type: 'text', nullable: true },
   ownerKind: { type: 'text', nullable: false },
   ownerId: { type: 'text', nullable: false },
   label: { type: 'text', nullable: false },
