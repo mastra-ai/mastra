@@ -12,45 +12,60 @@ export interface StopCardRunsOptions {
   mayStop?: (input: { card: CardAddress; by: { userId: string }; seat: FactoryRunBindingRecord }) => Promise<boolean>;
 }
 
-/**
- * A card's `stop`, built on the seats' agent threads rather than on the sessions of an Agent
- * Controller: it stops the run on each seat's thread in whichever process runs it, as the thread's
- * Stop button does. Each stop is recorded on its seat first, so the run settles as stopped and isn't
- * run again; a seat with no run gets no record, and a run the abort can't reach has its record taken
- * back, since a run that goes on would read it. With one run the person may not stop, none is stopped.
- */
+interface SeatRun {
+  seat: FactoryRunBindingRecord;
+  agent: Agent;
+  runId: string;
+}
+
+/** Check every live seat before stopping any. A person must be allowed to drive all of them. */
 export function stopCardRuns({ storage, agentFor, mayStop }: StopCardRunsOptions): FactoryCardRuns['stop'] {
   return async (card, by) => {
-    const live: { seat: FactoryRunBindingRecord; agent: Agent }[] = [];
+    const live: SeatRun[] = [];
     for (const seat of await storage.listRunBindings(card.orgId, card.factoryProjectId, card.workItemId)) {
       if (seat.status !== 'active') continue;
-      const agent = await agentFor(seat);
-      if (!agent || !(await hasRunOnThread(agent, seat))) continue;
+      const run = await findSeatRun(await agentFor(seat), seat);
+      if (!run) continue;
+      // An unreachable seat may still hold a private run.
       if (by && mayStop && !(await mayStop({ card, by, seat }))) return false;
-      live.push({ seat, agent });
+      if (run !== 'unreachable') live.push(run);
     }
     let stopped = false;
-    for (const { seat, agent } of live) {
-      // On the seat only: a managed agent's one session serves the seats of many cards.
-      await storage.requestRunBindingStopById({ orgId: card.orgId, bindingId: seat.id, at: new Date() });
-      const thread = { threadId: seat.threadId, resourceId: seat.resourceId };
-      if (await agent.__abortThreadStreamAcrossProcesses(thread)) stopped = true;
-      else await storage.clearRunBindingStopRequest({ orgId: card.orgId, bindingId: seat.id });
+    for (const run of live) {
+      if (await stopSeatRun(storage, run)) stopped = true;
     }
     return stopped;
   };
 }
 
-/**
- * Whether a run is live on the seat's thread: in this process, or in the one holding the thread's
- * lease. A lease backend that doesn't answer shows no run, so the card looks busy or is looked at
- * again later, as a stop that can't reach a run always did.
- */
-async function hasRunOnThread(agent: Agent, seat: FactoryRunBindingRecord): Promise<boolean> {
+async function findSeatRun(
+  agent: Agent | undefined,
+  seat: FactoryRunBindingRecord,
+): Promise<SeatRun | 'unreachable' | undefined> {
+  if (!agent) return 'unreachable';
   const thread = { threadId: seat.threadId, resourceId: seat.resourceId };
-  if (agent.getActiveThreadRunId(thread) !== undefined) return true;
-  const leaseOwner = await agentThreadStreamRuntime
-    .getThreadLeaseOwnerRunId(agent.getPubSub(), thread)
-    .catch(() => undefined);
-  return leaseOwner !== undefined;
+  const local = agent.getActiveThreadRunId(thread);
+  if (local !== undefined) return { seat, agent, runId: local };
+  const runId = await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(agent.getPubSub(), thread).catch(() => null);
+  if (runId === undefined) return undefined;
+  if (runId === null || !agent.__hasDurableExecution()) return 'unreachable';
+  return { seat, agent, runId };
+}
+
+async function stopSeatRun(storage: StopCardRunsOptions['storage'], { agent, seat, runId }: SeatRun) {
+  // The dispatcher needs the marker before the run ends so it won't retry a deliberate stop.
+  const request = { orgId: seat.orgId, bindingId: seat.id, at: new Date() };
+  const marker = await storage.requestRunBindingStopById(request);
+  if (marker === 'inactive') return false;
+  let asked = false;
+  try {
+    asked = await agent.__abortThreadStreamAcrossProcesses({
+      resourceId: seat.resourceId,
+      threadId: seat.threadId,
+      expectedRunId: runId,
+    });
+    return asked;
+  } finally {
+    if (!asked && marker === 'recorded') await storage.clearRunBindingStopRequest(request);
+  }
 }

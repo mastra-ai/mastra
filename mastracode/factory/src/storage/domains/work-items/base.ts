@@ -3721,25 +3721,31 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     );
   }
 
-  /**
-   * Stops the run of one binding on purpose, as `requestRunBindingStop` does for a session: for a
-   * session that serves many cards' bindings at once, the stop of one card's run is not about the others.
-   */
-  async requestRunBindingStopById(input: { orgId: string; bindingId: string; at: Date }): Promise<void> {
-    await this.#db.updateMany(
+  /** One managed agent serves many cards. Only the caller that recorded a stop may take it back. */
+  async requestRunBindingStopById(input: {
+    orgId: string;
+    bindingId: string;
+    at: Date;
+  }): Promise<'recorded' | 'already-requested' | 'inactive'> {
+    let recorded = false;
+    const binding = await this.#db.updateAtomic<GovernanceDbRow>(
       'factory_run_bindings',
       { id: input.bindingId, org_id: input.orgId, status: 'active' },
-      { stop_requested_at: input.at },
+      current => {
+        if (current.stop_requested_at != null) return null;
+        recorded = true;
+        return { stop_requested_at: input.at };
+      },
     );
+    if (!binding) return 'inactive';
+    return recorded ? 'recorded' : 'already-requested';
   }
 
-  /** Before each kickoff: a stop requested earlier, even with nothing running, is not about the run it starts. */
-  async clearRunBindingStopRequest(input: { orgId: string; bindingId: string }): Promise<void> {
-    await this.#db.updateMany(
-      'factory_run_bindings',
-      { id: input.bindingId, org_id: input.orgId },
-      { stop_requested_at: null },
-    );
+  /** A failed stop rolls back only its own marker. A new kickoff clears any earlier stop. */
+  async clearRunBindingStopRequest(input: { orgId: string; bindingId: string; at?: Date }): Promise<void> {
+    const where: CollectionWhere = { id: input.bindingId, org_id: input.orgId };
+    if (input.at) where.stop_requested_at = input.at;
+    await this.#db.updateMany('factory_run_bindings', where, { stop_requested_at: null });
   }
 
   async runBindingStopRequested(input: { orgId: string; bindingId: string }): Promise<boolean> {

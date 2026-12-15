@@ -19,8 +19,7 @@ type SharedLeases = Map<string, string>;
 
 /** A replica's pubsub: leases come from the shared table, and what it publishes is kept in order. */
 class ReplicaPubSub extends EventEmitterPubSub {
-  /** The lease backend fails every read, as when it doesn't answer in time. */
-  leaseBackendDown = false;
+  unreadableThread?: string;
   constructor(
     private leases: SharedLeases,
     private log: string[],
@@ -28,7 +27,7 @@ class ReplicaPubSub extends EventEmitterPubSub {
     super();
   }
   override async getLeaseOwner(key: string) {
-    if (this.leaseBackendDown) throw new Error('lease backend unreachable');
+    if (key === `${PROJECT_ID}\u0000${this.unreadableThread}`) throw new Error('lease backend unreachable');
     return this.leases.get(key);
   }
   override async publish(topic: string, event: Omit<Event, 'id' | 'createdAt'>) {
@@ -96,7 +95,7 @@ async function board({ durable = true }: { durable?: boolean } = {}) {
     listRunBindings: (...args) => storage.listRunBindings(...args),
     requestRunBindingStopById: async input => {
       log.push(`record ${input.bindingId}`);
-      await storage.requestRunBindingStopById(input);
+      return storage.requestRunBindingStopById(input);
     },
     clearRunBindingStopRequest: input => storage.clearRunBindingStopRequest(input),
   };
@@ -124,6 +123,54 @@ describe('stopCardRuns', () => {
 
     expect(asked).toEqual(['user-1 session-a']);
     expect(log).toEqual([`record ${seat.bindingId}`, 'abort run-a']);
+  });
+
+  it.each([false, true])('leaves the next run and any existing chat stop alone (chat stop: %s)', async chatStopped => {
+    const { storage, agent, log, runElsewhere } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    const { orgId } = seat.card;
+    runElsewhere(seat.threadId, 'first');
+    async function allowAfterHandoff() {
+      if (chatStopped) await storage.requestRunBindingStop({ orgId, sessionId: seat.sessionId, at: new Date() });
+      runElsewhere(seat.threadId, 'next');
+      return true;
+    }
+    const stop = stopCardRuns({ storage, agentFor: async () => agent, mayStop: allowAfterHandoff });
+
+    await expect(stop(seat.card, { userId: 'user-1' })).resolves.toBe(false);
+    expect(log).toEqual([]);
+    await expect(storage.runBindingStopRequested({ orgId, bindingId: seat.bindingId })).resolves.toBe(chatStopped);
+  });
+
+  it('leaves a run alone when its binding is revoked during the permission check', async () => {
+    const { storage, agent, log, runElsewhere } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    runElsewhere(seat.threadId, 'run-a');
+    async function allowAfterRevocation() {
+      await storage.revokeRunBinding({ ...seat.card, bindingId: seat.bindingId, revokedAt: new Date() });
+      return true;
+    }
+    const stop = stopCardRuns({ storage, agentFor: async () => agent, mayStop: allowAfterRevocation });
+
+    await expect(stop(seat.card, { userId: 'user-1' })).resolves.toBe(false);
+    expect(log).toEqual([]);
+  });
+
+  it('removes its stop request if the lease lookup fails during abort', async () => {
+    const { storage, agent, log, runElsewhere, pubsub } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    runElsewhere(seat.threadId, 'run-a');
+    async function allowDuringOutage() {
+      pubsub.unreadableThread = seat.threadId;
+      return true;
+    }
+    const stop = stopCardRuns({ storage, agentFor: async () => agent, mayStop: allowDuringOutage });
+
+    await expect(stop(seat.card, { userId: 'user-1' })).rejects.toThrow('lease backend unreachable');
+    expect(log).toEqual([]);
+    await expect(storage.runBindingStopRequested({ orgId: seat.card.orgId, bindingId: seat.bindingId })).resolves.toBe(
+      false,
+    );
   });
 
   it('stops a run this process holds on the seat', async () => {
@@ -160,7 +207,7 @@ describe('stopCardRuns', () => {
     await expect(storage.runBindingStopRequested({ orgId: 'org-1', bindingId: seat.bindingId })).resolves.toBe(true);
   });
 
-  it('takes the stop back when the run it found is out of reach', async () => {
+  it('never marks a remote run a plain agent cannot stop', async () => {
     // A plain agent can't stop a run another process executes, which keeps going.
     const { storage, recording, agent, log, runElsewhere } = await board({ durable: false });
     const seat = await seatOn(storage, { name: 'a' });
@@ -168,15 +215,27 @@ describe('stopCardRuns', () => {
 
     await expect(stopCardRuns({ storage: recording, agentFor: async () => agent })(seat.card)).resolves.toBe(false);
 
-    expect(log).toEqual([`record ${seat.bindingId}`]);
+    expect(log).toEqual([]);
     await expect(storage.runBindingStopRequested({ orgId: 'org-1', bindingId: seat.bindingId })).resolves.toBe(false);
   });
 
-  it("counts a seat whose thread lease can't be read as having no run", async () => {
+  it('keeps a newer chat stop when an earlier card stop rolls back', async () => {
+    const { storage } = await board();
+    const seat = await seatOn(storage, { name: 'a' });
+    const { orgId } = seat.card;
+    const request = { orgId, bindingId: seat.bindingId, at: new Date(1000) };
+    await storage.requestRunBindingStopById(request);
+    await storage.requestRunBindingStop({ orgId, sessionId: seat.sessionId, at: new Date(2000) });
+
+    await storage.clearRunBindingStopRequest(request);
+    await expect(storage.runBindingStopRequested({ orgId, bindingId: seat.bindingId })).resolves.toBe(true);
+  });
+
+  it("doesn't mark or abort a run when the initial lease lookup fails", async () => {
     const { storage, recording, agent, log, runElsewhere, pubsub } = await board();
     const seat = await seatOn(storage, { name: 'a' });
     runElsewhere(seat.threadId, 'run-a');
-    pubsub.leaseBackendDown = true;
+    pubsub.unreadableThread = seat.threadId;
 
     await expect(stopCardRuns({ storage: recording, agentFor: async () => agent })(seat.card)).resolves.toBe(false);
 
@@ -206,16 +265,38 @@ describe('stopCardRuns', () => {
     expect(log).toEqual([]);
   });
 
-  it('stops none of the runs when the person may not stop one of them', async () => {
-    const { storage, recording, agent, log, runElsewhere } = await board();
-    const seat = await seatOn(storage, { name: 'a' });
-    runElsewhere(seat.threadId, 'run-a');
-    const stop = stopCardRuns({ storage: recording, agentFor: async () => agent, mayStop: async () => false });
+  it.each(['durable agent', 'plain agent', 'unreadable lease', 'missing agent'])(
+    'stops no runs if one seat is private (%s)',
+    async scenario => {
+      const { storage, recording, agent, log, runElsewhere, pubsub } = await board();
+      const reviewer = scenario === 'missing agent' ? undefined : coldReplica(pubsub, scenario !== 'plain agent');
+      const seat = await seatOn(storage, { name: 'a' });
+      const { binding: privateSeat } = await storage.prepareRunStart({
+        orgId: seat.card.orgId,
+        factoryProjectId: PROJECT_ID,
+        userId: 'user-1',
+        workItem: { id: seat.card.workItemId, input: { title: 'a' } },
+        role: 'review',
+        session: { sessionId: 'private', threadId: 'review-thread', branch: 'factory/a' },
+        resourceId: PROJECT_ID,
+        kickoffKey: 'review-a',
+        kickoffMessage: null,
+      });
+      runElsewhere(seat.threadId, 'run-a');
+      runElsewhere(privateSeat.threadId, 'run-review');
+      if (scenario === 'unreadable lease') pubsub.unreadableThread = privateSeat.threadId;
+      const agentFor = async (binding: { id: string }) => (binding.id === privateSeat.id ? reviewer : agent);
+      const stop = stopCardRuns({
+        storage: recording,
+        agentFor,
+        mayStop: async ({ seat }) => seat.id !== privateSeat.id,
+      });
 
-    await expect(stop(seat.card, { userId: 'user-2' })).resolves.toBe(false);
+      await expect(stop(seat.card, { userId: 'user-2' })).resolves.toBe(false);
 
-    expect(log).toEqual([]);
-  });
+      expect(log).toEqual([]);
+    },
+  );
 
   it("leaves the runs of another card and another org's card alone", async () => {
     const { storage, recording, agent, log, runElsewhere } = await board();
