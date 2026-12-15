@@ -1,7 +1,9 @@
 import type { Agent } from '../agent';
+import type { Classifier } from '../classifier';
 import { GroupChannels } from './channels';
 import type { GroupChannelsConfig } from './channels';
 import { Conversation } from './conversation';
+import { isGateSpec } from './gate';
 import { routers } from './routing';
 import type { Router, RouterSpec, StopCondition } from './routing';
 import { stores } from './storage';
@@ -33,7 +35,10 @@ export class Group {
       router?: Router | RouterSpec;
       stopWhen?: StopCondition | StopCondition[];
     },
-    private readonly location?: Location & { resolveAgent?: (id: string) => Promise<Agent> },
+    private readonly location?: Location & {
+      resolveAgent?: (id: string) => Promise<Agent>;
+      resolveClassifier?: (id: string) => Classifier;
+    },
   ) {
     this.id = id ?? crypto.randomUUID();
     this.name = name ?? this.id;
@@ -46,7 +51,7 @@ export class Group {
     );
     new Conversation({ participants: this.#participants });
   }
-  scoped(location: Location) {
+  scoped(location: Location & { resolveClassifier?: (id: string) => Classifier }) {
     return new Group(
       {
         id: this.id,
@@ -81,7 +86,8 @@ export class Group {
               handle,
               {
                 id: value.agent.id,
-                ...(typeof value.participation === 'string' ? { participation: value.participation } : {}),
+                ...(value.participation && { participation: value.participation }),
+                ...(value.gate && isGateSpec(value.gate) && { gate: value.gate }),
               },
             ]
           : [handle, { id: value.id }],
@@ -97,6 +103,7 @@ export class Group {
       router: this.#router,
       stopWhen: this.#stopWhen,
       groupId: this.id,
+      resolveClassifier: this.location?.resolveClassifier,
       title,
       id,
     };

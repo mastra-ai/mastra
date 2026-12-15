@@ -3,8 +3,9 @@ import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-
 import { expect, it, vi } from 'vitest';
 import { Agent } from '../agent';
 import { Classifier } from '../classifier';
+import { Mastra } from '../mastra';
 import { InMemoryStore } from '../storage/mock';
-import { classify, Conversation } from './index';
+import { Conversation, gate } from './index';
 
 const finish = { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
 const agent = (id: string, text: string) => {
@@ -39,7 +40,7 @@ const decisions = (answers: (state: any) => Awaited<ReturnType<DecisionModelV4['
   return { model, doDecide };
 };
 
-it('keeps an observer quiet without running it when the classifier says no', async () => {
+it('does not run an observer when the classifier says no', async () => {
   const writer = agent('writer', 'Works offline.');
   const reviewer = agent('reviewer', 'Looks good to me!');
   const { model, doDecide } = decisions(() => ({ respond: { type: 'boolean', probability: 0.1 } }));
@@ -50,7 +51,7 @@ it('keeps an observer quiet without running it when the classifier says no', asy
       writer: writer.agent,
       reviewer: {
         agent: reviewer.agent,
-        participation: classify({ classifier: new Classifier({ id: 'gate', model }) }),
+        gate: gate({ classifier: new Classifier({ id: 'gate', model }) }),
       },
     },
   });
@@ -64,7 +65,7 @@ it('keeps an observer quiet without running it when the classifier says no', asy
   expect(state.message).toEqual({ sender: 'writer', content: 'Works offline.' });
 });
 
-it('wakes an observer when the classifier flags a problem', async () => {
+it('runs an observer when the classifier flags a problem', async () => {
   const writer = agent('writer', 'Syncs to the cloud.');
   const reviewer = agent('reviewer', 'v1 is offline-only.');
   const { model } = decisions(state =>
@@ -79,7 +80,7 @@ it('wakes an observer when the classifier flags a problem', async () => {
       writer: writer.agent,
       reviewer: {
         agent: reviewer.agent,
-        participation: classify({ classifier: new Classifier({ id: 'gate', model }) }),
+        gate: gate({ classifier: new Classifier({ id: 'gate', model }) }),
       },
     },
   });
@@ -109,7 +110,7 @@ it('maps answers from a classifier with its own questions', async () => {
       writer: writer.agent,
       pricing: {
         agent: pricing.agent,
-        participation: classify({ classifier, decide: answers => answers.topic.choice === 'pricing' }),
+        gate: gate({ classifier, decide: answers => answers.topic.choice === 'pricing' }),
       },
     },
   });
@@ -117,4 +118,88 @@ it('maps answers from a classifier with its own questions', async () => {
   await room.send({ sender: 'abhi', content: '@writer draft the pricing page' });
 
   expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'writer', 'pricing']);
+});
+
+it('emits the gate result and keeps the exchange going when a gate fails', async () => {
+  const writer = agent('writer', 'Done.');
+  const reviewer = agent('reviewer', 'Never runs.');
+  const room = await Conversation.create({
+    storage: new InMemoryStore(),
+    resourceId: 'team',
+    participants: {
+      writer: writer.agent,
+      reviewer: {
+        agent: reviewer.agent,
+        gate: () => {
+          throw new Error('boom');
+        },
+      },
+    },
+  });
+  const events: any[] = [];
+  room.subscribe(e => void (e.type === 'participant.gated' && events.push(e)));
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+  await room.send({ sender: 'abhi', content: '@writer go' });
+
+  expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'writer']);
+  expect(events.map(e => [e.handle, e.respond, e.error?.message])).toEqual([['reviewer', false, 'boom']]);
+  error.mockRestore();
+});
+
+it('lets an addressed observer reply without asking its gate', async () => {
+  const reviewer = agent('reviewer', 'Here.');
+  const check = vi.fn(() => false);
+  const room = new Conversation({ participants: { reviewer: { agent: reviewer.agent, gate: check } } });
+
+  await room.send({ sender: 'abhi', content: '@reviewer you there?' });
+
+  expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'reviewer']);
+  expect(check).not.toHaveBeenCalled();
+});
+
+it('rejects a gate on a participant that is not an observer', () => {
+  expect(
+    () =>
+      new Conversation({
+        participants: { r: { agent: agent('r', '').agent, participation: 'always', gate: () => true } },
+      }),
+  ).toThrow(/gates only apply to observers/);
+});
+
+it('stores a gate that references a registered classifier', async () => {
+  const writer = agent('writer', 'Syncs to the cloud.');
+  const reviewer = agent('reviewer', 'v1 is offline-only.');
+  const { model } = decisions(state => ({
+    respond: { type: 'boolean', probability: state.message.content.includes('cloud') ? 0.9 : 0.1 },
+  }));
+  const mastra = new Mastra({
+    storage: new InMemoryStore(),
+    agents: { writer: writer.agent, reviewer: reviewer.agent },
+    classifiers: { reviewGate: new Classifier({ id: 'review-gate', model }) },
+    logger: false,
+  });
+
+  await expect(
+    mastra.groups.create({
+      resourceId: 'team',
+      name: 'Bad',
+      participants: { writer: { id: 'writer' }, reviewer: { id: 'reviewer', gate: { classifier: 'missing' } } },
+    }),
+  ).rejects.toThrow();
+  const created = await mastra.groups.create({
+    resourceId: 'team',
+    name: 'Launch',
+    participants: { writer: { id: 'writer' }, reviewer: { id: 'reviewer', gate: { classifier: 'review-gate' } } },
+  });
+  const group = await mastra.groups.get(created.id, { resourceId: 'team' });
+  expect(group.roster.reviewer).toEqual({
+    id: 'reviewer',
+    gate: { classifier: 'review-gate' },
+  });
+
+  const room = await group.createConversation();
+  await room.send({ sender: 'abhi', content: '@writer headline' });
+
+  expect(room.messages.map(m => m.sender)).toEqual(['abhi', 'writer', 'reviewer']);
 });

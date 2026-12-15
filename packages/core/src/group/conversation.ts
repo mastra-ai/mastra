@@ -1,7 +1,10 @@
 import type { Agent } from '../agent';
+import type { Classifier } from '../classifier';
 import { getOrCreateSpan, SpanType } from '../observability';
 import { deliver, persist } from './delivery';
 import { ConversationEvents } from './events';
+import { runGate } from './gate';
+import type { Gate } from './gate';
 import { retryPrompt, turnPrompt } from './prompts';
 import { maxTurns, routers } from './routing';
 import type { RouteInput, Router, StopCondition } from './routing';
@@ -10,7 +13,18 @@ import type { Stores, Location } from './storage';
 import { TaskBoard } from './tasks';
 import type { ConversationTask, TaskChange } from './tasks';
 import { actions } from './tools';
-import type { Action, Agents, Config, ConversationMessage, Link, Participation, State, Turn } from './types';
+import type {
+  Action,
+  Agents,
+  Config,
+  ConversationMessage,
+  Link,
+  Participant,
+  Participants,
+  Participation,
+  State,
+  Turn,
+} from './types';
 type PostOptions = { sender: string; content: string; stopWhen?: StopCondition | StopCondition[] } & Turn;
 type Exchange = Turn & {
   messages: ConversationMessage[];
@@ -33,6 +47,16 @@ export type PendingExchange = {
   waiting?: { handle: string; messageId: string };
 };
 const EXCHANGE_STATE_TYPE = 'exchange';
+function participant(
+  handle: string,
+  entry: Participants[string],
+): Required<Omit<Participant, 'gate'>> & Pick<Participant, 'gate'> {
+  if (!('agent' in entry)) return { agent: entry, participation: 'mention' };
+  const participation = entry.participation ?? (entry.gate ? 'observe' : 'mention');
+  if (entry.gate && participation !== 'observe')
+    throw new Error(`@${handle} has a gate but participation '${participation}'; gates only apply to observers`);
+  return { agent: entry.agent, participation, gate: entry.gate };
+}
 const list = (stop?: StopCondition | StopCondition[]) => (stop === undefined ? undefined : [stop].flat());
 /** Experimental. The host authorizes membership changes and authenticates human senders. Use one writer per room. */
 export class Conversation {
@@ -49,6 +73,8 @@ export class Conversation {
   #participants = new Map<string, Promise<void>>();
   #lastTime = 0;
   #policies = new Map<string, Participation>();
+  #gates = new Map<string, Gate>();
+  #resolveClassifier?: (id: string) => Classifier;
   #router: Router = routers.mentions();
   #stopWhen: StopCondition[] = [maxTurns(8)];
   #resolved = false;
@@ -90,16 +116,19 @@ export class Conversation {
     title,
     router,
     stopWhen,
+    resolveClassifier,
   }: { id?: string; title?: string } & Config & (Location | { storage?: undefined; resourceId?: undefined })) {
     this.id = id;
     this.#groupId = groupId;
     if (router) this.#router = router;
+    this.#resolveClassifier = resolveClassifier;
     this.#stopWhen = list(stopWhen) ?? this.#stopWhen;
     for (const [handle, entry] of Object.entries(participants)) {
-      const { agent, participation } = 'agent' in entry ? entry : { agent: entry, participation: undefined };
+      const { agent, participation, gate } = participant(handle, entry);
       this.#validate(handle);
       this.#agents.set(handle, agent);
-      if (participation) this.#policies.set(handle, participation);
+      if (participation !== 'mention') this.#policies.set(handle, participation);
+      if (gate) this.#gates.set(handle, gate);
     }
     for (const [handle, agent] of Object.entries(agents)) {
       this.#validate(handle);
@@ -115,6 +144,7 @@ export class Conversation {
       participants: options.participants,
       router: options.router,
       stopWhen: options.stopWhen,
+      resolveClassifier: options.resolveClassifier,
     });
     room.#groupId = options.groupId;
     await room.#persist(await stores(options), options.title);
@@ -149,7 +179,13 @@ export class Conversation {
 
   static async load(options: Location & Config & { id: string }) {
     const db = await stores(options);
-    const room = new Conversation({ id: options.id, agents: {}, router: options.router, stopWhen: options.stopWhen });
+    const room = new Conversation({
+      id: options.id,
+      agents: {},
+      router: options.router,
+      stopWhen: options.stopWhen,
+      resolveClassifier: options.resolveClassifier,
+    });
     room.#stores = db;
     const seen = new Set<string>();
     let threadId = room.id;
@@ -210,13 +246,11 @@ export class Conversation {
     room.#resolved = state.resolved ?? false;
     for (const [handle, id] of Object.entries(state.members)) {
       const entry = options.participants?.[handle];
-      const participant = entry && ('agent' in entry ? entry : { agent: entry, participation: undefined });
-      const agent = participant?.agent ?? options.agents?.[handle] ?? (await options.resolveAgent?.(id));
+      const configured = entry && participant(handle, entry);
+      const agent = configured?.agent ?? options.agents?.[handle] ?? (await options.resolveAgent?.(id));
       const mode = state.policies?.[handle];
-      if (mode === 'custom') {
-        if (typeof participant?.participation !== 'function') throw new Error(`Missing policy for @${handle}`);
-        room.#policies.set(handle, participant.participation);
-      } else if (mode === 'observe' || mode === 'always') room.#policies.set(handle, mode);
+      if (mode === 'observe' || mode === 'always') room.#policies.set(handle, mode);
+      if (configured?.gate) room.#gates.set(handle, configured.gate);
       if (!agent || agent.id !== id) throw new Error(`Missing agent for @${handle}`);
       room.#validate(handle);
       room.#agents.set(handle, agent);
@@ -247,12 +281,7 @@ export class Conversation {
 
   async #saveMembers(agents: Map<string, Agent>) {
     const members = Object.fromEntries(Array.from(agents, ([handle, agent]) => [handle, agent.id]));
-    const policies = Object.fromEntries(
-      Array.from(agents.keys(), handle => {
-        const mode = this.participation(handle);
-        return [handle, typeof mode === 'function' ? 'custom' : mode];
-      }),
-    );
+    const policies = Object.fromEntries(Array.from(agents.keys(), handle => [handle, this.participation(handle)]));
     await this.#stores?.state.setState<State>({
       threadId: this.id,
       type: 'conversation',
@@ -312,7 +341,12 @@ export class Conversation {
     child.#owner = this;
     child.#router = this.#router;
     child.#stopWhen = this.#stopWhen;
-    for (const handle of members) child.#policies.set(handle, this.participation(handle));
+    child.#resolveClassifier = this.#resolveClassifier;
+    for (const handle of members) {
+      child.#policies.set(handle, this.participation(handle));
+      const gate = this.#gates.get(handle);
+      if (gate) child.#gates.set(handle, gate);
+    }
     child.#groupId = this.#groupId;
     child.#parent = Object.freeze({ threadId: this.id, messageId });
     child.#context = [...this.#context, ...this.#messages.slice(0, index + 1)];
@@ -610,6 +644,25 @@ export class Conversation {
     return { done, cancel: () => controller.abort() };
   }
 
+  /** Runs an observer's gate. A failing gate keeps the observer from replying instead of failing the exchange. */
+  async #passes(handle: string, message: ConversationMessage) {
+    const gate = this.#gates.get(handle);
+    if (!gate) return true;
+    try {
+      const result = await runGate(
+        gate,
+        { agent: this.#agents.get(handle)!, handle, message, context: this.context },
+        this.#resolveClassifier,
+      );
+      this.#events.emit({ type: 'participant.gated', handle, messageId: message.id, ...result });
+      return result.respond;
+    } catch (error) {
+      this.#events.emit({ type: 'participant.gated', handle, messageId: message.id, respond: false, error });
+      console.error(`Gate for @${handle} failed`, error);
+      return false;
+    }
+  }
+
   async #stopped(turn: Exchange) {
     for (const stop of turn.stopWhen) if (await stop({ turns: turn.turns, messages: turn.messages })) return true;
     return false;
@@ -663,20 +716,13 @@ export class Conversation {
           if (checked.has(member) || (latest.role === 'agent' && latest.sender === member)) continue;
           checked.add(member);
           const mode = this.participation(member);
-          const decision =
-            typeof mode === 'function'
-              ? await mode(latest, this.context, { handle: member })
-              : mode === 'mention'
-                ? 'persist'
-                : 'wake';
-          if (decision === 'persist') {
+          const replies = mode === 'always' || (mode === 'observe' && (await this.#passes(member, latest)));
+          if (!replies) {
             await persist(this.#agents.get(member)!, this.#stores?.resourceId, this.id, member, latest, turn);
             continue;
           }
-          if (decision === true || decision === 'wake') {
-            handle = member;
-            break;
-          }
+          handle = member;
+          break;
         }
       }
       if (!handle) return;

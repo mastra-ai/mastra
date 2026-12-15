@@ -1576,7 +1576,7 @@ export class Mastra<
     const storage = this.getStorage();
     if (!scope) return group;
     if (!storage) throw new Error('Groups require storage');
-    return group.scoped({ storage, ...scope });
+    return group.scoped({ storage, ...scope, resolveClassifier: id => this.getClassifierById(id) });
   }
   listGroups() {
     return [...this.#groups.values()];
@@ -1584,6 +1584,7 @@ export class Mastra<
   readonly groups = new GroupManager(
     () => this.getStorage(),
     id => this.#resolveParticipant(id),
+    id => this.getClassifierById(id),
   );
   async #resolveParticipant(id: string) {
     const agents = this.listAgents();

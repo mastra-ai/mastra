@@ -1,17 +1,23 @@
 import { z } from 'zod/v4';
 import type { Agent } from '../agent';
+import type { Classifier } from '../classifier';
 import type { StorageThreadType } from '../memory/types';
 import type { MastraCompositeStore } from '../storage/base';
+import { gateSpecSchema } from './gate';
+import type { GateSpec } from './gate';
 import { Group } from './group';
 import { routerSpecSchema } from './routing';
 import type { RouterSpec } from './routing';
 import { stores } from './storage';
 import type { Location } from './storage';
-type Roster = Record<string, { id: string; participation?: 'mention' | 'observe' | 'always' }>;
+type Roster = Record<string, { id: string; participation?: 'mention' | 'observe' | 'always'; gate?: GateSpec }>;
 export class GroupManager {
   constructor(
     private storage: () => MastraCompositeStore | undefined,
     private resolveAgent: (id: string) => Promise<Agent>,
+    private resolveClassifier: (id: string) => Classifier = id => {
+      throw new Error(`Unknown classifier: ${id}`);
+    },
   ) {}
   #location(resourceId: string) {
     const storage = this.storage();
@@ -23,11 +29,14 @@ export class GroupManager {
       await Promise.all(
         Object.entries(roster).map(
           async ([handle, p]) =>
-            [handle, { agent: await this.resolveAgent(p.id), participation: p.participation }] as const,
+            [handle, { agent: await this.resolveAgent(p.id), participation: p.participation, gate: p.gate }] as const,
         ),
       ),
     );
-    return new Group({ id, name, participants, router }, { ...location, resolveAgent: this.resolveAgent });
+    return new Group(
+      { id, name, participants, router },
+      { ...location, resolveAgent: this.resolveAgent, resolveClassifier: this.resolveClassifier },
+    );
   }
   async create({
     resourceId,
@@ -42,6 +51,7 @@ export class GroupManager {
   }) {
     const location = this.#location(resourceId);
     if (router?.type === 'selector') await this.resolveAgent(router.agent);
+    for (const p of Object.values(participants)) if (p.gate) this.resolveClassifier(p.gate.classifier);
     const group = await this.#resolve(location, crypto.randomUUID(), name, participants, router);
     const { memory } = await stores(location);
     const now = new Date();
@@ -99,5 +109,11 @@ function summarize(thread: StorageThreadType) {
 }
 const rosterSchema = z.record(
   z.string().regex(/^[a-z][a-z0-9_-]*$/),
-  z.object({ id: z.string().min(1), participation: z.enum(['mention', 'observe', 'always']).optional() }),
+  z
+    .object({
+      id: z.string().min(1),
+      participation: z.enum(['mention', 'observe', 'always']).optional(),
+      gate: gateSpecSchema.optional(),
+    })
+    .refine(p => !p.gate || (p.participation ?? 'observe') === 'observe', 'Gates only apply to observers'),
 );

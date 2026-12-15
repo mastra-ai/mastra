@@ -65,18 +65,17 @@ Each participant has a participation mode:
 - `mention` (default): the agent responds when it's addressed.
 - `observe`: the agent reads every new message and decides on its own whether to respond, mention someone, or open a side thread.
 - `always`: the agent takes a turn on every new message.
-- A function `(message, context, { handle })`: return `'wake'` or `true` to give the agent a turn, `'persist'` to deliver the message to its private thread without a turn, or `'ignore'` or `false` to skip it. Pass functions to a standalone `Group`.
 
-### Decide with a classifier
+### Gate observers with a classifier
 
-An `observe` agent runs its full model on every post, even when it ends up not replying. To make that call with a cheaper [decision model](/docs/classifier), use `classify()`. The agent only runs when the classifier says it should speak. Otherwise the post is still delivered to its private thread.
+An `observe` agent runs its full model on every post, even when it ends up not replying. Add a `gate` to make that call with a cheaper [decision model](/docs/classifier) before the agent runs. A participant with a gate is an observer by default. When the gate says no, the post is still delivered to the agent's private thread. When the post addresses the agent directly, it replies without asking the gate.
 
 ```typescript title="src/mastra/groups/launch.ts"
 import { typeSafeAi } from '@ai-sdk/typesafe-ai'
 import { Classifier } from '@mastra/core/classifier'
-import { classify, Group } from '@mastra/core/group'
+import { gate, Group } from '@mastra/core/group'
 
-const gate = new Classifier({
+const reviewGate = new Classifier({
   id: 'reviewer-gate',
   model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
 })
@@ -86,13 +85,13 @@ const launchTeam = new Group({
     writer: writerAgent,
     reviewer: {
       agent: reviewerAgent,
-      participation: classify({ classifier: gate, threshold: 0.7 }),
+      gate: gate({ classifier: reviewGate, threshold: 0.7 }),
     },
   },
 })
 ```
 
-The classifier receives the participant's handle, the new message, and the last 10 messages. Without questions of its own, it answers a built-in `respond` question, and the agent wakes when the probability reaches `threshold` (default `0.5`). To use your own questions, pass a classifier built with them and a `decide` function that maps the answers to a decision:
+The classifier receives the participant's handle, the agent's description, the new message, and the last `window` messages (default `10`). It answers a built-in `respond` question, and the agent replies when the probability reaches `threshold` (default `0.5`). Use `instructions` to add guidance to that question. To use your own questions, pass a classifier built with them and a `decide` function that maps the answers to a reply:
 
 ```typescript title="src/mastra/groups/launch.ts"
 const topic = new Classifier({
@@ -105,11 +104,26 @@ const topic = new Classifier({
 
 const pricing = {
   agent: pricingAgent,
-  participation: classify({
+  gate: gate({
     classifier: topic,
     decide: answers => answers.topic.choice === 'pricing',
   }),
 }
+```
+
+A gate can also be a function that receives the same input and returns `true` to reply. Each gate result is emitted as a `participant.gated` event. A gate that throws keeps the observer from replying instead of failing the exchange.
+
+Groups created at runtime store gates that reference a [registered classifier](/docs/classifier) by id:
+
+```typescript
+await mastra.groups.create({
+  resourceId: 'team-1',
+  name: 'Launch',
+  participants: {
+    writer: { id: 'writer' },
+    reviewer: { id: 'reviewer', gate: { classifier: 'reviewer-gate', threshold: 0.7 } },
+  },
+})
 ```
 
 A message addresses a participant when it contains their `@handle`. Messages from people also address participants named without the `@`. `@everyone`, `@all`, and `@here` address every member. A message that addresses nobody goes to the agent who spoke last, or to the first member that isn't an observer.

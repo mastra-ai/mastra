@@ -1,5 +1,5 @@
 import type { Conversation, ConversationEvent, Group } from '@mastra/core/group';
-import { GroupManager, routerSpecSchema } from '@mastra/core/group';
+import { gateSpecSchema, GroupManager, routerSpecSchema } from '@mastra/core/group';
 import { z } from 'zod/v4';
 import { HTTPException } from '../http-exception';
 import type { ServerContext } from '../server-adapter/routes';
@@ -36,6 +36,7 @@ function scope({ mastra, requestContext }: ServerContext) {
   const groups = new GroupManager(
     () => mastra.getStorage(),
     agentId => getAgentFromSystem({ mastra, requestContext, agentId }),
+    classifierId => mastra.getClassifierById(classifierId),
   );
   return { groups, resourceId };
 }
@@ -340,7 +341,9 @@ export const BRANCH_GROUP_CONVERSATION_ROUTE = createRoute({
 
 const rosterSchema = z.record(
   z.string().regex(/^[a-z][a-z0-9_-]*$/),
-  z.object({ id, participation: z.enum(['mention', 'observe', 'always']).optional() }),
+  z
+    .object({ id, participation: z.enum(['mention', 'observe', 'always']).optional(), gate: gateSpecSchema.optional() })
+    .refine(p => !p.gate || (p.participation ?? 'observe') === 'observe', 'Gates only apply to observers'),
 );
 const groupSchema = z.object({
   id,
