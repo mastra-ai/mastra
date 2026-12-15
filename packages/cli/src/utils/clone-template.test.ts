@@ -295,7 +295,7 @@ describe('clone-template', () => {
         cwd: process.cwd(),
         cancelSignal: controller.signal,
         forceKillAfterDelay: 500,
-        detached: process.platform !== 'win32',
+        ...(process.platform !== 'win32' ? { detached: true } : {}),
       });
       expect(vol.existsSync('/test-project')).toBe(false);
     });
