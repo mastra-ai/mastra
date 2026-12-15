@@ -1433,14 +1433,6 @@ const sidebars = {
             icon: 'https://cdn.simpleicons.org/snowflake?viewbox=auto&size=28',
           },
         },
-        {
-          type: 'doc',
-          id: 'other/workday',
-          label: 'Workday',
-          customProps: {
-            icon: 'https://app.nango.dev/images/template-logos/workday.svg',
-          },
-        },
       ],
     },
   ],

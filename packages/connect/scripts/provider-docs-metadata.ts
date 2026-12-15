@@ -64,7 +64,13 @@ export interface ChannelConnectionDocs {
 }
 
 /** Providers present in src/providers but not part of the documented release. */
-export const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set(['confluence', 'stripe', 'twitter-v2', 'zendesk']);
+export const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set([
+  'confluence',
+  'stripe',
+  'twitter-v2',
+  'workday-cc',
+  'zendesk',
+]);
 
 /** Shared Connect setup that every generated page links to as its prerequisite. */
 export const CONNECT_GUIDE_PATH = '/docs/mastra-platform/connect';
@@ -380,20 +386,6 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     canonicalPage: 'auth/supabase.mdx',
     ownership: 'handwritten-with-partial',
     summary: 'query and change table rows, call database functions, and manage storage buckets, files, and auth users',
-    emit: true,
-  },
-  'workday-cc': {
-    name: 'Workday',
-    logo: { src: 'https://app.nango.dev/images/template-logos/workday.svg' },
-    canonicalPage: 'other/workday.mdx',
-    ownership: 'generated-page',
-    category: 'Other providers',
-    summary:
-      'read workers, organizations, job requisitions, compensation, and time-off data, run WQL queries, and submit time-off requests',
-    warning:
-      'The `workday_cc_submit_time_off_request` tool files a real time-off request that enters your Workday business process flow. The example below requires approval for every Workday tool so a person confirms each call before it runs. To let reads run without approval, list only `workday_cc_submit_time_off_request` by key in `requireApproval`.',
-    requireApproval: true,
-    note: 'Connect Workday with OAuth 2.0 client credentials for an API client enabled for the REST API, and set the tenant ID as `tenant` in the connection config or in the connection metadata. Every tool reads the connection config first and falls back to metadata. WQL queries additionally require the WQL service to be enabled in the tenant.',
     emit: true,
   },
   workos: {
