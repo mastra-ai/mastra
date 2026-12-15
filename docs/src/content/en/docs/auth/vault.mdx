@@ -72,6 +72,136 @@ await mastra.getTool('githubUser').execute!({}, { requestContext, mastra })
 
 Mastra opens a session on the first Vault request and closes it when the tool finishes, including on failure. Missing `organizationId` prevents automatic access. For personal grants, set `const scope = { organizationId: 'org_1', userId: 'user_1' }`. Use `await vault.grants.list(scope)` to list grants and `await vault.grants.revoke({ ...scope, grantId: grant.id })` to remove access.
 
+## Connect a third-party account
+
+Connect the user's GitHub account in WorkOS first. Replace the local Vault constructor with this one and use the WorkOS user ID for both the owner and the authenticated user:
+
+```ts
+import { WorkOSPipesSource } from '@mastra/auth-workos'
+
+const workos = new WorkOSPipesSource()
+const vault = new Vault({ sources: [workos] })
+
+// After registering vault with Mastra:
+await vault.grants.create({
+  organizationId: 'org_1',
+  userId: 'user_1',
+  credential: workos.github(),
+})
+```
+
+Set `WORKOS_API_KEY` and `WORKOS_CLIENT_ID`. `workos.github()` creates a GitHub grant for `api.github.com` using bearer authentication. If the connection is missing or needs reauthorization, ask the user to reconnect before retrying.
+
+## Combine credential sources
+
+Import `CredentialSource` from `@mastra/core/vault/ee` to implement a custom source. Each source needs a unique `id`. Vault calls `resolve` on the source named by the grant, not the first source in the array.
+
+```ts
+import type { CredentialSource } from '@mastra/core/vault/ee'
+
+const internal: CredentialSource = {
+  id: 'internal',
+  async resolve() {
+    const key = process.env.INTERNAL_API_KEY
+    if (!key) throw new Error('Missing internal API key')
+    return { headers: { 'x-api-key': key } }
+  },
+}
+const vault = new Vault({ sources: [workos, internal] })
+await vault.addGrant({
+  orgId: 'org_1',
+  owner: { kind: 'user', id: 'user_1' },
+  hosts: ['api.example.com'],
+  label: 'Internal',
+  credential: { type: 'source', source: internal.id },
+})
+```
+
+Use `addGrant` and `revokeGrant` for explicit owners, including agents. Keep secrets out of source parameters.
+
+## Use a separate proxy for servers and sandboxes
+
+Run the broker outside the execution server and sandbox. Only the broker needs credential sources, signing keys, storage, and grant management access. Register `vaultProxyRoutes()` there. Configure `onAudit` to persist each record before its promise resolves. Vault waits for the `forward` record before each bound upstream attempt and records the `result` afterward. A `forward` status of 200 means authorization succeeded, not that the upstream succeeded.
+
+```ts
+import { Vault, vaultProxyRoutes } from '@mastra/core/vault/ee'
+
+const vault = new Vault({ sources: [workos], onAudit: record => auditStore.append(record) })
+const broker = new Mastra({ vault, server: { apiRoutes: vaultProxyRoutes() } })
+const service = await vault.bind({
+  target: { type: 'server', id: 'worker' },
+  orgId: 'org_1',
+  userId: 'user_1',
+  proxyUrl,
+})
+await service.grants.add(workos.github())
+```
+
+Use your audit sink for `auditStore` and the full HTTPS endpoint ending in `/vault/proxy` for `proxyUrl`. Deliver only `service.config.env` over a secure channel to this worker. On the execution server:
+
+```ts
+import { createRemoteVaultClient } from '@mastra/core/vault/ee'
+
+const client = createRemoteVaultClient({
+  proxyUrl: process.env.MASTRA_VAULT_PROXY_URL!,
+  getToken: () => process.env.MASTRA_VAULT_TOKEN!,
+})
+const worker = new Mastra({ vault: client })
+```
+
+Treat the session token as a bearer credential. Don't share this worker across unrelated principals. Renew before `service.refreshAtMs` and deliver the replacement token to the running worker. Renewal retains grants but invalidates the old session. The host must retain the binding handle. Creating another binding with the same target ID starts with no grants.
+
+Unlike a separate broker, an in-process Vault can't isolate secrets from the host process. For either deployment, restrict network egress to prevent direct connections and grant access only to trusted upstreams that won't echo credentials in response bodies.
+
+## Bind a sandbox to a Vault session
+
+For static grants or WorkOS Pipes, mount `vaultProxyRoutes` on your server. In trusted host code, bind the sandbox using the authenticated organization and user. Pass the resulting configuration to the sandbox, not the upstream credential.
+
+```ts
+import { LocalSandbox } from '@mastra/core/workspace'
+
+const binding = await vault.bind({
+  target: { type: 'sandbox', id: 'box_1' },
+  orgId: 'org_1',
+  userId: 'user_1',
+  proxyUrl: 'http://localhost:4111/vault/proxy',
+  delivery: { type: 'local' },
+})
+const sandbox = new LocalSandbox(binding.config)
+const grant = await binding.grants.add(workos.github())
+```
+
+Inside the sandbox, send requests to `$MASTRA_VAULT_PROXY_URL/api.github.com/user` with the `x-mastra-vault-token` header set to `$MASTRA_VAULT_TOKEN`. Local and remote fallback modes expose this short-lived bearer token to sandbox code. They don't intercept direct requests. Use a reachable HTTPS proxy for remote sandboxes.
+
+Sandbox bindings start with no access, even when the user has personal grants. Manage permissions from the trusted host, not from sandbox code. With the WorkOS source configured above, you can change access without restarting the sandbox:
+
+```ts
+const grants = await binding.grants.list()
+await binding.grants.refresh({ grantId: grant.id })
+await binding.grants.revoke({ grantId: grant.id })
+```
+
+Refresh makes the next matching request ask the source for credentials again. The provider may return the same token. To block the whole binding, call `await binding.taint({ reason: 'Unexpected activity' })`. This ends the stored session and prevents renewal. It doesn't block a trusted host from creating a new binding for the same sandbox ID. Neither operation disconnects the user's account.
+
+For E2B, apply the returned network rules to inject the header at egress instead. For Daytona, supply `createSecret` to provision a host-restricted secret and return its name and removal callback. Apply the returned secret mapping and domain allowlist when creating the sandbox.
+
+Sessions expire after five minutes. At `binding.refreshAtMs`, call `await binding.renew()` and apply the returned configuration before resuming work. Renewal invalidates the previous session. Preserve the `onDestroy` hook or call `await binding.revoke()` during cleanup, including when sandbox creation fails.
+
+### Route GitHub CLI requests
+
+On a dedicated HTTPS proxy, register `vaultProxyRoutes({ githubCli: true })` and set the server adapter's API prefix to `/mastra` because `gh` needs `/api/v3` and `/api/graphql`. The Git route accepts only smart HTTP discovery and pack requests.
+
+Use this configuration only with egress that injects `x-mastra-vault-token` for the proxy host. Remove inherited GitHub tokens and use a clean Git configuration. Merge the CLI environment into the sandbox environment before launch:
+
+```ts
+import { githubVaultCliEnv } from '@mastra/core/vault/ee'
+
+const env = { ...binding.config.env, ...githubVaultCliEnv({ proxyUrl }) }
+await binding.grants.add(workos.githubGit())
+```
+
+`workos.githubGit()` grants access to `github.com` separately from `workos.github()` for `api.github.com`. Local and remote fallback modes don't inject headers for CLI programs. Don't set a global Git authorization header.
+
 ## Route requests through the sandbox proxy
 
 Configure `PlatformVault` with the proxy origin and the hosts your application uses. Set `egress: true` only when the sandbox network adds the grant to proxy requests. Otherwise, replace `egress: true` with a `getGrant` callback that returns the current signed grant for the caller.
