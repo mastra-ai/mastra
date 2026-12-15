@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { LoadError } from '@/domains/datasets/components/load-error';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 
 export interface ExperimentsPageErrorProps {
   /** What the host's request failed with. */
@@ -13,11 +13,11 @@ export interface ExperimentsPageErrorProps {
 /** The experiments page body when the experiments, or the datasets that name them, failed to load. */
 export function ExperimentsPageError({ error, resource = 'experiments', sessionExpired }: ExperimentsPageErrorProps) {
   return (
-    <LoadError
+    <LoadErrorState
+      title="Failed to load experiments"
       error={error}
       resource={resource}
-      title="Failed to load experiments"
-      variant="fill"
+      art="experiments"
       sessionExpired={sessionExpired}
     />
   );

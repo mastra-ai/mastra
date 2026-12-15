@@ -1,9 +1,7 @@
 import { EntityType } from '@mastra/core/observability';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import type { PropertyFilterToken } from '@mastra/playground-ui/components/PropertyFilter';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { MetricsGrid } from '@mastra/playground-ui/domains/metrics/components/metrics-grid/metrics-grid';
 import { MetricsProvider, isValidPreset } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics';
 import type { DatePreset, DateRange } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics';
@@ -17,14 +15,13 @@ import {
   loadMetricsFiltersFromStorage,
   saveMetricsFiltersToStorage,
 } from '@mastra/playground-ui/domains/metrics/metrics-filters';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import { useAgentRunsKpiMetrics } from '@mastra/react/hooks/metrics';
 import { useEntityNames, useEnvironments, useServiceNames, useTags } from '@mastra/react/hooks/traces';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { useObservabilityStorageCapabilities } from '@/domains/configuration/hooks/use-observability-storage-capabilities';
 import { AgentRuns } from '@/domains/metrics/components/cards/agent-runs';
 import { Breakdown } from '@/domains/metrics/components/cards/breakdown';
@@ -176,7 +173,7 @@ export default function Metrics() {
 
 /** Fetches and renders dashboard data only after the storage gate confirms metrics support. */
 function MetricsContent() {
-  const { error } = useAgentRunsKpiMetrics(useMetricsFilters());
+  const { error, refetch, isRefetching } = useAgentRunsKpiMetrics(useMetricsFilters());
 
   const { isInMemory } = useObservabilityStorageCapabilities();
 
@@ -192,29 +189,17 @@ function MetricsContent() {
     availableEnvironments: environmentsData ?? [],
   });
 
-  if (error && is401UnauthorizedError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={metricsCrumbs} />}>
-        <h1 className="sr-only">Metrics</h1>
-        <StudioSessionExpired variant="fill" />
-      </PageLayout>
-    );
-  }
-
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={metricsCrumbs} />}>
-        <h1 className="sr-only">Metrics</h1>
-        <PermissionDenied variant="fill" resource="metrics" />
-      </PageLayout>
-    );
-  }
-
   if (error) {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={metricsCrumbs} />}>
         <h1 className="sr-only">Metrics</h1>
-        <EmptyState tone="error" variant="fill" titleSlot="Failed to load metrics" descriptionSlot={error.message} />
+        <StudioLoadErrorState
+          title="Failed to load metrics"
+          error={error}
+          resource="metrics"
+          onRetry={() => void refetch()}
+          retrying={isRefetching}
+        />
       </PageLayout>
     );
   }

@@ -15,6 +15,7 @@ import {
 } from '@mastra/playground-ui/components/Dialog';
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
@@ -690,13 +691,15 @@ export function DatasetReview({
             <Spinner fill />
           ) : displayItems.length === 0 ? (
             <EmptyState
+              variant="fill"
+              layout="split"
+              iconSlot={<EmptyStateArt name="experiments" />}
               titleSlot={showCompleted ? 'No completed reviews yet' : 'No items to review'}
               descriptionSlot={
                 showCompleted
                   ? 'Items marked as complete will appear here for auditing.'
                   : 'When experiment results are flagged for review, they will appear here.'
               }
-              variant="fill"
             />
           ) : (
             <ExperimentResultsList

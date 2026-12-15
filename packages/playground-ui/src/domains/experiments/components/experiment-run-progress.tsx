@@ -4,9 +4,9 @@ import type { DatasetExperiment } from '@mastra/client-js';
 import { QUEUED_MESSAGE, RUNNING_MESSAGES } from './experiment-run-messages';
 import { useNow } from '@/domains/experiments/hooks/use-now';
 import { EmptyState } from '@/ds/components/EmptyState';
+import { EmptyStateArt } from '@/ds/components/EmptyStateArt';
 import { Metadata } from '@/ds/components/Metadata';
 import { RotatingText } from '@/ds/components/RotatingText';
-import { Spinner } from '@/ds/components/Spinner';
 import { formatDuration } from '@/utils/duration';
 
 export interface ExperimentRunProgressProps {
@@ -28,19 +28,18 @@ export function ExperimentRunProgress({ experiment }: ExperimentRunProgressProps
   return (
     <EmptyState
       variant="fill"
+      layout="split"
       as="h2"
-      iconSlot={<Spinner />}
+      iconSlot={<EmptyStateArt name="experiments" state="working" />}
       titleSlot={isQueued ? 'Experiment queued' : 'Experiment in progress'}
-      descriptionSlot={
-        <span className="flex flex-col items-center gap-1">
-          <span>{isQueued ? QUEUED_MESSAGE : <RotatingText messages={RUNNING_MESSAGES} />}</span>
-          <Metadata align="center" numeric>
-            <Metadata.Item>
-              {finishedCount} / {totalItems} {noun} finished
-            </Metadata.Item>
-            {elapsed && <Metadata.Item>{elapsed} elapsed</Metadata.Item>}
-          </Metadata>
-        </span>
+      descriptionSlot={isQueued ? QUEUED_MESSAGE : <RotatingText messages={RUNNING_MESSAGES} />}
+      statusSlot={
+        <Metadata numeric>
+          <Metadata.Item>
+            {finishedCount} / {totalItems} {noun} finished
+          </Metadata.Item>
+          {elapsed && <Metadata.Item>{elapsed} elapsed</Metadata.Item>}
+        </Metadata>
       }
     />
   );

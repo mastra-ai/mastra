@@ -3,8 +3,8 @@ import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Combobox } from '@mastra/playground-ui/components/Combobox';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import type { WorkspaceSkillInstallParams } from '@mastra/playground-ui/domains/workspace';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
@@ -24,7 +24,7 @@ import type { WorkspaceItem } from '@mastra/react/hooks/workspace';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSearchParams, useParams, useNavigate } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { NoWorkspacesInfo } from '@/domains/workspace/components/no-workspaces-info';
@@ -52,28 +52,34 @@ export default function Workspace() {
   const fileFromUrl = searchParams.get('file');
 
   // List of all workspaces (global + agent workspaces) - used for workspace selector dropdown
-  const { data: workspacesData, error: workspacesError, isLoading: isLoadingWorkspaces } = useWorkspaces();
+  const workspacesQuery = useWorkspaces();
+  const { data: workspacesData, error: workspacesError, isLoading: isLoadingWorkspaces } = workspacesQuery;
   const workspaces = workspacesData?.workspaces ?? [];
 
   // Use workspaceId from path directly if available, otherwise fall back to first workspace from list
   const effectiveWorkspaceId = workspaceIdFromPath ?? workspaces[0]?.id;
 
   // Workspace info - calls /api/workspaces/:workspaceId directly
-  const {
-    data: workspaceInfo,
-    isLoading: isLoadingInfo,
-    error: workspaceInfoError,
-  } = useWorkspaceInfo({ workspaceId: effectiveWorkspaceId, queryOptions: { enabled: !!effectiveWorkspaceId } });
+  const workspaceInfoQuery = useWorkspaceInfo({
+    workspaceId: effectiveWorkspaceId,
+    queryOptions: { enabled: !!effectiveWorkspaceId },
+  });
+  const { data: workspaceInfo, isLoading: isLoadingInfo, error: workspaceInfoError } = workspaceInfoQuery;
 
-  // Check if 401 unauthorized (session expired)
-  const isSessionExpired = is401UnauthorizedError(workspacesError) || is401UnauthorizedError(workspaceInfoError);
-
-  // Check if 403 forbidden (permission denied)
-  const isPermissionDenied = is403ForbiddenError(workspacesError) || is403ForbiddenError(workspaceInfoError);
+  // An ended session or a missing permission comes first: the person must act on it.
+  const accessError = [workspacesError, workspaceInfoError].find(
+    error => is401UnauthorizedError(error) || is403ForbiddenError(error),
+  );
 
   // Check if workspaces are not supported (501 error from server)
   const isWorkspaceNotSupported =
-    isWorkspaceNotSupportedError(workspacesError) || isWorkspaceNotSupportedError(workspaceInfoError);
+    !accessError && (isWorkspaceNotSupportedError(workspacesError) || isWorkspaceNotSupportedError(workspaceInfoError));
+
+  const loadError = accessError ?? workspacesError ?? workspaceInfoError;
+  const retryLoad = () => {
+    if (workspacesError) void workspacesQuery.refetch();
+    if (workspaceInfoError) void workspaceInfoQuery.refetch();
+  };
 
   // Get the selected workspace metadata from the list (for displaying name, capabilities badge, etc.)
   const selectedWorkspace: WorkspaceItem | undefined = effectiveWorkspaceId
@@ -231,26 +237,6 @@ export default function Workspace() {
     );
   }
 
-  // If session expired (401 error)
-  if (isSessionExpired) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Workspaces</h1>
-        <StudioSessionExpired variant="fill" />
-      </PageLayout>
-    );
-  }
-
-  // If permission denied (403 error)
-  if (isPermissionDenied) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Workspaces</h1>
-        <PermissionDenied variant="fill" resource="workspaces" />
-      </PageLayout>
-    );
-  }
-
   // If workspace v1 is not supported by the server's @mastra/core version
   if (isWorkspaceNotSupported) {
     return (
@@ -261,17 +247,18 @@ export default function Workspace() {
     );
   }
 
-  // Surface any other backend/runtime errors from workspace or workspace info requests
-  const genericError = workspacesError || workspaceInfoError;
-  if (genericError) {
+  // Surface the session, permission and any other backend/runtime errors from either request
+  if (loadError) {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Workspaces</h1>
-        <EmptyState
-          tone="error"
-          variant="fill"
-          titleSlot="Failed to load workspace"
-          descriptionSlot={genericError.message}
+        <StudioLoadErrorState
+          title="Failed to load workspace"
+          error={loadError}
+          resource="workspaces"
+          art="workspaces"
+          onRetry={retryLoad}
+          retrying={workspacesQuery.isRefetching || workspaceInfoQuery.isRefetching}
         />
       </PageLayout>
     );
@@ -414,6 +401,8 @@ export default function Workspace() {
           <div className="min-h-0 flex-1">
             <EmptyState
               variant="fill"
+              layout="split"
+              iconSlot={<EmptyStateArt name="filesystems" />}
               titleSlot="Filesystem resolved per request"
               descriptionSlot="This workspace creates its filesystem when an agent runs, so its files can't be browsed here."
             />
@@ -424,6 +413,8 @@ export default function Workspace() {
           <div className="min-h-0 flex-1">
             <EmptyState
               variant="fill"
+              layout="split"
+              iconSlot={<EmptyStateArt name="filesystems" />}
               titleSlot="No filesystem or skills configured"
               descriptionSlot="Add a filesystem or skills to this workspace to browse its files here."
             />

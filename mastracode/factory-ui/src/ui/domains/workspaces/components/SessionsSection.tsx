@@ -31,7 +31,7 @@ import { DeleteSessionDialog } from './DeleteSessionDialog';
 import { SessionGroupList } from './SessionGroupList';
 import { SessionGroupMenu } from './SessionGroupMenu';
 import { SessionListItem } from './SessionListItem';
-import { SidebarEmptyNote, SidebarLoadError } from '../../../ui/LoadErrorState';
+import { SidebarEmptyNote, SidebarLoadError } from '@mastra/playground-ui/domains/factory';
 import { PropertiesMenu } from '../../../ui/PropertiesMenu';
 import { SidebarNavigationSkeleton } from '../../../ui/SidebarNavigationSkeleton';
 import {

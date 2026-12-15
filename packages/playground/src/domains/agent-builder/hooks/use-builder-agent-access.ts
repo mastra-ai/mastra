@@ -16,6 +16,9 @@ export interface AgentFeatureFlags {
 export interface UseBuilderAgentAccessResult {
   isLoading: boolean;
   error: Error | null;
+  /** Reloads the builder settings after `error`. */
+  refetch: () => void;
+  isRefetching: boolean;
   denialReason: DenialReason;
   isBuilderEnabled: boolean;
   hasAgentFeature: boolean;
@@ -45,6 +48,8 @@ export function useBuilderAgentAccess(): UseBuilderAgentAccessResult {
     data: builderSettings,
     isLoading,
     error,
+    refetch,
+    isRefetching,
   } = useBuilderSettings({
     enabled: canFetchSettings,
   });
@@ -64,6 +69,8 @@ export function useBuilderAgentAccess(): UseBuilderAgentAccessResult {
   return {
     isLoading: canFetchSettings && isLoading,
     error: canFetchSettings ? error : null,
+    refetch: () => void refetch(),
+    isRefetching,
     denialReason,
     isBuilderEnabled,
     hasAgentFeature,

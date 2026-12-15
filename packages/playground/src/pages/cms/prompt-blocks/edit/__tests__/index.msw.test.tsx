@@ -165,7 +165,7 @@ describe('CMS prompt block edit page', () => {
       );
       renderPage('/cms/prompt-blocks/tone?versionId=tone-v1');
 
-      expect(await screen.findByRole('heading', { name: "Couldn't load this version" }, AFTER_RETRIES)).not.toBeNull();
+      expect(await screen.findByRole('heading', { name: 'Couldn’t load this version' }, AFTER_RETRIES)).not.toBeNull();
       fireEvent.click(await screen.findByRole('button', { name: 'View latest version' }));
 
       await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cms/prompt-blocks/tone'));
@@ -463,7 +463,7 @@ describe('CMS prompt block edit page', () => {
       renderPage();
 
       expect(
-        await screen.findByRole('heading', { name: "Couldn't load this prompt block" }, AFTER_RETRIES),
+        await screen.findByRole('heading', { name: 'Couldn’t load this prompt block' }, AFTER_RETRIES),
       ).not.toBeNull();
       expect(screen.queryByRole('heading', { name: 'Prompt block not found' })).toBeNull();
     });

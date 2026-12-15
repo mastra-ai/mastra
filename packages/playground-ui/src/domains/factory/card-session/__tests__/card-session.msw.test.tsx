@@ -284,7 +284,7 @@ function DraftedCardPage({ workItemId }: { workItemId: string }) {
   const view = useDraftedCardView(draft);
   switch (view.kind) {
     case 'error':
-      return <CardDraftView.Error message={view.error.message} onRetry={view.retry} />;
+      return <CardDraftView.Error error={view.error} onRetry={view.retry} />;
     case 'not-found':
       return <CardDraftView.NotFound />;
     case 'loading':

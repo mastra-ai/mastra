@@ -1,5 +1,5 @@
 import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
-import { Button } from '@mastra/playground-ui/components/Button';
+import { LoadErrorState } from '@mastra/playground-ui/components/LoadErrorState';
 import { FactoryWebTelemetry } from '../../telemetry/FactoryWebTelemetry';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
 import { useFactoriesQuery } from '../../../../hooks/useFactories';
@@ -8,6 +8,7 @@ import { Navigate, Outlet, ScrollRestoration, useLocation } from 'react-router';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useState } from 'react';
 import { SessionExpiredDialog } from './SessionExpiredDialog';
+import { SessionExpiredState } from './SessionExpiredState';
 
 export const RootGuards = () => {
   return (
@@ -45,10 +46,24 @@ const AuthGuard = () => {
 
 const OnboardingGuard = () => {
   const pathname = useLocation().pathname;
-  const { data: factories, isPending: factoriesPending, isFetching, refetch } = useFactoriesQuery();
+  const { data: factories, isPending: factoriesPending, isFetching, refetch, error } = useFactoriesQuery();
 
   if (factoriesPending) return <AuthPendingSkeleton label="Loading factories" />;
-  if (!factories) return <FactoriesUnavailableScreen retrying={isFetching} onRetry={() => void refetch()} />;
+  if (!factories) {
+    return (
+      <div className="bg-sidebar flex h-dvh w-full">
+        <LoadErrorState
+          title="Unable to load your factories"
+          error={error}
+          onRetry={() => void refetch()}
+          retrying={isFetching}
+          resource="your factories"
+          art="factory"
+          sessionExpired={<SessionExpiredState />}
+        />
+      </div>
+    );
+  }
   if (factories.length === 0 && pathname !== '/onboarding') return <Navigate to="/onboarding" replace />;
   if (factories.length > 0 && pathname === '/onboarding' && !hasResumableFactoryOnboarding(factories)) {
     return <Navigate to={`/factories/${factories[0].id}`} replace />;
@@ -73,24 +88,6 @@ function AuthNotConfiguredScreen() {
           MastraCode web requires authenticated remote Factories. Configure a supported auth provider on the server,
           then reload this page.
         </Txt>
-      </div>
-    </div>
-  );
-}
-
-function FactoriesUnavailableScreen({ retrying, onRetry }: { retrying: boolean; onRetry: () => void }) {
-  return (
-    <div className="bg-sidebar grid h-dvh w-full place-items-center px-6 text-center">
-      <div role="alert" className="max-w-md space-y-3">
-        <Txt as="h1" variant="heading" tone="ink">
-          Unable to load your factories
-        </Txt>
-        <Txt as="p" variant="body" tone="muted">
-          Try again in a moment.
-        </Txt>
-        <Button onClick={onRetry} loading={retrying}>
-          Retry
-        </Button>
       </div>
     </div>
   );

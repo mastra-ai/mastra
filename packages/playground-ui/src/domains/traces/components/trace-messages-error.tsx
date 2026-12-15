@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { TracesErrorContent } from './traces-error-content';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 
 export interface TraceMessagesErrorProps {
   /** The error the host's request for the trace's spans failed with. */
@@ -12,10 +12,11 @@ export interface TraceMessagesErrorProps {
 export function TraceMessagesError({ error, sessionExpired }: TraceMessagesErrorProps) {
   return (
     <div className="flex h-full items-center justify-center p-4">
-      <TracesErrorContent
+      <LoadErrorState
+        variant="inline"
+        title="Failed to load partial thread"
         error={error}
-        resource="trace"
-        errorTitle="Failed to load partial thread"
+        resource="this trace"
         sessionExpired={sessionExpired}
       />
     </div>

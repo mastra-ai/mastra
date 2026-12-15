@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 
 import { ThreadViewSkeleton } from '../thread-view-skeleton';
 import type { ThreadViewSkeletonProps } from '../thread-view-skeleton';
-import { TracesErrorContent } from '../traces-error-content';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
 
@@ -34,7 +34,7 @@ export interface ThreadTraceErrorProps {
 export function ThreadTraceError({ error, title = 'Failed to load traces', sessionExpired }: ThreadTraceErrorProps) {
   return (
     <div className="flex h-full items-center justify-center p-4">
-      <TracesErrorContent error={error} resource="traces" errorTitle={title} sessionExpired={sessionExpired} />
+      <LoadErrorState variant="inline" title={title} error={error} resource="traces" sessionExpired={sessionExpired} />
     </div>
   );
 }

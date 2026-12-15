@@ -1,5 +1,6 @@
 import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
+import { EmptyStateArt } from '@/ds/components/EmptyStateArt';
 import { IconEyeOpen } from '@/ds/icons/central/IconEyeOpen';
 
 export interface PromptBlockEditVersionErrorProps {
@@ -12,8 +13,10 @@ export function PromptBlockEditVersionError({ onViewLatest }: PromptBlockEditVer
   return (
     <EmptyState
       variant="fill"
+      layout="split"
       tone="error"
-      titleSlot="Couldn't load this version"
+      iconSlot={<EmptyStateArt name="prompts" state="failed" />}
+      titleSlot="Couldn’t load this version"
       descriptionSlot="Edit the latest version instead, or pick another one."
       actionSlot={
         <Button icon={<IconEyeOpen />} type="button" size="sm" onClick={onViewLatest}>

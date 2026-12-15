@@ -1,24 +1,27 @@
 import type { ReactNode } from 'react';
-import { LoadError } from '../load-error';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 
 export interface DatasetsPageErrorProps {
   error: unknown;
   /** Shown when the session expired, with the host's way to log in again, e.g. `SessionExpired`. */
   sessionExpired?: ReactNode;
-  /** Loads them again (e.g. the query's `refetch`); without it, no "Try again" shows. */
+  /** Loads them again (e.g. the query's `refetch`); without it, no Retry shows. */
   onRetry?: () => void;
+  /** The retry is in flight. */
+  retrying?: boolean;
 }
 
 /** The datasets page body when the datasets (or the experiments a filter needs) failed to load. */
-export function DatasetsPageError({ error, sessionExpired, onRetry }: DatasetsPageErrorProps) {
+export function DatasetsPageError({ error, sessionExpired, onRetry, retrying }: DatasetsPageErrorProps) {
   return (
-    <LoadError
+    <LoadErrorState
+      title="Failed to load datasets"
       error={error}
       resource="datasets"
-      title="Failed to load datasets"
-      variant="fill"
-      sessionExpired={sessionExpired}
+      art="datasets"
       onRetry={onRetry}
+      retrying={retrying}
+      sessionExpired={sessionExpired}
     />
   );
 }

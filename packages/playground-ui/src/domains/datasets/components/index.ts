@@ -16,7 +16,6 @@ export {
 export { CreateDatasetDialog, type CreateDatasetDialogProps } from './create-dataset-dialog';
 export { DatasetsToolbar, type DatasetsToolbarProps } from './datasets-toolbar';
 export { DatasetsPageError, DatasetsPageLayout, type DatasetsPageLayoutProps } from './datasets-page';
-export { LoadError, type LoadErrorProps } from './load-error';
 export { DatasetsFilterBar, type DatasetsFilters } from './datasets-filter-bar';
 export {
   DatasetsList,

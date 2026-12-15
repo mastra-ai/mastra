@@ -1,5 +1,6 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { useRouteError } from 'react-router';
 
@@ -28,6 +29,8 @@ export function RouteErrorPage() {
       <EmptyState
         as="h1"
         tone="error"
+        layout="split"
+        iconSlot={<EmptyStateArt name={failedToLoad ? 'disconnected' : 'server-error'} />}
         titleSlot={failedToLoad ? 'Could not load this page' : 'Something went wrong'}
         descriptionSlot={
           failedToLoad

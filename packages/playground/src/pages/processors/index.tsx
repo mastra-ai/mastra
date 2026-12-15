@@ -1,13 +1,10 @@
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useProcessors } from '@mastra/react/hooks/processors';
 import { useState } from 'react';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { NoProcessorsInfo } from '@/domains/processors/components/processors-list/no-processors-info';
 import { ProcessorsList } from '@/domains/processors/components/processors-list/processors-list';
@@ -16,33 +13,21 @@ import type { ProcessorsSort } from '@/domains/processors/components/processors-
 const crumbs = [navCrumb('/processors')];
 
 export function Processors() {
-  const { data: processors = {}, isLoading, error } = useProcessors();
+  const { data: processors = {}, isLoading, error, refetch, isRefetching } = useProcessors();
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<ProcessorsSort>();
-
-  if (error && is401UnauthorizedError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Processors</h1>
-        <StudioSessionExpired variant="fill" />
-      </PageLayout>
-    );
-  }
-
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Processors</h1>
-        <PermissionDenied variant="fill" resource="processors" />
-      </PageLayout>
-    );
-  }
 
   if (error) {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Processors</h1>
-        <EmptyState tone="error" variant="fill" titleSlot="Failed to load processors" descriptionSlot={error.message} />
+        <StudioLoadErrorState
+          title="Failed to load processors"
+          error={error}
+          resource="processors"
+          onRetry={() => void refetch()}
+          retrying={isRefetching}
+        />
       </PageLayout>
     );
   }

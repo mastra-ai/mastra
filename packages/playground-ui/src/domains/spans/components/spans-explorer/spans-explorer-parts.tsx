@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 import { ColumnsMenu } from '../../../traces/components/columns-menu';
 import type { ColumnsMenuSupport } from '../../../traces/components/columns-menu';
 import { NoTracesInfo } from '../../../traces/components/no-traces-info';
-import { TracesErrorContent } from '../../../traces/components/traces-error-content';
 import { spanListColumns } from '../../../traces/components/traces-list/trace-list-column-sets';
 import { TracesListLoadMore } from '../../../traces/components/traces-list/traces-list-load-more';
 import type { TracesListLoadMoreProps } from '../../../traces/components/traces-list/traces-list-load-more';
@@ -21,6 +20,7 @@ import {
 } from '@/domains/observability/components/observability-histogram';
 import { ObservabilityListBody } from '@/domains/observability/components/observability-list-body';
 import { bucketCountRows, zoomWindow } from '@/domains/observability/lib/histogram-buckets';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 
 const HISTOGRAM_LABEL = 'Spans over time';
 
@@ -145,10 +145,11 @@ export interface SpansExplorerListErrorProps {
 /** The list failed to load: pass it as `SpansExplorer.Body`'s `fallback`. */
 export function SpansExplorerListError({ error, sessionExpired }: SpansExplorerListErrorProps) {
   return (
-    <TracesErrorContent
+    <LoadErrorState
+      title="Failed to load spans"
       error={error}
       resource="spans"
-      errorTitle="Failed to load spans"
+      art="traces"
       sessionExpired={sessionExpired}
     />
   );

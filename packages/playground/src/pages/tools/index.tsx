@@ -1,14 +1,11 @@
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useAgents } from '@mastra/react/hooks/agents';
 import { useTools } from '@mastra/react/hooks/tools';
 import { useState } from 'react';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { ToolDrawer } from '@/domains/tools/components/tool-drawer/tool-drawer';
 import { ToolsPageDrawerBody } from '@/domains/tools/components/tool-drawer/tools-page-tool-drawer-body';
@@ -20,8 +17,10 @@ import { useToolDrawerParam } from '@/domains/tools/hooks/use-tool-drawer-param'
 const crumbs = [navCrumb('/tools')];
 
 export default function Tools() {
-  const { data: agentsRecord = {}, isLoading: isLoadingAgents, error: agentsError } = useAgents();
-  const { data: tools = {}, isLoading: isLoadingTools, error: toolsError } = useTools();
+  const agentsQuery = useAgents();
+  const toolsQuery = useTools();
+  const { data: agentsRecord = {}, isLoading: isLoadingAgents, error: agentsError } = agentsQuery;
+  const { data: tools = {}, isLoading: isLoadingTools, error: toolsError } = toolsQuery;
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<ToolsSort>();
   const { toolId: openToolId } = useToolDrawerParam();
@@ -29,29 +28,21 @@ export default function Tools() {
   const isLoading = isLoadingAgents || isLoadingTools;
   const error = toolsError || agentsError;
 
-  if (error && is401UnauthorizedError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Tools</h1>
-        <StudioSessionExpired variant="fill" />
-      </PageLayout>
-    );
-  }
-
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Tools</h1>
-        <PermissionDenied variant="fill" resource="tools" />
-      </PageLayout>
-    );
-  }
-
   if (error) {
+    const retry = () => {
+      if (toolsError) void toolsQuery.refetch();
+      if (agentsError) void agentsQuery.refetch();
+    };
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Tools</h1>
-        <EmptyState tone="error" variant="fill" titleSlot="Failed to load tools" descriptionSlot={error.message} />
+        <StudioLoadErrorState
+          title="Failed to load tools"
+          error={error}
+          resource="tools"
+          onRetry={retry}
+          retrying={toolsQuery.isRefetching || agentsQuery.isRefetching}
+        />
       </PageLayout>
     );
   }

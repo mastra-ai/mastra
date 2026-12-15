@@ -1,6 +1,7 @@
 import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { IconArrowLeft } from '@mastra/playground-ui/icons/central/IconArrowLeft';
@@ -10,6 +11,7 @@ import { LinkComponentProvider } from '@mastra/playground-ui/lib/framework';
 import { useAuthCapabilities, isAuthenticated } from '@mastra/react/hooks/auth';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router';
 import { useBuilderAgentAccess } from '../hooks/use-builder-agent-access';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { useRoleImpersonation } from '@/domains/auth/hooks/use-role-impersonation';
 import { ModelSetupGuide } from '@/domains/llm/components/model-setup-guide';
 import { StudioGatewayCredits } from '@/domains/llm/components/studio-gateway-credits';
@@ -38,7 +40,7 @@ export const AgentBuilderRootLayout = ({ paths }: AgentBuilderRootLayoutProps) =
 
 const AgentBuilderPermissionsGuard = ({ paths }: AgentBuilderRootLayoutProps) => {
   const navigate = useNavigate();
-  const { isLoading, denialReason, hasAgentFeature } = useBuilderAgentAccess();
+  const { isLoading, denialReason, error, refetch, isRefetching } = useBuilderAgentAccess();
 
   if (isLoading) {
     return <BrandLoader fill="screen" />;
@@ -50,28 +52,29 @@ const AgentBuilderPermissionsGuard = ({ paths }: AgentBuilderRootLayoutProps) =>
 
   if (denialReason === 'error') {
     return (
-      <div className="flex h-screen items-center justify-center">
-        <EmptyState titleSlot="Error" descriptionSlot="Failed to load Agent Builder configuration." />
+      <div className="h-screen">
+        <StudioLoadErrorState
+          art="agents"
+          title="Couldn’t load Agent Builder"
+          resource="the Agent Builder"
+          error={error}
+          onRetry={refetch}
+          retrying={isRefetching}
+        />
       </div>
     );
   }
 
   if (denialReason === 'not-configured') {
     return (
-      <div className="flex h-screen items-center justify-center">
+      <div className="h-screen">
         <EmptyState
+          variant="fill"
+          layout="split"
+          iconSlot={<EmptyStateArt name="agents" />}
           titleSlot="Agent Builder Not Configured"
           descriptionSlot="Agent Builder is not enabled. Contact your administrator to enable this feature."
         />
-      </div>
-    );
-  }
-
-  // Redirect to first available feature
-  if (!hasAgentFeature) {
-    return (
-      <div className="flex h-screen items-center justify-center">
-        <EmptyState titleSlot="No Features Enabled" descriptionSlot="No Agent Builder features are configured." />
       </div>
     );
   }
@@ -94,23 +97,26 @@ function AccessDeniedScreen() {
   const { isImpersonating, impersonatedRole, stopImpersonation } = useRoleImpersonation();
 
   return (
-    <div className="flex h-screen items-center justify-center">
-      <div className="flex flex-col items-center gap-4">
-        <EmptyState
-          titleSlot="Access Denied"
-          descriptionSlot="You don't have permission to access the Agent Builder."
-        />
-        <div className="flex items-center gap-2">
-          <Button render={<Link href="/agents" />} size="sm" icon={<IconArrowLeft />}>
-            Back to Studio
-          </Button>
-          {isImpersonating && (
-            <Button variant="default" size="sm" onClick={stopImpersonation} icon={<IconEyeOpen />}>
-              Exit {impersonatedRole?.name} preview
+    <div className="h-screen">
+      <EmptyState
+        variant="fill"
+        layout="split"
+        iconSlot={<EmptyStateArt name="locked" />}
+        titleSlot="Access Denied"
+        descriptionSlot="You don't have permission to access the Agent Builder."
+        actionSlot={
+          <div className="flex flex-wrap gap-2">
+            <Button render={<Link href="/agents" />} icon={<IconArrowLeft />}>
+              Back to Studio
             </Button>
-          )}
-        </div>
-      </div>
+            {isImpersonating && (
+              <Button onClick={stopImpersonation} icon={<IconEyeOpen />}>
+                Exit {impersonatedRole?.name} preview
+              </Button>
+            )}
+          </div>
+        }
+      />
     </div>
   );
 }

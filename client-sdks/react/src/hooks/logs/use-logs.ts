@@ -20,6 +20,9 @@ interface UseLogsReturn {
   isLoading: boolean;
   isError: boolean;
   error: Error | null;
+  /** Loads the list again from its first page, e.g. after an error. */
+  refetch: () => Promise<unknown>;
+  isRefetching: boolean;
   setEndOfListElement: (node: HTMLDivElement | null) => void;
 }
 
@@ -102,7 +105,8 @@ export const useLogs: (props?: LogsFilters) => UseLogsReturn = ({
     ...queryOptions,
   });
 
-  const { hasNextPage, isFetchingNextPage, fetchNextPage, data, isLoading, isError, error } = query;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage, data, isLoading, isError, error, refetch, isRefetching } =
+    query;
 
   useEffect(() => {
     if (isEndOfListInView && hasNextPage && !isFetchingNextPage) {
@@ -110,5 +114,16 @@ export const useLogs: (props?: LogsFilters) => UseLogsReturn = ({
     }
   }, [isEndOfListInView, hasNextPage, isFetchingNextPage, fetchNextPage]);
 
-  return { data, hasNextPage, isFetchingNextPage, fetchNextPage, isLoading, isError, error, setEndOfListElement };
+  return {
+    data,
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+    isLoading,
+    isError,
+    error,
+    refetch,
+    isRefetching,
+    setEndOfListElement,
+  };
 };

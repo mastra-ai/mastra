@@ -1,1 +1,5 @@
 @source './dist/**/*.js';
+/* Each component's own stylesheet (`EmptyStateArt.css` and the rest) loads through its JS, outside the app's
+   Tailwind pass. Scanning them keeps the theme variables they read, like `--color-destructive-indicator`:
+   Tailwind drops a theme variable nothing in its sources uses. */
+@source './dist/*.css';

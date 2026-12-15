@@ -68,7 +68,7 @@ describe('installed board landing', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Couldn’t load boards');
   });
 
-  it('brings the boards back with Try again after a failed load, without reloading the page', async () => {
+  it('brings the boards back with Retry after a failed load, without reloading the page', async () => {
     let calls = 0;
     server.use(
       http.get(endpoint, () =>
@@ -82,7 +82,7 @@ describe('installed board landing', () => {
     renderLanding();
     await screen.findByRole('alert');
 
-    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
     expect(await screen.findByText('/factories/project-1/work')).toBeTruthy();
   });
@@ -92,36 +92,43 @@ describe('installed board landing', () => {
     [
       'the server errors',
       () => new HttpResponse(null, { status: 500 }),
-      'server-error',
+      'factory',
       'The server returned an error.',
+      true,
     ],
-    ['the server is unreachable', () => HttpResponse.error(), 'disconnected', 'The server could not be reached.'],
+    ['the server is unreachable', () => HttpResponse.error(), 'disconnected', 'The server could not be reached.', true],
     [
       'the factory is not in the organization',
       () => HttpResponse.json({ error: 'Project not found' }, { status: 404 }),
       'not-a-member',
-      'This factory isn’t in your organization.',
+      'Couldn’t find this factory.',
+      false,
     ],
-    ['requests are rate limited', () => new HttpResponse(null, { status: 429 }), 'rate-limited', 'Too many requests.'],
-  ])('explains a failed load when %s', async (_case, respond, art, description) => {
+    [
+      'requests are rate limited',
+      () => new HttpResponse(null, { status: 429 }),
+      'rate-limited',
+      'Too many requests.',
+      true,
+    ],
+  ])('explains a failed load when %s', async (_case, respond, art, description, retryable) => {
     server.use(http.get(endpoint, respond));
     const { container } = renderLanding();
 
     await screen.findByRole('alert');
     expect(screen.getByText(new RegExp(`^${description}`))).toBeInTheDocument();
     expect(container.querySelector('[data-illustration]')?.getAttribute('data-illustration')).toBe(art);
-    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toEqual(retryable ? expect.anything() : null);
   });
 
   it('sends an expired session to sign in, and back to this factory after, instead of a retry that would fail again', async () => {
     server.use(http.get(endpoint, () => HttpResponse.json({ error: 'unauthorized' }, { status: 401 })));
     renderLanding();
 
-    await screen.findByRole('alert');
-    expect(screen.getByText('Your session expired. Sign in again to continue.')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(await screen.findByText('Your session has expired. Please log in again to continue.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 
-    await userEvent.click(screen.getByRole('link', { name: 'Sign in' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Log in' }));
 
     expect(await screen.findByText('/signin?returnTo=%2Ffactories%2Fproject-1')).toBeInTheDocument();
   });

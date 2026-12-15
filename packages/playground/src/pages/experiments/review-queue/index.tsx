@@ -1,16 +1,13 @@
 import { Button } from '@mastra/playground-ui/components/Button';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { isDatasetTargetType } from '@mastra/playground-ui/domains/datasets';
 import { IconArrowUpRight } from '@mastra/playground-ui/icons/central/IconArrowUpRight';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useTraceQueryAvailable } from '@mastra/react/hooks/capabilities';
 import { useExperimentsForDatasetFilter } from '@mastra/react/hooks/experiments';
 import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { DatasetReview } from '@/domains/review/components/dataset-review';
 import type { ReviewListFilters } from '@/domains/review/components/dataset-review';
@@ -39,7 +36,10 @@ function ReviewQueuePage() {
   const { Link, paths } = useLinkComponent();
   // Servers without the trace-query API don't expose feedback either.
   const traceQuery = useTraceQueryAvailable();
-  const { data, error } = useExperimentsForDatasetFilter({ datasetId: undefined, target: { targetType, targetId } });
+  const { data, error, refetch, isRefetching } = useExperimentsForDatasetFilter({
+    datasetId: undefined,
+    target: { targetType, targetId },
+  });
   const selected = data?.experiments.find(experiment => experiment.id === selectedId);
 
   const handleFiltersChange = (next: ReviewQueueFilters, list: ReviewListFilters) => {
@@ -68,33 +68,17 @@ function ReviewQueuePage() {
     );
   };
 
-  if (error && is401UnauthorizedError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Review Queue</h1>
-        <StudioSessionExpired variant="fill" />
-      </PageLayout>
-    );
-  }
-
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Review Queue</h1>
-        <PermissionDenied variant="fill" resource="experiments" />
-      </PageLayout>
-    );
-  }
-
   if (error) {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Review Queue</h1>
-        <EmptyState
-          tone="error"
-          variant="fill"
-          titleSlot="Failed to load experiments"
-          descriptionSlot={error.message}
+        <StudioLoadErrorState
+          title="Failed to load experiments"
+          error={error}
+          resource="experiments"
+          art="experiments"
+          onRetry={() => void refetch()}
+          retrying={isRefetching}
         />
       </PageLayout>
     );

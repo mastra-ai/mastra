@@ -18,7 +18,7 @@ const iconColorByTone: Record<EmptyStateTone, string> = {
 };
 
 export type EmptyStateProps = {
-  /** Defaults to the tone's icon. A bare icon renders at 20px; pass `<EmptyStateIllustration />` for artwork. Pass `null` to render no icon. */
+  /** Defaults to the tone's icon. A bare icon renders at 20px; pass `<EmptyStateArt />` with `layout="split"` for artwork. Pass `null` to render no icon. */
   iconSlot?: React.ReactNode;
   titleSlot: React.ReactNode;
   descriptionSlot?: React.ReactNode;

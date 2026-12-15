@@ -1,5 +1,6 @@
 import { useBoardCatalog } from '@mastra/react/hooks/factory';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { useParams } from 'react-router';
 import type { InstalledBoardInfo } from '../../api/types';
 import { ConnectRepositoryEmptyState } from '../domains/factory/components/ConnectRepositoryEmptyState';
@@ -12,7 +13,8 @@ import { BoardNavigationProvider } from '@mastra/playground-ui/domains/factory';
 import { HostedBoard } from './board/HostedBoard';
 import { useRouterBoardNavigation } from './board/useRouterBoardNavigation';
 import { BoardLoadingSkeleton } from '../domains/factory/components/BoardLoadingSkeleton';
-import { LoadErrorState } from '../ui/LoadErrorState';
+import { LoadErrorState } from '@mastra/playground-ui/components/LoadErrorState';
+import { SessionExpiredState } from '../domains/auth/components/SessionExpiredState';
 
 /**
  * Factory › Board: an org-wide grouped list of the repository's work items. The
@@ -54,6 +56,9 @@ function Board({ factory, kind }: { factory: FactoryProject; kind: BoardKind }) 
         error={catalog.error}
         onRetry={() => void catalog.refetch()}
         retrying={catalog.isFetching}
+        resource="this factory"
+        art="factory"
+        sessionExpired={<SessionExpiredState />}
       />
     );
   }
@@ -62,6 +67,8 @@ function Board({ factory, kind }: { factory: FactoryProject; kind: BoardKind }) 
     return (
       <EmptyState
         variant="fill"
+        layout="split"
+        iconSlot={<EmptyStateArt name="factory" />}
         titleSlot={<span role="alert">Board unavailable: this board is not installed.</span>}
       />
     );

@@ -141,7 +141,7 @@ describe('Knowledge page', () => {
     it('shows the permission wall', async () => {
       server.use(http.get(api, () => HttpResponse.json({ error: 'Forbidden' }, { status: 403 })));
       renderPage();
-      expect(await screen.findByText(/Permission Denied/i)).toBeTruthy();
+      expect(await screen.findByText(/permission to access knowledge/)).toBeTruthy();
     });
   });
 

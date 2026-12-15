@@ -1,6 +1,7 @@
 import type { AgentVersionResponse, GetAgentResponse } from '@mastra/client-js';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
@@ -332,7 +333,12 @@ function EditLayoutWrapper() {
       <h1 className="sr-only">{agentId}</h1>
       {isNotFound ? (
         <>
-          <EmptyState variant="fill" titleSlot="Agent not found" />
+          <EmptyState
+            variant="fill"
+            layout="split"
+            iconSlot={<EmptyStateArt name="agents" />}
+            titleSlot="Agent not found"
+          />
           <div className="hidden">
             <EditFormContent
               agentId={agentId ?? ''}

@@ -10,6 +10,7 @@ import { TraceIntelligenceProvider } from '../trace-intelligence-provider';
 import { useTraceIntelligence } from '../use-trace-intelligence';
 import { SignalsEmptyState } from './signals-empty-state';
 import { EmptyState } from '@/ds/components/EmptyState';
+import { EmptyStateArt } from '@/ds/components/EmptyStateArt';
 
 export interface TraceIntelligenceEntityDetailProps {
   entityId: string;
@@ -58,9 +59,11 @@ export function TraceIntelligenceEntityDetail({
   if (!entity) {
     return (
       <EmptyState
+        variant="fill"
+        layout="split"
+        iconSlot={<EmptyStateArt name="traces" />}
         titleSlot="Trace Intelligence entity not found"
         descriptionSlot="The requested entity is unavailable in this project."
-        variant="fill"
       />
     );
   }

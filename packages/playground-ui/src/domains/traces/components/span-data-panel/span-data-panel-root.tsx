@@ -4,13 +4,13 @@ import type { ReactNode } from 'react';
 import type { SpanRecord, SpanTab } from '../../types';
 import type { TraceNavigation } from '../trace-navigation';
 import { TraceNavigationScope } from '../trace-navigation-scope';
-import { TracesErrorContent } from '../traces-error-content';
 import { collectSpanTabs } from './collect-span-tabs';
 import { SpanDataPanelContext } from './span-data-panel-context';
 import type { PayloadView } from './span-data-panel-context';
 import { getSpanTitle } from './span-data-panel-title';
 import { SPAN_TAB_LABELS } from './span-tab-labels';
 import { DataPanel } from '@/ds/components/DataPanel';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 import { Tab, TabList, Tabs } from '@/ds/components/Tabs';
 import { Icon } from '@/ds/icons/Icon';
 import { cn } from '@/lib/utils';
@@ -144,10 +144,11 @@ export interface SpanDataPanelErrorProps {
 export function SpanDataPanelError({ error, sessionExpired }: SpanDataPanelErrorProps) {
   return (
     <div className="flex min-h-32 items-center justify-center p-4">
-      <TracesErrorContent
+      <LoadErrorState
+        variant="inline"
+        title="Failed to load span"
         error={error}
-        resource="span"
-        errorTitle="Failed to load span"
+        resource="this span"
         sessionExpired={sessionExpired}
       />
     </div>

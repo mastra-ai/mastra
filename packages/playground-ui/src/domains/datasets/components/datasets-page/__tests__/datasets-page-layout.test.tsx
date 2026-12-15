@@ -54,11 +54,11 @@ describe('DatasetsPageError', () => {
       expect(requests).toEqual([]);
     });
 
-    it('says why the datasets failed when the host offers no way to log in', () => {
+    it('says the session expired when the host offers no way to log in', () => {
       renderWithProviders(<DatasetsPageError error={httpError(401, 'Token expired')} />);
 
       expect(screen.getByText('Failed to load datasets')).toBeTruthy();
-      expect(screen.getByText('Token expired')).toBeTruthy();
+      expect(screen.getByText(/Your session has expired/)).toBeTruthy();
     });
   });
 
@@ -66,8 +66,7 @@ describe('DatasetsPageError', () => {
     it('says so', () => {
       renderWithProviders(<DatasetsPageError error={httpError(403)} />);
 
-      expect(screen.getByText('Permission Denied')).toBeTruthy();
-      expect(screen.getByText(/access datasets/)).toBeTruthy();
+      expect(screen.getByText(/permission to access datasets/)).toBeTruthy();
     });
   });
 

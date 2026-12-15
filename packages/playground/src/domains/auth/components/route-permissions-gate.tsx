@@ -1,7 +1,7 @@
 import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { IconArrowRotateCounterClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateCounterClockwise';
 import { usePermissionPatterns } from '@mastra/react/hooks/auth';
 import { ALL_SIDEBAR_PERMISSIONS } from '../route-permissions';
@@ -47,7 +47,7 @@ export function RoutePermissionsGate({ children, baseUrl }: RoutePermissionsGate
   }
 
   if (error) {
-    return <GateInvalidBaseUrl error={error} baseUrl={baseUrl} />;
+    return <GateInvalidBaseUrl baseUrl={baseUrl} />;
   }
 
   // Only validate when RBAC is actually in effect (non-empty pattern set).
@@ -66,28 +66,21 @@ export function RoutePermissionsGate({ children, baseUrl }: RoutePermissionsGate
   return <>{children}</>;
 }
 
-interface GateInvalidBaseUrlProps {
-  error: Error;
-  baseUrl: string;
-}
-
-const GateInvalidBaseUrl = ({ error, baseUrl }: GateInvalidBaseUrlProps) => {
-  const messages = [
-    `Studio could not reach the Mastra server at ${baseUrl}. Check that the instance URL and API prefix in Settings are correct, and that the server is running.`,
-    `Error: ${error.message}`,
-  ];
-
+const GateInvalidBaseUrl = ({ baseUrl }: { baseUrl: string }) => {
   const handleReset = () => {
     localStorage.removeItem(MASTRA_STUDIO_CONFIG_LOCAL_STORAGE_KEY);
     window.location.reload();
   };
 
   return (
-    <div className="flex h-screen w-full items-center justify-center">
+    <div className="h-screen w-full">
       <EmptyState
+        variant="fill"
+        layout="split"
         tone="error"
+        iconSlot={<EmptyStateArt name="disconnected" />}
         titleSlot="Failed to load studio"
-        descriptionSlot={messages.join('\n\n')}
+        descriptionSlot={`Studio could not reach the Mastra server at ${baseUrl}. Check that the instance URL and API prefix in Settings are correct, and that the server is running.`}
         actionSlot={
           <Button icon={<IconArrowRotateCounterClockwise />} onClick={handleReset}>
             Reset Studio configuration

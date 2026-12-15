@@ -2,6 +2,7 @@ import type { StoredScorerResponse, UpdateStoredScorerParams } from '@mastra/cli
 import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { Form } from '@mastra/playground-ui/components/Form';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
@@ -267,7 +268,12 @@ function CmsScorersEditPage() {
       <PageLayout variant="page" body="fixed" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">{scorerId}</h1>
         <AgentEditLayout leftSlot={<EmptyState variant="fill" titleSlot="Scorer not found" />}>
-          <EmptyState variant="fill" titleSlot="Scorer not found" />
+          <EmptyState
+            variant="fill"
+            layout="split"
+            iconSlot={<EmptyStateArt name="scorers" />}
+            titleSlot="Scorer not found"
+          />
         </AgentEditLayout>
       </PageLayout>
     );

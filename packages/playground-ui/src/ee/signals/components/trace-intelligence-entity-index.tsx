@@ -10,16 +10,15 @@ import { EntityIndexCompactGrid } from './entity-index-compact-grid';
 import { EntityIndexList } from './entity-index-list';
 import { filterAndSortEntities } from './entity-index-model';
 import type { TraceIntelligenceEntitySort, TraceIntelligenceEntityView } from './entity-index-model';
-import { PermissionDenied } from '@/domains/auth/components/permission-denied';
 import { Button } from '@/ds/components/Button';
 import { ButtonsGroup } from '@/ds/components/ButtonsGroup';
 import { DataListSkeleton } from '@/ds/components/DataList';
 import { EmptyState } from '@/ds/components/EmptyState';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 import { SearchInput, listSearchProps } from '@/ds/components/SearchInput';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
 import { IconLayoutColumn } from '@/ds/icons/central/IconLayoutColumn';
 import { IconListBullets } from '@/ds/icons/central/IconListBullets';
-import { is401UnauthorizedError, is403ForbiddenError } from '@/utils/errors';
 
 export type { TraceIntelligenceEntitySort, TraceIntelligenceEntityView } from './entity-index-model';
 
@@ -35,26 +34,8 @@ export interface TraceIntelligenceEntityIndexProps {
   onViewChange: (view: TraceIntelligenceEntityView) => void;
   getEntityHref: (entity: ThemeLearningEntity) => string;
   headerAction?: ReactNode;
-  /** Shown when the session expired, with the host's way to log in again, e.g. `SessionExpired`. Without it, the generic error. */
+  /** Shown when the session expired, with the host's way to log in again, e.g. `SessionExpired`. */
   sessionExpired?: ReactNode;
-}
-
-function EntityIndexError({ error, sessionExpired }: { error: Error; sessionExpired?: ReactNode }) {
-  if (sessionExpired && is401UnauthorizedError(error)) {
-    return <div className="flex h-full items-center justify-center">{sessionExpired}</div>;
-  }
-  if (is403ForbiddenError(error)) {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <PermissionDenied resource="Trace Intelligence" />
-      </div>
-    );
-  }
-  return (
-    <div className="flex h-full items-center justify-center">
-      <EmptyState tone="error" titleSlot="Failed to load Trace Intelligence" descriptionSlot={error.message} />
-    </div>
-  );
 }
 
 function EntityIndexControls({
@@ -137,7 +118,19 @@ export function TraceIntelligenceEntityIndex({
   const { LinkComponent, signalCatalog: contextSignalCatalog, signalManagement } = useTraceIntelligence();
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  if (entitiesQuery.error) return <EntityIndexError error={entitiesQuery.error} sessionExpired={sessionExpired} />;
+  if (entitiesQuery.error) {
+    return (
+      <LoadErrorState
+        title="Failed to load Trace Intelligence"
+        error={entitiesQuery.error}
+        resource="Trace Intelligence"
+        art="traces"
+        onRetry={() => void entitiesQuery.refetch()}
+        retrying={entitiesQuery.isRefetching}
+        sessionExpired={sessionExpired}
+      />
+    );
+  }
 
   const sourceEntities = entitiesQuery.data?.entities ?? [];
   const signalCatalog =

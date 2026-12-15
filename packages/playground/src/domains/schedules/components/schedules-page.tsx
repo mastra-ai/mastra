@@ -1,17 +1,26 @@
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
 import { useSchedules } from '@mastra/react/hooks/schedules';
 import { useState } from 'react';
 import { SchedulesList } from './schedules-list';
 import type { SchedulesSort } from './schedules-list';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 
 export function SchedulesPage({ workflowId }: { workflowId?: string } = {}) {
-  const { data: schedules, isLoading, error } = useSchedules(workflowId ? { workflowId } : {});
+  const { data: schedules, isLoading, error, refetch, isRefetching } = useSchedules(workflowId ? { workflowId } : {});
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SchedulesSort>();
 
   if (error) {
-    return <EmptyState tone="error" titleSlot="Failed to load schedules" descriptionSlot={error.message} />;
+    return (
+      <StudioLoadErrorState
+        title="Failed to load schedules"
+        error={error}
+        resource="schedules"
+        art="schedules"
+        onRetry={() => void refetch()}
+        retrying={isRefetching}
+      />
+    );
   }
 
   return (

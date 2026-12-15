@@ -193,7 +193,7 @@ describe('Workflows page', () => {
       serveRunCounts();
       renderPage();
 
-      expect(await screen.findByRole('heading', { name: 'Permission Denied' })).not.toBeNull();
+      expect(await screen.findByText(/permission to access workflows/)).not.toBeNull();
     });
   });
 
@@ -240,7 +240,7 @@ describe('Workflows page', () => {
     it('says the workflows are off limits when access was taken away', async () => {
       await reloadFailingWith(403);
 
-      expect(await screen.findByRole('heading', { name: 'Permission Denied' })).not.toBeNull();
+      expect(await screen.findByText(/permission to access workflows/)).not.toBeNull();
       expect(screen.queryByText('eng-runner')).toBeNull();
     });
   });

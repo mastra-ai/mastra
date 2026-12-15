@@ -208,7 +208,7 @@ describe('Threads page', () => {
       renderPage();
       await screen.findByText('Could not load storage capabilities');
       failing = false;
-      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
       expect(await screen.findByText('Weather Agent')).toBeTruthy();
     });

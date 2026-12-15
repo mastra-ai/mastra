@@ -15,7 +15,7 @@ export const useObservabilityStorageCapabilities = () => {
   // proxied by the edge router to the hosted ClickHouse-backed query service,
   // so the project's own storage capabilities are irrelevant.
   const { isMastraPlatform } = useMastraPlatform();
-  const { data, isLoading, error } = useObservabilityCapabilities();
+  const { data, isLoading, error, refetch, isRefetching } = useObservabilityCapabilities();
   const observabilityType = data?.observabilityStorageType;
   const storageSupportsMetrics =
     data?.capabilities?.metrics ??
@@ -26,5 +26,7 @@ export const useObservabilityStorageCapabilities = () => {
     isInMemory: !isMastraPlatform && observabilityType === 'ObservabilityInMemory',
     isLoading: !isMastraPlatform && isLoading,
     error: isMastraPlatform ? undefined : error,
+    refetch,
+    isRefetching,
   };
 };

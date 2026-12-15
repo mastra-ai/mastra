@@ -1,10 +1,7 @@
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useState } from 'react';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { ScorersToolbar, useScorers } from '@/domains/scores';
 import { NoScorersInfo } from '@/domains/scores/components/scorers-list/no-scorers-info';
@@ -15,34 +12,23 @@ import { ScorersHeaderCreateAction } from '@/domains/scores/scorers-header-actio
 const crumbs = [navCrumb('/scorers')];
 
 export default function Scorers() {
-  const { data: scorers = {}, isLoading, error } = useScorers();
+  const { data: scorers = {}, isLoading, error, refetch, isRefetching } = useScorers();
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [sort, setSort] = useState<ScorersSort>();
-
-  if (error && is401UnauthorizedError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Scorers</h1>
-        <StudioSessionExpired variant="fill" />
-      </PageLayout>
-    );
-  }
-
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Scorers</h1>
-        <PermissionDenied variant="fill" resource="scorers" />
-      </PageLayout>
-    );
-  }
 
   if (error) {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Scorers</h1>
-        <EmptyState tone="error" variant="fill" titleSlot="Failed to load scorers" descriptionSlot={error.message} />
+        <StudioLoadErrorState
+          title="Failed to load scorers"
+          error={error}
+          resource="scorers"
+          art="scorers"
+          onRetry={() => void refetch()}
+          retrying={isRefetching}
+        />
       </PageLayout>
     );
   }

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { LoadError } from '../load-error';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 
 export interface DatasetItemsErrorProps {
   error: unknown;
@@ -10,11 +10,11 @@ export interface DatasetItemsErrorProps {
 /** The list's place when the items failed to load. */
 export function DatasetItemsError({ error, sessionExpired }: DatasetItemsErrorProps) {
   return (
-    <LoadError
+    <LoadErrorState
+      title="Failed to load items"
       error={error}
       resource="datasets"
-      title="Failed to load items"
-      variant="fill"
+      art="datasets"
       sessionExpired={sessionExpired}
     />
   );

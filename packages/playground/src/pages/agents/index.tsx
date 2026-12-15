@@ -1,5 +1,4 @@
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
 import { AgentsCompactGrid } from '@mastra/playground-ui/domains/agents/agent-list/agents-compact-grid';
@@ -10,46 +9,33 @@ import { AgentsViewToggle } from '@mastra/playground-ui/domains/agents/agent-lis
 import type { AgentsView } from '@mastra/playground-ui/domains/agents/agent-list/agents-view-toggle';
 import { NoAgentsInfo } from '@mastra/playground-ui/domains/agents/agent-list/no-agents-info';
 import { extractPrompt } from '@mastra/playground-ui/domains/agents/extract-prompt';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useAgents } from '@mastra/react/hooks/agents';
 import { useState } from 'react';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { AgentHeaderCreateAction } from '@/domains/agents/agent-header-actions';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { navCrumb } from '@/domains/navigation/crumbs';
 
 const crumbs = [navCrumb('/agents')];
 
 function Agents() {
-  const { data: agents = {}, isLoading, error } = useAgents();
+  const { data: agents = {}, isLoading, error, refetch, isRefetching } = useAgents();
   const [search, setSearch] = useState('');
   const [view, setView] = useState<AgentsView>('list');
   const [sort, setSort] = useState<AgentsSort>('default');
-
-  if (error && is401UnauthorizedError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Agents</h1>
-        <StudioSessionExpired variant="fill" />
-      </PageLayout>
-    );
-  }
-
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Agents</h1>
-        <PermissionDenied variant="fill" resource="agents" />
-      </PageLayout>
-    );
-  }
 
   if (error) {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Agents</h1>
-        <EmptyState tone="error" variant="fill" titleSlot="Failed to load agents" descriptionSlot={error.message} />
+        <StudioLoadErrorState
+          title="Failed to load agents"
+          error={error}
+          resource="agents"
+          art="agents"
+          onRetry={() => void refetch()}
+          retrying={isRefetching}
+        />
       </PageLayout>
     );
   }

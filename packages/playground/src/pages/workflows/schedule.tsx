@@ -1,22 +1,19 @@
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { Button } from '@mastra/playground-ui/components/Button';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { IconArrowLeft } from '@mastra/playground-ui/icons/central/IconArrowLeft';
 import { IconCalendarClock4 } from '@mastra/playground-ui/icons/central/IconCalendarClock4';
 import { IconPause } from '@mastra/playground-ui/icons/central/IconPause';
 import { IconPlay } from '@mastra/playground-ui/icons/central/IconPlay';
 import { WorkflowIcon } from '@mastra/playground-ui/icons/WorkflowIcon';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { toast } from '@mastra/playground-ui/utils/toast';
 import { useSchedule, useScheduleTriggers, useToggleSchedule } from '@mastra/react/hooks/schedules';
 import { Link, useParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { decodeRouteParam, navCrumb } from '@/domains/navigation/crumbs';
 import { ScheduleStatusText } from '@/domains/schedules/components/schedule-status-badge';
 import { ScheduleTriggersList } from '@/domains/schedules/components/schedule-triggers-list';
@@ -45,40 +42,36 @@ export default function SchedulePage() {
     { id: 'schedule', label: decodeRouteParam(scheduleId), icon: IconCalendarClock4 },
   ];
   const { paths } = useLinkComponent();
-  const { data: schedule, error } = useSchedule({ scheduleId: scheduleId, queryOptions: { enabled: !!scheduleId } });
+  const {
+    data: schedule,
+    error,
+    refetch,
+    isRefetching,
+  } = useSchedule({ scheduleId: scheduleId, queryOptions: { enabled: !!scheduleId } });
   const {
     data: triggers,
     isLoading: triggersLoading,
     error: triggersError,
+    refetch: refetchTriggers,
+    isRefetching: triggersRefetching,
     hasNextPage: triggersHasNextPage,
     isFetchingNextPage: triggersIsFetchingNextPage,
     setEndOfListElement: triggersSetEndOfListElement,
   } = useScheduleTriggers({ scheduleId: scheduleId, queryOptions: { enabled: !!scheduleId } });
   const toggle = useToggleSchedule({ scheduleId: scheduleId });
 
-  if (error && is401UnauthorizedError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">{scheduleId}</h1>
-        <StudioSessionExpired variant="fill" />
-      </PageLayout>
-    );
-  }
-
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">{scheduleId}</h1>
-        <PermissionDenied variant="fill" resource="schedules" />
-      </PageLayout>
-    );
-  }
-
   if (error) {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">{scheduleId}</h1>
-        <EmptyState tone="error" variant="fill" titleSlot="Failed to load schedule" descriptionSlot={error.message} />
+        <StudioLoadErrorState
+          title="Failed to load schedule"
+          error={error}
+          resource="this schedule"
+          art="schedules"
+          onRetry={() => void refetch()}
+          retrying={isRefetching}
+        />
       </PageLayout>
     );
   }
@@ -166,10 +159,13 @@ export default function SchedulePage() {
               Trigger history
             </Txt>
             {triggersError ? (
-              <EmptyState
-                tone="error"
-                titleSlot="Failed to load trigger history"
-                descriptionSlot={triggersError.message}
+              <StudioLoadErrorState
+                variant="inline"
+                title="Failed to load trigger history"
+                error={triggersError}
+                resource="this schedule"
+                onRetry={() => void refetchTriggers()}
+                retrying={triggersRefetching}
               />
             ) : (
               <ScheduleTriggersList

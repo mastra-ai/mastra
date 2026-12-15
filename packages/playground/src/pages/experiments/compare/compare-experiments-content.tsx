@@ -1,12 +1,10 @@
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
+import { is404NotFoundError } from '@mastra/playground-ui/utils/errors';
 import { useDatasetExperimentsQueries } from '@mastra/react/hooks/datasets';
 import { useMemo } from 'react';
 import { useSearchParams } from 'react-router';
 import { ExperimentIdLink } from './experiment-id-link';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { StudioExperimentsComparison } from '@/domains/experiments/components/comparison/studio-experiments-comparison';
 
 function ExperimentIdLinks({ experimentIds }: { experimentIds: string[] }) {
@@ -44,39 +42,17 @@ export function CompareExperimentsContent({
     setSearchParams(params);
   };
 
-  if (error && is401UnauthorizedError(error)) {
-    return (
-      <>
-        <Txt as="h1" variant="heading" className="sr-only">
-          Compare
-        </Txt>
-        <StudioSessionExpired variant="fill" />
-      </>
-    );
-  }
-
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <>
-        <Txt as="h1" variant="heading" className="sr-only">
-          Compare
-        </Txt>
-        <PermissionDenied variant="fill" resource="experiments" />
-      </>
-    );
-  }
-
   if (error && !is404NotFoundError(error)) {
     return (
       <>
         <Txt as="h1" variant="heading" className="sr-only">
           Compare
         </Txt>
-        <EmptyState
-          tone="error"
-          variant="fill"
-          titleSlot="Failed to load experiments"
-          descriptionSlot={error.message}
+        <StudioLoadErrorState
+          title="Failed to load experiments"
+          error={error}
+          resource="experiments"
+          art="experiments"
         />
       </>
     );

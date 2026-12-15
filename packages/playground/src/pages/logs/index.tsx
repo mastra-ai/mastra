@@ -101,6 +101,8 @@ export default function LogsPage() {
     data: logs = [],
     isLoading: isLoadingLogs,
     error: logsError,
+    refetch: refetchLogs,
+    isRefetching: isRefetchingLogs,
     isFetchingNextPage,
     setEndOfListElement,
   } = useLogs({ filters: logsFilters, orderBy });
@@ -171,14 +173,14 @@ export default function LogsPage() {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
         <h1 className="sr-only">Logs</h1>
-        <div className="flex h-full items-center justify-center">
-          <LogsErrorContent
-            sessionExpired={<StudioSessionExpired />}
-            error={logsError}
-            resource="logs"
-            errorTitle="Failed to load logs"
-          />
-        </div>
+        <LogsErrorContent
+          title="Failed to load logs"
+          error={logsError}
+          resource="logs"
+          onRetry={() => void refetchLogs()}
+          retrying={isRefetchingLogs}
+          sessionExpired={<StudioSessionExpired variant="fill" />}
+        />
       </PageLayout>
     );
   }

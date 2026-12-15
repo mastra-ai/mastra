@@ -1,6 +1,7 @@
 import type { ExperimentNotFoundProps } from './experiment-page-error';
 import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
+import { EmptyStateArt } from '@/ds/components/EmptyStateArt';
 import { IconArrowLeft } from '@/ds/icons/central/IconArrowLeft';
 import { useLinkComponent } from '@/lib/framework';
 
@@ -8,16 +9,17 @@ import { useLinkComponent } from '@/lib/framework';
 export function ExperimentNotFound({ experimentId, experimentsHref }: ExperimentNotFoundProps) {
   const { Link } = useLinkComponent();
   return (
-    <div className="flex h-full items-center justify-center">
-      <EmptyState
-        titleSlot="Experiment not found"
-        descriptionSlot={`No experiment with id "${experimentId}".`}
-        actionSlot={
-          <Button render={<Link href={experimentsHref} />} icon={<IconArrowLeft />}>
-            Back to experiments
-          </Button>
-        }
-      />
-    </div>
+    <EmptyState
+      variant="fill"
+      layout="split"
+      iconSlot={<EmptyStateArt name="experiments" />}
+      titleSlot="Experiment not found"
+      descriptionSlot={`No experiment with id "${experimentId}".`}
+      actionSlot={
+        <Button render={<Link href={experimentsHref} />} icon={<IconArrowLeft />}>
+          Back to experiments
+        </Button>
+      }
+    />
   );
 }

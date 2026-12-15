@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 import { buttonVariants } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { SettingsContainer, SettingsGroup, SettingsTitle } from '@mastra/playground-ui/new/settings';
 
 import { useOrgKeyAdminQuery } from '../../../../hooks/use-providers';
@@ -11,7 +12,6 @@ import { settingsSectionPath } from '../settingsSections';
 import { MemoryUsedBy } from './MemoryUsedBy';
 import type { ModelDefaults } from './models/routing/model-routes';
 import { OMSection } from './OMSection';
-import { IconBrain } from '@mastra/playground-ui/icons/central/IconBrain';
 
 export function MemorySettings({
   factoryId,
@@ -30,8 +30,9 @@ export function MemorySettings({
     return (
       <EmptyState
         variant="fill"
+        layout="split"
         as="h2"
-        iconSlot={<IconBrain />}
+        iconSlot={<EmptyStateArt name="memory" />}
         titleSlot="No models configured"
         descriptionSlot="Observational memory needs a model to summarize and retain context. Connect a provider on the Models page first."
         actionSlot={

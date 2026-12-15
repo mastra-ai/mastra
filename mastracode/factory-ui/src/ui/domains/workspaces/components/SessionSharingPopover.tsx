@@ -1,5 +1,5 @@
 import { Button } from '@mastra/playground-ui/components/Button';
-import { EmptyState, EmptyStateIllustration } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Popover, PopoverContent, PopoverTrigger } from '@mastra/playground-ui/components/Popover';
 import { Sidebar } from '@mastra/playground-ui/components/Sidebar';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
@@ -43,7 +43,7 @@ export function SessionSharingPopover({
       />
       <PopoverContent align={inHeader ? 'start' : 'end'} aria-labelledby={titleId}>
         <EmptyState
-          iconSlot={<EmptyStateIllustration name="locked" />}
+          iconSlot={<IconLock />}
           titleSlot={<span id={titleId}>This session is private</span>}
           descriptionSlot={
             onShare

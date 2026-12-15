@@ -134,7 +134,7 @@ describe('Prompt Blocks page', () => {
     it('says the blocks are off limits when access was taken away', async () => {
       await reloadFailingWith(403);
 
-      expect(await screen.findByRole('heading', { name: 'Permission Denied' })).not.toBeNull();
+      expect(await screen.findByText(/permission to access prompt blocks/)).not.toBeNull();
       expect(screen.queryByText('Prompt Block 1')).toBeNull();
     });
   });

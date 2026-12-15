@@ -31,7 +31,7 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
   const controls = useCardControls(board ? factoryId : undefined, viewerId, { runQueue: true });
   const view = useDraftedCardView(draft);
 
-  if (view.kind === 'error') return <CardDraftView.Error message={view.error.message} onRetry={view.retry} />;
+  if (view.kind === 'error') return <CardDraftView.Error error={view.error} onRetry={view.retry} />;
   if (view.kind === 'not-found') {
     return (
       <CardDraftView.NotFound

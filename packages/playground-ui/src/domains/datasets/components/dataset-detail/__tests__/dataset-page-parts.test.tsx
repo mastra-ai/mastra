@@ -56,7 +56,7 @@ describe('DatasetPageError', () => {
     it('says so', () => {
       renderError(httpError(403));
 
-      expect(screen.getByText('Permission Denied')).toBeTruthy();
+      expect(screen.getByText(/permission to access datasets/)).toBeTruthy();
     });
   });
 

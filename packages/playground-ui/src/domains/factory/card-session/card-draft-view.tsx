@@ -11,10 +11,10 @@ import { SessionView } from '../session/thread/chat/components/SessionView';
 import type { DraftSessionStart } from '../session/thread/chat/context/DraftSessionStartContext';
 import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
 import { useContinueIntoThread } from '../session/thread/chat/context/transcriptKey';
-import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
+import { EmptyStateArt } from '@/ds/components/EmptyStateArt';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 import { Skeleton } from '@/ds/components/Skeleton';
-import { IconTicket } from '@/ds/icons/central/IconTicket';
 
 /** The column a draft page lays its content in, a card's or a new session's. */
 export const draftPageClass = 'mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-8 px-4 py-16 md:px-6';
@@ -109,25 +109,21 @@ function CardDraftViewSkeleton() {
 }
 
 export interface CardDraftViewErrorProps {
-  /** What went wrong reading the card. */
-  message: string;
+  /** What reading the card failed with. */
+  error: unknown;
   onRetry: () => void;
 }
 
 /** Shown when the host couldn't read the card. */
-function CardDraftViewError({ message, onRetry }: CardDraftViewErrorProps) {
+function CardDraftViewError({ error, onRetry }: CardDraftViewErrorProps) {
   return (
     <div className={draftPageClass}>
-      <EmptyState
-        as="h2"
-        iconSlot={<IconTicket />}
-        titleSlot="Could not load this card"
-        descriptionSlot={message}
-        actionSlot={
-          <Button variant="primary" onClick={onRetry}>
-            Try again
-          </Button>
-        }
+      <LoadErrorState
+        art="factory"
+        title="Couldn’t load this card"
+        resource="this card"
+        error={error}
+        onRetry={onRetry}
       />
     </div>
   );
@@ -139,7 +135,8 @@ function CardDraftViewNotFound({ backSlot }: { backSlot?: ReactNode }) {
     <div className={draftPageClass}>
       <EmptyState
         as="h2"
-        iconSlot={<IconTicket />}
+        layout="split"
+        iconSlot={<EmptyStateArt name="factory" />}
         titleSlot="This card no longer exists"
         descriptionSlot="It was removed from the board."
         actionSlot={backSlot}

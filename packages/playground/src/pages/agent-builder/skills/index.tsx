@@ -2,14 +2,13 @@ import type { StoredSkillResponse } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { IconArrowInbox } from '@mastra/playground-ui/icons/central/IconArrowInbox';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import { IconSparklesTwo } from '@mastra/playground-ui/icons/central/IconSparklesTwo';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useStoredSkills } from '@mastra/react/hooks/agents';
 import { useCurrentUser } from '@mastra/react/hooks/auth';
 import { useMemo, useState } from 'react';
@@ -21,7 +20,7 @@ import {
   SkillBuilderListSkeleton,
 } from '@/domains/agent-builder/components/skill-list/skill-builder-list';
 import { useBuilderRegistries } from '@/domains/agent-builder/hooks/use-builder-registries';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 
 export default function AgentBuilderSkillsPage() {
@@ -35,7 +34,9 @@ export default function AgentBuilderSkillsPage() {
   const goToCreate = () => navigate('/agent-builder/skills/create', { viewTransition: true });
   const goToEdit = (skillId: string) => navigate(`/agent-builder/skills/${skillId}/edit`, { viewTransition: true });
 
-  const { data, isLoading, error } = useStoredSkills({ queryOptions: { enabled: !isCurrentUserLoading } });
+  const { data, isLoading, error, refetch, isRefetching } = useStoredSkills({
+    queryOptions: { enabled: !isCurrentUserLoading },
+  });
   const [search, setSearch] = useState('');
 
   const skills = useMemo(() => data?.skills ?? [], [data?.skills]);
@@ -57,41 +58,45 @@ export default function AgentBuilderSkillsPage() {
     }
 
     if (error) {
-      if (is401UnauthorizedError(error)) {
-        return <StudioSessionExpired />;
-      }
-      if (is403ForbiddenError(error)) {
-        return <PermissionDenied resource="skills" />;
-      }
-      return <EmptyState tone="error" titleSlot="Failed to load skills" descriptionSlot={error.message} />;
+      return (
+        <StudioLoadErrorState
+          title="Failed to load skills"
+          error={error}
+          resource="skills"
+          art="skills"
+          onRetry={() => void refetch()}
+          retrying={isRefetching}
+        />
+      );
     }
 
     if (skills.length === 0) {
       return (
-        <div className="flex items-center-safe justify-center-safe">
-          <EmptyState
-            titleSlot="No skills yet"
-            descriptionSlot="Create your first skill to give agents new capabilities."
-            actionSlot={
-              canWriteSkills ? (
-                <div className="flex items-center gap-2">
-                  <Button variant="primary" onClick={goToCreate} icon={<IconPlusMedium />}>
-                    New skill
+        <EmptyState
+          variant="fill"
+          layout="split"
+          iconSlot={<EmptyStateArt name="skills" />}
+          titleSlot="No skills yet"
+          descriptionSlot="Create your first skill to give agents new capabilities."
+          actionSlot={
+            canWriteSkills ? (
+              <div className="flex items-center gap-2">
+                <Button variant="primary" onClick={goToCreate} icon={<IconPlusMedium />}>
+                  New skill
+                </Button>
+                {enabledRegistry && (
+                  <Button
+                    variant="default"
+                    onClick={() => setRegistryDialog({ id: enabledRegistry.id, label: enabledRegistry.label })}
+                    icon={<IconArrowInbox />}
+                  >
+                    Browse registry
                   </Button>
-                  {enabledRegistry && (
-                    <Button
-                      variant="default"
-                      onClick={() => setRegistryDialog({ id: enabledRegistry.id, label: enabledRegistry.label })}
-                      icon={<IconArrowInbox />}
-                    >
-                      Browse registry
-                    </Button>
-                  )}
-                </div>
-              ) : undefined
-            }
-          />
-        </div>
+                )}
+              </div>
+            ) : undefined
+          }
+        />
       );
     }
 

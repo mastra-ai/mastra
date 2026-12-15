@@ -16,7 +16,7 @@ describe('LogsErrorContent', () => {
       <LogsErrorContent
         error={{ status: 401 }}
         resource="logs"
-        errorTitle="Failed to load logs"
+        title="Failed to load logs"
         sessionExpired={<SessionExpired onLogIn={startLogin} />}
       />,
     );
@@ -27,31 +27,30 @@ describe('LogsErrorContent', () => {
   });
 
   it('reads an expired session as any other failure when the host has no way back in', () => {
-    render(<LogsErrorContent error={{ status: 401 }} resource="logs" errorTitle="Failed to load logs" />);
+    render(<LogsErrorContent error={{ status: 401 }} resource="logs" title="Failed to load logs" />);
 
     expect(screen.getByText('Failed to load logs')).toBeTruthy();
     expect(screen.queryByText('Session Expired')).toBeNull();
   });
 
   it('names the resource the caller was refused', () => {
-    render(<LogsErrorContent error={{ status: 403 }} resource="logs" errorTitle="Failed to load logs" />);
+    render(<LogsErrorContent error={{ status: 403 }} resource="logs" title="Failed to load logs" />);
 
-    expect(screen.getByText(/You don\u2019t have permission to access logs\.|permission to access logs/)).toBeTruthy();
-    expect(screen.queryByText('Failed to load logs')).toBeNull();
+    expect(screen.getByText(/permission to access logs/)).toBeTruthy();
   });
 
   it('falls back to the caller title and the error message', () => {
-    render(<LogsErrorContent error={new Error('connection reset')} resource="logs" errorTitle="Failed to load logs" />);
+    render(<LogsErrorContent error={new Error('connection reset')} resource="logs" title="Failed to load logs" />);
 
     expect(screen.getByText('Failed to load logs')).toBeTruthy();
     expect(screen.getByText('connection reset')).toBeTruthy();
   });
 
-  it('says the error is unknown when it is not an Error at all', () => {
-    render(<LogsErrorContent error="something went wrong" resource="logs" errorTitle="Failed to load logs" />);
+  it('says the server failed when the error is not an Error at all', () => {
+    render(<LogsErrorContent error="something went wrong" resource="logs" title="Failed to load logs" />);
 
     expect(screen.getByText('Failed to load logs')).toBeTruthy();
-    expect(screen.getByText('Unknown error')).toBeTruthy();
+    expect(screen.getByText('The server returned an error. Try again in a moment.')).toBeTruthy();
   });
 
   it('checks for a logs-specific limitation, not any unsupported operation', () => {
@@ -59,7 +58,7 @@ describe('LogsErrorContent', () => {
       <LogsErrorContent
         error={new Error('This storage provider does not support listing traces')}
         resource="logs"
-        errorTitle="Failed to load logs"
+        title="Failed to load logs"
       />,
     );
 
@@ -72,7 +71,7 @@ describe('LogsErrorContent', () => {
       <LogsErrorContent
         error={new Error('This storage provider does not support listing logs')}
         resource="logs"
-        errorTitle="Failed to load logs"
+        title="Failed to load logs"
       />,
     );
 
@@ -85,7 +84,7 @@ describe('LogsErrorContent', () => {
       <LogsErrorContent
         error={new Error('HTTP error! status: 501 - {"error":"Observability storage domain is not available"}')}
         resource="logs"
-        errorTitle="Failed to load logs"
+        title="Failed to load logs"
       />,
     );
 

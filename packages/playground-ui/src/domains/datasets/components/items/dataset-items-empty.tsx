@@ -1,6 +1,7 @@
 import type { DatasetItemsAddActions } from './dataset-items-new-item-menu';
 import { Button, CreateButton } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
+import { EmptyStateArt } from '@/ds/components/EmptyStateArt';
 import { IconArrowOutOfBox } from '@/ds/icons/central/IconArrowOutOfBox';
 import { IconFileText } from '@/ds/icons/central/IconFileText';
 import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
@@ -9,28 +10,23 @@ import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRi
 export function DatasetItemsEmpty({ onAdd, onImportCsv, onImportJson }: DatasetItemsAddActions) {
   return (
     <EmptyState
+      variant="fill"
+      layout="split"
+      iconSlot={<EmptyStateArt name="datasets" />}
       titleSlot="No items yet"
-      descriptionSlot={
-        <>
-          Add items to this dataset to use them <br />
-          in experiment runs.
-        </>
-      }
+      descriptionSlot="Add items to this dataset to use them in experiment runs."
       actionSlot={
-        <div className="flex flex-col items-center gap-2">
-          <div className="flex items-center gap-2">
-            <CreateButton variant="primary" onClick={onAdd} tooltip="Add an item">
-              New item
-            </CreateButton>
-            <Button onClick={onImportCsv} icon={<IconArrowOutOfBox />}>
-              Import CSV
-            </Button>
-            <Button onClick={onImportJson} icon={<IconFileText />}>
-              Import JSON
-            </Button>
-          </div>
+        <div className="flex flex-wrap gap-2">
+          <CreateButton variant="primary" onClick={onAdd} tooltip="Add an item">
+            New item
+          </CreateButton>
+          <Button onClick={onImportCsv} icon={<IconArrowOutOfBox />}>
+            Import CSV
+          </Button>
+          <Button onClick={onImportJson} icon={<IconFileText />}>
+            Import JSON
+          </Button>
           <Button
-            variant="ghost"
             render={<a href="https://mastra.ai/docs/evals/datasets" target="_blank" rel="noopener noreferrer" />}
             icon={<IconSquareArrowTopRight />}
           >
@@ -38,7 +34,6 @@ export function DatasetItemsEmpty({ onAdd, onImportCsv, onImportJson }: DatasetI
           </Button>
         </div>
       }
-      variant="fill"
     />
   );
 }

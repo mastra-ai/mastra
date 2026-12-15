@@ -1191,7 +1191,7 @@ describe('Standalone thread page', () => {
     );
     renderAt(`/agents/${AGENT_ID}/threads/${THREAD_ID}`);
 
-    expect(await screen.findByText('Permission Denied')).not.toBeNull();
+    expect(await screen.findByText(/permission to access this agent/)).not.toBeNull();
   });
 
   describe('thread deletion', () => {

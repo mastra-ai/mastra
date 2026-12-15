@@ -54,7 +54,7 @@ import { ActionRow } from '@/ds/components/ActionRow';
 import { Button } from '@/ds/components/Button';
 import { ButtonsGroup } from '@/ds/components/ButtonsGroup';
 import { DataPanel } from '@/ds/components/DataPanel';
-import { EmptyState } from '@/ds/components/EmptyState';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 import { ScrollArea } from '@/ds/components/ScrollArea';
 import { SearchInput } from '@/ds/components/SearchInput';
 import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
@@ -826,13 +826,12 @@ function SelectedPage({
 
   if (detail.isPending) return <KnowledgePageSkeleton compact={compact} />;
   if (detail.isError || !detail.data) {
-    const notFound = isNotFound(detail.error);
     return (
-      <EmptyState
-        tone="error"
-        variant="fill"
-        titleSlot={notFound ? 'Page not found' : 'Failed to load the page'}
-        descriptionSlot={notFound ? 'It may have been deleted or merged.' : (detail.error?.message ?? '')}
+      <LoadErrorState
+        title={isNotFound(detail.error) ? 'Page not found' : 'Failed to load the page'}
+        error={detail.error}
+        resource="this page"
+        art="knowledge"
       />
     );
   }

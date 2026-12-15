@@ -9,7 +9,7 @@ import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-
 import { useWorkflows, useWorkflowsRunCounts } from '@mastra/react/hooks/workflows';
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { WorkflowsLoadError } from '@/domains/workflows/workflows-load-error';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { WorkflowsPageLayout } from '@/domains/workflows/workflows-page-layout';
 
 /** An ended session or a revoked permission hides even the workflows already loaded: the person must act on it. */
@@ -17,7 +17,7 @@ const hidesLoadedWorkflows = (error: Error) => is401UnauthorizedError(error) || 
 
 /** The workflows page: it loads the workflows and their run counts, and picks what the layout shows for each state. */
 export default function Workflows() {
-  const { data: workflows, isPending, error } = useWorkflows();
+  const { data: workflows, isPending, error, refetch, isRefetching } = useWorkflows();
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<WorkflowsSort>();
   // Any other failed reload keeps the workflows it already has.
@@ -56,7 +56,13 @@ export default function Workflows() {
   if (failure) {
     return (
       <WorkflowsPageLayout>
-        <WorkflowsLoadError error={failure} />
+        <StudioLoadErrorState
+          title="Failed to load workflows"
+          error={failure}
+          resource="workflows"
+          onRetry={() => void refetch()}
+          retrying={isRefetching}
+        />
       </WorkflowsPageLayout>
     );
   }

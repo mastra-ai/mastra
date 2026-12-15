@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { TracesErrorContent } from '@/domains/traces/components/traces-error-content';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 
 export type ThreadsExplorerListErrorProps = {
   /** The failed thread query's error. */
@@ -11,10 +11,11 @@ export type ThreadsExplorerListErrorProps = {
 /** The list failed to load: pass it as `ThreadsExplorer.Body`'s `fallback`. */
 export function ThreadsExplorerListError({ error, sessionExpired }: ThreadsExplorerListErrorProps) {
   return (
-    <TracesErrorContent
+    <LoadErrorState
+      title="Failed to load threads"
       error={error}
       resource="threads"
-      errorTitle="Failed to load threads"
+      art="traces"
       sessionExpired={sessionExpired}
     />
   );

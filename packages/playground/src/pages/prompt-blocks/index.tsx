@@ -6,10 +6,10 @@ import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { useIsCmsAvailable } from '@/domains/cms/hooks/use-is-cms-available';
 import { useStoredPromptBlocks, PromptsList, PromptsListSkeleton, NoPromptBlocksInfo } from '@/domains/prompt-blocks';
 import { PromptBlocksHeaderCreateAction } from '@/domains/prompt-blocks/prompt-blocks-header-actions';
-import { PromptBlocksLoadError } from '@/domains/prompt-blocks/prompt-blocks-load-error';
 import { PromptBlocksPageLayout } from '@/domains/prompt-blocks/prompt-blocks-page-layout';
 
 const PROMPT_BLOCKS_PER_PAGE = 50;
@@ -30,7 +30,7 @@ export default function PromptBlocks() {
   const [page, setPage] = useState(0);
   const [searchParams, setSearchParams] = useSearchParams();
   const { sort, onSortChange } = useUrlSort({ searchParams, setSearchParams, allowedKeys: PROMPT_BLOCKS_SORT_KEYS });
-  const { data, isPending, error, isPlaceholderData } = useStoredPromptBlocks({
+  const { data, isPending, error, isPlaceholderData, refetch, isRefetching } = useStoredPromptBlocks({
     page,
     perPage: PROMPT_BLOCKS_PER_PAGE,
     orderBy: toOrderBy(sort),
@@ -66,7 +66,14 @@ export default function PromptBlocks() {
   if (error && (!data || hidesLoadedBlocks(error))) {
     return (
       <PromptBlocksPageLayout>
-        <PromptBlocksLoadError error={error} />
+        <StudioLoadErrorState
+          title="Failed to load prompt blocks"
+          error={error}
+          resource="prompt blocks"
+          art="prompts"
+          onRetry={() => void refetch()}
+          retrying={isRefetching}
+        />
       </PromptBlocksPageLayout>
     );
   }

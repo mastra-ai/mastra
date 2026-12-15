@@ -1,6 +1,6 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { Notice } from '@mastra/playground-ui/components/Notice';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import {
@@ -15,21 +15,12 @@ import { useCallback, useMemo, useState } from 'react';
 import { AddConnectionDialog } from './components/add-connection-dialog';
 import { ConnectionsTable } from './components/connections-table';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { navCrumb } from '@/domains/navigation/crumbs';
 
 const crumbs = [navCrumb('/connections')];
 
 const DOCS_URL = 'https://mastra.ai/docs/mastra-platform/connect/end-user-connections';
-
-function fetchErrorNotice(message: string) {
-  return (
-    <div role="alert">
-      <Notice variant="destructive" title="Couldn't load connections">
-        <Notice.Message>{message}</Notice.Message>
-      </Notice>
-    </div>
-  );
-}
 
 function docsLink(label: string) {
   return (
@@ -75,17 +66,21 @@ export default function ConnectionsPage() {
 
   if (surface.isError) {
     content = (
-      <EmptyState
-        tone="error"
-        variant="fill"
-        titleSlot="Failed to load connections"
-        descriptionSlot={surface.error.message}
+      <StudioLoadErrorState
+        title="Failed to load connections"
+        error={surface.error}
+        resource="connections"
+        art="connect"
+        onRetry={() => void surface.refetch()}
+        retrying={surface.isRefetching}
       />
     );
   } else if (surface.data?.status === 'not-mounted') {
     content = (
       <EmptyState
         variant="fill"
+        layout="split"
+        iconSlot={<EmptyStateArt name="connect" />}
         titleSlot="Connect routes are not mounted"
         descriptionSlot="Mount userConnectRoutes() from @mastra/connect in server.apiRoutes to let your users connect their own accounts."
         actionSlot={docsLink('Read the end-user connections docs')}
@@ -95,6 +90,8 @@ export default function ConnectionsPage() {
     content = (
       <EmptyState
         variant="fill"
+        layout="split"
+        iconSlot={<EmptyStateArt name="connect" />}
         titleSlot="No end-user identity"
         descriptionSlot="End-user connections need an authenticated user. Configure server.auth with mapUserToResourceId so studio sessions resolve to a resource key."
         actionSlot={docsLink('Read the end-user connections docs')}
@@ -106,7 +103,14 @@ export default function ConnectionsPage() {
     content = (
       <div className="mt-6 flex flex-col gap-6 pb-16">
         {connectionsQuery.isError ? (
-          fetchErrorNotice(connectionsQuery.error.message)
+          <StudioLoadErrorState
+            title="Failed to load connections"
+            error={connectionsQuery.error}
+            resource="connections"
+            art="connect"
+            onRetry={() => void connectionsQuery.refetch()}
+            retrying={connectionsQuery.isRefetching}
+          />
         ) : (
           <ConnectionsTable
             globalConnections={globalConnections}

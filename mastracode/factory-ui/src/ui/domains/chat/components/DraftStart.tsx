@@ -3,7 +3,7 @@ import { buttonVariants } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { IconRobot } from '@mastra/playground-ui/icons/central/IconRobot';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 
 import { MODEL_DEFAULTS_LABELS } from '../../settings/components/models/routing/model-routes';
@@ -79,7 +79,8 @@ function MissingCredentialState({ anchor, guard }: { anchor: ModelDefaultsAnchor
   return (
     <EmptyState
       as="h2"
-      iconSlot={<IconRobot />}
+      layout="split"
+      iconSlot={<EmptyStateArt name="models" />}
       titleSlot={`You don't have access to ${providerDisplayName(guard.provider)}`}
       descriptionSlot={missingCredentialDescription(guard, anchor)}
       actionSlot={
@@ -96,7 +97,8 @@ function MissingModelState({ anchor }: { anchor: ModelDefaultsAnchor }) {
   return (
     <EmptyState
       as="h2"
-      iconSlot={<IconRobot />}
+      layout="split"
+      iconSlot={<EmptyStateArt name="models" />}
       titleSlot="No model available"
       descriptionSlot={
         anchor === MODEL_DEFAULTS_ANCHORS.factory

@@ -1,6 +1,7 @@
 import type { LogsDatePreset } from '../log-filters';
 import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
+import { EmptyStateArt } from '@/ds/components/EmptyStateArt';
 import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
 import { formatDate } from '@/utils/date-format';
 
@@ -49,11 +50,13 @@ export const NoLogsInfo = ({ datePreset, dateFrom, dateTo }: NoLogsInfoProps = {
   const { title, description } = describeRange({ datePreset, dateFrom, dateTo });
   return (
     <EmptyState
+      variant="fill"
+      layout="split"
+      iconSlot={<EmptyStateArt name="logs" />}
       titleSlot={title}
       descriptionSlot={description}
       actionSlot={
         <Button
-          variant="ghost"
           render={
             <a href="https://mastra.ai/en/docs/observability/logging" target="_blank" rel="noopener noreferrer" />
           }
@@ -62,7 +65,6 @@ export const NoLogsInfo = ({ datePreset, dateFrom, dateTo }: NoLogsInfoProps = {
           Logging documentation
         </Button>
       }
-      variant="fill"
     />
   );
 };

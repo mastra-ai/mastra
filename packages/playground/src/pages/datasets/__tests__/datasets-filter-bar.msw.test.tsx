@@ -165,7 +165,7 @@ describe('Datasets page filter bar', () => {
 
       failing = false;
       pressFilterKey('Escape');
-      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
       expect(await screen.findByText('No datasets match your filters')).toBeTruthy();
       expect(screen.queryByText('Beta')).toBeNull();

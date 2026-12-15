@@ -2,14 +2,13 @@ import type { ListStoredAgentsParams } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useStoredAgents } from '@mastra/react/hooks/agents';
 import { useCurrentUser } from '@mastra/react/hooks/auth';
 
@@ -20,7 +19,7 @@ import {
 } from '@/domains/agent-builder/components/agent-list/agent-builder-list';
 import { useAgentBuilderAllowedModels } from '@/domains/agent-builder/hooks/use-agent-builder-allowed-models';
 import { useBuilderAgentAccess } from '@/domains/agent-builder/hooks/use-builder-agent-access';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 
 export default function AgentBuilderAgentsPage() {
   const { data: currentUser, isLoading: isCurrentUserLoading } = useCurrentUser();
@@ -41,7 +40,7 @@ export default function AgentBuilderAgentsPage() {
     return params;
   }, [currentUser?.id]);
 
-  const { data, isLoading, error } = useStoredAgents({
+  const { data, isLoading, error, refetch, isRefetching } = useStoredAgents({
     ...listParams,
     queryOptions: { enabled: !isCurrentUserLoading },
   });
@@ -53,34 +52,38 @@ export default function AgentBuilderAgentsPage() {
     }
 
     if (error) {
-      if (is401UnauthorizedError(error)) {
-        return <StudioSessionExpired />;
-      }
-      if (is403ForbiddenError(error)) {
-        return <PermissionDenied resource="agents" />;
-      }
-      return <EmptyState tone="error" titleSlot="Failed to load agents" descriptionSlot={error.message} />;
+      return (
+        <StudioLoadErrorState
+          title="Failed to load agents"
+          error={error}
+          resource="agents"
+          art="agents"
+          onRetry={() => void refetch()}
+          retrying={isRefetching}
+        />
+      );
     }
 
     if (agents.length === 0) {
       return (
-        <div className="flex items-center-safe justify-center-safe">
-          <EmptyState
-            titleSlot="No agents yet"
-            descriptionSlot="Start building your first agent with the Agent Builder."
-            actionSlot={
-              canWrite ? (
-                <Button
-                  render={<FrameworkLink href="/agent-builder/agents/create" />}
-                  variant="primary"
-                  icon={<IconPlusMedium />}
-                >
-                  Create an agent
-                </Button>
-              ) : undefined
-            }
-          />
-        </div>
+        <EmptyState
+          variant="fill"
+          layout="split"
+          iconSlot={<EmptyStateArt name="agents" />}
+          titleSlot="No agents yet"
+          descriptionSlot="Start building your first agent with the Agent Builder."
+          actionSlot={
+            canWrite ? (
+              <Button
+                render={<FrameworkLink href="/agent-builder/agents/create" />}
+                variant="primary"
+                icon={<IconPlusMedium />}
+              >
+                Create an agent
+              </Button>
+            ) : undefined
+          }
+        />
       );
     }
 

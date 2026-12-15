@@ -1,5 +1,6 @@
 import type { TraceDatePreset } from '../types';
 import { EmptyState } from '@/ds/components/EmptyState';
+import { EmptyStateArt } from '@/ds/components/EmptyStateArt';
 import { formatDate } from '@/utils/date-format';
 
 const PRESET_LABELS: Record<Exclude<TraceDatePreset, 'all' | 'custom'>, string> = {
@@ -49,5 +50,13 @@ function describeRange({ resource = 'traces', datePreset, dateFrom, dateTo }: No
 
 export const NoTracesInfo = (props: NoTracesInfoProps = {}) => {
   const { title, description } = describeRange(props);
-  return <EmptyState titleSlot={title} descriptionSlot={description} variant="fill" />;
+  return (
+    <EmptyState
+      variant="fill"
+      layout="split"
+      iconSlot={<EmptyStateArt name="traces" />}
+      titleSlot={title}
+      descriptionSlot={description}
+    />
+  );
 };

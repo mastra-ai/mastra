@@ -1,7 +1,7 @@
 import type { KnowledgeGraphResponse } from '@mastra/client-js';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { KnowledgeGraphLoader } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeGraphLoader';
 import { KnowledgePageExplorer } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import type {
@@ -22,7 +22,7 @@ import { useSearchParams } from 'react-router';
 import { KnowledgeSetup } from './knowledge-setup';
 import { KnowledgeSequenceView } from './sequence';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import {
   knowledgePollInterval,
   useKnowledgeActivity,
@@ -222,17 +222,11 @@ export default function KnowledgePage() {
   const graph = useKnowledgePageGraph(knowledgeKey, live);
 
   const error = instances.error ?? graph.error;
-  if (error && is401UnauthorizedError(error)) {
+  // An ended session or a revoked permission hides even what already loaded: the person must act on it.
+  if (error && (is401UnauthorizedError(error) || is403ForbiddenError(error))) {
     return (
       <Shell>
-        <StudioSessionExpired variant="fill" />
-      </Shell>
-    );
-  }
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <Shell>
-        <PermissionDenied variant="fill" resource="knowledge" />
+        <StudioLoadErrorState title="Failed to load Knowledge" error={error} resource="knowledge" art="knowledge" />
       </Shell>
     );
   }
@@ -248,11 +242,13 @@ export default function KnowledgePage() {
   if (instances.error && !instances.data) {
     return (
       <Shell>
-        <EmptyState
-          tone="error"
-          variant="fill"
-          titleSlot="Failed to load Knowledge"
-          descriptionSlot={instances.error.message}
+        <StudioLoadErrorState
+          title="Failed to load Knowledge"
+          error={instances.error}
+          resource="knowledge"
+          art="knowledge"
+          onRetry={() => void instances.refetch()}
+          retrying={instances.isRefetching}
         />
       </Shell>
     );
@@ -289,15 +285,19 @@ export default function KnowledgePage() {
         {!knowledgeKey || graph.isPending ? (
           <KnowledgeGraphLoader />
         ) : !graph.data ? (
-          <EmptyState
-            tone="error"
-            variant="fill"
-            titleSlot="Failed to load Knowledge"
-            descriptionSlot={graph.error?.message}
+          <StudioLoadErrorState
+            title="Failed to load Knowledge"
+            error={graph.error}
+            resource="knowledge"
+            art="knowledge"
+            onRetry={() => void graph.refetch()}
+            retrying={graph.isRefetching}
           />
         ) : graph.data.pages.length === 0 ? (
           <EmptyState
             variant="fill"
+            layout="split"
+            iconSlot={<EmptyStateArt name="knowledge" />}
             titleSlot="No pages yet"
             descriptionSlot="Agents add pages and notes to Knowledge as they run. They will appear here."
           />

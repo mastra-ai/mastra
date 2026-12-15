@@ -1,10 +1,12 @@
 import { useBoardCatalog } from '@mastra/react/hooks/factory';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import type { ReactNode } from 'react';
 import { Navigate } from 'react-router';
 
-import { LoadErrorState } from '../../../ui/LoadErrorState';
+import { LoadErrorState } from '@mastra/playground-ui/components/LoadErrorState';
+import { SessionExpiredState } from '../../auth/components/SessionExpiredState';
 import { useSidebarHeaderSlots } from '../../chat/components/useSidebarHeaderSlots';
 import { defaultBoard } from '@mastra/playground-ui/domains/factory';
 import { rememberedBoardPath } from '../services/boardViews';
@@ -25,9 +27,17 @@ export function FactoryBoardLanding({ factoryId }: { factoryId: string | undefin
           error={catalog.error}
           onRetry={() => void catalog.refetch()}
           retrying={catalog.isFetching}
+          resource="this factory"
+          art="factory"
+          sessionExpired={<SessionExpiredState />}
         />
       ) : (
-        <EmptyState variant="fill" titleSlot="No boards installed." />
+        <EmptyState
+          variant="fill"
+          layout="split"
+          iconSlot={<EmptyStateArt name="factory" />}
+          titleSlot="No boards installed."
+        />
       )}
     </BoardLandingLayout>
   );

@@ -5,12 +5,11 @@ import {
   DatasetCompareVersionsList,
   DatasetCompareVersionsListSkeleton,
   DatasetVersionsPageLayout,
-  LoadError,
 } from '@mastra/playground-ui/domains/datasets';
 import { useAllDatasetVersions, useDataset, useDatasetItems } from '@mastra/react/hooks/datasets';
 import { useParams, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { datasetCrumb, navCrumb } from '@/domains/navigation/crumbs';
 
 const crumbs = [navCrumb('/datasets'), datasetCrumb, { id: 'dataset-versions', label: 'Versions' }];
@@ -71,14 +70,18 @@ function VersionsList({ datasetId, versionA, versionB }: { datasetId: string; ve
   if (itemsA.isPending || itemsB.isPending) return <DatasetCompareVersionsListSkeleton />;
   // Only a failed first page: once loaded, the items stay through a failed refetch.
   if (itemsA.isLoadingError || itemsB.isLoadingError) {
-    const error = itemsA.error ?? itemsB.error;
+    const retry = () => {
+      if (itemsA.isLoadingError) void itemsA.refetch();
+      if (itemsB.isLoadingError) void itemsB.refetch();
+    };
     return (
-      <LoadError
-        error={error}
-        resource="datasets"
+      <StudioLoadErrorState
         title="Failed to load items"
-        variant="fill"
-        sessionExpired={<StudioSessionExpired variant="fill" />}
+        error={itemsA.error ?? itemsB.error}
+        resource="datasets"
+        art="datasets"
+        onRetry={retry}
+        retrying={itemsA.isRefetching || itemsB.isRefetching}
       />
     );
   }

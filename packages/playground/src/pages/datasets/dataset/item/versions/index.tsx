@@ -2,7 +2,6 @@ import {
   DatasetItemDetails,
   DatasetItemVersionsPageLayout,
   itemVersionAsItem,
-  LoadError,
 } from '@mastra/playground-ui/domains/datasets';
 import type { DatasetItemDetailsProps } from '@mastra/playground-ui/domains/datasets';
 import type { DatasetItemVersion } from '@mastra/react/hooks/datasets';
@@ -10,7 +9,7 @@ import { useDataset, useDatasetItemVersion, useDatasetItemVersions } from '@mast
 import type { ReactNode } from 'react';
 import { useParams, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import type { CrumbDef } from '@/domains/navigation/crumbs';
 import { datasetCrumb, navCrumb } from '@/domains/navigation/crumbs';
 
@@ -226,12 +225,13 @@ function ItemVersionsRoute({ datasetId, itemId }: { datasetId: string; itemId: s
       <DatasetItemVersionsPageLayout
         breadcrumbs={breadcrumbs}
         left={
-          <LoadError
+          <StudioLoadErrorState
+            title="Failed to load item versions"
             error={versions.error}
             resource="datasets"
-            title="Failed to load item versions"
-            variant="fill"
-            sessionExpired={<StudioSessionExpired variant="fill" />}
+            art="datasets"
+            onRetry={() => void versions.refetch()}
+            retrying={versions.isRefetching}
           />
         }
         right={null}

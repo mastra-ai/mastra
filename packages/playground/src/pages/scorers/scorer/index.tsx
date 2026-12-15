@@ -1,23 +1,20 @@
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { IconDotGrid1x3Vertical } from '@mastra/playground-ui/icons/central/IconDotGrid1x3Vertical';
 import { IconPencil } from '@mastra/playground-ui/icons/central/IconPencil';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import { sortBy } from '@mastra/playground-ui/sort/sort-by';
 import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
-import { toast } from '@mastra/playground-ui/utils/toast';
+import { is401UnauthorizedError } from '@mastra/playground-ui/utils/errors';
 import { useAgents } from '@mastra/react/hooks/agents';
 import { useScorer, useScoresByScorerId } from '@mastra/react/hooks/scores';
 import { useWorkflows } from '@mastra/react/hooks/workflows';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { ExperimentTriggerDialog } from '@/domains/datasets/components/experiment-trigger/experiment-trigger-dialog';
 import { navCrumb, scorerCrumb } from '@/domains/navigation/crumbs';
 import { NoScoresInfo } from '@/domains/scores/components/no-scores-info';
@@ -102,27 +99,6 @@ export default function Scorer() {
     setSelectedEntityOption(matchedEntityOption);
   }
 
-  useEffect(() => {
-    if (scorerError) {
-      const errorMessage = scorerError instanceof Error ? scorerError.message : 'Failed to load scorer';
-      toast.error(`Error loading scorer: ${errorMessage}`);
-    }
-  }, [scorerError]);
-
-  useEffect(() => {
-    if (agentsError) {
-      const errorMessage = agentsError instanceof Error ? agentsError.message : 'Failed to load agents';
-      toast.error(`Error loading agents: ${errorMessage}`);
-    }
-  }, [agentsError]);
-
-  useEffect(() => {
-    if (workflowsError) {
-      const errorMessage = workflowsError instanceof Error ? workflowsError.message : 'Failed to load workflows';
-      toast.error(`Error loading workflows: ${errorMessage}`);
-    }
-  }, [workflowsError]);
-
   const handleSelectedEntityChange = (option: EntityOptions | undefined) => {
     if (!option?.value) return;
 
@@ -167,18 +143,21 @@ export default function Scorer() {
     [setSearchParams],
   );
 
+  const errors = [scorerError, agentsError, workflowsError];
+  // An ended session on any request comes first: the person must log in again.
+  const loadError = errors.find(error => is401UnauthorizedError(error)) ?? errors.find(Boolean);
+  if (loadError) {
+    return (
+      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+        <h1 className="sr-only">{scorerId}</h1>
+        <StudioLoadErrorState title="Failed to load scorer" error={loadError} resource="scorers" art="scorers" />
+      </PageLayout>
+    );
+  }
+
   if (!scorer) {
     return null;
   }
-
-  const isUnauthorized =
-    is401UnauthorizedError(scorerError) ||
-    is401UnauthorizedError(agentsError) ||
-    is401UnauthorizedError(workflowsError);
-
-  const isForbidden = scorerError && is403ForbiddenError(scorerError);
-
-  const hasOtherError = !isUnauthorized && !isForbidden && (scorerError || agentsError || workflowsError);
 
   const hasNoScores = !isLoadingScores && scores.length === 0;
   const hasFilterApplied = selectedEntityOption?.value !== 'all';
@@ -209,22 +188,13 @@ export default function Scorer() {
     </DropdownMenu>
   ) : null;
 
-  const showEmptyState = isUnauthorized || isForbidden || hasOtherError || (hasNoScores && !hasFilterApplied);
-
-  if (showEmptyState) {
-    const errorMessage =
-      (scorerError instanceof Error ? scorerError.message : undefined) ??
-      (agentsError instanceof Error ? agentsError.message : undefined) ??
-      (workflowsError instanceof Error ? workflowsError.message : undefined) ??
-      'An unexpected error occurred';
-    const hasError = isUnauthorized || isForbidden || hasOtherError;
-
+  if (hasNoScores && !hasFilterApplied) {
     return (
       <PageLayout
         variant="page"
         breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
         actionRow={
-          !hasError && scorerActionsMenu ? (
+          scorerActionsMenu ? (
             <ActionRow>
               <ActionRow.End>{scorerActionsMenu}</ActionRow.End>
             </ActionRow>
@@ -233,15 +203,7 @@ export default function Scorer() {
       >
         <h1 className="sr-only">{scorerId}</h1>
         <div className="flex h-full items-center justify-center">
-          {isUnauthorized ? (
-            <StudioSessionExpired />
-          ) : isForbidden ? (
-            <PermissionDenied resource="scorers" />
-          ) : hasOtherError ? (
-            <EmptyState tone="error" titleSlot="Failed to load scorer" descriptionSlot={errorMessage} />
-          ) : (
-            <NoScoresInfo onRunExperiment={() => setRunDialogOpen(true)} />
-          )}
+          <NoScoresInfo onRunExperiment={() => setRunDialogOpen(true)} />
         </div>
         {runDialog}
       </PageLayout>

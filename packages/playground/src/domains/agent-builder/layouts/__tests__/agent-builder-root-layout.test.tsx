@@ -168,6 +168,7 @@ describe('AgentBuilderRootLayout', () => {
 
     renderAgentBuilderRoute('/agent-builder/agents');
 
-    expect(await screen.findByText('Failed to load Agent Builder configuration.')).toBeTruthy();
+    expect(await screen.findByText('Couldn’t load Agent Builder')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 });

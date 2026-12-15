@@ -1,6 +1,7 @@
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 
@@ -11,7 +12,8 @@ import { SkillEditorSkeleton } from '../domains/boardConfig/components/skills/Sk
 import { SettingsHrefLink } from '../domains/settings/components/SettingsHrefLink';
 import { settingsSectionPath, skillPath } from '../domains/settings/settingsSections';
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
-import { LoadErrorState } from '../ui/LoadErrorState';
+import { LoadErrorState } from '@mastra/playground-ui/components/LoadErrorState';
+import { SessionExpiredState } from '../domains/auth/components/SessionExpiredState';
 
 /** A skill's page or the new skill form, under Settings › Skills. */
 export function FactorySkillPage() {
@@ -46,6 +48,9 @@ function SkillPageBody({ factoryId, skillName }: { factoryId: string; skillName?
         error={skills.error}
         onRetry={() => void skills.refetch()}
         retrying={skills.isFetching}
+        resource="this factory"
+        art="skills"
+        sessionExpired={<SessionExpiredState />}
       />
     );
   }
@@ -68,6 +73,8 @@ function SkillPageBody({ factoryId, skillName }: { factoryId: string; skillName?
     return (
       <EmptyState
         variant="fill"
+        layout="split"
+        iconSlot={<EmptyStateArt name="skills" />}
         titleSlot={<span role="alert">This factory has no {skillName} skill.</span>}
         actionSlot={<Button render={<Link to={skillsPath} state={state} />}>Back to skills</Button>}
       />

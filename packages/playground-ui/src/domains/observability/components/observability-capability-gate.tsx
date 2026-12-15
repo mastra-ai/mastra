@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
-import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
+import type { LoadErrorStateProps } from '@/ds/components/LoadErrorState';
 import { Spinner } from '@/ds/components/Spinner';
 import { Txt } from '@/ds/components/Txt';
 
@@ -53,30 +54,18 @@ export function ObservabilityCapabilityGateSkeleton({ heading }: ObservabilityCa
   );
 }
 
-export type ObservabilityCapabilityGateErrorProps = Pick<ObservabilityCapabilityGateProps, 'heading'> & {
-  /** Asks for the capabilities again. */
-  onRetry: () => void;
-};
+export type ObservabilityCapabilityGateErrorProps = Pick<ObservabilityCapabilityGateProps, 'heading'> &
+  Pick<LoadErrorStateProps, 'error' | 'onRetry' | 'retrying' | 'sessionExpired'>;
 
 /**
  * The page when the host could not load the store's capabilities. A failed request says nothing about
- * what the store supports, so this offers a retry instead of the gate's "not supported" state.
+ * what the store supports, so this says why it failed instead of the gate's "not supported" state.
  */
-export function ObservabilityCapabilityGateError({ heading, onRetry }: ObservabilityCapabilityGateErrorProps) {
+export function ObservabilityCapabilityGateError({ heading, ...props }: ObservabilityCapabilityGateErrorProps) {
   return (
     <>
       <h1 className="sr-only">{heading}</h1>
-      <EmptyState
-        variant="fill"
-        tone="error"
-        titleSlot="Could not load storage capabilities"
-        descriptionSlot="The server didn't say which features its observability storage supports."
-        actionSlot={
-          <Button type="button" variant="default" onClick={onRetry}>
-            Try again
-          </Button>
-        }
-      />
+      <LoadErrorState title="Could not load storage capabilities" art="traces" {...props} />
     </>
   );
 }

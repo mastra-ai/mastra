@@ -28,7 +28,6 @@ export {
   type TracesListViewTrace,
 } from './traces-list';
 export { TracesPageSkeleton, type TracesPageSkeletonProps } from './traces-page-skeleton';
-export { TracesErrorContent, type TracesErrorContentProps } from './traces-error-content';
 export { NoTracesInfo, type NoTracesInfoProps } from './no-traces-info';
 export {
   TracesSpansSwitch,

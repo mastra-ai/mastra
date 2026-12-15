@@ -82,7 +82,7 @@ function renderPage(path = '/metrics') {
 describe('Metrics storage support', () => {
   describe.each([
     [401, 'Session Expired'],
-    [403, 'Permission Denied'],
+    [403, /permission to access metrics/],
     [500, 'Failed to load storage capabilities'],
   ] as const)('when the capability lookup returns HTTP %i', (status, title) => {
     it('shows the error without declaring the storage unsupported', async () => {

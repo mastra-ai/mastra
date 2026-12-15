@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { ExperimentNotFound } from './experiment-not-found';
-import { LoadError } from '@/domains/datasets/components/load-error';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 import { is404NotFoundError } from '@/utils/errors';
 
 export interface ExperimentNotFoundProps {
@@ -27,8 +27,12 @@ export function ExperimentPageError({
     return <ExperimentNotFound experimentId={experimentId} experimentsHref={experimentsHref} />;
   }
   return (
-    <div className="flex h-full items-center justify-center">
-      <LoadError error={error} resource="datasets" title="Failed to load experiment" sessionExpired={sessionExpired} />
-    </div>
+    <LoadErrorState
+      title="Failed to load experiment"
+      error={error}
+      resource="datasets"
+      art="experiments"
+      sessionExpired={sessionExpired}
+    />
   );
 }

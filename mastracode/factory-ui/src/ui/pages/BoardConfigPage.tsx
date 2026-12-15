@@ -15,7 +15,8 @@ import { RouterBoardSettingsHost, useBoardSettingsLeaveGuard } from './board/Rou
 import type { BoardSettingsLeaveGuard } from './board/RouterBoardSettingsHost';
 import { useBoardConfigRoute } from '../domains/boardConfig/hooks/useBoardConfigRoute';
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
-import { LoadErrorState } from '../ui/LoadErrorState';
+import { LoadErrorState } from '@mastra/playground-ui/components/LoadErrorState';
+import { SessionExpiredState } from '../domains/auth/components/SessionExpiredState';
 
 /** Factory › board › Board settings: the board's canvas, with a phase, rule or test open in its side panel. */
 export function BoardConfigPage() {
@@ -80,6 +81,9 @@ function BoardConfigState({
           error={screen.error}
           onRetry={screen.actions.onReload}
           retrying={screen.retrying}
+          resource="this factory"
+          art="factory"
+          sessionExpired={<SessionExpiredState />}
         />
       </BoardCanvas.Error>
     );

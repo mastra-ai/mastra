@@ -9,12 +9,12 @@ import { formatHierarchicalSpans } from '../format-hierarchical-spans';
 import type { TraceStreamingTimings } from '../trace-span-timeline';
 import type { TraceSpanTreeProps } from '../trace-span-tree';
 import { TraceSpanTreeSkeleton } from '../trace-span-tree-skeleton';
-import { TracesErrorContent } from '../traces-error-content';
 import { useTracePanel } from './trace-panel-context';
 import type { TracePanelSpan, TraceSpanView } from './trace-panel-context';
 import { TracePanelSpanRows } from './trace-panel-span-rows';
 import { getStopReasonFacts, getStoppedOutcome } from '@/ds/components/DataList/TracesDataList/trace-outcome';
 import { DataPanel } from '@/ds/components/DataPanel';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 import { Notice } from '@/ds/components/Notice';
 import { SearchInput } from '@/ds/components/SearchInput';
 import { Tab, TabContent, TabList, Tabs } from '@/ds/components/Tabs';
@@ -233,10 +233,11 @@ export interface TracePanelSpansErrorProps {
 export function TracePanelSpansError({ error, sessionExpired }: TracePanelSpansErrorProps) {
   return (
     <div className="flex min-h-32 items-center justify-center p-4">
-      <TracesErrorContent
+      <LoadErrorState
+        variant="inline"
+        title="Failed to load trace"
         error={error}
-        resource="trace"
-        errorTitle="Failed to load trace"
+        resource="this trace"
         sessionExpired={sessionExpired}
       />
     </div>

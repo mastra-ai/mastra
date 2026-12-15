@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { TracesErrorContent } from '../traces-error-content';
 import { traceListColumns } from '../traces-list/trace-list-column-sets';
 import { TracesListLoadMore } from '../traces-list/traces-list-load-more';
 import type { TracesListLoadMoreProps } from '../traces-list/traces-list-load-more';
@@ -13,7 +12,7 @@ import {
   ObservabilityHistogramError,
   ObservabilityHistogramSkeleton,
 } from '@/domains/observability/components/observability-histogram';
-import { Button } from '@/ds/components/Button';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 
 /*
  * What the host renders in a part's place while it loads that part's records, or when they failed. The
@@ -49,25 +48,24 @@ export function TracesExplorerListSkeleton() {
 export interface TracesExplorerListErrorProps {
   /** The error the host's list request failed with. */
   error: unknown;
-  /** Asks for the list again (e.g. the list query's `refetch`); offers a "Try again" button when given. */
+  /** Asks for the list again (e.g. the list query's `refetch`); offers Retry when retrying can help. */
   onRetry?: () => void;
+  /** The retry is in flight. */
+  retrying?: boolean;
   /** Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`. */
   sessionExpired?: ReactNode;
 }
 
 /** The list failed to load: pass it as `TracesExplorer.Body`'s `fallback`. Session and access errors read as such. */
-export function TracesExplorerListError({ error, onRetry, sessionExpired }: TracesExplorerListErrorProps) {
-  const retry = onRetry && (
-    <Button type="button" variant="default" onClick={onRetry}>
-      Try again
-    </Button>
-  );
+export function TracesExplorerListError({ error, onRetry, retrying, sessionExpired }: TracesExplorerListErrorProps) {
   return (
-    <TracesErrorContent
+    <LoadErrorState
+      title="Failed to load traces"
       error={error}
       resource="traces"
-      errorTitle="Failed to load traces"
-      actionSlot={retry}
+      art="traces"
+      onRetry={onRetry}
+      retrying={retrying}
       sessionExpired={sessionExpired}
     />
   );

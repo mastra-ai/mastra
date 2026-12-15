@@ -1,16 +1,15 @@
 import type { ListStoredAgentsParams, StoredSkillResponse } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { IconStar } from '@mastra/playground-ui/icons/central/IconStar';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
 import { cn } from '@mastra/playground-ui/utils/cn';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useStoredAgents, useStoredSkills } from '@mastra/react/hooks/agents';
 import { useCurrentUser } from '@mastra/react/hooks/auth';
 import { useMemo, useState } from 'react';
@@ -24,7 +23,7 @@ import {
   SkillBuilderListSkeleton,
 } from '@/domains/agent-builder/components/skill-list/skill-builder-list';
 import { useBuilderAgentFeatures } from '@/domains/agent-builder/hooks/use-builder-agent-features';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 
 type Tab = 'agents' | 'skills';
 
@@ -49,40 +48,38 @@ export default function AgentBuilderFavoritePage() {
     [],
   );
 
-  const { data: agentsData, isLoading: agentsLoading, error: agentsError } = useStoredAgents(agentListParams);
-  const {
-    data: skillsData,
-    isLoading: skillsLoading,
-    error: skillsError,
-  } = useStoredSkills({ queryOptions: { enabled: tab === 'skills' && features.skills } });
+  const agentsQuery = useStoredAgents(agentListParams);
+  const { data: agentsData, isLoading: agentsLoading, error: agentsError } = agentsQuery;
+  const skillsQuery = useStoredSkills({ queryOptions: { enabled: tab === 'skills' && features.skills } });
+  const { data: skillsData, isLoading: skillsLoading, error: skillsError } = skillsQuery;
 
   const agents = agentsData?.agents ?? [];
   const skills = skillsData?.skills ?? [];
 
-  const renderError = (error: Error, resource: string) => {
-    if (is401UnauthorizedError(error)) {
-      return <StudioSessionExpired />;
-    }
-    if (is403ForbiddenError(error)) {
-      return <PermissionDenied resource={resource} />;
-    }
-    return (
-      <EmptyState tone="error" titleSlot={`Failed to load favorite ${resource}`} descriptionSlot={error.message} />
-    );
-  };
+  const renderError = (query: typeof agentsQuery | typeof skillsQuery, resource: Tab) => (
+    <StudioLoadErrorState
+      title={`Failed to load favorite ${resource}`}
+      error={query.error}
+      resource={resource}
+      art={resource}
+      onRetry={() => void query.refetch()}
+      retrying={query.isRefetching}
+    />
+  );
 
   const body = (() => {
     if (tab === 'agents') {
       if (agentsLoading) return <AgentBuilderListSkeleton rowTestId="favorite-skeleton-row" />;
-      if (agentsError) return renderError(agentsError, 'agents');
+      if (agentsError) return renderError(agentsQuery, 'agents');
       if (agents.length === 0) {
         return (
-          <div className="flex items-center-safe justify-center-safe">
-            <EmptyState
-              titleSlot="No favorite agents yet"
-              descriptionSlot="Star agents to keep them here for quick access."
-            />
-          </div>
+          <EmptyState
+            variant="fill"
+            layout="split"
+            iconSlot={<EmptyStateArt name="agents" />}
+            titleSlot="No favorite agents yet"
+            descriptionSlot="Star agents to keep them here for quick access."
+          />
         );
       }
       return <AgentBuilderList agents={agents} search={search} rowTestId="favorite-agent-row" />;
@@ -90,15 +87,16 @@ export default function AgentBuilderFavoritePage() {
 
     // Skills tab
     if (skillsLoading) return <SkillBuilderListSkeleton />;
-    if (skillsError) return renderError(skillsError, 'skills');
+    if (skillsError) return renderError(skillsQuery, 'skills');
     if (skills.length === 0) {
       return (
-        <div className="flex items-center-safe justify-center-safe">
-          <EmptyState
-            titleSlot="No favorite skills yet"
-            descriptionSlot="Star skills to keep them here for quick access."
-          />
-        </div>
+        <EmptyState
+          variant="fill"
+          layout="split"
+          iconSlot={<EmptyStateArt name="skills" />}
+          titleSlot="No favorite skills yet"
+          descriptionSlot="Star skills to keep them here for quick access."
+        />
       );
     }
     return <SkillBuilderList skills={skills} search={search} onSkillClick={handleSkillClick} />;

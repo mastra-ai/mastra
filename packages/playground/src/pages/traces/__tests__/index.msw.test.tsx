@@ -529,7 +529,7 @@ describe('Traces page list source', () => {
       const { queryClient } = renderPage();
       expect(await screen.findByText('Failed to load traces')).toBeTruthy();
       failing = false;
-      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
       await waitFor(() => expect(screen.queryByText('Failed to load traces')).toBeNull());
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));

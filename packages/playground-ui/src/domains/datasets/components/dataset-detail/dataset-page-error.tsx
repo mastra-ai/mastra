@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
-import { LoadError } from '../load-error';
 import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
+import { EmptyStateArt } from '@/ds/components/EmptyStateArt';
+import { LoadErrorState } from '@/ds/components/LoadErrorState';
 import { IconArrowLeft } from '@/ds/icons/central/IconArrowLeft';
 import { useLinkComponent } from '@/lib/framework';
 import { is404NotFoundError } from '@/utils/errors';
@@ -20,21 +21,30 @@ export interface DatasetPageErrorProps {
 export function DatasetPageError({ error, datasetId, datasetsHref, sessionExpired }: DatasetPageErrorProps) {
   const { Link } = useLinkComponent();
 
+  if (is404NotFoundError(error)) {
+    return (
+      <EmptyState
+        variant="fill"
+        layout="split"
+        iconSlot={<EmptyStateArt name="datasets" />}
+        titleSlot="Dataset not found"
+        descriptionSlot={`No dataset with id "${datasetId}".`}
+        actionSlot={
+          <Button render={<Link href={datasetsHref} />} icon={<IconArrowLeft />}>
+            Back to datasets
+          </Button>
+        }
+      />
+    );
+  }
+
   return (
-    <div className="flex h-full items-center justify-center">
-      {is404NotFoundError(error) ? (
-        <EmptyState
-          titleSlot="Dataset not found"
-          descriptionSlot={`No dataset with id "${datasetId}".`}
-          actionSlot={
-            <Button render={<Link href={datasetsHref} />} icon={<IconArrowLeft />}>
-              Back to datasets
-            </Button>
-          }
-        />
-      ) : (
-        <LoadError error={error} resource="datasets" title="Failed to load dataset" sessionExpired={sessionExpired} />
-      )}
-    </div>
+    <LoadErrorState
+      title="Failed to load dataset"
+      error={error}
+      resource="datasets"
+      art="datasets"
+      sessionExpired={sessionExpired}
+    />
   );
 }

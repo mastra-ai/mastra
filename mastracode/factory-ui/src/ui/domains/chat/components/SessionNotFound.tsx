@@ -1,6 +1,6 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { IconChatBubble7Off } from '@mastra/playground-ui/icons/central/IconChatBubble7Off';
+import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 
 import { ChatPageLayout } from './ChatPageLayout';
@@ -12,7 +12,8 @@ export function SessionNotFound({ factoryId }: { factoryId: string | undefined }
       <div className="grid min-h-0 place-items-center">
         <EmptyState
           as="h1"
-          iconSlot={<IconChatBubble7Off />}
+          layout="split"
+          iconSlot={<EmptyStateArt name="not-a-member" />}
           titleSlot="Session not found"
           descriptionSlot="This session does not exist, or it is private to another user."
           actionSlot={

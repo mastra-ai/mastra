@@ -1,13 +1,11 @@
 import { v4 as uuid } from '@lukeed/uuid';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { AgentChatLoadingSkeleton } from '@mastra/playground-ui/domains/agents/chat/agent-loading-skeletons';
 import { ThreadInputProvider } from '@mastra/playground-ui/domains/agents/chat/drafts/ThreadInputContext';
 import { ActivatedSkillsProvider } from '@mastra/playground-ui/domains/agents/context/activated-skills-context';
 import { BrowserToolCallsProvider } from '@mastra/playground-ui/domains/agents/context/browser-tool-calls-context';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
-import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
+import { is404NotFoundError } from '@mastra/playground-ui/utils/errors';
 import { useAgent } from '@mastra/react/hooks/agents';
 import { useMemory, useThreads } from '@mastra/react/hooks/memory';
 import { useEffect, useMemo } from 'react';
@@ -20,7 +18,7 @@ import { ObservationalMemoryProvider } from '@/domains/agents/context/agent-obse
 import { WorkingMemoryProvider } from '@/domains/agents/context/agent-working-memory-context';
 import { BrowserSessionProvider } from '@/domains/agents/context/browser-session-provider';
 import { buildAgentDefaultSettings } from '@/domains/agents/utils/agent-default-settings';
-import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
+import { StudioLoadErrorState } from '@/domains/auth/components/studio-load-error-state';
 import { AgentRunActions } from '@/domains/run-options/components/agent-run-actions';
 
 function AgentSession() {
@@ -30,6 +28,8 @@ function AgentSession() {
     data: agent,
     isLoading: isAgentLoading,
     error,
+    refetch,
+    isRefetching,
   } = useAgent({
     agentId: agentId!,
     requestContext: useEntityRequestContext('agent', agentId!)[0],
@@ -67,12 +67,17 @@ function AgentSession() {
 
   const defaultSettings = useMemo(() => buildAgentDefaultSettings(agent), [agent]);
 
-  if (error && is401UnauthorizedError(error)) {
-    return <StudioSessionExpired variant="fill" />;
-  }
-
-  if (error && is403ForbiddenError(error)) {
-    return <PermissionDenied variant="fill" resource="agents" />;
+  if (error && !is404NotFoundError(error)) {
+    return (
+      <StudioLoadErrorState
+        title="Failed to load agent"
+        error={error}
+        resource="this agent"
+        art="agents"
+        onRetry={() => void refetch()}
+        retrying={isRefetching}
+      />
+    );
   }
 
   if (isAgentLoading) {
@@ -80,15 +85,7 @@ function AgentSession() {
   }
 
   // A 404 is authoritative even if a previous fetch left stale data in the cache.
-  if (error && is404NotFoundError(error)) {
-    return <AgentUnavailable />;
-  }
-
-  if (error) {
-    return <EmptyState tone="error" titleSlot="Failed to load agent" descriptionSlot={error.message} />;
-  }
-
-  if (!agent) {
+  if (error || !agent) {
     return <AgentUnavailable />;
   }
 

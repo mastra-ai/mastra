@@ -1767,7 +1767,7 @@ describe('TracesExplorer', () => {
       expect(onTraceQuery.mock.calls[0]?.[0]).toMatchObject({ rootSource: 'aggregated' });
       expect(onLightListRequest).not.toHaveBeenCalled();
       expect(screen.queryByText('What is the weather in Paris?')).toBeNull();
-      expect(screen.getByText(/Aggregated roots unavailable/)).toBeTruthy();
+      expect(screen.getByText('Failed to load traces')).toBeTruthy();
     });
   });
 
