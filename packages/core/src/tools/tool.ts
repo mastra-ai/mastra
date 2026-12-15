@@ -666,7 +666,13 @@ export class Tool<
         try {
           output = await originalExecute(data as any, organizedContext);
         } finally {
-          if (scope) await scope.close();
+          if (scope) {
+            try {
+              await scope.close();
+            } catch {
+              runtime?.getLogger?.()?.warn('Vault tool session cleanup failed');
+            }
+          }
         }
 
         if (suspendData) {

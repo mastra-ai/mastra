@@ -104,6 +104,7 @@ export function toolVaultScope(vault: Vault, context?: RequestContext, agentId?:
         pending = vault.startSession({
           sessionId,
           orgId,
+          metadata: vault.toolScope && { ...vault.toolScope },
           user: userId ? { kind: 'user', id: userId } : undefined,
           agent: agentId ? { kind: 'agent', id: agentId } : undefined,
         });

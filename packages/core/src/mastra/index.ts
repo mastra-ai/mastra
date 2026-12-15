@@ -2170,7 +2170,9 @@ export class Mastra<
 
     this.#storage = storage;
     if (config?.storage) {
-      this.#vault?.__registerDefaultStore(() => new StorageVaultStore({ storage: () => storage.getStore('vault') }));
+      this.#vault?.__registerDefaultStore(
+        () => new StorageVaultStore({ storage: async () => this.#storage?.getStore('vault') }),
+      );
     }
 
     // Give storage adapters a back-pointer to this Mastra instance so they

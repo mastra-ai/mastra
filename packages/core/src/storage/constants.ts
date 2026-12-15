@@ -919,6 +919,7 @@ export const VAULT_SESSIONS_SCHEMA: Record<string, StorageColumn> = {
   user: { type: 'jsonb', nullable: true },
   agent: { type: 'jsonb', nullable: true },
   active: { type: 'boolean', nullable: false },
+  inactiveReason: { type: 'text', nullable: true },
   metadata: { type: 'jsonb', nullable: true },
   updatedAt: { type: 'timestamp', nullable: false },
 };

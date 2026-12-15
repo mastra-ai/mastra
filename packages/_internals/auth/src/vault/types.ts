@@ -1,7 +1,7 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
-/** Who a grant belongs to. Lookup order for a session is agent, then user, then org. */
+/** Bindings use only their own grants. Other sessions check agent, then user, then org. */
 export type VaultSubject = { kind: 'user' | 'agent' | 'org' | 'sandbox' | 'server'; id: string };
 
 /** The live context a run or sandbox acts for. Read from the store on every request, never from the token. */

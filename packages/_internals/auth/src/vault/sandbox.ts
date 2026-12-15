@@ -17,6 +17,8 @@ export interface VaultSandboxOptions {
     | { type: 'egressProxy'; address: string }
     | {
         type: 'daytona';
+        /** Idempotently remove a secret created by another host. Required for recovery. */
+        removeSecret?: (input: { sessionId: string; name: string }) => Promise<void>;
         createSecret: (input: {
           token: string;
           host: string;
@@ -145,15 +147,44 @@ export async function bind(
     subject,
     passThroughHosts: allow.slice(1).sort(),
   });
-  function encode(sessionId: string | null, reason?: string) {
-    return JSON.stringify({ identity, sessionId, reason });
+  interface BindingRecord {
+    identity: string;
+    sessionId: string | null;
+    secretName?: string;
+    reason?: string;
+    pending?: { sessionId: string; secretName?: string; reason?: string }[];
+  }
+  if (bindingId && delivery.type === 'daytona' && !delivery.removeSecret)
+    throw new Error('Daytona recovery requires removeSecret');
+  const removals = new Map<string, () => Promise<void>>();
+  function encode(sessionId: string | null, previous?: BindingRecord | null, reason?: string, secretName?: string) {
+    const pending = [...(previous?.pending ?? [])];
+    if (previous?.sessionId) pending.push({ sessionId: previous.sessionId, secretName: previous.secretName, reason });
+    return JSON.stringify({ identity, sessionId, reason, secretName, pending });
+  }
+  async function drain() {
+    while (true) {
+      const { raw, record } = await load();
+      const item = record.pending?.[0];
+      if (!item) return;
+      await vault.endSession({ sessionId: item.sessionId, reason: item.reason });
+      if (item.secretName && delivery.type === 'daytona') {
+        const remove = removals.get(item.sessionId);
+        if (remove) await remove();
+        else if (delivery.removeSecret)
+          await delivery.removeSecret({ sessionId: item.sessionId, name: item.secretName });
+        else throw new Error('Daytona cleanup requires removeSecret');
+      }
+      record.pending?.shift();
+      if (await write({ id, expected: raw, value: JSON.stringify(record) })) removals.delete(item.sessionId);
+    }
   }
   async function load() {
     const raw = await read({ id });
     if (!raw) throw new Error('Vault binding unavailable');
-    const record: { identity: string; sessionId: string | null } = JSON.parse(raw);
+    const record: BindingRecord = JSON.parse(raw);
     if (record.identity !== identity) throw new Error('Vault binding unavailable');
-    return { raw, sessionId: record.sessionId };
+    return { raw, record, sessionId: record.sessionId };
   }
   async function active() {
     const record = await load();
@@ -187,6 +218,7 @@ export async function bind(
   async function rotate() {
     const previous = bindingId || config ? await active() : null;
     const prior = current;
+    let nextEgress: typeof egress;
     const sessionId = crypto.randomUUID();
     const expires = Date.now() + 300_000;
     let committed = false;
@@ -212,7 +244,7 @@ export async function bind(
         next.egressProxy = { address: delivery.address, username: id, password: token, tls: true };
       } else if (delivery.type === 'e2b') {
         const headers = { [header]: token };
-        egress = { allow: [...allow], injectHeaders: { [host]: headers } };
+        nextEgress = { allow: [...allow], injectHeaders: { [host]: headers } };
         next.network = {
           denyOut: ['0.0.0.0/0'],
           allowOut: [...allow],
@@ -225,18 +257,28 @@ export async function bind(
         next.domainAllowList = allow.join(',');
       } else if (!subject) next.env.MASTRA_VAULT_TOKEN = token;
       if (closed) throw new Error('Vault binding revoked');
-      if (!(await write({ id, expected: previous?.raw ?? null, value: encode(sessionId) })))
+      if (
+        !(await write({
+          id,
+          expected: previous?.raw ?? null,
+          value: encode(sessionId, previous?.record, undefined, next.secrets?.MASTRA_VAULT_TOKEN),
+        }))
+      )
         throw new Error('Vault binding changed');
       committed = true;
       refreshAtMs = subject ? Infinity : expires - 60_000;
       config = next;
-      if (previous?.sessionId) await vault.endSession({ sessionId: previous.sessionId });
-      await prior?.remove?.();
+      egress = nextEgress;
+      if (current.remove) removals.set(sessionId, current.remove);
+      await drain();
       return next;
     } catch (error) {
       if (committed) throw error;
-      await retire();
-      current = prior;
+      try {
+        await retire();
+      } finally {
+        current = prior;
+      }
       throw error;
     }
   }
@@ -246,12 +288,11 @@ export async function bind(
       while (true) {
         const record = await load();
         if (!record.sessionId) break;
-        if (await write({ id, expected: record.raw, value: encode(null, reason) })) {
-          await vault.endSession({ sessionId: record.sessionId, reason });
+        if (await write({ id, expected: record.raw, value: encode(null, record.record, reason) })) {
           break;
         }
       }
-      await current?.remove?.();
+      await drain();
       for (const grant of await vault.store.listGrants(scope)) await vault.revokeGrant({ ...scope, grantId: grant.id });
     });
     queue = result.catch(() => undefined);
@@ -259,8 +300,10 @@ export async function bind(
   }
   const revoke = () => close();
   const renew = () => run(rotate);
-  if (bindingId) await active();
-  else await rotate();
+  if (bindingId) {
+    await drain();
+    await active();
+  } else await rotate();
   return {
     id: owner.id,
     get config() {
@@ -274,19 +317,28 @@ export async function bind(
       return egress;
     },
     grants: {
-      add: input => run(() => vault.addGrant({ ...input, ...scope })),
+      add: input =>
+        run(async () => {
+          const grant = await vault.addGrant({ ...input, ...scope });
+          try {
+            await active();
+            return grant;
+          } catch (error) {
+            await vault.revokeGrant({ ...scope, grantId: grant.id });
+            throw error;
+          }
+        }),
       list: () => run(() => vault.store.listGrants(scope)),
       revoke: ({ grantId }) => run(() => vault.revokeGrant({ ...scope, grantId })),
       refresh: ({ grantId }) =>
         run(async () => {
           const grant = (await vault.store.listGrants(scope)).find(g => g.id === grantId);
           if (!grant || grant.credential.type !== 'source') throw new Error('Expected an active binding source grant');
-          const session = await vault.store.getSession({ sessionId: (await active()).sessionId! });
-          if (!session?.active || !vault.store.saveSession) throw new Error('Inactive Vault binding');
-          await vault.store.saveSession({
-            ...session,
-            metadata: { ...session.metadata, [`refresh:${grantId}`]: crypto.randomUUID() },
-          });
+          const { raw } = await active();
+          const record = JSON.parse(raw);
+          record.revisions = { ...record.revisions, [grantId]: crypto.randomUUID() };
+          if (!(await write({ id, expected: raw, value: JSON.stringify(record) })))
+            throw new Error('Vault binding changed');
         }),
     },
     taint: ({ reason }) => close(`tainted: ${reason}`),

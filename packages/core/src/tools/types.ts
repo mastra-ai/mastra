@@ -676,7 +676,8 @@ export interface ToolExecutionContext<
   /**
    * Credential vault client (Enterprise), present when `Mastra` has a `vault`.
    * `vault.fetch()` attaches the granted credential for the run's session
-   * (`requestContext` key `mastra__vaultToken`) without exposing the secret.
+   * without exposing the secret. Supply `mastra__vaultToken` in request context
+   * or let the tool open a temporary session for the trusted organization and user or agent.
    */
   vault?: VaultClient;
 

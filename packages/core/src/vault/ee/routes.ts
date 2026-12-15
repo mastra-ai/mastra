@@ -71,7 +71,7 @@ export function vaultProxyRoutes(options: VaultProxyRouteOptions = {}): ApiRoute
         } catch {
           return new Response('Invalid host', { status: 400 });
         }
-        if (target.protocol !== 'https:' || target.port !== '' || target.hostname !== host) {
+        if (target.protocol !== 'https:' || target.port !== '' || target.hostname !== host?.toLowerCase()) {
           return new Response('Invalid host', { status: 400 });
         }
 

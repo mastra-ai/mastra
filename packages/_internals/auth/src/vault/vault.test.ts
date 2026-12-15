@@ -87,6 +87,18 @@ describe('Vault', () => {
     expect(apex).toMatchObject({ ok: false, rejection: 'no_credential' });
   });
 
+  it('keeps retired session tokens invalid and snapshots the principal', async () => {
+    const vault = new Vault({ signer });
+    const user = { kind: 'user' as const, id: 'alice' };
+    const input = { user, orgId: 'org', sessionId: 'fixed' };
+    await vault.startSession(input);
+    user.id = 'bob';
+    const stored = await vault.store.getSession(input);
+    expect(stored?.user?.id).toBe('alice');
+    await vault.endSession(input);
+    await expect(vault.startSession(input)).rejects.toThrow('unavailable');
+  });
+
   it('rejects bad tokens, ended sessions, http and revoked grants', async () => {
     const { vault, upstream } = setup();
     const grant = await vault.addGrant({
@@ -102,7 +114,12 @@ describe('Vault', () => {
       rejection: 'missing_token',
       status: 401,
     });
-    expect(await vault.check({ token: token.slice(0, -2) + 'AA', request: { method: 'GET', url } })).toMatchObject({
+    expect(
+      await vault.check({
+        token: token.slice(0, -2) + (token.endsWith('AA') ? 'BA' : 'AA'),
+        request: { method: 'GET', url },
+      }),
+    ).toMatchObject({
       ok: false,
       status: 401,
     });
@@ -155,23 +172,26 @@ describe('Vault', () => {
     const token = await vault.startSession(session);
 
     await vault.fetch({ token, request: new Request('https://api.x.com/a') });
-    await vault.fetch({ token, request: new Request('https://api.x.com/b') });
+    await vault.fetch({ token, request: new Request('https://api.x.com/a') });
     expect(calls).toBe(1);
+    await vault.fetch({ token, request: new Request('https://api.x.com/b') });
+    expect(calls).toBe(2);
 
     setStatus(401);
     const res = await vault.fetch({
       token,
-      request: new Request('https://api.x.com/c', { method: 'POST', body: 'hi' }),
+      request: new Request('https://api.x.com/b', { method: 'POST', body: 'hi' }),
     });
     expect(res.status).toBe(401);
-    expect(calls).toBe(2);
+    expect(calls).toBe(4);
     expect(upstream.map(r => r.headers.get('authorization'))).toEqual([
       'Bearer t1',
       'Bearer t1',
-      'Bearer t1',
-      'Bearer t2r',
+      'Bearer t2',
+      'Bearer t3',
+      'Bearer t4r',
     ]);
-    expect(await upstream[3]!.text()).toBe('hi');
+    expect(await upstream[4]!.text()).toBe('hi');
   });
 
   it('returns 502 when a source throws', async () => {
@@ -298,7 +318,7 @@ describe('Vault', () => {
   });
 
   it('uses a custom limit for a declared body above the default cap', async () => {
-    const { vault, upstream } = setup([], { maxBodyBytes: 8 });
+    const { vault, upstream } = setup([], { maxBodyBytes: 2_097_152 });
     await vault.addGrant({
       orgId: 'org1',
       owner: session.user,
@@ -311,7 +331,7 @@ describe('Vault', () => {
       token,
       request: new Request('https://api.x.com/user', {
         method: 'POST',
-        headers: { 'content-length': '9' },
+        headers: { 'content-length': '2097153' },
         body: new ReadableStream({
           pull(controller) {
             controller.close();
@@ -322,7 +342,11 @@ describe('Vault', () => {
     });
     const under = await vault.fetch({
       token,
-      request: new Request('https://api.x.com/user', { method: 'POST', body: 'hello' }),
+      request: new Request('https://api.x.com/user', {
+        method: 'POST',
+        headers: { 'content-length': '1048577' },
+        body: new Uint8Array(1_048_577),
+      }),
     });
 
     expect(over.status).toBe(413);
@@ -358,22 +382,7 @@ describe('Vault', () => {
   });
 
   it('returns 413 when a streamed body exceeds its declared length and the cap', async () => {
-    let reads = 0;
-    const vault = new Vault({
-      signer,
-      maxBodyBytes: 4,
-      fetch: async (_url, init) => {
-        if (init?.body instanceof ReadableStream) {
-          const reader = init.body.getReader();
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            reads += value?.byteLength ?? 0;
-          }
-        }
-        return new Response('ok');
-      },
-    });
+    const { vault, upstream } = setup([], { maxBodyBytes: 4 });
     await vault.addGrant({
       orgId: 'org1',
       owner: session.user,
@@ -397,7 +406,7 @@ describe('Vault', () => {
     const res = await vault.fetch({ token, request });
 
     expect(res.status).toBe(413);
-    expect(reads).toBeLessThanOrEqual(4);
+    expect(upstream).toHaveLength(0);
   });
 
   it('attaches a credential on the default port and denies another port before grant lookup', async () => {
@@ -492,4 +501,103 @@ it('delivers a revocable proxy session outside the sandbox environment', async (
   expect(await check()).toMatchObject({ status: 403 });
   await binding.renew();
   expect(await check()).toMatchObject({ status: 401 });
+});
+
+it('preserves committed egress when another replica wins rotation', async () => {
+  const store = new InMemoryVaultStore();
+  const vault = new Vault({ store, signer, onAudit: () => {} });
+  const write = store.compareAndSetBinding.bind(store);
+  store.compareAndSetBinding = async input => input.expected === null && write(input);
+  const binding = await vault.bindSandbox({
+    sandboxId: 'box',
+    orgId: 'org',
+    userId: 'user',
+    proxyUrl: 'https://vault.test',
+    delivery: { type: 'e2b' },
+  });
+  const previous = binding.egress;
+  await expect(binding.renew()).rejects.toThrow('binding changed');
+  expect(binding.egress).toBe(previous);
+});
+
+it('compensates a late grant insert after a second host closes the binding', async () => {
+  const store = new InMemoryVaultStore();
+  const vault = new Vault({ store, signer, onAudit: () => {} });
+  const options = {
+    target: { type: 'sandbox', id: 'box' },
+    orgId: 'org',
+    userId: 'user',
+    proxyUrl: 'https://vault.test',
+    delivery: { type: 'local' },
+  } as const;
+  const binding = await vault.bind(options);
+  const replica = await vault.getBinding({ ...options, bindingId: binding.id });
+  const add = store.addGrant.bind(store);
+  store.addGrant = async input => {
+    await replica.revoke();
+    return add(input);
+  };
+  await expect(
+    binding.grants.add({ label: 'test', hosts: ['api.test'], credential: { type: 'static', secret: 'secret' } }),
+  ).rejects.toThrow('binding revoked');
+  expect(await store.listGrants({ orgId: 'org', owner: { kind: 'sandbox', id: binding.id } })).toEqual([]);
+});
+
+it('retries failed retirement and removes a recovered Daytona secret', async () => {
+  const store = new InMemoryVaultStore();
+  const vault = new Vault({ store, signer, onAudit: () => {} });
+  const removed: string[] = [];
+  const options = {
+    target: { type: 'sandbox', id: 'box' },
+    orgId: 'org',
+    userId: 'user',
+    proxyUrl: 'https://vault.test',
+    delivery: {
+      type: 'daytona',
+      createSecret: async () => ({ name: 'secret-name', remove: async () => {} }),
+      removeSecret: async ({ name }: { name: string }) => {
+        removed.push(name);
+      },
+    },
+  } as const;
+  const binding = await vault.bind(options);
+  const recovered = await vault.getBinding({ ...options, bindingId: binding.id });
+  const save = store.saveSession.bind(store);
+  store.saveSession = async () => {
+    throw new Error('offline');
+  };
+  await expect(recovered.revoke()).rejects.toThrow('offline');
+  store.saveSession = save;
+  await recovered.revoke();
+  expect(removed).toEqual(['secret-name']);
+});
+
+it('does not dispatch when the binding is revoked during audit', async () => {
+  let close: () => Promise<void>;
+  let sent = false;
+  const vault = new Vault({
+    signer,
+    onAudit: async r => {
+      if (r.phase === 'forward') await close();
+    },
+    fetch: async () => {
+      sent = true;
+      return new Response();
+    },
+  });
+  const binding = await vault.bindSandbox({
+    sandboxId: 'box',
+    orgId: 'org',
+    userId: 'user',
+    proxyUrl: 'https://vault.test',
+    delivery: { type: 'local' },
+  });
+  close = binding.revoke;
+  await binding.grants.add({ label: 'test', hosts: ['api.test'], credential: { type: 'static', secret: 'secret' } });
+  const result = await vault.fetch({
+    token: binding.config.env.MASTRA_VAULT_TOKEN,
+    request: new Request('https://api.test'),
+  });
+  expect(result.status).toBe(401);
+  expect(sent).toBe(false);
 });

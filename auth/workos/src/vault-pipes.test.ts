@@ -54,7 +54,7 @@ describe('WorkOSPipesSource', () => {
 
   it('attaches the Pipes access token upstream and caches it until near expiry', async () => {
     const r1 = await vault.fetch({ token, request: new Request('https://api.github.com/user') });
-    await vault.fetch({ token, request: new Request('https://api.github.com/repos') });
+    await vault.fetch({ token, request: new Request('https://api.github.com/user') });
     expect(r1.status).toBe(200);
     expect(tokenCalls).toEqual([{ provider: 'github', body: expect.objectContaining({ user_id: 'user_1' }) }]);
     expect(upstream.map(r => r.headers.get('authorization'))).toEqual(['Bearer gho_1', 'Bearer gho_1']);

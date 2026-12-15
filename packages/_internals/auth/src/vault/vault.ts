@@ -26,6 +26,24 @@ import type {
 export const VAULT_TOKEN_HEADER = 'x-mastra-vault-token';
 
 const STRIPPED_REQUEST_HEADERS = ['authorization', 'cookie', 'proxy-authorization', VAULT_TOKEN_HEADER];
+function stripTransportHeaders(headers: Headers) {
+  for (const name of (headers.get('connection') ?? '').split(',')) {
+    const key = name.trim();
+    if (/^[a-z0-9!#$%&'*+.^_`|~-]+$/i.test(key)) headers.delete(key);
+  }
+  for (const name of [
+    'connection',
+    'keep-alive',
+    'proxy-connection',
+    'proxy-authenticate',
+    'te',
+    'trailer',
+    'transfer-encoding',
+    'upgrade',
+    ...STRIPPED_REQUEST_HEADERS,
+  ])
+    headers.delete(name);
+}
 /** Re-resolve cached credentials this long before they expire. */
 const REFRESH_MARGIN_MS = 60_000;
 /** Largest request body the proxy will buffer or forward. Larger bodies return HTTP 413. */
@@ -43,34 +61,6 @@ function isBodyTooLarge(error: unknown): boolean {
   return error instanceof Error && (error.message === 'body_too_large' || isBodyTooLarge(error.cause));
 }
 
-function capStream(stream: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
-  const reader = stream.getReader();
-  let total = 0;
-  return new ReadableStream({
-    async pull(controller) {
-      try {
-        const { done, value } = await reader.read();
-        if (done) {
-          controller.close();
-          return;
-        }
-        total += value.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel();
-          controller.error(new Error('body_too_large'));
-          return;
-        }
-        controller.enqueue(value);
-      } catch (error) {
-        controller.error(error);
-      }
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
-  });
-}
-
 /** Read at most `maxBytes`. Throws before allocating when `Content-Length` already exceeds the cap. */
 async function readCappedBody(request: Request, maxBytes: number): Promise<ArrayBuffer> {
   if (contentLengthExceeds(request.headers.get('content-length'), maxBytes)) {
@@ -85,7 +75,10 @@ async function readCappedBody(request: Request, maxBytes: number): Promise<Array
       if (done) break;
       if (!value?.byteLength) continue;
       total += value.byteLength;
-      if (total > maxBytes) throw new Error('body_too_large');
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => {});
+        throw new Error('body_too_large');
+      }
       chunks.push(value);
     }
   } finally {
@@ -101,6 +94,8 @@ async function readCappedBody(request: Request, maxBytes: number): Promise<Array
 }
 
 export interface VaultOptions {
+  /** Trusted deployment scope for automatic tool sessions. */
+  toolScope?: { projectId: string; environmentId: string };
   serverIdentity?: { identity: Pick<AgentIdentity, 'verifyToken'>; audience: string; requiredScopes?: string[] };
   /** Defaults to configured Mastra storage, or memory when standalone. */
   store?: VaultStore;
@@ -149,12 +144,16 @@ export class Vault extends MastraBase {
   #signer: GrantSigner;
   #sources: Map<string, CredentialSource>;
   #opts: VaultOptions;
+  readonly toolScope?: Readonly<VaultOptions['toolScope']>;
   #fetch: typeof fetch;
   #cache = new Map<string, ResolvedCredential>();
 
   constructor(opts: VaultOptions = {}) {
     super({ component: RegisteredLogger.AUTH, name: 'Vault' });
-    this.#opts = opts;
+    if (opts.toolScope) this.toolScope = Object.freeze({ ...opts.toolScope });
+    if (opts.maxBodyBytes !== undefined && (!Number.isSafeInteger(opts.maxBodyBytes) || opts.maxBodyBytes < 0))
+      throw new Error('maxBodyBytes must be a nonnegative safe integer');
+    this.#opts = { ...opts };
     this.#store = opts.store;
     this.#signer = opts.signer ?? defaultSigner(msg => this.logger.warn(msg));
     this.#sources = new Map((opts.sources ?? []).map(s => [s.id, s]));
@@ -172,8 +171,11 @@ export class Vault extends MastraBase {
   async startSession(session: Omit<VaultSession, 'active' | 'sessionId'> & { sessionId?: string }): Promise<string> {
     if (!this.store.saveSession) throw new Error('This vault store does not manage sessions; use mintToken');
     const sessionId = session.sessionId ?? crypto.randomUUID();
+    if (session.sessionId !== undefined && (!sessionId || (await this.store.getSession({ sessionId }))))
+      throw new Error('Vault session ID unavailable');
+    const token = await this.mintToken({ sessionId });
     await this.store.saveSession({ ...session, sessionId, active: true });
-    return this.mintToken({ sessionId });
+    return token;
   }
 
   async endSession({ sessionId, reason }: { sessionId: string; reason?: string }): Promise<void> {
@@ -197,6 +199,8 @@ export class Vault extends MastraBase {
   }
 
   async getBinding({ bindingId, ...options }: VaultBindingOptions & { bindingId: string }): Promise<VaultBinding> {
+    if (options.delivery?.type === 'identity' && !this.#opts.serverIdentity?.audience.trim())
+      throw new Error('Missing server identity verifier');
     if (!bindingId || !this.#opts.onAudit) throw new Error('Vault binding unavailable');
     return bind(this, options, VAULT_TOKEN_HEADER, bindingId);
   }
@@ -298,9 +302,12 @@ export class Vault extends MastraBase {
     }
 
     const bindingId = session.metadata?.vaultBindingId;
+    let revisions: Record<string, string> | undefined;
     if (bindingId) {
       const raw = await this.store.getBinding?.({ id: bindingId });
-      if (!raw || JSON.parse(raw).sessionId !== sessionId) return deny(401, 'inactive');
+      const record = raw && JSON.parse(raw);
+      if (!record || record.sessionId !== sessionId) return deny(401, 'inactive');
+      revisions = record.revisions;
     }
     const owners: VaultSubject[] = bindingId
       ? [{ kind: session.metadata?.vaultTarget === 'server' ? 'server' : 'sandbox', id: bindingId }]
@@ -328,11 +335,11 @@ export class Vault extends MastraBase {
 
     const source = this.#sources.get(grant.credential.source);
     if (!source) return deny(502, 'source_failed');
-    const revision = session.metadata?.[`refresh:${grant.id}`];
-    const cacheKey = `${grant.id}:${url.host}:${revision ?? ''}:${session.sessionId}`;
+    const revision = revisions?.[grant.id];
+    const cacheKey = `${grant.id}:${JSON.stringify([request.method, url.href])}:${revision ?? ''}:${session.sessionId}`;
     const cached = this.#cache.get(cacheKey);
     if (!forceRefresh && cached?.expiresAt && cached.expiresAt.getTime() - REFRESH_MARGIN_MS > Date.now()) {
-      return { ok: true, session, grant, headers: cached.headers };
+      return { ok: true, session, grant, headers: { ...cached.headers } };
     }
     try {
       const resolved = await source.resolve({
@@ -341,8 +348,18 @@ export class Vault extends MastraBase {
         request,
         forceRefresh: forceRefresh || (!!revision && !cached),
       });
-      if (resolved.expiresAt) this.#cache.set(cacheKey, resolved);
-      else this.#cache.delete(cacheKey);
+      const ttl = (resolved.expiresAt?.getTime() ?? 0) - Date.now() - REFRESH_MARGIN_MS;
+      if (ttl > 0) {
+        const entry = structuredClone(resolved);
+        this.#cache.set(cacheKey, entry);
+        const timer = setTimeout(
+          () => {
+            if (this.#cache.get(cacheKey) === entry) this.#cache.delete(cacheKey);
+          },
+          Math.min(ttl, 2_147_483_647),
+        );
+        timer.unref?.();
+      } else this.#cache.delete(cacheKey);
       return { ok: true, session, grant, headers: resolved.headers };
     } catch (err) {
       this.logger.warn(`Vault credential source "${source.id}" failed`, { error: err });
@@ -371,21 +388,24 @@ export class Vault extends MastraBase {
       return Response.json({ error: 'Request body too large' }, { status: 413 });
     }
 
-    let decision = await this.check({ token, request: target });
+    const authorize = async (forceRefresh = false) => {
+      try {
+        return await this.check({ token, request: target, forceRefresh });
+      } catch {
+        return { ok: false, status: 502, rejection: 'source_failed', sessionId: undefined } as const;
+      }
+    };
+    let decision = await authorize();
     if (!decision.ok) {
       await audit(decision.status, { sessionId: decision.sessionId, rejection: decision.rejection });
       return Response.json({ error: `vault: ${decision.rejection}` }, { status: decision.status });
     }
 
-    // Source grants buffer so a 401 can replay once. Static grants stream when Content-Length is
-    // already within the cap, and still abort if the stream exceeds it. An undeclared length is
-    // counted before forward so it cannot bypass the cap.
-    const declaredLength = request.headers.get('content-length');
-    const canStream = decision.grant.credential.type !== 'source' && declaredLength != null && declaredLength !== '';
-    let body: ArrayBuffer | ReadableStream<Uint8Array> | undefined;
+    // A caller-provided length cannot establish the size of a stream.
+    let body: ArrayBuffer | undefined;
     if (request.body) {
       try {
-        body = canStream ? capStream(request.body, maxBodyBytes) : await readCappedBody(request, maxBodyBytes);
+        body = await readCappedBody(request, maxBodyBytes);
       } catch (error) {
         if (isBodyTooLarge(error)) {
           await audit(413, { sessionId: decision.session.sessionId, grantId: decision.grant.id });
@@ -396,15 +416,17 @@ export class Vault extends MastraBase {
     }
     const send = (headers: Record<string, string>) => {
       const out = new Headers(request.headers);
-      for (const h of STRIPPED_REQUEST_HEADERS) out.delete(h);
+      stripTransportHeaders(out);
+      out.delete('host');
       for (const [k, v] of Object.entries(headers)) out.set(k, v);
-      const init: RequestInit & { duplex?: 'half' } = {
+      out.delete('content-length');
+      const init: RequestInit = {
+        signal: request.signal,
         method: request.method,
         headers: out,
         body,
         redirect: 'manual',
       };
-      if (body instanceof ReadableStream) init.duplex = 'half';
       return this.#fetch(url, init);
     };
 
@@ -422,6 +444,13 @@ export class Vault extends MastraBase {
         fields.target = session.metadata?.vaultTarget === 'server' ? 'server' : 'sandbox';
         await audit(200, { ...fields, phase: 'forward' });
         fields.phase = 'result';
+        const latest = await authorize();
+        if (!latest.ok || latest.session.sessionId !== session.sessionId || latest.grant.id !== grant.id) {
+          const status = latest.ok ? 403 : latest.status;
+          await audit(status, fields);
+          return Response.json({ error: 'Vault authorization unavailable' }, { status });
+        }
+        approved = latest;
       }
       let response: Response;
       try {
@@ -439,16 +468,16 @@ export class Vault extends MastraBase {
     };
     let upstream = await forward(decision);
     if (upstream.status === 401 && decision.grant.credential.type === 'source') {
-      const retry = await this.check({ token, request: target, forceRefresh: true });
-      if (retry.ok) {
+      const retry = await authorize(true);
+      if (retry.ok && retry.grant.id === decision.grant.id && retry.session.sessionId === decision.session.sessionId) {
         await upstream.body?.cancel();
         decision = retry;
         upstream = await forward(retry);
       }
     }
     const headers = new Headers(upstream.headers);
-    for (const name of [...STRIPPED_REQUEST_HEADERS, 'set-cookie', ...Object.keys(decision.headers)])
-      headers.delete(name);
+    stripTransportHeaders(headers);
+    for (const name of ['set-cookie', ...Object.keys(decision.headers)]) headers.delete(name);
     return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
   }
 }
