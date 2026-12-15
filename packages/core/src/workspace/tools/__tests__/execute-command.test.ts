@@ -127,6 +127,18 @@ describe('executeCommandTool data chunks', () => {
       expect(result).toContain('Error: the sandbox did not answer');
     });
 
+    it('records a code that only matches an inherited property name as unknown', async () => {
+      const { context, writerCustom } = createMockContext({
+        executeCommand: async () => {
+          throw new SandboxError('provider failure', 'toString');
+        },
+      });
+
+      await execute({ command: 'echo', args: ['ok'], timeout: null, cwd: null }, context);
+
+      expect(getChunks(writerCustom, 'data-sandbox-exit')[0].data).toMatchObject({ reason: 'unknown' });
+    });
+
     it('records an error without a known code as unknown and keeps the raw error', async () => {
       const { context, writerCustom } = createMockContext({
         executeCommand: async () => {

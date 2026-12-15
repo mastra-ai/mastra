@@ -51,19 +51,19 @@ export type CommandFailureReason =
  * these as its `code` (a {@link SandboxError} or its own error class) to have the failure
  * reported with that reason.
  */
-const FAILURE_REASON_BY_CODE: Record<string, CommandFailureReason> = {
-  TIMEOUT: 'timed_out',
-  ABORTED: 'aborted',
-  SANDBOX_ASLEEP: 'sandbox_asleep',
-  SANDBOX_UNRESPONSIVE: 'sandbox_unresponsive',
-  SANDBOX_GONE: 'sandbox_gone',
-  SANDBOX_CONNECTION_LOST: 'connection_lost',
-};
+const FAILURE_REASON_BY_CODE = new Map<string, CommandFailureReason>([
+  ['TIMEOUT', 'timed_out'],
+  ['ABORTED', 'aborted'],
+  ['SANDBOX_ASLEEP', 'sandbox_asleep'],
+  ['SANDBOX_UNRESPONSIVE', 'sandbox_unresponsive'],
+  ['SANDBOX_GONE', 'sandbox_gone'],
+  ['SANDBOX_CONNECTION_LOST', 'connection_lost'],
+]);
 
 /** The reason a command failed with `error`, read from the error's `code`. */
 export function commandFailureReason(error: unknown): CommandFailureReason {
   const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
-  return (typeof code === 'string' && FAILURE_REASON_BY_CODE[code]) || 'unknown';
+  return (typeof code === 'string' && FAILURE_REASON_BY_CODE.get(code)) || 'unknown';
 }
 
 // =============================================================================
