@@ -1198,8 +1198,9 @@ export function describeOccurrenceReplayCases({
           // A step's result is handled by its step end, a loop body's by the step run itself.
           if (shape === 'step') await expect.poll(() => stepEnds.length).toBeGreaterThanOrEqual(1);
           await Promise.allSettled(stepEnds);
-          releaseEnd();
+          // The adopting copy ends the run itself, while the original's end is still held.
           expect(await result).toMatchObject({ status: 'success', result: { n: 1 } });
+          releaseEnd();
           await drainHandlers();
           expect(afterCalls).toBe(0);
           expect(calls).toBe(2);
