@@ -1,3 +1,4 @@
+export { PlatformVault, githubPlatformVault, type PlatformVaultAdapter } from './platform-vault';
 export { MastraPlatform, MastraProject } from './mastra-platform';
 export type {
   MastraPlatformOptions,
