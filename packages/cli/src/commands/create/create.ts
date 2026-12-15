@@ -43,6 +43,7 @@ import {
   cleanupOwnedStagingDirectory,
   createOwnedStagingDirectory,
   publishStagedProject,
+  writeAgentsMd,
   writeEmptyScaffold,
   writePreviewRegistryConfig,
 } from './utils';
@@ -351,6 +352,9 @@ export const create = async (args: CreateOptions): Promise<void> => {
   const packageManager = getPackageManager();
   const invocationIsGitWorktree = await isGitInitialized({ cwd: invocationCwd });
   const staging = await createOwnedStagingDirectory(invocationCwd, projectName);
+  const stagingNotice = `Preparing files in a temporary folder. Your project will appear at ./${projectName} when setup finishes.`;
+  // Platform sign-in prompts run alongside the scaffold, so that flow shows the notice once they are done.
+  if (!platformSetupPromise) p.log.info(stagingNotice);
   const materializationController = new AbortController();
   let interruptionSignal: 'SIGINT' | 'SIGTERM' | undefined;
   const interrupt = (signal: 'SIGINT' | 'SIGTERM') => {
@@ -366,6 +370,7 @@ export const create = async (args: CreateOptions): Promise<void> => {
   let selectedApiKeyEnv: string | undefined;
   let selectedApiKeyWritten = false;
   let materializationError: unknown;
+  let materializationSettled = false;
 
   const materializationPromise = (async () => {
     try {
@@ -408,6 +413,7 @@ export const create = async (args: CreateOptions): Promise<void> => {
       }
 
       await writePreviewRegistryConfig(staging.projectPath);
+      await writeAgentsMd(staging.projectPath);
 
       if (options.install) {
         if (platformSetupPromise) {
@@ -429,8 +435,10 @@ export const create = async (args: CreateOptions): Promise<void> => {
       }
       materializationController.signal.throwIfAborted();
       await publishStagedProject({ projectPath: staging.projectPath, targetPath, projectName });
+      materializationSettled = true;
     } catch (error) {
       materializationError = error;
+      materializationSettled = true;
       platformSetupController?.abort();
     } finally {
       if (process.cwd() !== invocationCwd) {
@@ -460,6 +468,7 @@ export const create = async (args: CreateOptions): Promise<void> => {
       }
       p.log.info('Skipping Mastra platform setup.');
     }
+    if (!materializationSettled) p.log.info(stagingNotice);
     const scaffoldSpinner = p.spinner();
     scaffoldSpinner.start(options.install ? 'Cloning template and installing dependencies...' : 'Cloning template...');
     await materializationPromise;

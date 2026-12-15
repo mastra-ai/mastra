@@ -9,9 +9,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { OpenTraceFeedback } from '../open-trace-feedback';
 import { TraceSpanPanel } from '../trace-span-panel';
 import type { TraceSpanPanelProps } from '../trace-span-panel';
-import { emptyRootSpanScores } from './fixtures/root-span-scores';
-import { queryPageFromList } from './fixtures/thread-traces';
+import { queryPageFromList, traceQueryCapabilities } from './fixtures/thread-traces';
 import { panelScorers } from './fixtures/trace-panel';
+import { emptyTraceScores } from './fixtures/trace-scores';
 import {
   TRACE_ID,
   panelTraceWithRootEntity,
@@ -64,6 +64,7 @@ const threadTraceList = (count: number) => ({
 const installHandlers = ({ threadTraceCount = 2 }: { threadTraceCount?: number } = {}) => {
   onSpanDetailRequest.mockClear();
   server.use(
+    http.get(`${TEST_BASE_URL}/api/observability/capabilities`, () => HttpResponse.json(traceQueryCapabilities)),
     http.post(`${TEST_BASE_URL}/api/observability/traces/query`, () =>
       HttpResponse.json(queryPageFromList(threadTraceList(threadTraceCount))),
     ),
@@ -78,9 +79,7 @@ const installHandlers = ({ threadTraceCount = 2 }: { threadTraceCount?: number }
       return detail ? HttpResponse.json(detail) : HttpResponse.json({ error: 'not found' }, { status: 404 });
     }),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(panelTraceSpans)),
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
-      HttpResponse.json(emptyRootSpanScores),
-    ),
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () => HttpResponse.json(emptyTraceScores)),
     http.get(`${TEST_BASE_URL}/api/observability/feedback`, () =>
       HttpResponse.json({ feedback: [], pagination: { page: 0, perPage: 10, total: 0, hasMore: false } }),
     ),
@@ -143,11 +142,11 @@ describe('TraceSpanPanel', () => {
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     };
 
-    it("asks once for the root span's scores for the Scores count, and shows that page as the popover opens", async () => {
+    it("asks once for the trace's scores for the Scores count, and shows that page as the popover opens", async () => {
       installHandlers();
       server.use(
-        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
-          HttpResponse.json(emptyRootSpanScores),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
+          HttpResponse.json(emptyTraceScores),
         ),
       );
       const requests = recordRequests();

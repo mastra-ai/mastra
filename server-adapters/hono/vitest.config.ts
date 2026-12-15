@@ -1,10 +1,4 @@
-import { fileURLToPath } from 'node:url';
 import { defineConfig } from '@internal/lint/vitest';
-
-// `@mastra/server` loads its MCP Apps from `@mastra/mcp-apps-components`, an optional peer that the server's
-// workspace doesn't install (see `pnpm-workspace.yaml`). Point its imports at this package's copy, so the MCP Apps
-// tests serve the real apps. In source mode the workspace source resolver maps them to source instead.
-const appsDist = fileURLToPath(new URL('./node_modules/@mastra/mcp-apps-components/dist/', import.meta.url));
 
 const test = {
   // Several suites here start a real server with `@hono/node-server`'s `serve()`, which replaces
@@ -14,10 +8,6 @@ const test = {
   isolate: true,
   environment: 'node',
 };
-
-const appsAlias = process.env.MASTRA_TEST_DIST
-  ? [{ find: /^@mastra\/mcp-apps-components\/(.+)$/, replacement: `${appsDist}$1.js` }]
-  : [];
 
 // The adapter supports Hono 4 and 5. The full suite runs on Hono 4; the suites that exercise the adapter's
 // own use of Hono (routing, bodies, streaming, middleware, browser streaming) also run on Hono 5.
@@ -29,13 +19,13 @@ export default defineConfig({
     },
     projects: [
       {
-        test: { ...test, name: 'unit:server-adapters/hono', alias: appsAlias, include: ['src/**/*.test.ts'] },
+        test: { ...test, name: 'unit:server-adapters/hono', include: ['src/**/*.test.ts'] },
       },
       {
         test: {
           ...test,
           name: 'unit:server-adapters/hono (hono 5)',
-          alias: [...appsAlias, { find: /^hono(\/.*)?$/, replacement: 'hono-v5$1' }],
+          alias: [{ find: /^hono(\/.*)?$/, replacement: 'hono-v5$1' }],
           env: { MASTRA_TEST_HONO_MAJOR: '5' },
           include: [
             'src/hono-version.test.ts',

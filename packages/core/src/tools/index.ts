@@ -57,6 +57,7 @@ export {
   readObjective,
   writeObjective,
   clearObjective,
+  GOAL_REQUEST_CONTEXT_KEY,
   getObjectiveFromRequestContext,
   type EffectiveGoalSettings,
   type AgentGoalConfigDefaults,
