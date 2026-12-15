@@ -262,7 +262,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
     expect(sha(tools.knowledge_page!.description!)).toBe(
       '3967b4fb4cce10cccbb67254ab53cdeee32d558095fb359e9265052879c66a9f',
     );
-    const pageSchema = '524028054a65fb676c3f80617d310ff3d6eaf9fc2286f9153b0d4968d7cd77d9';
+    const pageSchema = '5cd10cecaf67568c86e35e16209a5dbfbb31fde20581782881be77b00e7de93d';
     expect(
       sha(JSON.stringify(standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }))),
     ).toBe(pageSchema);

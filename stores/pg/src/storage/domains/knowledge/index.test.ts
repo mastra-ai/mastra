@@ -10,6 +10,7 @@ import {
   createKnowledgeImportersStorageTests,
   createKnowledgeLegacyUpgradeTests,
   createKnowledgePageStoreTests,
+  createKnowledgeTypedPageTests,
   createKnowledgeSearchSnippetTests,
   createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
@@ -288,6 +289,7 @@ beforeAll(async () => {
   await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_contract_test');
 });
 
+createKnowledgeTypedPageTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgePageStoreTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHostWriteTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHeldScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));

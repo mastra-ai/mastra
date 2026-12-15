@@ -7,6 +7,8 @@ import {
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
   knowledgeItemLinkLimit,
+  checkPageRecordPlacement,
+  checkPageRecordMerge,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
@@ -112,6 +114,11 @@ export const KNOWLEDGE_PAGE_UPGRADES: ReadonlyArray<{ needed: string; args: stri
     apply: ['ALTER TABLE `mastra_knowledge_pages` ADD COLUMN occurredAt VARCHAR(32) NULL'],
   },
   {
+    needed: `SELECT 1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'mastra_knowledge_pages' AND column_name = 'pageRecord')`,
+    args: [],
+    apply: ['ALTER TABLE `mastra_knowledge_pages` ADD COLUMN pageRecord LONGTEXT NULL'],
+  },
+  {
     needed: MISSING_PAGE_INDEX,
     args: ['idx_kpages_path'],
     apply: ['ALTER TABLE `mastra_knowledge_pages` ADD KEY idx_kpages_path (path(255))'],
@@ -160,6 +167,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     updatedAt VARCHAR(32) NOT NULL,
     deletedAt VARCHAR(32) NULL,
     deletedBy VARCHAR(255) NULL,
+    pageRecord LONGTEXT NULL,
     occurredAt VARCHAR(32) NULL,
     liveKey ${LIVE_KEY_COLUMN},
     UNIQUE KEY idx_kpages_address (address),
@@ -250,6 +258,7 @@ function provenance(raw: unknown): KnowledgeProvenance {
 
 function toPage(row: Row): KnowledgePage {
   return {
+    ...(row.pageRecord == null ? {} : JSON.parse(String(row.pageRecord))),
     id: String(row.id),
     scopeId: String(row.scopeId),
     parentId: str(row.parentId) ?? null,
@@ -865,6 +874,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const core = await loadPagesCore();
     await assertKnowledgePageDescriptionWithinBound(input.description);
     const parent = await this.#livePage(tx, input.parentId);
+    checkPageRecordPlacement(input.record, toPage(parent));
     const isScopeParent = Number(parent.isScope) === 1;
     const scopeId = isScopeParent ? String(parent.id) : String(parent.scopeId);
     const depth = isScopeParent ? 1 : Number(parent.depth) + 1;
@@ -886,7 +896,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const now = new Date().toISOString();
     const who = JSON.stringify(input.provenance);
     await tx.execute({
-      sql: `INSERT INTO ${T.pages} (id, scopeId, isScope, ${KEY}, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt, occurredAt) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+      sql: `INSERT INTO ${T.pages} (id, scopeId, isScope, ${KEY}, parentId, position, path, depth, name, canonicalName, description, body${input.record ? ', pageRecord' : ''}, version, createdBy, updatedBy, createdAt, updatedAt, occurredAt) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?,  ?${input.record ? ', ?' : ''}, 1, ?, ?, ?, ?, ?)`,
       args: [
         id,
         scopeId,
@@ -899,6 +909,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
         core.canonicalKnowledgeName(input.name),
         input.description || null,
         input.body ?? null,
+        ...(input.record ? [JSON.stringify(input.record)] : []),
         who,
         who,
         now,
@@ -930,6 +941,12 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     return this.#transaction(async tx => {
       const row = await this.#livePage(tx, input.id);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
+      const parentId = toPage(row).parentId;
+      checkPageRecordPlacement(
+        input.record,
+        parentId ? toPage(await this.#livePage(tx, parentId)) : undefined,
+        toPage(row),
+      );
       const now = new Date().toISOString();
       const name = input.name ?? String(row.name);
       const description = input.description === undefined ? (row.description ?? null) : input.description || null;
@@ -937,12 +954,13 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       const occurredAt =
         input.occurredAt === undefined ? (row.occurredAt ?? null) : (input.occurredAt?.toISOString() ?? null);
       await tx.execute({
-        sql: `UPDATE ${T.pages} SET name = ?, canonicalName = ?, description = ?, body = ?, occurredAt = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
+        sql: `UPDATE ${T.pages} SET name = ?, canonicalName = ?, description = ?, body = ?, ${input.record ? 'pageRecord = ?, ' : ''}occurredAt = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
         args: [
           name,
           core.canonicalKnowledgeName(name),
           description as InValue,
           body as InValue,
+          ...(input.record ? [JSON.stringify(input.record)] : []),
           occurredAt as InValue,
           JSON.stringify(input.provenance),
           now,
@@ -1014,6 +1032,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       if (Number(row.isScope) === 1) throw new Error(`Cannot move ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       const parent = await this.#livePage(tx, input.parentId);
+      checkPageRecordPlacement(input.record, toPage(parent), toPage(row));
       const path = String(row.path);
       if (String(parent.id) === input.id || String(parent.path).startsWith(path)) {
         throw new Error(`Cannot move ${input.id} into its own subtree`);
@@ -1037,6 +1056,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     return this.#transaction(async tx => {
       const source = await this.#livePage(tx, input.sourceId);
       const target = await this.#livePage(tx, input.targetId);
+      checkPageRecordMerge(toPage(source), toPage(target));
       if (Number(source.isScope) === 1 || Number(target.isScope) === 1) {
         throw new Error('Cannot merge a scope page: merging applies to non-scope pages only');
       }

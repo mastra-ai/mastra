@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isJsonValue, parseKnowledgeSequenceTime } from './json';
 
 /**
@@ -45,8 +46,8 @@ export type KnowledgeSequencePropertySchema =
     };
 
 /**
- * A small JSON Schema subset for item properties, the same one page properties will use. Keys it
- * doesn't name are allowed and unchecked (`additionalProperties` is always true).
+ * A small JSON Schema subset for item properties, the same one page properties will use. Extra keys
+ * are allowed unless the named schema declares `strict: true`.
  */
 export interface KnowledgeSequencePropertiesSchema {
   type: 'object';
@@ -78,11 +79,15 @@ export type KnowledgeSequenceItemTypes = Record<string, KnowledgeSequenceItemTyp
  * any other type is free-form.
  */
 export interface KnowledgePropertySchema {
+  /** Require a declared type with a properties schema and reject undeclared fields. Defaults to false. */
+  strict?: boolean;
+  /** Immutable, reviewed definition revision for pinned records. */
+  revision?: string;
   /** At most {@link MAX_KNOWLEDGE_PROPERTY_SCHEMA_DESCRIPTION} characters. */
   description?: string;
   /** The schema for untyped records. */
   propertiesSchema?: KnowledgeSequencePropertiesSchema;
-  /** Declared types by type key. Records may also use types not declared here; those are free-form. */
+  /** Declared types by type key. Flexible schemas also allow undeclared types. */
   types?: KnowledgeSequenceItemTypes;
 }
 
@@ -244,7 +249,11 @@ function checkDeclarationSize(value: unknown, path: string): void {
 export function checkKnowledgeSchema(input: unknown, path = 'schema'): KnowledgePropertySchema {
   if (!isPlainDataObject(input)) schemaInvalid(path, 'must be a plain JSON object.');
   const schema = input as Record<string, unknown>;
-  checkKeys(schema, ['description', 'propertiesSchema', 'types'], path);
+  checkKeys(schema, ['description', 'propertiesSchema', 'types', 'strict', 'revision'], path);
+  const { strict, revision } = schema;
+  if (strict !== undefined && typeof strict !== 'boolean') schemaInvalid(`${path}.strict`, 'must be a boolean.');
+  if (revision !== undefined && (typeof revision !== 'string' || !revision.trim()))
+    schemaInvalid(`${path}.revision`, 'must be a non-empty string.');
   for (const key of ['propertiesSchema', 'types'] as const) {
     if (schema[key] != null) checkDeclarationJson(schema[key], `${path}.${key}`, 'must be plain JSON.');
   }
@@ -296,6 +305,8 @@ export function checkKnowledgeSchema(input: unknown, path = 'schema'): Knowledge
     }
   }
   return {
+    ...(strict !== undefined ? { strict } : {}),
+    ...(revision !== undefined ? { revision } : {}),
     ...(schema.description !== undefined ? { description: schema.description as string } : {}),
     ...(propertiesSchema != null ? { propertiesSchema: propertiesSchema as KnowledgeSequencePropertiesSchema } : {}),
     ...(types != null ? { types: types as KnowledgeSequenceItemTypes } : {}),
@@ -408,6 +419,19 @@ export function checkKnowledgeProperties(input: {
   properties: Record<string, unknown> | null;
 }): void {
   const schema = knowledgePropertiesSchemaFor(input.resolvedSchema, input.type);
+  if (input.resolvedSchema?.strict) {
+    if (!input.type || !schema || !Object.hasOwn(input.resolvedSchema.types ?? {}, input.type)) {
+      throw new KnowledgeSequenceItemPropertiesError(
+        input.type,
+        'type',
+        'requires a declared type with a properties schema',
+      );
+    }
+    for (const key of Object.keys(input.properties ?? {})) {
+      if (!Object.hasOwn(schema.properties, key))
+        throw new KnowledgeSequenceItemPropertiesError(input.type, key, 'is not declared');
+    }
+  }
   if (schema) checkItemProperties(schema, input.type, input.properties);
 }
 
@@ -427,6 +451,33 @@ function checkDeclarationJson(value: unknown, path: string, message: string): vo
   const json = isJsonValue(value, MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH);
   if (json === 'too-deep') schemaInvalid(path, `nests at most ${MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH} levels.`);
   if (!json) schemaInvalid(path, message);
+}
+
+/** @internal JSONB stores can reorder object keys. Array order is significant. */
+export function knowledgeSchemaFingerprint(schema: KnowledgePropertySchema): string {
+  const canonical = JSON.stringify({ ...schema, strict: schema.strict ?? false }, (_, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map(key => [key, value[key]]),
+        )
+      : value,
+  );
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+/** @internal Registration metadata belongs to the store, not to declarations. */
+export function readKnowledgeRegistration(input: unknown, path: string): KnowledgePropertySchema {
+  if (!isPlainDataObject(input)) schemaInvalid(path, 'must be a plain JSON object.');
+  const { version, fingerprint, ...body } = input;
+  const schema = checkKnowledgeSchema(body, path);
+  if (schema.revision !== undefined || version !== undefined || fingerprint !== undefined) {
+    if (version !== 1 || !schema.revision || fingerprint !== knowledgeSchemaFingerprint(schema)) {
+      schemaInvalid(path, 'has an unsupported version or invalid definition fingerprint.');
+    }
+  }
+  return schema;
 }
 
 /** JSON values compared regardless of key order, so a schema read back from a store matches the one saved. */
@@ -461,14 +512,30 @@ export function planKnowledgeImporterSchemas(input: {
 }): Record<string, KnowledgePropertySchema> {
   const write: Record<string, KnowledgePropertySchema> = {};
   for (const [name, next] of Object.entries(input.declared)) {
-    const stored = input.stored[name];
+    const path = `propertySchemas.${input.importer}/${name}`;
+    const stored = Object.hasOwn(input.stored, name) ? input.stored[name] : undefined;
+    if (next.revision && !Object.hasOwn(input.stored, name)) {
+      const registration = { ...next, version: 1, fingerprint: knowledgeSchemaFingerprint(next) };
+      write[name] = registration;
+      continue;
+    }
+    if (
+      next.revision ||
+      (isPlainDataObject(stored) && ['revision', 'version', 'fingerprint'].some(key => Object.hasOwn(stored, key)))
+    ) {
+      const previous = readKnowledgeRegistration(stored, path);
+      if (knowledgeSchemaFingerprint(previous) !== knowledgeSchemaFingerprint(next)) {
+        schemaInvalid(path, 'cannot replace a pinned definition; migrate explicitly or choose another name.');
+      }
+      continue;
+    }
     if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) {
       write[name] = next;
       continue;
     }
     const before = stored as KnowledgePropertySchema;
     if (sameJson(before, next)) continue;
-    const path = `propertySchemas.${input.importer}/${name}`;
+    if (Boolean(before.strict) !== Boolean(next.strict)) schemaInvalid(path, 'cannot change strictness in place.');
     if (!sameJson(before.propertiesSchema, next.propertiesSchema)) {
       schemaInvalid(
         `${path}.propertiesSchema`,

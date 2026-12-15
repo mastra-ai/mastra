@@ -307,6 +307,8 @@ With `order: 'oldest'`, changes come in an order where none can land behind a cu
 
 ## `knowledge_page`
 
+For `op: "write"`, `schema` names the page definition, `type` selects a local type and `properties` holds a JSON object. Send the entire object and `expectedVersion` to replace it. Omitted fields keep their values. The schema declaration controls strictness. Only a host can set `requireStrictPages` when creating a collection.
+
 Creates, edits, moves, merges and deletes pages. `scope` only names the destination: the home scope on create, the target scope on move. Edits and merges take no `scope`, and a delete ignores it. All three act on the page's own scope.
 
 <PropertiesTable
