@@ -83,6 +83,33 @@ describe('Knowledge scope materialization', () => {
     expect(children.map(child => child?.description)).toEqual(['Acme releases', 'All releases']);
   });
 
+  it('limits child exclusions and item type roles to the concrete organization', async () => {
+    const scopes = new KnowledgeScopeRuntime(
+      {
+        'agent:$id': {},
+        'org:$orgId': { children: [{ name: 'releases', access: [{ principal: 'agent:publisher', role: 'viewer' }] }] },
+        'org:acme': {
+          children: [
+            {
+              name: 'releases',
+              access: [{ principal: 'agent:blocked', role: 'none' }],
+              itemTypeAccess: { release: { access: [{ principal: 'agent:publisher', role: 'editor' }] } },
+            },
+          ],
+        },
+      },
+      async () => store,
+      message => warnings.push(message),
+    );
+    const acme = await scopes.materializeScope('org:acme/releases', ['org:acme/releases'], provenance);
+    const other = await scopes.materializeScope('org:other/releases', ['org:other/releases'], provenance);
+    const blocked = ['agent:publisher', 'agent:blocked'];
+    expect(await scopes.roleOn(blocked, acme)).toBeNull();
+    expect(await scopes.roleOn(blocked, other)).toBe('viewer');
+    expect(await scopes.itemTypeRoleOn(['agent:publisher'], acme, 'release')).toBe('editor');
+    expect(await scopes.itemTypeRoleOn(['agent:publisher'], other, 'release')).toBeUndefined();
+  });
+
   it('materializes template children and pages without granting the parent access to its child scope', async () => {
     const child = await runtime.materializeScope('project:p1/internal', ['project:p1/internal'], provenance);
     const [parent] = await store.getScopesByAddress(['project:p1']);

@@ -656,10 +656,16 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
           `Knowledge child scope "${child.name}" of "${address}" must be declared on "${owner.key}".`,
         );
       }
-      const target = `${address}/${child.name}`;
+      const { name, access, itemTypeAccess, displayLabel, description, ...other } = child;
+      const target = `${address}/${name}`;
       if (concrete.has(target))
         throw new KnowledgeDeclarationError(`Knowledge child scope "${target}" is declared twice.`);
-      const { access, itemTypeAccess, displayLabel, description } = child;
+      const fields = Object.keys(other);
+      if (fields.length) {
+        throw new KnowledgeDeclarationError(
+          `Knowledge child scope "${target}" cannot override ${fields.join(', ')}; only access, itemTypeAccess, displayLabel and description are allowed.`,
+        );
+      }
       concrete.set(target, {
         declaration: { access, itemTypeAccess, displayLabel, description },
         rules: [],
