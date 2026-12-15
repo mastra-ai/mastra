@@ -4984,32 +4984,36 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "items": {
             "type": "object",
             "properties": {
-              "decisionId": {
+              "id": {
                 "$ref": "#/$defs/__schema0"
               },
-              "state": {
+              "decisionId": {
                 "$ref": "#/$defs/__schema1"
               },
-              "type": {
+              "state": {
                 "$ref": "#/$defs/__schema2"
               },
-              "lane": {
+              "type": {
                 "$ref": "#/$defs/__schema3"
               },
-              "role": {
+              "lane": {
                 "$ref": "#/$defs/__schema4"
               },
-              "skillName": {
+              "role": {
                 "$ref": "#/$defs/__schema5"
               },
-              "queuedSince": {
+              "skillName": {
                 "$ref": "#/$defs/__schema6"
               },
-              "workItem": {
+              "queuedSince": {
                 "$ref": "#/$defs/__schema7"
+              },
+              "workItem": {
+                "$ref": "#/$defs/__schema8"
               }
             },
             "required": [
+              "id",
               "decisionId",
               "state",
               "type",
@@ -5050,29 +5054,32 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "items": {
             "type": "object",
             "properties": {
-              "decisionId": {
+              "id": {
                 "$ref": "#/$defs/__schema0"
               },
-              "state": {
+              "decisionId": {
                 "$ref": "#/$defs/__schema1"
               },
-              "type": {
+              "state": {
                 "$ref": "#/$defs/__schema2"
               },
-              "lane": {
+              "type": {
                 "$ref": "#/$defs/__schema3"
               },
-              "role": {
+              "lane": {
                 "$ref": "#/$defs/__schema4"
               },
-              "skillName": {
+              "role": {
                 "$ref": "#/$defs/__schema5"
               },
-              "queuedSince": {
+              "skillName": {
                 "$ref": "#/$defs/__schema6"
               },
-              "workItem": {
+              "queuedSince": {
                 "$ref": "#/$defs/__schema7"
+              },
+              "workItem": {
+                "$ref": "#/$defs/__schema8"
               },
               "position": {
                 "type": "integer",
@@ -5081,6 +5088,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               }
             },
             "required": [
+              "id",
               "decisionId",
               "state",
               "type",
@@ -5107,13 +5115,19 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "type": "string"
         },
         "__schema1": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "__schema2": {
           "type": "string",
           "enum": [
             "waiting",
             "claimed"
           ]
         },
-        "__schema2": {
+        "__schema3": {
           "type": "string",
           "enum": [
             "invokeSkill",
@@ -5121,17 +5135,11 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "signalActivity"
           ]
         },
-        "__schema3": {
+        "__schema4": {
           "type": "string",
           "enum": [
             "automated",
             "interactive"
-          ]
-        },
-        "__schema4": {
-          "type": [
-            "string",
-            "null"
           ]
         },
         "__schema5": {
@@ -5141,9 +5149,15 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           ]
         },
         "__schema6": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "__schema7": {
+          "type": "string"
+        },
+        "__schema8": {
           "anyOf": [
             {
               "type": "object",
