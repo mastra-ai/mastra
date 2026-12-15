@@ -8,6 +8,8 @@ Call it from an MCP client connected to `https://<your-factory>/api/mcp`:
 
 ```json
 {
+  "jsonrpc": "2.0",
+  "id": 1,
   "method": "tools/call",
   "params": {
     "name": "factory_model_list",

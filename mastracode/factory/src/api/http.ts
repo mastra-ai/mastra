@@ -49,11 +49,6 @@ async function send(c: Context, result: OperationResult): Promise<Response> {
   }
 }
 
-/**
- * Serves an operation as its API route. The auth gate has already held the
- * caller to the access the route needs; this signs them in as the routes always
- * did and hands the operation the request.
- */
 /** Signs the caller in as the routes always did, and says who they are. */
 export async function requestCaller(c: Context, auth: RouteAuth): Promise<OperationCaller> {
   await auth.ensureUser(c);
@@ -64,6 +59,11 @@ export async function requestCaller(c: Context, auth: RouteAuth): Promise<Operat
   };
 }
 
+/**
+ * Serves an operation as its API route. The auth gate has already held the
+ * caller to the access the route needs; this signs them in as the routes always
+ * did and hands the operation the request.
+ */
 export function operationRoute(
   operation: FactoryOperation,
   deps: { auth: RouteAuth },
