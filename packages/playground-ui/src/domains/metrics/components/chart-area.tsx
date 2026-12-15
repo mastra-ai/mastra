@@ -72,6 +72,7 @@ function ChartEmpty({ message }: { message: string }) {
     const observer = new ResizeObserver(center);
     observer.observe(card);
     observer.observe(box);
+    observer.observe(row);
     return () => observer.disconnect();
   }, []);
 
