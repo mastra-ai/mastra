@@ -10,17 +10,33 @@ import pc from 'picocolors';
 
 const args = process.argv.slice(2);
 const isVersion = args.length === 1 && (args[0] === '--version' || args[0] === '-v');
-const isHelp = args.length === 1 && (args[0] === '--help' || args[0] === '-h' || args[0] === 'help');
+const isHelp = args.length === 1 && (args[0] === '--help' || args[0] === '-h');
+// Commander wraps help to the terminal width; the snapshot is rendered for the
+// non-TTY default width of 80, so only reuse it where that width applies.
+const canUseHelpSnapshot = !process.stdout.isTTY || process.stdout.columns === 80;
+
+function commanderUsesColor(): boolean {
+  const { NO_COLOR, FORCE_COLOR, CLICOLOR_FORCE } = process.env;
+  if (NO_COLOR || FORCE_COLOR === '0' || FORCE_COLOR === 'false') return false;
+  if (FORCE_COLOR || CLICOLOR_FORCE !== undefined) return true;
+  return Boolean(process.stdout.isTTY && process.stdout.hasColors?.());
+}
 
 if (isVersion) {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
   process.stdout.write(`${pkg.version}\n`);
-} else if (isHelp) {
+} else if (isHelp && canUseHelpSnapshot) {
+  let help: string | undefined;
   try {
-    const help = readFileSync(new URL('./help.txt', import.meta.url), 'utf8');
-    process.stdout.write(help.replace('\nMastra is a typescript', `\n${pc.bold(pc.cyan('Mastra'))} is a typescript`));
+    help = readFileSync(new URL('./help.txt', import.meta.url), 'utf8');
   } catch {
+    // Fall back to the full CLI if the build snapshot is unavailable.
+  }
+  if (help === undefined) {
     await import('./index.js');
+  } else {
+    const title = commanderUsesColor() && pc.isColorSupported ? pc.bold(pc.cyan('Mastra')) : 'Mastra';
+    process.stdout.write(help.replace('\nMastra is a typescript', `\n${title} is a typescript`));
   }
 } else {
   await import('./index.js');

@@ -7,7 +7,8 @@ describe('CLI option parsers', () => {
   it('accepts non-negative whole numbers and rejects everything else', () => {
     expect(parseWholeNumber('0')).toBe(0);
     expect(parseWholeNumber('42')).toBe(42);
-    for (const invalid of ['-1', '1.5', '1e2', ' 1', 'abc', '']) {
+    expect(parseWholeNumber(String(Number.MAX_SAFE_INTEGER))).toBe(Number.MAX_SAFE_INTEGER);
+    for (const invalid of ['-1', '1.5', '1e2', ' 1', 'abc', '', '9007199254740992', '9'.repeat(400)]) {
       expect(() => parseWholeNumber(invalid)).toThrow(InvalidArgumentError);
     }
   });

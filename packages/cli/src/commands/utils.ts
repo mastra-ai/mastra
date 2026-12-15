@@ -58,10 +58,14 @@ export function wrapAction(fn: (...args: any[]) => Promise<void>): (...args: any
   };
 }
 
-/** Option parser for counts and durations: rejects anything but a non-negative whole number. */
+/** Option parser for counts and durations: rejects anything but a safe non-negative whole number. */
 export function parseWholeNumber(value: string): number {
   if (!/^\d+$/.test(value)) throw new InvalidArgumentError('Expected a whole number.');
-  return Number(value);
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new InvalidArgumentError('Expected a whole number within the safe integer range.');
+  }
+  return parsed;
 }
 
 /** Option parser for 1-based counts (pages, limits): rejects zero and non-integers. */
