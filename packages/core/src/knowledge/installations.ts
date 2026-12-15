@@ -61,7 +61,7 @@ export interface InstallationHost {
   importers: readonly KnowledgeImporterBase[];
 }
 const local = /^[a-z][a-z0-9_-]{0,63}$/;
-function resolveTemplate(host: InstallationHost, ref: TemplateRef, namespace?: string) {
+export function resolveTemplate(host: InstallationHost, ref: TemplateRef, namespace?: string) {
   const instance = host.importers.find(i => i.binding.id === ref.instanceId);
   const definition = namespace && local.test(ref.definition) ? `${namespace}/${ref.definition}` : ref.definition;
   const [owner, name, extra] = definition.split('/');

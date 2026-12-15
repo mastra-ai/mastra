@@ -268,6 +268,20 @@ export class Knowledge extends MastraBase {
     );
   }
 
+  async upgradeTemplate(input: TemplateUpgrade, review?: TemplateReview) {
+    return upgradeTemplate(
+      {
+        storage: await this.getStorage(),
+        runtime: this.#runtime,
+        actions: this.#actions,
+        schemas: this.#schemas,
+        importers: this.#importers ?? [],
+      },
+      input,
+      review,
+    );
+  }
+
   async bindAction(input: BindKnowledgeAction) {
     const storage = await this.getStorage();
     if (!storage.getCapabilities().pageRecordsV1) throw new KnowledgeUnsupportedCapabilityError('pageRecordsV1');
@@ -903,6 +917,9 @@ export type {
   KnowledgeRole,
 } from './declarations';
 import { KnowledgeSemanticIndex } from './semantic';
+import { upgradeTemplate } from './upgrades';
+import type { TemplateReview, TemplateUpgrade } from './upgrades';
+export type { TemplateReview, TemplateUpgrade } from './upgrades';
 export type { KnowledgeAccessExplanation } from './scope-runtime';
 export type { KnowledgeAccessDenial, KnowledgeAccessGrant, KnowledgeScopeDenial } from './access';
 export { KnowledgeExclusiveScopeError } from './access';

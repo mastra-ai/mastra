@@ -36,11 +36,12 @@ async function fixture(child = 'desk', deferred = true) {
     async import() {}
   }
   const scope = 'org:test';
+  const instance = new Support({ id: 'local', target: 'org:test#root' });
   const kb = new Knowledge({
     storage: new InMemoryStore(),
     scopes: { 'org:$id': { access: [{ principal: 'self', role: 'owner' }] } },
     tools: true,
-    importers: [new Support({ id: 'local', target: 'org:test#root' })],
+    importers: [instance],
     propertySchemas: {
       records: {
         strict: true,
@@ -87,6 +88,21 @@ async function fixture(child = 'desk', deferred = true) {
     );
   }
   return {
+    revise(role: 'viewer' | 'owner') {
+      const template = instance.templates.desk!;
+      const build = template.build;
+      instance.actions.open.revision = '2';
+      instance.templates.desk = {
+        ...template,
+        revision: '2',
+        build: params => ({
+          ...build(params),
+          body: 'Version two',
+          actions: [{ ...ref, definition: 'open', minimumRole: role, revision: '2' }],
+          children: [{ ...ref, revision: '2', key: 'next', deferred: true, parameters: args }],
+        }),
+      };
+    },
     input,
     kb,
     store,
@@ -145,4 +161,36 @@ it('rejects invalid parameters, wrong revision, stale parent and wrong principal
   ])
     await expect(f.kb.installTemplate({ ...f.input, ...change })).rejects.toThrow();
   expect(await f.children()).toEqual([]);
+});
+
+it('requires exact review and role delta, then replays the recorded receipt', async () => {
+  const f = await fixture();
+  f.enable();
+  const install = await f.kb.installTemplate(f.input);
+  const request = { installation: f.input, revision: '2' };
+  f.revise('owner');
+  const before = await f.children();
+  const review = await f.kb.upgradeTemplate(request);
+  expect(review.permissions).toEqual([{ pageId: install.pages[0]!.id, action: null, from: 'viewer', to: 'owner' }]);
+  await expect(f.kb.upgradeTemplate(request, { ...review, permissions: [] })).rejects.toThrow(/review/);
+  await expect(f.kb.upgradeTemplate(request, { ...review, digest: 'stale' })).rejects.toThrow(/review/);
+  expect(await f.children()).toEqual(before);
+  const result = await f.kb.upgradeTemplate(request, review);
+  expect(result).toMatchObject({ receipt: { id: install.id, revision: '2' } });
+  const after = await f.children();
+  expect(after[0]).toMatchObject({ body: 'Version two', actionBindings: [{ minimumRole: 'owner', revision: '2' }] });
+  expect(await f.kb.upgradeTemplate(request, review)).toEqual(result);
+  expect(await f.children()).toEqual(after);
+});
+it('blocks preview and apply after a local edit', async () => {
+  const f = await fixture();
+  f.enable();
+  await f.kb.installTemplate(f.input);
+  f.revise('viewer');
+  const request = { installation: f.input, revision: '2' };
+  const review = await f.kb.upgradeTemplate(request);
+  await f.kb.upsertPage({ scope: 'org:test', path: 'root/inbox', name: 'Custom', body: 'keep' });
+  await expect(f.kb.upgradeTemplate(request)).rejects.toThrow(/local edit/);
+  await expect(f.kb.upgradeTemplate(request, review)).rejects.toThrow(/local edit/);
+  expect((await f.children())[0]?.body).toBe('keep');
 });
