@@ -83,18 +83,16 @@ export async function dispatchKnowledgeAction(
         ? live
         : undefined;
     };
+    const cancelled = new Promise<false>(resolve => {
+      if (signal.aborted) resolve(false);
+      else signal.addEventListener('abort', () => resolve(false), { once: true });
+    });
     let projected = false;
     const project = async (updated: KnowledgePage) => {
       projected = true;
       const indexing = indexSubmission(updated);
       // A provider may stall, but a durable receipt is already available.
-      await Promise.race([
-        indexing,
-        new Promise<void>(resolve => {
-          if (signal.aborted) resolve();
-          else signal.addEventListener('abort', () => resolve(), { once: true });
-        }),
-      ]);
+      await Promise.race([indexing, cancelled]);
     };
     const invoke = async () => {
       const parsed = await toStandardSchema(action.inputSchema)['~standard'].validate(input.args);
@@ -162,7 +160,7 @@ export async function dispatchKnowledgeAction(
           committing = false;
           throw error;
         }
-        if (!(await current()) || signal.aborted) return pending();
+        if (!(await Promise.race([current(), cancelled])) || signal.aborted) return pending();
       }
       return { status: 'success' as const, invocationId, result: result.value };
     };
@@ -186,6 +184,7 @@ export async function dispatchKnowledgeAction(
           ),
         ),
       ]);
+      if (projected && outcome.status === 'pending') return outcome;
       if (binding.execution && outcome.status !== 'success') {
         const refusal = outcome.status === 'refused' ? outcome : refuse(signal.aborted ? 'cancelled' : 'unavailable');
         try {

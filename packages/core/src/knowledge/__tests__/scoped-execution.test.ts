@@ -305,3 +305,30 @@ it('does not embed a rolled back write', async () => {
   expect(f.embedder.calls).toBe(before);
   expect(await f.read(f.target.id)).toEqual(f.target);
 });
+it('returns pending if final authorization stalls after the write commits', async () => {
+  const f = await setup();
+  f.fixture();
+  await f.bind();
+  const controller = new AbortController();
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const transaction = f.store.transaction.bind(f.store);
+  vi.spyOn(f.store, 'transaction').mockImplementationOnce(async fn => {
+    const value = await transaction(fn);
+    const read = f.store.getPage.bind(f.store);
+    vi.spyOn(f.store, 'getPage').mockImplementationOnce(async input => {
+      controller.abort();
+      await blocked;
+      return read(input);
+    });
+    return value;
+  });
+  try {
+    expect(await f.call({}, controller.signal)).toEqual({ status: 'pending', invocationId: expect.any(String) });
+  } finally {
+    release();
+  }
+  expect(await f.read(f.target.id)).toMatchObject({ version: 2 });
+});
