@@ -180,6 +180,34 @@ A timeout of `0` means no timeout. Set `timeoutMs: 0` on a tool or agent tool en
 
 If the agent has `backgroundTasks.disabled: true`, every tool call runs synchronously regardless of the layers above.
 
+### Retries and deliveries
+
+A task can run again for two reasons, and each has its own budget:
+
+- `maxRetries`: How many times the task runs again after its tool throws an error. Defaults to `0`.
+- `maxDeliveryAttempts`: How many times an attempt can be delivered to a worker. A delivery is lost when the worker running the task crashes or stops renewing its lease, and another worker then runs the attempt again. Defaults to `5`.
+
+Crashes don't spend `maxRetries`, and tool errors don't spend `maxDeliveryAttempts`. A task with `maxRetries: 3` that loses two deliveries to crashed workers can still retry three tool errors, and each retry starts with fresh deliveries. A graceful shutdown spends neither. See [Recover a task from a dead owner](#recover-a-task-from-a-dead-owner).
+
+Set `maxDeliveryAttempts: 1` on a tool that must never run twice, such as one that sends an email:
+
+```typescript title="src/mastra/tools/send-email.ts"
+export const sendEmailTool = createTool({
+  id: 'send-email',
+  description: 'Send an email',
+  inputSchema: z.object({ to: z.string(), body: z.string() }),
+  background: {
+    enabled: true,
+    maxRetries: 2,
+    // highlight-next-line
+    maxDeliveryAttempts: 1,
+  },
+  execute: async ({ to, body }) => sendEmail(to, body),
+})
+```
+
+The tool still retries its own errors, but a crash while it runs fails the task instead of sending the email again. Set [`maxDeliveryAttempts`](/reference/configuration#backgroundtasks) on the manager to change the default for every task.
+
 ## Background tasks related stream chunks
 
 When a tool call dispatches as a background task, two streams may surface lifecycle events for it: the agent's own stream and the [`backgroundTaskManager.stream()`](/docs/harness/background-tasks#subscribe-to-all-task-events) SSE stream. Each stream covers a different set of chunk types:
@@ -585,7 +613,7 @@ Before a manager runs a task, it claims the task with a conditional write. The w
 
 While the task runs, the owner renews the lease every `leaseDurationMs / 3`, with a minimum of one second. Each renewal is conditional on the task still being `running` under the same owner. The task's final writes, such as `completed`, `failed`, `timed_out`, or `suspended`, carry the same condition, so a manager that lost the task can't overwrite the result of the manager that replaced it.
 
-The owner stops renewing when the task completes, fails, or suspends. On shutdown, the manager releases the leases it still holds, so other managers can recover those tasks without waiting for the lease to expire. A running task with `maxRetries: 0` can't run again, so shutdown fails it with `Worker process terminated before task completed`, the same ending as a crash, rather than cancelling it. A task whose tool already called `suspend()` is kept instead, so its snapshot can still be saved. Once the tool returns or stops on the abort signal, Mastra saves the snapshot and stores the task as `suspended`, so it can be answered after the restart. If the tool is still running when shutdown ends, nothing is saved and the task is recovered as if its worker crashed. Stale-task recovery uses a retry if one is left and fails the task otherwise, while a redelivered dispatch can run it again even with `maxRetries: 0`. See [Recover a task from a dead owner](#recover-a-task-from-a-dead-owner). A lease that isn't released, for example because the process crashed, expires on its own.
+The owner stops renewing when the task completes, fails, or suspends. On shutdown, the manager releases the leases it still holds, so other managers can recover those tasks without waiting for the lease to expire. A running task is handed back the same way, whatever its `maxRetries`. The handback doesn't spend `maxRetries` or `maxDeliveryAttempts`. A task with no delivery left, such as one with `maxDeliveryAttempts: 1`, can't run again, so shutdown fails it with `Worker process terminated before task completed`, the same ending as a crash, rather than cancelling it. A task whose tool already called `suspend()` is kept instead, so its snapshot can still be saved. Once the tool returns or stops on the abort signal, Mastra saves the snapshot and stores the task as `suspended`, so it can be answered after the restart. If the tool is still running when shutdown ends, nothing is saved and the task is recovered as if its worker crashed. Recovery then spends a delivery if one is left and fails the task otherwise. See [Recover a task from a dead owner](#recover-a-task-from-a-dead-owner). A lease that isn't released, for example because the process crashed, expires on its own.
 
 ### Recover a task from a dead owner
 
@@ -593,16 +621,18 @@ A manager treats a `running` task as abandoned only after its lease expires.
 
 When `recoverStaleTasksOnStart` is `true`, the default, each manager that runs tasks scans for abandoned tasks on startup. If the scan finds a lease that hasn't expired yet, the manager scans again shortly after that lease expires, and repeats until no live lease is left. After startup, the manager also checks for running tasks with an expired lease every `leaseDurationMs`, so a task whose worker dies later is recovered without a restart. Each check reads up to `globalConcurrency` running tasks (at least 100, at most 1,000), which normally covers all of them, so the task is recovered within about one `leaseDurationMs` after its lease expires. When more tasks are running than that, for example because other servers use a higher `globalConcurrency`, each further page of running tasks adds one `leaseDurationMs`. For each task the scan recovers:
 
-- If the task's snapshot already holds a suspension from its current attempt, the task is stored as `suspended` without using a retry, and you can answer it with `resume()`.
-- If the task's worker shut down gracefully, it returns to `pending` and is dispatched again without using a retry.
-- If the worker died and the task's `retryCount` is below `maxRetries`, it uses a retry, returns to `pending`, and is dispatched again.
+- If the task's snapshot already holds a suspension from its current attempt, the task is stored as `suspended` without using a delivery, and you can answer it with `resume()`.
+- If the task's worker shut down gracefully, it returns to `pending` and is dispatched again without using a delivery.
+- If the worker died and the task's `deliveryAttempts` is below `maxDeliveryAttempts`, it uses a delivery, returns to `pending`, and is dispatched again.
 - Otherwise, it fails with `Worker process terminated before task completed`. The failure fires `task.failed` and `onTaskFailed` like any other failure.
 
-Only a crash counts against `maxRetries`, so a task that keeps taking its worker down stops after its retries are used, while a deploy doesn't use one.
+A task that keeps taking its worker down stops after its deliveries are used, while a deploy doesn't use one.
+
+A lost task isn't taken over the moment its lease expires. Each delivery it already lost makes it wait longer past the expiry: 1 second the first time, then 2, 4, and so on, up to 30 seconds. A task with no delivery left fails as soon as its lease expires.
 
 The recovery write is conditional on the owner and lease that the scan read, so only one manager recovers each task.
 
-If the pubsub redelivers the unacknowledged dispatch of an abandoned task, the redelivery claims the task once its lease expires and runs it again, even when `maxRetries` is `0`. If the task's snapshot already holds a suspension from its current attempt, the redelivery stores the task as `suspended` instead of running it again.
+If the pubsub redelivers the unacknowledged dispatch of an abandoned task, the redelivery claims the task once it can be taken over and spends a delivery to run it again. If the task's snapshot already holds a suspension from its current attempt, the redelivery stores the task as `suspended` instead of running it again.
 
 The manager that runs the recovered task needs an executor for it. See the known limitations under [non-agent owners](#non-agent-owners).
 
@@ -677,7 +707,7 @@ await mastra.backgroundTaskManager?.enqueue(
 
 `pinToWorker` means work for this task is already in flight on this worker. The `pending` task records this worker as its owner and holds an execution lease, which the worker renews while the task waits for a free slot. Other processes don't recover or dispatch the task while the lease is live.
 
-If the worker dies or shuts down first, that work is lost. Recovery treats the task as a lost attempt, like a running task whose worker died. If `retryCount` is below `maxRetries`, the task uses a retry and runs on another worker, which needs a static executor for it. Otherwise the task fails with `Worker process terminated before task completed`. A task with `maxRetries: 0` never runs on another worker. Other processes check for lapsed pins at startup and then every `leaseDurationMs`, unless `recoverStaleTasksOnStart` is `false`.
+If the worker dies or shuts down first, that work is lost. Recovery treats the task as a lost delivery, like a running task whose worker died. If `deliveryAttempts` is below `maxDeliveryAttempts`, the task uses a delivery and runs on another worker, which needs a static executor for it. Otherwise the task fails with `Worker process terminated before task completed`. A task with `maxDeliveryAttempts: 1` never runs on another worker. Other processes check for lapsed pins at startup and then every `leaseDurationMs`, unless `recoverStaleTasksOnStart` is `false`.
 
 A lapsed lease only shows that the worker stopped renewing it, not that the work stopped. A worker whose event loop stalls past the lease can still be running the task when another worker retries it. Make pinned work idempotent, or guard its side effects, if it can be retried.
 

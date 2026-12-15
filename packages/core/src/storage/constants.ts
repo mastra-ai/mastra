@@ -1009,6 +1009,8 @@ export const TABLE_SCHEMAS: Record<TABLE_NAMES, Record<string, StorageColumn>> =
     suspend_payload: { type: 'jsonb', nullable: true },
     retry_count: { type: 'integer', nullable: false },
     max_retries: { type: 'integer', nullable: false },
+    delivery_attempts: { type: 'integer', nullable: true },
+    max_delivery_attempts: { type: 'integer', nullable: true },
     timeout_ms: { type: 'integer', nullable: false },
     createdAt: { type: 'timestamp', nullable: false },
     startedAt: { type: 'timestamp', nullable: true },

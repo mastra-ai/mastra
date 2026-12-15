@@ -344,11 +344,14 @@ export function buildBackgroundTaskWorkflow(manager: BackgroundTaskManager) {
       // outcome === 'retry' | 'failed'
       if (outcome === 'retry' && task.retryCount < task.maxRetries) {
         // Still `running` and still ours — fence so a superseded worker stops
-        // looping instead of racing the current owner's retries.
+        // looping instead of racing the current owner's retries. The new
+        // attempt gets its own deliveries: the ones the failed attempt lost
+        // to crashed workers don't count against it.
         const advanced = await storage.updateTask(
           taskId,
           {
             retryCount: task.retryCount + 1,
+            deliveryAttempts: 1,
             error: undefined,
             startedAt: nextAttemptStart(task.startedAt),
           },

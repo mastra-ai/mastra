@@ -261,6 +261,9 @@ export const mastraBackgroundTasksTable = defineTable({
   suspend_payload: v.union(v.string(), v.null()),
   retry_count: v.number(),
   max_retries: v.number(),
+  // Optional for rows written before delivery attempts were counted.
+  delivery_attempts: v.optional(v.union(v.number(), v.null())),
+  max_delivery_attempts: v.optional(v.union(v.number(), v.null())),
   timeout_ms: v.number(),
   createdAt: v.string(),
   startedAt: v.union(v.string(), v.null()),

@@ -73,10 +73,7 @@ export interface BackgroundTaskEnvelope {
   inputResponses?: MCPTaskInputResponses;
   /** Every input key this task ever asked for; keys must be unique over its lifetime. */
   usedInputKeys: string[];
-  /**
-   * Attempts started so far, for a traced task's attempt spans. Core's reclaim of a lost attempt
-   * leaves `retryCount` alone, so the row itself can't tell a recovered run from a first one.
-   */
+  /** Attempts started so far, resumes included, for a traced task's attempt spans. */
   attempts?: number;
 }
 
@@ -353,14 +350,16 @@ export class BackgroundTaskMCPTaskStore implements MCPTaskStore, MCPTaskStoreAdm
           agentId: this.#owner,
           resourceId: `${this.#owner}:${principalKey}`,
           timeoutMs: params.ttlMs === null ? MAX_TIMEOUT_MS : Math.min(Math.max(params.ttlMs, 1), MAX_TIMEOUT_MS),
-          maxRetries: recover ? 1 : 0,
+          // Tool errors complete the task with `isError`, so only a lost attempt is ever run again.
+          maxRetries: 0,
+          maxDeliveryAttempts: recover ? 2 : 1,
           expiresAt: params.ttlMs === null ? NEVER : new Date(createdAt + params.ttlMs),
           metadata: envelope as unknown as Record<string, unknown>,
         },
         taskContext,
         // An attempt already running under the request must not also run on a peer that finds
         // the row pending. While the pin's lease is live, peers skip it; if this process dies,
-        // the lost attempt is retried only when `recover` allows a retry.
+        // the lost attempt runs again only when `recover` allows a second delivery.
         { pinToWorker },
       );
       if (fallbackToSync) {
@@ -787,10 +786,12 @@ export class BackgroundTaskMCPTaskStore implements MCPTaskStore, MCPTaskStoreAdm
       expectedOwnerId: row.ownerId ?? null,
       expectedLeaseExpiresAt: row.leaseExpiresAt ?? null,
     };
-    if (envelope.recover && row.retryCount < row.maxRetries) {
+    // Rows written before deliveries were counted spent `retryCount` on lost attempts.
+    const deliveryAttempts = (row.deliveryAttempts ?? row.retryCount + 1) + 1;
+    if (envelope.recover && deliveryAttempts <= (row.maxDeliveryAttempts ?? row.maxRetries + 1)) {
       const won = await storage.updateTask(
         row.id,
-        { status: 'pending', retryCount: row.retryCount + 1, ownerId: undefined, leaseExpiresAt: undefined },
+        { status: 'pending', deliveryAttempts, ownerId: undefined, leaseExpiresAt: undefined },
         fence,
       );
       return won;

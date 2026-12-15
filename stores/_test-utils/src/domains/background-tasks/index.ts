@@ -129,6 +129,34 @@ export function createBackgroundTasksTests({ storage }: BackgroundTasksTestOptio
         expect(result!.retryCount).toBe(2);
       });
 
+      it('reads a row without delivery counts as unset', async () => {
+        if (!bgStorage) return;
+        const task = createSampleTask();
+        await bgStorage.createTask(task);
+
+        const result = await bgStorage.getTask(task.id);
+        expect(result!.deliveryAttempts).toBeUndefined();
+        expect(result!.maxDeliveryAttempts).toBeUndefined();
+      });
+
+      it('stores delivery counts separately from retry counts', async () => {
+        if (!bgStorage) return;
+        const task = createSampleTask({ maxRetries: 3, deliveryAttempts: 1, maxDeliveryAttempts: 5 });
+        await bgStorage.createTask(task);
+
+        await bgStorage.updateTask(task.id, { deliveryAttempts: 4 });
+        const crashed = await bgStorage.getTask(task.id);
+        expect(crashed!.deliveryAttempts).toBe(4);
+        expect(crashed!.maxDeliveryAttempts).toBe(5);
+        expect(crashed!.retryCount).toBe(0);
+
+        await bgStorage.updateTask(task.id, { retryCount: 1, deliveryAttempts: 1 });
+        const retried = await bgStorage.getTask(task.id);
+        expect(retried!.retryCount).toBe(1);
+        expect(retried!.deliveryAttempts).toBe(1);
+        expect(retried!.maxDeliveryAttempts).toBe(5);
+      });
+
       it('clears error on retry', async () => {
         if (!bgStorage) return;
         const task = createSampleTask({
@@ -699,14 +727,22 @@ export function createBackgroundTasksTests({ storage }: BackgroundTasksTestOptio
           expectedLeaseExpiresAt: pinned.leaseExpiresAt ?? null,
         };
         expect(
-          await bgStorage.updateTask(task.id, { retryCount: 1, ownerId: undefined, leaseExpiresAt: undefined }, fence),
+          await bgStorage.updateTask(
+            task.id,
+            { deliveryAttempts: 2, ownerId: undefined, leaseExpiresAt: undefined },
+            fence,
+          ),
         ).toBe(true);
         expect(
-          await bgStorage.updateTask(task.id, { retryCount: 2, ownerId: undefined, leaseExpiresAt: undefined }, fence),
+          await bgStorage.updateTask(
+            task.id,
+            { deliveryAttempts: 3, ownerId: undefined, leaseExpiresAt: undefined },
+            fence,
+          ),
         ).toBe(false);
         const recovered = (await bgStorage.getTask(task.id))!;
         expect(recovered.status).toBe('pending');
-        expect(recovered.retryCount).toBe(1);
+        expect(recovered.deliveryAttempts).toBe(2);
         expect(recovered.ownerId ?? null).toBeNull();
         expect(recovered.leaseExpiresAt ?? null).toBeNull();
       });

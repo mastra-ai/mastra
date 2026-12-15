@@ -59,6 +59,8 @@ export const backgroundTaskResponseSchema = z.object({
   completedAt: z.date().optional(),
   retryCount: z.number(),
   maxRetries: z.number(),
+  deliveryAttempts: z.number().optional(),
+  maxDeliveryAttempts: z.number().optional(),
   timeoutMs: z.number(),
   suspendPayload: z.unknown().optional(),
   suspendedAt: z.date().optional(),

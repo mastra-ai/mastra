@@ -58,6 +58,8 @@ function rowToTask(row: Record<string, any>): BackgroundTask {
     suspendPayload: parseJson(row.suspend_payload),
     retryCount: Number(row.retry_count),
     maxRetries: Number(row.max_retries),
+    deliveryAttempts: row.delivery_attempts != null ? Number(row.delivery_attempts) : undefined,
+    maxDeliveryAttempts: row.max_delivery_attempts != null ? Number(row.max_delivery_attempts) : undefined,
     timeoutMs: Number(row.timeout_ms),
     createdAt: new Date(String(row.createdAt)),
     startedAt: row.startedAt ? new Date(String(row.startedAt)) : undefined,
@@ -105,7 +107,16 @@ export class BackgroundTasksLibSQL extends BackgroundTasksStorage {
     await this.#db.alterTable({
       tableName: TABLE_BACKGROUND_TASKS,
       schema: TABLE_SCHEMAS[TABLE_BACKGROUND_TASKS],
-      ifNotExists: ['suspend_payload', 'suspendedAt', 'ownerId', 'leaseExpiresAt', 'expiresAt', 'metadata'],
+      ifNotExists: [
+        'suspend_payload',
+        'suspendedAt',
+        'ownerId',
+        'leaseExpiresAt',
+        'expiresAt',
+        'metadata',
+        'delivery_attempts',
+        'max_delivery_attempts',
+      ],
     });
   }
 
@@ -142,6 +153,8 @@ export class BackgroundTasksLibSQL extends BackgroundTasksStorage {
         suspend_payload: task.suspendPayload ?? null,
         retry_count: task.retryCount,
         max_retries: task.maxRetries,
+        delivery_attempts: task.deliveryAttempts ?? null,
+        max_delivery_attempts: task.maxDeliveryAttempts ?? null,
         timeout_ms: task.timeoutMs,
         createdAt: task.createdAt.toISOString(),
         startedAt: task.startedAt?.toISOString() ?? null,
@@ -182,6 +195,10 @@ export class BackgroundTasksLibSQL extends BackgroundTasksStorage {
     if ('retryCount' in update) {
       setClauses.push('retry_count = ?');
       params.push(update.retryCount as number);
+    }
+    if ('deliveryAttempts' in update) {
+      setClauses.push('delivery_attempts = ?');
+      params.push(update.deliveryAttempts ?? null);
     }
     if ('startedAt' in update) {
       setClauses.push('startedAt = ?');

@@ -54,6 +54,8 @@ function rowToTask(row: Record<string, any>): BackgroundTask {
     suspendPayload: parseJson(row.suspend_payload),
     retryCount: Number(row.retry_count ?? 0),
     maxRetries: Number(row.max_retries ?? 0),
+    deliveryAttempts: row.delivery_attempts != null ? Number(row.delivery_attempts) : undefined,
+    maxDeliveryAttempts: row.max_delivery_attempts != null ? Number(row.max_delivery_attempts) : undefined,
     timeoutMs: Number(row.timeout_ms ?? 300_000),
     createdAt: new Date(row.createdAt),
     startedAt: row.startedAt ? new Date(row.startedAt) : undefined,
@@ -81,7 +83,16 @@ export class BackgroundTasksStorageD1 extends BackgroundTasksStorage {
     await this.#db.alterTable({
       tableName: TABLE_BACKGROUND_TASKS,
       schema: TABLE_SCHEMAS[TABLE_BACKGROUND_TASKS],
-      ifNotExists: ['suspend_payload', 'suspendedAt', 'ownerId', 'leaseExpiresAt', 'expiresAt', 'metadata'],
+      ifNotExists: [
+        'suspend_payload',
+        'suspendedAt',
+        'ownerId',
+        'leaseExpiresAt',
+        'expiresAt',
+        'metadata',
+        'delivery_attempts',
+        'max_delivery_attempts',
+      ],
     });
   }
 
@@ -109,6 +120,8 @@ export class BackgroundTasksStorageD1 extends BackgroundTasksStorage {
           'suspend_payload',
           'retry_count',
           'max_retries',
+          'delivery_attempts',
+          'max_delivery_attempts',
           'timeout_ms',
           'createdAt',
           'startedAt',
@@ -134,6 +147,8 @@ export class BackgroundTasksStorageD1 extends BackgroundTasksStorage {
           serializeJson(task.suspendPayload),
           task.retryCount,
           task.maxRetries,
+          task.deliveryAttempts ?? null,
+          task.maxDeliveryAttempts ?? null,
           task.timeoutMs,
           task.createdAt.toISOString(),
           task.startedAt?.toISOString() ?? null,
@@ -175,6 +190,10 @@ export class BackgroundTasksStorageD1 extends BackgroundTasksStorage {
     if ('retryCount' in update) {
       sets.push('retry_count = ?');
       params.push(update.retryCount);
+    }
+    if ('deliveryAttempts' in update) {
+      sets.push('delivery_attempts = ?');
+      params.push(update.deliveryAttempts ?? null);
     }
     if ('startedAt' in update) {
       sets.push('startedAt = ?');

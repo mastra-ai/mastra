@@ -588,6 +588,21 @@ describe('MCPServer tasks on Mastra background tasks (libsql)', () => {
     expect(runsIn(counterFile)).toBe(2);
   });
 
+  it('fails a task when its instance shuts down gracefully mid-task, instead of running it again (recover: false)', async () => {
+    const tasks = { tools: { crashy: { mode: 'always' as const, recover: false } } };
+    const b = await instance(tasks);
+    const a = await instance(tasks);
+    await call(a.url, 'crashy');
+    await until(() => runsIn(counterFile) === 1);
+
+    await a.mastra.backgroundTaskManager!.shutdown();
+    expect((await rows(b.mastra))[0]).toMatchObject({ status: 'failed' });
+
+    await sleep(LEASE_MS * 2);
+    expect((await rows(b.mastra))[0]).toMatchObject({ status: 'failed' });
+    expect(runsIn(counterFile)).toBe(1);
+  });
+
   it('hands the lease back on a graceful shutdown, so a peer runs the task again (recover: true)', async () => {
     const tasks = { tools: { crashy: { mode: 'always' as const, recover: true } } };
     const b = await instance(tasks);

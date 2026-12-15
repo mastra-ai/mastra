@@ -90,6 +90,8 @@ describe('BackgroundTasksConvex', () => {
         suspend_payload: null,
         retry_count: 0,
         max_retries: 2,
+        delivery_attempts: null,
+        max_delivery_attempts: null,
         timeout_ms: 30_000,
         createdAt: '2026-01-01T00:00:00.000Z',
         startedAt: null,
@@ -176,6 +178,29 @@ describe('BackgroundTasksConvex', () => {
         suspendedAt: null,
       },
     });
+  });
+
+  it('round-trips delivery counts and reads rows written before them as unset', async () => {
+    const rows = new Map<string, Record<string, unknown>>();
+    const { client } = createClient({
+      callStorage: vi.fn(async (request: StorageRequest) => {
+        if (request.op === 'insert') rows.set(String(request.record.id), request.record);
+        if (request.op === 'patch')
+          rows.set(String(request.id), { ...rows.get(String(request.id)), ...request.record });
+        if (request.op === 'load') return rows.get(String((request.keys as { id: string }).id)) ?? null;
+        return true;
+      }),
+    });
+    const storage = new BackgroundTasksConvex({ client });
+
+    await storage.createTask(createTask({ deliveryAttempts: 1, maxDeliveryAttempts: 5 }));
+    await storage.updateTask('task-1', { deliveryAttempts: 3 });
+    expect(await storage.getTask('task-1')).toMatchObject({ deliveryAttempts: 3, maxDeliveryAttempts: 5 });
+
+    rows.set('legacy', createStoredTask({ id: 'legacy' }));
+    const legacy = await storage.getTask('legacy');
+    expect(legacy!.deliveryAttempts).toBeUndefined();
+    expect(legacy!.maxDeliveryAttempts).toBeUndefined();
   });
 
   it('clears nullable JSON fields while omitting undefined non-null fields from task patches', async () => {

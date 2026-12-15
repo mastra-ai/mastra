@@ -32,6 +32,13 @@ const SHUTDOWN_GRACE_PERIOD_MS = 5_000;
 const SHUTDOWN_ABORT_MESSAGE = 'Background task manager is shutting down';
 const WORKER_TERMINATED_MESSAGE = 'Worker process terminated before task completed';
 const TASK_OWNERSHIP_LOST_MESSAGE = 'Background task execution ownership was taken over by another worker';
+const DEFAULT_MAX_DELIVERY_ATTEMPTS = 5;
+
+function assertMaxDeliveryAttempts(value: number): void {
+  if (!Number.isInteger(value) || value < 1) {
+    throw new Error(`Background task maxDeliveryAttempts must be an integer of at least 1 (received: ${value})`);
+  }
+}
 
 function workflowRunError(result: { status: string; error?: unknown; tripwire?: { reason?: string } }): unknown {
   if (result.error !== undefined) return result.error;
@@ -122,6 +129,7 @@ export class BackgroundTaskManager {
       | 'defaultTimeoutMs'
       | 'recoverStaleTasksOnStart'
       | 'leaseDurationMs'
+      | 'maxDeliveryAttempts'
     >
   > &
     BackgroundTaskManagerConfig;
@@ -251,6 +259,8 @@ export class BackgroundTaskManager {
         );
       }
     }
+    const maxDeliveryAttempts = config.maxDeliveryAttempts ?? DEFAULT_MAX_DELIVERY_ATTEMPTS;
+    assertMaxDeliveryAttempts(maxDeliveryAttempts);
     this.config = {
       ...config,
       globalConcurrency: config.globalConcurrency ?? 10,
@@ -259,6 +269,7 @@ export class BackgroundTaskManager {
       defaultTimeoutMs: config.defaultTimeoutMs ?? 300_000,
       recoverStaleTasksOnStart: config.recoverStaleTasksOnStart ?? true,
       leaseDurationMs,
+      maxDeliveryAttempts,
     };
   }
 
@@ -518,6 +529,7 @@ export class BackgroundTaskManager {
       throw new Error('pinToWorker requires a task context');
     }
     if (context) this.#assertCanRunLocalTasks('enqueue');
+    if (payload.maxDeliveryAttempts !== undefined) assertMaxDeliveryAttempts(payload.maxDeliveryAttempts);
 
     // Mastra fires `init` as fire-and-forget. If a caller hits enqueue
     // before init completes, the dispatch publish fires before the worker
@@ -539,6 +551,8 @@ export class BackgroundTaskManager {
       runId: payload.runId,
       retryCount: 0,
       maxRetries: payload.maxRetries ?? this.config.defaultRetries?.maxRetries ?? 0,
+      deliveryAttempts: 1,
+      maxDeliveryAttempts: payload.maxDeliveryAttempts ?? this.config.maxDeliveryAttempts,
       timeoutMs: payload.timeoutMs ?? this.config.defaultTimeoutMs,
       createdAt,
       ...(payload.expiresAt ? { expiresAt: payload.expiresAt } : {}),
@@ -625,15 +639,14 @@ export class BackgroundTaskManager {
       if (isTerminalStatus(task.status)) {
         return; // no-op for terminal states
       }
-      // Shutdown leaves a suspended task resumable, and a running one with
-      // retries for the next process to recover. A running task whose tool has
-      // already called `suspend()` is being suspended, so it is kept too.
-      // Checked on every pass: a suspension that wins the conditional write
-      // below is kept (#30226).
+      // Shutdown leaves a suspended task resumable, and hands a running one
+      // back for the next process to run when it may be delivered again. A
+      // running task whose tool has already called `suspend()` is being
+      // suspended, so it is kept too. Checked on every pass: a suspension that
+      // wins the conditional write below is kept (#30226).
       if (
         reason === 'shutdown' &&
-        (task.status === 'suspended' ||
-          (task.status === 'running' && (task.maxRetries > 0 || this.#suspendPayloads.has(taskId))))
+        (task.status === 'suspended' || (task.status === 'running' && this.#handsBackOnShutdown(task)))
       ) {
         return;
       }
@@ -1367,17 +1380,25 @@ export class BackgroundTaskManager {
       await this.#cancel(taskId, 'shutdown');
       return;
     }
-    // A task with retries is handed back for the next process to resume. One
-    // whose tool already called `suspend()` is being suspended, so it keeps
-    // its question (#30226).
-    if (task.maxRetries > 0 || this.#suspendPayloads.has(taskId)) return;
-    // Without retries the task can't run again. Shutdown didn't cancel it, so
-    // it ends the way a crash ends it rather than looking like a user cancel.
+    if (this.#handsBackOnShutdown(task)) return;
+    // The task may not be delivered again, so it ends the way a crash ends it
+    // rather than looking like a user cancel.
     const fence = { expectedStatus: 'running' as const, expectedOwnerId: this.workerId };
     if (await this.#failTerminated(storage, taskId, fence, { runLocalHooks: true })) {
       this.ownedLeases.delete(taskId);
       await this.#cancelWorkflowRun(taskId);
     }
+  }
+
+  /**
+   * Whether shutdown hands a running task back with its lease for the next
+   * process to run. That costs neither budget: a clean shutdown isn't a
+   * failure. A task out of deliveries, such as one with `maxDeliveryAttempts: 1`
+   * that must never run twice, isn't handed back. One whose tool already
+   * called `suspend()` keeps its question (#30226).
+   */
+  #handsBackOnShutdown(task: BackgroundTask): boolean {
+    return this.#nextDelivery(task) !== undefined || this.#suspendPayloads.has(task.id);
   }
 
   /**
@@ -1560,12 +1581,11 @@ export class BackgroundTaskManager {
       return true;
     }
 
-    if (isRunningRedelivery && task.leaseExpiresAt && task.leaseExpiresAt.getTime() > Date.now()) {
-      // The task still holds a live lease, so its owner is presumed alive and
-      // reclaiming it here would double-run the task. A duplicate delivery for a
+    if (isRunningRedelivery && this.#isHeld(task, Date.now())) {
+      // The task's owner still holds it (see `#takeoverAt`), so taking it over
+      // here could double-run it or skip its backoff. A duplicate delivery for a
       // run this worker already tracks is acknowledged; any other case is left
-      // unacked so the broker redelivers it once the lease lapses and the task
-      // can be recovered by a live owner.
+      // unacked so the broker redelivers it once the task can be taken over.
       return task.ownerId === this.workerId;
     }
     // A worker that died after saving its run's suspension, but before storing
@@ -1593,22 +1613,22 @@ export class BackgroundTaskManager {
     // heartbeat may renew its lease between the read above and this write.
     const pinnedHere = task.status === 'pending' && task.ownerId === this.workerId;
 
-    // Count retries from the task row, not the message's delivery count:
+    // Count deliveries from the task row, not the message's delivery count:
     // deliveries refused above on a live lease raise that count without
     // running anything. As in stale recovery (`#reclaimLapsedRunning`), taking
     // over a running task whose owner is still set means its worker died
-    // mid-run, which spends a retry; a clean shutdown clears the owner to hand
-    // the task back, which costs nothing. A pending task's earlier delivery
-    // was declined before it started, so it keeps its count too.
-    const handedBack = !task.ownerId && task.maxRetries > 0;
+    // mid-run, which spends a delivery; a clean shutdown clears the owner to
+    // hand the task back, which costs nothing. A pending task's earlier
+    // delivery was declined before it started, so it keeps its count too.
+    const handedBack = !task.ownerId;
     const takesOverCrashedRun = isRunningRedelivery && !isRestart && !handedBack;
-    const retryCount = takesOverCrashedRun ? task.retryCount + 1 : task.retryCount;
-    if (takesOverCrashedRun && retryCount > task.maxRetries) {
-      // The task's worker died mid-run and it has no retries left. Fail it, as
-      // stale recovery does for a lapsed `running` row (`#reclaimLapsedRunning`),
-      // instead of running it again because the broker handed its dispatch to
-      // another worker. Without this, a task that kills its worker is re-run
-      // on every takeover.
+    const deliveryAttempts = takesOverCrashedRun ? this.#nextDelivery(task) : task.deliveryAttempts;
+    if (takesOverCrashedRun && deliveryAttempts === undefined) {
+      // The task's worker died mid-run and its attempt has no deliveries left.
+      // Fail it, as stale recovery does for a lapsed `running` row
+      // (`#reclaimLapsedRunning`), instead of running it again because the
+      // broker handed its dispatch to another worker. Without this, a task
+      // that kills its worker is re-run on every takeover.
       await this.#failTerminated(storage, taskId, {
         expectedStatus: 'running',
         expectedOwnerId: task.ownerId ?? null,
@@ -1627,7 +1647,7 @@ export class BackgroundTaskManager {
       {
         status: 'running',
         startedAt: nextAttemptStart(task.startedAt),
-        retryCount,
+        ...(takesOverCrashedRun && { deliveryAttempts }),
         ownerId: this.workerId,
         leaseExpiresAt: new Date(Date.now() + this.config.leaseDurationMs),
       },
@@ -2572,10 +2592,10 @@ export class BackgroundTaskManager {
   /**
    * Recovers tasks left in 'running' or 'pending' state from a previous process.
    *
-   * Running tasks are only reclaimed once their execution lease has lapsed, so
-   * one whose owner died moments before this scan is still protected. When that
-   * happens the scan reschedules itself for the moment the earliest such lease
-   * expires — see `#scheduleStaleRecovery`.
+   * Running tasks are only reclaimed once their owner's hold lapsed (see
+   * `#takeoverAt`), so one whose owner died moments before this scan is still
+   * protected. When that happens the scan reschedules itself for the moment the
+   * earliest such row can be taken over — see `#scheduleStaleRecovery`.
    */
   private async recoverStaleTasks(): Promise<void> {
     if (this.shuttingDown) return;
@@ -2585,9 +2605,9 @@ export class BackgroundTaskManager {
       const { tasks: staleTasks } = await storage.listTasks({ status: 'running' });
       let nextSweepAt: number | undefined;
       for (const task of staleTasks) {
-        if (isLiveRunning(task, now)) {
-          const leaseExpiry = task.leaseExpiresAt!.getTime();
-          nextSweepAt = nextSweepAt === undefined ? leaseExpiry : Math.min(nextSweepAt, leaseExpiry);
+        const takeoverAt = this.#takeoverAt(task);
+        if (takeoverAt !== undefined && takeoverAt > now) {
+          nextSweepAt = nextSweepAt === undefined ? takeoverAt : Math.min(nextSweepAt, takeoverAt);
           continue;
         }
         // Re-pended rows are dispatched by the pending pass below.
@@ -2601,9 +2621,9 @@ export class BackgroundTaskManager {
       });
       for (const task of pendingTasks) {
         if (task.ownerId) {
-          const leaseExpiry = task.leaseExpiresAt?.getTime();
-          if (leaseExpiry !== undefined && leaseExpiry > now) {
-            nextSweepAt = nextSweepAt === undefined ? leaseExpiry : Math.min(nextSweepAt, leaseExpiry);
+          const takeoverAt = this.#takeoverAt(task);
+          if (takeoverAt !== undefined && takeoverAt > now) {
+            nextSweepAt = nextSweepAt === undefined ? takeoverAt : Math.min(nextSweepAt, takeoverAt);
           }
           if (await this.#recoverLapsedPinWhenFree(storage, task, now)) await this.#dispatchRecoveredPin(task);
           continue;
@@ -2624,7 +2644,7 @@ export class BackgroundTaskManager {
 
   /**
    * Reclaims a `running` row whose lease lapsed: re-pends it, or fails it once
-   * it is out of retries. Returns `true` when the row was re-pended and should
+   * its attempt is out of deliveries. Returns `true` when the row was re-pended and should
    * be dispatched; `false` when it was failed or another worker got to it first.
    */
   async #reclaimLapsedRunning(
@@ -2642,12 +2662,13 @@ export class BackgroundTaskManager {
     if (await this.#recoverSavedSuspension(storage, task, fence)) return false;
     // A lease that lapsed with its owner still set means the worker died
     // mid-run, possibly because of this task, so re-pending it spends a
-    // retry like a lapsed pin in `#recoverLapsedPin`; otherwise a task that
+    // delivery like a lapsed pin in `#recoverLapsedPin`; otherwise a task that
     // kills its worker is re-run by every process that starts. A graceful
     // shutdown clears the owner to hand the task back, and that costs
     // nothing.
-    const handedBack = !task.ownerId && task.maxRetries > 0;
-    if (handedBack || task.retryCount < task.maxRetries) {
+    const handedBack = !task.ownerId;
+    const deliveryAttempts = handedBack ? task.deliveryAttempts : this.#nextDelivery(task);
+    if (handedBack || deliveryAttempts !== undefined) {
       // `startedAt` is kept: it names the task's last attempt, and the next
       // claim must name a later one so recovery never takes a suspension that
       // attempt's run saved for the new attempt's (see `#recoverSavedSuspension`).
@@ -2655,7 +2676,7 @@ export class BackgroundTaskManager {
         task.id,
         {
           status: 'pending',
-          retryCount: handedBack ? task.retryCount : task.retryCount + 1,
+          deliveryAttempts,
           ownerId: undefined,
           leaseExpiresAt: undefined,
         },
@@ -2749,10 +2770,45 @@ export class BackgroundTaskManager {
   }
 
   /**
+   * The delivery a takeover of `task` runs as, or `undefined` once the current
+   * attempt has used all its deliveries. Rows written before deliveries were
+   * counted keep the budget they were written under, where every lost attempt
+   * spent a retry, so a `maxRetries: 0` row in flight during an upgrade still
+   * never runs twice.
+   */
+  #nextDelivery(task: BackgroundTask): number | undefined {
+    const next = (task.deliveryAttempts ?? task.retryCount + 1) + 1;
+    return next > (task.maxDeliveryAttempts ?? task.maxRetries + 1) ? undefined : next;
+  }
+
+  /**
+   * When another worker may take `task` over from an owner that stopped
+   * renewing its lease, or `undefined` for a row no worker holds. A live lease
+   * proves the owner is alive. Past it, a row that will run again waits another
+   * 1s, 2s, 4s… up to 30s per delivery it already lost, so a task that kills
+   * its worker doesn't take the next ones down back to back. A row out of
+   * deliveries is only failed, so it doesn't wait.
+   */
+  #takeoverAt(task: BackgroundTask): number | undefined {
+    if (!task.ownerId || !task.leaseExpiresAt) return undefined;
+    const lapsedAt = task.leaseExpiresAt.getTime();
+    const next = this.#nextDelivery(task);
+    if (next === undefined) return lapsedAt;
+    // The timing floor is 1s outside tests.
+    return lapsedAt + Math.min(this.#timingFloorMs * 2 ** (next - 2), this.#timingFloorMs * 30);
+  }
+
+  /** Whether `task` is still its owner's at `now`, see {@link #takeoverAt}. */
+  #isHeld(task: BackgroundTask, now: number): boolean {
+    const takeoverAt = this.#takeoverAt(task);
+    return takeoverAt !== undefined && takeoverAt > now;
+  }
+
+  /**
    * Accounts for a `pinToWorker` row whose owner stopped renewing its lease.
    * A pin means work for the row was in flight on its owner, so a lapsed pin
-   * is a lost attempt, handled like a `running` row whose lease lapsed: it
-   * consumes a retry and is unpinned, or it fails. Returns `true` when the row
+   * is a lost delivery, handled like a `running` row whose lease lapsed: it
+   * spends a delivery and is unpinned, or it fails. Returns `true` when the row
    * was unpinned and should be dispatched; `false` when the lease is still
    * live, the row was failed, or another worker got to it first.
    */
@@ -2761,19 +2817,16 @@ export class BackgroundTaskManager {
     task: BackgroundTask,
     now: number,
   ): Promise<boolean> {
-    if (task.leaseExpiresAt && task.leaseExpiresAt.getTime() > now) return false;
+    if (this.#isHeld(task, now)) return false;
     const fence = {
       expectedStatus: 'pending' as const,
       expectedOwnerId: task.ownerId ?? null,
       expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
     };
-    const retry = task.retryCount < task.maxRetries;
+    const deliveryAttempts = this.#nextDelivery(task);
+    const retry = deliveryAttempts !== undefined;
     const recovered = retry
-      ? await storage.updateTask(
-          task.id,
-          { retryCount: task.retryCount + 1, ownerId: undefined, leaseExpiresAt: undefined },
-          fence,
-        )
+      ? await storage.updateTask(task.id, { deliveryAttempts, ownerId: undefined, leaseExpiresAt: undefined }, fence)
       : await this.#failTerminated(storage, task.id, fence);
     if (recovered) {
       // The lapse only proves the owner stopped renewing. Its adopted work may
@@ -2792,17 +2845,17 @@ export class BackgroundTaskManager {
   /**
    * {@link #recoverLapsedPin}, but a row that would be retried is only unpinned
    * while a slot is free: an unpinned pending row is no longer seen by the pin
-   * sweep, so unpinning it without dispatching would spend the retry and leave
-   * it waiting for a restart. Without a slot the pin stays lapsed and a later
-   * sweep tries again. A row out of retries is failed either way.
+   * sweep, so unpinning it without dispatching would spend the delivery and
+   * leave it waiting for a restart. Without a slot the pin stays lapsed and a
+   * later sweep tries again. A row out of deliveries is failed either way.
    */
   async #recoverLapsedPinWhenFree(
     storage: Awaited<ReturnType<BackgroundTaskManager['getStorage']>>,
     task: BackgroundTask,
     now: number,
   ): Promise<boolean> {
-    const lapsed = !task.leaseExpiresAt || task.leaseExpiresAt.getTime() <= now;
-    if (lapsed && task.retryCount < task.maxRetries && !(await this.checkConcurrency(task.agentId))) return false;
+    const lapsed = !this.#isHeld(task, now);
+    if (lapsed && this.#nextDelivery(task) !== undefined && !(await this.checkConcurrency(task.agentId))) return false;
     return this.#recoverLapsedPin(storage, task, now);
   }
 
@@ -2854,7 +2907,7 @@ export class BackgroundTaskManager {
         (this.runningSweepPage + 1) * runningPageSize < runningTotal ? this.runningSweepPage + 1 : 0;
       for (const task of running) {
         if (this.shuttingDown) return;
-        if (isLiveRunning(task, now)) continue;
+        if (this.#isHeld(task, now)) continue;
         // Queue it rather than dispatching now: the dead row counted against
         // concurrency until it was re-pended, and the drain re-checks the limit.
         if (await this.#reclaimLapsedRunning(storage, task)) this.localPendingTaskIds.add(task.id);
@@ -2889,7 +2942,7 @@ export class BackgroundTaskManager {
   }
 
   /**
-   * Re-runs the stale-task scan once the earliest still-valid lease lapses.
+   * Re-runs the stale-task scan once the earliest held row can be taken over.
    * Rescheduling is harmless while an owner stays alive: its heartbeat keeps
    * pushing the expiry out, so each pass simply schedules the next one.
    */
@@ -2914,14 +2967,6 @@ export class BackgroundTaskManager {
     // Never keep the process alive just to sweep for stale tasks.
     this.staleRecoveryTimeout.unref?.();
   }
-}
-
-/**
- * A still-valid lease proves a `running` row's owner is alive. This is what
- * stops a second worker from taking over a task another process is running.
- */
-function isLiveRunning(task: BackgroundTask, now: number): boolean {
-  return Boolean(task.ownerId && task.leaseExpiresAt && task.leaseExpiresAt.getTime() > now);
 }
 
 function suspensionToken(task: BackgroundTask): number | null {

@@ -1,0 +1,23 @@
+---
+'@mastra/core': minor
+---
+
+**Background tasks count crashes apart from tool errors.** A task now has two budgets: `maxRetries` for errors its tool throws, and the new `maxDeliveryAttempts` (default 5) for attempts lost when a worker crashes or its lease lapses. Losing a worker no longer spends a retry, and each retry starts with fresh deliveries. Set `maxDeliveryAttempts: 1` for tools that must never run twice.
+
+```ts
+const mastra = new Mastra({
+  backgroundTasks: { enabled: true, maxDeliveryAttempts: 3 },
+});
+
+const sendEmail = createTool({
+  id: 'send-email',
+  background: { enabled: true, maxRetries: 2, maxDeliveryAttempts: 1 },
+  // ...
+});
+```
+
+**A task without retries runs again after a crash.** A task with `maxRetries: 0`, the default, used to fail with `Worker process terminated before task completed` when its worker crashed. It now runs again on another worker, up to `maxDeliveryAttempts` times. Set `maxDeliveryAttempts: 1` to keep the old behavior. Tasks created before upgrading keep the budget they were created with.
+
+**Shutdown hands running tasks to the next worker.** A graceful shutdown hands back every running task that can run again, whatever its `maxRetries`, without spending either budget. Only a task with no delivery left, such as one with `maxDeliveryAttempts: 1`, fails on shutdown.
+
+**Lost tasks are taken over with a backoff.** After a lease lapses, a task waits 1 second before another worker takes it over, doubling with each delivery it already lost, up to 30 seconds, so a task that crashes workers doesn't take them down back to back.

@@ -12,6 +12,8 @@ export interface ResolvedBackgroundConfig {
   disposition: BackgroundExecutionDisposition;
   timeoutMs: number;
   maxRetries: number;
+  /** The tool's own `maxDeliveryAttempts`; the manager's applies when unset. */
+  maxDeliveryAttempts?: number;
 }
 
 /**
@@ -92,7 +94,13 @@ export function resolveBackgroundConfig({
   const maxRetries =
     llmOverride?.maxRetries ?? toolConfig?.maxRetries ?? managerConfig?.defaultRetries?.maxRetries ?? 0;
 
-  return { runInBackground: disposition !== 'foreground', disposition, timeoutMs, maxRetries };
+  return {
+    runInBackground: disposition !== 'foreground',
+    disposition,
+    timeoutMs,
+    maxRetries,
+    maxDeliveryAttempts: toolConfig?.maxDeliveryAttempts,
+  };
 }
 
 /**

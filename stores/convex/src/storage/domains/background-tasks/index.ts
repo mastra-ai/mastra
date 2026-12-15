@@ -24,6 +24,8 @@ type StoredTask = {
   suspend_payload: string | null;
   retry_count: number;
   max_retries: number;
+  delivery_attempts?: number | null;
+  max_delivery_attempts?: number | null;
   timeout_ms: number;
   createdAt: string;
   startedAt: string | null;
@@ -62,6 +64,8 @@ function toStored(task: BackgroundTask): StoredTask {
     suspend_payload: serializeJson(task.suspendPayload),
     retry_count: task.retryCount,
     max_retries: task.maxRetries,
+    delivery_attempts: task.deliveryAttempts ?? null,
+    max_delivery_attempts: task.maxDeliveryAttempts ?? null,
     timeout_ms: task.timeoutMs,
     createdAt: task.createdAt.toISOString(),
     startedAt: task.startedAt?.toISOString() ?? null,
@@ -82,6 +86,7 @@ function toStoredPatch(update: UpdateBackgroundTask): StoredTaskPatch {
   if ('suspendPayload' in update) patch.suspend_payload = serializeJson(update.suspendPayload);
   if (update.retryCount !== undefined) patch.retry_count = update.retryCount;
   if (update.maxRetries !== undefined) patch.max_retries = update.maxRetries;
+  if ('deliveryAttempts' in update) patch.delivery_attempts = update.deliveryAttempts ?? null;
   if (update.timeoutMs !== undefined) patch.timeout_ms = update.timeoutMs;
   if ('startedAt' in update) patch.startedAt = update.startedAt?.toISOString() ?? null;
   if ('suspendedAt' in update) patch.suspendedAt = update.suspendedAt?.toISOString() ?? null;
@@ -122,6 +127,8 @@ function fromStored(stored: StoredTask | Record<string, any>): BackgroundTask {
     suspendPayload: parseJson(legacyOrCurrent<string | null>(record, 'suspend_payload', 'suspendPayload')),
     retryCount: legacyOrCurrent<number>(record, 'retry_count', 'retryCount'),
     maxRetries: legacyOrCurrent<number>(record, 'max_retries', 'maxRetries'),
+    deliveryAttempts: record.delivery_attempts ?? undefined,
+    maxDeliveryAttempts: record.max_delivery_attempts ?? undefined,
     timeoutMs: legacyOrCurrent<number>(record, 'timeout_ms', 'timeoutMs'),
     createdAt: new Date(record.createdAt),
     startedAt: record.startedAt ? new Date(record.startedAt) : undefined,

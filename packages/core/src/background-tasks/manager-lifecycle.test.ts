@@ -139,6 +139,8 @@ function makeRunningTask(overrides: Partial<BackgroundTask> = {}): BackgroundTas
     startedAt: new Date(),
     retryCount: 0,
     maxRetries: 1,
+    deliveryAttempts: 1,
+    maxDeliveryAttempts: 5,
     timeoutMs: 60_000,
     ...overrides,
   };
@@ -289,7 +291,62 @@ describe('BackgroundTaskManager lifecycle', () => {
     await expect(shutdownPromise).resolves.toBeUndefined();
   });
 
-  it('fails a running task without retries on shutdown, the way a crash would, instead of cancelling it (#31306)', async () => {
+  // A clean shutdown isn't a failure: the task is neither failed nor cancelled,
+  // whatever its retries, and costs neither of its budgets. (#31306)
+  it('hands a running task without retries back on shutdown instead of failing or cancelling it', async () => {
+    const onTaskFailed = vi.fn();
+    const onTaskCancelled = vi.fn();
+    const store = new MockStore();
+    const mastra = new Mastra({
+      logger: false,
+      storage: store,
+      backgroundTasks: { enabled: true, onTaskFailed, onTaskCancelled },
+    });
+    const manager = mastra.backgroundTaskManager!;
+    const started = Promise.withResolvers<void>();
+    manager.registerStaticExecutor('wait', {
+      execute: (_args: unknown, { abortSignal }: { abortSignal?: AbortSignal }) => {
+        started.resolve();
+        return new Promise((_, reject) =>
+          abortSignal?.addEventListener('abort', () => reject(abortSignal.reason), { once: true }),
+        );
+      },
+    });
+    const chunks: any[] = [];
+    const stop = new AbortController();
+    const consumer = (async () => {
+      for await (const chunk of manager.stream({ abortSignal: stop.signal }) as any) chunks.push(chunk);
+    })();
+
+    try {
+      const { task } = await manager.enqueue({
+        runId: 'run-1',
+        toolName: 'wait',
+        toolCallId: 'call-1',
+        args: {},
+        agentId: 'agent-1',
+        maxRetries: 0,
+      });
+      await started.promise;
+
+      await manager.shutdown();
+
+      const stored = await (await store.getStore('backgroundTasks'))!.getTask(task.id);
+      expect(stored).toMatchObject({ status: 'running', retryCount: 0, deliveryAttempts: 1 });
+      expect(stored?.ownerId).toBeUndefined();
+      expect(stored?.leaseExpiresAt).toBeUndefined();
+      expect(onTaskFailed).not.toHaveBeenCalled();
+      expect(onTaskCancelled).not.toHaveBeenCalled();
+      expect(chunks.map(c => c.type)).not.toContain('background-task-failed');
+      expect(chunks.map(c => c.type)).not.toContain('background-task-cancelled');
+    } finally {
+      stop.abort();
+      await consumer;
+      mastra.__unregisterHooks();
+    }
+  });
+
+  it('fails a running task that must never run twice on shutdown, the way a crash would, instead of cancelling it (#31306)', async () => {
     const onTaskFailed = vi.fn();
     const onTaskCancelled = vi.fn();
     const store = new MockStore();
@@ -319,7 +376,7 @@ describe('BackgroundTaskManager lifecycle', () => {
         toolCallId: 'call-1',
         args: {},
         agentId: 'agent-1',
-        maxRetries: 0,
+        maxDeliveryAttempts: 1,
       });
       await started.promise;
 
@@ -354,7 +411,14 @@ describe('BackgroundTaskManager lifecycle', () => {
 
     try {
       const { task } = await manager.enqueue(
-        { runId: 'run-1', toolName: 'wait', toolCallId: 'call-1', args: {}, agentId: 'agent-1', maxRetries: 0 },
+        {
+          runId: 'run-1',
+          toolName: 'wait',
+          toolCallId: 'call-1',
+          args: {},
+          agentId: 'agent-1',
+          maxDeliveryAttempts: 1,
+        },
         {
           executor: {
             execute: (args: unknown, options: { abortSignal?: AbortSignal }) => {
@@ -410,7 +474,7 @@ describe('BackgroundTaskManager lifecycle', () => {
         toolCallId: 'call-1',
         args: {},
         agentId: 'agent-1',
-        maxRetries: 0,
+        maxDeliveryAttempts: 1,
       });
       await started.promise;
 
@@ -428,7 +492,7 @@ describe('BackgroundTaskManager lifecycle', () => {
     const manager = new BackgroundTaskManager({ enabled: true });
     manager.__registerMastra(mastra);
     const storage = await manager.getStorage();
-    await storage.createTask(makeRunningTask({ maxRetries: 0 }));
+    await storage.createTask(makeRunningTask({ maxDeliveryAttempts: 1 }));
     manager.activeAbortControllers.set('task-1', new AbortController());
     const error = new Error('storage unavailable');
     vi.spyOn(storage, 'updateTask').mockRejectedValue(error);
@@ -1217,14 +1281,14 @@ describe('BackgroundTaskManager lifecycle', () => {
     await pubsub.close();
   });
 
-  it('does not consume a retry when a redelivered dispatch was declined before starting', async () => {
+  it('does not spend a delivery when a redelivered dispatch was declined before starting', async () => {
     const pubsub = new CapturingPubSub();
     const manager = new BackgroundTaskManager({ enabled: true });
     await manager.init(pubsub);
 
     // A previous worker declined the dispatch during shutdown before marking
     // the task running, so the redelivered event (deliveryAttempt: 2) finds
-    // the task still pending. The retry budget must stay intact.
+    // the task still pending. Its delivery count must stay intact.
     const pendingTask = makeRunningTask({ status: 'pending', startedAt: undefined });
     const updateTask = vi.fn(async () => true);
     const workflowRun = { start: vi.fn(async () => ({ status: 'success' })) };
@@ -1253,11 +1317,16 @@ describe('BackgroundTaskManager lifecycle', () => {
 
     await pubsub.dispatchCallback!(event, ack);
 
-    expect(updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({ status: 'running', retryCount: 0 }), {
+    expect(updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({ status: 'running' }), {
       expectedStatus: 'pending',
       expectedOwnerId: null,
       expectedLeaseExpiresAt: null,
     });
+    expect(updateTask).not.toHaveBeenCalledWith(
+      'task-1',
+      expect.objectContaining({ deliveryAttempts: expect.anything() }),
+      expect.anything(),
+    );
     expect(ack).toHaveBeenCalled();
     await manager.shutdown();
     await pubsub.close();
@@ -1299,29 +1368,41 @@ describe('BackgroundTaskManager lifecycle', () => {
 
     await pubsub.dispatchCallback!(event, ack);
 
-    expect(updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({ status: 'running', retryCount: 1 }), {
-      expectedStatus: 'running',
-      expectedOwnerId: 'dead-worker',
-      expectedLeaseExpiresAt: leaseExpiresAt,
-    });
+    // The crash spends a delivery, not one of the tool's error retries.
+    expect(updateTask).toHaveBeenCalledWith(
+      'task-1',
+      expect.objectContaining({ status: 'running', deliveryAttempts: 2 }),
+      {
+        expectedStatus: 'running',
+        expectedOwnerId: 'dead-worker',
+        expectedLeaseExpiresAt: leaseExpiresAt,
+      },
+    );
+    expect(updateTask).not.toHaveBeenCalledWith(
+      'task-1',
+      expect.objectContaining({ retryCount: expect.anything() }),
+      expect.anything(),
+    );
     expect(ack).toHaveBeenCalled();
     await manager.shutdown();
     await pubsub.close();
   });
 
-  it('spends one retry on top of the stored count when a redelivered dispatch finds the task crashed', async () => {
+  it('spends one delivery on top of the stored count when a redelivered dispatch finds the task crashed', async () => {
     const pubsub = new CapturingPubSub();
     const manager = new BackgroundTaskManager({ enabled: true });
     await manager.init(pubsub);
 
-    // Startup recovery already spent two retries on crashes, then the third
-    // run crashed too. That crash spends a third retry. The message's
-    // delivery count knows nothing about the earlier two.
+    // Startup recovery already handed the attempt to two more workers after
+    // crashes, then the third run crashed too. That crash spends a fourth
+    // delivery. The message's delivery count knows nothing about the earlier
+    // two.
     const crashedTask = makeRunningTask({
-      retryCount: 2,
-      maxRetries: 3,
+      deliveryAttempts: 3,
+      maxDeliveryAttempts: 5,
       ownerId: 'dead-worker',
-      leaseExpiresAt: new Date(Date.now() - 1_000),
+      // Lapsed long enough ago to be past the 4s a third lost delivery waits.
+      leaseExpiresAt: new Date(Date.now() - 60_000),
     });
     const updateTask = vi.fn(async () => true);
     const workflowRun = { start: vi.fn(async () => ({ status: 'success' })) };
@@ -1354,7 +1435,7 @@ describe('BackgroundTaskManager lifecycle', () => {
 
     expect(updateTask).toHaveBeenCalledWith(
       'task-1',
-      expect.objectContaining({ status: 'running', retryCount: 3 }),
+      expect.objectContaining({ status: 'running', deliveryAttempts: 4 }),
       expect.objectContaining({ expectedStatus: 'running' }),
     );
     await manager.shutdown();
@@ -1401,51 +1482,88 @@ describe('BackgroundTaskManager lifecycle', () => {
     return { updateTask, start: workflowRun.start, ack, close };
   }
 
-  it("runs a crashed task's remaining retry even when earlier deliveries were refused on its live lease", async () => {
+  it("runs a crashed task's remaining delivery even when earlier deliveries were refused on its live lease", async () => {
     // The first run crashed. One delivery arrived while its lease was still
     // live and was left unacked, so this is the message's third delivery, but
-    // the task has run only once and still has its one retry.
+    // the task has run only once and may still be delivered once more.
     const leaseExpiresAt = new Date(Date.now() - 1_000);
-    const task = makeRunningTask({ retryCount: 0, maxRetries: 1, ownerId: 'dead-worker', leaseExpiresAt });
+    const task = makeRunningTask({ maxDeliveryAttempts: 2, ownerId: 'dead-worker', leaseExpiresAt });
     const { updateTask, start, ack, close } = await redeliverDispatch(task, 3);
 
-    expect(updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({ status: 'running', retryCount: 1 }), {
-      expectedStatus: 'running',
-      expectedOwnerId: 'dead-worker',
-      expectedLeaseExpiresAt: leaseExpiresAt,
-    });
+    expect(updateTask).toHaveBeenCalledWith(
+      'task-1',
+      expect.objectContaining({ status: 'running', deliveryAttempts: 2 }),
+      {
+        expectedStatus: 'running',
+        expectedOwnerId: 'dead-worker',
+        expectedLeaseExpiresAt: leaseExpiresAt,
+      },
+    );
     await vi.waitFor(() => expect(start).toHaveBeenCalled());
     expect(ack).toHaveBeenCalled();
     await close();
   });
 
-  it('does not spend a retry on a task a clean shutdown handed back', async () => {
+  it('leaves a redelivered dispatch unacked while a crashed task waits out its takeover backoff', async () => {
+    // Its third run crashed and the lease lapsed a second ago, but a task that
+    // lost three deliveries waits 4s past the lapse before it runs again.
+    const task = makeRunningTask({
+      deliveryAttempts: 3,
+      maxDeliveryAttempts: 5,
+      ownerId: 'dead-worker',
+      leaseExpiresAt: new Date(Date.now() - 1_000),
+    });
+    const { updateTask, start, ack, close } = await redeliverDispatch(task, 2);
+
+    expect(updateTask).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(ack).not.toHaveBeenCalled();
+    await close();
+  });
+
+  it('does not spend a delivery on a task a clean shutdown handed back', async () => {
     // Shutdown clears the owner and lease to hand a running task back. That
     // costs nothing, as in stale recovery, however often the message was
     // delivered.
-    const task = makeRunningTask({ retryCount: 1, maxRetries: 1, ownerId: undefined, leaseExpiresAt: undefined });
+    const task = makeRunningTask({
+      deliveryAttempts: 2,
+      maxDeliveryAttempts: 2,
+      ownerId: undefined,
+      leaseExpiresAt: undefined,
+    });
     const { updateTask, start, ack, close } = await redeliverDispatch(task, 3);
 
-    expect(updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({ status: 'running', retryCount: 1 }), {
+    expect(updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({ status: 'running' }), {
       expectedStatus: 'running',
       expectedOwnerId: null,
       expectedLeaseExpiresAt: null,
     });
+    expect(updateTask).not.toHaveBeenCalledWith(
+      'task-1',
+      expect.objectContaining({ deliveryAttempts: expect.anything() }),
+      expect.anything(),
+    );
     await vi.waitFor(() => expect(start).toHaveBeenCalled());
     expect(ack).toHaveBeenCalled();
     await close();
   });
 
-  it('fails a crashed task out of retries instead of running it again from a redelivered dispatch', async () => {
+  it('fails a crashed task out of deliveries instead of running it again from a redelivered dispatch', async () => {
     const pubsub = new CapturingPubSub();
     const manager = new BackgroundTaskManager({ enabled: true });
     await manager.init(pubsub);
 
-    // Its worker died mid-run and the lease lapsed. A task with no retries
+    // Its worker died mid-run and the lease lapsed. A task with no deliveries
     // left must fail here, as startup recovery would fail it, rather than run
-    // again because the broker handed its dispatch to another worker.
+    // again because the broker handed its dispatch to another worker. Error
+    // retries left over don't change that: they are for tool errors.
     const leaseExpiresAt = new Date(Date.now() - 1_000);
-    const crashedTask = makeRunningTask({ maxRetries: 0, ownerId: 'dead-worker', leaseExpiresAt });
+    const crashedTask = makeRunningTask({
+      maxRetries: 3,
+      maxDeliveryAttempts: 1,
+      ownerId: 'dead-worker',
+      leaseExpiresAt,
+    });
     const updateTask = vi.fn(async () => true);
     const workflowRun = { start: vi.fn(async () => ({ status: 'success' })) };
     manager.__registerMastra({

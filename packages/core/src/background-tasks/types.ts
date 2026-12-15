@@ -63,8 +63,22 @@ export interface BackgroundTask {
   leaseExpiresAt?: Date;
 
   // Retry
+  /** Retries spent on tool errors. */
   retryCount: number;
   maxRetries: number;
+
+  /**
+   * Which delivery the current attempt is on, starting at 1. A delivery is lost
+   * when its worker dies, its lease lapses, or a pinned row's worker stops
+   * renewing the pin; the worker that takes over runs the next one. A retry
+   * after a tool error starts again at 1. Unset reads as 1.
+   */
+  deliveryAttempts?: number;
+  /**
+   * Deliveries an attempt may use before the task fails. Unset reads as the
+   * manager's `maxDeliveryAttempts`.
+   */
+  maxDeliveryAttempts?: number;
 
   // Timeout
   timeoutMs: number;
@@ -140,6 +154,8 @@ export interface TaskPayload {
   /** Task timeout in ms. Defaults to the manager's `defaultTimeoutMs`. `0` means no timeout. */
   timeoutMs?: number;
   maxRetries?: number;
+  /** See `BackgroundTaskManagerConfig.maxDeliveryAttempts`. Defaults to the manager's value. */
+  maxDeliveryAttempts?: number;
   /** See `BackgroundTask.expiresAt`. */
   expiresAt?: Date;
   /** See `BackgroundTask.metadata`. */
@@ -161,10 +177,10 @@ export interface EnqueueOptions {
    * While the lease is live, other workers' recovery and dispatch skip the row.
    *
    * If this worker dies and the lease lapses, the in-flight work is lost, so the
-   * row counts as a lost attempt, like a `running` task whose worker died: it
-   * consumes a retry and is re-dispatched if `retryCount < maxRetries`,
-   * otherwise it fails. It never re-runs on another worker for free, so a task
-   * with `maxRetries: 0` is never run elsewhere. Workers with
+   * row counts as a lost delivery, like a `running` task whose worker died: it
+   * is re-dispatched if `deliveryAttempts < maxDeliveryAttempts`, otherwise it
+   * fails. It never re-runs on another worker for free, so a task with
+   * `maxDeliveryAttempts: 1` is never run elsewhere. Workers with
    * `recoverStaleTasksOnStart` check for lapsed pins at startup and then every
    * `leaseDurationMs`.
    *
@@ -303,8 +319,17 @@ export interface BackgroundTaskManagerConfig {
   backpressure?: 'queue' | 'reject' | 'fallback-sync';
   /** Default timeout for tasks in ms. `0` means no timeout. Default: 300_000 (5 minutes) */
   defaultTimeoutMs?: number;
-  /** Default retry configuration */
+  /** Default retry configuration for tool errors */
   defaultRetries?: RetryConfig;
+  /**
+   * How many times a task attempt may be delivered to a worker. A delivery is
+   * lost when its worker crashes, its lease lapses, or a pinned task's worker
+   * stops renewing the pin; the next worker then runs the attempt again. Lost
+   * deliveries don't spend `maxRetries`, and a retry after a tool error gets a
+   * fresh set of deliveries. Tools can set their own. Set `1` for tools that
+   * must never run twice, such as sending an email. Default: 5.
+   */
+  maxDeliveryAttempts?: number;
   /** Cleanup configuration for old task records */
   cleanup?: CleanupConfig;
   /**
@@ -425,6 +450,8 @@ export interface ToolBackgroundConfig {
   timeoutMs?: number;
   /** Override retry config for this tool */
   maxRetries?: number;
+  /** Override the manager's `maxDeliveryAttempts` for this tool. Set `1` if the tool must never run twice. */
+  maxDeliveryAttempts?: number;
   /** Override how long the loop waits for this tool's background task to complete (in ms) */
   waitTimeoutMs?: number;
   /** Per-tool callback on completion */

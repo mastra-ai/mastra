@@ -71,6 +71,9 @@ function rowToTask(row: Record<string, any>): BackgroundTask {
     suspendPayload: suspendPayload === null ? undefined : suspendPayload,
     retryCount: Number(transformed.retry_count),
     maxRetries: Number(transformed.max_retries),
+    deliveryAttempts: transformed.delivery_attempts != null ? Number(transformed.delivery_attempts) : undefined,
+    maxDeliveryAttempts:
+      transformed.max_delivery_attempts != null ? Number(transformed.max_delivery_attempts) : undefined,
     timeoutMs: Number(transformed.timeout_ms),
     createdAt: transformed.createdAt instanceof Date ? transformed.createdAt : new Date(transformed.createdAt),
     startedAt: transformed.startedAt
@@ -132,7 +135,16 @@ export class BackgroundTasksSpanner extends BackgroundTasksStorage {
     await this.db.alterTable({
       tableName: TABLE_BACKGROUND_TASKS,
       schema: TABLE_SCHEMAS[TABLE_BACKGROUND_TASKS],
-      ifNotExists: ['suspend_payload', 'suspendedAt', 'ownerId', 'leaseExpiresAt', 'expiresAt', 'metadata'],
+      ifNotExists: [
+        'suspend_payload',
+        'suspendedAt',
+        'ownerId',
+        'leaseExpiresAt',
+        'expiresAt',
+        'metadata',
+        'delivery_attempts',
+        'max_delivery_attempts',
+      ],
     });
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
@@ -223,6 +235,8 @@ export class BackgroundTasksSpanner extends BackgroundTasksStorage {
         suspend_payload: task.suspendPayload ?? null,
         retry_count: task.retryCount,
         max_retries: task.maxRetries,
+        delivery_attempts: task.deliveryAttempts ?? null,
+        max_delivery_attempts: task.maxDeliveryAttempts ?? null,
         timeout_ms: task.timeoutMs,
         createdAt: task.createdAt,
         startedAt: task.startedAt ?? null,
@@ -247,6 +261,7 @@ export class BackgroundTasksSpanner extends BackgroundTasksStorage {
     if ('error' in update) data.error = update.error ?? null;
     if ('suspendPayload' in update) data.suspend_payload = update.suspendPayload ?? null;
     if ('retryCount' in update) data.retry_count = update.retryCount;
+    if ('deliveryAttempts' in update) data.delivery_attempts = update.deliveryAttempts ?? null;
     if ('startedAt' in update) data.startedAt = update.startedAt ?? null;
     if ('suspendedAt' in update) data.suspendedAt = update.suspendedAt ?? null;
     if ('completedAt' in update) data.completedAt = update.completedAt ?? null;

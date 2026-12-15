@@ -96,9 +96,11 @@ function crashOut(mastra: Mastra): void {
   clearInterval((mastra.backgroundTaskManager as unknown as { heartbeatInterval?: NodeJS.Timeout }).heartbeatInterval);
 }
 
-/** Lets the task's lease lapse, as it does a while after its owner died. */
+/** Lets the task's lease lapse and its takeover backoff pass, as they have a while after its owner died. */
 async function lapseLease(storage: InMemoryStore, taskId: string): Promise<void> {
-  await (await storage.getStore('backgroundTasks'))!.updateTask(taskId, { leaseExpiresAt: new Date(Date.now() - 1) });
+  await (await storage.getStore('backgroundTasks'))!.updateTask(taskId, {
+    leaseExpiresAt: new Date(Date.now() - 60_000),
+  });
 }
 
 afterEach(async () => {
@@ -953,7 +955,7 @@ describe('a background task that has just suspended (#30226)', () => {
     };
     const crashed = start(storage, answering);
     const manager = crashed.backgroundTaskManager!;
-    const { task } = await manager.enqueue(payload('crash-while-answering'));
+    const { task } = await manager.enqueue({ ...payload('crash-while-answering'), maxDeliveryAttempts: 1 });
     await vi.waitFor(async () => expect((await manager.getTask(task.id))?.status).toBe('suspended'), {
       timeout: 5000,
       interval: 20,
@@ -986,7 +988,7 @@ describe('a background task that has just suspended (#30226)', () => {
     };
     const crashed = start(storage, answering);
     const manager = crashed.backgroundTaskManager!;
-    const { task } = await manager.enqueue(payload('crash-while-answering-skewed'));
+    const { task } = await manager.enqueue({ ...payload('crash-while-answering-skewed'), maxDeliveryAttempts: 1 });
     await vi.waitFor(async () => expect((await manager.getTask(task.id))?.status).toBe('suspended'), {
       timeout: 5000,
       interval: 20,
