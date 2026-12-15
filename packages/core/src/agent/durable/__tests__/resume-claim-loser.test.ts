@@ -268,6 +268,77 @@ describe('DurableAgent resume claim loser (#27365)', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('rejects an invalid timeout before resolving dynamic defaults for the takeover check (COR-1644)', async () => {
+    const execute = vi.fn(async () => ({ ok: true }));
+    const fga: IFGAProvider = { check: async () => true, require: async () => {}, filterAccessible: async () => [] };
+    const resolveDefaults = vi.fn(() => ({ modelSettings: { timeout: { stepMs: 30_000 } } }));
+    const { storage, durableAgent } = setup(execute, resolveDefaults);
+    const runId = await suspend(durableAgent);
+    const row = (await workflowRow(storage, runId))!;
+    const snapshot = typeof row.snapshot === 'string' ? JSON.parse(row.snapshot) : row.snapshot;
+    await rewriteRow(storage, runId, { ...snapshot, status: 'running' });
+    globalRunRegistry.delete(runId);
+    const before = await workflowRow(storage, runId);
+    const coldAgent = createDurableAgent({ agent: durableAgent.agent, pubsub });
+    new Mastra({ agents: { 'loser-agent': coldAgent }, logger: false, storage, pubsub, server: { fga } });
+    resolveDefaults.mockClear();
+
+    await expect(
+      coldAgent.resume(
+        runId,
+        { approved: true },
+        {
+          requestContext: new RequestContext([['user', { id: 'allowed' }]]),
+          modelSettings: { timeout: { stepMs: -1 } },
+        },
+      ),
+    ).rejects.toThrow(TypeError);
+    expect(resolveDefaults).not.toHaveBeenCalled();
+    expect(await workflowRow(storage, runId)).toEqual(before);
+  });
+
+  it("resolves dynamic defaults for the takeover check with the run's persisted context (COR-1644)", async () => {
+    const execute = vi.fn(async () => ({ ok: true }));
+    const fga: IFGAProvider = { check: async () => true, require: async () => {}, filterAccessible: async () => [] };
+    const resolveDefaults = vi.fn(({ requestContext }: { requestContext: RequestContext }) => {
+      if (!requestContext.get('tenant')) throw new Error('tenant missing');
+      return {};
+    });
+    const { storage, durableAgent } = setup(execute, resolveDefaults, undefined, { fga, onProcessorContext: () => {} });
+    let suspended = false;
+    const started = await durableAgent.stream('Archive a', {
+      requireToolApproval: true,
+      requestContext: new RequestContext([
+        ['user', { id: 'allowed' }],
+        ['tenant', 'acme'],
+      ]),
+      onSuspended: () => {
+        suspended = true;
+      },
+    });
+    await vi.waitFor(() => expect(suspended).toBe(true));
+    await ExecutionFence.getLocalActive(started.runId)?.whenSettled;
+    const runId = started.runId;
+    const row = (await workflowRow(storage, runId))!;
+    const snapshot = typeof row.snapshot === 'string' ? JSON.parse(row.snapshot) : row.snapshot;
+    await rewriteRow(storage, runId, { ...snapshot, status: 'running' });
+    globalRunRegistry.delete(runId);
+    const before = await workflowRow(storage, runId);
+    const coldAgent = createDurableAgent({ agent: durableAgent.agent, pubsub });
+    new Mastra({ agents: { 'loser-agent': coldAgent }, logger: false, storage, pubsub, server: { fga } });
+
+    // The caller passes only its user; `tenant` comes from the run. Only the takeover is asserted:
+    // what happens after it is outside the check this covers.
+    await coldAgent
+      .resume(runId, { approved: true }, { requestContext: new RequestContext([['user', { id: 'allowed' }]]) })
+      .then(
+        result => drain(result.fullStream),
+        () => {},
+      );
+    // Denied or failing before takeover leaves the abandoned run's row exactly as it was.
+    expect(await workflowRow(storage, runId)).not.toEqual(before);
+  });
+
   it('rejects a terminal cold run before inspecting its input or taking a recovery claim', async () => {
     const execute = vi.fn(async () => ({ ok: true }));
     const { storage, durableAgent } = setup(execute);

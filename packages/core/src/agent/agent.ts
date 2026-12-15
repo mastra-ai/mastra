@@ -15393,12 +15393,25 @@ export class Agent<
         // Taking over the dead claim recovers the run, which can execute its remaining steps, so the
         // caller must be allowed to run the agent first. Checked against this caller and the run's
         // persisted thread, the same identity the check below uses. (COR-1644)
+        // Invalid timeouts are rejected before dynamic defaults are resolved for the check below.
+        this.agentForExecution.__validateStaticModelTimeoutSettings(options?.modelSettings);
+        validateModelTimeoutSettings((options?.modelSettings ?? workflowInput.options?.modelSettings)?.timeout);
         const runThread = readRunThread(workflowInput);
-        const callerRequestContext =
-          options?.requestContext ??
-          (workflowInput.requestContextEntries
-            ? new RequestContext<unknown>(Object.entries(withoutLiveRequestKeys(workflowInput.requestContextEntries)))
-            : undefined);
+        // Built like the resume context below: the run's persisted values fill keys the caller left
+        // unset. A copy, so a denied takeover leaves the caller's context untouched.
+        const persistedEntries = workflowInput.requestContextEntries
+          ? Object.entries(withoutLiveRequestKeys(workflowInput.requestContextEntries))
+          : undefined;
+        let callerRequestContext: RequestContext<unknown> | undefined;
+        if (options?.requestContext) {
+          callerRequestContext = new RequestContext<unknown>([...options.requestContext.entries()]);
+          for (const [key, value] of persistedEntries ?? []) {
+            if (key === MASTRA_SCOPES_KEY) continue;
+            if (!callerRequestContext.has(key)) callerRequestContext.set(key, value);
+          }
+        } else if (persistedEntries) {
+          callerRequestContext = new RequestContext<unknown>(persistedEntries);
+        }
         // Dynamic defaults are only resolved when the check needs the default actor.
         const actor =
           options?.actor !== undefined || !this.#mastra?.getServer()?.fga
@@ -15413,9 +15426,6 @@ export class Agent<
           },
           actor,
         });
-        // Recovery can execute the run. Dynamic defaults still require the rehydrated context below.
-        this.agentForExecution.__validateStaticModelTimeoutSettings(options?.modelSettings);
-        validateModelTimeoutSettings((options?.modelSettings ?? workflowInput.options?.modelSettings)?.timeout);
         snapshot = await this.#takeOverResumeClaim(runId, workflowsStore);
         workflowInput = readWorkflowInput(snapshot);
       }
