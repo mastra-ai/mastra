@@ -175,18 +175,19 @@ export class AgentBuilder<TTools extends ToolsInput = ToolsInput, TOutput = unde
   async stream<
     OUTPUT extends StandardSchemaWithJSON<any, any>,
     T extends InferStandardSchemaOutput<OUTPUT> = InferStandardSchemaOutput<OUTPUT>,
+    INPUT = T,
   >(
     messages: MessageListInput,
-    streamOptions: AgentExecutionOptionsBase<T> & {
-      structuredOutput: PublicStructuredOutputOptions<T>;
+    streamOptions: AgentExecutionOptionsBase<T, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<T, INPUT>;
     },
-  ): Promise<MastraModelOutput<T>>;
-  async stream<OUTPUT extends {}>(
+  ): Promise<MastraModelOutput<T, INPUT>>;
+  async stream<OUTPUT extends {}, INPUT = OUTPUT>(
     messages: MessageListInput,
-    streamOptions: AgentExecutionOptionsBase<OUTPUT> & {
-      structuredOutput: PublicStructuredOutputOptions<OUTPUT>;
+    streamOptions: AgentExecutionOptionsBase<OUTPUT, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<OUTPUT, INPUT>;
     },
-  ): Promise<MastraModelOutput<OUTPUT>>;
+  ): Promise<MastraModelOutput<OUTPUT, INPUT>>;
   async stream(
     messages: MessageListInput,
     streamOptions: AgentExecutionOptionsBase<unknown> & {
@@ -230,16 +231,17 @@ export class AgentBuilder<TTools extends ToolsInput = ToolsInput, TOutput = unde
   async generate<
     OUTPUT extends StandardSchemaWithJSON<any, any>,
     T extends InferStandardSchemaOutput<OUTPUT> = InferStandardSchemaOutput<OUTPUT>,
+    INPUT = T,
   >(
     messages: MessageListInput,
-    options: AgentExecutionOptionsBase<T> & {
-      structuredOutput: PublicStructuredOutputOptions<T>;
+    options: AgentExecutionOptionsBase<T, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<T, INPUT>;
     },
   ): Promise<FullOutput<T>>;
-  async generate<OUTPUT extends {}>(
+  async generate<OUTPUT extends {}, INPUT = OUTPUT>(
     messages: MessageListInput,
-    options: AgentExecutionOptionsBase<OUTPUT> & {
-      structuredOutput: PublicStructuredOutputOptions<OUTPUT>;
+    options: AgentExecutionOptionsBase<OUTPUT, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<OUTPUT, INPUT>;
     },
   ): Promise<FullOutput<OUTPUT>>;
   async generate(

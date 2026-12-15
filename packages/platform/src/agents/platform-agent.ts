@@ -85,10 +85,10 @@ export interface PlatformAgentConfig {
  * A project access token is not tied to a user, so a run must name the end user it acts for with
  * `resourceId`, `memory.resource`, or the request context's `mastra__resourceId`.
  */
-export type PlatformAgentRunOptions<OUTPUT = unknown> = AgentExecutionOptionsBase<OUTPUT> & {
+export type PlatformAgentRunOptions<OUTPUT = unknown, INPUT = OUTPUT> = AgentExecutionOptionsBase<OUTPUT, INPUT> & {
   /** The end user the run acts for. Defaults to `memory.resource`. */
   resourceId?: string;
-  structuredOutput?: PublicStructuredOutputOptions<OUTPUT>;
+  structuredOutput?: PublicStructuredOutputOptions<OUTPUT, INPUT>;
 };
 
 const FORWARDED_OPTIONS = [
@@ -300,10 +300,12 @@ export class PlatformAgent extends Agent<string> {
   }
 
   // Same overloads as `Agent.stream`, so a managed agent types like any other agent.
-  override async stream<OUTPUT extends {}>(
+  override async stream<OUTPUT extends {}, INPUT = OUTPUT>(
     messages: MessageListInput,
-    options: PlatformAgentRunOptions<OUTPUT> & { structuredOutput: PublicStructuredOutputOptions<OUTPUT> },
-  ): Promise<MastraModelOutput<OUTPUT>>;
+    options: PlatformAgentRunOptions<OUTPUT, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<OUTPUT, INPUT>;
+    },
+  ): Promise<MastraModelOutput<OUTPUT, INPUT>>;
   override async stream(
     messages: MessageListInput,
     options?: PlatformAgentRunOptions,
@@ -316,9 +318,11 @@ export class PlatformAgent extends Agent<string> {
     return this.#run(messages, options);
   }
 
-  override async generate<OUTPUT extends {}>(
+  override async generate<OUTPUT extends {}, INPUT = OUTPUT>(
     messages: MessageListInput,
-    options: PlatformAgentRunOptions<OUTPUT> & { structuredOutput: PublicStructuredOutputOptions<OUTPUT> },
+    options: PlatformAgentRunOptions<OUTPUT, INPUT> & {
+      structuredOutput: PublicStructuredOutputOptions<OUTPUT, INPUT>;
+    },
   ): Promise<FullOutput<OUTPUT>>;
   override async generate(
     messages: MessageListInput,
