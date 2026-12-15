@@ -2262,11 +2262,12 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             const lacksCallOutputProcessors = leavesOutputToCaller;
             // An input processor or prepareStep may give this step its own schema, live in this
             // process. Plain validates the step with it as given (no null transform), so this does too.
-            // The caller's own schema is not a step schema: its reader holds it and validates again.
+            // The caller's own schema object is not a step schema: the run keeps its null conversion
+            // and the caller's reader validates again, as on plain.
             const stepStructuredOutput =
               structuredOutput?.schema &&
               structuredOutput.schema !== structuredOutputConfig?.schema &&
-              structuredOutput.schema !== liveStructuredOutput?.schema
+              structuredOutput.schema !== registryEntry?.callerStructuredOutputSchema
                 ? (structuredOutput as StructuredOutputOptions<unknown>)
                 : undefined;
             const objectAccumulator =
