@@ -34,6 +34,8 @@ The Workstation section, the default view, answers plain-language questions abou
 
 The Workstation section's agent, Operator, also takes coding tasks. After you approve the start, it runs Mastra Code headless in the project's coding sandbox, created once (in a non-production environment when there is one) and reconnected to on later launches, cloning or fetching the public HTTPS repository you name. The run streams into the thread; reads run freely, and every edit, command and MCP call waits for your `y` or `n` unless you asked for the run to proceed without asking. Escape stops the run. The Gateway key reaches the run only as process environment, is never written to the sandbox, and is scrubbed from its output.
 
+Ctrl+E in the Workstation section swaps the thread for Neovim running in the same coding sandbox, and Ctrl+\ swaps back; Neovim keeps running, and your draft and the thread stay as they were. Every other key except Ctrl+Q goes to Neovim. Neovim follows each file a coding run edits, and stays put when your buffer has unsaved changes or you're typing. Select **Follow on** in its status row to turn following off. Ctrl+D opens each file the latest run changed in its own tab, diffed against `HEAD`. Quitting with unsaved Neovim buffers asks first. The editor connects over SSH through a Platform lease: `mastra workstation` keeps an ed25519 key in `~/.mastra/workstation-ssh`, sends only its public half, and installs Neovim in the sandbox on first use if the image has none. It needs `ssh` on your machine.
+
 ### Navigation
 
 A rail on the left names your organization, lists your projects, then the shown project's sections, grouped as the Platform is: Workstation and Agents, Observability (Traces), Evaluation (Datasets), and Infrastructure (Deploys, Memory, Knowledge, Connect, File systems, Sandboxes, Browsers, Databases, Environments). Select the organization to switch to another one you belong to: projects reload and the choice is remembered for the next launch. **+ New project** opens a dialog that creates a project and opens it. Escape backs out of either without changing anything. Switching projects keeps each project's section, conversation and drafts as you left them. Type to filter agents, then use arrow keys and Enter to select. Only the focused pane receives typing, so shortcuts never end up in a draft. The mouse also works, selecting projects, sections, rows and tabs to open them, with wheel scrolling.
@@ -43,7 +45,9 @@ A rail on the left names your organization, lists your projects, then the shown 
 | Ctrl+K | Go to a section, environment, project, theme or help |
 | Ctrl+P | Move to the project list; arrow keys and Enter switch project |
 | Ctrl+A | Open agents |
-| Ctrl+E | Edit the selected agent's configuration |
+| Ctrl+E | Edit the selected agent's configuration. In the Workstation section, open Neovim in the coding sandbox |
+| Ctrl+\\ | Return from Neovim to the Workstation thread |
+| Ctrl+D | In the Workstation section, diff what the latest coding run changed against `HEAD` |
 | Ctrl+N | Start a new thread |
 | Ctrl+R | Refresh the current list |
 | Tab | Move focus between the message input, the thread list and the rail |
