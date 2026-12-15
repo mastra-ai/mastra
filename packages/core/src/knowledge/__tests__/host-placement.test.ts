@@ -120,4 +120,26 @@ describe('host belongsTo placement', () => {
       await storage.close();
     }
   });
+
+  it('places a scope under a chain of bound belongsTo parents', async () => {
+    const storage = new LibSQLStore({ id: 'host-placement-chain', url: ':memory:' });
+    try {
+      const knowledge = new Knowledge({
+        storage,
+        scopes: {
+          'org:$orgId': { access: [{ principal: 'self', role: 'owner' }] },
+          'team:$orgId:$teamId': { belongsTo: 'org:$orgId', access: [{ principal: 'self', role: 'owner' }] },
+          'docs:$orgId:$teamId': { belongsTo: 'team:$orgId:$teamId', access: [{ principal: 'self', role: 'owner' }] },
+        },
+      });
+      await knowledge.upsertPage({ scope: 'docs:acme:core', path: 'guide', name: 'Guide' });
+      const store = await knowledge.getStorage();
+      const scopes = await store.getScopesByAddress(['docs:acme:core', 'team:acme:core', 'org:acme']);
+      const scope = (address: string) => scopes.find(entry => entry.address === address);
+      expect(scope('docs:acme:core')?.parentId).toBe(scope('team:acme:core')!.id);
+      expect(scope('team:acme:core')?.parentId).toBe(scope('org:acme')!.id);
+    } finally {
+      await storage.close();
+    }
+  });
 });
