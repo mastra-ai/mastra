@@ -1,5 +1,19 @@
 # @mastra/mcp-docs-server
 
+## 1.4.2-alpha.12
+
+### Patch Changes
+
+- Updated dependencies [[`21bf680`](https://github.com/mastra-ai/mastra/commit/21bf68014b233372a04e8e809edd86762e0067ac), [`26295ef`](https://github.com/mastra-ai/mastra/commit/26295ef1bcf50053c99e6d99bae27aadbc099d62)]:
+  - @mastra/core@1.90.0-alpha.11
+
+## 1.4.2-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7)]:
+  - @mastra/core@1.90.0-alpha.10
+
 ## 1.4.2-alpha.10
 
 ### Patch Changes

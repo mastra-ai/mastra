@@ -1,5 +1,26 @@
 # @mastra/core
 
+## 1.90.0-alpha.11
+
+### Patch Changes
+
+- Fixed data parts that an output processor writes with `writer.custom()` going missing from saved conversation history when the processor returns a copy of the messages it was given. The part now stays on the message whether the processor copied the messages before or after writing, so the stored thread and the next turn see the same parts the client saw. A part written during the call stays saved even if the returned copy leaves it out; use `transient: true` for parts that should only be streamed. Fixes #29822. ([#31451](https://github.com/mastra-ai/mastra/pull/31451))
+
+- Fixed `subscribeToThread({ withInitialHistory: true })` missing the start of a reply that another server was still streaming when Mastra uses `CachingPubSub`. Reconnecting clients now get the already-streamed text once, followed by the rest of the reply. Fixes [#33167](https://github.com/mastra-ai/mastra/issues/33167). ([#33350](https://github.com/mastra-ai/mastra/pull/33350))
+
+## 1.90.0-alpha.10
+
+### Patch Changes
+
+- A Knowledge link `[[a|b]]` now always opens page `a` with the label `b`, in agent tools and in Studio. Before, a page whose key or name was `a|b` took the link. Link to such a page by escaping each `|`, as in `[[Q3 \| Q4 plan]]`. Importing a page titled `Rota|On call` no longer moves existing `[[Rota|On call]]` links off `Rota`. Links saved before this change keep their old target in backlinks until their page is written again; run `knowledge.reindexLinks()` once after upgrading to update them all. ([#33331](https://github.com/mastra-ai/mastra/pull/33331))
+
+- Knowledge importers, the `knowledge_page` tool and `knowledge.upsertPage()` now accept page names that contain `|`, such as `Q3 | Q4 plan`, on create and rename, instead of refusing them. Keys that contain `|` are still refused when a page, folder or anchor is created, so labeled links stay unambiguous; a path create whose title would become such a key needs an explicit `key`. Links the importer writes to a page whose saved key already contains `|` now escape it as `\|`, so the link reaches that page instead of reading the rest as a label. ([#33331](https://github.com/mastra-ai/mastra/pull/33331))
+
+  ```ts
+  await knowledge.upsertPage({ scope: 'org:acme', path: 'q3-q4-plan', name: 'Q3 | Q4 plan', body: 'Goals.' });
+  // Link it with [[org:acme#q3-q4-plan]] or [[Q3 \| Q4 plan]].
+  ```
+
 ## 1.90.0-alpha.9
 
 ### Minor Changes

@@ -1,5 +1,29 @@
 # @mastra/factory
 
+## 0.35.0-alpha.12
+
+### Patch Changes
+
+- `createFactoryPhaseStateProcessor` now takes any GitHub access that can read back a pull request (`getInstallationOctokit`), not only the full GitHub integration class, so Platform's GitHub adapter can link pull requests to the cards that opened them. ([#33382](https://github.com/mastra-ai/mastra/pull/33382))
+
+- Updated dependencies [[`21bf680`](https://github.com/mastra-ai/mastra/commit/21bf68014b233372a04e8e809edd86762e0067ac), [`26295ef`](https://github.com/mastra-ai/mastra/commit/26295ef1bcf50053c99e6d99bae27aadbc099d62)]:
+  - @mastra/core@1.90.0-alpha.11
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/code-sdk@1.24.0-alpha.12
+  - @mastra/server@1.90.0-alpha.11
+
+## 0.35.0-alpha.11
+
+### Patch Changes
+
+- Fixed slow Factory audit history reads filtered by action or actor on PostgreSQL. Project activity, the audit events tool and action-filtered event polling now read matching events from an index instead of scanning the whole project or organization history. Existing databases get the new indexes the next time Factory starts. Fixes #32278. ([#33361](https://github.com/mastra-ai/mastra/pull/33361))
+
+- Updated dependencies [[`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7)]:
+  - @mastra/core@1.90.0-alpha.10
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/code-sdk@1.24.0-alpha.11
+  - @mastra/server@1.90.0-alpha.10
+
 ## 0.35.0-alpha.10
 
 ### Patch Changes
