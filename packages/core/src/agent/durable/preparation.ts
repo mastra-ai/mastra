@@ -49,7 +49,7 @@ import type { MessageListInput } from '../message-list';
 import { modelSpanAttributes } from '../model-span-attributes';
 import { snapshotRequestContextEntries } from '../request-context-snapshot';
 import { validateAgentRequestContext } from '../request-context-validation';
-import { throwMissingMemoryIds } from '../run-preparation';
+import { saveRunThread, throwMissingMemoryIds } from '../run-preparation';
 import { openAgentRunSpan } from '../run-span';
 import type { AgentRunSpanSource } from '../run-span';
 import { SaveQueueManager } from '../save-queue';
@@ -500,30 +500,19 @@ async function prepareInScope<OUTPUT>(
   // config, and the injector is silently omitted — so stored working memory is
   // saved by the update-working-memory tool but never read back into the prompt.
   // Setting the context first keeps read (inject) and write (tool) in sync.
-  const { memory } = resolvedMemory;
-  let { existingThread } = resolvedMemory;
+  const { memory, existingThread } = resolvedMemory;
   let signalsStore: ThreadSignalsStore | undefined;
-  if (memory && threadId && resourceId) {
-    if (!existingThread) {
-      // The thread may have been created while the rest of the group resolved, so read it again
-      // right before deciding to create it.
-      existingThread = await memory.getThreadById({ threadId });
-      if (existingThread) {
-        assertThreadOwnedByResource({ thread: existingThread, resourceId, agentName: publicAgentName });
-      } else {
-        await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
-      }
-    }
-    threadObject =
-      existingThread ??
-      (await memory.createThread({
-        threadId,
-        metadata: thread?.metadata,
-        title: thread?.title,
-        memoryConfig,
-        resourceId,
-        saveThread: true,
-      }));
+  if (memory && thread && threadId && resourceId) {
+    // A thread missing when the group resolved is read again, since it may have been created meanwhile.
+    ({ thread: threadObject } = await saveRunThread({
+      memory,
+      thread,
+      resourceId,
+      memoryConfig,
+      agentName: publicAgentName,
+      authorizeMemory,
+      storedThread: existingThread,
+    }));
     threadExists = true;
     // A read-only run keeps the in-process queues and leaves the thread's signal run to the run that holds the
     // thread, even when it was started on a thread held for it. A resume keeps what its run decided.

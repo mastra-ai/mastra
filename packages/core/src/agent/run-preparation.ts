@@ -1,5 +1,11 @@
+import deepEqual from 'fast-deep-equal';
+import { MastraFGAPermissions } from '../auth/ee';
+import type { MastraFGAPermissionInput } from '../auth/ee';
 import { ErrorCategory, ErrorDomain, MastraError } from '../error';
 import type { IMastraLogger } from '../logger';
+import type { MastraMemory } from '../memory/memory';
+import type { MemoryConfigInternal, StorageThreadType } from '../memory/types';
+import { assertThreadOwnedByResource } from './memory-thread-ownership';
 
 /**
  * Steps every agent run takes while it is prepared, whichever runtime starts it.
@@ -30,4 +36,59 @@ export function throwMissingMemoryIds({
   });
   logger?.trackException(error);
   throw error;
+}
+
+/**
+ * The run's memory thread: the stored thread with the call's metadata merged in, or a new thread saved right
+ * away, because output processors such as MessageHistory may save messages before the run finishes and some
+ * stores reject messages for a thread they do not have.
+ *
+ * Pass a thread already read for this run to skip reading it again; a missing one is read again, since it may
+ * have been created in the meantime.
+ */
+export async function saveRunThread({
+  memory,
+  thread,
+  resourceId,
+  memoryConfig,
+  agentName,
+  authorizeMemory,
+  storedThread,
+}: {
+  memory: MastraMemory;
+  thread: Partial<StorageThreadType> & { id: string };
+  resourceId: string;
+  memoryConfig: MemoryConfigInternal | undefined;
+  agentName: string;
+  authorizeMemory: (permission: MastraFGAPermissionInput) => Promise<void>;
+  storedThread?: StorageThreadType | null;
+}): Promise<{ thread: StorageThreadType; created: boolean }> {
+  if (!storedThread) {
+    await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
+    storedThread = await memory.getThreadById({ threadId: thread.id });
+    if (storedThread) assertThreadOwnedByResource({ thread: storedThread, resourceId, agentName });
+  }
+
+  if (!storedThread) {
+    await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
+    const created = await memory.createThread({
+      threadId: thread.id,
+      metadata: thread.metadata,
+      title: thread.title,
+      memoryConfig,
+      resourceId,
+      saveThread: true,
+    });
+    return { thread: created, created: true };
+  }
+
+  if (!thread.metadata || deepEqual(storedThread.metadata, thread.metadata)) {
+    return { thread: storedThread, created: false };
+  }
+  await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
+  const saved = await memory.saveThread({
+    thread: { ...storedThread, metadata: { ...(storedThread.metadata ?? {}), ...thread.metadata } },
+    memoryConfig,
+  });
+  return { thread: saved, created: false };
 }
