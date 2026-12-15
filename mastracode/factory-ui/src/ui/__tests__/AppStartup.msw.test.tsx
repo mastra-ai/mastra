@@ -14,6 +14,7 @@ import { answerBoardPhases, answerWorkItemFilterOptions } from '../../../e2e/ui/
 import { listedRepository } from '../../../e2e/ui/factory-projects';
 import { server } from '../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_API, TEST_BASE_URL, waitForMutationsIdle } from '../../../e2e/ui/render';
+import type { MastraGatewayCredits, VoiceSettingsResponse } from '../../api/types';
 import { createQueryClient } from '../../query-client';
 import { factory, signedIn, signedOut } from '../domains/auth/components/__tests__/fixtures/auth';
 import { createAppRouter } from '../router';
@@ -66,7 +67,19 @@ function renderApp(
     listed = linkedFactory,
     projects = () => HttpResponse.json({ projects: [listed] }),
     models = [],
-  }: { listed?: typeof linkedFactory; projects?: Parameters<typeof http.get>[1]; models?: typeof USABLE_MODEL } = {},
+    credits = () =>
+      HttpResponse.json({
+        unlimited: false,
+        outOfCredits: false,
+        canAddCredits: false,
+        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org-1',
+      } satisfies MastraGatewayCredits),
+  }: {
+    listed?: typeof linkedFactory;
+    projects?: Parameters<typeof http.get>[1];
+    models?: typeof USABLE_MODEL;
+    credits?: Parameters<typeof http.get>[1];
+  } = {},
 ) {
   server.use(
     http.get(`${TEST_BASE_URL}/web/config/models`, () =>
@@ -82,7 +95,8 @@ function renderApp(
       answerWorkItemFilterOptions([]),
     ),
     // No ambient handler: the sidebar's sessions, the chat's permissions, the
-    // composer's model defaults and the board's intake.
+    // gateway's credits, the composer's model defaults and voice, and the board's
+    // intake. A read left unanswered fails, and its page sends it again.
     http.get(`${TEST_BASE_URL}/web/factory/projects/:factoryId/session-rows`, () =>
       HttpResponse.json({ total: 0, matching: 0, groups: [], boards: [], owners: [] }),
     ),
@@ -96,6 +110,17 @@ function renderApp(
       }),
     ),
     http.get(`${TEST_BASE_URL}/api/agent-controller/code/sessions/:sessionId/permissions`, () => HttpResponse.json({})),
+    http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, credits),
+    http.get(`${TEST_BASE_URL}/web/voice/settings`, () =>
+      HttpResponse.json({
+        scope: 'user',
+        selected: null,
+        canEdit: true,
+        effective: null,
+        models: [],
+        keys: [],
+      } satisfies VoiceSettingsResponse),
+    ),
     http.get(`${TEST_BASE_URL}/web/factory/projects/:factoryId`, () => HttpResponse.json({ project: listed })),
     http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
       HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
@@ -228,6 +253,24 @@ describe('Opening Factory', () => {
     ).toEqual([]);
     const aboutCards = (url: string) => url.startsWith(CARDS_URL) || /\/boards\/[^/]+\/phases\b/.test(url);
     expect([...new Set(sent.filter(aboutCards))], 'what the page asks about the cards').toEqual(cards);
+  });
+
+  it('asks once for the credits of a server without a Mastra account, which refuses them', async () => {
+    const { requests } = recordRequests();
+    server.use(http.get(AUTH_ME_URL, () => HttpResponse.json(signedIn)));
+    const { client } = renderApp('/factories/factory-1/work', {
+      credits: () =>
+        HttpResponse.json(
+          { error: 'The Mastra Gateway needs a Factory signed in with a Mastra account.' },
+          { status: 400 },
+        ),
+    });
+
+    await screen.findByRole('navigation', { name: 'Main' });
+    await waitForMutationsIdle(client);
+    expect(requests.filter(({ url }) => url.startsWith('GET /web/config/providers/mastra/credits'))).toEqual([
+      { url: 'GET /web/config/providers/mastra/credits?factoryId=factory-1', afterSignIn: false },
+    ]);
   });
 
   it('loads the Factory list during the sign-in check from a link without a Factory', async () => {
