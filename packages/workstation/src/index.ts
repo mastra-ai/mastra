@@ -12,10 +12,13 @@ import { applyThemeMode } from './mastracode/theme.js';
 import { DirtyRegistry } from './navigation.js';
 import type { Shell } from './navigation.js';
 import { ProjectWorkspace } from './project-workspace.js';
+import type { AssistantGatewayOptions } from './screens/assistant.js';
 import { themes } from './theme.js';
 import type { ThemeName } from './theme.js';
 
 export type { ThemeName } from './theme.js';
+
+export type { AssistantGatewayOptions } from './screens/assistant.js';
 
 export interface WorkstationOptions {
   platform: MastraPlatform;
@@ -23,8 +26,12 @@ export interface WorkstationOptions {
   projectId?: string;
   /** Color scheme; defaults to dark. Switch at runtime with Ctrl+K. */
   theme?: ThemeName;
-  /** How the built-in assistant reaches Gateway inference; unset fields use the SDK's environment defaults. */
-  assistant?: { gatewayUrl?: string; gatewayApiKey?: string; model?: string };
+  /**
+   * How the Workstation section reaches Gateway inference; unset fields use the SDK's environment
+   * defaults, and without any key it creates one for itself on the first question (kept in
+   * `keyStore` when given).
+   */
+  assistant?: AssistantGatewayOptions;
 }
 
 /** What the app needs from its terminal: its height, a repaint and a way to finish. */

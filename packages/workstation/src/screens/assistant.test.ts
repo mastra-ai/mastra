@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resourceId, startTestPlatform } from '../test-server.js';
+import { projectId, resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 
@@ -30,19 +30,29 @@ async function press(app: TestApp, input: string, expected: string | RegExp) {
 }
 
 /** The Workstation section is the default view, so the app opens on it. */
-async function openAssistant(options: { gateway?: boolean } = {}) {
+async function openAssistant(options: { gateway?: 'full' | 'url-only'; keyStore?: AssistantKeyStore } = {}) {
   server = await startTestPlatform();
-  const app = renderApp(
-    {
-      platform: server.platform,
-      resourceId,
-      ...(options.gateway === false ? {} : { assistant: server.assistantGateway }),
-    },
-    { columns: 120, rows: 40 },
-  );
+  const gateway =
+    options.gateway === 'url-only'
+      ? { gatewayUrl: server.assistantGateway.gatewayUrl, keyStore: options.keyStore }
+      : { ...server.assistantGateway, keyStore: options.keyStore };
+  const app = renderApp({ platform: server.platform, resourceId, assistant: gateway }, { columns: 120, rows: 40 });
   apps.push(app);
   await press(app, '', 'Ask in plain language');
   return { app, server };
+}
+
+type AssistantKeyStore = NonNullable<import('../index.js').AssistantGatewayOptions['keyStore']>;
+
+/** Creation tests need the env fallback out of the way; a configured env key would win. */
+async function withoutEnvKey(run: () => Promise<void>) {
+  const saved = process.env.MASTRA_GATEWAY_API_KEY;
+  delete process.env.MASTRA_GATEWAY_API_KEY;
+  try {
+    await run();
+  } finally {
+    if (saved !== undefined) process.env.MASTRA_GATEWAY_API_KEY = saved;
+  }
 }
 
 async function ask(app: TestApp, prompt: string, expected: string | RegExp) {
@@ -99,18 +109,66 @@ describe('Assistant', () => {
     expect(server.agentConfig.stored.get('support')!.description).toBe('Handles refunds');
   });
 
-  it('shows a setup state without a Gateway key instead of crashing or calling anything', async () => {
-    const saved = process.env.MASTRA_GATEWAY_API_KEY;
-    delete process.env.MASTRA_GATEWAY_API_KEY;
-    try {
-      const { app, server } = await openAssistant({ gateway: false });
+  it('creates a Gateway key for itself on the first question and reuses it', async () =>
+    withoutEnvKey(async () => {
+      const { app, server } = await openAssistant({ gateway: 'url-only' });
+
+      await ask(app, 'Which agents does this project have?', 'This project has 2 agents: Support and Publisher.');
+      // One key was created, labeled and spend-limited, and inference ran on it.
+      expect(server.gatewayKeys.created).toHaveLength(1);
+      expect(server.gatewayKeys.created[0]).toMatchObject({
+        projectId,
+        body: { label: 'Mastra Workstation', spendLimit: { limitUsd: '25', reset: { every: 1, unit: 'month' } } },
+      });
+      expect(server.gatewayCalls.at(-1)!.authorization).toBe('Bearer created-gateway-key-1');
+      expect(frame(app)).toContain('Created the "Mastra Workstation" Gateway key');
+      // The key itself never renders.
+      expect(frame(app)).not.toContain('created-gateway-key-1');
+
+      // The next question reuses the created key instead of creating another.
+      await ask(app, 'Which agents does this project have?', /This project has 2 agents.*This project has 2 agents/s);
+      expect(server.gatewayKeys.created).toHaveLength(1);
+    }));
+
+  it('reads the key store before creating a key, and saves the key it creates', async () =>
+    withoutEnvKey(async () => {
+      // A stored key means nothing is created.
+      const stored: Record<string, { keyId: string; apiKey: string }> = {
+        [projectId]: { keyId: 'wk-existing', apiKey: 'gateway-key' },
+      };
+      const store: AssistantKeyStore = {
+        load: id => stored[id]?.apiKey,
+        save: (id, key) => {
+          stored[id] = key;
+        },
+      };
+      {
+        const { app, server } = await openAssistant({ gateway: 'url-only', keyStore: store });
+        await ask(app, 'Which agents does this project have?', 'This project has 2 agents: Support and Publisher.');
+        expect(server.gatewayKeys.created).toHaveLength(0);
+        expect(server.gatewayCalls.at(-1)!.authorization).toBe('Bearer gateway-key');
+        app.unmount();
+        apps.length = 0;
+        await server.close();
+      }
+      // An empty store receives the created key.
+      delete stored[projectId];
+      const { app, server } = await openAssistant({ gateway: 'url-only', keyStore: store });
+      await ask(app, 'Which agents does this project have?', 'This project has 2 agents: Support and Publisher.');
+      expect(server.gatewayKeys.created).toHaveLength(1);
+      expect(stored[projectId]).toEqual({ keyId: 'wk-1', apiKey: 'created-gateway-key-1' });
+    }));
+
+  it('keeps the setup state when creating a key fails, without calling the Gateway', async () =>
+    withoutEnvKey(async () => {
+      const { app, server } = await openAssistant({ gateway: 'url-only' });
+      server.gatewayKeys.failNextCreate = 403;
       await ask(app, 'Which agents does this project have?', /MASTRA_GATEWAY_API_KEY/);
       expect(frame(app)).toContain('Setup needed');
+      expect(frame(app)).toContain('creating one failed');
+      expect(server.gatewayKeys.created).toHaveLength(0);
       expect(server.gatewayCalls).toHaveLength(0);
-    } finally {
-      if (saved !== undefined) process.env.MASTRA_GATEWAY_API_KEY = saved;
-    }
-  });
+    }));
 
   it('keeps the prompt draft when switching sections and back', async () => {
     const { app } = await openAssistant();

@@ -1,4 +1,34 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { getCurrentOrgId, getToken, loadCredentials } from '../auth/credentials.js';
+
+const KEYS_DIR = join(homedir(), '.mastra');
+const KEYS_FILE = join(KEYS_DIR, 'workstation-gateway-keys.json');
+
+async function readKeys(): Promise<Record<string, { keyId: string; apiKey: string }>> {
+  try {
+    return JSON.parse(await readFile(KEYS_FILE, 'utf-8')) as Record<string, { keyId: string; apiKey: string }>;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Where the Workstation keeps the Gateway keys it creates for itself, one per project, beside the
+ * saved login. A key is only shown once at creation, so losing this file means creating a new one.
+ */
+export const workstationGatewayKeyStore = {
+  async load(projectId: string): Promise<string | undefined> {
+    return (await readKeys())[projectId]?.apiKey;
+  },
+  async save(projectId: string, key: { keyId: string; apiKey: string }): Promise<void> {
+    const keys = await readKeys();
+    keys[projectId] = key;
+    await mkdir(KEYS_DIR, { recursive: true, mode: 0o700 });
+    await writeFile(KEYS_FILE, JSON.stringify(keys, null, 2), { mode: 0o600 });
+  },
+};
 
 export async function workstationAction(options: { project?: string; resourceId?: string; apiUrl?: string }) {
   if (!process.stdin.isTTY || !process.stdout.isTTY)
@@ -24,5 +54,6 @@ export async function workstationAction(options: { project?: string; resourceId?
     }),
     projectId: options.project || process.env.MASTRA_PROJECT_ID,
     resourceId,
+    assistant: { keyStore: workstationGatewayKeyStore },
   });
 }

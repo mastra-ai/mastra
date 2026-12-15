@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -7,7 +7,19 @@ import type { MastraPlatform } from '@mastra/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The terminal UI is the edge: capture what the launcher hands it instead of drawing a screen.
-const launched = vi.hoisted(() => ({ options: undefined as undefined | { platform: MastraPlatform } }));
+const launched = vi.hoisted(() => ({
+  options: undefined as
+    | undefined
+    | {
+        platform: MastraPlatform;
+        assistant?: {
+          keyStore?: {
+            load(projectId: string): Promise<string | undefined>;
+            save(projectId: string, key: { keyId: string; apiKey: string }): Promise<void>;
+          };
+        };
+      },
+}));
 vi.mock('@mastra/workstation', () => ({
   launchWorkstation: async (options: { platform: MastraPlatform }) => {
     launched.options = options;
@@ -83,5 +95,18 @@ describe('mastra workstation', { timeout: 30_000 }, () => {
     process.env.MASTRA_ORG_ID = 'org_env';
     await launch();
     expect(orgHeaders).toEqual(['org_env']);
+  });
+
+  it('keeps the Gateway keys the Workstation creates beside the saved login, one per project', async () => {
+    await launch();
+    const store = launched.options!.assistant!.keyStore!;
+    expect(await store.load('proj-a')).toBeUndefined();
+    await store.save('proj-a', { keyId: 'wk-a', apiKey: 'key-a' });
+    await store.save('proj-b', { keyId: 'wk-b', apiKey: 'key-b' });
+    expect(await store.load('proj-a')).toBe('key-a');
+    expect(await store.load('proj-b')).toBe('key-b');
+    // The file holds keys, so only the user can read it.
+    const file = await stat(join(home, '.mastra', 'workstation-gateway-keys.json'));
+    expect(file.mode & 0o777).toBe(0o600);
   });
 });

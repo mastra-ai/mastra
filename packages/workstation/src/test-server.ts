@@ -380,9 +380,28 @@ export async function startTestPlatform({
   // The Mastra Gateway's chat completions, scripted: the user's words choose the tool the "model"
   // calls, and the follow-up turn answers from the tool result. Requests are logged for assertions.
   const gatewayCalls: Array<{ authorization: string | undefined; model: string; wire: string }> = [];
+  // The Platform's Gateway key management, scripted: the Workstation creates a key for itself here
+  // when none is configured, and the chat route then accepts the created key.
+  const gatewayKeys = {
+    created: [] as Array<{ projectId: string; body: Record<string, unknown> }>,
+    accepted: new Set(['gateway-key']),
+    failNextCreate: undefined as number | undefined,
+  };
+  app.post('/v1/gateway/projects/:projectId/v2/keys', async c => {
+    if (gatewayKeys.failNextCreate) {
+      const status = gatewayKeys.failNextCreate;
+      gatewayKeys.failNextCreate = undefined;
+      return c.json({ error: 'Gateway keys are managed by your organization.' }, status as 403);
+    }
+    const body = (await c.req.json()) as Record<string, unknown>;
+    gatewayKeys.created.push({ projectId: c.req.param('projectId'), body });
+    const apiKey = `created-gateway-key-${gatewayKeys.created.length}`;
+    gatewayKeys.accepted.add(apiKey);
+    return c.json({ keyId: `wk-${gatewayKeys.created.length}`, apiKey });
+  });
   app.post('/gateway/v1/chat/completions', async c => {
-    if (c.req.header('authorization') !== 'Bearer gateway-key')
-      return c.json({ error: { message: 'A Gateway API key is required.' } }, 401);
+    const bearer = c.req.header('authorization')?.replace(/^Bearer /, '') ?? '';
+    if (!gatewayKeys.accepted.has(bearer)) return c.json({ error: { message: 'A Gateway API key is required.' } }, 401);
     const body = (await c.req.json()) as { model: string; messages: Array<{ role: string; content: unknown }> };
     const wire = JSON.stringify(body.messages);
     gatewayCalls.push({ authorization: c.req.header('authorization'), model: body.model, wire });
@@ -473,6 +492,8 @@ export async function startTestPlatform({
     assistantGateway: { gatewayUrl: `${apiUrl}/gateway`, gatewayApiKey: 'gateway-key' },
     /** Every chat-completions request the scripted Gateway received. */
     gatewayCalls,
+    /** The Gateway key stand-in: keys the Workstation created for itself, and failure injection. */
+    gatewayKeys,
     /** The resource stand-ins: their request log, failures, holds and rows. */
     infrastructure,
     /** The Memory explorer and observational-memory reads: their log, failures and holds. */

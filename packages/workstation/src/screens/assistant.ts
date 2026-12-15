@@ -23,6 +23,15 @@ export interface AssistantGatewayOptions {
   gatewayUrl?: string;
   gatewayApiKey?: string;
   model?: string;
+  /**
+   * Where the Workstation keeps the Gateway key it creates for itself. Read before creating one and
+   * written right after, keyed by project so one store serves every project. Without a store a
+   * created key lives for the session.
+   */
+  keyStore?: {
+    load(projectId: string): Promise<string | undefined> | string | undefined;
+    save(projectId: string, key: { keyId: string; apiKey: string }): Promise<void> | void;
+  };
 }
 
 const maxEntryCharacters = 20_000;
@@ -42,6 +51,8 @@ export class Assistant extends Screen {
   /** The conversation so far, resent to the model each turn (the assistant keeps no hosted thread). */
   #messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   #assistant?: WorkstationAssistant;
+  /** The resolved Gateway key: configured, loaded from the key store, or created by this Workstation. */
+  #key?: string;
   #setup?: string;
   #approval?: { action: WorkstationAssistantAction; resolve: (approved: boolean) => void };
   #running = false;
@@ -57,6 +68,7 @@ export class Assistant extends Screen {
   constructor(
     env: Env,
     private readonly project: MastraProject,
+    private readonly projectId: string,
     private readonly gateway: AssistantGatewayOptions = {},
   ) {
     super(env);
@@ -90,6 +102,7 @@ export class Assistant extends Screen {
             this.changed();
           }),
         ...this.gateway,
+        gatewayApiKey: this.#key,
       });
       this.#setup = undefined;
       return this.#assistant;
@@ -97,6 +110,45 @@ export class Assistant extends Screen {
       this.#setup = describeError(error);
       this.changed();
       return undefined;
+    }
+  }
+
+  /**
+   * The key the assistant runs on: a configured one when given, otherwise the one this Workstation
+   * created for itself, creating it on the first question. Creation is a mutation, so it never
+   * happens just because the app opened, and a failure becomes the setup state instead of a retry.
+   */
+  async #resolveKey(): Promise<boolean> {
+    const configured = this.gateway.gatewayApiKey ?? process.env.MASTRA_GATEWAY_API_KEY;
+    if (configured) {
+      this.#key = configured;
+      return true;
+    }
+    if (this.#key) return true;
+    try {
+      const stored = await this.gateway.keyStore?.load(this.projectId);
+      if (stored) {
+        this.#key = stored;
+        return true;
+      }
+      this.#notice = 'Creating a Gateway key for this workstation…';
+      this.changed();
+      const created = await this.project.gateway.createKey({
+        label: 'Mastra Workstation',
+        spendLimit: { limitUsd: '25', reset: { every: 1, unit: 'month' } },
+      });
+      await this.gateway.keyStore?.save(this.projectId, { keyId: created.keyId, apiKey: created.apiKey });
+      this.#key = created.apiKey;
+      this.#notice = 'Created the "Mastra Workstation" Gateway key ($25/month limit; change it on the Gateway page).';
+      this.changed();
+      return true;
+    } catch (error) {
+      this.#notice = '';
+      this.#setup = `No Gateway key is configured and creating one failed: ${describeError(
+        error,
+      )} Set MASTRA_GATEWAY_API_KEY to use a key of your own.`;
+      this.changed();
+      return false;
     }
   }
 
@@ -121,12 +173,24 @@ export class Assistant extends Screen {
   }
 
   async #run(text: string) {
-    const assistant = this.#ensure();
-    if (!assistant) return;
-    this.#messages.push({ role: 'user', content: text });
-    this.#push({ id: `user:${++this.#ids}`, role: 'user', text: safeText(text) });
+    // #running covers key resolution too: a second Enter while a key is being created must not create another.
     this.#running = true;
     this.#runStartedAt = Date.now();
+    try {
+      if (!(await this.#resolveKey())) return;
+      const assistant = this.#ensure();
+      if (!assistant) return;
+      await this.#turn(assistant, text);
+    } finally {
+      this.#running = false;
+      this.#runStartedAt = undefined;
+      this.changed();
+    }
+  }
+
+  async #turn(assistant: WorkstationAssistant, text: string) {
+    this.#messages.push({ role: 'user', content: text });
+    this.#push({ id: `user:${++this.#ids}`, role: 'user', text: safeText(text) });
     const abort = new AbortController();
     this.#abort = abort;
     this.changed();
@@ -176,8 +240,6 @@ export class Assistant extends Screen {
       else this.#push({ id: `error:${++this.#ids}`, role: 'error', text: describeError(error) });
     } finally {
       this.#declinePending();
-      this.#running = false;
-      this.#runStartedAt = undefined;
       this.#abort = undefined;
       this.changed();
     }
