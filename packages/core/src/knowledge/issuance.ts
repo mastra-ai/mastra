@@ -42,7 +42,9 @@ export async function advanceKnowledgeIntent(
     (phase === 'reconcile' && (typeof step.providerReceipt !== 'string' || !step.providerReceipt.trim()))
   )
     throw new TypeError('Invalid issuance');
-  const hash = createHash('sha256').update(encoded).digest('hex');
+  // The lease fences the attempt, while approval follows the unchanged operation across takeovers.
+  const digest = (value: unknown) => createHash('sha256').update(encodeCoordination(value)).digest('hex');
+  const hash = digest({ ...input, generation: null });
   const recovery = phase === 'uncertain' || phase === 'reconcile';
   return coordinatedWrite(store, hash, input, policy.policyRevision, phase, async (tx, ledger, id) => {
     const check = async () => {
@@ -62,7 +64,13 @@ export async function advanceKnowledgeIntent(
     const key = `intent:${input.key}`;
     const raw = await ledger.read(key);
     const saved = raw ? JSON.parse(raw) : null;
-    if (saved?.hash !== hash && (saved || phase !== 'queue')) throw new CoordinationConflict('intent');
+    if (!saved && phase !== 'queue') throw new CoordinationConflict('intent');
+    if (saved && saved.hash !== hash) {
+      // Older rows included the original generation in their fingerprint.
+      const original = saved.command?.generation;
+      if (!Number.isSafeInteger(original) || saved.hash !== digest({ ...input, generation: original }))
+        throw new CoordinationConflict('intent');
+    }
     const receiptId: string = saved?.id ?? id;
     const issued = await ledger.read(`issued:${receiptId}`);
     const uncertain = await ledger.read(`uncertain:${receiptId}`);
