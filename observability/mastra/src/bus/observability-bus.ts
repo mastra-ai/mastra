@@ -15,8 +15,10 @@ import type {
   ObservabilityBridge,
   ObservabilityEvent,
   ObservabilityDropEvent,
+  SpanFilteredEvent,
   SerializationOptions,
 } from '@mastra/core/observability';
+import { TracingEventType } from '@mastra/core/observability';
 
 import type { DeepCleanOptions } from '../spans/serialization';
 import { deepClean, mergeSerializationOptions } from '../spans/serialization';
@@ -73,6 +75,14 @@ export class ObservabilityBus extends BaseObservabilityEventBus<ObservabilityEve
 
   /** In-flight handler promises from routeToHandler. Self-cleaning via .finally(). */
   private pendingHandlers: Set<Promise<void>> = new Set();
+
+  /**
+   * In-flight SPAN_STARTED handler promises per span id. A filtered close
+   * (`span_filtered`) waits for them so an exporter that handles the start
+   * asynchronously has stored it before the close arrives. Entries are removed
+   * as soon as the start handlers settle.
+   */
+  private pendingSpanStarts = new Map<string, Promise<unknown>>();
 
   private handlerBufferFlushDepth = 0;
   private dropEventsEmittedDuringHandlerFlush = 0;
@@ -167,18 +177,65 @@ export class ObservabilityBus extends BaseObservabilityEventBus<ObservabilityEve
     // construction, so cleanEvent() returns them unchanged.
     const cleaned = cleanEvent(event, this.deepCleanOptions);
 
+    // A filtered close carries no span payload; exporters that stored the
+    // span's start turn it into a close, the rest ignore it.
+    if (cleaned.type === 'span_filtered') {
+      this.emitSpanFiltered(cleaned, shouldHandle);
+      return;
+    }
+
+    // Handlers that receive a start may still be running when the span ends.
+    // Recording them lets emitSpanFiltered() deliver the close after them.
+    const startHandlers: Promise<unknown>[] = [];
+    const route = (handler: ObservabilityHandler) => {
+      const result = routeToHandler(handler, cleaned, this.logger);
+      this.trackPromise(result);
+      if (result && typeof result.then === 'function') startHandlers.push(result);
+    };
+
     // Route to appropriate handler on each registered exporter
     for (const exporter of this.exporters) {
-      if (!shouldHandle || shouldHandle(exporter)) this.trackPromise(routeToHandler(exporter, cleaned, this.logger));
+      if (!shouldHandle || shouldHandle(exporter)) route(exporter);
     }
 
     // Route to bridge (same routing logic as exporters)
     if (this.bridge && (!shouldHandle || shouldHandle(this.bridge))) {
-      this.trackPromise(routeToHandler(this.bridge, cleaned, this.logger));
+      route(this.bridge);
+    }
+
+    if (cleaned.type === TracingEventType.SPAN_STARTED && startHandlers.length > 0) {
+      const spanId = cleaned.exportedSpan.id;
+      const inFlight = Promise.allSettled(startHandlers).then(() => {
+        if (this.pendingSpanStarts.get(spanId) === inFlight) this.pendingSpanStarts.delete(spanId);
+      });
+      this.pendingSpanStarts.set(spanId, inFlight);
     }
 
     // Deliver to subscribers (base class tracks its own pending promises)
     super.emit(cleaned);
+  }
+
+  /**
+   * Deliver a filtered close to exporters (and the bridge) that implement
+   * `onSpanFilteredEvent`, after any in-flight start handler for the same span
+   * has finished so the close cannot arrive before the start it closes.
+   */
+  private emitSpanFiltered(event: SpanFilteredEvent, shouldHandle?: (handler: ObservabilityHandler) => boolean): void {
+    const deliver = () => {
+      for (const exporter of this.exporters) {
+        if (!shouldHandle || shouldHandle(exporter)) this.trackPromise(routeToHandler(exporter, event, this.logger));
+      }
+      if (this.bridge && (!shouldHandle || shouldHandle(this.bridge))) {
+        this.trackPromise(routeToHandler(this.bridge, event, this.logger));
+      }
+    };
+
+    const inFlightStart = this.pendingSpanStarts.get(event.spanId);
+    if (!inFlightStart) {
+      deliver();
+      return;
+    }
+    this.trackPromise(inFlightStart.then(deliver));
   }
 
   /**

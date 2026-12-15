@@ -9,12 +9,25 @@
 
 import { ConsoleLogger, LogLevel } from '@mastra/core/logger';
 import type { IMastraLogger } from '@mastra/core/logger';
+import { TracingEventType } from '@mastra/core/observability';
 import type {
   TracingEvent,
   ObservabilityExporter,
   InitExporterOptions,
   CustomSpanFormatter,
+  AnyExportedSpan,
+  SpanFilteredEvent,
+  SpanType,
 } from '@mastra/core/observability';
+
+/** How many spans an exporter remembers dropping, so children can re-parent past them. */
+const MAX_DROPPED_SPANS = 10_000;
+
+/** What an exporter remembers about a span its own filter dropped, so descendants re-parent past it. */
+interface DroppedSpan {
+  parentSpanId?: string;
+  externalParentSpanId?: string;
+}
 
 /**
  * Base configuration that all exporters should support
@@ -49,6 +62,41 @@ export interface BaseExporterConfig {
    * ```
    */
   customSpanFormatter?: CustomSpanFormatter;
+
+  /**
+   * Span types this exporter leaves out, so one destination can be cheap while another
+   * keeps the full trace.
+   *
+   * A span dropped here takes its whole subtree's original parentage with it: its children
+   * are re-parented to the nearest ancestor this exporter kept, and a span whose whole chain
+   * is dropped here starts the trace at that exporter. Span types the exporter drops an end
+   * for after it stored the start are closed rather than left open.
+   *
+   * @example
+   * ```typescript
+   * const posthog = new PosthogExporter({
+   *   excludeSpanTypes: [SpanType.MODEL_CHUNK],
+   * });
+   * ```
+   */
+  excludeSpanTypes?: SpanType[];
+
+  /**
+   * Called for every span this exporter would export, after the span has been
+   * processed by the instance. Return false to leave that span out of this exporter only.
+   *
+   * Runs on every event of a span, not just its start, so a filter may use state it
+   * tracks itself. A synchronous function: it runs on the export path, so keep it cheap.
+   * A filter that throws keeps the span and logs the error.
+   *
+   * @example
+   * ```typescript
+   * const langfuse = new LangfuseExporter({
+   *   spanFilter: span => span.type !== SpanType.MODEL_CHUNK,
+   * });
+   * ```
+   */
+  spanFilter?: (span: AnyExportedSpan) => boolean;
 }
 
 /**
@@ -93,6 +141,9 @@ export abstract class BaseExporter implements ObservabilityExporter {
 
   /** Whether this exporter is disabled */
   #disabled: boolean = false;
+
+  /** Spans this exporter's own filter dropped, so their descendants re-parent past them */
+  #droppedSpans = new Map<string, DroppedSpan>();
 
   /** Public getter for disabled state */
   get isDisabled(): boolean {
@@ -192,10 +243,59 @@ export abstract class BaseExporter implements ObservabilityExporter {
    * routing behavior for bus-delivered events.
    *
    * Handler presence on ObservabilityExporter = signal support.
+   *
+   * This is also where `excludeSpanTypes` and `spanFilter` are applied, before the event
+   * reaches exportTracingEvent, so exporters that do their own bookkeeping there (LangSmith)
+   * never see a span they drop.
    */
   onTracingEvent(event: TracingEvent): void | Promise<void> {
-    return this.exportTracingEvent(event);
+    const exported = this.filterSpanForExporter(event);
+    if (!exported) return;
+    return this.exportTracingEvent(exported);
   }
+
+  /**
+   * Apply this exporter's own span filtering, re-parenting a kept span past ancestors it dropped.
+   *
+   * @returns The event to export, or undefined when this exporter drops it.
+   */
+  protected filterSpanForExporter(event: TracingEvent): TracingEvent | undefined {
+    if (!this.baseConfig.excludeSpanTypes?.length && !this.baseConfig.spanFilter) return event;
+
+    const span = event.exportedSpan;
+    // A span this exporter dropped keeps being dropped: its later events needn't re-run the filter.
+    if (event.type !== TracingEventType.SPAN_STARTED && this.#droppedSpans.has(span.id)) {
+      if (event.type === TracingEventType.SPAN_ENDED) this.#droppedSpans.delete(span.id);
+      return undefined;
+    }
+
+    if (this.#isFilteredOut(span)) {
+      if (event.type === TracingEventType.SPAN_STARTED) {
+        // An event span is the whole span: it has no later events, so nothing re-parents past it.
+        if (!span.isEvent) this.#rememberDropped(span);
+      } else if (event.type === TracingEventType.SPAN_ENDED) {
+        // Its start was exported here, so this exporter holds a span that is still open.
+        void this.onSpanFilteredEvent({
+          type: 'span_filtered',
+          traceId: span.traceId,
+          spanId: span.id,
+          endTime: span.endTime ?? new Date(),
+        });
+      }
+      return undefined;
+    }
+
+    if (event.type === TracingEventType.SPAN_ENDED) this.#droppedSpans.delete(span.id);
+    return this.#reparent(event);
+  }
+
+  /**
+   * A span's end was dropped after its start was exported: exporters that stored the start
+   * close it here. The base exporter holds no spans, so it has nothing to close.
+   *
+   * @internal
+   */
+  onSpanFilteredEvent(_event: SpanFilteredEvent): void | Promise<void> {}
 
   /**
    * Export a tracing event
@@ -210,6 +310,63 @@ export abstract class BaseExporter implements ObservabilityExporter {
     }
     const processedEvent = await this.applySpanFormatter(event);
     await this._exportTracingEvent(processedEvent);
+  }
+
+  /** Whether this exporter's own configuration leaves the span out. */
+  #isFilteredOut(span: AnyExportedSpan): boolean {
+    if (this.baseConfig.excludeSpanTypes?.includes(span.type)) return true;
+    const spanFilter = this.baseConfig.spanFilter;
+    if (!spanFilter) return false;
+    try {
+      return !spanFilter(span);
+    } catch (error) {
+      this.logger.error(`${this.name}: Error in spanFilter, exporting the span`, {
+        error,
+        spanId: span.id,
+        traceId: span.traceId,
+      });
+      return false;
+    }
+  }
+
+  /** Remember a dropped span's lineage, so its descendants re-parent past it. */
+  #rememberDropped(span: AnyExportedSpan): void {
+    this.#droppedSpans.set(span.id, {
+      parentSpanId: span.parentSpanId,
+      externalParentSpanId: span.externalParentSpanId,
+    });
+    // A run that never ends its spans would grow this forever; the oldest fall off first.
+    for (const spanId of this.#droppedSpans.keys()) {
+      if (this.#droppedSpans.size <= MAX_DROPPED_SPANS) break;
+      this.#droppedSpans.delete(spanId);
+    }
+  }
+
+  /**
+   * Point a kept span at the nearest ancestor this exporter kept.
+   *
+   * A span whose whole Mastra chain was dropped here starts the trace at this exporter:
+   * it becomes a root, and carries the external parent the topmost dropped ancestor had.
+   * An ancestor this exporter never saw leaves the span's parentage as the instance set it.
+   */
+  #reparent(event: TracingEvent): TracingEvent {
+    const span = event.exportedSpan;
+    let parentSpanId = span.parentSpanId;
+    let externalParentSpanId = span.externalParentSpanId;
+    let droppedAncestor = false;
+    while (parentSpanId) {
+      const dropped = this.#droppedSpans.get(parentSpanId);
+      if (!dropped) break;
+      droppedAncestor = true;
+      externalParentSpanId = dropped.externalParentSpanId ?? externalParentSpanId;
+      parentSpanId = dropped.parentSpanId;
+    }
+    if (!droppedAncestor) return event;
+
+    const reparented: Partial<AnyExportedSpan> = parentSpanId
+      ? { parentSpanId }
+      : { parentSpanId: undefined, isRootSpan: true, externalParentSpanId };
+    return { ...event, exportedSpan: { ...span, ...reparented } };
   }
 
   /**

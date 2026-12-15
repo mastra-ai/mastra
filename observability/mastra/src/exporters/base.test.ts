@@ -3,7 +3,7 @@
  */
 
 import { SpanType, TracingEventType } from '@mastra/core/observability';
-import type { TracingEvent, AnyExportedSpan, CustomSpanFormatter } from '@mastra/core/observability';
+import type { TracingEvent, AnyExportedSpan, CustomSpanFormatter, SpanFilteredEvent } from '@mastra/core/observability';
 import { describe, it, expect, vi } from 'vitest';
 import { BaseExporter } from './base';
 import type { BaseExporterConfig } from './base';
@@ -389,5 +389,159 @@ describe('chainFormatters', () => {
       userName: 'John Doe',
       department: 'Engineering',
     });
+  });
+});
+
+describe('per-exporter span filtering', () => {
+  class FilteringExporter extends BaseExporter {
+    name = 'filtering-exporter';
+
+    public exportedEvents: TracingEvent[] = [];
+    public filteredEvents: SpanFilteredEvent[] = [];
+
+    constructor(config: BaseExporterConfig = {}) {
+      super(config);
+    }
+
+    protected async _exportTracingEvent(event: TracingEvent): Promise<void> {
+      this.exportedEvents.push(event);
+    }
+
+    override onSpanFilteredEvent(event: SpanFilteredEvent): void {
+      this.filteredEvents.push(event);
+    }
+  }
+
+  const startEvent = (span: AnyExportedSpan): TracingEvent => ({
+    type: TracingEventType.SPAN_STARTED,
+    exportedSpan: span,
+  });
+
+  const endEvent = (span: AnyExportedSpan): TracingEvent => ({
+    type: TracingEventType.SPAN_ENDED,
+    exportedSpan: { ...span, endTime: new Date() },
+  });
+
+  it('drops a span type for one exporter only, re-parenting its children there', async () => {
+    const cheap = new FilteringExporter({ excludeSpanTypes: [SpanType.MODEL_STEP] });
+    const full = new FilteringExporter();
+
+    const agent = createMockSpan({ id: 'agent', name: 'agent', type: SpanType.AGENT_RUN });
+    const step = createMockSpan({ id: 'step', name: 'step', type: SpanType.MODEL_STEP, parentSpanId: 'agent' });
+    const tool = createMockSpan({ id: 'tool', name: 'tool', type: SpanType.TOOL_CALL, parentSpanId: 'step' });
+    const events = [
+      startEvent(agent),
+      startEvent(step),
+      startEvent(tool),
+      endEvent(tool),
+      endEvent(step),
+      endEvent(agent),
+    ];
+
+    for (const exporter of [cheap, full]) {
+      for (const event of events) {
+        await exporter.onTracingEvent(event);
+      }
+    }
+
+    expect(cheap.exportedEvents.some(e => e.exportedSpan.id === 'step')).toBe(false);
+    const cheapToolEvents = cheap.exportedEvents.filter(e => e.exportedSpan.id === 'tool');
+    expect(cheapToolEvents.length).toBe(2);
+    for (const event of cheapToolEvents) {
+      expect(event.exportedSpan.parentSpanId).toBe('agent');
+    }
+
+    expect(full.exportedEvents.some(e => e.exportedSpan.id === 'step')).toBe(true);
+    const fullToolEvents = full.exportedEvents.filter(e => e.exportedSpan.id === 'tool');
+    expect(fullToolEvents.length).toBe(2);
+    for (const event of fullToolEvents) {
+      expect(event.exportedSpan.parentSpanId).toBe('step');
+    }
+  });
+
+  it('starts the trace at this exporter when every Mastra ancestor was dropped here', async () => {
+    const exporter = new FilteringExporter({ excludeSpanTypes: [SpanType.AGENT_RUN] });
+    const agent = createMockSpan({
+      id: 'agent',
+      type: SpanType.AGENT_RUN,
+      externalParentSpanId: 'ffff0000ffff0000',
+    });
+    const tool = createMockSpan({ id: 'tool', type: SpanType.TOOL_CALL, parentSpanId: 'agent' });
+
+    await exporter.onTracingEvent(startEvent(agent));
+    await exporter.onTracingEvent(startEvent(tool));
+    await exporter.onTracingEvent(endEvent(tool));
+
+    expect(exporter.exportedEvents.length).toBe(2);
+    for (const event of exporter.exportedEvents) {
+      expect(event.exportedSpan.parentSpanId).toBeUndefined();
+      expect(event.exportedSpan.isRootSpan).toBe(true);
+      expect(event.exportedSpan.externalParentSpanId).toBe('ffff0000ffff0000');
+    }
+  });
+
+  it('signals its own close hook when it drops an end whose start it exported', async () => {
+    const exporter = new FilteringExporter({ spanFilter: span => !span.endTime });
+    const span = createMockSpan({ id: 'span-1' });
+
+    await exporter.onTracingEvent(startEvent(span));
+    const end = endEvent(span);
+    await exporter.onTracingEvent(end);
+
+    expect(exporter.exportedEvents.map(e => e.type)).toEqual([TracingEventType.SPAN_STARTED]);
+    expect(exporter.filteredEvents.length).toBe(1);
+    expect(exporter.filteredEvents[0]).toMatchObject({
+      type: 'span_filtered',
+      traceId: 'trace-1',
+      spanId: 'span-1',
+    });
+    expect(exporter.filteredEvents[0].endTime).toBe(end.exportedSpan.endTime);
+  });
+
+  it('does not signal a close for a span whose start it dropped', async () => {
+    const exporter = new FilteringExporter({ excludeSpanTypes: [SpanType.MODEL_STEP] });
+    const step = createMockSpan({ id: 'step', type: SpanType.MODEL_STEP });
+
+    await exporter.onTracingEvent(startEvent(step));
+    await exporter.onTracingEvent(endEvent(step));
+
+    expect(exporter.exportedEvents).toEqual([]);
+    expect(exporter.filteredEvents).toEqual([]);
+  });
+
+  it('does not remember an event span as a dropped ancestor', async () => {
+    const exporter = new FilteringExporter({ excludeSpanTypes: [SpanType.AGENT_RUN] });
+    const eventSpan = createMockSpan({ id: 'event-span', type: SpanType.AGENT_RUN, isEvent: true });
+    const child = createMockSpan({ id: 'child', type: SpanType.TOOL_CALL, parentSpanId: 'event-span' });
+
+    await exporter.onTracingEvent(startEvent(eventSpan));
+    await exporter.onTracingEvent(startEvent(child));
+
+    expect(exporter.exportedEvents.length).toBe(1);
+    expect(exporter.exportedEvents[0].exportedSpan.parentSpanId).toBe('event-span');
+  });
+
+  it('keeps the span when its own spanFilter throws', async () => {
+    const exporter = new FilteringExporter({
+      spanFilter: () => {
+        throw new Error('filter exploded');
+      },
+    });
+
+    await exporter.onTracingEvent(startEvent(createMockSpan({ id: 'span-1' })));
+
+    expect(exporter.exportedEvents.length).toBe(1);
+    expect(exporter.filteredEvents).toEqual([]);
+  });
+
+  it('leaves parentage untouched when neither option is configured', async () => {
+    const exporter = new FilteringExporter();
+    const step = createMockSpan({ id: 'step', type: SpanType.MODEL_STEP });
+    const tool = createMockSpan({ id: 'tool', type: SpanType.TOOL_CALL, parentSpanId: 'step' });
+
+    await exporter.onTracingEvent(startEvent(step));
+    await exporter.onTracingEvent(startEvent(tool));
+
+    expect(exporter.exportedEvents.map(e => e.exportedSpan.parentSpanId)).toEqual([undefined, 'step']);
   });
 });

@@ -1,6 +1,13 @@
 import { RequestContext } from '@mastra/core/di';
 import { SpanType, SamplingStrategyType, InternalSpans } from '@mastra/core/observability';
-import type { TracingEvent, MetricEvent, ObservabilityExporter, AnyExportedSpan } from '@mastra/core/observability';
+import type {
+  TracingEvent,
+  MetricEvent,
+  ObservabilityExporter,
+  AnyExportedSpan,
+  SpanFilteredEvent,
+  SpanOutputProcessor,
+} from '@mastra/core/observability';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DefaultObservabilityInstance } from './instances';
 import { PricingRegistry } from './metrics/pricing-registry';
@@ -1020,5 +1027,159 @@ describe('Span Filtering', () => {
 
       await tracing.shutdown();
     });
+  });
+});
+
+/**
+ * Tree safety while a spanFilter drops spans (#29693): the filter verdict is
+ * only known at event time, so the parent walks have to learn it from the live
+ * span, and an end dropped after an exported start has to close that span.
+ */
+describe('Span filtering tree safety', () => {
+  class CloseAwareExporter extends TestExporter {
+    filtered: SpanFilteredEvent[] = [];
+
+    onSpanFilteredEvent(event: SpanFilteredEvent): void {
+      this.filtered.push(event);
+    }
+
+    override reset(): void {
+      super.reset();
+      this.filtered = [];
+    }
+  }
+
+  let exporter: CloseAwareExporter;
+
+  beforeEach(() => {
+    exporter = new CloseAwareExporter();
+  });
+
+  function createInstance(spanFilter: (span: AnyExportedSpan) => boolean, processors?: SpanOutputProcessor[]) {
+    return new DefaultObservabilityInstance({
+      serviceName: 'test',
+      name: 'test-instance',
+      sampling: { type: SamplingStrategyType.ALWAYS },
+      exporters: [exporter],
+      spanFilter,
+      ...(processors ? { spanOutputProcessors: processors } : {}),
+    });
+  }
+
+  function assertNoOrphans() {
+    const exportedIds = new Set(exporter.events.map(e => e.exportedSpan.id));
+    for (const event of exporter.events) {
+      const parentSpanId = event.exportedSpan.parentSpanId;
+      if (parentSpanId) {
+        expect(exportedIds.has(parentSpanId)).toBe(true);
+      }
+    }
+  }
+
+  it('re-parents descendants past a start the filter dropped, on start and end', async () => {
+    const tracing = createInstance(span => span.type !== SpanType.MODEL_STEP);
+
+    const agentSpan = tracing.startSpan({ type: SpanType.AGENT_RUN, name: 'agent' });
+    const stepSpan = agentSpan.createChildSpan({ type: SpanType.MODEL_STEP, name: 'step' });
+    const toolSpan = stepSpan.createChildSpan({ type: SpanType.TOOL_CALL, name: 'tool' });
+    const siblingSpan = stepSpan.createChildSpan({ type: SpanType.TOOL_CALL, name: 'sibling' });
+
+    for (const span of [toolSpan, siblingSpan, stepSpan, agentSpan]) {
+      span.end();
+    }
+    await tracing.flush();
+
+    expect(exporter.events.some(e => e.exportedSpan.name === 'step')).toBe(false);
+
+    const descendantEvents = exporter.events.filter(
+      e => e.exportedSpan.name === 'tool' || e.exportedSpan.name === 'sibling',
+    );
+    expect(descendantEvents.length).toBe(4);
+    for (const event of descendantEvents) {
+      expect(event.exportedSpan.parentSpanId).toBe(agentSpan.id);
+    }
+    assertNoOrphans();
+
+    // The step's start never reached exporters, so there is nothing to close.
+    expect(exporter.filtered).toEqual([]);
+
+    await tracing.shutdown();
+  });
+
+  it('exports descendants at the root position when the root start was dropped', async () => {
+    const tracing = createInstance(span => span.type !== SpanType.AGENT_RUN);
+
+    const agentSpan = tracing.startSpan({
+      type: SpanType.AGENT_RUN,
+      name: 'agent',
+      tracingOptions: { parentSpanId: 'ffff0000ffff0000' },
+    });
+    const toolSpan = agentSpan.createChildSpan({ type: SpanType.TOOL_CALL, name: 'tool' });
+
+    toolSpan.end();
+    agentSpan.end();
+    await tracing.flush();
+
+    const toolEvents = exporter.events.filter(e => e.exportedSpan.name === 'tool');
+    expect(toolEvents.length).toBe(2);
+    for (const event of toolEvents) {
+      expect(event.exportedSpan.parentSpanId).toBeUndefined();
+      expect(event.exportedSpan.externalParentSpanId).toBe('ffff0000ffff0000');
+    }
+
+    await tracing.shutdown();
+  });
+
+  it('keeps descendants of an end-dropped span attached to it instead of flattening the trace', async () => {
+    // The shape reported in #29693: the filter accepts starts and rejects ends.
+    const tracing = createInstance(span => span.endTime === undefined);
+
+    const agentSpan = tracing.startSpan({ type: SpanType.AGENT_RUN, name: 'agent' });
+    const stepSpan = agentSpan.createChildSpan({ type: SpanType.MODEL_STEP, name: 'step' });
+    const toolSpan = stepSpan.createChildSpan({ type: SpanType.TOOL_CALL, name: 'tool' });
+
+    toolSpan.end();
+    stepSpan.end();
+    agentSpan.end();
+    await tracing.flush();
+
+    // Starts are exported, so the tree stays intact: nothing is flattened to the root.
+    const toolStart = exporter.events.filter(e => e.exportedSpan.id === toolSpan.id);
+    expect(toolStart.length).toBe(1);
+    expect(toolStart[0].exportedSpan.parentSpanId).toBe(stepSpan.id);
+    assertNoOrphans();
+
+    // No end survives the filter, and each dropped end closes its own span exactly once.
+    expect(exporter.events.filter(e => e.type === 'span_ended')).toEqual([]);
+    expect(exporter.filtered.map(e => e.spanId).sort()).toEqual([agentSpan.id, stepSpan.id, toolSpan.id].sort());
+    for (const close of exporter.filtered) {
+      expect(close.type).toBe('span_filtered');
+      expect(close.endTime).toBeInstanceOf(Date);
+    }
+
+    await tracing.shutdown();
+  });
+
+  it('signals a close only for spans whose start was exported', async () => {
+    const tracing = createInstance(
+      span => span.endTime === undefined,
+      [
+        {
+          name: 'drop-starts',
+          // Drops every span before it ends, so no start is ever exported.
+          process: span => (span && span.endTime === undefined ? undefined : span),
+          shutdown: async () => {},
+        },
+      ],
+    );
+
+    const agentSpan = tracing.startSpan({ type: SpanType.AGENT_RUN, name: 'agent' });
+    agentSpan.end();
+    await tracing.flush();
+
+    expect(exporter.events).toEqual([]);
+    expect(exporter.filtered).toEqual([]);
+
+    await tracing.shutdown();
   });
 });

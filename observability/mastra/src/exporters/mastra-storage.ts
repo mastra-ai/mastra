@@ -10,9 +10,11 @@ import type {
   FeedbackEvent,
   FeedbackReplacementEvent,
   FeedbackReviewStatusEvent,
+  AnyExportedSpan,
   ObservabilityDropEvent,
   ObservabilityDropReason,
   ObservabilityDropSignal,
+  SpanFilteredEvent,
 } from '@mastra/core/observability';
 import { TracingEventType } from '@mastra/core/observability';
 import type { ObservabilityStorage, TracingStorageStrategy, MastraCompositeStore } from '@mastra/core/storage';
@@ -102,6 +104,16 @@ type FlushResult = {
 const FLUSH_SUCCEEDED: FlushResult = { failed: false };
 /** Max join/write rounds a single flush() makes before it returns under continuous traffic */
 const MAX_FLUSH_ROUNDS = 3;
+/** Max spans whose dropped end waits to be closed before the oldest are dropped, like other buffers. */
+const MAX_PENDING_CLOSES = 1000;
+
+/** A span whose end a filter dropped, waiting for its stored start so the row can be closed. */
+interface PendingClose {
+  traceId: string;
+  spanId: string;
+  endTime: Date;
+  attempts: number;
+}
 
 /**
  * Storage-backed exporter. Buffers observability events and flushes them in
@@ -133,6 +145,9 @@ export class MastraStorageExporter extends BaseExporter {
 
   // Signals whose storage methods threw "not implemented" — skip on future flushes
   #unsupportedSignals: Set<ObservabilityDropSignal> = new Set();
+
+  /** Spans whose end was dropped after their start was stored, waiting to be closed */
+  #pendingCloses: PendingClose[] = [];
 
   constructor(config: MastraStorageExporterConfig = {}) {
     super(config);
@@ -641,6 +656,8 @@ export class MastraStorageExporter extends BaseExporter {
     this.#eventBuffer.releaseHeldRetries();
 
     if (this.#eventBuffer.totalSize === 0) {
+      // Closes for spans whose create landed in an earlier flush have nothing else to wait for.
+      await this.applyPendingCloses();
       return;
     }
 
@@ -739,6 +756,9 @@ export class MastraStorageExporter extends BaseExporter {
       flushResults.push(await this.flushSpanUpdates(updateSpanEvents, deferredUpdates, false));
       flushResults.push(await this.flushSpanUpdates(endSpanEvents, deferredUpdates, true));
 
+      // Spans whose end was dropped can be closed now that the creates of this batch have landed.
+      await this.applyPendingCloses();
+
       let deferredDropCount = 0;
       if (deferredUpdates.length > 0) {
         if (this.#unsupportedSignals.has('tracing')) {
@@ -797,6 +817,106 @@ export class MastraStorageExporter extends BaseExporter {
     this.fallBackFromRealtimeUnderDurableExecution();
     this.#eventBuffer.addEvent({ ...event, exportedSpan: withSpanPreviews(event.exportedSpan) });
     await this.handleBatchedFlush();
+  }
+
+  /**
+   * Closes a span whose end a filter dropped after its start was stored.
+   *
+   * Storage holds a span's start as its row and its end as an update, so an end that is
+   * dropped leaves the row open. Only the end time is written, and only while the row has
+   * none, so an end that storage already has is never overwritten. `event-sourced` storage
+   * writes a span whole at its end, so a dropped end writes no row and there is nothing
+   * to close.
+   */
+  async onSpanFilteredEvent(event: SpanFilteredEvent): Promise<void> {
+    await this.ensureInitialized();
+    if (!this.#observabilityStorage || this.#resolvedStrategy === 'event-sourced') return;
+    if (this.#unsupportedSignals.has('tracing')) {
+      this.emitDrop('tracing', 'unsupported-storage', 1);
+      return;
+    }
+
+    this.#pendingCloses.push({ traceId: event.traceId, spanId: event.spanId, endTime: event.endTime, attempts: 0 });
+    if (this.#pendingCloses.length > MAX_PENDING_CLOSES) {
+      const dropped = this.#pendingCloses.length - MAX_PENDING_CLOSES;
+      this.emitDrop('tracing', 'retry-exhausted', dropped);
+      this.#pendingCloses.splice(0, dropped);
+    }
+
+    // A close whose start is still buffered has to wait for the create, so a flush in
+    // flight is awaited first and anything left waits for the flush carrying that create.
+    if (this.#inFlightFlushes.size > 0) await Promise.allSettled([...this.#inFlightFlushes]);
+    await this.applyPendingCloses();
+  }
+
+  /**
+   * Writes the end time of spans whose end was dropped, once their start is stored.
+   * Closes whose create is still buffered wait for the flush that carries it.
+   */
+  private async applyPendingCloses(): Promise<void> {
+    if (this.#pendingCloses.length === 0) return;
+    const storage = this.#observabilityStorage;
+    if (!storage || this.#unsupportedSignals.has('tracing')) {
+      this.#pendingCloses = [];
+      return;
+    }
+
+    const ready: PendingClose[] = [];
+    const waiting: PendingClose[] = [];
+    for (const close of this.#pendingCloses) {
+      const key = { traceId: close.traceId, id: close.spanId } as AnyExportedSpan;
+      if (this.#eventBuffer.isAwaitingCreate(key)) waiting.push(close);
+      else ready.push(close);
+    }
+    this.#pendingCloses = waiting;
+    if (ready.length === 0) return;
+
+    const records: UpdateSpanPartial[] = ready.map(close => ({
+      traceId: close.traceId,
+      spanId: close.spanId,
+      updates: { endedAt: close.endTime },
+    }));
+
+    try {
+      if (typeof storage.batchUpdateUnendedSpans === 'function') {
+        const { updated } = await storage.batchUpdateUnendedSpans({ records });
+        const applied = new Set(updated.map(row => `${row.traceId}:${row.spanId}`));
+        for (const close of ready) {
+          if (!applied.has(`${close.traceId}:${close.spanId}`)) {
+            this.logger.debug('Dropped end left no open span to close', {
+              traceId: close.traceId,
+              spanId: close.spanId,
+            });
+          }
+        }
+      } else {
+        await storage.batchUpdateSpans({ records });
+      }
+    } catch (error) {
+      if (
+        error instanceof MastraError &&
+        error.domain === ErrorDomain.MASTRA_OBSERVABILITY &&
+        error.id.endsWith('_NOT_IMPLEMENTED')
+      ) {
+        this.logger.warn(error.message);
+        this.#unsupportedSignals.add('tracing');
+        const dropped = ready.length + this.#pendingCloses.length;
+        this.#pendingCloses = [];
+        this.emitDrop('tracing', 'unsupported-storage', dropped, error);
+        return;
+      }
+
+      const retry: PendingClose[] = [];
+      let dropped = 0;
+      for (const close of ready) {
+        if (++close.attempts > this.#config.maxRetries!) dropped++;
+        else retry.push(close);
+      }
+      this.#pendingCloses.push(...retry);
+      this.logger.warn('Could not close spans whose end was dropped', { count: ready.length, error });
+      if (dropped > 0) this.emitDrop('tracing', 'retry-exhausted', dropped, error);
+      if (retry.length > 0) this.scheduleFlush(this.retryDelay(retry[0]!.attempts));
+    }
   }
 
   /**
@@ -972,6 +1092,8 @@ export class MastraStorageExporter extends BaseExporter {
     }
     this.emitDrop('tracing', 'span-not-updatable', this.#eventBuffer.takeHeldRetries().length);
     this.emitDrop('tracing', 'retry-exhausted', this.#eventBuffer.updates.length);
+    this.emitDrop('tracing', 'retry-exhausted', this.#pendingCloses.length);
+    this.#pendingCloses = [];
 
     this.logger.info('MastraStorageExporter shutdown complete');
   }

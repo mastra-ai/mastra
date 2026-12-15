@@ -21,8 +21,16 @@ export interface UpdateSpanPartial {
   updates: Partial<UpdateSpanRecord>;
 }
 
-/** An observability event augmented with retry tracking for the buffer. */
-export type BufferableEvent = Exclude<ObservabilityEvent, { type: 'feedback_replacement' | 'feedback_review_status' }>;
+/**
+ * An observability event augmented with retry tracking for the buffer.
+ *
+ * Lifecycle signals are never buffered: they carry no span payload and go
+ * straight to the storage close path (see `onSpanFilteredEvent`).
+ */
+export type BufferableEvent = Exclude<
+  ObservabilityEvent,
+  { type: 'feedback_replacement' | 'feedback_review_status' | 'span_filtered' }
+>;
 export type BufferedEvent = BufferableEvent & RetryCount;
 
 /**

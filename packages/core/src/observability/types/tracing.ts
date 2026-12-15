@@ -1722,7 +1722,24 @@ export interface ExportedSpan<TType extends SpanType> extends SpanData<TType> {
  * the rebuilt span keep honouring the trace's `requestContextKeys`,
  * `hideInput` and `hideOutput`.
  */
+/**
+ * @internal How the owning observability instance handled a span's start event.
+ *
+ * - `exported`: the start reached exporters, so a later filtered end can be
+ *   signalled as a close (`span_filtered`).
+ * - `span-filtered`: the instance-level `spanFilter` rejected the start.
+ * - `processor-dropped`: a span output processor dropped it.
+ * - `excluded`: internal span, `excludeSpanTypes`, or a span that cannot be
+ *   exported at all.
+ *
+ * Recorded on the snapshot so a durable rebuild never re-runs filters and
+ * never treats a start that was not exported as close-eligible.
+ */
+export type SpanStartExportDisposition = 'exported' | 'span-filtered' | 'processor-dropped' | 'excluded';
+
 export interface SpanSnapshot<TType extends SpanType> extends ExportedSpan<TType> {
+  /** @internal Start-export disposition recorded when the start was emitted. Absent in older snapshots. */
+  startExportDisposition?: SpanStartExportDisposition;
   /** @internal Local occurrences already accounted for; retained across durable reconstruction. */
   errorOccurrenceIds?: string[];
   traceState?: TraceState;

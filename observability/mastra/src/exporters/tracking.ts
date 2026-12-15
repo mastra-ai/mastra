@@ -6,9 +6,12 @@
  */
 
 import { TracingEventType } from '@mastra/core/observability';
-import type { TracingEvent, AnyExportedSpan, SpanErrorInfo } from '@mastra/core/observability';
+import type { TracingEvent, AnyExportedSpan, SpanErrorInfo, SpanFilteredEvent } from '@mastra/core/observability';
 import type { BaseExporterConfig } from './base';
 import { BaseExporter } from './base';
+
+/** Per-trace key for ends dropped before their span's start was built. */
+const FILTERED_CLOSES = 'filteredSpanCloses';
 
 /**
  * Represents an event waiting in the early queue for its dependencies.
@@ -790,6 +793,8 @@ export abstract class TrackingExporter<
           const spanData = await this._buildSpan({ span: exportedSpan, traceData });
           if (spanData) {
             traceData.addSpan({ spanId: exportedSpan.id, spanData });
+            // An end the filter dropped while this start was queued closes the span now.
+            await this.#applyPendingFilteredClose(exportedSpan.traceId, exportedSpan.id, traceData);
             // Mark root as processed if this is the root span
             if (exportedSpan.isRootSpan) {
               traceData.markRootSpanProcessed();
@@ -833,6 +838,70 @@ export abstract class TrackingExporter<
       this.logger.error(`${this.name}: Error processing queued event`, { error, event, method });
       return false;
     }
+  }
+
+  // ============================================================================
+  // Filtered span ends
+  // ============================================================================
+
+  /**
+   * Releases a span whose end a filter dropped after its start was exported.
+   *
+   * The dropped end carried the payload a vendor payload is built from, so none is built
+   * here: the span is only closed in this exporter's bookkeeping, so its children can still
+   * finish and its trace can still be cleaned up. Exporters that keep per-span state of
+   * their own override this to release it, then call `super`. Exporters that only learn about
+   * a span at its end never see the start and have nothing to close.
+   */
+  async onSpanFilteredEvent(event: SpanFilteredEvent): Promise<void> {
+    if (this.#shutdownStarted) return;
+    const traceData = this.#traceMap.get(event.traceId);
+    // No trace data means no span of this trace was ever built here.
+    if (!traceData) return;
+
+    if (!traceData.hasSpan({ spanId: event.spanId })) {
+      // The span's start is still queued (waiting for a parent): close it when its build lands.
+      this.#pendingFilteredCloses(traceData).set(event.spanId, event.endTime);
+      return;
+    }
+
+    await this._closeFilteredSpan({ traceId: event.traceId, spanId: event.spanId, endTime: event.endTime, traceData });
+  }
+
+  /**
+   * Close a span whose end was dropped. Called once its start has been built here.
+   * @internal
+   */
+  protected async _closeFilteredSpan(args: {
+    traceId: string;
+    spanId: string;
+    endTime: Date;
+    traceData: TraceData<TRootData, TSpanData, TEventData, TMetadata>;
+  }): Promise<void> {
+    args.traceData.endSpan({ spanId: args.spanId });
+    if (args.traceData.activeSpanCount() === 0) {
+      this.#scheduleCleanup(args.traceId);
+    }
+  }
+
+  /** Ends dropped for spans whose start hadn't been built yet, keyed by span ID. */
+  #pendingFilteredCloses(traceData: TraceData<TRootData, TSpanData, TEventData, TMetadata>): Map<string, Date> {
+    let closes = traceData.getExtraValue(FILTERED_CLOSES) as Map<string, Date> | undefined;
+    if (!closes) traceData.setExtraValue(FILTERED_CLOSES, (closes = new Map()));
+    return closes;
+  }
+
+  /** Closes a span whose end already arrived, once its start has been built. */
+  async #applyPendingFilteredClose(
+    traceId: string,
+    spanId: string,
+    traceData: TraceData<TRootData, TSpanData, TEventData, TMetadata>,
+  ): Promise<void> {
+    const closes = this.#pendingFilteredCloses(traceData);
+    const endTime = closes.get(spanId);
+    if (endTime === undefined) return;
+    closes.delete(spanId);
+    await this._closeFilteredSpan({ traceId, spanId, endTime, traceData });
   }
 
   // ============================================================================
@@ -1236,6 +1305,8 @@ export abstract class TrackingExporter<
               spanId: exportedSpan.id,
             });
             traceData.addSpan({ spanId: exportedSpan.id, spanData });
+            // An end the filter dropped while this start was queued closes the span now.
+            await this.#applyPendingFilteredClose(exportedSpan.traceId, exportedSpan.id, traceData);
             // Mark root as processed for skipBuildRootTask exporters
             if (exportedSpan.isRootSpan) {
               traceData.markRootSpanProcessed();

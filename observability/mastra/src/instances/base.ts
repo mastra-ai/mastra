@@ -23,6 +23,8 @@ import type {
   ExportedSpan,
   SpanSnapshot,
   AnyExportedSpan,
+  SpanFilteredEvent,
+  SpanStartExportDisposition,
   TraceState,
   TracingOptions,
   CorrelationContext,
@@ -94,6 +96,34 @@ function injectEnvironmentMetadata(
 /**
  * Abstract base class for all Observability implementations in Mastra.
  */
+/**
+ * How the instance-level export checks handled one span event.
+ *
+ * The reasons are kept apart because later events depend on them: after a
+ * `span-filtered` start the span's remaining events are suppressed and its
+ * descendants re-parent past it, a `processor-dropped` start must never be
+ * mistaken for a filtered one (it never emits a close signal), and an
+ * `excluded` span was never a candidate for export at all.
+ */
+type SpanExportDecision =
+  | { kind: 'exported'; exportedSpan: AnyExportedSpan }
+  | { kind: 'span-filtered' }
+  | { kind: 'processor-dropped' }
+  | { kind: 'excluded' };
+
+/**
+ * How the instance handled a live span's start, recorded on the span itself so
+ * its later events and its descendants can see it. Plain span fakes used in
+ * tests may not carry the field, hence the optional read.
+ */
+function getStartExportDisposition(span: AnySpan): SpanStartExportDisposition | undefined {
+  return (span as { startExportDisposition?: SpanStartExportDisposition }).startExportDisposition;
+}
+
+function recordStartExportDisposition(span: AnySpan, disposition: SpanStartExportDisposition): void {
+  (span as { startExportDisposition?: SpanStartExportDisposition }).startExportDisposition = disposition;
+}
+
 export abstract class BaseObservabilityInstance extends MastraBase implements ObservabilityInstance {
   protected config: ResolvedObservabilityInstanceConfig;
 
@@ -405,6 +435,10 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
       span.restoreEntityLineage(cached);
       span.restoreErrorCount(cached);
       span.requestContext = cached.requestContext;
+      // Restore how the original start was handled: a start that never reached
+      // exporters must not become close-eligible when the span ends after a
+      // durable resume, and one that was filtered stays suppressed.
+      span.startExportDisposition = cached.startExportDisposition;
     }
 
     // Rebuilding an existing completed segment must not reopen its outcome.
@@ -868,51 +902,58 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   // Event-driven Export Methods
   // ============================================================================
 
-  /** Process a span through output processors and export it, returning undefined if filtered out. */
-  getSpanForExport(span: AnySpan): AnyExportedSpan | undefined {
-    if (!span.isValid) return undefined;
-    if (span.isInternal && !this.config.includeInternalSpans) return undefined;
+  /**
+   * Decide how a single span event should be handled: exported, dropped by the
+   * instance `spanFilter`, dropped by a processor, or never eligible.
+   *
+   * `alreadyProcessed` tells the caller already ran the output processors (with
+   * the span or its replacement in `processedSpan`), so they are not run twice:
+   * processors may be stateful and their verdict must be recorded once.
+   */
+  private resolveSpanExport(span: AnySpan, processedSpan?: AnySpan, alreadyProcessed = false): SpanExportDecision {
+    if (!span.isValid) return { kind: 'excluded' };
+    if (span.isInternal && !this.config.includeInternalSpans) return { kind: 'excluded' };
+    if (this.config.excludeSpanTypes?.includes(span.type)) return { kind: 'excluded' };
 
-    // Check excludeSpanTypes before processing
-    if (this.config.excludeSpanTypes?.includes(span.type)) return undefined;
+    const processed = alreadyProcessed ? processedSpan : this.processSpan(span);
+    if (!processed) return { kind: 'processor-dropped' };
 
-    const processedSpan = this.processSpan(span);
-    const exportedSpan = processedSpan?.exportSpan(this.config.includeInternalSpans);
-    if (!exportedSpan) return undefined;
+    const exportedSpan = processed.exportSpan(this.config.includeInternalSpans);
+    if (!exportedSpan) return { kind: 'excluded' };
 
     // Apply spanFilter on the exported span data
     if (this.config.spanFilter) {
       try {
-        if (!this.config.spanFilter(exportedSpan)) return undefined;
+        if (!this.config.spanFilter(exportedSpan)) return { kind: 'span-filtered' };
       } catch (error) {
         this.logger.error(`[Observability] spanFilter error`, error);
         // On filter error, keep the span to avoid silent data loss
       }
     }
 
-    return exportedSpan;
+    return { kind: 'exported', exportedSpan };
   }
 
-  /** Export an already-processed span, returning undefined if filtered out. */
-  private getProcessedSpanForExport(span: AnySpan): AnyExportedSpan | undefined {
-    if (!span.isValid) return undefined;
-    if (span.isInternal && !this.config.includeInternalSpans) return undefined;
+  /**
+   * Process a span through output processors and export it, returning undefined
+   * if it was filtered out. Use {@link resolveSpanExport} when the reason matters.
+   */
+  getSpanForExport(span: AnySpan): AnyExportedSpan | undefined {
+    const decision = this.resolveSpanExport(span);
+    return decision.kind === 'exported' ? decision.exportedSpan : undefined;
+  }
 
-    if (this.config.excludeSpanTypes?.includes(span.type)) return undefined;
-
-    const exportedSpan = span.exportSpan(this.config.includeInternalSpans);
-    if (!exportedSpan) return undefined;
-
-    if (this.config.spanFilter) {
-      try {
-        if (!this.config.spanFilter(exportedSpan)) return undefined;
-      } catch (error) {
-        this.logger.error(`[Observability] spanFilter error`, error);
-        // On filter error, keep the span to avoid silent data loss
-      }
-    }
-
-    return exportedSpan;
+  /**
+   * TRUE when this span's start never reached exporters, so its later events
+   * are not re-filtered and not exported.
+   *
+   * Live spans answer from the disposition recorded when the start was emitted;
+   * rebuilt spans answer from the snapshot, so a durable end never re-runs a
+   * filter the original start already failed.
+   */
+  private isStartSuppressed(span: AnySpan): boolean {
+    if (!span.isValid) return true;
+    return getStartExportDisposition(span) === 'span-filtered';
   }
 
   /**
@@ -920,9 +961,10 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    * Routes through the ObservabilityBus so exporters receive it via onTracingEvent.
    */
   protected emitSpanStarted(span: AnySpan): void {
-    const exportedSpan = this.getSpanForExport(span);
-    if (exportedSpan) {
-      const event: TracingEvent = { type: TracingEventType.SPAN_STARTED, exportedSpan };
+    const decision = this.resolveSpanExport(span);
+    recordStartExportDisposition(span, decision.kind);
+    if (decision.kind === 'exported') {
+      const event: TracingEvent = { type: TracingEventType.SPAN_STARTED, exportedSpan: decision.exportedSpan };
       this.emitTracingEvent(event);
     }
   }
@@ -961,20 +1003,49 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
       }
     }
 
-    const exportedSpan = spanWasProcessed
-      ? processedSpan
-        ? this.getProcessedSpanForExport(processedSpan)
-        : undefined
-      : this.getSpanForExport(span);
-    if (exportedSpan) {
-      const event: TracingEvent = { type: TracingEventType.SPAN_ENDED, exportedSpan };
+    // A start that never reached exporters is not re-filtered at the end: the
+    // span is not exported at all, so there is nothing to close and no reason
+    // to run the filter (or the processors) again.
+    if (this.isStartSuppressed(span)) {
+      this.releaseBridgeSpan(span);
+      return;
+    }
+
+    const decision = spanWasProcessed
+      ? this.resolveSpanExport(span, processedSpan, true)
+      : this.resolveSpanExport(span);
+
+    if (decision.kind === 'exported') {
+      const event: TracingEvent = { type: TracingEventType.SPAN_ENDED, exportedSpan: decision.exportedSpan };
       this.emitTracingEvent(event);
       return;
+    }
+
+    // The end of a span whose start was exported was filtered out: exporters
+    // hold an open span for it, so tell them to close it instead of leaving it
+    // open forever. Nothing is signalled when the start was dropped too.
+    if (decision.kind === 'span-filtered' && getStartExportDisposition(span) === 'exported') {
+      this.emitSpanFiltered(span);
     }
 
     // The span ended but was filtered out, so no bridge will see its end event.
     // Tell the bridge directly so it can drop the state it created for this span.
     this.releaseBridgeSpan(span);
+  }
+
+  /**
+   * Tell exporters that stored this span's start that its end was filtered out.
+   * They can then close the open span; end-only backends ignore the signal, and
+   * no signal is sent for a span whose start was filtered out as well.
+   */
+  private emitSpanFiltered(span: AnySpan): void {
+    const event: SpanFilteredEvent = {
+      type: 'span_filtered',
+      traceId: span.traceId,
+      spanId: span.id,
+      endTime: span.endTime instanceof Date ? span.endTime : new Date(),
+    };
+    this.observabilityBus.emit(event);
   }
 
   /**
@@ -996,9 +1067,13 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    * Routes through the ObservabilityBus so exporters receive it via onTracingEvent.
    */
   protected emitSpanUpdated(span: AnySpan): void {
-    const exportedSpan = this.getSpanForExport(span);
-    if (exportedSpan) {
-      const event: TracingEvent = { type: TracingEventType.SPAN_UPDATED, exportedSpan };
+    // Updates for a span whose start never reached exporters carry nothing new:
+    // the span is unknown to them, so the filter is not run again either.
+    if (this.isStartSuppressed(span)) return;
+
+    const decision = this.resolveSpanExport(span);
+    if (decision.kind === 'exported') {
+      const event: TracingEvent = { type: TracingEventType.SPAN_UPDATED, exportedSpan: decision.exportedSpan };
       this.emitTracingEvent(event);
     }
   }
@@ -1101,13 +1176,10 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
 
   /**
    * Walk up the parent chain to find the closest ancestor that will actually
-   * reach exporters. Skips both internal-filtered ancestors and ancestors
-   * whose type matches `excludeSpanTypes`, so the rollup target is one whose
-   * mutated `internalUsage` attribute is visible in exported traces.
-   *
-   * Note: this does not preemptively run `spanFilter` — that filter can be
-   * async and have side effects, so the rare case of a `spanFilter`-dropped
-   * ancestor falls through.
+   * reach exporters. Skips internal-filtered ancestors, ancestors whose type
+   * matches `excludeSpanTypes`, and ancestors whose start the instance
+   * `spanFilter` rejected, so the rollup target is one whose mutated
+   * `internalUsage` attribute is visible in exported traces.
    */
   private findExportedAncestor(span: AnySpan): AnySpan | undefined {
     let ancestor: AnySpan | undefined = span.parent;
@@ -1118,15 +1190,16 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   }
 
   /**
-   * Returns true when a span would be dropped by `getSpanForExport` for a
-   * reason cheap to check up-front (internal-span filtering or
-   * `excludeSpanTypes`). Used by `findExportedAncestor` to skip rollup
-   * targets that would silently lose their `internalUsage` attribute.
+   * Returns true when a span would be dropped by `resolveSpanExport` for a
+   * reason already known: internal-span filtering, `excludeSpanTypes`, or a
+   * start the instance `spanFilter` rejected (recorded on the span when its
+   * start was emitted). Used by `findExportedAncestor` to skip rollup targets
+   * that would silently lose their `internalUsage` attribute.
    */
   private isFilteredFromExport(span: AnySpan): boolean {
     if (span.isInternal && !this.config.includeInternalSpans) return true;
     if (this.config.excludeSpanTypes?.includes(span.type)) return true;
-    return false;
+    return getStartExportDisposition(span) === 'span-filtered';
   }
 
   /**

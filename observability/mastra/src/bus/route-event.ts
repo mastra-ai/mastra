@@ -65,6 +65,15 @@ export function routeToHandler(
         return catchAsyncResult(fn(event as TracingEvent), handler.name, 'tracing', logger);
       }
 
+      // Lifecycle signal for a span whose end filtering dropped after its start
+      // was exported. Exporters that stored the start close it here; the signal
+      // is not a span payload, so it is deliberately not part of TracingEvent.
+      case 'span_filtered':
+        if (handler.onSpanFilteredEvent) {
+          return catchAsyncResult(handler.onSpanFilteredEvent(event), handler.name, 'span filtered', logger);
+        }
+        break;
+
       case 'log':
         if (handler.onLogEvent) {
           return catchAsyncResult(handler.onLogEvent(event as LogEvent), handler.name, 'log', logger);

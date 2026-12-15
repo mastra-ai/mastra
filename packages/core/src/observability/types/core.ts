@@ -165,8 +165,31 @@ export interface ObservabilityEventBus<TEvent> {
 }
 
 /**
+ * Lifecycle signal for a span whose end event was rejected by the
+ * instance-level `spanFilter` after its start had already been exported.
+ *
+ * Exporters that stored the span's start use it to close that open span — set
+ * its end time — instead of leaving it open forever or deleting it and the
+ * children already attached to it. End-only backends (which never stored the
+ * start) ignore it, and no event is emitted when the span's start was filtered
+ * out too, because nothing was stored to close.
+ */
+export interface SpanFilteredEvent {
+  type: 'span_filtered';
+  /** Trace the filtered span belongs to. */
+  traceId: string;
+  /** ID of the span whose end was filtered out. */
+  spanId: string;
+  /** End time to record for the open span. */
+  endTime: Date;
+}
+
+/**
  * Union of all observability event types.
  * Used by the unified ObservabilityBus that handles all signals.
+ *
+ * `SpanFilteredEvent` is a lifecycle signal, not a span payload: it is routed
+ * to `onSpanFilteredEvent` only and is never buffered or written to storage.
  */
 export type ObservabilityEvent =
   | TracingEvent
@@ -175,7 +198,8 @@ export type ObservabilityEvent =
   | ScoreEvent
   | FeedbackEvent
   | FeedbackReplacementEvent
-  | FeedbackReviewStatusEvent;
+  | FeedbackReviewStatusEvent
+  | SpanFilteredEvent;
 
 /** Signal whose event was dropped by the observability exporter pipeline. */
 export type ObservabilityDropSignal = 'tracing' | 'log' | 'metric' | 'score' | 'feedback';
@@ -615,6 +639,13 @@ export interface ObservabilityEvents {
 
   /** Handle feedback events */
   onFeedbackEvent?(event: FeedbackEvent): void | Promise<void>;
+
+  /**
+   * Handle a span whose end was filtered out after its start was exported.
+   * Exporters that stored the start should close that span (see
+   * `SpanFilteredEvent`); end-only exporters ignore it.
+   */
+  onSpanFilteredEvent?(event: SpanFilteredEvent): void | Promise<void>;
 
   /** Handle exporter pipeline droppedEvent */
   onDroppedEvent?(event: ObservabilityDropEvent): void | Promise<void>;

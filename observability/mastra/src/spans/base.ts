@@ -13,6 +13,7 @@ import type {
   ObservabilityInstance,
   ExportedSpan,
   SpanSnapshot,
+  SpanStartExportDisposition,
   TraceState,
   IModelSpanTracker,
   ModelSpanTrackerOptions,
@@ -73,6 +74,11 @@ type AnyBaseSpan = AnySpan & {
   getParentSpan(includeInternalSpans?: boolean): AnySpan | undefined;
   /** True when the span is dropped before export (excludeSpanTypes / internal / alwaysExcluded) */
   readonly isExcluded?: boolean;
+  /**
+   * True when the span is dropped before export for any reason, including a
+   * start rejected by the instance-level `spanFilter`.
+   */
+  readonly isDroppedFromExport?: boolean;
 };
 
 /** Parent and root entity fields shared by exported spans and correlation context */
@@ -208,7 +214,7 @@ export function getExternalParentId(options: CreateSpanOptions<any>): string | u
   }
 
   const parent = options.parent as AnyBaseSpan;
-  if (parent.isInternal || parent.isExcluded) {
+  if (parent.isInternal || (parent.isDroppedFromExport ?? parent.isExcluded)) {
     // Parent won't reach exporters — walk to the closest exported ancestor
     return parent.getParentSpanId(false);
   }
@@ -318,6 +324,16 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
    * getMetricsContext() (which hand it to a context that snapshots it).
    */
   public isExcluded: boolean;
+  /**
+   * How the owning instance handled this span's start event, recorded when the
+   * start was emitted (see {@link SpanStartExportDisposition}). Absent until
+   * then, and on spans rebuilt from a snapshot written by an older version.
+   *
+   * Public because parent-chain walks must skip a span whose start a
+   * `spanFilter` dropped: exporters never received it, so descendants that
+   * point at it would be orphans.
+   */
+  public startExportDisposition?: SpanStartExportDisposition;
   /** Cached canonical correlation context for this live span */
   protected correlationContext?: CorrelationContext;
   /**
@@ -343,6 +359,17 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
    */
   protected get alwaysExcluded(): boolean {
     return false;
+  }
+
+  /**
+   * TRUE when exporters will never receive this span: excluded at creation
+   * (`isExcluded`) or the instance-level `spanFilter` rejected its start.
+   * Parent-chain walks skip these spans, so a descendant's exported
+   * `parentSpanId` points at a span the exporter received — or keeps the
+   * original linkage when no exported ancestor exists.
+   */
+  public get isDroppedFromExport(): boolean {
+    return this.isExcluded || this.startExportDisposition === 'span-filtered';
   }
 
   constructor(options: CreateSpanOptions<TType>, observabilityInstance: ObservabilityInstance) {
@@ -595,8 +622,10 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
 
   /**
    * Get the closest parent span.
-   * Always skips ancestors dropped by `excludeSpanTypes` (`isExcluded`), so
-   * exported `parentSpanId` values never point at spans exporters omit.
+   * Always skips ancestors exporters never receive: those dropped by
+   * `excludeSpanTypes` (`isExcluded`) and those whose start the instance-level
+   * `spanFilter` rejected, so exported `parentSpanId` values never point at
+   * spans exporters omit.
    * When `includeInternalSpans` is false/undefined, also skips `isInternal`
    * ancestors.
    */
@@ -605,7 +634,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
       return undefined;
     }
     const parent = this.parent as AnyBaseSpan;
-    if (parent.isExcluded || (!includeInternalSpans && parent.isInternal)) {
+    if (parent.isDroppedFromExport || (!includeInternalSpans && parent.isInternal)) {
       return parent.getParentSpan(includeInternalSpans);
     }
     return this.parent;
@@ -614,18 +643,18 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
   /**
    * Get the spanId that observability signals (logs, metrics, scores) should
    * reference for this span. If this span itself reaches exporters, that is
-   * its own id. If it is excluded from export (internal span, excludeSpanTypes,
-   * or NoOpSpan), resolves to the nearest exportable ancestor instead.
-   * Returns undefined when no exportable ancestor exists.
+   * its own id. If it is dropped before export (internal span,
+   * `excludeSpanTypes`, a `spanFilter`-rejected start, or NoOpSpan), resolves
+   * to the nearest exportable ancestor instead. Returns undefined when no
+   * exportable ancestor exists.
    *
-   * Only covers exclusions known when the span is created (`isExcluded`). A
-   * `spanFilter` or a span output processor can still drop a span at export
-   * time — both run on the exported span data after the span ends, so their
+   * A span output processor can still drop a span at export time after its
+   * start was emitted — processors run on the exported span data, so their
    * verdict isn't knowable while signals are being stamped. Signals emitted
    * inside a span dropped that way still reference its own id.
    */
   public getExportedSpanId(): string | undefined {
-    if (!this.isExcluded) {
+    if (!this.isDroppedFromExport) {
       return this.id;
     }
     return this.getParentSpanId(this.observabilityInstance.getConfig().includeInternalSpans);
@@ -848,6 +877,7 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
       ...(tags ? { tags } : {}),
       ownEntityVersionId: this.ownEntityVersionId ?? null,
       ...(this.errorOccurrenceIds ? { errorOccurrenceIds: [...this.errorOccurrenceIds] } : {}),
+      ...(this.startExportDisposition ? { startExportDisposition: this.startExportDisposition } : {}),
       ...(this.traceState ? { traceState: this.traceState } : {}),
     };
   }
@@ -864,6 +894,10 @@ export abstract class BaseSpan<TType extends SpanType = any> implements Span<TTy
     const bridge = this.observabilityInstance.getBridge();
 
     if (bridge?.executeInContext) {
+      // Bridge-context parentage is not rewritten by export filtering: the
+      // bridge mints its own span ids and parents, and a filtered-out span's
+      // bridge state is released (not re-parented), so signals must not be
+      // attached to a released span.
       const bridgeContextSpan = this.isInternal || this.isExcluded ? this.getParentSpan(false) : this;
       return bridge.executeInContext(bridgeContextSpan?.id ?? this.id, fn);
     }
