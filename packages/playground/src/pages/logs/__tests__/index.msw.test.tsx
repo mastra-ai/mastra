@@ -117,7 +117,7 @@ const renderPage = (initialEntry = '/logs') =>
 const useDrawerHandlers = () => {
   useHandlers([]);
   server.use(
-    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
       HttpResponse.json(emptyTraceSpanScores),
     ),
     http.get(`${TEST_BASE_URL}/api/observability/feedback`, () => HttpResponse.json(emptyFeedback)),

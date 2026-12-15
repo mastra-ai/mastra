@@ -43,6 +43,8 @@ export interface OperationContext {
   tenant: { orgId?: string; userId: string } | undefined;
   /** False when the Factory runs without sign-in, where everyone may change everything. */
   authEnabled: boolean;
+  /** Where the call came in: the HTTP API (the web UI and the CLI), or a tool call over MCP. */
+  surface: 'web' | 'mcp';
   /** Whether the caller administers the organization. Fails closed. */
   isAdmin(organizationId: string): Promise<boolean>;
   /** Records an audit event as the caller. */

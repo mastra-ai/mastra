@@ -64,6 +64,7 @@ export function operationRoute(
       const ctx: OperationContext = {
         tenant: auth.tenant(c),
         authEnabled: auth.enabled(),
+        surface: 'web',
         isAdmin: organizationId => auth.isOrganizationAdmin(c, organizationId),
         audit: (emitter, input) => emitter.emit({ context: c, input }),
         origin: () => auditRequestOrigin(c),

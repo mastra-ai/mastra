@@ -3375,6 +3375,12 @@ export interface ListScoresBySpanInput {
   filters?: ScoreTenancyFilters;
 }
 
+export interface ListScoresByTraceInput {
+  traceId: string;
+  pagination: StoragePagination;
+  filters?: ScoreTenancyFilters;
+}
+
 export interface ListExperimentsInput {
   datasetId?: string;
   targetType?: TargetType;

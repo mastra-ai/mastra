@@ -3378,6 +3378,8 @@ describe('MastraFactory.prepare', () => {
       owner: { id: 'user_o', organizationId: 'org_1' },
     };
     const admins = new Set(['user_o']);
+    // Who the configured tools were resolved for, each time the tool catalog listed them.
+    const toolsResolvedFor: unknown[] = [];
     const config = await prepareFactory({
       storage: fakeStorage(),
       auth: fakeProvider({
@@ -3386,6 +3388,10 @@ describe('MastraFactory.prepare', () => {
         isOrganizationAdmin: vi.fn(async (_orgId: string, userId: string) => admins.has(userId)),
       }),
       publicUrl: 'https://factory.example.com',
+      tools: ({ requestContext }) => {
+        toolsResolvedFor.push(requestContext.get('user'));
+        return { deploy_preview: { description: 'Deploy a preview.', execute: async () => ({}) } };
+      },
       mcp: { authorizationServers: ['https://auth.example.com'] },
     });
     const server = (config.buildServerConfig as () => ServerConfig)();
@@ -3436,7 +3442,11 @@ describe('MastraFactory.prepare', () => {
             .slice(5);
       return JSON.parse(json).result;
     };
-    type ListedTool = { name: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
+    type ListedTool = {
+      name: string;
+      inputSchema?: { required?: string[]; properties?: object };
+      annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+    };
     const listTools = async (token: string) => (await rpc(token, 'tools/list')).tools as ListedTool[];
     const toolNames = async (token: string) => (await listTools(token)).map(tool => tool.name);
     const callTool = async (token: string, name: string, args: object = {}) => {
@@ -3448,8 +3458,11 @@ describe('MastraFactory.prepare', () => {
     const viewerTools = await toolNames('viewer');
     expect(viewerTools).toEqual(expect.arrayContaining(['factory_board_catalog', 'factory_intake_route_list']));
     expect(viewerTools).not.toContain('factory_board_create');
+    expect(viewerTools).toEqual(expect.arrayContaining(['factory_session_list', 'factory_session_get']));
+    expect(viewerTools).not.toContain('factory_session_delete');
     const memberTools = await toolNames('member');
     expect(memberTools).toContain('factory_decision_approve');
+    expect(memberTools).toEqual(expect.arrayContaining(['factory_session_title_update', 'factory_session_delete']));
     // Settings only an admin may change aren't offered to anyone else.
     for (const adminTool of ['factory_project_update', 'factory_board_create', 'factory_skill_create']) {
       expect(memberTools).not.toContain(adminTool);
@@ -3484,6 +3497,60 @@ describe('MastraFactory.prepare', () => {
     expect(JSON.parse(skills.text).skills).toEqual(
       expect.arrayContaining([expect.objectContaining({ name: 'release-notes' })]),
     );
+
+    // The tools a board phase can grant are the ones the Factory UI's phase editor is given.
+    expect(viewerTools).toContain('factory_tool_catalog');
+    expect(hints.factory_tool_catalog).toMatchObject({ readOnlyHint: true });
+    // It asks the caller for nothing.
+    const catalogTool = (await listTools('viewer')).find(tool => tool.name === 'factory_tool_catalog');
+    expect(catalogTool?.inputSchema?.required ?? []).toEqual([]);
+    expect(catalogTool?.inputSchema?.properties ?? {}).toEqual({});
+    // The configured tools are resolved for the MCP caller, as their own sessions would get them.
+    toolsResolvedFor.length = 0;
+    const sessionTools = await callTool('viewer', 'factory_tool_catalog');
+    expect(sessionTools.isError, sessionTools.text).toBe(false);
+    expect(toolsResolvedFor).toEqual([{ workosId: 'user_v', organizationId: 'org_1' }]);
+    expect(JSON.parse(sessionTools.text).tools).toContainEqual({
+      id: 'deploy_preview',
+      label: 'deploy_preview',
+      description: 'Deploy a preview.',
+      group: 'custom',
+    });
+    const served = await app.request('http://localhost/web/factory/tools', {
+      headers: { Authorization: 'Bearer viewer' },
+    });
+    expect(served.status).toBe(200);
+    expect(JSON.parse(sessionTools.text)).toEqual(await served.json());
+    // Personal model defaults: anyone may look, anyone who writes may change their own, and
+    // a change is the caller's alone, as the same read over HTTP shows.
+    expect(viewerTools).toContain('factory_default_model_get');
+    expect(viewerTools).not.toContain('factory_default_model_update');
+    expect(memberTools).toEqual(expect.arrayContaining(['factory_default_model_update', 'factory_model_packs_update']));
+    expect(hints.factory_default_model_get).toMatchObject({ readOnlyHint: true });
+    const setDefault = await callTool('member', 'factory_default_model_update', {
+      body: { modelId: 'openai/gpt-5.6' },
+    });
+    expect(setDefault.isError, setDefault.text).toBe(false);
+    expect(JSON.parse(setDefault.text)).toEqual({ ok: true, modelId: 'openai/gpt-5.6' });
+    const quick = { id: 'quick', name: 'Quick', models: [{ modelId: 'openai/gpt-5.6-sol', thinkingLevel: 'low' }] };
+    const setPacks = await callTool('member', 'factory_model_packs_update', {
+      body: { modelPacks: [quick], defaultModelPackId: 'quick' },
+    });
+    expect(setPacks.isError, setPacks.text).toBe(false);
+    const memberDefaults = JSON.parse((await callTool('member', 'factory_default_model_get')).text);
+    expect(memberDefaults).toMatchObject({ modelPacks: [quick], defaultModelPackId: 'quick' });
+    const servedDefaults = await app.request('http://localhost/web/config/default-model', {
+      headers: { Authorization: 'Bearer member' },
+    });
+    expect(await servedDefaults.json()).toEqual(memberDefaults);
+    expect(JSON.parse((await callTool('viewer', 'factory_default_model_get')).text)).toMatchObject({
+      modelPacks: [],
+      defaultModelPackId: null,
+    });
+    const badPacks = await callTool('member', 'factory_model_packs_update', {
+      body: { modelPacks: [quick], defaultModelPackId: 'missing' },
+    });
+    expect(badPacks.isError).toBe(true);
 
     // An admin-only setting changes for an admin; access is looked up on every request,
     // so once the provider stops naming them admin, the tool is gone.

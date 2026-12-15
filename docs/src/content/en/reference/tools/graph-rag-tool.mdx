@@ -60,8 +60,9 @@ time.
   {
     name: 'vectorStoreName',
     type: 'string',
-    description: 'Name of the vector store to query. (Can be set at creation or overridden at runtime.)',
-    isOptional: false,
+    description:
+      'Name of the vector store to query. (Can be set at creation or overridden at runtime.) Optional when `vectorStore` is provided.',
+    isOptional: true,
   },
   {
     name: 'indexName',
