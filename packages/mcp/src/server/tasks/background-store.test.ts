@@ -689,6 +689,46 @@ describe('BackgroundTaskMCPTaskStore', () => {
     await store.close();
   });
 
+  // A graceful shutdown hands a running row back without an owner or a lease. Restarting it spends no
+  // delivery, so a `recover: true` task handed back by a deploy still survives a crash after it.
+  it('spends no delivery when it restarts a task a graceful shutdown handed back', async () => {
+    let attempts = 0;
+    const release: Array<() => void> = [];
+    const work: MCPTaskWork = async () => {
+      attempts++;
+      if (attempts < 3) await new Promise<void>(resolve => release.push(resolve));
+      return { status: 'completed', result: { content: [{ type: 'text', text: `attempt ${attempts}` }] } };
+    };
+    const { store, manager, storage } = await setup(work, true);
+    const task = await store.create({ ttlMs: 60_000, principal: 'alice', context: { toolName: 'tool' } });
+    store.run(task.taskId, work);
+    const running = await until(
+      () => rowOf(manager),
+      row => row.status === 'running',
+    );
+    // As a worker's graceful shutdown leaves it.
+    await storage.updateTask(running.id, { ownerId: undefined, leaseExpiresAt: undefined });
+
+    await store.sweep();
+    const rerun = await until(
+      () => rowOf(manager),
+      row => row.status === 'running' && row.ownerId !== undefined,
+    );
+    expect(rerun).toMatchObject({ status: 'running', retryCount: 0, deliveryAttempts: 1 });
+
+    // Then its worker crashes: the one lost delivery `recover: true` allows still runs it again.
+    await storage.updateTask(running.id, { ownerId: 'dead-worker', leaseExpiresAt: new Date(Date.now() - 60_000) });
+    await store.sweep();
+    const settled = await until(
+      () => rowOf(manager),
+      row => row.status === 'completed' || row.status === 'failed',
+    );
+    expect(settled).toMatchObject({ status: 'completed', deliveryAttempts: 2 });
+    expect(attempts).toBe(3);
+    release.forEach(resolve => resolve());
+    await store.close();
+  });
+
   /** Rows queued by an instance that died before dispatching them: pending, unowned, a while old. */
   async function abandon(
     storage: Awaited<ReturnType<NonNullable<Mastra['backgroundTaskManager']>['getStorage']>>,

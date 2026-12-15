@@ -786,9 +786,11 @@ export class BackgroundTaskMCPTaskStore implements MCPTaskStore, MCPTaskStoreAdm
       expectedOwnerId: row.ownerId ?? null,
       expectedLeaseExpiresAt: row.leaseExpiresAt ?? null,
     };
-    // Rows written before deliveries were counted spend `retryCount` on lost attempts, as core's recovery does.
-    const lostDelivery =
-      row.maxDeliveryAttempts === undefined
+    // A row a graceful shutdown handed back has no owner: nothing was lost, so restarting it spends nothing,
+    // as in core's recovery. Rows written before deliveries were counted spend `retryCount` on a lost attempt.
+    const lostDelivery = !row.ownerId
+      ? {}
+      : row.maxDeliveryAttempts === undefined
         ? row.retryCount < row.maxRetries && { retryCount: row.retryCount + 1 }
         : (row.deliveryAttempts ?? 1) < row.maxDeliveryAttempts && {
             deliveryAttempts: (row.deliveryAttempts ?? 1) + 1,
