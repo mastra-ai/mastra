@@ -1612,11 +1612,12 @@ export function describeFinishedOccurrenceCases({
           await endReached.promise;
           const original = a.delivered.find(event => event.type === 'workflow.step.run' && samePath(event, [0]))!;
           expect(await redeliver(a, original)).toEqual({ ok: true });
+          // The copy ends the run itself, while the original's end is still held.
+          expect(await result).toMatchObject({ status: 'success', result: { n: 1 } });
         } finally {
           endHeld.resolve();
         }
 
-        expect(await result).toMatchObject({ status: 'success', result: { n: 1 } });
         expect(executions).not.toContain('after');
         expect(
           a.published.filter(
