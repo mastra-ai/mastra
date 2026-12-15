@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { InMemoryStore, MastraCompositeStore } from '../../storage';
-import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge';
+import { KnowledgeUnsupportedCapabilityError, MAX_KNOWLEDGE_DELETE_PAGES } from '../../storage/domains/knowledge';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import type { KnowledgeChangeEvent } from '../changes';
 import { Knowledge } from '../index';
@@ -262,6 +262,32 @@ describe('deleteScopeChunk', () => {
         maxNew: 0,
         deletedBy: 'host',
       }),
+    ).rejects.toMatchObject({ name: 'KnowledgeScopeDeleteTooLargeError' });
+  });
+
+  it('refuses through deleteScope when the count walk passes the deletion page limit', async () => {
+    const store = (await new InMemoryStore().getStore('knowledge'))!;
+    const knowledge = new Knowledge({
+      storage: new MastraCompositeStore({ id: 'local', domains: { knowledge: store } }),
+      scopes: { 'docs:$orgId': { access: [{ principal: 'self', role: 'owner' }] } },
+    });
+    const { page } = await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide' });
+    const many = Array.from({ length: MAX_KNOWLEDGE_DELETE_PAGES + 1 }, (_, index) => ({
+      ...page,
+      id: `p${index}`,
+    }));
+    const stub = new Proxy(store, {
+      get(target, key) {
+        if (key === 'listChildPages') return async () => ({ pages: many });
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    await expect(
+      deleteKnowledgeScope(
+        { runtime: undefined as never, getStorage: async () => stub },
+        { scope: 'docs:acme', expectedPages: 1 },
+      ),
     ).rejects.toMatchObject({ name: 'KnowledgeScopeDeleteTooLargeError' });
   });
 });

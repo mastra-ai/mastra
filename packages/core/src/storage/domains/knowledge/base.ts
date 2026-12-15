@@ -20,6 +20,7 @@ import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError, planKnowled
 import type { KnowledgePropertySchema } from './schemas';
 import type { KnowledgeSequencesStorage } from './sequences';
 
+/** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
@@ -125,7 +126,6 @@ export function inspectKnowledgeSchema(snapshot: KnowledgeSchemaSnapshot): Knowl
   };
 }
 
-/** @experimental Knowledge APIs are experimental and may change without notice. */
 /** @experimental The input to {@link KnowledgeStorage.deleteScopeChunk}. */
 export interface DeleteKnowledgeScopeChunkInput {
   /** The scope being deleted. */
