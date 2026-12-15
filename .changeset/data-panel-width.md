@@ -11,3 +11,10 @@ Added a `width` prop to `DataPanel` and `TracePanel.Frame`, for a drawer that ne
 ```
 
 `useTracesExplorerPanel()` now returns the trace drawer's `width` instead of `size`.
+
+```diff
+- const { size } = useTracesExplorerPanel();
+- <TracePanel.Frame {...props} size={size} />
++ const { width } = useTracesExplorerPanel();
++ <TracePanel.Frame {...props} width={width} />
+```
