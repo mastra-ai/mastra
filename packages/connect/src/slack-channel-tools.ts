@@ -11,11 +11,17 @@
  * The token resolves per call, in order:
  * 1. In a Slack conversation: the conversation's adapter (its installed app's
  *    web client token), via the same scope resolution the channel tools use.
+ *    Conversation runs are also *scoped*: every channel a tool reads or posts
+ *    to must pass the conversation scope's `assertReadable`/`assertPostable`
+ *    checks (default: only the conversation's own channel), so a user chatting
+ *    with the agent can't reach other channels or other people's DMs.
  * 2. Otherwise: `context.agent.agentId` plus the registered Slack channel
  *    provider (`SlackProvider`, registered by `channels()` under the
- *    `slack-channels` key) → `getAgentBotToken(agentId)`.
+ *    `slack-channels` key) → `getAgentBotToken(agentId)`. No conversation
+ *    scope applies: the tools run as the agent's app.
  */
 import { channelToolScopeResolver } from '@mastra/core/channels';
+import type { ChannelToolScope, CreateChannelToolsOptions } from '@mastra/core/channels';
 import type { ToolExecutionContext } from '@mastra/core/tools';
 
 import { MastraConnectError } from './errors.js';
@@ -91,26 +97,36 @@ export const SLACK_CHANNEL_TOOLS_EXCLUDED = [
 
 /**
  * Options for {@link slackChannelTools}. `allowTools` and `disallowTools` are
- * mutually exclusive, matching the other connect toolsets.
+ * mutually exclusive, matching the other connect toolsets. The
+ * {@link CreateChannelToolsOptions} fields (`channels`, `channelIds`,
+ * `access`, `directMessages`, `scope`) take the same values as
+ * `createSlackTools` from `@mastra/slack` and govern calls made **inside a
+ * Slack conversation**: every channel a tool reads or posts to is checked
+ * against the conversation's scope, so by default (`channels: 'session'`) the
+ * tools stay in the conversation's own channel and can never read other
+ * people's DMs with the bot. `directMessages: 'anyone'` additionally allows
+ * `slack_open_dm`. Outside a conversation (workflows, schedules, Studio) the
+ * tools run as the agent's app with no conversation to scope to, and these
+ * options don't apply.
  */
-export type SlackChannelToolsOptions = {
+export type SlackChannelToolsOptions = CreateChannelToolsOptions & {
   /**
    * Transport override for tests and demos. Requests are always pinned to
    * `https://slack.com/api/` regardless of the implementation passed here.
    */
   fetch?: typeof globalThis.fetch;
 } & (
-  | {
-      /** Restrict the returned toolset to these tool keys. Entries containing `*` are globs. */
-      allowTools?: string[];
-      disallowTools?: never;
-    }
-  | {
-      allowTools?: never;
-      /** Remove these tool keys from the returned toolset. Entries containing `*` are globs. */
-      disallowTools?: string[];
-    }
-);
+    | {
+        /** Restrict the returned toolset to these tool keys. Entries containing `*` are globs. */
+        allowTools?: string[];
+        disallowTools?: never;
+      }
+    | {
+        allowTools?: never;
+        /** Remove these tool keys from the returned toolset. Entries containing `*` are globs. */
+        disallowTools?: string[];
+      }
+  );
 
 /** The structural shape of a registered Slack channel provider we can take a bot token from. */
 interface SlackTokenSource {
@@ -127,24 +143,26 @@ function isSlackTokenSource(provider: unknown): provider is SlackTokenSource {
 }
 
 /**
- * Resolves the bot token for one tool call. Never log or embed the result
- * anywhere — it is a live credential.
+ * Resolves the credentials of one tool call: the bot token, plus the Slack
+ * conversation scope when the run is linked to one (its channel checks are
+ * enforced before the tool executes). Never log or embed the token anywhere —
+ * it is a live credential.
  */
-async function resolveAgentBotToken(
+async function resolveCallAuth(
   scopeResolver: ReturnType<typeof channelToolScopeResolver>,
   context: ToolExecutionContext | undefined,
-): Promise<string> {
+): Promise<{ token: string; scope?: ChannelToolScope }> {
   // Path 1: the Slack conversation this run is linked to — use its installed
   // app's own token so the tool acts as the app the user is talking to.
+  let scope: ChannelToolScope | undefined;
   try {
-    const scope = await scopeResolver.resolve(context);
-    if (scope.platform === 'slack') {
-      const token = (scope.adapter as { webClient?: { token?: string } }).webClient?.token;
-      if (token) return token;
-    }
+    const resolved = await scopeResolver.resolve(context);
+    if (resolved.platform === 'slack') scope = resolved;
   } catch {
     // Not a channel-backed run (or channels not configured): fall through.
   }
+  const conversationToken = scope && (scope.adapter as { webClient?: { token?: string } }).webClient?.token;
+  if (scope && conversationToken) return { token: conversationToken, scope };
 
   // Path 2: outside a Slack conversation — the calling agent's active
   // installation on the registered Slack channel provider. Prefer
@@ -170,7 +188,9 @@ async function resolveAgentBotToken(
     for (const provider of Object.values(providers ?? {})) {
       if (isSlackTokenSource(provider)) {
         const token = await provider.getAgentBotToken(agentId);
-        if (token) return token;
+        // A Slack conversation keeps its scope checks even when the token
+        // comes from the agent's own installation.
+        if (token) return { token, scope };
       }
     }
   }
@@ -184,13 +204,83 @@ async function resolveAgentBotToken(
 }
 
 /**
+ * What a tool may touch when it runs inside a Slack conversation. Outside a
+ * conversation there is nothing to scope to and no policy applies.
+ *
+ * - `read` / `post`: the channel named by `field` must pass the scope's
+ *   `assertReadable` / `assertPostable`. `optionalField` marks tools whose
+ *   channel input is optional and workspace-wide when omitted — those must
+ *   name a channel inside a conversation.
+ * - `allow`: workspace metadata lookups (channel/user/team/emoji/usergroup
+ *   directories) and self-scoped state, matching what `createSlackTools`'
+ *   `findChannel`/`findUser` already expose in conversations.
+ * - `dm`: only with `directMessages: 'anyone'`.
+ * - `block`: can't be checked against a channel scope, so it only runs
+ *   outside conversations.
+ */
+type ConversationPolicy =
+  | { check: 'read' | 'post'; field: string; optionalField?: boolean }
+  | { check: 'allow' }
+  | { check: 'dm' }
+  | { check: 'block'; reason: string };
+
+function slackChatId(id: string): string {
+  return id.startsWith('slack:') ? id : `slack:${id}`;
+}
+
+/** Rejects a conversation-scoped call that the scope's settings don't allow. */
+async function enforceConversationPolicy(
+  toolId: string,
+  policy: ConversationPolicy,
+  input: unknown,
+  scope: ChannelToolScope,
+): Promise<void> {
+  switch (policy.check) {
+    case 'allow':
+      return;
+    case 'block':
+      throw new MastraConnectError(
+        'invalid_options',
+        `${toolId} is not available inside a Slack conversation: ${policy.reason} ` +
+          `Run it outside a conversation (a workflow, schedule, or Studio run) instead. ${scope.describe()}`,
+      );
+    case 'dm':
+      if (scope.settings.directMessages !== 'anyone') {
+        throw new MastraConnectError(
+          'invalid_options',
+          `${toolId} is not allowed in this conversation: opening direct messages requires ` +
+            `slackChannelTools({ directMessages: 'anyone' }). ${scope.describe()}`,
+        );
+      }
+      return;
+    default: {
+      const raw = (input as Record<string, unknown> | undefined)?.[policy.field];
+      if (typeof raw !== 'string' || raw === '') {
+        throw new MastraConnectError(
+          'invalid_options',
+          `Inside a Slack conversation, ${toolId} must name a channel in ${policy.field} ` +
+            `so the call can be checked against the conversation's scope. ${scope.describe()}`,
+        );
+      }
+      const id = slackChatId(raw);
+      if (policy.check === 'read') await scope.assertReadable(id);
+      else await scope.assertPostable(id);
+    }
+  }
+}
+
+/**
  * The generated factories bind their proxy at build time, but the bot token
  * can only be resolved from the `ToolExecutionContext` of each call. So each
- * tool is built once for its schemas, and its `execute` rebinds the factory
- * to a fresh executor whose token resolver captures that call's context.
+ * tool is built once for its schemas, and its `execute` resolves that call's
+ * credentials, enforces the conversation scope when the run is inside a Slack
+ * conversation, and rebinds the factory to a fresh executor carrying the
+ * call's token.
  */
 function bindToAgentApp<T extends { execute?: (input: never, context?: ToolExecutionContext) => Promise<unknown> }>(
+  toolId: string,
   factory: (proxy: PlatformProxy) => T,
+  policy: ConversationPolicy,
   scopeResolver: ReturnType<typeof channelToolScopeResolver>,
   fetchImpl: typeof globalThis.fetch | undefined,
 ): T {
@@ -202,8 +292,10 @@ function bindToAgentApp<T extends { execute?: (input: never, context?: ToolExecu
   });
   const tool = factory(unreachableProxy);
   tool.execute = async (input: never, context?: ToolExecutionContext) => {
+    const auth = await resolveCallAuth(scopeResolver, context);
+    if (auth.scope) await enforceConversationPolicy(toolId, policy, input, auth.scope);
     const proxy = createSlackDirectProxy({
-      resolveToken: () => resolveAgentBotToken(scopeResolver, context),
+      resolveToken: async () => auth.token,
       fetch: fetchImpl,
     });
     return factory(proxy).execute!(input, context);
@@ -233,62 +325,88 @@ function bindToAgentApp<T extends { execute?: (input: never, context?: ToolExecu
  * ```
  */
 export function slackChannelTools(options?: SlackChannelToolsOptions) {
-  const scopeResolver = channelToolScopeResolver();
+  const { fetch: fetchImpl, allowTools, disallowTools, ...channelOptions } = options ?? {};
+  const scopeResolver = channelToolScopeResolver(channelOptions);
   const bind = <T extends { execute?: (input: never, context?: ToolExecutionContext) => Promise<unknown> }>(
+    toolId: string,
     factory: (proxy: PlatformProxy) => T,
-  ) => bindToAgentApp(factory, scopeResolver, options?.fetch);
+    policy: ConversationPolicy,
+  ) => bindToAgentApp(toolId, factory, policy, scopeResolver, fetchImpl);
+
+  const read = (field: string, optionalField?: boolean): ConversationPolicy => ({
+    check: 'read',
+    field,
+    ...(optionalField && { optionalField }),
+  });
+  const post = (field: string): ConversationPolicy => ({ check: 'post', field });
+  const allow: ConversationPolicy = { check: 'allow' };
 
   // The bot-capable subset of the generated map in providers/slack/tools.ts
-  // (one entry per factory there, minus SLACK_CHANNEL_TOOLS_EXCLUDED).
+  // (one entry per factory there, minus SLACK_CHANNEL_TOOLS_EXCLUDED), each
+  // with the channel it must stay inside when the run is a Slack conversation.
   const tools = {
-    slack_add_reaction: bind(addReactionTool),
-    slack_archive_channel: bind(archiveChannelTool),
-    slack_create_channel: bind(createChannelTool),
-    slack_delete_message: bind(deleteMessageTool),
-    slack_delete_scheduled_message: bind(deleteScheduledMessageTool),
-    slack_get_channel_info: bind(getChannelInfoTool),
-    slack_get_channel_members: bind(getChannelMembersTool),
-    slack_get_conversation_history: bind(getConversationHistoryTool),
-    slack_get_dnd_info: bind(getDndInfoTool),
-    slack_get_message_permalink: bind(getMessagePermalinkTool),
-    slack_get_reactions: bind(getReactionsTool),
-    slack_get_team_info: bind(getTeamInfoTool),
-    slack_get_thread_replies: bind(getThreadRepliesTool),
-    slack_get_upload_url: bind(getUploadUrlTool),
-    slack_get_user_info: bind(getUserInfoTool),
-    slack_get_user_presence: bind(getUserPresenceTool),
-    slack_get_user_profile: bind(getUserProfileTool),
-    slack_invite_shared: bind(inviteSharedTool),
-    slack_invite_to_channel: bind(inviteToChannelTool),
-    slack_join_channel: bind(joinChannelTool),
-    slack_leave_channel: bind(leaveChannelTool),
-    slack_list_channels: bind(listChannelsTool),
-    slack_list_custom_emoji: bind(listCustomEmojiTool),
-    slack_list_files: bind(listFilesTool),
-    slack_list_pins: bind(listPinsTool),
-    slack_list_scheduled_messages: bind(listScheduledMessagesTool),
-    slack_list_user_group_members: bind(listUserGroupMembersTool),
-    slack_list_user_groups: bind(listUserGroupsTool),
-    slack_list_user_reactions: bind(listUserReactionsTool),
-    slack_list_users: bind(listUsersTool),
-    slack_lookup_user_by_email: bind(lookupUserByEmailTool),
-    slack_mark_as_read: bind(markAsReadTool),
-    slack_open_dm: bind(openDmTool),
-    slack_pin_message: bind(pinMessageTool),
-    slack_post_message: bind(postMessageTool),
-    slack_remove_from_channel: bind(removeFromChannelTool),
-    slack_remove_reaction: bind(removeReactionTool),
-    slack_rename_channel: bind(renameChannelTool),
-    slack_schedule_message: bind(scheduleMessageTool),
-    slack_search_channels: bind(searchChannelsTool),
-    slack_send_ephemeral_message: bind(sendEphemeralMessageTool),
-    slack_send_message: bind(sendMessageTool),
-    slack_set_channel_purpose: bind(setChannelPurposeTool),
-    slack_set_channel_topic: bind(setChannelTopicTool),
-    slack_set_user_presence: bind(setUserPresenceTool),
-    slack_unarchive_channel: bind(unarchiveChannelTool),
-    slack_unpin_message: bind(unpinMessageTool),
-    slack_update_message: bind(updateMessageTool),
+    slack_add_reaction: bind('slack_add_reaction', addReactionTool, post('channel_id')),
+    slack_archive_channel: bind('slack_archive_channel', archiveChannelTool, post('channel_id')),
+    slack_create_channel: bind('slack_create_channel', createChannelTool, {
+      check: 'block',
+      reason: 'it creates a new workspace channel, which no conversation scope can cover.',
+    }),
+    slack_delete_message: bind('slack_delete_message', deleteMessageTool, post('channel_id')),
+    slack_delete_scheduled_message: bind('slack_delete_scheduled_message', deleteScheduledMessageTool, post('channel')),
+    slack_get_channel_info: bind('slack_get_channel_info', getChannelInfoTool, read('channel_id')),
+    slack_get_channel_members: bind('slack_get_channel_members', getChannelMembersTool, read('channel_id')),
+    slack_get_conversation_history: bind(
+      'slack_get_conversation_history',
+      getConversationHistoryTool,
+      read('channel_id'),
+    ),
+    slack_get_dnd_info: bind('slack_get_dnd_info', getDndInfoTool, allow),
+    slack_get_message_permalink: bind('slack_get_message_permalink', getMessagePermalinkTool, read('channel_id')),
+    slack_get_reactions: bind('slack_get_reactions', getReactionsTool, read('channel_id')),
+    slack_get_team_info: bind('slack_get_team_info', getTeamInfoTool, allow),
+    slack_get_thread_replies: bind('slack_get_thread_replies', getThreadRepliesTool, read('channel_id')),
+    slack_get_upload_url: bind('slack_get_upload_url', getUploadUrlTool, allow),
+    slack_get_user_info: bind('slack_get_user_info', getUserInfoTool, allow),
+    slack_get_user_presence: bind('slack_get_user_presence', getUserPresenceTool, allow),
+    slack_get_user_profile: bind('slack_get_user_profile', getUserProfileTool, allow),
+    slack_invite_shared: bind('slack_invite_shared', inviteSharedTool, post('channel_id')),
+    slack_invite_to_channel: bind('slack_invite_to_channel', inviteToChannelTool, post('channel_id')),
+    slack_join_channel: bind('slack_join_channel', joinChannelTool, post('channel_id')),
+    slack_leave_channel: bind('slack_leave_channel', leaveChannelTool, post('channel_id')),
+    slack_list_channels: bind('slack_list_channels', listChannelsTool, allow),
+    slack_list_custom_emoji: bind('slack_list_custom_emoji', listCustomEmojiTool, allow),
+    slack_list_files: bind('slack_list_files', listFilesTool, read('channel_id', true)),
+    slack_list_pins: bind('slack_list_pins', listPinsTool, read('channel_id')),
+    slack_list_scheduled_messages: bind(
+      'slack_list_scheduled_messages',
+      listScheduledMessagesTool,
+      read('channel_id', true),
+    ),
+    slack_list_user_group_members: bind('slack_list_user_group_members', listUserGroupMembersTool, allow),
+    slack_list_user_groups: bind('slack_list_user_groups', listUserGroupsTool, allow),
+    slack_list_user_reactions: bind('slack_list_user_reactions', listUserReactionsTool, {
+      check: 'block',
+      reason: "it returns messages from every channel a user reacted in, which can't be checked per channel.",
+    }),
+    slack_list_users: bind('slack_list_users', listUsersTool, allow),
+    slack_lookup_user_by_email: bind('slack_lookup_user_by_email', lookupUserByEmailTool, allow),
+    slack_mark_as_read: bind('slack_mark_as_read', markAsReadTool, post('channel_id')),
+    slack_open_dm: bind('slack_open_dm', openDmTool, { check: 'dm' }),
+    slack_pin_message: bind('slack_pin_message', pinMessageTool, post('channel_id')),
+    slack_post_message: bind('slack_post_message', postMessageTool, post('channel')),
+    slack_remove_from_channel: bind('slack_remove_from_channel', removeFromChannelTool, post('channel_id')),
+    slack_remove_reaction: bind('slack_remove_reaction', removeReactionTool, post('channel_id')),
+    slack_rename_channel: bind('slack_rename_channel', renameChannelTool, post('channel_id')),
+    slack_schedule_message: bind('slack_schedule_message', scheduleMessageTool, post('channel_id')),
+    slack_search_channels: bind('slack_search_channels', searchChannelsTool, allow),
+    slack_send_ephemeral_message: bind('slack_send_ephemeral_message', sendEphemeralMessageTool, post('channel_id')),
+    slack_send_message: bind('slack_send_message', sendMessageTool, post('channel_id')),
+    slack_set_channel_purpose: bind('slack_set_channel_purpose', setChannelPurposeTool, post('channel_id')),
+    slack_set_channel_topic: bind('slack_set_channel_topic', setChannelTopicTool, post('channel_id')),
+    slack_set_user_presence: bind('slack_set_user_presence', setUserPresenceTool, allow),
+    slack_unarchive_channel: bind('slack_unarchive_channel', unarchiveChannelTool, post('channel_id')),
+    slack_unpin_message: bind('slack_unpin_message', unpinMessageTool, post('channel_id')),
+    slack_update_message: bind('slack_update_message', updateMessageTool, post('channel_id')),
   };
-  return applyToolFilter(tools, { allowTools: options?.allowTools, disallowTools: options?.disallowTools });
+  return applyToolFilter(tools, { allowTools, disallowTools });
 }

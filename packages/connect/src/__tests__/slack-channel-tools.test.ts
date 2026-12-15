@@ -221,6 +221,160 @@ describe('slackChannelTools', () => {
     });
   });
 
+  describe('conversation scope enforcement', () => {
+    /**
+     * A faithful ChannelToolScope test double with session-only semantics: the
+     * conversation's own channel is slack:C1 and everything else rejects. The
+     * asserts are spies so tests can prove they gate the request.
+     */
+    function fakeScope(options?: { token?: string | null; directMessages?: 'none' | 'anyone' }) {
+      const own = 'slack:C1';
+      const channelOf = (id: string) => id.split(':').slice(0, 2).join(':');
+      const inScope = (id: string) => channelOf(id) === own;
+      return {
+        platform: 'slack',
+        adapter: { webClient: options?.token === null ? {} : { token: options?.token ?? 'xoxb-conversation' } },
+        chat: {},
+        threadId: 'slack:C1:1712345678.000100',
+        channelId: own,
+        settings: {
+          channels: 'session',
+          channelIds: [],
+          access: 'post',
+          directMessages: options?.directMessages ?? 'none',
+        },
+        channelOf,
+        assertReadable: vi.fn(async (id: string) => {
+          if (!inScope(id)) throw new Error(`This conversation cannot read ${channelOf(id)}.`);
+        }),
+        assertPostable: vi.fn(async (id: string) => {
+          if (!inScope(id)) throw new Error(`This conversation cannot post in ${channelOf(id)}.`);
+        }),
+        describe: () => 'This conversation can only use its own channel.',
+      };
+    }
+
+    const noNetwork = () =>
+      fetchMock(() => {
+        throw new Error('must not reach the network when the scope refuses the call');
+      });
+
+    it("refuses reading another user's DM with the bot", async () => {
+      const fetch = noNetwork();
+      const scope = fakeScope();
+      const tools = slackChannelTools({ fetch, scope: scope as never });
+
+      await expect(exec(tools, 'slack_get_conversation_history')({ channel_id: 'D999' }, {} as never)).rejects.toThrow(
+        /cannot read slack:D999/,
+      );
+      expect(scope.assertReadable).toHaveBeenCalledWith('slack:D999');
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("allows reading the conversation's own channel", async () => {
+      const fetch = fetchMock(url => {
+        expect(url.pathname).toBe('/api/conversations.history');
+        expect(url.searchParams.get('channel')).toBe('C1');
+        return slackOk({ messages: [], has_more: false });
+      });
+      const scope = fakeScope();
+      const tools = slackChannelTools({ fetch, scope: scope as never });
+
+      await exec(tools, 'slack_get_conversation_history')({ channel_id: 'C1' }, {} as never);
+
+      expect(scope.assertReadable).toHaveBeenCalledWith('slack:C1');
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses posting outside the conversation scope', async () => {
+      const fetch = noNetwork();
+      const scope = fakeScope();
+      const tools = slackChannelTools({ fetch, scope: scope as never });
+
+      await expect(exec(tools, 'slack_post_message')({ channel: 'C2', text: 'hi' }, {} as never)).rejects.toThrow(
+        /cannot post in slack:C2/,
+      );
+      expect(scope.assertPostable).toHaveBeenCalledWith('slack:C2');
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("refuses slack_open_dm unless directMessages is 'anyone'", async () => {
+      const refused = slackChannelTools({ fetch: noNetwork(), scope: fakeScope() as never });
+      await expect(exec(refused, 'slack_open_dm')({ user_ids: ['U1'] }, {} as never)).rejects.toThrow(
+        /directMessages: 'anyone'/,
+      );
+
+      const fetch = fetchMock(url => {
+        expect(url.pathname).toBe('/api/conversations.open');
+        return slackOk({ channel: { id: 'D123' } });
+      });
+      const allowed = slackChannelTools({ fetch, scope: fakeScope({ directMessages: 'anyone' }) as never });
+      await exec(allowed, 'slack_open_dm')({ user_ids: ['U1'] }, {} as never);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses tools that no channel scope can cover, but keeps them outside conversations', async () => {
+      const inConversation = slackChannelTools({ fetch: noNetwork(), scope: fakeScope() as never });
+      await expect(exec(inConversation, 'slack_list_user_reactions')({}, {} as never)).rejects.toThrow(
+        /not available inside a Slack conversation/,
+      );
+      await expect(exec(inConversation, 'slack_create_channel')({ name: 'new-channel' }, {} as never)).rejects.toThrow(
+        /not available inside a Slack conversation/,
+      );
+
+      const fetch = fetchMock(url => {
+        expect(url.pathname).toBe('/api/conversations.create');
+        return slackOk({ channel: { id: 'C9', name: 'new-channel' } });
+      });
+      const { context } = providerContext({ agentId: 'agent-1', token: 'xoxb-agent-install' });
+      const outside = slackChannelTools({ fetch });
+      await exec(outside, 'slack_create_channel')({ name: 'new-channel' }, context);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('requires a channel on optional-channel reads inside a conversation', async () => {
+      const fetch = noNetwork();
+      const tools = slackChannelTools({ fetch, scope: fakeScope() as never });
+
+      await expect(exec(tools, 'slack_list_files')({}, {} as never)).rejects.toThrow(/must name a channel/);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('still allows workspace lookups inside a conversation', async () => {
+      const fetch = fetchMock(url => {
+        expect(url.pathname).toBe('/api/conversations.list');
+        return slackOk({ channels: [] });
+      });
+      const tools = slackChannelTools({ fetch, scope: fakeScope() as never });
+
+      await exec(tools, 'slack_list_channels')({}, {} as never);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the scope checks when the token falls back to the agent's installation", async () => {
+      const fetch = noNetwork();
+      // A Slack conversation whose adapter exposes no token: auth falls back to
+      // the registered provider, but the conversation scope must still apply.
+      const scope = fakeScope({ token: null });
+      const provider = { id: 'slack', getAgentBotToken: vi.fn(async () => 'xoxb-agent-install') };
+      const context = {
+        requestContext: undefined,
+        agent: { agentId: 'channel-agent' },
+        mastra: {
+          getAgentById: () => ({ getChannels: () => ({ __resolveToolScope: async () => scope }) }),
+          getChannelProviders: () => ({ 'slack-channels': provider }),
+        },
+      } as never;
+      const tools = slackChannelTools({ fetch });
+
+      await expect(exec(tools, 'slack_get_conversation_history')({ channel_id: 'D999' }, context)).rejects.toThrow(
+        /cannot read slack:D999/,
+      );
+      expect(provider.getAgentBotToken).toHaveBeenCalledWith('channel-agent');
+      expect(fetch).not.toHaveBeenCalled();
+    });
+  });
+
   describe('no-token failure', () => {
     it('names both failed resolution paths without leaking anything', async () => {
       const fetch = fetchMock(() => {

@@ -30,10 +30,25 @@ Every request is pinned to `https://slack.com/api/`. The tools work both inside 
 
 Each tool call resolves the bot token in order:
 
-1. **In a Slack conversation**: the conversation's installed app supplies its token. The tool acts as the app the user is talking to.
-1. **Outside a conversation**: the calling agent's active installation on the registered Slack channel provider supplies the token, via [`getAgentBotToken()`](/reference/channels/slack-provider#getagentbottokenagentid).
+1. **In a Slack conversation**: the conversation's installed app supplies its token. The tool acts as the app the user is talking to, and the call is checked against the [conversation scope](#conversation-scope).
+1. **Outside a conversation**: the calling agent's active installation on the registered Slack channel provider supplies the token, via [`getAgentBotToken()`](/reference/channels/slack-provider#getagentbottokenagentid). No conversation scope applies.
 
 When neither path produces a token, the tool call fails with an error telling you to connect the agent through the `slack-channels` channel first.
+
+## Conversation scope
+
+Inside a Slack conversation the tools follow the same channel limits as the [channel tools](/reference/agents/channels): every channel a tool reads or posts to must pass the conversation scope's checks, configured with the same `channels`, `channelIds`, `access`, and `directMessages` options as `createSlackTools` from `@mastra/slack`. By default (`channels: 'session'`) a call can only use the conversation's own channel, and other people's direct messages with the bot are never readable.
+
+Some tools get special handling in conversations:
+
+- Workspace directory lookups (`slack_list_channels`, `slack_search_channels`, `slack_list_users`, user info and presence, team info, emoji, user groups, DND info, upload URLs) stay available: they expose membership metadata, not message content, matching what `findChannel` and `findUser` already expose.
+- `slack_open_dm` requires `directMessages: 'anyone'`.
+- `slack_create_channel` and `slack_list_user_reactions` can't be checked against a channel scope, so they refuse to run inside a conversation and only work outside one.
+
+```typescript
+// Let conversation runs also read and post in two extra channels:
+slackChannelTools({ channels: 'selected', channelIds: ['slack:C024BE91L', 'slack:C024BE91M'] })
+```
 
 ## Parameters
 
@@ -42,7 +57,7 @@ When neither path produces a token, the tool call fails with an error telling yo
   {
     name: 'options',
     type: 'SlackChannelToolsOptions',
-    description: 'Optional tool filtering and transport configuration.',
+    description: 'Optional tool filtering, conversation scope, and transport configuration.',
     isOptional: true,
     properties: [
       {
@@ -60,6 +75,41 @@ When neither path produces a token, the tool call fails with an error telling yo
             type: 'string[]',
             description:
               'Remove these tool keys from the returned toolset. Entries containing * are globs. Mutually exclusive with allowTools.',
+            isOptional: true,
+          },
+          {
+            name: 'channels',
+            type: "'session' | 'selected' | 'all'",
+            description:
+              "Which channels conversation runs may use: only the conversation's own channel (session, the default), that channel plus channelIds (selected), or any channel the bot is a member of (all).",
+            isOptional: true,
+          },
+          {
+            name: 'channelIds',
+            type: 'string[]',
+            description:
+              "Full channel ids (for example slack:C0123ABC) conversation runs may also use when channels is 'selected'.",
+            isOptional: true,
+          },
+          {
+            name: 'access',
+            type: "'read' | 'post'",
+            description:
+              "post (the default) lets conversation runs post wherever they can read; read lets them read those channels but post only in the conversation's own channel.",
+            isOptional: true,
+          },
+          {
+            name: 'directMessages',
+            type: "'none' | 'anyone'",
+            description:
+              "anyone allows slack_open_dm in conversations. Other people's direct messages with the bot are never readable either way. Defaults to none.",
+            isOptional: true,
+          },
+          {
+            name: 'scope',
+            type: 'ChannelToolScope',
+            description:
+              'A fixed conversation scope for every call, from createChannelToolScope. Without it, each call resolves the conversation the run is in.',
             isOptional: true,
           },
           {

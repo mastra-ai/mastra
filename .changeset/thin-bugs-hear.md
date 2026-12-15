@@ -15,4 +15,4 @@ const assistant = new Agent({
 });
 ```
 
-Four tools are excluded because their Slack API methods only accept user tokens, which channel apps don't hold: `slack_search_messages`, `slack_search_files`, `slack_create_reminder`, and `slack_set_status` (listed in the exported `SLACK_CHANNEL_TOOLS_EXCLUDED` constant). Requests are pinned to `https://slack.com/api/`.
+Four tools are excluded because their Slack API methods only accept user tokens, which channel apps don't hold: `slack_search_messages`, `slack_search_files`, `slack_create_reminder`, and `slack_set_status` (listed in the exported `SLACK_CHANNEL_TOOLS_EXCLUDED` constant). Requests are pinned to `https://slack.com/api/`. Inside a Slack conversation, calls are checked against the conversation's channel scope (the same `channels`/`channelIds`/`access`/`directMessages` options as `createSlackTools`), so by default the tools stay in the conversation's own channel and can never read other people's DMs with the bot.

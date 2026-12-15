@@ -86,7 +86,7 @@ export const assistant = new Agent({
 })
 ```
 
-Each call authenticates with the installation's bot token: in a Slack conversation, the app the user is talking to; outside one, the calling agent's active installation. The tools work from workflows, schedules, and Studio as well as inside Slack threads.
+Each call authenticates with the installation's bot token: in a Slack conversation, the app the user is talking to; outside one, the calling agent's active installation. The tools work from workflows, schedules, and Studio as well as inside Slack threads. Inside a conversation, calls are also checked against the conversation's channel scope: by default the tools can only read and post in the conversation's own channel, and never in other people's DMs with the bot. See [conversation scope](/reference/connect/slack-channel-tools#conversation-scope) for the options that widen it.
 
 `slack_search_messages`, `slack_search_files`, `slack_create_reminder`, and `slack_set_status` are excluded because their Slack API methods only accept user tokens, which a channel app doesn't have. For those, add a `slack` connection and use [`tools()`](/reference/connect/tools).
 
