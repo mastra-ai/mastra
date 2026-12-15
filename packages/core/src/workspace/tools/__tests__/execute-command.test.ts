@@ -127,6 +127,37 @@ describe('executeCommandTool data chunks', () => {
       expect(result).toContain('Error: the sandbox did not answer');
     });
 
+    it("records a sandbox whose setup fails as sandbox_start_failed and keeps setup's error", async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'exec-start-failed-'));
+      const sandbox = new LocalSandbox({
+        workingDirectory: directory,
+        isolation: 'none',
+        onStart: async () => {
+          throw new Error('git pull failed');
+        },
+      });
+      const chunks: { type: string; data: any }[] = [];
+      try {
+        const result = await execute(
+          { command: 'echo ok', timeout: 10, cwd: null },
+          {
+            workspace: new Workspace({ sandbox }),
+            writer: { custom: async (chunk: any) => void chunks.push(chunk) } as ToolExecutionContext['writer'],
+          },
+        );
+
+        expect(chunks.find(chunk => chunk.type === 'data-sandbox-exit')?.data).toMatchObject({
+          exitCode: -1,
+          reason: 'sandbox_start_failed',
+        });
+        expect(result).toContain('The sandbox failed to start, so this command did not run.');
+        expect(result).toContain('onStart hook failed: git pull failed');
+      } finally {
+        await sandbox.destroy().catch(() => {});
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+
     it('records a code that only matches an inherited property name as unknown', async () => {
       const { context, writerCustom } = createMockContext({
         executeCommand: async () => {

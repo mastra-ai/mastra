@@ -35,6 +35,7 @@ export class SandboxError extends Error {
  * - `sandbox_unresponsive`: the sandbox stopped answering, usually because it ran out of memory or CPU.
  * - `sandbox_gone`: the sandbox was shut down or no longer exists.
  * - `connection_lost`: the connection to the sandbox dropped and couldn't be restored; it may still be running.
+ * - `sandbox_start_failed`: the sandbox couldn't start, so the command never ran (for example, its setup failed).
  * - `unknown`: anything else. The exit record keeps the raw error.
  */
 export type CommandFailureReason =
@@ -44,6 +45,7 @@ export type CommandFailureReason =
   | 'sandbox_unresponsive'
   | 'sandbox_gone'
   | 'connection_lost'
+  | 'sandbox_start_failed'
   | 'unknown';
 
 /**
@@ -58,6 +60,8 @@ const FAILURE_REASON_BY_CODE = new Map<string, CommandFailureReason>([
   ['SANDBOX_UNRESPONSIVE', 'sandbox_unresponsive'],
   ['SANDBOX_GONE', 'sandbox_gone'],
   ['SANDBOX_CONNECTION_LOST', 'connection_lost'],
+  ['START_FAILED', 'sandbox_start_failed'],
+  ['NOT_READY', 'sandbox_start_failed'],
 ]);
 
 /** The reason a command failed with `error`, read from the error's `code`. */

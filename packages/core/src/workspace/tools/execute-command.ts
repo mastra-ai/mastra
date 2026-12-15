@@ -299,6 +299,8 @@ const FAILURE_REASON_NOTES: Partial<Record<CommandFailureReason, string>> = {
   sandbox_gone: 'The sandbox was shut down while this command ran. Restart the sandbox to keep working.',
   connection_lost:
     'The connection to the sandbox dropped and could not be restored. The command may still be running. If commands keep failing, restart the sandbox.',
+  sandbox_start_failed:
+    'The sandbox failed to start, so this command did not run. The error below says why. Restart the sandbox; if its setup itself is broken, recreate it.',
 };
 
 /** Format command streams consistently with get_process_output. */
