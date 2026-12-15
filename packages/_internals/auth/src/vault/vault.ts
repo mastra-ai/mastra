@@ -94,6 +94,8 @@ async function readCappedBody(request: Request, maxBytes: number): Promise<Array
 }
 
 export interface VaultOptions {
+  /** Trusted deployment scope for automatic tool sessions. */
+  toolScope?: { projectId: string; environmentId: string };
   serverIdentity?: { identity: Pick<AgentIdentity, 'verifyToken'>; audience: string; requiredScopes?: string[] };
   /** Defaults to configured Mastra storage, or memory when standalone. */
   store?: VaultStore;
@@ -142,11 +144,13 @@ export class Vault extends MastraBase {
   #signer: GrantSigner;
   #sources: Map<string, CredentialSource>;
   #opts: VaultOptions;
+  readonly toolScope?: Readonly<VaultOptions['toolScope']>;
   #fetch: typeof fetch;
   #cache = new Map<string, ResolvedCredential>();
 
   constructor(opts: VaultOptions = {}) {
     super({ component: RegisteredLogger.AUTH, name: 'Vault' });
+    if (opts.toolScope) this.toolScope = Object.freeze({ ...opts.toolScope });
     if (opts.maxBodyBytes !== undefined && (!Number.isSafeInteger(opts.maxBodyBytes) || opts.maxBodyBytes < 0))
       throw new Error('maxBodyBytes must be a nonnegative safe integer');
     this.#opts = { ...opts };
