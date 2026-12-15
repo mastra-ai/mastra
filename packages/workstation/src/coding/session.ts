@@ -97,18 +97,20 @@ else
 fi
 printf 'path=%s\\nhead=%s\\n' "$dest" "$(git -C "$dest" rev-parse HEAD)"`;
 
-// Run directories this session doesn't own: a finished run's is removed; a live run's (left by an
-// earlier session, or another Workstation on the same sandbox) is reported, or stopped with STOP=1.
+// Live runs this session doesn't own (left by an earlier session, or another Workstation on the same
+// sandbox) are reported, or stopped with STOP=1. Only a run stopped here loses its directory: any other
+// may still be launching or have output its owner hasn't read, and the owner removes it.
 const SWEEP = `${RUNNING}
 for dir in "$RUN_ROOT"/*/; do
   [ -d "$dir" ] || continue
   pid=$(cat "$dir/pid" 2>/dev/null)
-  if [ -n "$pid" ] && running "$pid" g; then
-    if [ "$STOP" != 1 ]; then echo "live=$pid"; continue; fi
-    if [ "$(${stopGroup('"$pid"')} | tail -n 1)" != gone ]; then echo "live=$pid"; continue; fi
+  [ -n "$pid" ] && running "$pid" g || continue
+  if [ "$STOP" = 1 ] && [ "$(${stopGroup('"$pid"')} | tail -n 1)" = gone ]; then
     echo "stopped=$pid"
+    rm -rf -- "$dir"
+  else
+    echo "live=$pid"
   fi
-  rm -rf -- "$dir"
 done`;
 
 function fields(stdout: string): Record<string, string> {

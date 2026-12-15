@@ -165,7 +165,7 @@ export class CodingHost implements WorkstationCodingHost {
   async #ensureSession(): Promise<CodingSession | undefined> {
     if (this.#session) return this.#session;
     const environments = await this.options.project.environments.list();
-    // Coding never needs production, so another environment hosts the sandbox when there is one.
+    // Coding prefers a non-production environment; a project with only production codes there.
     const environment = environments.find(env => env.type !== 'production') ?? environments[0];
     if (!environment) return undefined;
     const gateway = this.options.gateway;

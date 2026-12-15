@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { projectId, startTestPlatform } from '../test-server.js';
@@ -302,6 +302,23 @@ describe('coding session', () => {
     server.sandboxes.state.scenario = 'happy';
     const run = await later.start({ prompt: 'now', cwd: repo.path, autonomous: true });
     expect((await collect(run)).at(-1)).toMatchObject({ reason: 'exited', exitCode: 0 });
+  });
+
+  it("leaves run directories it doesn't own alone: one still launching, one whose output is unread", async () => {
+    const coding = session();
+    const repo = await coding.prepareRepo({ url: `${apiUrl}/git/demo` });
+    if (repo.status !== 'ready') throw new Error(repo.message);
+    const runs = join(coding.sandbox!.home, '.mastra-workstation/runs');
+    mkdirSync(join(runs, 'launching'), { recursive: true });
+    mkdirSync(join(runs, 'unread'), { recursive: true });
+    writeFileSync(join(runs, 'unread/pid'), '999999\n');
+    writeFileSync(join(runs, 'unread/exit'), '0\n');
+    writeFileSync(join(runs, 'unread/events.jsonl'), '{"type":"message_end"}\n');
+
+    const run = await coding.start({ prompt: 'hello', cwd: repo.path, autonomous: true });
+    expect((await collect(run)).at(-1)).toMatchObject({ reason: 'exited', exitCode: 0 });
+    expect(readdirSync(runs).sort()).toEqual(['launching', 'unread']);
+    expect(readFileSync(join(runs, 'unread/events.jsonl'), 'utf8')).toContain('message_end');
   });
 
   it('reports a sandbox that dies mid-run, then starts over in a new one', async () => {

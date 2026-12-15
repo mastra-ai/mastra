@@ -266,6 +266,7 @@ class RunFollower implements CodingRun {
       if (isGone(error)) return this.#end(this.#gone());
       // The stream couldn't be read; the stop is still worth trying.
     }
+    if (this.#closed) return;
     if (typeof exit === 'number') {
       // A runner that already exited has nothing to stop: report how it ended.
       try {
@@ -285,6 +286,7 @@ class RunFollower implements CodingRun {
     } catch (error) {
       if (isGone(error)) return this.#end(this.#gone());
     }
+    if (this.#closed) return;
     if (!stopped) {
       this.#resume();
       throw new Error(`Couldn't stop Mastra Code (process ${this.pid}); it may still be running in the sandbox.`);
