@@ -63,6 +63,9 @@ export type { KnowledgeImporterServiceHost, KnowledgeImporterServiceStartOptions
 
 /** Reads a Knowledge's host writer for {@link createKnowledgeImporterHost}; set in the class's static block. */
 let hostWriterOf: (knowledge: Knowledge) => KnowledgeHostWriter;
+import { installKnowledgeTemplate } from './installations';
+import type { InstallKnowledgeTemplate, KnowledgeInstallation } from './installations';
+export type { InstallKnowledgeTemplate, KnowledgeInstallation, KnowledgeTemplate } from './installations';
 import { buildKnowledgeInstructions } from './instructions';
 import type { KnowledgeInstructionsOption } from './instructions';
 import { knowledgeListedItemTypes } from './item-types';
@@ -246,6 +249,23 @@ export class Knowledge extends MastraBase {
    */
   async itemSchema(name: string | null): Promise<KnowledgeResolvedItemSchema | null> {
     return this.#schemas.itemSchema(name);
+  }
+
+  async installTemplate(
+    input: InstallKnowledgeTemplate,
+    confirmedProvisioningId?: string,
+  ): Promise<KnowledgeInstallation> {
+    return installKnowledgeTemplate(
+      {
+        storage: await this.getStorage(),
+        runtime: this.#runtime,
+        actions: this.#actions,
+        schemas: this.#schemas,
+        importers: this.#importers ?? [],
+      },
+      input,
+      confirmedProvisioningId,
+    );
   }
 
   async bindAction(input: BindKnowledgeAction) {

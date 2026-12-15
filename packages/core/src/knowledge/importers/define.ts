@@ -5,6 +5,7 @@ import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError } from '../.
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import { createStandardSchemaIssuesError } from '../../tools/validation';
 import type { KnowledgeAction } from '../bindings';
+import type { KnowledgeTemplate } from '../installations';
 import type { KnowledgeImporterRunBinding } from './host';
 import { EMPTY_KNOWLEDGE_IMPORTER_SETTINGS_SCHEMA, jsonSchemaRefs } from './manifest';
 import type { KnowledgeImporterManifest } from './manifest';
@@ -147,6 +148,7 @@ export type KnowledgeImporterBindingInput<TInput = unknown, TSlot extends string
  * @experimental
  */
 export abstract class KnowledgeImporterBase<TSettings = any, TSlot extends string = any, TInput = TSettings> {
+  declare readonly templates?: Readonly<Record<string, KnowledgeTemplate>>;
   declare readonly actions?: Readonly<Record<string, KnowledgeAction>>;
   /** What the instance was constructed with, as the host sees a binding. */
   readonly binding: Readonly<KnowledgeImporterRunBinding>;
