@@ -20,6 +20,7 @@ export type KnowledgeOwnerTicket = {
 };
 type Payload = Omit<KnowledgeActionContext, 'knowledge' | 'signal' | 'submission' | 'delegate'>;
 type Send = (ticket: KnowledgeOwnerTicket, signal: AbortSignal) => Promise<unknown>;
+type Channel = { generation: string; send: Send; closed: AbortController };
 function check(valid: unknown): asserts valid {
   if (!valid) throw new Error('Execution owner unavailable.');
 }
@@ -27,7 +28,7 @@ function check(valid: unknown): asserts valid {
 /** Only the trusted service may attach an authenticated channel. Keep redemption on that same channel. */
 export class KnowledgeOwnerTransport {
   constructor(readonly recovery?: KnowledgeOwnerRecovery) {}
-  private readonly channels = new Map<string, { generation: string; send: Send; closed: AbortController }>();
+  private readonly channels = new Map<string, Channel>();
   private readonly pending = new Map<
     string,
     { ticket: KnowledgeOwnerTicket; redeem: () => Promise<Payload>; issued: boolean }
@@ -80,7 +81,7 @@ export class KnowledgeOwnerTransport {
     if (journal) await journal.queue(ticket);
     try {
       while (channel) {
-        const active: NonNullable<typeof channel> = channel;
+        const active: Channel = channel;
         const attempt = { ...ticket, generation: active.generation };
         const stopped = AbortSignal.any([signal, active.closed.signal]);
         const entry = {
