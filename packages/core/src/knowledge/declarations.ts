@@ -82,7 +82,7 @@ export interface KnowledgeScopeDeclaration {
   mint?: 'run-identity';
   /** Tree placement only; grants nothing. A scope pattern, e.g. `org:$orgId`. */
   belongsTo?: string;
-  /** Child scopes created with this scope, at `<address>/<name>`. */
+  /** Child scopes created at `<address>/<name>`. Concrete addresses can overlay existing children by name. */
   children?: Array<{
     name: string;
     description?: string;
@@ -560,7 +560,7 @@ function checkKeepApart(
   for (const [address, entry] of concrete) {
     const match = scopes.match(address)!;
     const declaration = match.compiled;
-    const denials = [...(declaration.key === address ? [] : declaration.denials), ...entry.denials];
+    const denials = [...(declaration.key === address ? [] : declaration.denials), ...match.concreteDenials];
     for (const rule of declaration.key === address ? [] : entry.rules) {
       const binds = grantBinds(rule, declaration);
       for (const denial of denials) {
@@ -637,10 +637,10 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
         `Knowledge scope "${address}" doesn't match a declared pattern; declare its pattern first.`,
       );
     }
-    const unsupported = (['belongsTo', 'children', 'pages'] as const).filter(field => declaration[field] !== undefined);
+    const unsupported = (['belongsTo', 'pages'] as const).filter(field => declaration[field] !== undefined);
     if (unsupported.length) {
       throw new KnowledgeDeclarationError(
-        `Knowledge scope "${address}" is an address of "${owner.key}" and can only add displayLabel, description, access, itemTypeAccess, pinnedContext and pinnedContextPriority; declare ${unsupported.join(', ')} on "${owner.key}".`,
+        `Knowledge scope "${address}" is an address of "${owner.key}" and can only add displayLabel, description, access, itemTypeAccess, pinnedContext, pinnedContextPriority and overrides for declared children; declare ${unsupported.join(', ')} on "${owner.key}".`,
       );
     }
     if (declaration.exclusive !== undefined) {
@@ -649,6 +649,24 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
       );
     }
     concrete.set(address, { declaration, rules: [], denials: [], itemTypeAccess: new Map() });
+    // Use the full address so both role checks and read selectors see the same exact grant.
+    for (const child of declaration.children ?? []) {
+      if (!owner.declaration.children?.some(template => template.name === child.name)) {
+        throw new KnowledgeDeclarationError(
+          `Knowledge child scope "${child.name}" of "${address}" must be declared on "${owner.key}".`,
+        );
+      }
+      const target = `${address}/${child.name}`;
+      if (concrete.has(target))
+        throw new KnowledgeDeclarationError(`Knowledge child scope "${target}" is declared twice.`);
+      const { access, itemTypeAccess, displayLabel, description } = child;
+      concrete.set(target, {
+        declaration: { access, itemTypeAccess, displayLabel, description },
+        rules: [],
+        denials: [],
+        itemTypeAccess: new Map(),
+      });
+    }
   }
 
   const checkTemplates = (owner: string, templates: KnowledgePageTemplate[] | undefined, under: string) => {
@@ -713,14 +731,17 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
       if (slash !== -1) {
         const parent = compiledScopes.match(address.slice(0, slash));
         const child = parent?.compiled.children.find(candidate => candidate.child!.name === address.slice(slash + 1));
-        if (parent && child)
+        if (parent && child) {
+          const extra = concrete.get(address);
           return {
             declaration: child.key,
             compiled: child,
             params: parent.params,
-            concreteRules: [],
-            concreteDenials: parent.concreteDenials,
+            concreteRules: extra?.rules ?? [],
+            concreteDenials: extra ? [...parent.concreteDenials, ...extra.denials] : parent.concreteDenials,
+            ...(extra ? { concrete: extra.declaration } : {}),
           };
+        }
       }
       const colon = address.indexOf(':');
       if (colon === -1) return null;
