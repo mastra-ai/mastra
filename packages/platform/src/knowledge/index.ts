@@ -10,9 +10,11 @@ import {
   KnowledgePageDepthError,
   KnowledgePageHasChildrenError,
   KnowledgePageKeyConflictError,
-  KnowledgeScopeDeleteTooLargeError,
   KnowledgeUnsupportedCapabilityError,
 } from '@mastra/core/storage';
+// Read at run time: older cores in the peer range have no scope-deletion limit error, and a named
+// import of something missing would stop the whole package from loading.
+import * as coreStorage from '@mastra/core/storage';
 import type {
   DeleteKnowledgeScopeChunkInput,
   DeleteKnowledgeScopeChunkResult,
@@ -244,7 +246,10 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
         throw Object.assign(error, { status: response.status });
       }
       if (name === 'KnowledgeScopeDeleteTooLargeError') {
-        const error = new KnowledgeScopeDeleteTooLargeError(typeof body.address === 'string' ? body.address : '');
+        const address = typeof body.address === 'string' ? body.address : '';
+        const TooLarge = (coreStorage as { KnowledgeScopeDeleteTooLargeError?: new (address: string) => Error })
+          .KnowledgeScopeDeleteTooLargeError;
+        const error = TooLarge ? new TooLarge(address) : Object.assign(new Error(message), { name, address });
         error.message = message;
         throw Object.assign(error, { status: response.status });
       }
