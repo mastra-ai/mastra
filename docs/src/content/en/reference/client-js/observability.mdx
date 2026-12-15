@@ -143,6 +143,12 @@ if (capabilities.annotationAggregate) {
 
 Each row has `dimensions`, `measures`, and a `bucket` when `interval` is set. Measures are `count`, `countDistinct.traceId`, `value.avg`, `value.min`, `value.max`, and `value.trueRate`, the share of boolean answers that are `true`. Unlike `aggregateTraces()`, `limit` counts rows rather than groups, and `truncated` is `true` when it cut rows off. Built-in storage doesn't serve annotation aggregates, so check `capabilities.annotationAggregate` before calling.
 
+:::note
+
+`value.trueRate` needs a backend version that serves it, and Mastra Platform doesn't yet. `capabilities.annotationAggregate` doesn't tell you whether a backend supports this measure, and a backend that doesn't rejects the request.
+
+:::
+
 ## Querying threads
 
 `queryTraceThreads()` returns thread summaries from completed traces through `POST /observability/threads/query`. Each row includes activity timestamps, trace counts, context and previews. Traces without a thread ID aren't included.

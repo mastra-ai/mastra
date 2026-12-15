@@ -1,5 +1,6 @@
 import type { AggregateSpansArgs, AggregateTracesArgs, DashboardQuery } from '@mastra/client-js';
 import type { TraceAggregateInterval } from '@mastra/core/storage';
+import { ANNOTATION_AGGREGATE_MAX_LIMIT } from '@mastra/core/storage/dashboards';
 import {
   countTraceAggregateBuckets,
   TRACE_AGGREGATE_DEFAULT_LIMIT,
@@ -22,9 +23,6 @@ export type {
   DashboardRequestMethod,
   DashboardResult,
 } from '@mastra/react/hooks/dashboards';
-
-/** The most rows `/observability/annotations/aggregate` returns (core's `ANNOTATION_AGGREGATE_MAX_LIMIT`). */
-const ANNOTATION_AGGREGATE_MAX_LIMIT = 1000;
 
 type TraceWhere = NonNullable<AggregateTracesArgs['where']>;
 type SpanWhere = NonNullable<AggregateSpansArgs['where']>;

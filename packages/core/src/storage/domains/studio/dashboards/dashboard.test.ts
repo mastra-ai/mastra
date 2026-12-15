@@ -536,6 +536,22 @@ describe('annotationAggregate queries', () => {
     for (let level = 0; level < TRACE_QUERY_MAX_DEPTH; level += 1) traceWhere = { op: 'and', args: [traceWhere] };
     expect(messages(parse({ ...base, traceWhere }))).toEqual([TRACE_QUERY_PREDICATE_COMPLEXITY_MESSAGE]);
   });
+
+  it('counts annotation quantifiers toward the depth limit', () => {
+    const toolError = { op: 'eq', path: 'key', value: 'tool_error' };
+    const nest = (levels: number) => {
+      let where: Record<string, unknown> = toolError;
+      for (let level = 0; level < levels; level += 1) where = { op: 'annotations', some: where };
+      return where;
+    };
+    expect(messages(parse({ ...base, where: nest(TRACE_QUERY_MAX_DEPTH) }))).toEqual([
+      TRACE_QUERY_PREDICATE_COMPLEXITY_MESSAGE,
+    ]);
+    expect(messages(parse({ ...base, traceWhere: nest(TRACE_QUERY_MAX_DEPTH) }))).toEqual([
+      TRACE_QUERY_PREDICATE_COMPLEXITY_MESSAGE,
+    ]);
+    expect(messages(parse({ ...base, traceWhere: { op: 'annotations', none: toolError } }))).toEqual([]);
+  });
 });
 
 describe('dashboardDefinitionEnvelopeSchema', () => {

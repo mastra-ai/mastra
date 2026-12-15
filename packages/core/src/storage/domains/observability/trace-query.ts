@@ -1147,6 +1147,14 @@ export function findPredicateComplexityIssue(
       stack.push({ predicate: predicate.arg, path: [...frame.path, 'arg'], depth: frame.depth + 1 });
       continue;
     }
+    // Annotation quantifiers are validated by the backend that serves annotations, but they still count toward depth.
+    if (predicate.op === 'annotations') {
+      for (const quantifier of ['none', 'some'] as const) {
+        if (!Object.hasOwn(predicate, quantifier)) continue;
+        stack.push({ predicate: predicate[quantifier], path: [...frame.path, quantifier], depth: frame.depth + 1 });
+      }
+      continue;
+    }
 
     for (const collection of ['traces', 'feedback', 'scores', 'spans'] as const) {
       const clause = predicate[collection];
