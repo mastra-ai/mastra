@@ -78,6 +78,8 @@ export class Workstation implements Component {
   #confirmation?: { key: string; message: string };
   /** Set while quit waits for Neovim to say whether any buffer is unsaved; more Ctrl+Q presses wait too. */
   #settlingQuit = false;
+  /** Counts quits that waited on Neovim, so one called off with Escape can't go ahead later. */
+  #quitAttempt = 0;
   readonly #dirty = new DirtyRegistry();
   readonly #shell: Shell;
   #tooSmall = false;
@@ -328,7 +330,7 @@ export class Workstation implements Component {
   handleInput(data: string): void {
     const reports = data.match(/\x1b\[<\d+;\d+;\d+[Mm]/g);
     if (reports) {
-      if (!this.#tooSmall && !this.#confirmation)
+      if (!this.#tooSmall && !this.#confirmation && !this.#settlingQuit)
         for (const report of reports) {
           const event = parseSgrMouse(report);
           if (!event) continue;
@@ -338,9 +340,16 @@ export class Workstation implements Component {
       this.host.requestRender();
       return;
     }
-    if (isKey(data, 'ctrl+q')) {
-      // A second press while the check runs would otherwise confirm a prompt nobody has seen.
-      if (this.#settlingQuit) return;
+    if (this.#settlingQuit) {
+      // Quit is waiting on Neovim's answer: keys now would reach Neovim after it was asked, so they
+      // wait, except Escape, which calls the quit off.
+      // A second Ctrl+Q waits too, since it would confirm a question nobody has seen yet.
+      if (isKey(data, 'escape')) {
+        this.#settlingQuit = false;
+        this.#quitAttempt++;
+        this.#syncNotice();
+      }
+    } else if (isKey(data, 'ctrl+q')) {
       const quit = () => this.#shell.guard('q', 'quit', () => this.host.exit());
       // Keys just sent to Neovim may have left a buffer unsaved that the guard doesn't know of yet.
       const settling =
@@ -350,8 +359,10 @@ export class Workstation implements Component {
       if (!settling.length) quit();
       else {
         this.#settlingQuit = true;
+        const attempt = ++this.#quitAttempt;
         this.#syncNotice();
         void Promise.all(settling).then(() => {
+          if (attempt !== this.#quitAttempt) return;
           this.#settlingQuit = false;
           quit();
           this.#syncNotice();

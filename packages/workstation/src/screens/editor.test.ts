@@ -272,10 +272,38 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     await type(app, 'i', ...'typed after', keys.escape);
     await see(app, () => expect(frame(app)).toContain('typed after'));
     await press(app, keys.ctrlQ, 'Checking Neovim for unsaved buffers…');
+    // A second press, and keys meant for Neovim, wait while it checks.
     app.stdin.write(keys.ctrlQ);
+    app.stdin.write('x');
     release();
     await press(app, '', 'an unsaved Neovim buffer in Local project will be discarded. Press Ctrl+Q again to quit');
+    let quit = false;
+    void app.done.then(() => (quit = true));
+    await type(app, keys.escape);
+    await see(app, () => expect(frame(app)).not.toContain('will be discarded'));
+    expect(quit).toBe(false);
     expect(frame(app)).toContain('typed after');
+  });
+
+  it('calls a quit off with Escape while it waits on Neovim', async () => {
+    const { app, fixture } = await openWorkstation();
+    await press(app, keys.ctrlE, /NVIM v\d/);
+    let release!: () => void;
+    fixture.state.holdAnswer = (_command, env) => {
+      if (!env.EXPRESSION?.includes('bufmodified')) return undefined;
+      fixture.state.holdAnswer = undefined;
+      return new Promise<void>(resolve => (release = resolve));
+    };
+    await type(app, 'i', ...'pending', keys.escape);
+    await press(app, keys.ctrlQ, 'Checking Neovim for unsaved buffers…');
+    await type(app, keys.escape);
+    await see(app, () => expect(frame(app)).not.toContain('Checking Neovim'));
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+    // The answer arrives after the quit was called off: no question, and Neovim takes keys again.
+    await type(app, 'A', ...' still here', keys.escape);
+    await see(app, () => expect(frame(app)).toContain('pending still here'));
+    expect(frame(app)).not.toContain('will be discarded');
   });
 
   it('ends Neovim when the Workstation closes', async () => {

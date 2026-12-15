@@ -33,7 +33,11 @@ const REMOTE_READY_MS = 10_000;
 
 // The image's Neovim when it has one; otherwise an official release under ~/.mastra-workstation, staged
 // beside it and moved in whole so an interrupted download never looks installed.
-const INSTALL_NVIM = `if command -v nvim >/dev/null 2>&1; then printf 'nvim=%s\\n' "$(command -v nvim)"; exit 0; fi
+// Neovim and each `nvim --server` call create the log directory on start; in a fresh home they race, and
+// a loser either leaves the editor on a "Press ENTER" prompt or writes nvim.log into its working
+// directory. Made here, before any of them runs, it's never contended.
+const INSTALL_NVIM = `mkdir -p "\${XDG_STATE_HOME:-$HOME/.local/state}/nvim/logs" 2>/dev/null
+if command -v nvim >/dev/null 2>&1; then printf 'nvim=%s\\n' "$(command -v nvim)"; exit 0; fi
 dir="$HOME/.mastra-workstation/nvim"
 if [ ! -x "$dir/bin/nvim" ]; then
   case "$(uname -m)" in
@@ -131,10 +135,7 @@ export class EditorSession {
     }
     options.onStep?.('Connecting over SSH…');
     const socket = `/tmp/mastra-editor-${randomUUID().slice(0, 8)}.sock`;
-    // Neovim and each `nvim --server` call create the log directory on start; in a fresh home they race,
-    // and the loser leaves the editor on a "Press ENTER" prompt. Made first, it's never contended.
-    const logs = '"${XDG_STATE_HOME:-$HOME/.local/state}/nvim/logs"';
-    const command = `mkdir -p ${logs} 2>/dev/null; cd ${shellQuote(options.cwd)} 2>/dev/null || cd; exec ${shellQuote(nvim)} --listen ${shellQuote(socket)}`;
+    const command = `cd ${shellQuote(options.cwd)} 2>/dev/null || cd; exec ${shellQuote(nvim)} --listen ${shellQuote(socket)}`;
     const launch = await options.connect({ sandboxId: options.sandboxId, command, signal: options.signal });
     let pane: TerminalPane;
     try {

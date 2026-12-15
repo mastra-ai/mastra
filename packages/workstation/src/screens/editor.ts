@@ -60,6 +60,8 @@ export class EditorView extends Screen {
   readonly #unfollow: () => void;
   #modifiedTimer?: ReturnType<typeof setTimeout>;
   #checkingModified?: Promise<void>;
+  /** A fresh check queued behind a stale one by settleUnsaved, until it is done. */
+  #settling: Promise<void> | undefined;
   /** How many of Neovim's buffers have unsaved changes, as of the last check. */
   #modified = 0;
 
@@ -247,17 +249,21 @@ export class EditorView extends Screen {
    */
   settleUnsaved(): Promise<void> | undefined {
     const state = this.#state;
-    if (state.kind !== 'open' || (!this.#modifiedTimer && !this.#checkingModified)) return undefined;
+    if (state.kind !== 'open' || (!this.#modifiedTimer && !this.#checkingModified && !this.#settling)) return undefined;
     const keysSinceCheck = Boolean(this.#modifiedTimer);
     clearTimeout(this.#modifiedTimer);
     this.#modifiedTimer = undefined;
     const running = this.#checkingModified;
-    // A check already under way asked Neovim before the latest keys; ask again once it's done.
-    const check = !running
-      ? this.#checkModified(state.session)
-      : keysSinceCheck
-        ? running.then(() => this.#checkModified(state.session))
-        : running;
+    // A check already under way asked Neovim before the latest keys; ask again once it's done, and
+    // hand that later check to anyone else settling meanwhile.
+    if (running && keysSinceCheck) {
+      const settling = running.then(() => this.#checkModified(state.session));
+      this.#settling = settling;
+      void settling.finally(() => {
+        if (this.#settling === settling) this.#settling = undefined;
+      });
+    }
+    const check = this.#settling ?? running ?? this.#checkModified(state.session);
     return Promise.race([check, new Promise<void>(resolve => setTimeout(resolve, MODIFIED_SETTLE_MS))]);
   }
 
