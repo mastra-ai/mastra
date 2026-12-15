@@ -134,6 +134,8 @@ describe('The model a phase runs on, in the board editor', () => {
 
     const runs = agentRuns(await openPhase('Planning', user));
     await user.click(await planningModel(runs, 'Strong (default)'));
+    await user.click(await screen.findByRole('button', { name: /^Provider/ }));
+    await user.click(await screen.findByRole('menuitem', { name: /OpenAI/ }));
     await user.click(await within(await screen.findByRole('listbox')).findByRole('option', { name: /GPT-4o Mini/i }));
     await user.click(await planningModel(runs, 'GPT-4o Mini, thinking: Medium'));
     // jsdom moves no range input on arrow keys, so move it as the browser would; the level lands on key release.

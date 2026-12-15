@@ -3,6 +3,7 @@ export { createNotificationPaginationTests } from './domains/notifications/pagin
 export * from './factory-storage-contract';
 export * from './domains/observability-vnext';
 export * from './domains/memory/messages-list-include-resource-scope';
+export * from './domains/memory/messages-list-include-many';
 export * from './domains/memory/large-id-list';
 export * from './domains/memory/observational-memory-concurrency';
 export * from './domains/memory/child-process-memory-storage';
@@ -15,6 +16,8 @@ export * from './domains/workflows/runs-table-upgrade';
 export { createWorkflowsTests } from './domains/workflows';
 export { createMemoryTest } from './domains/memory';
 export { createNotificationsTests } from './domains/notifications';
+export { createDatasetsTests } from './domains/datasets';
+export { createExperimentsTests } from './domains/experiments';
 export * from './vector-factory';
 export * from './config-validation';
 export * from './client-acceptance';

@@ -40,7 +40,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { withClientWriteLock } from '../../db/write-lock';
 import { LibSQLStore } from '../../index';
 import { LIBSQL_KNOWLEDGE_SEQUENCE_TABLES } from './sequences';
-import { getLibSQLKnowledgeIsolationKey, KnowledgeLibSQL, libsqlKnowledgeTransaction } from '.';
+import { getLibSQLKnowledgeIsolationKey, KnowledgeLibSQL, libsqlKnowledgeTransaction } from './index';
 
 const COMPAT_CONSTANTS = [
   'KNOWLEDGE_STORAGE_CONTRACT_VERSION',

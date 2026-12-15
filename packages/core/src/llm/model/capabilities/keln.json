@@ -5,6 +5,7 @@
     "google/gemma-4-31b-it",
     "moonshotai/kimi-k3.1-pro",
     "qwen/qwen3.8-27b",
+    "qwen/qwen4-35b-a3b",
     "zai-org/glm-5.3-flash",
     "zai-org/glm-5.4"
   ],
@@ -17,15 +18,23 @@
     "nvidia/nemotron-3-ultra-550b-a55b",
     "openai/gpt-oss-120b",
     "qwen/qwen3.8-27b",
+    "qwen/qwen4-35b-a3b",
     "zai-org/glm-5.2",
     "zai-org/glm-5.3",
     "zai-org/glm-5.3-flash",
     "zai-org/glm-5.4"
   ],
   "reasoning": {
-    "google/gemma-4-31b-it": [
+    "qwen/qwen4-35b-a3b": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high", "xhigh"]
+      }
+    ],
+    "qwen/qwen3.8-27b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
       }
     ],
     "minimaxai/minimax-m3.1-flash": [
@@ -40,19 +49,13 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "qwen/qwen3.8-27b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
-    "deepseek-ai/deepseek-v4.1-flash-1017": [
+    "deepseek-ai/deepseek-v4-pro-0813": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-ai/deepseek-v4-pro-0813": [
+    "deepseek-ai/deepseek-v4.1-flash-1017": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -64,13 +67,18 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
+    "google/gemma-4-31b-it": [
+      {
+        "type": "toggle"
+      }
+    ],
     "nvidia/nemotron-3-ultra-550b-a55b": [
       {
         "type": "effort",
         "values": ["none", "medium", "high"]
       }
     ],
-    "zai-org/glm-5.3": [
+    "moonshotai/kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -82,6 +90,12 @@
         "values": ["none", "high", "max"]
       }
     ],
+    "zai-org/glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "zai-org/glm-5.3-flash": [
       {
         "type": "effort",
@@ -89,12 +103,6 @@
       }
     ],
     "zai-org/glm-5.4": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "moonshotai/kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

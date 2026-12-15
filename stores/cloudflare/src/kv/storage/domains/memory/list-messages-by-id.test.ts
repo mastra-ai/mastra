@@ -2,7 +2,7 @@ import type { KVNamespace } from '@cloudflare/workers-types';
 import { TABLE_MESSAGES, TABLE_RESOURCES, TABLE_THREADS } from '@mastra/core/storage';
 import { Miniflare } from 'miniflare';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemoryStorageCloudflare } from '.';
+import { MemoryStorageCloudflare } from './index';
 
 const threadId = 'thread-1';
 const resourceId = 'resource-1';

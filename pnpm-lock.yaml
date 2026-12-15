@@ -75,7 +75,6 @@ overrides:
   yaml@>=1.0.0 <1.10.3: 1.10.3
   cross-spawn@>=7.0.0 <7.1.0: 7.1.2
   hono@<4.13.27: 4.13.27
-  '@mastra/server>@mastra/mcp-apps-components': '-'
   '@lancedb/lancedb>@huggingface/transformers': '-'
   '@lancedb/lancedb>openai': '-'
   miniflare@4.20260730.0>workerd: 1.20261023.1
@@ -878,9 +877,6 @@ importers:
       '@workos/authkit-session':
         specifier: ^0.9.1
         version: 0.9.1(@workos-inc/node@12.2.0)(typescript@7.0.2)
-      hono:
-        specifier: 4.13.27
-        version: 4.13.27
       lru-cache:
         specifier: ^11.5.3
         version: 11.5.3
@@ -894,6 +890,12 @@ importers:
       '@internal/types-builder':
         specifier: workspace:*
         version: link:../../packages/_types-builder
+      '@mastra/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@mastra/hono':
+        specifier: workspace:*
+        version: link:../../server-adapters/hono
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
@@ -903,6 +905,9 @@ importers:
       '@vitest/ui':
         specifier: 'catalog:'
         version: 5.1.0(vitest@5.1.0)
+      hono:
+        specifier: 4.13.27
+        version: 4.13.27
       tsdown:
         specifier: 0.23.1
         version: 0.23.1(oxc-resolver@11.21.2)(tsx@4.23.15)(typescript@7.0.2)
@@ -2483,6 +2488,9 @@ importers:
       '@mastra/platform-workspace':
         specifier: workspace:*
         version: link:../../workspaces/platform-workspace
+      '@mastra/server':
+        specifier: workspace:*
+        version: link:../../packages/server
       '@mastra/slack':
         specifier: workspace:*
         version: link:../../channels/slack
@@ -2541,9 +2549,6 @@ importers:
       '@mastra/redis-streams':
         specifier: workspace:*
         version: link:../../pubsub/redis-streams
-      '@mastra/server':
-        specifier: workspace:*
-        version: link:../../packages/server
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
@@ -3050,6 +3055,9 @@ importers:
       '@mastra/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@mastra/observability':
+        specifier: workspace:*
+        version: link:../mastra
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
@@ -4533,6 +4541,9 @@ importers:
       commander:
         specifier: ^14.0.3
         version: 14.0.3
+      degit:
+        specifier: ^3.10.1
+        version: 3.10.1
       dotenv:
         specifier: ^17.4.2
         version: 17.4.2
@@ -4548,6 +4559,9 @@ importers:
       get-port:
         specifier: ^7.2.0
         version: 7.2.0
+      https-proxy-agent:
+        specifier: ^7.0.6
+        version: 7.0.6(supports-color@10.2.2)
       local-pkg:
         specifier: ^1.2.1
         version: 1.2.1
@@ -4779,6 +4793,9 @@ importers:
       '@standard-schema/spec':
         specifier: ^1.1.0
         version: 1.1.0
+      '@types/json-schema':
+        specifier: ^7.0.15
+        version: 7.0.15
       chat:
         specifier: 'catalog:'
         version: 4.44.0(ai@7.1.1(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
@@ -4797,9 +4814,6 @@ importers:
       hono:
         specifier: 4.13.27
         version: 4.13.27
-      hono-openapi:
-        specifier: ^1.5.0
-        version: 1.5.0(@valibot/to-json-schema@1.8.0(valibot@1.5.0(typescript@7.0.2)))(arktype@2.2.9)(hono@4.13.27)(valibot@1.5.0(typescript@7.0.2))(zod-to-json-schema@3.25.2(zod@4.6.7))(zod@4.6.7)
       ignore:
         specifier: ^7.0.14
         version: 7.0.14
@@ -4812,6 +4826,9 @@ importers:
       lru-cache:
         specifier: ^11.5.3
         version: 11.5.3
+      openapi-types:
+        specifier: ^12.1.3
+        version: 12.1.3
       p-map:
         specifier: ^7.1.1
         version: 7.1.1
@@ -4978,9 +4995,6 @@ importers:
       '@sindresorhus/slugify':
         specifier: ^2.2.1
         version: 2.2.1
-      '@types/json-schema':
-        specifier: ^7.0.15
-        version: 7.0.15
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
@@ -5002,6 +5016,9 @@ importers:
       fast-deep-equal:
         specifier: ^3.1.3
         version: 3.1.3
+      hono-openapi:
+        specifier: ^1.5.0
+        version: 1.5.0(@valibot/to-json-schema@1.8.0(valibot@1.5.0(typescript@7.0.2)))(arktype@2.2.9)(hono@4.13.27)(valibot@1.5.0(typescript@7.0.2))(zod-to-json-schema@3.25.2(zod@4.6.7))(zod@4.6.7)
       rollup:
         specifier: ^4.65.0
         version: 4.67.4
@@ -5080,9 +5097,6 @@ importers:
       '@babel/preset-typescript':
         specifier: ^8.0.7
         version: 8.0.7(@babel/core@8.1.4)
-      '@hono/node-ws':
-        specifier: ^1.3.1
-        version: 1.3.1(@hono/node-server@2.1.11(hono@4.13.27))(bufferutil@4.1.0)(hono@4.13.27)
       '@mastra/schema-compat':
         specifier: workspace:*
         version: link:../schema-compat
@@ -5567,102 +5581,6 @@ importers:
         specifier: ^3.25.2
         version: 3.25.2(zod@4.6.7)
 
-  packages/mcp-apps-components:
-    devDependencies:
-      '@internal/lint':
-        specifier: workspace:*
-        version: link:../_config
-      '@internal/types-builder':
-        specifier: workspace:*
-        version: link:../_types-builder
-      '@mastra/client-js':
-        specifier: workspace:*
-        version: link:../../client-sdks/client-js
-      '@mastra/core':
-        specifier: workspace:*
-        version: link:../core
-      '@mastra/mcp':
-        specifier: workspace:*
-        version: link:../mcp
-      '@mastra/playground-ui':
-        specifier: workspace:*
-        version: link:../playground-ui
-      '@mastra/react':
-        specifier: workspace:*
-        version: link:../../client-sdks/react
-      '@mastra/schema-compat':
-        specifier: workspace:*
-        version: link:../schema-compat
-      '@modelcontextprotocol/client':
-        specifier: 2.4.0
-        version: 2.4.0
-      '@modelcontextprotocol/core':
-        specifier: 2.4.0
-        version: 2.4.0
-      '@modelcontextprotocol/ext-apps':
-        specifier: ^2.0.3
-        version: 2.0.4(@modelcontextprotocol/client@2.4.0)(@modelcontextprotocol/core@2.4.0)(@modelcontextprotocol/server@2.4.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)
-      '@modelcontextprotocol/server':
-        specifier: 2.4.0
-        version: 2.4.0
-      '@tailwindcss/vite':
-        specifier: 4.3.5
-        version: 4.3.5(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
-      '@tanstack/react-query':
-        specifier: ^5.104.5
-        version: 5.105.3(@types/react@19.3.0)(react@19.3.1)
-      '@testing-library/react':
-        specifier: ^16.3.3
-        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@types/node':
-        specifier: 22.19.15
-        version: 22.19.15
-      '@types/react':
-        specifier: ^19.3.0
-        version: 19.3.0
-      '@types/react-dom':
-        specifier: ^19.3.0
-        version: 19.3.0(@types/react@19.3.0)
-      '@vitejs/plugin-react':
-        specifier: ^6.1.2
-        version: 6.2.1(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
-      jsdom:
-        specifier: ^30.1.3
-        version: 30.1.3(@noble/hashes@2.4.0)
-      lucide-react:
-        specifier: 'catalog:'
-        version: 1.67.0(@types/react@19.3.0)(react@19.3.1)
-      react:
-        specifier: 'catalog:'
-        version: 19.3.1
-      react-dom:
-        specifier: 'catalog:'
-        version: 19.3.1(react@19.3.1)
-      tailwindcss:
-        specifier: 4.3.5
-        version: 4.3.5
-      tsdown:
-        specifier: 0.23.1
-        version: 0.23.1(oxc-resolver@11.21.2)(tsx@4.23.15)(typescript@7.0.2)
-      tsx:
-        specifier: 'catalog:'
-        version: 4.23.15
-      typescript:
-        specifier: 'catalog:'
-        version: 7.0.2
-      vite:
-        specifier: ^8.3.7
-        version: 8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
-      vite-plugin-singlefile:
-        specifier: ^2.3.4
-        version: 2.3.4(rollup@4.67.4)(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
-      vitest:
-        specifier: 'catalog:'
-        version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@22.19.15)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.19.15)(typescript@7.0.2))(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-
   packages/mcp-docs-server:
     dependencies:
       '@mastra/core':
@@ -5876,6 +5794,9 @@ importers:
       '@internal/lint':
         specifier: workspace:*
         version: link:../_config
+      '@internal/storage-test-utils':
+        specifier: workspace:*
+        version: link:../../stores/_test-utils
       '@internal/types-builder':
         specifier: workspace:*
         version: link:../_types-builder
@@ -6261,6 +6182,9 @@ importers:
       mdast-util-to-markdown:
         specifier: ^2.2.0
         version: 2.2.1
+      micromark-util-decode-string:
+        specifier: 2.0.1
+        version: 2.0.1
       nanoid:
         specifier: ^5.1.16
         version: 5.1.16
@@ -7150,9 +7074,6 @@ importers:
 
   server-adapters/hono:
     dependencies:
-      '@hono/node-ws':
-        specifier: ^1.3.1
-        version: 1.3.1(@hono/node-server@2.1.11(hono@4.13.27))(bufferutil@4.1.0)(hono@4.13.27)
       '@mastra/server':
         specifier: workspace:*
         version: link:../../packages/server
@@ -7199,9 +7120,6 @@ importers:
       '@mastra/mcp':
         specifier: workspace:*
         version: link:../../packages/mcp
-      '@mastra/mcp-apps-components':
-        specifier: workspace:*
-        version: link:../../packages/mcp-apps-components
       '@mastra/memory':
         specifier: workspace:*
         version: link:../../packages/memory
@@ -7223,6 +7141,9 @@ importers:
       hono:
         specifier: 4.13.27
         version: 4.13.27
+      hono-v5:
+        specifier: npm:hono@^5.0.0
+        version: hono@5.0.3
       tsdown:
         specifier: 0.23.1
         version: 0.23.1(oxc-resolver@11.21.2)(tsx@4.23.15)(typescript@7.0.2)
@@ -7445,6 +7366,9 @@ importers:
       hono:
         specifier: 4.13.27
         version: 4.13.27
+      hono-v5:
+        specifier: npm:hono@^5.0.0
+        version: hono@5.0.3
       tsdown:
         specifier: 0.23.1
         version: 0.23.1(oxc-resolver@11.21.2)(tsx@4.23.15)(typescript@7.0.2)
@@ -7533,6 +7457,9 @@ importers:
       hono:
         specifier: 4.13.27
         version: 4.13.27
+      hono-v5:
+        specifier: npm:hono@^5.0.0
+        version: hono@5.0.3
       tsdown:
         specifier: 0.23.1
         version: 0.23.1(oxc-resolver@11.21.2)(tsx@4.23.15)(typescript@7.0.2)
@@ -15326,13 +15253,6 @@ packages:
     resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
     engines: {node: '>=20'}
     peerDependencies:
-      hono: 4.13.27
-
-  '@hono/node-ws@1.3.1':
-    resolution: {integrity: sha512-vo/MwCnpJAVHBkGzWjCJ28wF45fYHAfbPZcH2rodZODHtch2GHA94KtMfusmVycTUtsLAsaNsHhtY6P8X3RQsA==}
-    engines: {node: '>=18.14.1'}
-    peerDependencies:
-      '@hono/node-server': ^1.19.11
       hono: 4.13.27
 
   '@hono/standard-validator@0.4.1':
@@ -25300,6 +25220,11 @@ packages:
   defu@6.1.7:
     resolution: {integrity: sha512-7z22QmUWiQ/2d0KkdYmANbRUVABpZ9SNYyH5vx6PZ+nE5bcC0l7uFvEfHlyld/HcGBFTL536ClDt3DEcSlEJAQ==}
 
+  degit@3.10.1:
+    resolution: {integrity: sha512-uk/EzGpCqFG7EYggYyz2SbLovBSok+dxzuKJywJ7VV77/20k/+P4CxG2qTNLTZOQ6snLsY/0mcipP40OLL2pBg==}
+    engines: {node: '>=20.0.0'}
+    hasBin: true
+
   delaunator@5.1.0:
     resolution: {integrity: sha512-AGrQ4QSgssa1NGmWmLPqN5NY2KajF5MqxetNEO+o0n3ZwZZeTmt7bBnvzHWrmkZFxGgr4HdyFgelzgi06otLuQ==}
 
@@ -26989,6 +26914,10 @@ packages:
   hono@4.13.27:
     resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
     engines: {node: '>=16.9.0'}
+
+  hono@5.0.3:
+    resolution: {integrity: sha512-2xMH6gh8+aX9cAOtx+IflNZIwEHP5tvs7ENACWW07kyAIAdSqKl3XkfcTvZLfIgmAuPvhOSVcCW6toMOMpHANw==}
+    engines: {node: '>=22.12.0'}
 
   hookable@6.1.2:
     resolution: {integrity: sha512-+abwxtiEA52GCVIsQqut3S/uKTbUwYIp4Pe/vv+6py5XiXBCqMZHg6pA6Y5qhgLSEys0/cYuPbO0z1QFj5ZCmg==}
@@ -33055,16 +32984,6 @@ packages:
     resolution: {integrity: sha512-NF30p0GwtfSAmVlxo2NgPXM2rEdtgV7LFi4lkzajKD7P3Ru/ZAFmI533M0Z5qyMZpvNMxVGkewzpjD0HOWtbDQ==}
     peerDependencies:
       vite: '*'
-
-  vite-plugin-singlefile@2.3.4:
-    resolution: {integrity: sha512-1FAhlTCL6KJDpSUudrVU+gspapvS+tmKCg70vwNaAU6tyXn3E/C6+NnwQIze06byhBRv7VggZ78K0h+J/Rsdrg==}
-    engines: {node: '>18.0.0'}
-    peerDependencies:
-      rollup: ^4.59.0
-      vite: ^5.4.21 || ^6.0.0 || ^7.0.0 || ^8.0.0
-    peerDependenciesMeta:
-      rollup:
-        optional: true
 
   vite-plugin-solid@2.11.17:
     resolution: {integrity: sha512-RBFS1nSdsL+X9zQ6gXdQ6SZJJnGykmQ5GIlFHcX/rD+9wfR69Ip+vhAFyWEgk9ya74VRPLjo544gCTyju4diqw==}
@@ -39991,15 +39910,6 @@ snapshots:
   '@hono/node-server@2.1.11(hono@4.13.27)':
     dependencies:
       hono: 4.13.27
-
-  '@hono/node-ws@1.3.1(@hono/node-server@2.1.11(hono@4.13.27))(bufferutil@4.1.0)(hono@4.13.27)':
-    dependencies:
-      '@hono/node-server': 2.1.11(hono@4.13.27)
-      hono: 4.13.27
-      ws: 8.23.0(bufferutil@4.1.0)
-    transitivePeerDependencies:
-      - bufferutil
-      - utf-8-validate
 
   '@hono/standard-validator@0.4.1(@standard-schema/spec@1.1.0)(hono@4.13.27)':
     dependencies:
@@ -50686,6 +50596,8 @@ snapshots:
 
   defu@6.1.7: {}
 
+  degit@3.10.1: {}
+
   delaunator@5.1.0:
     dependencies:
       robust-predicates: 3.0.3
@@ -52805,6 +52717,8 @@ snapshots:
       - zod-to-json-schema
 
   hono@4.13.27: {}
+
+  hono@5.0.3: {}
 
   hookable@6.1.2: {}
 
@@ -60292,13 +60206,6 @@ snapshots:
       magic-string: 0.30.21
       picocolors: 1.1.1
       vite: 8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
-
-  vite-plugin-singlefile@2.3.4(rollup@4.67.4)(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)):
-    dependencies:
-      picomatch: 4.0.7
-      vite: 8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
-    optionalDependencies:
-      rollup: 4.67.4
 
   vite-plugin-solid@2.11.17(@testing-library/jest-dom@6.10.0(@testing-library/dom@10.4.2))(solid-js@1.9.15)(supports-color@10.2.2)(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)):
     dependencies:

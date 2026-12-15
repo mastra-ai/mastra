@@ -19,7 +19,7 @@ import {
   MAX_NOTIFICATION_DELIVERY_ATTEMPTS,
   resolveNotificationDeliveryDecision,
   summarizeNotifications,
-} from '.';
+} from './index';
 
 describe('notification inbox', () => {
   it('stores thread-scoped notifications and filters inbox queries', async () => {

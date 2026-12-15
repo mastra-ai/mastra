@@ -6,7 +6,7 @@ import type { Ajv } from 'ajv';
 import type { JSONSchema7 } from 'json-schema';
 import traverse from 'json-schema-traverse';
 import type { StandardSchemaWithJSON, StandardSchemaWithJSONProps } from '../standard-schema.types';
-import type { CompiledSchema } from './validation-runtime.types';
+import type { CompiledSchema, ValidationError } from './validation-runtime.types';
 
 /**
  * Vendor name for JSON Schema wrapped schemas.
@@ -104,10 +104,7 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
           .then(() => ({ value: value as Output }))
           .catch(err => {
             const errors = (err as any)?.errors ?? [];
-            const issues: StandardSchemaV1.Issue[] = errors.map((e: any) => ({
-              message: e.message ?? 'Validation error',
-              path: this.#ajvPathToStandardPath(e.instancePath),
-            }));
+            const issues: StandardSchemaV1.Issue[] = errors.map((e: ValidationError) => this.#toIssue(e));
             return { issues };
           });
       }
@@ -117,10 +114,7 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
       }
 
       // Convert Ajv errors to Standard Schema issues
-      const issues: StandardSchemaV1.Issue[] = (validateFn.errors ?? []).map(err => ({
-        message: err.message ?? 'Validation error',
-        path: this.#ajvPathToStandardPath(err.instancePath),
-      }));
+      const issues: StandardSchemaV1.Issue[] = (validateFn.errors ?? []).map(err => this.#toIssue(err));
 
       return { issues };
     } catch (error) {
@@ -130,6 +124,32 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
         issues: [{ message: `Schema validation error: ${message}` }],
       };
     }
+  }
+
+  /**
+   * Converts an Ajv error to a Standard Schema issue. The path stays where Ajv reports the error,
+   * so a missing property is reported at its parent object; the property name travels separately
+   * as `missingProperty`. `required` and `type` errors also carry Zod-style `code`/`expected`
+   * so callers can describe the issue without reading its message.
+   */
+  #toIssue(error: ValidationError): StandardSchemaV1.Issue {
+    const issue = {
+      message: error.message ?? 'Validation error',
+      path: this.#ajvPathToStandardPath(error.instancePath),
+    };
+    const missingProperty = error.params?.missingProperty;
+    if (error.keyword === 'required' && typeof missingProperty === 'string') {
+      return { ...issue, code: 'required', missingProperty } as StandardSchemaV1.Issue;
+    }
+    if (error.keyword === 'type') {
+      const expected = error.params?.type;
+      return {
+        ...issue,
+        code: 'invalid_type',
+        ...(typeof expected === 'string' ? { expected } : {}),
+      } as StandardSchemaV1.Issue;
+    }
+    return issue;
   }
 
   /**
