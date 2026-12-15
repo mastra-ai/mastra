@@ -145,7 +145,7 @@ export async function dispatchKnowledgeAction(
           committing = false;
           throw error;
         }
-        if (signal.aborted || !(await current())) return pending();
+        if (!(await current()) || signal.aborted) return pending();
       }
       return { status: 'success' as const, invocationId, result: result.value };
     };
