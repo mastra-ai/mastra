@@ -1,5 +1,21 @@
 # mastracode
 
+## 0.52.2-alpha.10
+
+### Patch Changes
+
+- Use GPT-6.3 Astra as the default OpenAI Build model. Plan stays on GPT-6.1 Sol and Fast mode stays on GPT-6 Luna. ([#33320](https://github.com/mastra-ai/mastra/pull/33320))
+
+- Updated dependencies [[`8995f47`](https://github.com/mastra-ai/mastra/commit/8995f4738eb62f5162e4ae5d3fe60c1aa44a8667), [`7790e0d`](https://github.com/mastra-ai/mastra/commit/7790e0dc9d5d7cf5a01f7274a8bfb199e1242487), [`b22ab94`](https://github.com/mastra-ai/mastra/commit/b22ab94e7e7648673389e2efcf343cc073334513), [`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`8e97bc9`](https://github.com/mastra-ai/mastra/commit/8e97bc9e21658c9cbb997aeb147585786156debb), [`460082d`](https://github.com/mastra-ai/mastra/commit/460082dfc918ab9c1070e92e51c8e7e6e5b42c92), [`03ce4e0`](https://github.com/mastra-ai/mastra/commit/03ce4e0d9799dbac6780067312cefdb615556bea), [`57dd621`](https://github.com/mastra-ai/mastra/commit/57dd621ec829848148b1d405535a115f757b4332), [`e55902d`](https://github.com/mastra-ai/mastra/commit/e55902d4f350d289430176940ba767f488c796d7), [`2b42f55`](https://github.com/mastra-ai/mastra/commit/2b42f5526da1c7baf8a3f788347d796cee58cc26), [`1c071cc`](https://github.com/mastra-ai/mastra/commit/1c071ccc8febdcea6437670bb2c840b357ad14a4), [`c5b8f4d`](https://github.com/mastra-ai/mastra/commit/c5b8f4d960ff8e9eb03cfbac57353b0fc75ba065), [`c00c0f9`](https://github.com/mastra-ai/mastra/commit/c00c0f9b4fcfa5fa3a24c22e59bd4a2e29b000c1), [`b72f7f2`](https://github.com/mastra-ai/mastra/commit/b72f7f2921547ca9f1ba66cb02836c18d7db123e), [`c23eaca`](https://github.com/mastra-ai/mastra/commit/c23eacacf81370bab96cdc1942a04bdfb54919f2), [`3e3ea86`](https://github.com/mastra-ai/mastra/commit/3e3ea86f2da9e962fcd3f667d74d74b6043514ad), [`84002dc`](https://github.com/mastra-ai/mastra/commit/84002dc33039206e128123570cfe4d059634af60), [`155e55d`](https://github.com/mastra-ai/mastra/commit/155e55d1a2bef582030d44ba093354608583dc54)]:
+  - @mastra/core@1.90.0-alpha.9
+  - @mastra/code-sdk@1.24.0-alpha.10
+  - @mastra/schema-compat@1.4.4-alpha.1
+  - @mastra/pg@1.41.0-alpha.6
+  - @mastra/mcp@2.13.1-alpha.2
+  - @mastra/memory@1.45.0-alpha.7
+  - @mastra/libsql@1.35.0-alpha.5
+  - @mastra/observability@1.25.2-alpha.0
+
 ## 0.52.2-alpha.9
 
 ### Patch Changes
