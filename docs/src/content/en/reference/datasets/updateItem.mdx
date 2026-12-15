@@ -29,27 +29,6 @@ const updated = await dataset.updateItem({
 })
 ```
 
-### Check for newer edits
-
-To save an answer only if the question is still the one you reviewed, pass the item's `datasetVersion` from [`getItem()`](/reference/datasets/getItem). Changes to other items in the dataset don't affect this check.
-
-```typescript
-const item = await dataset.getItem({ itemId: 'item-id' })
-if (!item) throw new Error('Item not found')
-
-await dataset.updateItem({
-  itemId: item.id,
-  expectedItemVersion: item.datasetVersion,
-  groundTruth: { answer: 'A typed superset of JavaScript' },
-})
-```
-
-If another editor has changed the item, the update fails with `DATASET_ITEM_VERSION_CONFLICT` (HTTP 409). The item and dataset version stay unchanged. Read the latest item and review your changes before trying again.
-
-Upgrade `@mastra/core`, `@mastra/server`, and your storage adapter together before relying on version checks. Older servers can ignore `expectedItemVersion`.
-
-If Core or the storage adapter can't check the version atomically, the updated server returns HTTP 501 without saving. This includes standalone MongoDB. Studio keeps your draft open and offers **Save without checking**, which can overwrite another editor's changes. The SDK reports `DATASET_ITEM_VERSION_UNSUPPORTED` when the storage adapter can't perform the check.
-
 ## Parameters
 
 <PropertiesTable
@@ -63,8 +42,7 @@ If Core or the storage adapter can't check the version atomically, the updated s
     name: 'expectedItemVersion',
     type: 'number',
     isOptional: true,
-    description:
-      "The item's `datasetVersion` when you read it. Omit this field to update the latest item without checking its version.",
+    description: "Rejects the update if the item's `datasetVersion` differs from this value.",
   },
   {
     name: 'input',
