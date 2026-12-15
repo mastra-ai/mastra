@@ -94,6 +94,7 @@ import { effectiveModelScope, factoryProjectSettingsUserId } from '../storage/do
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import { customEndpointUrlProblem, hostedOnPlatform } from './custom-endpoint-url.js';
 import { customProviderOwner } from './custom-provider-source.js';
 import { createGatewayKey, getGatewayCredits, MASTRA_SIGN_IN_REQUIRED, MastraGatewayError } from './mastra-gateway.js';
@@ -1930,7 +1931,9 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
                 }
               } else if (input.query('scope') !== undefined) {
                 // Explicit settings scopes never override a live thread's owner and policy above.
-                const scope = z.enum(['org', 'user']).safeParse(input.query('scope'));
+                const scope = FACTORY_ROUTE_CONTRACTS.modelList.querySchema.shape.scope
+                  .unwrap()
+                  .safeParse(input.query('scope'));
                 if (!scope.success) return json({ error: 'invalid_model_scope' }, 400);
                 tenantCredentials = allTenantCredentials?.filter(record => record.scope === scope.data);
                 if (tenant) {
