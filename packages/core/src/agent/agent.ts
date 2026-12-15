@@ -309,11 +309,12 @@ import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
+import type { PlainRunRuntime } from './plain-run-runtime';
 import { validateAgentRequestContext } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { finishGenerate } from './run-runtime';
-import type { AgentRunOptions, AgentRunRuntime, RunRuntimeHost, ThreadAdmission } from './run-runtime';
+import type { AgentRunOptions, AgentRunRuntime, RunRuntimeHost, StartedAgentRun, ThreadAdmission } from './run-runtime';
 import { openAgentRunSpan } from './run-span';
 import { SaveQueueManager } from './save-queue';
 import type { AgentScopesConfig, AgentScopesSnapshot, DurableRunScopeGrant, ResolvedAgentScopes } from './scopes';
@@ -410,12 +411,7 @@ import type {
   ModelWithRetries,
   ZodSchema,
 } from './types';
-import {
-  assertSupportedLanguageModel,
-  isSupportedLanguageModel,
-  resolveThreadIdFromArgs,
-  supportedLanguageModelSpecifications,
-} from './utils';
+import { isSupportedLanguageModel, resolveThreadIdFromArgs, supportedLanguageModelSpecifications } from './utils';
 import { createPrepareStreamWorkflow } from './workflows/prepare-stream';
 import type { AgentCapabilities } from './workflows/prepare-stream/schema';
 /** Whether a failed owned recovery should terminate observers of the run. */
@@ -11146,13 +11142,6 @@ export class Agent<
     return true;
   }
 
-  /** Deletes the run's snapshot if its prepared run is aborted while suspended. */
-  #abortedSuspendedRunCleanup(runId: string): () => Promise<boolean> {
-    // Built here, not in the resume, so the prepared run (which the finished run's record keeps)
-    // does not keep the resume's options and request context alive through a shared closure scope.
-    return () => this.#deleteAbortedSuspendedRun(runId);
-  }
-
   /**
    * An aborted suspended run can never be resumed, so drop its workflow
    * registration and snapshot rows; otherwise it stays listed as suspended.
@@ -12005,7 +11994,7 @@ export class Agent<
       this.getPubSub(),
     );
     try {
-      return await this.#resumeStream<OUTPUT>(resumeData, streamOptions, 'resumeStream');
+      return (await this.#resumeStream<OUTPUT>(resumeData, streamOptions, 'resumeStream')).output;
     } finally {
       releaseResumeHold();
     }
@@ -12046,14 +12035,12 @@ export class Agent<
         } & { model?: DynamicArgument<MastraModelConfig> })
       | undefined,
     method: 'resumeStream' | 'resumeGenerate' | 'recoverResume',
-  ): Promise<MastraModelOutput<OUTPUT>> {
+  ): Promise<StartedAgentRun<OUTPUT>> {
     const recover = method === 'recoverResume';
     const methodType = method === 'resumeGenerate' ? 'generate' : 'stream';
     const { defaultOptions, mergedOptions } = await this.#mergeDefaultOptions(streamOptions, { validate: false });
     const mergedStreamOptions = mergedOptions as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
-    const loopStreamOptions = { ...mergedStreamOptions };
     const actor = mergedStreamOptions.actor;
-    delete loopStreamOptions.actor;
 
     // A generate() resume doesn't wait for idle. An until-idle resume also takes the run ID from defaultOptions, as
     // the idle wrapper always has.
@@ -12083,7 +12070,7 @@ export class Agent<
         memory ? { ...mergedStreamOptions, memory: { ...mergedStreamOptions.memory, ...memory } } : mergedStreamOptions,
         { callScopes: streamOptions?.scopes, defaultScopes: defaultOptions?.scopes, existingSnapshot },
       );
-      return runResumeStreamUntilIdle<OUTPUT>(
+      const output = await runResumeStreamUntilIdle<OUTPUT>(
         this,
         resumeData,
         // Each turn gets only the caller's options: defaults merged in above would read as the call's own and
@@ -12103,8 +12090,9 @@ export class Agent<
             : undefined,
           continuationOptions: idleContinuationOptions(streamOptions?.memory, runOptions.memory, runScopes),
         },
-        recover ? opts => this.#resumeStream<OUTPUT>(undefined, opts, 'recoverResume') : undefined,
+        recover ? async opts => (await this.#resumeStream<OUTPUT>(undefined, opts, 'recoverResume')).output : undefined,
       );
+      return { output, runId };
     }
 
     const intent = recover ? this.#getRecoverableResumeIntent(existingSnapshot, runId) : undefined;
@@ -12114,12 +12102,12 @@ export class Agent<
     const persistedReturnScorerData =
       streamOptions?.returnScorerData === undefined ? getSnapshotReturnScorerData(existingSnapshot) : undefined;
     if (persistedReturnScorerData !== undefined) {
-      mergedStreamOptions.returnScorerData = loopStreamOptions.returnScorerData = persistedReturnScorerData;
+      mergedStreamOptions.returnScorerData = persistedReturnScorerData;
     }
     // Same precedence. The resume's own value, or else the run's, is also what the thread runtime keeps for the run.
     const runAutoResume = streamOptions?.autoResumeSuspendedTools ?? findLatestSuspendedAutoResume(existingSnapshot);
     if (runAutoResume !== undefined) {
-      mergedStreamOptions.autoResumeSuspendedTools = loopStreamOptions.autoResumeSuspendedTools = runAutoResume;
+      mergedStreamOptions.autoResumeSuspendedTools = runAutoResume;
     }
 
     if (snapshotMemoryInfo?.threadId) {
@@ -12128,7 +12116,6 @@ export class Agent<
         thread: mergedStreamOptions.memory?.thread ?? snapshotMemoryInfo.threadId,
         resource: mergedStreamOptions.memory?.resource ?? snapshotMemoryInfo.resourceId,
       };
-      loopStreamOptions.memory = mergedStreamOptions.memory;
     }
 
     const { options: scopedStreamOptions, resolved: resolvedScopes } = await this.#resolveRunScopes(
@@ -12141,8 +12128,8 @@ export class Agent<
         resolved: idleRunResolution(streamOptions)?.scopes,
       },
     );
-    mergedStreamOptions.memory = loopStreamOptions.memory = scopedStreamOptions.memory;
-    mergedStreamOptions.requestContext = loopStreamOptions.requestContext = scopedStreamOptions.requestContext;
+    mergedStreamOptions.memory = scopedStreamOptions.memory;
+    mergedStreamOptions.requestContext = scopedStreamOptions.requestContext;
 
     await this.requireAgentExecutionFGA({
       requestContext: mergedStreamOptions.requestContext,
@@ -12175,96 +12162,17 @@ export class Agent<
       recoverClaimedAt: intent?.claimedAt,
       method,
     });
-
-    const threadStreamPubSub = this.getPubSub();
-    try {
-      const llm = await this.getLLM({
-        requestContext: mergedStreamOptions.requestContext,
-        model: mergedStreamOptions.model as DynamicArgument<MastraModelConfig, TRequestContext> | undefined,
-      });
-
-      assertSupportedLanguageModel(llm.getModel(), { agentName: this.name, method: methodType });
-
-      // A parked run whose thread lease lapsed must hold it again before it runs: a successor that now holds the
-      // thread refuses this resume instead of running beside it, and the run stays parked.
-      await agentThreadStreamRuntime.reacquireParkedRunLease(runId, threadStreamPubSub);
-      return await this.#onReservedThread(runId, loopStreamOptions, async admission => {
-        const preparedOptions = agentThreadStreamRuntime.prepareRunOptions(
-          { ...loopStreamOptions, actor } as unknown as AgentExecutionOptions<OUTPUT>,
-          threadStreamPubSub,
-          this.#abortedSuspendedRunCleanup(runId),
-        );
-        admission.prepared = { abortSignal: preparedOptions.abortSignal };
-        const result = await this.#prepareAndStartPlainWorkflow({
-          ...preparedOptions,
-          actor,
-          structuredOutput: mergedStreamOptions.structuredOutput
-            ? {
-                ...mergedStreamOptions.structuredOutput,
-                schema: toStandardSchema(mergedStreamOptions.structuredOutput.schema),
-              }
-            : undefined,
-          messages: [],
-          resolvedScopes: resolvedScopes.scopes,
-          toolCallId,
-          resumeContext: {
-            resumeData: resumeWith,
-            snapshot: resumeSnapshot,
-            claim: resumeClaim,
-          },
-          methodType,
-          // Use agent's maxProcessorRetries as default, allow options to override
-          maxProcessorRetries: mergedStreamOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
-          _threadStreamPubSub: threadStreamPubSub,
-        } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
-
-        if (result.status !== 'success') {
-          if (result.status === 'failed') {
-            throw new MastraError(
-              {
-                id: methodType === 'generate' ? 'AGENT_GENERATE_FAILED' : 'AGENT_STREAM_FAILED',
-                domain: ErrorDomain.AGENT,
-                category: ErrorCategory.USER,
-              },
-              // pass original error to preserve stack trace
-              result.error,
-            );
-          }
-          throw new MastraError({
-            id: methodType === 'generate' ? 'AGENT_GENERATE_UNKNOWN_ERROR' : 'AGENT_STREAM_UNKNOWN_ERROR',
-            domain: ErrorDomain.AGENT,
-            category: ErrorCategory.USER,
-            text: 'An unknown error occurred while streaming',
-          });
-        }
-
-        if (methodType === 'generate' && typeof result.result?.getFullOutput !== 'function') {
-          throw new MastraError({
-            id: 'AGENT_GENERATE_MALFORMED_RESULT',
-            domain: ErrorDomain.AGENT,
-            category: ErrorCategory.SYSTEM,
-            text: 'Execution workflow produced a result without getFullOutput',
-          });
-        }
-
-        await agentThreadStreamRuntime.registerRun(
-          this as Agent<any, any, any, any>,
-          result.result as unknown as MastraModelOutput<OUTPUT>,
-          // The resume's own value or the run's, not the default merged in: the thread runtime keeps the run's when
-          // this is left out, as for a snapshot written before the run's value was persisted (#30190).
-          {
-            ...preparedOptions,
-            autoResumeSuspendedTools: runAutoResume,
-          } as AgentExecutionOptions<OUTPUT>,
-          threadStreamPubSub,
-        );
-
-        return result.result as unknown as MastraModelOutput<OUTPUT>;
-      });
-    } catch (error) {
-      await resumeClaim.release();
-      throw error;
-    }
+    return this.#plainRuntime.resume<OUTPUT>({
+      method: methodType,
+      runId,
+      options: mergedStreamOptions as unknown as AgentRunOptions<OUTPUT>,
+      resolvedScopes,
+      toolCallId,
+      resumeData: resumeWith,
+      snapshot: resumeSnapshot,
+      claim: resumeClaim,
+      autoResumeSuspendedTools: runAutoResume,
+    });
   }
 
   async #resumeDurableGenerate(args: unknown[]): Promise<FullOutput<TOutput>> {
@@ -12340,15 +12248,13 @@ export class Agent<
     if (this.#resolveExecutionEngine()) return this.#resumeDurableGenerate(args);
     const [resumeData, options] = args;
     const releaseResumeHold = agentThreadStreamRuntime.holdParkedRunForResume(options?.runId ?? '', this.getPubSub());
-    let output: MastraModelOutput<OUTPUT>;
+    let started: StartedAgentRun<OUTPUT>;
     try {
-      output = await this.#resumeStream<OUTPUT>(resumeData, options, 'resumeGenerate');
+      started = await this.#resumeStream<OUTPUT>(resumeData, options, 'resumeGenerate');
     } finally {
       releaseResumeHold();
     }
-    const fullOutput = await output.getFullOutput();
-    if (fullOutput.error) throw fullOutput.error;
-    return fullOutput;
+    return finishGenerate(this.#plainRuntime, started);
   }
 
   /**
@@ -12386,7 +12292,7 @@ export class Agent<
       });
     const releaseResumeHold = agentThreadStreamRuntime.holdParkedRunForResume(options.runId, this.getPubSub());
     try {
-      return await this.#resumeStream<OUTPUT>(undefined, options, 'recoverResume');
+      return (await this.#resumeStream<OUTPUT>(undefined, options, 'recoverResume')).output;
     } finally {
       releaseResumeHold();
     }
@@ -13003,7 +12909,7 @@ export class Agent<
 
   protected readonly executionRunRegistry = new ExtendedRunRegistry();
 
-  #plainRunRuntime?: AgentRunRuntime;
+  #plainRunRuntime?: PlainRunRuntime;
   #durableRunRuntime?: DurableRunRuntime;
 
   /**
@@ -13011,7 +12917,11 @@ export class Agent<
    * started before registration selects a durable engine keeps its own.
    */
   #runRuntime(): AgentRunRuntime {
-    if (this.#resolveExecutionEngine()) return this.#durableRuntime;
+    return this.#resolveExecutionEngine() ? this.#durableRuntime : this.#plainRuntime;
+  }
+
+  /** The runs this agent executes in its in-process workflow, on the runtime the plain engine created. */
+  get #plainRuntime(): PlainRunRuntime {
     return (this.#plainRunRuntime ??= this.#plainEngine().createRunRuntime(this.#runHost()));
   }
 
