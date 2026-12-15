@@ -45,7 +45,6 @@
     "@mastra/duckdb": "workspace:*",
     "@mastra/libsql": "workspace:*",
     "@mastra/mcp": "workspace:*",
-    "@mastra/mcp-apps-components": "workspace:*",
     "@mastra/memory": "workspace:*",
     "@mastra/observability": "workspace:*",
     "@mastra/server-adapters-test-suite": "workspace:*",
