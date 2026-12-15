@@ -2,8 +2,7 @@
 import type { NewVaultGrant, VaultGrant } from './types';
 import type { Vault } from './vault';
 
-export interface VaultSandboxOptions {
-  sandboxId: string;
+interface VaultSandboxOptions {
   passThroughHosts?: string[];
   env?: Record<string, string>;
   projectId?: string;
@@ -40,7 +39,7 @@ export interface VaultSandboxConfig {
   onDestroy: () => Promise<void>;
 }
 
-export type VaultBindingOptions = Omit<VaultSandboxOptions, 'sandboxId' | 'delivery'> &
+export type VaultBindingOptions = Omit<VaultSandboxOptions, 'delivery'> &
   (
     | {
         target: { type: 'server'; id: string };
@@ -64,8 +63,6 @@ export interface VaultBinding {
   renew(): Promise<VaultSandboxConfig>;
   revoke(): Promise<void>;
 }
-
-export type VaultSandboxBinding = VaultBinding;
 
 export async function bind(
   vault: Vault,
@@ -208,7 +205,7 @@ export async function bind(
   }
   let config: VaultSandboxConfig;
   let refreshAtMs = 0;
-  let egress: VaultSandboxBinding['egress'];
+  let egress: VaultBinding['egress'];
   async function retire(reason?: string) {
     if (!current) return;
     await vault.endSession({ sessionId: current.sessionId, reason });

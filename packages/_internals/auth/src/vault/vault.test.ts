@@ -486,8 +486,8 @@ it('rechecks the agent on every server request and fences revoked bindings', asy
 
 it('delivers a revocable proxy session outside the sandbox environment', async () => {
   const vault = new Vault({ signer, onAudit: () => {} });
-  const binding = await vault.bindSandbox({
-    sandboxId: 'box',
+  const binding = await vault.bind({
+    target: { type: 'sandbox', id: 'box' },
     orgId: 'org',
     userId: 'user',
     proxyUrl: 'https://vault.test',
@@ -508,8 +508,8 @@ it('preserves committed egress when another replica wins rotation', async () => 
   const vault = new Vault({ store, signer, onAudit: () => {} });
   const write = store.compareAndSetBinding.bind(store);
   store.compareAndSetBinding = async input => input.expected === null && write(input);
-  const binding = await vault.bindSandbox({
-    sandboxId: 'box',
+  const binding = await vault.bind({
+    target: { type: 'sandbox', id: 'box' },
     orgId: 'org',
     userId: 'user',
     proxyUrl: 'https://vault.test',
@@ -585,8 +585,8 @@ it('does not dispatch when the binding is revoked during audit', async () => {
       return new Response();
     },
   });
-  const binding = await vault.bindSandbox({
-    sandboxId: 'box',
+  const binding = await vault.bind({
+    target: { type: 'sandbox', id: 'box' },
     orgId: 'org',
     userId: 'user',
     proxyUrl: 'https://vault.test',

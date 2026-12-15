@@ -6,7 +6,7 @@ import { RegisteredLogger } from '@internal/core/logger';
 import type { AgentIdentity } from '../identity/agent-identity';
 import { hostMatches, InMemoryVaultStore } from './in-memory-store';
 import { bind } from './sandbox';
-import type { VaultBinding, VaultBindingOptions, VaultSandboxOptions, VaultSandboxBinding } from './sandbox';
+import type { VaultBinding, VaultBindingOptions } from './sandbox';
 import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
   CredentialSource,
@@ -203,11 +203,6 @@ export class Vault extends MastraBase {
       throw new Error('Missing server identity verifier');
     if (!bindingId || !this.#opts.onAudit) throw new Error('Vault binding unavailable');
     return bind(this, options, VAULT_TOKEN_HEADER, bindingId);
-  }
-
-  bindSandbox(options: VaultSandboxOptions): Promise<VaultSandboxBinding> {
-    const { sandboxId, ...rest } = options;
-    return this.bind({ ...rest, target: { type: 'sandbox', id: sandboxId } });
   }
 
   readonly grants = {
