@@ -64,8 +64,8 @@ export interface PlatformKnowledgeOptions extends Omit<
 // These are the schema-v4 page-store methods, not arbitrary object properties or storage lifecycle methods.
 // `renameScopeDeclaration` is left to the base class, which rejects it: its `check` callback can't be
 // serialized, so the hosted store couldn't validate affected scopes before re-keying them. `listItemLinkWindow`
-// and `listItemLinksTo` are left to the base class too until the hosted service answers them; readers then
-// list no item links.
+// and `listItemLinksTo` are forwarded by the class itself (see `#itemLinks`), so an older service without them
+// still reads as having no item links.
 const operations = [
   'materializeScope',
   'getScopesByAddress',
@@ -105,7 +105,7 @@ const operations = [
 
 // Fails to compile when a page-store method is neither forwarded nor deliberately left to the base class.
 type UnforwardedOperation = Exclude<keyof KnowledgePageStore, (typeof operations)[number]>;
-type LeftToBase = 'renameScopeDeclaration' | 'listItemLinkWindow' | 'listItemLinksTo';
+type LeftToBase = 'renameScopeDeclaration' | ItemLinkOperation;
 const operationsAreExhaustive: [UnforwardedOperation] extends [LeftToBase]
   ? [LeftToBase] extends [UnforwardedOperation]
     ? true
@@ -117,6 +117,10 @@ void operationsAreExhaustive;
 // operation not found": the client then answers that call from the single-item operations and stops
 // offering the method, so Core goes back to its own per-item reads.
 const batchOperations = ['getPagesAtPaths', 'listPinsByTier'] as const;
+
+// Item-link reads. A service without them answers 404 "Knowledge operation not found"; the client then
+// refuses them as unsupported, which Core's readers treat as "no item links".
+type ItemLinkOperation = 'listItemLinkWindow' | 'listItemLinksTo';
 type BatchOperation = (typeof batchOperations)[number];
 
 // Sequence reads, sent as `sequences.<method>`. A sequence record or item a read returns is checked
@@ -178,7 +182,8 @@ function wrapped(value: unknown, key: string): value is Record<string, unknown> 
 function decode<T>(text: string): T {
   return JSON.parse(text, (_key, value: unknown) => {
     if (wrapped(value, '__knowledgeDate') && typeof value.__knowledgeDate === 'string') {
-      return new Date(value.__knowledgeDate);
+      const date = new Date(value.__knowledgeDate);
+      if (!Number.isNaN(date.getTime())) return date;
     }
     if (wrapped(value, '__knowledgeMap') && Array.isArray(value.__knowledgeMap)) {
       return new Map(value.__knowledgeMap as [unknown, unknown][]);
@@ -234,7 +239,7 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
 }
 
 class RemoteKnowledgeStorage extends KnowledgeStorage {
-  readonly #unsupported = new Set<BatchOperation>();
+  readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
   readonly #sequences = new RemoteKnowledgeSequences(this);
   // Set once the service answers that it has no sequence operations; sequences are then undefined.
   #noSequences = false;
@@ -425,6 +430,51 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
    * found" and supplies none. Any other failure, including another 404 (a missing instance, a wrong
    * URL), and anything but a declaration record is a broken response, not "none".
    */
+  override listItemLinkWindow(
+    input: Parameters<KnowledgeStorage['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgeStorage['listItemLinkWindow']> {
+    return this.#itemLinks('listItemLinkWindow', input) as ReturnType<KnowledgeStorage['listItemLinkWindow']>;
+  }
+
+  override listItemLinksTo(
+    input: Parameters<KnowledgeStorage['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgeStorage['listItemLinksTo']> {
+    return this.#itemLinks('listItemLinksTo', input) as ReturnType<KnowledgeStorage['listItemLinksTo']>;
+  }
+
+  async #itemLinks(operation: ItemLinkOperation, input: unknown): Promise<unknown> {
+    if (!this.#unsupported.has(operation)) {
+      try {
+        return await this.request(operation, input);
+      } catch (error) {
+        if (!isUnknownOperation(error)) throw error;
+        this.#unsupported.add(operation);
+      }
+    }
+    throw new KnowledgeUnsupportedCapabilityError(operation);
+  }
+
+  /**
+   * The instance's named property schemas: its config's `propertySchemas` and the ones its importers
+   * saved, as the service resolves them. A service without the operation answers 404 "Knowledge operation
+   * not found"; the client then reads the importer-saved schemas only, as the base store does.
+   */
+  override async getSchemas(): Promise<Record<string, unknown>> {
+    if (!this.#unsupported.has('getSchemas')) {
+      try {
+        const result = await this.request('getSchemas');
+        if (!result || typeof result !== 'object' || Array.isArray(result)) {
+          throw new Error('Knowledge service answered getSchemas without a schema record');
+        }
+        return result as Record<string, unknown>;
+      } catch (error) {
+        if (!isUnknownOperation(error)) throw error;
+        this.#unsupported.add('getSchemas');
+      }
+    }
+    return super.getSchemas();
+  }
+
   override async getScopeDeclarations(): Promise<KnowledgeScopeDeclarations> {
     let result: unknown;
     try {

@@ -156,8 +156,45 @@ describe('sequences through PlatformKnowledge', () => {
     const properties = {
       a: { __knowledgeMap: 'x' },
       b: { __knowledgeDate: 'not a date', extra: 1 },
+      d: { __knowledgeDate: 'not a date' },
       c: { __knowledgeMap: [['k', 1]], extra: true },
     };
     expect(decodeKnowledgeTransport(encodeKnowledgeTransport({ properties }))).toEqual({ properties });
+  });
+});
+
+describe('item links and property schemas through PlatformKnowledge', () => {
+  it('reads item links from the service, and refuses them as unsupported on a service without them', async () => {
+    const window = { links: [{ pageId: 'p1', itemId: 'i1', occurredAt: at }], nextCursor: null };
+    const { storage, calls } = await service(operation =>
+      operation === 'listItemLinkWindow' ? { body: window } : unknownOperation,
+    );
+    await expect(storage.listItemLinkWindow({ pageId: 'p2' } as never)).resolves.toEqual(window);
+    await expect(storage.listItemLinksTo({ pageId: 'p2' } as never)).rejects.toMatchObject({
+      name: 'KnowledgeUnsupportedCapabilityError',
+    });
+    await expect(storage.listItemLinksTo({ pageId: 'p2' } as never)).rejects.toMatchObject({
+      name: 'KnowledgeUnsupportedCapabilityError',
+    });
+    // The refusal is remembered: the second listItemLinksTo sends nothing.
+    expect(calls.map(call => call.operation)).toEqual(['listItemLinkWindow', 'listItemLinksTo']);
+  });
+
+  it("answers getSchemas with the service's schemas, or the importer-saved ones from an older service", async () => {
+    const schemas = { meeting: { types: { call: {} } } };
+    const current = await service(operation => (operation === 'getSchemas' ? { body: schemas } : unknownOperation));
+    await expect(current.storage.getSchemas()).resolves.toEqual(schemas);
+
+    const saved = { 'fireflies/meeting': { types: {} } };
+    const older = await service(operation =>
+      operation === 'sequences.listImporterSchemas' ? { body: saved } : unknownOperation,
+    );
+    await expect(older.storage.getSchemas()).resolves.toEqual(saved);
+    await expect(older.storage.getSchemas()).resolves.toEqual(saved);
+    expect(older.calls.map(call => call.operation)).toEqual([
+      'getSchemas',
+      'sequences.listImporterSchemas',
+      'sequences.listImporterSchemas',
+    ]);
   });
 });
