@@ -169,7 +169,7 @@ export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'Support agent',
   instructions: 'Help customers with Acme products.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { searchOrders },
 })
 ```
@@ -183,7 +183,7 @@ import { searchOrders } from './tools/search-orders'
 export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'Support agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { searchOrders },
   editor: {
     instructions: true,

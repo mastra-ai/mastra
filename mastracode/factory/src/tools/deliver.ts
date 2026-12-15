@@ -44,7 +44,8 @@ export type FactoryDeliveryResult =
   | {
       delivered: 'skipped';
       notificationId?: string;
-      reason: 'thread-not-found' | 'thread-not-owned' | 'session-not-found' | 'offline' | 'discarded';
+      /** `duplicate`: a notification with the same idempotency key is already on the thread, so nothing was sent. */
+      reason: 'thread-not-found' | 'thread-not-owned' | 'session-not-found' | 'offline' | 'discarded' | 'duplicate';
     };
 
 /**
@@ -64,6 +65,9 @@ export type FactoryDeliveryResult =
  * created: the notification is stored for later, and the dispatcher that
  * delivers it brings the session online when it is due. The target still
  * needs its session row, as it would to be created now.
+ *
+ * A notification whose `idempotencyKey` is already on the thread is skipped
+ * as `duplicate`: the send that stored it first delivers it.
  */
 export async function deliverFactorySessionNotification({
   controller,
@@ -152,6 +156,7 @@ export async function deliverFactorySessionNotification({
   await Promise.all([result.persisted, result.accepted].filter(Boolean));
 
   const notificationId = result.record.id;
+  if (result.duplicate) return { delivered: 'skipped', notificationId, reason: 'duplicate' };
   const reason = result.decision.reason ? { reason: result.decision.reason } : {};
   switch (result.decision.action) {
     case 'deliver':

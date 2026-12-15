@@ -1,5 +1,11 @@
 # @mastra/schema-compat
 
+## 1.4.4-alpha.0
+
+### Patch Changes
+
+- Fixed `JSONSchema7`, `Schema` and `jsonSchema` exported from `@mastra/schema-compat` being typed as `any`. The published declarations pointed at a `json-schema/index.js` file that does not exist, so these exports silently lost their types in every project. They now resolve to the real types. ([#33234](https://github.com/mastra-ai/mastra/pull/33234))
+
 ## 1.4.3
 
 ### Patch Changes

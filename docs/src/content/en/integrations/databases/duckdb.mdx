@@ -27,6 +27,12 @@ DuckDB is for development and not recommended for production. It runs in-process
 npm install @mastra/duckdb@latest
 ```
 
+The composite example below also uses LibSQL for the other domains and the storage exporter from `@mastra/observability`:
+
+```bash npm2yarn
+npm install @mastra/libsql@latest @mastra/observability@latest
+```
+
 ## Usage
 
 ### As the observability domain in a composite store
@@ -88,6 +94,16 @@ Pass `:memory:` to use an ephemeral DuckDB instance. Data is lost when the proce
 ```typescript
 const duckdb = new DuckDBStore({ path: ':memory:' })
 ```
+
+## Verify the setup
+
+DuckDB needs no credentials. Start the development server and send a message to any agent in Studio:
+
+```bash
+npx mastra dev
+```
+
+Open **Traces** in Studio and select the run. The trace and its spans come from DuckDB. If the run is missing, check that `observability` on the Mastra instance includes `MastraStorageExporter` and that the composite store routes the `observability` domain to `DuckDBStore`.
 
 ## Configuration
 

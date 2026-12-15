@@ -1608,7 +1608,7 @@ describe('FactoryPhaseStateProcessor', () => {
 
   it("names where each outcome goes and which phase opens change requests, from the card's own board, so skills never assume Work's keys", async () => {
     // `makeGrants` lets Make open change requests too.
-    const shipBoard = (makeGrants = false) =>
+    const shipBoard = (makeGrants = false, checkName = 'Check') =>
       defineBoard({
         id: 'ship',
         name: 'Ship',
@@ -1624,9 +1624,9 @@ describe('FactoryPhaseStateProcessor', () => {
             ...(makeGrants ? { tools: ['source_control_create_change_request'] as const } : {}),
           },
           check: {
-            tools: ['source_control_create_change_request'],
+            tools: ['source_control_create_change_request', 'source_control_review_change_request', 'deploy_preview'],
             exitTool: { id: 'source_control_create_change_request', approved: 'pass' },
-            name: 'Check',
+            name: checkName,
             kind: 'working',
             runner: { context: 'review' },
             outcomes: [
@@ -1639,6 +1639,7 @@ describe('FactoryPhaseStateProcessor', () => {
             name: 'PR',
             kind: 'working',
             runner: { context: 'review' },
+            tools: ['source_control_review_change_request'],
             outcomes: [
               { key: 'approve', label: 'Approved', to: 'pr' },
               { key: 'drop', label: 'Dropped', to: 'dropped' },
@@ -1669,6 +1670,10 @@ describe('FactoryPhaseStateProcessor', () => {
       'Opening change requests: only Check (check, working, review context) opens them; Factory refuses source_control_create_change_request from this phase unless the card already has a change request or it targets another repository.\n',
     );
     expect(signal?.contents).not.toContain('phases by part');
+    // Every other tool a phase grants: the session learns where it may call it.
+    expect(signal?.contents).toContain(
+      'Tools Factory refuses in this phase: source_control_review_change_request (only Check (check, working, review context); PR (pr, working, review context, pull request review)), deploy_preview (only Check (check, working, review context)).\n',
+    );
 
     const check = await signalAt('review', 'check');
     expect(check?.contents).toContain(
@@ -1680,6 +1685,10 @@ describe('FactoryPhaseStateProcessor', () => {
       'Opening change requests: this phase opens them with source_control_create_change_request.\n',
     );
     expect(check?.contents).toContain(
+      "Phase tools: this phase grants source_control_review_change_request, deploy_preview; Factory refuses them to sessions working phases that don't.\n",
+    );
+    expect(check?.contents).not.toContain('Tools Factory refuses in this phase');
+    expect(check?.contents).toContain(
       'This phase ends with source_control_create_change_request. An approved call reports pass (Passed) → PR;',
     );
 
@@ -1689,12 +1698,33 @@ describe('FactoryPhaseStateProcessor', () => {
     );
     expect(pr?.contents).toContain("Report one with factory_report_outcome when this phase's work ends.");
     expect(pr?.contents).toContain('Opening change requests: only Check (check, working, review context) opens them;');
+    expect(pr?.contents).toContain('Phase tools: this phase grants source_control_review_change_request;');
+    expect(pr?.contents).toContain(
+      'Tools Factory refuses in this phase: deploy_preview (only Check (check, working, review context)).\n',
+    );
 
     // A phase that grants it still learns which other phases do, so a skill never takes it for the only one.
     const make = await signalAt('work', 'make', shipBoard(true));
     expect(make?.contents).toContain(
       'Opening change requests: this phase opens them with source_control_create_change_request, and so does Check (check, working, review context).\n',
     );
+
+    // Renaming a granting phase rewrites the signal of a phase that names it only for its grants.
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await prepare(storage, 'review', 'issue', { id: 'ship', stage: 'pr' });
+    const boards = new Map([['ship', ship]]);
+    const processor = new FactoryPhaseStateProcessor({ configVersion: 'rules-v1', boards, storage });
+    const context = requestContext();
+    const first = await processor.computeStateSignal(stateArgs(context));
+    boards.set('ship', shipBoard(false, 'Verify'));
+    const renamed = await processor.computeStateSignal(
+      stateArgs(context, {
+        contextWindow: { hasSnapshot: true },
+        lastSnapshot: { metadata: { value: first?.metadata?.value } },
+        tracking: { currentCacheKey: first?.cacheKey },
+      }),
+    );
+    expect(renamed?.contents).toContain('deploy_preview (only Verify (check, working, review context))');
   });
 
   it('does nothing for sessions that were never Factory-bound', async () => {

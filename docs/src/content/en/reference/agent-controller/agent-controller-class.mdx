@@ -24,7 +24,7 @@ const agent = new Agent({
   id: 'coding-agent',
   name: 'Coding agent',
   instructions: 'Help with software engineering tasks.',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  model: '__ROUTER_ANTHROPIC_MODEL_SONNET__',
 })
 
 const controller = new AgentController({
@@ -246,6 +246,13 @@ A message lifecycle starts with the initial message in `message_start`. Compact 
           { name: 'description', type: 'string', description: 'Description used by the generated tool.' },
           { name: 'instructions', type: 'DynamicArgument<AgentInstructions>', description: 'Subagent instructions.' },
           { name: 'tools', type: 'ToolsInput', description: 'Tools owned by the subagent.', isOptional: true },
+          {
+            name: 'inputProcessors',
+            type: 'InputProcessorOrWorkflow[]',
+            description:
+              "Input processors for the subagent's Agent, such as a cache processor. None by default. Ignored when the call is forked, because the parent agent runs with its own processors.",
+            isOptional: true,
+          },
           {
             name: 'allowedControllerTools',
             type: 'string[]',

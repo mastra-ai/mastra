@@ -50,6 +50,7 @@ import {
   CLEAR_AGENT_CONTROLLER_GOAL_ROUTE,
   SET_AGENT_CONTROLLER_CATEGORY_PERMISSION_ROUTE,
   SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE,
+  REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE,
 } from './agent-controller';
 
 function makeAgent(id = 'test-agent') {
@@ -335,6 +336,35 @@ describe('agent-controller routes', () => {
 
       expect(response).toEqual({ ok: true });
       expect(switchThread).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('"Always allow" grants', () => {
+    it("lists the current thread's category grants and revokes them by category", async () => {
+      const created = (await CREATE_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        resourceId: 'grant-user',
+      } as any)) as { threadId: string };
+      const session = await mastra.getAgentController('code')!.getSession('grant-user');
+      session!.grantCategory('edit', created.threadId);
+      const address = { mastra, controllerId: 'code', sessionId: 'grant-user' } as any;
+
+      expect(await GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE.handler(address)).toMatchObject({
+        grants: { categories: ['edit'], tools: [] },
+      });
+
+      expect(await REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE.handler({ ...address, category: 'edit' })).toEqual({
+        ok: true,
+        revoked: true,
+      });
+      expect(await GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE.handler(address)).toMatchObject({
+        grants: { categories: [], tools: [] },
+      });
+      expect(await REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE.handler({ ...address, category: 'edit' })).toEqual({
+        ok: true,
+        revoked: false,
+      });
     });
   });
 
@@ -3262,7 +3292,7 @@ describe('agent-controller routes', () => {
         name: 'GET permissions',
         route: GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE,
         body: {},
-        expected: { value: { categories: {}, tools: {} } },
+        expected: { value: { categories: {}, tools: {}, grants: { categories: [], tools: [] } } },
       },
       {
         name: 'GET om',
@@ -3341,6 +3371,12 @@ describe('agent-controller routes', () => {
         route: SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE,
         body: { toolName: 'view', policy: 'allow' },
         expected: ok,
+      },
+      {
+        name: 'DELETE permissions/grants/categories',
+        route: REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE,
+        body: { category: 'edit' },
+        expected: { value: { ok: true, revoked: false } },
       },
     ] as const)('$name hands the memory factory the caller', async ({ route, body, expected, ...row }) => {
       const { mastra, controller, session, seenUsers } = await setup();

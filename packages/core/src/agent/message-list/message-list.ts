@@ -74,6 +74,16 @@ import {
   isTerminalToolInvocationState,
 } from './utils/tool-invocation-state';
 
+/**
+ * Anthropic hosted/server tool ids (`srvtoolu_*`) are stable between the call
+ * and its result. They must never be rewritten by the provider-executed
+ * toolName fallback — that fallback exists for providers (e.g. Google
+ * `file_search`) whose result id differs from the call id.
+ */
+function isStableAnthropicHostedToolCallId(toolCallId: string | undefined): boolean {
+  return typeof toolCallId === 'string' && toolCallId.startsWith('srvtoolu_');
+}
+
 function isSignalDataMessage<T extends { role: string; parts: Array<{ type: string }> }>(message: T): boolean {
   return message.role === 'system' && message.parts.length > 0 && message.parts.every(p => p.type.startsWith('data-'));
 }
@@ -2121,33 +2131,51 @@ export class MessageList {
     // next-turn replay sends a consistent id. The providerExecuted + state:'call'
     // guard leaves client tools (stable ids) untouched, and the legitimate
     // same-stream case (no state:'call' part exists yet) still returns false.
+    //
+    // Anthropic hosted tools are not in that set: `srvtoolu_*` ids are stable,
+    // and a result can arrive before its own call is in the list. Matching by
+    // name would rewrite an older pending hosted call (often next to signed
+    // thinking) to a different id. Skip the fallback for those ids. Calls that
+    // lack a toolName still match a result that also lacks one — a missing
+    // name is not treated as a wildcard, and a stable hosted id is never renamed.
     const inputToolName = inputPart.toolInvocation.toolName;
-    for (let m = this.messages.length - 1; m >= 0; m--) {
-      const msg = this.messages[m]!;
-      if (msg.role !== 'assistant' || !msg.content?.parts) continue;
+    if (!isStableAnthropicHostedToolCallId(toolCallId)) {
+      for (let m = this.messages.length - 1; m >= 0; m--) {
+        const msg = this.messages[m]!;
+        if (msg.role !== 'assistant' || !msg.content?.parts) continue;
 
-      for (let i = 0; i < msg.content.parts.length; i++) {
-        const part = msg.content.parts[i];
-        if (part?.type !== 'tool-invocation') continue;
-        // Cast to access providerExecuted which exists at runtime but isn't in the base type
-        const candidate = part as typeof part & { providerExecuted?: boolean };
-        if (
-          candidate.providerExecuted === true &&
-          candidate.toolInvocation?.state === 'call' &&
-          candidate.toolInvocation.toolName === inputToolName
-        ) {
-          // Reconcile the stored id so downstream replay uses the result's id.
-          // Pass the prior id so the legacy `toolInvocations` array can be
-          // resynced from its old key (it still holds the original id).
-          const previousToolCallId = candidate.toolInvocation.toolCallId;
-          candidate.toolInvocation.toolCallId = toolCallId;
-          this.mergeToolResultIntoPart(msg, i, inputPart, metadata, previousToolCallId);
-          return true;
+        for (let i = 0; i < msg.content.parts.length; i++) {
+          const part = msg.content.parts[i];
+          if (part?.type !== 'tool-invocation') continue;
+          // Cast to access providerExecuted which exists at runtime but isn't in the base type
+          const candidate = part as typeof part & { providerExecuted?: boolean };
+          if (
+            candidate.providerExecuted === true &&
+            candidate.toolInvocation?.state === 'call' &&
+            !isStableAnthropicHostedToolCallId(candidate.toolInvocation.toolCallId) &&
+            candidate.toolInvocation.toolName === inputToolName
+          ) {
+            // Reconcile the stored id so downstream replay uses the result's id.
+            // Pass the prior id so the legacy `toolInvocations` array can be
+            // resynced from its old key (it still holds the original id).
+            const previousToolCallId = candidate.toolInvocation.toolCallId;
+            candidate.toolInvocation.toolCallId = toolCallId;
+            this.mergeToolResultIntoPart(msg, i, inputPart, metadata, previousToolCallId);
+            return true;
+          }
         }
       }
     }
 
-    this.logger?.warn(`updateToolInvocation: no matching tool call found for toolCallId=${toolCallId}`);
+    const message = `updateToolInvocation: no matching tool call found for toolCallId=${toolCallId}`;
+    // A provider-executed result streamed in the same step as its call (or
+    // before it) has no part in the list yet; buildMessagesFromChunks merges it
+    // at step end, so a miss here is expected rather than a warning.
+    if (inputPart.providerExecuted === true) {
+      this.logger?.debug(message);
+    } else {
+      this.logger?.warn(message);
+    }
     return false;
   }
 
@@ -2602,6 +2630,16 @@ export class MessageList {
     } else {
       this.systemMessages = [];
     }
+    return this;
+  }
+
+  /**
+   * Hold `tag`'s place in the system message order, so messages added under it later come before
+   * the tags added in between. An empty slot adds no message.
+   * @internal
+   */
+  public reserveSystemSlot(tag: string): this {
+    this.taggedSystemMessages[tag] ||= [];
     return this;
   }
 

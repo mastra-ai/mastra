@@ -23,18 +23,51 @@ const FENCED_CODE = /^((`|~)\2{2,})[^\n]*\n[\s\S]*?(?:^\1\2*[ \t]*$|(?![\s\S]))/
 const INLINE_CODE = /(`+)[\s\S]*?\1/g;
 const LIST_PAGE = 100;
 
+/**
+ * The page refs a `[[…]]` link's inner text can name, most specific first. `\|` is a literal `|`. With
+ * an unescaped `|`, the whole text (a page saved with `|` in its key or name) comes first, then the text
+ * before the `|`, the rest being the label. A ref holding `|` is written back with each `|` escaped.
+ */
+export function knowledgeLinkTargets(inner: string): string[] {
+  const separator = inner.search(/(?<!\\)\|/);
+  const unescape = (text: string) => text.replace(/\\\|/g, '|').trim();
+  const refs = separator < 0 ? [unescape(inner)] : [unescape(inner), unescape(inner.slice(0, separator))];
+  return [...new Set(refs.filter(Boolean))];
+}
+
+/** A link's label: the text after its first unescaped `|`, as written, or '' when it has none. */
+function linkLabel(inner: string): string {
+  const separator = inner.search(/(?<!\\)\|/);
+  return separator < 0 ? '' : inner.slice(separator);
+}
+
 /** The `[[ref]]`s in a markdown body outside code, trimmed, with how many times each appears. */
 export function knowledgeBodyLinkRefs(body: string | undefined): Map<string, number> {
   const counts = new Map<string, number>();
-  if (!body) return counts;
-  const prose = body.replace(FENCED_CODE, '').replace(INLINE_CODE, '');
-  for (const match of prose.matchAll(WIKILINK)) {
-    const ref = match[1]!.trim();
-    if (!ref) continue;
-    if (!counts.has(ref) && counts.size >= MAX_KNOWLEDGE_PAGE_BODY_LINKS) continue;
-    counts.set(ref, (counts.get(ref) ?? 0) + 1);
+  for (const [refs, count] of knowledgeBodyLinkTargets(body)) {
+    const ref = refs.at(-1)!;
+    counts.set(ref, (counts.get(ref) ?? 0) + count);
   }
   return counts;
+}
+
+/**
+ * The `[[…]]` links in a markdown body outside code, each as its {@link knowledgeLinkTargets}, keyed by
+ * the targets joined, with how many times each is written.
+ */
+export function knowledgeBodyLinkTargets(body: string | undefined): Map<string[], number> {
+  const byKey = new Map<string, { refs: string[]; count: number }>();
+  if (!body) return new Map();
+  const prose = body.replace(FENCED_CODE, '').replace(INLINE_CODE, '');
+  for (const match of prose.matchAll(WIKILINK)) {
+    const refs = knowledgeLinkTargets(match[1]!);
+    if (!refs.length) continue;
+    const key = refs.join('\n');
+    const entry = byKey.get(key);
+    if (entry) entry.count++;
+    else if (byKey.size < MAX_KNOWLEDGE_PAGE_BODY_LINKS) byKey.set(key, { refs, count: 1 });
+  }
+  return new Map([...byKey.values()].map(({ refs, count }) => [refs, count]));
 }
 
 /**
@@ -191,19 +224,24 @@ async function bodyLinksOf(
   homeScopeId: string,
   resolver: BodyLinkResolver,
 ): Promise<KnowledgePageBodyLink[]> {
-  const refs = linkableBodyRefs(body);
-  const resolved = await resolver.resolveTargets(
-    refs.map(([ref]) => ref),
-    homeScopeId,
-  );
-  return groupBodyLinks(refs, ref => resolved.get(ref));
+  const links = linkableBodyLinks(body);
+  const resolved = await resolver.resolveTargets([...new Set(links.flatMap(([refs]) => refs))], homeScopeId);
+  const chosen = new Map<string, number>();
+  for (const [refs, count] of links) {
+    const ref = refs.find(candidate => resolved.get(candidate)?.toPageId) ?? refs.at(-1)!;
+    chosen.set(ref, (chosen.get(ref) ?? 0) + count);
+  }
+  return groupBodyLinks([...chosen], ref => resolved.get(ref));
 }
 
-/** A body's `[[ref]]`s whose key fits a link row, with how often each spelling is written. */
-function linkableBodyRefs(body: string | null | undefined): Array<[string, number]> {
-  return [...knowledgeBodyLinkRefs(body ?? undefined)].filter(
-    ([ref]) => knowledgeLinkRefKey(ref).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
-  );
+/** A body's `[[…]]` links, each with the targets whose key fits a link row, and how often each is written. */
+function linkableBodyLinks(body: string | null | undefined): Array<[string[], number]> {
+  const links: Array<[string[], number]> = [];
+  for (const [refs, count] of knowledgeBodyLinkTargets(body ?? undefined)) {
+    const fit = refs.filter(ref => knowledgeLinkRefKey(ref).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH);
+    if (fit.length) links.push([fit, count]);
+  }
+  return links;
 }
 
 /**
@@ -412,7 +450,7 @@ async function linkSources(
       ids.add(id);
       continue;
     }
-    for (const ref of knowledgeBodyLinkRefs(page.body).keys()) {
+    for (const ref of [...knowledgeBodyLinkTargets(page.body).keys()].flat()) {
       if (nameKeys.has(knowledgeLinkRefKey(ref))) {
         ids.add(id);
         break;
@@ -420,6 +458,40 @@ async function linkSources(
     }
   }
   return { ids: [...ids], read };
+}
+
+/**
+ * The pages whose body links may have read a ref of `affected` holding `|` as a label link: while no
+ * page answered to `a|b`, `[[a|b]]` was indexed under `a`, resolved or not, so they are found by the
+ * text before the `|`. Adds those refs to `refs`, so timeline items left unresolved by them are found too.
+ */
+async function splitRefSources(storage: KnowledgeStorage, affected: KnowledgePage[], refs: Set<string>) {
+  const split = new Set<string>();
+  for (const key of refs) {
+    const before = knowledgeLinkTargets(key)[1];
+    if (before) split.add(knowledgeLinkRefKey(before));
+  }
+  if (!split.size) return [];
+  const own = new Set(affected.map(page => page.id));
+  const targets = new Set<string>();
+  const resolver = new BodyLinkResolver(storage);
+  for (const key of split) {
+    refs.add(key);
+    const ids = key.includes('#')
+      ? [...(await resolver.resolve([key], '')).values()]
+      : (await storage.findPagesByName({ name: key, read: 'all', limit: MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES })).map(
+          page => page.id,
+        );
+    for (const id of ids) if (id && !own.has(id)) targets.add(id);
+  }
+  const ids = new Set(await storage.listPageBodyLinkSources({ refs: [...split], toPageIds: [] }));
+  if (targets.size) {
+    const linked = storage.listPageBodyLinkSourcesByRef
+      ? await storage.listPageBodyLinkSourcesByRef({ refs: [...split], toPageIds: [...targets] })
+      : await storage.listPageBodyLinkSources({ toPageIds: [...targets] });
+    for (const id of linked) ids.add(id);
+  }
+  return [...ids];
 }
 
 /**
@@ -461,7 +533,8 @@ export async function refreshKnowledgeLinksTo(
     for (const namesake of found.slice(0, MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES)) namesakes.add(namesake.id);
   }
   const found = await linkSources(storage, { refs, affected, names, namesakes }, maxSources);
-  const sources = found.ids.sort();
+  for (const id of await splitRefSources(storage, affected, refs)) found.ids.push(id);
+  const sources = [...new Set(found.ids)].sort();
   const crowdedError = () =>
     new KnowledgeLinkRefreshIncompleteError(
       `More than ${MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES} pages are named ${crowded.join(', ')}; links to the rest were left as they were`,
@@ -679,18 +752,31 @@ export async function resolveKnowledgeBodyKeyRefs(
     .replace(INLINE_CODE, match => ' '.repeat(match.length));
   const span = input.span ?? { start: 0, end: input.body.length };
   const links = [...prose.matchAll(WIKILINK)].filter(
-    match => match.index! >= span.start && match.index! + match[0].length <= span.end && match[1]!.trim(),
+    match =>
+      match.index! >= span.start &&
+      match.index! + match[0].length <= span.end &&
+      knowledgeLinkTargets(match[1]!).length,
   );
-  const refs = [...new Set(links.map(match => match[1]!.trim()))].slice(0, MAX_KNOWLEDGE_PAGE_BODY_LINKS);
-  if (!refs.length) return { body: input.body, rewritten: [], unresolved: [] };
+  const targetRefs = [...new Set(links.flatMap(match => knowledgeLinkTargets(match[1]!)))].slice(
+    0,
+    MAX_KNOWLEDGE_PAGE_BODY_LINKS * 2,
+  );
+  if (!targetRefs.length) return { body: input.body, rewritten: [], unresolved: [] };
   // A ref counts as resolved only when the writer and the link index (which reads every page) agree on
   // its page; otherwise the index would store no link, or one the writer can't see. The index's answer
   // only decides whether to search, so it never reaches the output.
   const [resolved, indexed] = await Promise.all([
-    new BodyLinkResolver(storage, read).resolve(refs, input.scopeId),
-    new BodyLinkResolver(storage).resolve(refs, input.scopeId),
+    new BodyLinkResolver(storage, read).resolve(targetRefs, input.scopeId),
+    new BodyLinkResolver(storage).resolve(targetRefs, input.scopeId),
   ]);
-  let missing = refs.filter(ref => resolved.get(ref) === null || resolved.get(ref) !== indexed.get(ref));
+  const agreed = (ref: string) => !!resolved.get(ref) && resolved.get(ref) === indexed.get(ref);
+  // The ref each link names: its whole text when a page answers to it, else the text before its label.
+  const refOf = (inner: string) => {
+    const targets = knowledgeLinkTargets(inner);
+    return targets.find(agreed) ?? targets.at(-1)!;
+  };
+  const refs = [...new Set(links.map(match => refOf(match[1]!)))].slice(0, MAX_KNOWLEDGE_PAGE_BODY_LINKS);
+  let missing = refs.filter(ref => !agreed(ref));
   if (!missing.length) return { body: input.body, rewritten: [], unresolved: [] };
 
   let keys = missing.filter(ref => !/[/#%]/.test(ref));
@@ -814,9 +900,12 @@ export async function resolveKnowledgeBodyKeyRefs(
   let body = '';
   let at = 0;
   for (const match of links) {
-    const to = target.get(match[1]!.trim());
+    const ref = refOf(match[1]!);
+    const to = target.get(ref);
     if (!to) continue;
-    body += `${input.body.slice(at, match.index)}[[${to}]]`;
+    // A link whose whole text is the ref keeps no label; its "|"s are part of the ref.
+    const label = knowledgeLinkTargets(match[1]!)[0] === ref ? '' : linkLabel(match[1]!);
+    body += `${input.body.slice(at, match.index)}[[${to.replace(/\|/g, '\\|')}${label}]]`;
     at = match.index! + match[0].length;
   }
   return { body: body + input.body.slice(at), rewritten, unresolved };
@@ -910,9 +999,10 @@ export async function repairKnowledgeLinks(
   const found = affected.length
     ? await linkSources(storage, { refs, affected, names, namesakes }, Math.max(0, limit))
     : { ids: [], read: new Map<string, KnowledgePage>() };
+  if (affected.length) for (const id of await splitRefSources(storage, affected, refs)) found.ids.push(id);
   // Synced pages are written from the row the flush left, as the sync would; the linking pages
   // up to the limit are re-read (unless finding them read them). A source that is gone keeps no links.
-  const unread = found.ids.filter(id => !synced.has(id)).sort();
+  const unread = [...new Set(found.ids)].filter(id => !synced.has(id)).sort();
   const now = unread.slice(0, Math.max(0, limit));
   const deferred = unread.slice(now.length);
   const toRead = now.filter(id => !found.read.has(id));
@@ -935,11 +1025,11 @@ export async function repairKnowledgeLinks(
 
   // Chunks of up to MAX_KNOWLEDGE_LINK_REFRESH_SOURCES pages and MAX_KNOWLEDGE_PAGE_BODY_LINKS
   // lookups (a page never has more), each resolved and written in a few statements.
-  type Entries = Array<[string, number]>;
+  type Entries = Array<[string[], number]>;
   const chunks: Array<Array<[string, Entries]>> = [[]];
   let looked = 0;
   for (const [id, page] of rewrite) {
-    const entries = page && !page.deletedAt ? linkableBodyRefs(page.body) : [];
+    const entries = page && !page.deletedAt ? linkableBodyLinks(page.body) : [];
     let chunk = chunks.at(-1)!;
     if (
       chunk.length &&
@@ -956,16 +1046,21 @@ export async function repairKnowledgeLinks(
     const lookups: Array<{ ref: string; home: string }> = [];
     for (const [id, entries] of chunk) {
       const page = rewrite.get(id);
-      if (page) for (const [ref] of entries) lookups.push({ ref, home: page.scopeId });
+      if (page) for (const [refs] of entries) for (const ref of refs) lookups.push({ ref, home: page.scopeId });
     }
     const resolved = await resolveKnowledgeBodyLinks(storage, lookups);
     await storage.applyPageWrites!({
       writes: chunk.map(([pageId, entries]) => {
         const home = rewrite.get(pageId)?.scopeId;
+        const chosen = new Map<string, number>();
+        for (const [refs, count] of entries) {
+          const ref = refs.find(candidate => resolved.pages.get(`${home}\u0000${candidate}`)) ?? refs.at(-1)!;
+          chosen.set(ref, (chosen.get(ref) ?? 0) + count);
+        }
         return {
           op: 'replace-links' as const,
           pageId,
-          links: groupBodyLinks(entries, ref =>
+          links: groupBodyLinks([...chosen], ref =>
             home === undefined
               ? undefined
               : {

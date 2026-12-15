@@ -64,18 +64,17 @@ function serveSuspendingAgent(suspendOn: (suspend: Suspend) => Promise<void> | u
     description: 'Runs a program',
     inputSchema: z.object({ code: z.string() }),
     execute: async (_input, context) => {
-      const write = (event: CodeModeProgressEvent) => context.writer?.write(event);
+      const write = (data: CodeModeProgressEvent['data']) =>
+        context.writer?.write({ type: 'data-code-mode-call', data, transient: true });
       await write({
-        type: 'code-mode-call',
         key: 'k1',
         tool: 'linear.get_issue',
         status: 'running',
         input: { id: 'COR-1683' },
         startedAt: Date.now(),
       });
-      await write({ type: 'code-mode-call', key: 'k1', tool: 'linear.get_issue', status: 'success', durationMs: 12 });
+      await write({ key: 'k1', tool: 'linear.get_issue', status: 'success', durationMs: 12 });
       await write({
-        type: 'code-mode-call',
         key: 'k2',
         tool: 'linear.save_issue',
         status: 'running',
@@ -175,7 +174,6 @@ describe('a Code Mode call suspended by a nested call', () => {
     call: { key: 'k2', tool: 'linear.save_issue' },
     suspendPayload: { question: 'Which team?' },
     toolCalls: [{ key: 'k1', tool: 'linear.get_issue', status: 'success', input: { id: 'COR-1683' }, durationMs: 12 }],
-    toolCallsOmitted: 1,
   };
 
   it('shows the calls before it and the suspended one, live and after a reload', { timeout: 30_000 }, async () => {
@@ -192,7 +190,6 @@ describe('a Code Mode call suspended by a nested call', () => {
         ]),
       TURN,
     );
-    expect(screen.getByTestId('code-mode-calls-omitted').textContent).toBe('1 more call not recorded');
 
     const stored = await storedThread(memory);
     live.unmount();
@@ -203,7 +200,6 @@ describe('a Code Mode call suspended by a nested call', () => {
       ['linear.get_issue', 'success'],
       ['linear.save_issue', 'suspended'],
     ]);
-    expect(screen.getByTestId('code-mode-calls-omitted').textContent).toBe('1 more call not recorded');
   });
 
   // Written against the payload shape: `@mastra/psychoscript` is adding `resumeSchema` to it.
@@ -277,9 +273,19 @@ describe('a Code Mode call suspended by a nested call', () => {
 });
 
 describe('a Code Mode call waiting for approval of a nested call', () => {
-  it('shows the waiting call and asks for approval, live and after a reload', { timeout: 30_000 }, async () => {
+  it('shows the calls before it and the waiting one, live and after a reload', { timeout: 30_000 }, async () => {
     const memory = serveSuspendingAgent(suspend =>
-      suspend({}, { requireToolApproval: { toolName: 'linear.save_issue', args: { title: 'x' } } }),
+      suspend(
+        {
+          type: 'code-mode-suspended',
+          checkpoint: 'ckpt-1',
+          call: { key: 'k2', tool: 'linear.save_issue' },
+          toolCalls: [
+            { key: 'k1', tool: 'linear.get_issue', status: 'success', input: { id: 'COR-1683' }, durationMs: 12 },
+          ],
+        },
+        { requireToolApproval: { toolName: 'linear.save_issue', args: { title: 'x' } } },
+      ),
     );
     const live = renderChat();
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
@@ -299,11 +305,13 @@ describe('a Code Mode call waiting for approval of a nested call', () => {
     live.unmount();
     renderChat(stored);
 
-    // The progress events are gone: only the approval record names the waiting call.
+    // The progress events are gone: the stored approval record holds the calls made so far.
     await openCard();
-    expect(rowStates()).toEqual([['linear.save_issue', 'suspended']]);
-    const row = screen.getByTestId('code-mode-call');
-    expect(row.textContent).toContain('[title=x]');
+    expect(rowStates()).toEqual([
+      ['linear.get_issue', 'success'],
+      ['linear.save_issue', 'suspended'],
+    ]);
+    expect(screen.getAllByTestId('code-mode-call').at(-1)?.textContent).toContain('[title=x]');
     expect(screen.getByRole('button', { name: /approve/i })).toBeTruthy();
   });
 });

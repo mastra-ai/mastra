@@ -10,6 +10,7 @@ import { loadCustomCommands } from '@mastra/code-sdk/utils/slash-command-loader'
 import type { AgentControllerEventListener } from '@mastra/core/agent-controller';
 import { reconcileChatBoundarySpacers } from './chat-boundary-reconciliation.js';
 import { isUserInvocable } from './commands/skill-filters.js';
+import { handleYoloCommand } from './commands/yolo.js';
 import { HeaderComponent } from './components/banner.js';
 import { IdleCounterComponent } from './components/idle-counter.js';
 import { keyHint } from './components/surface.js';
@@ -185,9 +186,11 @@ export function setupKeyboardShortcuts(
 
   // Ctrl+Y - toggle YOLO mode
   state.editor.onAction('toggleYolo', () => {
-    const current = (state.session.state.get() as any)?.yolo === true;
-    void state.session.state.set({ yolo: !current } as any);
-    showInfo(state, current ? 'YOLO mode off' : 'YOLO mode on');
+    void handleYoloCommand({
+      state,
+      showInfo: message => showInfo(state, message),
+      showError: message => showError(state, message),
+    });
   });
 
   // Enter - submit immediately. The submit handler decides whether active input

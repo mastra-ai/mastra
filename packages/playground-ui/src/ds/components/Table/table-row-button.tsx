@@ -12,7 +12,8 @@ export function TableRowButton({ className, ...props }: TableRowButtonProps) {
       type="button"
       data-slot="table-row-button"
       data-row-target=""
-      className={cn('cursor-pointer text-left', ...tableRowTargetStyles(variant), className)}
+      // A `truncate` label puts the button's baseline at its bottom edge, which lifts it above the cell's middle.
+      className={cn('cursor-pointer text-left align-top', ...tableRowTargetStyles(variant), className)}
       {...props}
     />
   );

@@ -1,5 +1,5 @@
 import type { KnowledgePropertySchema, KnowledgeStorage } from '../storage/domains/knowledge';
-import { checkKnowledgeSchema, KNOWLEDGE_SCHEMA_NAME } from '../storage/domains/knowledge';
+import { checkKnowledgeSchema, KNOWLEDGE_SCHEMA_REF } from '../storage/domains/knowledge';
 
 /** How long the store's property schemas are reused before {@link KnowledgeSchemaRuntime.schema} reads them again. */
 export const KNOWLEDGE_STORE_SCHEMAS_TTL_MS = 30_000;
@@ -92,8 +92,9 @@ export class KnowledgeSchemaRuntime {
     for (const [name, schema] of Object.entries(stored ?? {})) {
       if (Object.hasOwn(this.#config, name)) continue;
       let reason: string | undefined;
-      if (!KNOWLEDGE_SCHEMA_NAME.test(name)) {
-        reason = 'the name must be lowercase letters, digits, "_" or "-", starting with a letter or digit, at most 64.';
+      if (!KNOWLEDGE_SCHEMA_REF.test(name)) {
+        reason =
+          'the name must be lowercase letters, digits, "_" or "-", starting with a letter or digit, at most 64, optionally after "<importer id>/".';
       } else {
         try {
           out[name] = checkKnowledgeSchema(schema, `propertySchemas.${name}`);

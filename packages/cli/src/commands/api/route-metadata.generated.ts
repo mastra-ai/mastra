@@ -15,6 +15,18 @@ export const API_ROUTE_METADATA = {
       "kind": "record"
     }
   },
+  "GET /agents/list/light": {
+    "method": "GET",
+    "path": "/agents/list/light",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "record"
+    }
+  },
   "GET /agents/providers": {
     "method": "GET",
     "path": "/agents/providers",
@@ -2248,6 +2260,21 @@ export const API_ROUTE_METADATA = {
       "kind": "object-property",
       "listProperty": "scores",
       "paginationProperty": "pagination"
+    }
+  },
+  "GET /observability/traces/:traceId/scores/:scoreId": {
+    "method": "GET",
+    "path": "/observability/traces/:traceId/scores/:scoreId",
+    "pathParams": [
+      "traceId",
+      "scoreId"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
     }
   },
   "POST /observability/traces/query": {
@@ -7652,6 +7679,24 @@ export const API_ROUTE_METADATA = {
     ],
     "hasQuery": true,
     "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "DELETE /agent-controller/:controllerId/sessions/:sessionId/permissions/grants/categories/:category": {
+    "method": "DELETE",
+    "path": "/agent-controller/:controllerId/sessions/:sessionId/permissions/grants/categories/:category",
+    "pathParams": [
+      "controllerId",
+      "sessionId",
+      "category"
+    ],
+    "queryParams": [
+      "sessionScope"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
     "responseShape": {
       "kind": "single"
     }

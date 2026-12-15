@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { MastraDBMessage } from '../';
 import { persistProcessorDataChunk } from '../../../stream/base/output';
 import { CacheKeyGenerator } from '../cache/CacheKeyGenerator';
+import type { MastraDBMessage } from '../index';
 import { MessageList } from '../index';
 import { MessageMerger } from './MessageMerger';
 

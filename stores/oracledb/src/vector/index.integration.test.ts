@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { createVectorTestSuite } from '../../../_test-utils/src';
 import { OracleStore } from '../storage';
 import { tableNameForIndex } from './identifiers';
-import { OracleVector } from '.';
+import { OracleVector } from './index';
 
 // Oracle integration coverage stays opt-in because it requires a reachable database and credentials.
 const runIntegration = process.env.RUN_ORACLE_VECTOR_INTEGRATION === 'true';

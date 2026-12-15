@@ -1,12 +1,12 @@
 import {
   CREATE_CHANGE_REQUEST_TOOL,
+  HAND_OFF_CHANGE_REQUEST_TOOL,
   isPullRequestCard,
   legacyGithubWorkItemBranch,
   mergeRequestNumberFromBranch,
   workItemBranch,
   workItemBranchSource,
 } from '@internal/factory-contract';
-import type { FactoryPhaseTool } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
@@ -16,7 +16,7 @@ import { z } from 'zod';
 import { getFactoryAuthOrgId, getFactoryAuthUserFromContext, getFactoryAuthUserId } from '../auth.js';
 import { boardForWorkItem } from '../boards/semantics.js';
 import type { IntegrationConnection } from '../capabilities/connection.js';
-import type { CommitCheck, CommitCheckStatus, VersionControl } from '../capabilities/version-control.js';
+import type { CommitCheck, CommitCheckStatus, PullRequest, VersionControl } from '../capabilities/version-control.js';
 import type { IntegrationTools } from '../integrations/base.js';
 import {
   ensureLocalBranch,
@@ -309,7 +309,7 @@ export async function createSourceControlTools({
      * Why the card's phase refuses `tool` for `target`; `undefined` when the call may go ahead
      * (the phase grants it, another repository than the card's, or its change request is already open).
      */
-    phaseToolRefusal(tool: FactoryPhaseTool, target: ChangeTarget): Promise<string | undefined>;
+    phaseToolRefusal(tool: string, target: ChangeTarget): Promise<string | undefined>;
     /** Records `target` as the card's repository when the card names none. */
     recordRepository(sourceControl: SourceControlStorageHandle, target: ChangeTarget): Promise<void>;
     /** Records this run's context as the author of the card's change request, when `target` is the card's repository. */
@@ -455,6 +455,124 @@ export async function createSourceControlTools({
       },
     });
 
+  /**
+   * Open the session branch's change request for `tool`, the tool the session called: the opening rules
+   * (card repository, self-review) apply to both, and each is checked against its own grant.
+   */
+  const openChangeRequest = async (
+    tool: typeof CREATE_CHANGE_REQUEST_TOOL | typeof HAND_OFF_CHANGE_REQUEST_TOOL,
+    target: SessionTarget,
+    input: { title: string; body?: string; draft?: boolean; headSha?: string },
+  ) => {
+    const refusal = await workItem?.phaseToolRefusal(tool, changeTarget(target));
+    if (refusal) throw new Error(refusal);
+    const baseBranch = target.ownRepository
+      ? target.session.baseBranch
+      : (target.projectRepository.branch ?? target.repository.defaultBranch);
+    const created = await target.provider.versionControl.createPullRequest({
+      ...(await reference(target)),
+      assigneeUserId: onBehalfOf(pullRequestAssigneeUserId(requestContext)),
+      ...(cardAssigneeUserIds.length ? { additionalAssigneeUserIds: cardAssigneeUserIds } : {}),
+      title: input.title,
+      ...(input.body !== undefined ? { body: input.body } : {}),
+      baseBranch,
+      headBranch: target.session.branch,
+      ...(input.draft !== undefined ? { draft: input.draft } : {}),
+    });
+    // Another push can land between the review and the open; never leave a request open at a commit nobody reviewed.
+    if (input.headSha && created.headSha.toLowerCase() !== input.headSha.toLowerCase()) {
+      await target.provider.versionControl.closePullRequest({
+        ...(await reference(target)),
+        pullRequestId: created.id,
+      });
+      throw new Error(
+        `The change request was to open at ${input.headSha.toLowerCase()}, but the pushed branch is at ${created.headSha}; it was closed. Push the reviewed commit, or review the new one.`,
+      );
+    }
+    await target.provider.storage.sessionRepositories.upsert({
+      sessionId: target.session.sessionId,
+      projectRepositoryId: target.projectRepository.id,
+      // Opening a change request pushes nothing: an existing row keeps its
+      // `pushedAt`; the branch only seeds a row no push wrote yet.
+      fallbackBranch: target.session.branch,
+      changeRequestId: changeRequestId(created.id),
+      changeRequestUrl: created.url,
+    });
+    updateSessionEnvironmentRepository(target.session.sessionId, target.repository.slug, {
+      changeRequestUrl: created.url,
+    });
+    // The change request exists now: a failed card write must not report it as not opened.
+    try {
+      await workItem?.recordRepository(target.provider.storage, changeTarget(target));
+      await workItem?.recordChangeRequestAuthor(changeTarget(target));
+    } catch (error) {
+      console.warn('[Factory] Opened a change request but could not record it on the card', {
+        url: created.url,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    await emitAgentAudit(audit, requestContext, {
+      action: 'factory.agent.pr_opened',
+      targets: [
+        { type: 'pull_request', id: created.url },
+        { type: 'repository', id: target.repository.slug },
+      ],
+      metadata: { url: created.url, provider: target.provider.id, repository: target.repository.slug },
+    });
+    return created;
+  };
+
+  /**
+   * The open change request from the session branch of this repository, if there is one. A recorded one is
+   * checked first; otherwise every open one is listed, and a lookup that can't rule one out fails rather than
+   * open a second.
+   */
+  const openChangeRequestFor = async (target: SessionTarget) => {
+    const ref = await reference(target);
+    const isOurs = (pr: PullRequest | null): pr is PullRequest =>
+      !!pr &&
+      pr.state === 'open' &&
+      !pr.merged &&
+      pr.headBranch === target.session.branch &&
+      // A request whose source repository the provider doesn't name could be a fork's.
+      pr.headRepositoryExternalId === target.repository.externalId;
+    const rows = await target.provider.storage.sessionRepositories.listBySession({
+      sessionId: target.session.sessionId,
+    });
+    const recorded = rows.find(row => row.projectRepositoryId === target.projectRepository.id)?.changeRequestId;
+    if (recorded) {
+      const pr = await target.provider.versionControl.getPullRequest({ ...ref, pullRequestId: recorded });
+      if (isOurs(pr)) return pr;
+    }
+    const found: PullRequest[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const { pullRequests, nextCursor } = await target.provider.versionControl.listPullRequests({
+        ...ref,
+        state: 'open',
+        includeDrafts: true,
+        ...(cursor !== undefined ? { cursor } : {}),
+      });
+      // Offset pages shift as requests update, so one request can show up on two pages.
+      for (const pr of pullRequests.filter(isOurs)) if (!found.some(seen => seen.id === pr.id)) found.push(pr);
+      if (!nextCursor) {
+        if (found.length > 1) {
+          throw new Error(
+            `${found.length} open change requests come from ${target.session.branch} (${found.map(pr => pr.url).join(', ')}); close the extra ones, then hand off again.`,
+          );
+        }
+        if (!found[0]) return undefined;
+        // A page can show a request as it was before a push; the head check needs it as it is now.
+        const current = await target.provider.versionControl.getPullRequest({ ...ref, pullRequestId: found[0].id });
+        return isOurs(current) ? current : undefined;
+      }
+      cursor = nextCursor;
+    }
+    throw new Error(
+      `${target.repository.slug} has more open change requests than Factory checks, so it can't tell whether one comes from ${target.session.branch}; ask the person which change request to update.`,
+    );
+  };
+
   return {
     ...(offersCheckoutRefresh ? { source_control_refresh_change_request_checkout: createRefreshCheckoutTool() } : {}),
     source_control_push_branch: createTool({
@@ -571,64 +689,67 @@ export async function createSourceControlTools({
             'The full commit the change request must open at, such as the one you reviewed. If the pushed branch is elsewhere, the change request is closed and the call fails.',
           ),
       }),
-      execute: async (input, execution) => {
+      execute: async input => openChangeRequest(CREATE_CHANGE_REQUEST_TOOL, await targetFor(input), input),
+    }),
+    source_control_hand_off_change_request: createTool({
+      id: HAND_OFF_CHANGE_REQUEST_TOOL,
+      description: `Hand the pushed work to review. Opens the change request from the session branch when none is open, as source_control_create_change_request does; when one is already open, such as after review asked for changes, comments on it with your summary of what you changed and the head it is at. Push the branch with source_control_push_branch first. ${repositoryArgument}`,
+      inputSchema: repositorySchema.extend({
+        title: z.string().trim().min(1).describe('The change request title, used when it opens one.'),
+        body: z.string().optional().describe('The change request description, used when it opens one.'),
+        summary: z
+          .string()
+          .trim()
+          .min(1)
+          .describe(
+            'What you changed and why, and the checks you ran: commented on an already-open change request, so a reviewer knows what to look at again.',
+          ),
+        draft: z.boolean().optional(),
+        headSha: z
+          .string()
+          .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
+          .describe('The full commit you pushed. The call fails when the change request is at another commit.'),
+      }),
+      execute: async input => {
         const target = await targetFor(input);
-        const refusal = await workItem?.phaseToolRefusal(CREATE_CHANGE_REQUEST_TOOL, changeTarget(target));
-        if (refusal) throw new Error(refusal);
-        const baseBranch = target.ownRepository
-          ? target.session.baseBranch
-          : (target.projectRepository.branch ?? target.repository.defaultBranch);
-        const created = await target.provider.versionControl.createPullRequest({
-          ...(await reference(target)),
-          assigneeUserId: onBehalfOf(pullRequestAssigneeUserId(requestContext)),
-          ...(cardAssigneeUserIds.length ? { additionalAssigneeUserIds: cardAssigneeUserIds } : {}),
-          title: input.title,
-          ...(input.body !== undefined ? { body: input.body } : {}),
-          baseBranch,
-          headBranch: target.session.branch,
-          ...(input.draft !== undefined ? { draft: input.draft } : {}),
-        });
-        // Another push can land between the review and the open; never leave a request open at a commit nobody reviewed.
-        if (input.headSha && created.headSha.toLowerCase() !== input.headSha.toLowerCase()) {
-          await target.provider.versionControl.closePullRequest({
-            ...(await reference(target)),
-            pullRequestId: created.id,
-          });
+        const open = await openChangeRequestFor(target);
+        if (!open) {
+          const created = await openChangeRequest(HAND_OFF_CHANGE_REQUEST_TOOL, target, input);
+          return {
+            handedOff: 'opened' as const,
+            url: created.url,
+            changeRequestId: created.id,
+            headSha: created.headSha,
+          };
+        }
+        if (open.headSha.toLowerCase() !== input.headSha.toLowerCase()) {
           throw new Error(
-            `The change request was to open at ${input.headSha.toLowerCase()}, but the pushed branch is at ${created.headSha}; it was closed. Push the reviewed commit, or review the new one.`,
+            `The change request is at ${open.headSha}, not ${input.headSha.toLowerCase()}. Push your work, then hand it off again.`,
           );
         }
+        // Record it, so a session that opened it before a failed write, or another session's, links it again.
         await target.provider.storage.sessionRepositories.upsert({
           sessionId: target.session.sessionId,
           projectRepositoryId: target.projectRepository.id,
-          // Opening a change request pushes nothing: an existing row keeps its
-          // `pushedAt`; the branch only seeds a row no push wrote yet.
           fallbackBranch: target.session.branch,
-          changeRequestId: changeRequestId(created.id),
-          changeRequestUrl: created.url,
+          changeRequestId: changeRequestId(open.id),
+          changeRequestUrl: open.url,
         });
         updateSessionEnvironmentRepository(target.session.sessionId, target.repository.slug, {
-          changeRequestUrl: created.url,
+          changeRequestUrl: open.url,
         });
-        // The change request exists now: a failed card write must not report it as not opened.
-        try {
-          await workItem?.recordRepository(target.provider.storage, changeTarget(target));
-          await workItem?.recordChangeRequestAuthor(changeTarget(target));
-        } catch (error) {
-          console.warn('[Factory] Opened a change request but could not record it on the card', {
-            url: created.url,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-        await emitAgentAudit(audit, requestContext, {
-          action: 'factory.agent.pr_opened',
-          targets: [
-            { type: 'pull_request', id: created.url },
-            { type: 'repository', id: target.repository.slug },
-          ],
-          metadata: { url: created.url, provider: target.provider.id, repository: target.repository.slug },
+        const comment = await target.provider.versionControl.createComment({
+          ...(await reference(target)),
+          pullRequestId: open.id,
+          body: `Updated at ${open.headSha}.\n\n${input.summary}`,
         });
-        return created;
+        return {
+          handedOff: 'commented' as const,
+          url: open.url,
+          changeRequestId: open.id,
+          headSha: open.headSha,
+          commentUrl: comment.url,
+        };
       },
     }),
     source_control_update_change_request: createTool({

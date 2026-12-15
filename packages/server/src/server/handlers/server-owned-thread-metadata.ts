@@ -1,13 +1,13 @@
 /**
  * Tool-approval state is saved on thread metadata by the agent controller: per-tool
- * rules (`permissionRules`) and each session's saved Auto-approve and smart editing choices
+ * rules (`permissionRules`), "Always allow" grants (`toolGrants`), and each session's saved Auto-approve and smart editing choices
  * (`sessionPreferences_<hash>`, found through `sessionPreferencesOwner_<hash>`). Clients writing
  * thread metadata must not be able to set them, or a metadata write could turn an approval gate off.
  * Every route that writes client-supplied thread metadata must pass it through
  * `withServerOwnedThreadMetadata`.
  */
 export function isServerOwnedThreadMetadataKey(key: string): boolean {
-  return key === 'permissionRules' || key.startsWith('sessionPreferences');
+  return key === 'permissionRules' || key === 'toolGrants' || key.startsWith('sessionPreferences');
 }
 
 /**

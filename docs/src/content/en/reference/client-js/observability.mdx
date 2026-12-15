@@ -412,6 +412,19 @@ const scores = await mastraClient.listScoresBySpan({
 })
 ```
 
+## Getting one of a trace's scores
+
+Retrieve one score of a trace by its ID, whichever of the trace's spans it was saved on. Check `capabilities.traceScoreById` from `getObservabilityCapabilities()` first. A missing value means the server is older than this method:
+
+```typescript
+const { score } = await mastraClient.getTraceScore({
+  traceId: 'trace-123',
+  scoreId: 'score-456',
+})
+```
+
+The response is `{ score: record | null }`. A score the trace doesn't have returns `{ score: null }`.
+
 ## Get a score by ID
 
 Use `getScore()` to retrieve one observability score:

@@ -1,5 +1,6 @@
-import { CREATE_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
-
+import { CREATE_CHANGE_REQUEST_TOOL, HAND_OFF_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
+import { ICON_HUES } from '@internal/icons';
+import type { IconAppearance, StoredIcon } from '@internal/icons';
 import type {
   BoardMigrationContext,
   StoredBoardInput,
@@ -9,7 +10,7 @@ import type {
   StoredPhaseOutcome,
   StoredPhaseRecord,
 } from '../storage/domains/boards/base.js';
-import { MAX_OUTCOMES, REVIEW_CONTEXT } from './define-board.js';
+import { MAX_OUTCOMES, RETIRED_PHASE_TOOLS, REVIEW_CONTEXT } from './define-board.js';
 import type { OutcomeCounts } from './phase-outcomes.js';
 import { boardDefinitionOf, storedNextPhases } from './stored-board.js';
 import { workSeedWithTriage } from './work-seeds.js';
@@ -136,6 +137,7 @@ export function workSeedWithSelfReview(): StoredBoardInput {
         key: 'review',
         name: 'Review',
         kind: 'working',
+        icon: { name: 'merge-request', hue: ICON_HUES.green } satisfies IconAppearance,
         runner: { skill: 'factory-self-review', context: 'review' },
         autoStart: true,
         autoStartWhen: { operator: 'AND', conditions: [{ field: 'item.pullRequest', operator: 'not_exists' }] },
@@ -220,7 +222,12 @@ function migrateRunner(
 export function migrateWorkPhaseRunners(
   board: StoredBoardRecord,
   seed = workSeedWithSelfReview(),
-): { board: { name: string; description: string | null; phases: StoredPhaseInput[] }; filled: string[] } | undefined {
+):
+  | {
+      board: { name: string; description: string | null; icon: StoredIcon | null; phases: StoredPhaseInput[] };
+      filled: string[];
+    }
+  | undefined {
   const phaseKeys = new Set(board.phases.map(phase => phase.key));
   const filled: string[] = [];
   const phases = board.phases.map(record => {
@@ -275,7 +282,7 @@ export function migrateWorkPhaseRunners(
     return next;
   });
   if (filled.length === 0) return undefined;
-  return { board: { name: board.name, description: board.description, phases }, filled };
+  return { board: { name: board.name, description: board.description, icon: board.icon, phases }, filled };
 }
 
 export const WORK_PHASE_RUNNERS_MIGRATION: StoredBoardMigration = {
@@ -283,9 +290,6 @@ export const WORK_PHASE_RUNNERS_MIGRATION: StoredBoardMigration = {
   boardKey: workBoard.id,
   migrate: board => migrateWorkPhaseRunners(board),
 };
-
-/** The review tools phases granted before reviews ended with outcomes. */
-const RETIRED_PHASE_TOOLS: ReadonlySet<string> = new Set(['factory_record_review_verdict', 'factory_review_source']);
 
 /**
  * A stored board's review phases. On a board stored before `review-outcomes-v1`, as the retired
@@ -365,7 +369,10 @@ export function migrateSelfReviewSwitch(
     });
   // Without self-review no phase grants opening change requests, so every phase may, as before.
   const phases = remaining;
-  return { board: { name: board.name, description: board.description, phases }, filled: [`${phase} removed`] };
+  return {
+    board: { name: board.name, description: board.description, icon: board.icon, phases },
+    filled: [`${phase} removed`],
+  };
 }
 
 /**
@@ -386,7 +393,7 @@ export function migrateAutoRunSwitch(
     return { ...phase, autoStart: true, autoStartWhen: null };
   });
   if (filled.length === 0) return undefined;
-  return { board: { name: board.name, description: board.description, phases }, filled };
+  return { board: { name: board.name, description: board.description, icon: board.icon, phases }, filled };
 }
 
 export const SELF_REVIEW_MIGRATION: StoredBoardMigration = {
@@ -408,9 +415,12 @@ export const AUTO_RUN_MIGRATION: StoredBoardMigration = {
  * still one of their moves. Anything a person wrote stays; a phase without outcomes reports one
  * per next phase.
  */
-export function migrateWorkPhaseOutcomes(
-  board: StoredBoardRecord,
-): { board: { name: string; description: string | null; phases: StoredPhaseInput[] }; filled: string[] } | undefined {
+export function migrateWorkPhaseOutcomes(board: StoredBoardRecord):
+  | {
+      board: { name: string; description: string | null; icon: StoredIcon | null; phases: StoredPhaseInput[] };
+      filled: string[];
+    }
+  | undefined {
   const seed = boardDefinitionOf(workBoard);
   const filled: string[] = [];
   const phases = board.phases.map(record => {
@@ -441,7 +451,7 @@ export function migrateWorkPhaseOutcomes(
     return next;
   });
   if (filled.length === 0) return undefined;
-  return { board: { name: board.name, description: board.description, phases }, filled };
+  return { board: { name: board.name, description: board.description, icon: board.icon, phases }, filled };
 }
 
 export const WORK_PHASE_OUTCOMES_MIGRATION: StoredBoardMigration = {
@@ -611,7 +621,7 @@ export function migrateReviewOutcomes(
   const phases = withReviewOutcomes(board.phases.map(toInput));
   if (!phases) return undefined;
   return {
-    board: { name: board.name, description: board.description, phases },
+    board: { name: board.name, description: board.description, icon: board.icon, phases },
     filled: ['review outcomes', 'self-review exit tool', 'exit tool approvals', 'retired phase tools'],
   };
 }
@@ -622,6 +632,90 @@ export const REVIEW_OUTCOMES_MIGRATION: StoredBoardMigration = {
   migrate: board => migrateReviewOutcomes(board),
 };
 
+/**
+ * Gives a project's stored Work board the review tools its Review phase grants, so only the
+ * reviewer approves a change request or asks for reviewers. A Review phase with tools of its own
+ * keeps them: a person chose those.
+ */
+export function migrateWorkReviewTools(
+  board: StoredBoardRecord,
+): { board: Omit<StoredBoardInput, 'key'>; filled: string[] } | undefined {
+  const granted = boardDefinitionOf(workBoard).phases.find(phase => phase.key === 'pr-review')?.tools;
+  if (!granted?.length) return undefined;
+  const filled: string[] = [];
+  const phases = board.phases.map(record => {
+    const phase = toInput(record);
+    if (phase.key !== 'pr-review' || phase.kind !== 'working' || phase.tools?.length) return phase;
+    filled.push('pr-review.tools');
+    return { ...phase, tools: [...granted] };
+  });
+  if (filled.length === 0) return undefined;
+  return { board: { name: board.name, description: board.description, icon: board.icon, phases }, filled };
+}
+
+export const WORK_REVIEW_TOOLS_MIGRATION: StoredBoardMigration = {
+  key: 'work-review-tools-v1',
+  boardKey: workBoard.id,
+  migrate: board => migrateWorkReviewTools(board),
+};
+
+/**
+ * Grants an older Work's Building the hand-off tool beside the create tool, so a build answering
+ * review feedback comments on the open change request instead of leaving no note.
+ */
+export function migrateWorkBuildHandOff(
+  board: StoredBoardRecord,
+): { board: Omit<StoredBoardInput, 'key'>; filled: string[] } | undefined {
+  // Building grants the hand-off beside the create tool; a Building that grants neither leaves
+  // both open to every phase already.
+  const filled: string[] = [];
+  const phases = board.phases.map(record => {
+    const phase = toInput(record);
+    const tools = phase.tools ?? [];
+    if (phase.key !== 'execute' || phase.kind !== 'working') return phase;
+    if (!tools.includes(CREATE_CHANGE_REQUEST_TOOL) || tools.includes(HAND_OFF_CHANGE_REQUEST_TOOL)) return phase;
+    filled.push('execute.tools');
+    return { ...phase, tools: [...tools, HAND_OFF_CHANGE_REQUEST_TOOL] };
+  });
+  if (filled.length === 0) return undefined;
+  return { board: { name: board.name, description: board.description, icon: board.icon, phases }, filled };
+}
+
+export const WORK_BUILD_HAND_OFF_MIGRATION: StoredBoardMigration = {
+  key: 'work-build-hand-off-v1',
+  boardKey: workBoard.id,
+  migrate: board => migrateWorkBuildHandOff(board),
+};
+
+/** The icon of each phase Factory's Work board has had, by key, Triage and self-review included. */
+const WORK_SEED_ICONS: ReadonlyMap<string, StoredIcon> = new Map(
+  workSeedWithSelfReview().phases.flatMap(({ key, icon }) => (icon ? [[key, icon] as const] : [])),
+);
+
+/**
+ * Gives a project's stored Work board the icons its phases were drawn with before icons were data.
+ * Only a phase with no icon whose key Work's seed has gets one: a person's pick stays, and a phase
+ * the project added draws the default for its kind.
+ */
+export function migrateWorkPhaseIcons(board: StoredBoardRecord): ReturnType<StoredBoardMigration['migrate']> {
+  const filled: string[] = [];
+  const phases = board.phases.map((record): StoredPhaseInput => {
+    const phase = toInput(record);
+    const icon = WORK_SEED_ICONS.get(phase.key);
+    if (phase.icon || !icon) return phase;
+    filled.push(`${phase.key}.icon`);
+    return { ...phase, icon: { ...icon } };
+  });
+  if (filled.length === 0) return undefined;
+  return { board: { name: board.name, description: board.description, icon: board.icon, phases }, filled };
+}
+
+export const WORK_PHASE_ICONS_MIGRATION: StoredBoardMigration = {
+  key: 'work-phase-icons-v1',
+  boardKey: workBoard.id,
+  migrate: board => migrateWorkPhaseIcons(board),
+};
+
 /** The board migrations each project gets once, in order. */
 export const BOARD_MIGRATIONS: readonly StoredBoardMigration[] = [
   WORK_PHASE_RUNNERS_MIGRATION,
@@ -629,4 +723,7 @@ export const BOARD_MIGRATIONS: readonly StoredBoardMigration[] = [
   AUTO_RUN_MIGRATION,
   WORK_PHASE_OUTCOMES_MIGRATION,
   REVIEW_OUTCOMES_MIGRATION,
+  WORK_REVIEW_TOOLS_MIGRATION,
+  WORK_BUILD_HAND_OFF_MIGRATION,
+  WORK_PHASE_ICONS_MIGRATION,
 ];

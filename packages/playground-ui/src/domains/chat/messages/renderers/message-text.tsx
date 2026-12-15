@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import type { Components, ExtraProps } from 'react-markdown';
 import { KnowledgePageLink } from '../../knowledge/knowledge-links';
 import { useHasKnowledgeLinks, useKnowledgeLinksContext } from '../../knowledge/knowledge-links-context';
@@ -10,6 +10,7 @@ import { errorMessage, messageTextKind } from './message-text-kind';
 import {
   KNOWLEDGE_BARE_PROPERTY,
   KNOWLEDGE_REF_PROPERTY,
+  KNOWLEDGE_WHOLE_REF_PROPERTY,
   remarkKnowledgeChatLinks,
 } from '@/domains/knowledge/lib/remarkKnowledgeLinks';
 import { Badge } from '@/ds/components/Badge';
@@ -39,14 +40,54 @@ function ResolvedBareRef({ pageRef, usePagePreview }: { pageRef: string; usePage
   );
 }
 
+/**
+ * A `[[a|b]]` link: it opens the page named by the whole text `a|b` when the host finds one (a page saved
+ * with `|` in its key or name), else page `a` under the label `b`. Without a lookup it opens `a`.
+ */
+function LabeledKnowledgeRef({ pageRef, whole, label }: { pageRef: string; whole: string; label: ReactNode }) {
+  const { usePagePreview } = useKnowledgeLinksContext();
+  return usePagePreview ? (
+    <WholeFirstRef pageRef={pageRef} whole={whole} label={label} usePagePreview={usePagePreview} />
+  ) : (
+    <KnowledgePageLink pageRef={pageRef} className={REF_LINK_CLASS}>
+      {label}
+    </KnowledgePageLink>
+  );
+}
+
+function WholeFirstRef({
+  pageRef,
+  whole,
+  label,
+  usePagePreview,
+}: {
+  pageRef: string;
+  whole: string;
+  label: ReactNode;
+  usePagePreview: UseKnowledgePagePreview;
+}) {
+  const wholePage = usePagePreview({ pageRef: whole });
+  return wholePage ? (
+    <KnowledgePageLink pageRef={whole} className={REF_LINK_CLASS}>
+      {whole}
+    </KnowledgePageLink>
+  ) : (
+    <KnowledgePageLink pageRef={pageRef} className={REF_LINK_CLASS}>
+      {label}
+    </KnowledgePageLink>
+  );
+}
+
 function ChatKnowledgeRef({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   const raw = node?.properties[KNOWLEDGE_REF_PROPERTY];
   if (typeof raw !== 'string') return <span {...props} />;
   const ref = raw.trim();
   if (node?.properties[KNOWLEDGE_BARE_PROPERTY] === 'bare') return <BareKnowledgeRef pageRef={ref} />;
+  const whole = node?.properties[KNOWLEDGE_WHOLE_REF_PROPERTY];
+  if (typeof whole === 'string') return <LabeledKnowledgeRef pageRef={ref} whole={whole} label={props.children} />;
   return (
     <KnowledgePageLink pageRef={ref} className={REF_LINK_CLASS}>
-      {ref}
+      {props.children}
     </KnowledgePageLink>
   );
 }

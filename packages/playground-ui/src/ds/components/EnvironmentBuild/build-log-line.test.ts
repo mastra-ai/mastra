@@ -17,6 +17,13 @@ describe('parseBuildLogLine', () => {
     });
   });
 
+  it('reads a repository step that also writes its setup marker', () => {
+    const line = parseBuildLogLine(
+      `[info] [builder 9/15] RUN MASTRA_REPO_MARKER_PATH=".mastra-sandbox/repos/site" MASTRA_REPO_MARKER='sha256:ab' sh .mastra-sandbox/mastra-repo setup site 'pnpm i' [${DIGEST}]`,
+    );
+    expect(line.repoStep).toEqual({ action: 'setup', repo: 'site', args: ['pnpm i'] });
+  });
+
   it('marks a cached step and names the base image', () => {
     expect(parseBuildLogLine(`[info] CACHED [builder 3/15] WORKDIR /workspace [${DIGEST}]`)).toEqual({
       kind: 'step',
@@ -124,6 +131,14 @@ describe('parseBuildLogLine', () => {
       ).repoStep,
     ).toEqual({ action: 'workspace-done', args: [] });
     expect(parseBuildLogLine('[builder 2/15] RUN pnpm install').repoStep).toBeUndefined();
+  });
+
+  it('reads the last workspace setup command, which also writes the workspace marker, as that command', () => {
+    expect(
+      parseBuildLogLine(
+        `[builder 12/12] RUN mkdir -p "$(dirname ".mastra-sandbox/workspace-setup")" && printf '%s' 'sha256:46a4' > ".mastra-sandbox/workspace-setup" && pnpm -r build`,
+      ).repoStep,
+    ).toEqual({ action: 'workspace-setup', args: ['pnpm -r build'] });
   });
 
   it('pairs each helper step with the result it printed, and only that one', () => {

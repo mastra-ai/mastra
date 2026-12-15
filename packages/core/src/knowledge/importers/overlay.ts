@@ -421,6 +421,7 @@ export class ImportOverlay {
   #storage(now: () => Date): KnowledgeStorage {
     const rows = () => this.#state.rows;
     const impl: Partial<KnowledgeStorage> = {
+      lockStructure: async () => {},
       transaction: async <T>(fn: (tx: KnowledgeStorage) => Promise<T>): Promise<T> => {
         const saved = copyState(this.#state);
         try {
@@ -516,6 +517,7 @@ export class ImportOverlay {
           updatedBy: structuredClone(input.provenance),
           createdAt: at,
           updatedAt: at,
+          ...(input.occurredAt ? { occurredAt: new Date(input.occurredAt) } : {}),
         };
         const state = rows();
         this.#setPage(id, page);
@@ -537,6 +539,7 @@ export class ImportOverlay {
           ...(input.body !== undefined ? { body: input.body } : {}),
           position,
           depth,
+          ...(input.occurredAt ? { occurredAt: input.occurredAt } : {}),
           provenance: input.provenance,
         });
         return structuredClone(page);
@@ -558,6 +561,8 @@ export class ImportOverlay {
           else delete next.description;
         }
         if (input.body !== undefined) next.body = input.body;
+        if (input.occurredAt) next.occurredAt = new Date(input.occurredAt);
+        else if (input.occurredAt === null) delete next.occurredAt;
         this.#setPage(page.id, next);
         this.#state.writes.push({
           op: 'update',
@@ -567,6 +572,7 @@ export class ImportOverlay {
           ...(input.name !== undefined ? { name: input.name } : {}),
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.body !== undefined ? { body: input.body } : {}),
+          ...(input.occurredAt !== undefined ? { occurredAt: input.occurredAt } : {}),
           provenance: input.provenance,
         });
         return structuredClone(next);

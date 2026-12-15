@@ -66,7 +66,7 @@ Use `agentModel` to run the same agent against a different model. The registered
 const summary = await dataset.startExperiment({
   targetType: 'agent',
   targetId: 'my-agent',
-  agentModel: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+  agentModel: '__ROUTER_ANTHROPIC_MODEL_HAIKU__',
   scorers: ['accuracy'],
 })
 ```

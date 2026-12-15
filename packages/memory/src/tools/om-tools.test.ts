@@ -4029,74 +4029,55 @@ describe('om-tools', () => {
       );
     });
 
-    it('should resolve a visible cursor from resource recall when direct lookup misses', async () => {
-      const tool = recallTool(undefined, { retrievalScope: 'resource' });
-      const listThreadsMock = vi.fn().mockResolvedValue({
-        threads: [
-          {
-            id: 'thread-from-recall',
-            resourceId: 'res-a',
-            title: 'Recovered thread',
-            createdAt: new Date('2024-01-01T09:00:00Z'),
-            updatedAt: new Date('2024-01-01T10:00:00Z'),
-          },
-        ],
-        total: 1,
-        hasMore: false,
-        page: 0,
-      });
-      const recoveredMessage = {
-        id: 'visible-msg',
-        threadId: 'thread-from-recall',
-        resourceId: 'res-a',
-        role: 'assistant',
-        content: { format: 2, parts: [{ type: 'text', text: 'Recovered message' }] },
-        createdAt: new Date('2024-01-01T10:00:00Z'),
-      };
-      const recallMock = vi
-        .fn()
-        .mockResolvedValueOnce({
-          messages: [recoveredMessage],
-        })
-        .mockResolvedValueOnce({
-          messages: [recoveredMessage],
-        })
-        .mockResolvedValueOnce({
-          messages: [],
+    describe('cursor that is not a stored message id', () => {
+      // A cursor missing from storage used to trigger memory.recall({ perPage: false }) on whole
+      // threads (up to 100 in resource scope), which parsed every stored row and exhausted the heap
+      // on large threads. The exact id lookup is authoritative, so a miss must fail without recall.
+      const unresolvableCursor = async (retrievalScope: 'thread' | 'resource') => {
+        const tool = recallTool(undefined, { retrievalScope });
+        const recall = vi.fn().mockResolvedValue({ messages: [], total: 0, page: 0, perPage: 20, hasMore: false });
+        const listThreads = vi.fn().mockResolvedValue({
+          threads: [{ id: 'thread-a', resourceId: 'res-a', createdAt: new Date(), updatedAt: new Date() }],
+          total: 1,
+          hasMore: false,
+          page: 0,
         });
-      const memory = {
-        getMemoryStore: async () => ({
-          listMessagesById: async () => ({ messages: [] }),
-        }),
-        listThreads: listThreadsMock,
-        recall: recallMock,
+        const memory = {
+          getMemoryStore: async () => ({ listMessagesById: async () => ({ messages: [] }) }),
+          getThreadById: async ({ threadId }: { threadId: string }) => ({
+            id: threadId,
+            resourceId: 'res-a',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          }),
+          listThreads,
+          recall,
+        };
+
+        await expect(
+          tool.execute?.({ mode: 'messages', cursor: 'not-a-stored-id' }, {
+            memory,
+            agent: { threadId: 'thread-a', resourceId: 'res-a' },
+          } as any),
+        ).rejects.toThrow('Could not resolve cursor message: not-a-stored-id');
+
+        return { recall, listThreads };
       };
 
-      const result = await tool.execute?.({ mode: 'messages', cursor: 'visible-msg' }, {
-        memory,
-        agent: { resourceId: 'res-a' },
-      } as any);
+      it('should not load whole threads in thread scope', async () => {
+        const { recall } = await unresolvableCursor('thread');
 
-      expect((result as any)?.cursor).toBe('visible-msg');
-      expect(listThreadsMock).toHaveBeenCalledWith({
-        page: 0,
-        perPage: 100,
-        orderBy: { field: 'updatedAt', direction: 'DESC' },
-        filter: { resourceId: 'res-a' },
+        expect(recall.mock.calls.some(([args]) => args?.perPage === false)).toBe(false);
+        expect(recall).not.toHaveBeenCalled();
       });
-      expect(recallMock).toHaveBeenNthCalledWith(1, {
-        threadId: 'thread-from-recall',
-        resourceId: 'res-a',
-        page: 0,
-        perPage: false,
+
+      it('should not list or load whole threads in resource scope', async () => {
+        const { recall, listThreads } = await unresolvableCursor('resource');
+
+        expect(recall.mock.calls.some(([args]) => args?.perPage === false)).toBe(false);
+        expect(recall).not.toHaveBeenCalled();
+        expect(listThreads).not.toHaveBeenCalled();
       });
-      expect(recallMock).toHaveBeenNthCalledWith(2, {
-        threadId: 'thread-from-recall',
-        resourceId: 'res-a',
-        page: 0,
-        perPage: false,
-      });
-      expect(recallMock).toHaveBeenNthCalledWith(3, expect.objectContaining({ threadId: 'thread-from-recall' }));
     });
 
     it('should resolve a colon-containing cursor through the recallTool entry point', async () => {

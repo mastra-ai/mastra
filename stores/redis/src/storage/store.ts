@@ -9,6 +9,18 @@ import type { RedisClient, RedisConfig } from './types';
 import { isClientConfig, isConnectionStringConfig } from './utils';
 
 /**
+ * node-redis 6 rejects a command that is still queued after 5 seconds, for
+ * example while the client reconnects. The connection string and host configs
+ * take no client options, so a store built from them could not turn that off.
+ * Its client therefore has no command timeout, and queued commands run once
+ * the connection is back, as on node-redis 5. A `client` passed in the config
+ * keeps its own options.
+ */
+function createStoreClient(url: string): RedisClient {
+  return createClient({ url, commandOptions: { timeout: undefined } }) as RedisClient;
+}
+
+/**
  * Redis storage adapter for Mastra.
  *
  * Provides storage functionality for direct Redis connections using the official redis package.
@@ -97,7 +109,7 @@ export class RedisStore extends MastraStorage {
 
   private createClient(config: RedisConfig): { client: RedisClient; shouldManageConnection: boolean } {
     if (isClientConfig(config)) {
-      return { client: config.client, shouldManageConnection: false };
+      return { client: config.client as RedisClient, shouldManageConnection: false };
     }
 
     if (isConnectionStringConfig(config)) {
@@ -105,7 +117,7 @@ export class RedisStore extends MastraStorage {
         throw new Error('RedisStore: connectionString is required and cannot be empty.');
       }
       return {
-        client: createClient({ url: config.connectionString }) as RedisClient,
+        client: createStoreClient(config.connectionString),
         shouldManageConnection: true,
       };
     }
@@ -121,7 +133,7 @@ export class RedisStore extends MastraStorage {
     });
 
     return {
-      client: createClient({ url }) as RedisClient,
+      client: createStoreClient(url),
       shouldManageConnection: true,
     };
   }
