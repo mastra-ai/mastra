@@ -538,10 +538,12 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
           seen.add(run.runId);
           yield { run, snapshot };
         }
-        // Stop also when an adapter ignores pagination and returns everything.
+        // Stop also when an adapter ignores pagination and returns everything. A full first page isn't trusted to be
+        // the last: adapters count in a separate query, so a run finishing in between can lower `total` below an unread
+        // run. Later pages that stop on `total` are covered by the skipped-run check.
         if (
           runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE ||
-          (storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total
+          (storagePage > 0 && (storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total)
         ) {
           if (storagePage > 0 && newestFirst) {
             yield* this.#listSkippedSnapshots(workflowsStore, status, options, options.fromDate, toDate, seen, summary);

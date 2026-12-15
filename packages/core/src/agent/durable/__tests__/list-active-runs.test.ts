@@ -461,6 +461,31 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
       expect(total).toBe(101);
     });
 
+    it('reads past a full first page when a run finishes before the count', async () => {
+      await seedRunning(101);
+      // Adapters count in a separate query after the rows; a listed run finishing in between lowers `total` to 100.
+      const workflows = (await store.getStore('workflows'))!;
+      const original = workflows.listWorkflowRuns.bind(workflows);
+      let changed = false;
+      vi.spyOn(workflows, 'listWorkflowRuns').mockImplementation(async args => {
+        const result = await original(args);
+        if (!changed && args?.status === 'running') {
+          changed = true;
+          await seed(
+            store,
+            makeSnapshot('run-100', 'success', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+            'r',
+          );
+          return { ...result, total: result.total - 1 };
+        }
+        return result;
+      });
+
+      const ids = (await agent.listActiveRuns()).runs.map(run => run.runId);
+      expect(ids).toContain('run-0');
+      expect(new Set(ids).size).toBe(ids.length);
+    });
+
     it('does not list a run twice when a new run starts', async () => {
       await seedRunning(101);
       await afterFirstBatch(
