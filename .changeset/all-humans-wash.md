@@ -1,8 +1,6 @@
 ---
 '@mastra/pg': minor
-'@mastra/clickhouse': patch
-'@mastra/cloudflare': patch
-'@mastra/core': patch
+'@mastra/code-sdk': patch
 ---
 
 Persist Enterprise Vault sessions, encrypted grants and recoverable bindings in PostgreSQL.

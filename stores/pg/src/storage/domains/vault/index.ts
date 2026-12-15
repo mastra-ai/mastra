@@ -27,6 +27,7 @@ function rowToSession(row: Record<string, any>): VaultSession {
     user: row.user ?? undefined,
     agent: row.agent ?? undefined,
     active: row.active,
+    inactiveReason: row.inactiveReason ?? undefined,
     metadata: row.metadata ?? undefined,
   };
 }
@@ -109,7 +110,9 @@ export class VaultPG extends VaultStorage {
     await this.#db.createTable({ tableName: TABLE_VAULT_SESSIONS, schema: TABLE_SCHEMAS[TABLE_VAULT_SESSIONS] });
     if (!getSchemaSnapshot(this.#client, this.#schemaName)?.tables.has('mastra_vault_bindings')) {
       try {
-        await this.#client.none(`CREATE TABLE IF NOT EXISTS ${this.#bindings} (id TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+        await this.#client.none(
+          `CREATE TABLE IF NOT EXISTS ${this.#bindings} (id TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+        );
       } catch (error) {
         if (!isDuplicateRelationError(error)) throw error;
         await this.#client.none(`SELECT id, value FROM ${this.#bindings} LIMIT 0`);
@@ -133,16 +136,17 @@ export class VaultPG extends VaultStorage {
 
   async saveSession(s: VaultSession) {
     await this.#client.none(
-      `INSERT INTO ${this.#sessions} ("sessionId","orgId","user","agent","active","metadata","updatedAt")
-       VALUES ($1,$2,$3,$4,$5,$6,now())
+      `INSERT INTO ${this.#sessions} ("sessionId","orgId","user","agent","active","inactiveReason","metadata","updatedAt")
+       VALUES ($1,$2,$3,$4,$5,$6,$7,now())
        ON CONFLICT ("sessionId") DO UPDATE SET "orgId"=EXCLUDED."orgId", "user"=EXCLUDED."user",
-         "agent"=EXCLUDED."agent", "active"=EXCLUDED."active", "metadata"=EXCLUDED."metadata", "updatedAt"=now()`,
+         "agent"=EXCLUDED."agent", "active"=EXCLUDED."active", "inactiveReason"=EXCLUDED."inactiveReason", "metadata"=EXCLUDED."metadata", "updatedAt"=now()`,
       [
         s.sessionId,
         s.orgId,
         s.user ? JSON.stringify(s.user) : null,
         s.agent ? JSON.stringify(s.agent) : null,
         s.active,
+        s.inactiveReason ?? null,
         s.metadata ? JSON.stringify(s.metadata) : null,
       ],
     );
