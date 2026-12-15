@@ -77,7 +77,9 @@ async function placement(tx: KnowledgeStorage, id: string) {
     current = page.parentId;
   }
 }
-const subscriptions = key('subscriptions');
+function subscriptions(target: string) {
+  return key('subscriptions', target);
+}
 export async function enqueueKnowledgeEvent(
   tx: KnowledgeStorage,
   event: Pick<Fact, 'id' | 'actor' | 'operation' | 'target'>,
@@ -85,7 +87,12 @@ export async function enqueueKnowledgeEvent(
 ) {
   const l = tx.coordination!;
   const location = await placement(tx, event.target);
-  if (!location) throw new KnowledgeConflictError('event target');
+  if (!location) {
+    // A delete or merge can remove the target during apply. Never publish a stale reference.
+    const target = await tx.getPage({ id: event.target, read: 'all' });
+    if (!target || target.deletedAt) return;
+    throw new KnowledgeConflictError('event target');
+  }
   const fact: Fact = {
     ...event,
     revision: location.revision,
@@ -101,22 +108,20 @@ export async function enqueueKnowledgeEvent(
     await append(l, prefix, id);
   }
   for (const a of options.recipients ?? []) await enqueue(a, null, location.ids);
-  for (let i = 1; ; i++) {
-    const id = await l.read(`${subscriptions}:${i}`);
-    if (!id) break;
-    const subId: string = JSON.parse(id);
-    if (await l.read(subId + ':removed')) continue;
-    const s: KnowledgeSubscription = JSON.parse((await l.read(subId))!);
-    if (s.operations.length && !s.operations.includes(event.operation)) continue;
-    if (
-      s.depth === 'scope'
-        ? location.ids.at(-1) === s.target
-        : s.depth === 'page'
-          ? event.target === s.target
-          : location.ids.includes(s.target)
-    )
-      if (await options.authorize(tx, { principal: s.principal, destination: s.destination }, s.target))
-        await enqueue(s, subId, location.ids);
+  for (const target of location.ids) {
+    const prefix = subscriptions(target);
+    for (let i = 1; ; i++) {
+      const raw = await l.read(`${prefix}:${i}`);
+      if (!raw) break;
+      const subId: string = JSON.parse(raw);
+      if (await l.read(subId + ':removed')) continue;
+      const s: KnowledgeSubscription = JSON.parse((await l.read(subId))!);
+      if (s.target !== target || (s.operations.length && !s.operations.includes(event.operation))) continue;
+      if (s.depth === 'page' && target !== event.target) continue;
+      if (s.depth === 'scope' && target !== location.ids.at(-1)) continue;
+      const audience = { principal: s.principal, destination: s.destination };
+      if (await options.authorize(tx, { ...audience }, target)) await enqueue(audience, subId, location.ids);
+    }
   }
 }
 
@@ -245,7 +250,7 @@ export function knowledgeInbox(
         )
           throw new KnowledgeConflictError('subscription');
         const encoded = JSON.stringify(s);
-        if (await l.insert(id, encoded)) await append(l, subscriptions, id);
+        if (await l.insert(id, encoded)) await append(l, subscriptions(s.target), id);
         else if ((await l.read(id)) !== encoded || (await l.read(id + ':removed')))
           throw new KnowledgeConflictError('subscription');
         return id;

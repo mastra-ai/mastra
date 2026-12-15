@@ -11,6 +11,10 @@ Use an inbox when closing a live view must not lose work. A coordinated command 
 
 This opt-in API requires a transaction ledger with `coordinationV1`. Test your storage configuration before enabling it. The local LibSQL configuration supports this flow. Don't assume a hosted service supports it. Ordinary page writes don't emit these deliveries.
 
+Delivery uses the target's placement after the command runs. If the command deletes the target or merges it into another page, the command still records its event and receipt, but sends no notification. Existing deliveries for the missing page stay hidden. To notify readers of a removal, coordinate the change against a surviving page they can read.
+
+Enqueue checks subscription lists for the target and its ancestors, including the scope. Unrelated lists aren't scanned. Removed entries remain in their original list and are skipped.
+
 ## Address a recipient
 
 Bind a `KnowledgeAudience` to an authenticated principal and a destination on the server. Never let a client choose another user's inbox. Supply a `KnowledgeDeliveryPolicy` that checks current access to the target and its ancestors using the supplied transaction. Use the same policy for the writer's outbox and the recipient's inbox. A subscription never grants read access.

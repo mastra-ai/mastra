@@ -10,13 +10,14 @@ async function setup(destination = 'desk', correlation?: string) {
   const store = await kb.getStorage();
   const { page } = await kb.upsertPage({ scope: 'docs:test', path: 'root/item', name: 'item' });
   const ledger = new Map<string, string>();
+  const read = vi.fn(async (k: string) => ledger.get(k) ?? null);
   const denied = new Set<string>();
   const transaction = store.transaction.bind(store);
   vi.spyOn(store, 'getCapabilities').mockReturnValue({ ...store.getCapabilities(), coordinationV1: true });
   vi.spyOn(store, 'transaction').mockImplementation(fn =>
     transaction(async tx => {
       const spy = vi.spyOn(tx, 'coordination', 'get').mockReturnValue({
-        read: async k => ledger.get(k) ?? null,
+        read,
         insert: async (k, v) => {
           if (ledger.has(k)) return false;
           ledger.set(k, v);
@@ -45,7 +46,7 @@ async function setup(destination = 'desk', correlation?: string) {
         outbox: { authorize, correlation, recipients: names.map(audience) },
       },
     );
-  return { page, inbox, send, denied };
+  return { page, inbox, send, denied, read, kb, store };
 }
 it('redelivers a stable reference until seen, independently of resolution', async () => {
   const { page, inbox, send } = await setup();
@@ -177,4 +178,45 @@ it('does not resurrect suppressed delivery after reauthorization and retention e
   const mark = await i.expireReplay();
   expect(await i.read(id)).toBeUndefined();
   expect(await i.reconcile(mark)).toEqual({ status: 'ok', high: mark, rows: [] });
+});
+
+it('does not scan unrelated active or removed subscriptions when enqueueing', async () => {
+  const { kb, inbox, send, read, page } = await setup();
+  const other = await kb.upsertPage({ scope: 'docs:other', path: 'other', name: 'Other' });
+  const i = inbox('reader');
+  await send('before');
+  const baseline = read.mock.calls.length;
+  for (let n = 0; n < 100; n++) {
+    await i.subscribe(String(n), { depth: 'page', operations: [], target: other.page.id });
+    if (n % 2) await i.unsubscribe(String(n));
+  }
+  read.mockClear();
+  await send('after');
+  expect(read).toHaveBeenCalledTimes(baseline);
+  await i.subscribe('scope', { target: page.scopeId, depth: 'scope', operations: ['edit'] });
+  await i.subscribe('item', { target: page.id, depth: 'page', operations: ['edit'] });
+  const receipt = await send('matched');
+  expect(await i.replay(0)).toMatchObject({ status: 'ok', rows: [{ event: receipt.id }, { event: receipt.id }] });
+});
+
+it('commits a coordinated deletion without delivering a missing reference', async () => {
+  const { store, page, inbox } = await setup();
+  const i = inbox('reader');
+  await i.subscribe('item', { depth: 'page', operations: [], target: page.id });
+  const authorize = async () => true;
+  const result = await coordinateKnowledge(
+    store,
+    { key: 'remove', operation: 'remove', caller: 'one', target: page.id, version: page.version, args: {} },
+    {
+      policyRevision: '1',
+      authorize,
+      outbox: { authorize, recipients: [{ principal: 'reader', destination: 'desk' }] },
+      apply: async tx => {
+        await tx.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'one' });
+        return 'removed';
+      },
+    },
+  );
+  expect(result.result).toBe('removed');
+  expect(await i.watermark()).toBe(0);
 });
