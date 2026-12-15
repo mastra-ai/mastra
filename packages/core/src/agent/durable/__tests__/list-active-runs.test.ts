@@ -321,8 +321,9 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
   });
 
   it('fetches candidates from storage in bounded batches instead of one unbounded call', async () => {
-    // 250 runs spanning three 100-row storage batches. Interleave runs owned
+    // 250 runs, one second apart, spanning three 100-row storage batches. Interleave runs owned
     // by another agent so app-level filtering is exercised across batches.
+    const start = Date.parse('2026-01-01T00:00:00.000Z');
     for (let i = 0; i < 250; i++) {
       await seed(
         store,
@@ -332,6 +333,7 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
           resourceId: 'r',
         }),
         'r',
+        new Date(start + i * 1000),
       );
     }
 
@@ -486,15 +488,17 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
       expect(total).toBe(1);
     });
 
-    // More than one batch of runs within a millisecond or two can't be bounded by `createdAt`, so the scan pages by
-    // offset there; a listed run finishing must not shift a still-running one past the next offset.
+    // More than one batch of runs within a millisecond or two can't be bounded by `createdAt`; a listed run finishing
+    // must not shift a still-running one past the next page, even when a run of the same millisecond starts running
+    // in its place and the number of running runs stays the same.
     it.each([
-      // [label, runs created per millisecond, running batch after which a listed run finishes]
-      ['one millisecond', [101], 1],
-      ['two adjacent milliseconds', [51, 50], 2],
+      // [label, runs created per millisecond, running batch after which a listed run finishes, a pending run starts]
+      ['runs created within one millisecond', [101], 1, false],
+      ['runs created within two adjacent milliseconds', [51, 50], 2, false],
+      ['a pending run of the same millisecond starting in its place', [101], 1, true],
     ])(
-      'still lists every run that stays running when a listed run finishes, with runs created within %s',
-      async (_, counts, finishAfter) => {
+      'still lists every run that stays running when a listed run finishes, with %s',
+      async (_, counts, finishAfter, pendingStarts) => {
         const stillRunning: string[] = [];
         for (const [ms, count] of counts.entries()) {
           for (let i = 0; i < count; i++) {
@@ -507,6 +511,15 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
             );
             stillRunning.push(runId);
           }
+        }
+        // Seeded last, so it sorts after every running run of its millisecond once it starts.
+        if (pendingStarts) {
+          await seed(
+            store,
+            makeSnapshot('run-pending', 'pending', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+            'r',
+            new Date(base),
+          );
         }
         const workflows = (await store.getStore('workflows'))!;
         const original = workflows.listWorkflowRuns.bind(workflows);
@@ -524,6 +537,13 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
                 makeSnapshot(finished, 'success', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
                 'r',
               );
+              if (pendingStarts) {
+                await seed(
+                  store,
+                  makeSnapshot('run-pending', 'running', { agentId: 'agent-A', threadId: 't', resourceId: 'r' }),
+                  'r',
+                );
+              }
             }
           }
           return result;
@@ -533,8 +553,12 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
         const ids = runs.map(run => run.runId);
         expect(finished).toBeDefined();
         expect(new Set(ids).size).toBe(ids.length);
-        // The finished run may be listed or not, depending on when it was read; every other run must be.
-        expect(ids.filter(id => id !== finished).sort()).toEqual(stillRunning.filter(id => id !== finished).sort());
+        // The finished run, and the run that started mid-scan, may be listed or not depending on when they were read;
+        // every run that stayed running must be.
+        const changed = [finished, 'run-pending'];
+        expect(ids.filter(id => !changed.includes(id)).sort()).toEqual(
+          stillRunning.filter(id => !changed.includes(id)).sort(),
+        );
       },
     );
 
@@ -547,10 +571,19 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
           new Date(base),
         );
       }
+      const workflows = (await store.getStore('workflows'))!;
+      const spy = vi.spyOn(workflows, 'listWorkflowRuns');
 
       const { runs, total } = await agent.listActiveRuns();
       expect(new Set(runs.map(run => run.runId)).size).toBe(250);
       expect(total).toBe(250);
+      // The tied window is read again in doubling batches until one read holds it all.
+      const running = spy.mock.calls.map(([args]) => args!).filter(args => args.status === 'running');
+      expect(running.map(args => [args.perPage, args.page])).toEqual([
+        [100, 0],
+        [200, 0],
+        [400, 0],
+      ]);
     });
 
     it('lists every run when the adapter does not order runs newest first', async () => {
