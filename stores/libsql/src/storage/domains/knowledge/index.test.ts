@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
 import * as knowledgeCompat from '@internal/core/knowledge-compat';
 import { KNOWLEDGE_PAGES_TABLE_NAMES } from '@internal/core/knowledge-compat';
@@ -37,7 +38,7 @@ import {
 } from '@mastra/core/storage';
 import * as coreStorage from '@mastra/core/storage';
 import type { MastraCompositeStore } from '@mastra/core/storage';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 import { withClientWriteLock } from '../../db/write-lock';
 import { LibSQLStore } from '../../index';
@@ -70,6 +71,9 @@ describe('Knowledge Core compatibility', () => {
 
 const probeClient = createClient({ url: 'file::memory:' });
 afterAll(() => probeClient.close());
+// Let Node drain native statement finalizers between cases instead of during a later transaction.
+afterEach(() => setImmediate());
+
 createKnowledgePageAccessTests(
   () => new KnowledgeLibSQL({ client: probeClient }),
   async () => JSON.stringify((await probeClient.execute(`EXPLAIN QUERY PLAN ${pageRecordProbe}`)).rows),
@@ -263,6 +267,7 @@ createKnowledgeSchemaResetTests(async () => {
           'mastra_knowledge_pin_audiences',
           'mastra_knowledge_page_links',
           'mastra_knowledge_page_routes',
+          'mastra_knowledge_coordination',
           ...Object.values(LIBSQL_KNOWLEDGE_SEQUENCE_TABLES),
         ]),
       );

@@ -194,6 +194,25 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return this.#importers;
   }
 
+  override get coordination() {
+    const tx = this.#inTransaction;
+    if (!tx) return undefined;
+    const table = KNOWLEDGE_PAGE_TABLES.coordination;
+    return {
+      async read(key: string) {
+        const { rows } = await tx.execute({ sql: `SELECT value FROM "${table}" WHERE id=?`, args: [key] });
+        return rows[0] ? String(rows[0].value) : null;
+      },
+      async insert(key: string, value: string) {
+        const result = await tx.execute({
+          sql: `INSERT INTO "${table}" (id,value) VALUES (?,?) ON CONFLICT(id) DO NOTHING`,
+          args: [key, value],
+        });
+        return result.rowsAffected === 1;
+      },
+    };
+  }
+
   override getCapabilities() {
     return {
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,
@@ -206,6 +225,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       pageProjectionsV1: coreFeatures.has('knowledge-page-projections-v1'),
       supportsExpectedParent: true,
       supportsTransactions: true,
+      coordinationV1: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
@@ -297,6 +317,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
           ...[
             ...KNOWLEDGE_RESETTABLE_TABLE_NAMES,
             KNOWLEDGE_PAGE_TABLES.pinAudiences,
+            KNOWLEDGE_PAGE_TABLES.coordination,
             KNOWLEDGE_PAGE_TABLES.routes,
             KNOWLEDGE_PAGE_TABLES.links,
           ].map(table => ({

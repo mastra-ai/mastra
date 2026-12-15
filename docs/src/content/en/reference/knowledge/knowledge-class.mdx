@@ -618,6 +618,42 @@ const unsubscribe = knowledge.onChange(event => {
 
 `boolean`. Whether `pinnedContext` is on, so attached agents get pinned pages every turn.
 
+## Atomic coordination
+
+Import these host functions and types from `@mastra/core/knowledge`. Pass the top-level `KnowledgeStorage` from `await knowledge.getStorage()`. Both `supportsTransactions` and `coordinationV1` must be true. Unsupported stores and nested calls throw `KnowledgeUnsupportedCapabilityError`. The LibSQL adapter creates a coordination table during initialization. The tested setup uses a single server with a local file. The capability describes adapter functionality. Verify each deployment separately. A store reset removes receipts and claims too.
+
+The transaction view exposes `coordination.read(key)` (a string or `null`) and `coordination.insert(key, value)` (`false` on duplicate). These methods back the internal ledger. Keep ledger access private to trusted code. The top-level store returns `undefined` for `coordination`.
+
+### `coordinateKnowledge(store, command, handlers)`
+
+`KnowledgeCommand` requires a unique `key`, authenticated `caller`, `operation`, target page ID (`target`), positive page `version` and JSON `args`. An optional `claim` reserves a unique string across commands. Namespace keys and claims across tenants. Keep credentials out of persisted arguments and results.
+
+Set `policyRevision` on both the command handlers and the issuance policy to the version of the rules your host applies. Refusals retain the caller and operation identifiers, policy revision, phase, category and digest. Use opaque identifiers.
+
+`authorize(tx, command)` must check current access on each attempt. `apply(tx, command)` must use the supplied transaction and return JSON. Callbacks can run again after contention. The promise resolves to a `KnowledgeReceipt` with an `id` and `result`. A matching retry returns the saved receipt. A changed command under the same key, a stale target, a duplicate claim or denied access raises `KnowledgeConflictError`. The host records a redacted refusal after rollback. Retry ambiguous outcomes with the original key.
+
+### `advanceKnowledgeIntent(store, intent, transition, policy)`
+
+`KnowledgeIntent` replaces `claim` with a single-use `approval` ID and positive lease `generation`. Keep the original intent in your durable work queue. After a lease takeover, supply the new generation with the same key, approval, caller, target, version, operation and arguments. The current holder can issue queued work once if the policy still permits it. The issue event records the issuing generation. These helpers provide point operations. Your host discovers pending work and queries the provider by receipt ID. `KnowledgeIssuancePolicy.current(tx, intent, phase)` returns `allowed`, `generation` and `expiresAt` in Unix milliseconds. Read the current lease, grant, cancellation and approval binding inside the transaction. Check the exact caller, target, action and arguments. The host owns approval creation and increasing generations. The optional trusted `now()` clock defaults to `Date.now()`. A lease expires at equality. Recovery requires separate authorization and can proceed after the original lease expires.
+
+```typescript
+import { advanceKnowledgeIntent } from '@mastra/core/knowledge'
+
+await advanceKnowledgeIntent(store, intent, { phase: 'queue' }, policy)
+const attempt = await advanceKnowledgeIntent(store, intent, { phase: 'issue' }, policy)
+if (attempt.send) {
+  const providerReceipt = await deliver(intent.args, attempt.id)
+  await advanceKnowledgeIntent(store, intent, { phase: 'reconcile', providerReceipt }, policy)
+}
+```
+
+The `KnowledgeIssuance` transition selects a `phase`. Each result includes the stable intent `id`, current `status` and a `send` flag:
+
+- `queue` consumes the approval and records the `queued` intent and event together.
+- `issue` checks the current target, authority and lease again. Only the first successful transition to `issued` returns `send: true`. Revocation after issuance can't undo a send.
+- `uncertain` records an issued attempt with an unknown outcome. Repeated calls never authorize a resend.
+- `reconcile` requires a nonempty `providerReceipt` string and records `reconciled`. A conflicting receipt fails. Provider delivery has no exactly-once guarantee.
+
 ## Related
 
 - [`knowledgeMemoryScopes()`](/reference/knowledge/knowledge-memory-scopes)
