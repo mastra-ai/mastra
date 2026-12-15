@@ -2433,11 +2433,6 @@
       "permanent": true
     },
     {
-      "source": "/docs/mastra-platform/knowledge",
-      "destination": "/docs/mastra-platform/knowledge/overview",
-      "permanent": true
-    },
-    {
       "source": "/docs/mastra-platform/environments",
       "destination": "/docs/mastra-platform/deploy/environments",
       "permanent": true
@@ -4535,11 +4530,6 @@
     {
       "source": "/docs/mastra-platform/github/llms.txt",
       "destination": "/docs/mastra-platform/deploy/github/llms.txt",
-      "permanent": true
-    },
-    {
-      "source": "/docs/mastra-platform/knowledge/llms.txt",
-      "destination": "/docs/mastra-platform/knowledge/overview/llms.txt",
       "permanent": true
     },
     {
