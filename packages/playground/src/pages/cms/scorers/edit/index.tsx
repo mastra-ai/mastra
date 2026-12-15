@@ -267,14 +267,12 @@ function CmsScorersEditPage() {
     return (
       <PageLayout variant="page" body="fixed" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">{scorerId}</h1>
-        <AgentEditLayout leftSlot={<EmptyState variant="fill" titleSlot="Scorer not found" />}>
-          <EmptyState
-            variant="fill"
-            layout="split"
-            iconSlot={<EmptyStateArt name="scorers" />}
-            titleSlot="Scorer not found"
-          />
-        </AgentEditLayout>
+        <EmptyState
+          variant="fill"
+          layout="split"
+          iconSlot={<EmptyStateArt name="scorers" />}
+          titleSlot="Scorer not found"
+        />
       </PageLayout>
     );
   }
