@@ -554,6 +554,19 @@ type RunOptionsToResolve = {
   modelSettings?: { timeout?: unknown };
 } & InheritedExecutionOptions;
 
+/** A run's hold on its thread while it starts. */
+type ThreadAdmission = {
+  holdsThread: boolean;
+  /**
+   * Set once the start prepares its run: from then on the prepared run owns the thread's reservation.
+   * `failedRun` lets an aborted start hand the thread's pending input to the next run.
+   */
+  prepared?: {
+    abortSignal?: AbortSignal;
+    failedRun?: Parameters<typeof agentThreadStreamRuntime.releaseThreadRunReservation>[2];
+  };
+};
+
 type PlainRunOptions<OUTPUT> = AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> };
 
 /** The options an until-idle call's first turn runs with: the caller's own, plus what the call resolved. */
@@ -10369,6 +10382,57 @@ export class Agent<
     return { defaultOptions, mergedOptions, resolvedScopes };
   }
 
+  /** The caller's run ID, else one from the Mastra `idGenerator`, else a random UUID. */
+  #resolveRunId(runId: string | undefined): string {
+    return resolveRunId(runId, () =>
+      this.#mastra?.generateId({
+        idType: 'run',
+        source: 'agent',
+        entityId: this.id,
+      }),
+    );
+  }
+
+  /**
+   * Takes the run's thread before `start` reads or writes anything, as `Agent.stream()` does, so a
+   * second message on a busy thread waits for the run in flight instead of running beside it (#30069).
+   * A registered run owns the thread from then on. A run that fails before it registers gives the
+   * thread back.
+   *
+   * `start` learns whether the run holds its thread: it reserved it here, the
+   * thread was already held under its run id (a wake, a queued message, a
+   * follow-up or a continuation), or it takes the thread over from a parked
+   * run of this agent.
+   */
+  async #onReservedThread<T>(
+    runId: string,
+    options: { memory?: AgentMemoryOption; requestContext?: RequestContext } | undefined,
+    start: (admission: ThreadAdmission) => Promise<T>,
+  ): Promise<T> {
+    const pubsub = this.getPubSub();
+    // The same options registerRun reads, so both name the same thread.
+    const waited = await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
+      this as unknown as Agent<any, any, any, any>,
+      { memory: options?.memory, requestContext: options?.requestContext, runId },
+      pubsub,
+    );
+    const admission: ThreadAdmission = { holdsThread: waited !== undefined };
+    try {
+      return await start(admission);
+    } catch (error) {
+      const { prepared } = admission;
+      if (prepared) {
+        // The prepared run never registered, so registerRun's cleanup never runs for it.
+        agentThreadStreamRuntime.releaseThreadRunReservation(runId, pubsub, prepared.failedRun, prepared.abortSignal);
+      } else if (waited === 'reserved') {
+        // A thread already held under this run id belongs to whoever started the run: a signal wake,
+        // a queued message, or an earlier call with the same run id. It stays theirs to release.
+        agentThreadStreamRuntime.releaseThreadRunReservation(runId, pubsub);
+      }
+      throw error;
+    }
+  }
+
   async #startPlainRun<OUTPUT>(
     messages: MessageListInput,
     mergedOptions: AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> },
@@ -10404,27 +10468,41 @@ export class Agent<
     });
     assertSupportedLanguageModel(llm.getModel(), { agentName: this.name, method: methodType });
 
-    // Reserve the thread before execution so concurrent invocations and signals
-    // cannot start a second run before registerRun below.
-    const threadStreamPubSub = this.getPubSub();
-    mergedOptions.runId ??= resolveRunId(undefined, () =>
-      this.#mastra?.generateId({
-        idType: 'run',
-        source: 'agent',
-        entityId: this.id,
-      }),
+    const runId = (mergedOptions.runId = this.#resolveRunId(mergedOptions.runId));
+    return this.#onReservedThread(runId, loopOptions, admission =>
+      this.#prepareAndStartPlainRun(
+        messages,
+        mergedOptions,
+        loopOptions,
+        actor,
+        resolvedScopes,
+        methodType,
+        runId,
+        admission,
+      ),
     );
-    await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
-      this as Agent<any, any, any, any>,
-      { ...loopOptions, runId: mergedOptions.runId } as AgentExecutionOptions<OUTPUT>,
-      threadStreamPubSub,
-    );
+  }
 
+  async #prepareAndStartPlainRun<OUTPUT>(
+    messages: MessageListInput,
+    mergedOptions: AgentExecutionOptions<OUTPUT>,
+    loopOptions: AgentExecutionOptions<OUTPUT>,
+    actor: ActorSignal | undefined,
+    resolvedScopes: ResolvedAgentScopes,
+    methodType: 'generate' | 'stream',
+    runId: string,
+    admission: ThreadAdmission,
+  ): Promise<FullOutput<OUTPUT> | MastraModelOutput<OUTPUT>> {
+    const threadStreamPubSub = this.getPubSub();
     const preparedOptions = agentThreadStreamRuntime.prepareRunOptions(
-      { ...loopOptions, runId: mergedOptions.runId, actor } as AgentExecutionOptions<OUTPUT>,
+      { ...loopOptions, runId, actor } as AgentExecutionOptions<OUTPUT>,
       threadStreamPubSub,
-      () => this.#deleteAbortedSuspendedRun(mergedOptions.runId!),
+      () => this.#deleteAbortedSuspendedRun(runId),
     );
+    admission.prepared = {
+      abortSignal: preparedOptions.abortSignal,
+      failedRun: { agent: this, streamOptions: preparedOptions },
+    };
 
     const executeOptions = {
       ...preparedOptions,
@@ -10445,65 +10523,50 @@ export class Agent<
       _threadStreamPubSub: threadStreamPubSub,
     } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub };
 
-    try {
-      const result = await this.#prepareAndStartPlainWorkflow(executeOptions);
+    const result = await this.#prepareAndStartPlainWorkflow(executeOptions);
 
-      if (result.status !== 'success') {
-        if (result.status === 'failed') {
-          throw new MastraError(
-            {
-              id: methodType === 'generate' ? 'AGENT_GENERATE_FAILED' : 'AGENT_STREAM_FAILED',
-              domain: ErrorDomain.AGENT,
-              category: ErrorCategory.USER,
-            },
-            // pass original error to preserve stack trace
-            result.error,
-          );
-        }
-        throw new MastraError({
-          id: methodType === 'generate' ? 'AGENT_GENERATE_UNKNOWN_ERROR' : 'AGENT_STREAM_UNKNOWN_ERROR',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.USER,
-          text: 'An unknown error occurred while streaming',
-        });
+    if (result.status !== 'success') {
+      if (result.status === 'failed') {
+        throw new MastraError(
+          {
+            id: methodType === 'generate' ? 'AGENT_GENERATE_FAILED' : 'AGENT_STREAM_FAILED',
+            domain: ErrorDomain.AGENT,
+            category: ErrorCategory.USER,
+          },
+          // pass original error to preserve stack trace
+          result.error,
+        );
       }
-
-      if (methodType === 'generate' && typeof result.result?.getFullOutput !== 'function') {
-        throw new MastraError({
-          id: 'AGENT_GENERATE_MALFORMED_RESULT',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.SYSTEM,
-          text: 'Execution workflow produced a result without getFullOutput',
-        });
-      }
-
-      await agentThreadStreamRuntime.registerRun(
-        this as Agent<any, any, any, any>,
-        result.result,
-        preparedOptions as AgentExecutionOptions<OUTPUT>,
-        threadStreamPubSub,
-      );
-
-      if (methodType === 'generate') {
-        const fullOutput = await result.result.getFullOutput();
-        if (fullOutput.error) throw fullOutput.error;
-        return fullOutput;
-      }
-      return result.result;
-    } catch (error) {
-      // Release the thread reservation taken by waitForCrossAgentThreadRun so
-      // a failed setup does not block subsequent runs on this thread.
-      agentThreadStreamRuntime.releaseThreadRunReservation(
-        mergedOptions.runId,
-        threadStreamPubSub,
-        {
-          agent: this,
-          streamOptions: preparedOptions,
-        },
-        preparedOptions.abortSignal,
-      );
-      throw error;
+      throw new MastraError({
+        id: methodType === 'generate' ? 'AGENT_GENERATE_UNKNOWN_ERROR' : 'AGENT_STREAM_UNKNOWN_ERROR',
+        domain: ErrorDomain.AGENT,
+        category: ErrorCategory.USER,
+        text: 'An unknown error occurred while streaming',
+      });
     }
+
+    if (methodType === 'generate' && typeof result.result?.getFullOutput !== 'function') {
+      throw new MastraError({
+        id: 'AGENT_GENERATE_MALFORMED_RESULT',
+        domain: ErrorDomain.AGENT,
+        category: ErrorCategory.SYSTEM,
+        text: 'Execution workflow produced a result without getFullOutput',
+      });
+    }
+
+    await agentThreadStreamRuntime.registerRun(
+      this as Agent<any, any, any, any>,
+      result.result,
+      preparedOptions as AgentExecutionOptions<OUTPUT>,
+      threadStreamPubSub,
+    );
+
+    if (methodType === 'generate') {
+      const fullOutput = await result.result.getFullOutput();
+      if (fullOutput.error) throw fullOutput.error;
+      return fullOutput;
+    }
+    return result.result;
   }
 
   /**
@@ -11243,6 +11306,13 @@ export class Agent<
     const closing = this.#closeParkedRunSignals(runId);
     if (closing) await closing;
     return true;
+  }
+
+  /** Deletes the run's snapshot if its prepared run is aborted while suspended. */
+  #abortedSuspendedRunCleanup(runId: string): () => Promise<boolean> {
+    // Built here, not in the resume, so the prepared run (which the finished run's record keeps)
+    // does not keep the resume's options and request context alive through a shared closure scope.
+    return () => this.#deleteAbortedSuspendedRun(runId);
   }
 
   /**
@@ -12258,7 +12328,6 @@ export class Agent<
       method,
     });
 
-    let preparedOptions: AgentExecutionOptions<OUTPUT> | undefined;
     const threadStreamPubSub = this.getPubSub();
     try {
       const llm = await this.getLLM({
@@ -12288,85 +12357,72 @@ export class Agent<
       // A parked run whose thread lease lapsed must hold it again before it runs: a successor that now holds the
       // thread refuses this resume instead of running beside it, and the run stays parked.
       await agentThreadStreamRuntime.reacquireParkedRunLease(runId, threadStreamPubSub);
-      await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
-        this as Agent<any, any, any, any>,
-        loopStreamOptions as unknown as AgentExecutionOptions<OUTPUT>,
-        threadStreamPubSub,
-      );
-      preparedOptions = agentThreadStreamRuntime.prepareRunOptions(
-        { ...loopStreamOptions, actor } as unknown as AgentExecutionOptions<OUTPUT>,
-        threadStreamPubSub,
-        () => this.#deleteAbortedSuspendedRun(runId),
-      );
-
-      const result = await this.#prepareAndStartPlainWorkflow({
-        ...preparedOptions,
-        actor,
-        structuredOutput: mergedStreamOptions.structuredOutput
-          ? {
-              ...mergedStreamOptions.structuredOutput,
-              schema: toStandardSchema(mergedStreamOptions.structuredOutput.schema),
-            }
-          : undefined,
-        messages: [],
-        resolvedScopes: resolvedScopes.scopes,
-        toolCallId,
-        resumeContext: {
-          resumeData: resumeWith,
-          snapshot: resumeSnapshot,
-          claim: resumeClaim,
-        },
-        methodType: 'stream',
-        // Use agent's maxProcessorRetries as default, allow options to override
-        maxProcessorRetries: mergedStreamOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
-        _threadStreamPubSub: threadStreamPubSub,
-      } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
-
-      if (result.status !== 'success') {
-        if (result.status === 'failed') {
-          throw new MastraError(
-            {
-              id: 'AGENT_STREAM_FAILED',
-              domain: ErrorDomain.AGENT,
-              category: ErrorCategory.USER,
-            },
-            // pass original error to preserve stack trace
-            result.error,
-          );
-        }
-        throw new MastraError({
-          id: 'AGENT_STREAM_UNKNOWN_ERROR',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.USER,
-          text: 'An unknown error occurred while streaming',
-        });
-      }
-
-      await agentThreadStreamRuntime.registerRun(
-        this as Agent<any, any, any, any>,
-        result.result as unknown as MastraModelOutput<OUTPUT>,
-        // The resume's own value or the run's, not the default merged in: the thread runtime keeps the run's when
-        // this is left out, as for a snapshot written before the run's value was persisted (#30190).
-        {
+      return await this.#onReservedThread(runId, loopStreamOptions, async admission => {
+        const preparedOptions = agentThreadStreamRuntime.prepareRunOptions(
+          { ...loopStreamOptions, actor } as unknown as AgentExecutionOptions<OUTPUT>,
+          threadStreamPubSub,
+          this.#abortedSuspendedRunCleanup(runId),
+        );
+        admission.prepared = { abortSignal: preparedOptions.abortSignal };
+        const result = await this.#prepareAndStartPlainWorkflow({
           ...preparedOptions,
-          autoResumeSuspendedTools: runAutoResume,
-        } as AgentExecutionOptions<OUTPUT>,
-        threadStreamPubSub,
-      );
+          actor,
+          structuredOutput: mergedStreamOptions.structuredOutput
+            ? {
+                ...mergedStreamOptions.structuredOutput,
+                schema: toStandardSchema(mergedStreamOptions.structuredOutput.schema),
+              }
+            : undefined,
+          messages: [],
+          resolvedScopes: resolvedScopes.scopes,
+          toolCallId,
+          resumeContext: {
+            resumeData: resumeWith,
+            snapshot: resumeSnapshot,
+            claim: resumeClaim,
+          },
+          methodType: 'stream',
+          // Use agent's maxProcessorRetries as default, allow options to override
+          maxProcessorRetries: mergedStreamOptions.maxProcessorRetries ?? this.#maxProcessorRetries,
+          _threadStreamPubSub: threadStreamPubSub,
+        } as unknown as InnerAgentExecutionOptions<OUTPUT> & { _threadStreamPubSub?: PubSub });
 
-      return result.result as unknown as MastraModelOutput<OUTPUT>;
+        if (result.status !== 'success') {
+          if (result.status === 'failed') {
+            throw new MastraError(
+              {
+                id: 'AGENT_STREAM_FAILED',
+                domain: ErrorDomain.AGENT,
+                category: ErrorCategory.USER,
+              },
+              // pass original error to preserve stack trace
+              result.error,
+            );
+          }
+          throw new MastraError({
+            id: 'AGENT_STREAM_UNKNOWN_ERROR',
+            domain: ErrorDomain.AGENT,
+            category: ErrorCategory.USER,
+            text: 'An unknown error occurred while streaming',
+          });
+        }
+
+        await agentThreadStreamRuntime.registerRun(
+          this as Agent<any, any, any, any>,
+          result.result as unknown as MastraModelOutput<OUTPUT>,
+          // The resume's own value or the run's, not the default merged in: the thread runtime keeps the run's when
+          // this is left out, as for a snapshot written before the run's value was persisted (#30190).
+          {
+            ...preparedOptions,
+            autoResumeSuspendedTools: runAutoResume,
+          } as AgentExecutionOptions<OUTPUT>,
+          threadStreamPubSub,
+        );
+
+        return result.result as unknown as MastraModelOutput<OUTPUT>;
+      });
     } catch (error) {
       await resumeClaim.release();
-      // Release the thread reservation taken by waitForCrossAgentThreadRun so
-      // a failed resume does not block subsequent runs on this thread.
-      if (preparedOptions) {
-        agentThreadStreamRuntime.releaseThreadRunReservation(
-          runId,
-          threadStreamPubSub,
-          undefined,
-          preparedOptions.abortSignal,
-        );
-      }
       throw error;
     }
   }
@@ -14812,7 +14868,7 @@ export class Agent<
     if (options?.requestContext && requestContext !== options.requestContext) {
       options = { ...options, requestContext: requestContext as typeof options.requestContext };
     }
-    return this.#onReservedThread(runId, options, holdsThread =>
+    return this.#onReservedThread(runId, options, ({ holdsThread }) =>
       this.#prepareAndStartDurableRun(
         messages,
         options,
@@ -14823,40 +14879,6 @@ export class Agent<
         holdsThread,
       ),
     );
-  }
-
-  /**
-   * Takes the run's thread before `start` reads or writes anything, as `Agent.stream()` does, so a
-   * second message on a busy thread waits for the run in flight instead of running beside it (#30069).
-   * A registered run owns the thread from then on. A run that fails before it registers gives the
-   * thread back.
-   *
-   * `start` learns whether the run holds its thread: it reserved it here, the
-   * thread was already held under its run id (a wake, a queued message, a
-   * follow-up or a continuation), or it takes the thread over from a parked
-   * run of this agent.
-   */
-  async #onReservedThread<T>(
-    runId: string,
-    options: DurableAgentStreamOptions<TOutput> | undefined,
-    start: (holdsThread: boolean) => Promise<T>,
-  ): Promise<T> {
-    const pubsub = this.getPubSub();
-    // The same options registerRun reads, so both name the same thread.
-    const waited = await agentThreadStreamRuntime.waitForCrossAgentThreadRun(
-      this as unknown as Agent<any, any, any, any>,
-      { memory: options?.memory, requestContext: options?.requestContext, runId },
-      pubsub,
-    );
-    const reserved = waited === 'reserved';
-    try {
-      return await start(waited !== undefined);
-    } catch (error) {
-      // A thread already held under this run id belongs to whoever started the run: a signal wake,
-      // a queued message, or an earlier call with the same run id. It stays theirs to release.
-      if (reserved) agentThreadStreamRuntime.releaseThreadRunReservation(runId, pubsub);
-      throw error;
-    }
   }
 
   async #prepareAndStartDurableRun(
