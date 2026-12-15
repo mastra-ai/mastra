@@ -224,7 +224,7 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
 
     await press(app, keys.ctrlE, /NVIM v\d/);
     const home = fixture.home('sbx-1')!;
-    expect(existsSync(join(home, '.mastra-workstation/nvim/bin/nvim'))).toBe(true);
+    expect(existsSync(join(home, '.mastra-workstation/nvim-v0.0.0-fixture/bin/nvim'))).toBe(true);
     expect(readFileSync(join(home, '.fixture-curl.log'), 'utf8').trim().split('\n')).toHaveLength(1);
 
     await type(app, ':', 'q', keys.enter);
@@ -245,9 +245,9 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     expect(frame(app)).toContain(`SHA-256 ${actual}`);
     expect(frame(app)).toContain(pinned);
     const home = fixture.home('sbx-1')!;
-    expect(existsSync(join(home, '.mastra-workstation/nvim'))).toBe(false);
-    expect(existsSync(join(home, '.mastra-workstation/nvim.partial'))).toBe(false);
-    expect(existsSync(join(home, '.mastra-workstation/nvim.partial.tar.gz'))).toBe(false);
+    expect(existsSync(join(home, '.mastra-workstation/nvim-v0.0.0-fixture'))).toBe(false);
+    expect(existsSync(join(home, '.mastra-workstation/nvim-v0.0.0-fixture.partial'))).toBe(false);
+    expect(existsSync(join(home, '.mastra-workstation/nvim-v0.0.0-fixture.partial.tar.gz'))).toBe(false);
   });
 
   it('says why the connection ended, and reconnects on Enter', async () => {

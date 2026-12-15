@@ -186,6 +186,7 @@ export async function connectSsh(options: SshConnectOptions): Promise<SshConnect
   const tunnels = new Set<WebSocket>();
   // Closing reaches a tunnel still opening, and ssh's side of it, as well as open ones.
   const closing = new AbortController();
+  const leaseSignal = options.signal ? AbortSignal.any([options.signal, closing.signal]) : closing.signal;
   const locals = new Set<Socket>();
 
   const server = createServer({ pauseOnConnect: true }, async local => {
@@ -196,11 +197,11 @@ export async function connectSsh(options: SshConnectOptions): Promise<SshConnect
     try {
       let tunnel: WebSocket;
       try {
-        if (expired(lease)) lease = await options.lease(options.key.publicKey, options.signal);
+        if (expired(lease)) lease = await options.lease(options.key.publicKey, leaseSignal);
         tunnel = await openTunnel(lease, closing.signal);
       } catch (error) {
         if (closing.signal.aborted) throw error;
-        lease = await options.lease(options.key.publicKey, options.signal);
+        lease = await options.lease(options.key.publicKey, leaseSignal);
         tunnel = await openTunnel(lease, closing.signal);
       }
       if (closing.signal.aborted) {
@@ -213,7 +214,8 @@ export async function connectSsh(options: SshConnectOptions): Promise<SshConnect
       pipe(local, tunnel);
       local.resume();
     } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
+      // Our own close isn't a failure to report.
+      if (!closing.signal.aborted) failure = error instanceof Error ? error.message : String(error);
       local.destroy();
     }
   });
@@ -223,6 +225,7 @@ export async function connectSsh(options: SshConnectOptions): Promise<SshConnect
   });
   const { port } = server.address() as AddressInfo;
   const close = () => {
+    options.signal?.removeEventListener('abort', close);
     closing.abort();
     server.close();
     for (const tunnel of tunnels) tunnel.close();

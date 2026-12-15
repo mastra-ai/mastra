@@ -281,6 +281,34 @@ describe('connectSsh', () => {
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
+  it('calls off a lease still being minted when closed', async () => {
+    // The first lease is about to expire, so the connection asks for another, which never answers.
+    const signals: (AbortSignal | undefined)[] = [];
+    const connection = await open({
+      lease: (_key, signal) => {
+        signals.push(signal);
+        if (signals.length > 1)
+          return new Promise<SshLease>((_, reject) =>
+            signal?.addEventListener('abort', () => reject(new Error('The lease request was aborted.'))),
+          );
+        return Promise.resolve({
+          url: 'ws://127.0.0.1:9',
+          headers: {},
+          user: 'user',
+          expiresAt: new Date().toISOString(),
+        });
+      },
+    });
+    client(connection);
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+
+    connection.close();
+    expect(signals[1]?.aborted).toBe(true);
+    // The aborted request settles, and our own close isn't reported as the connection failing.
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(connection.failure).toBeUndefined();
+  });
+
   it('ends the session when its signal aborts', async () => {
     useBridge('echo');
     const abort = new AbortController();

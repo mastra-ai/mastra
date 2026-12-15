@@ -11,7 +11,10 @@ export interface NvimRelease {
   sha256: { x86_64: string; arm64: string };
 }
 
-/** The release installed in a sandbox that has no Neovim, with the digests GitHub publishes for it. */
+/**
+ * The release installed in a sandbox that has no Neovim. The digests are the `digest` GitHub's release API
+ * publishes for each asset (`GET /repos/neovim/neovim/releases/tags/<version>`); take a new pin from there.
+ */
 export const NVIM_RELEASE: NvimRelease = {
   version: 'v0.13.0',
   sha256: {
@@ -45,16 +48,17 @@ const INSTALL_TIMEOUT_SECONDS = 300;
 const DIFF_FILES = 20;
 const REMOTE_READY_MS = 10_000;
 
-// The image's Neovim when it has one; otherwise an official release under ~/.mastra-workstation, checked
-// against its pinned digest and staged beside it, then moved in whole so an interrupted or tampered
-// download never looks installed.
+// The image's Neovim when it has one; otherwise an official release under ~/.mastra-workstation, one
+// directory per version so a new pin reaches sandboxes that have an older install. Checked against its
+// pinned digest (an empty pin or digest never matches) and staged beside it, then moved in whole so an
+// interrupted or tampered download never looks installed.
 // Neovim and each `nvim --server` call create the log directory on start; in a fresh home they race, and
 // a loser either leaves the editor on a "Press ENTER" prompt or writes nvim.log into its working
 // directory. Made here, before any of them runs, it's never contended. This runs over exec, so it relies
 // on exec and the SSH login being the same user with the same home, as driving Neovim over exec does.
-const INSTALL_NVIM = `mkdir -p "\${XDG_STATE_HOME:-$HOME/.local/state}/nvim/logs" 2>/dev/null
+export const INSTALL_NVIM = `mkdir -p "\${XDG_STATE_HOME:-$HOME/.local/state}/nvim/logs" 2>/dev/null
 if command -v nvim >/dev/null 2>&1; then printf 'nvim=%s\\n' "$(command -v nvim)"; exit 0; fi
-dir="$HOME/.mastra-workstation/nvim"
+dir="$HOME/.mastra-workstation/nvim-$NVIM_VERSION"
 if [ ! -x "$dir/bin/nvim" ]; then
   case "$(uname -m)" in
     x86_64|amd64) arch=x86_64; want="$NVIM_SHA256_X86_64" ;;
@@ -69,7 +73,7 @@ if [ ! -x "$dir/bin/nvim" ]; then
   fi
   if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$stage.tar.gz"); else got=$(shasum -a 256 "$stage.tar.gz"); fi
   got=\${got%% *}
-  if [ "$got" != "$want" ]; then
+  if [ -z "$want" ] || [ -z "$got" ] || [ "$got" != "$want" ]; then
     rm -rf "$stage" "$stage.tar.gz"; echo "$url has SHA-256 $got, not the pinned $want" >&2; exit 4
   fi
   tar -xzf "$stage.tar.gz" -C "$stage" --strip-components=1 || { rm -rf "$stage" "$stage.tar.gz"; exit 4; }
@@ -97,8 +101,6 @@ n=0
   echo "count=$n"
 done`;
 
-/** A Vim single-quoted string. */
-
 export interface EditorSessionOptions {
   sandboxId: string;
   /** Where Neovim starts; the sandbox user's home when it's gone. */
@@ -114,6 +116,35 @@ export interface EditorSessionOptions {
   /** What opening is doing, for a status line (an install takes a while). */
   onStep?: (step: string) => void;
   signal?: AbortSignal;
+}
+
+const RELEASE_VERSION = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+
+/** The sandbox's Neovim, installing `release` when it has none; returns the binary's path. */
+export async function installNvim(exec: CodingExec, sandboxId: string, release: NvimRelease): Promise<string> {
+  if (!RELEASE_VERSION.test(release.version)) {
+    throw new Error(`editor.nvim.version ${JSON.stringify(release.version)} isn't a Neovim release tag.`);
+  }
+  for (const arch of ['x86_64', 'arm64'] as const) {
+    if (!SHA256.test(release.sha256[arch] ?? '')) {
+      throw new Error(`editor.nvim.sha256.${arch} isn't a SHA-256 hex digest.`);
+    }
+  }
+  const installed = await exec(INSTALL_NVIM, {
+    env: {
+      NVIM_VERSION: release.version,
+      NVIM_SHA256_X86_64: release.sha256.x86_64,
+      NVIM_SHA256_ARM64: release.sha256.arm64,
+    },
+    timeoutSeconds: INSTALL_TIMEOUT_SECONDS,
+  });
+  const nvim = /^nvim=(.+)$/m.exec(installed.stdout)?.[1];
+  if (installed.exitCode !== 0 || !nvim) {
+    const detail = installed.stderr.trim().split('\n').slice(-2).join('\n');
+    throw new Error(`Couldn't install Neovim in sandbox ${sandboxId}${detail ? `: ${detail}` : '.'}`);
+  }
+  return nvim;
 }
 
 export type EditorDiff =
@@ -149,19 +180,7 @@ export class EditorSession {
 
   static async open(options: EditorSessionOptions): Promise<EditorSession> {
     options.onStep?.('Checking for Neovim in the coding sandbox…');
-    const installed = await options.exec(INSTALL_NVIM, {
-      env: {
-        NVIM_VERSION: (options.nvim ?? NVIM_RELEASE).version,
-        NVIM_SHA256_X86_64: (options.nvim ?? NVIM_RELEASE).sha256.x86_64,
-        NVIM_SHA256_ARM64: (options.nvim ?? NVIM_RELEASE).sha256.arm64,
-      },
-      timeoutSeconds: INSTALL_TIMEOUT_SECONDS,
-    });
-    const nvim = /^nvim=(.+)$/m.exec(installed.stdout)?.[1];
-    if (installed.exitCode !== 0 || !nvim) {
-      const detail = installed.stderr.trim().split('\n').slice(-2).join('\n');
-      throw new Error(`Couldn't install Neovim in sandbox ${options.sandboxId}${detail ? `: ${detail}` : '.'}`);
-    }
+    const nvim = await installNvim(options.exec, options.sandboxId, options.nvim ?? NVIM_RELEASE);
     options.onStep?.('Connecting over SSH…');
     const socket = `/tmp/mastra-editor-${randomUUID().slice(0, 8)}.sock`;
     const command = `cd ${shellQuote(options.cwd)} 2>/dev/null || cd; exec ${shellQuote(nvim)} --listen ${shellQuote(socket)}`;
