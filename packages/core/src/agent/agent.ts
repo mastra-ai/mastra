@@ -441,6 +441,8 @@ import type { AgentCapabilities } from './workflows/prepare-stream/schema';
 /** Whether a failed owned recovery should terminate observers of the run. */
 interface RehydratedRecoveryState {
   requestContext: RequestContext;
+  /** The agent's defaults, read once for the recovered turn. */
+  defaultOptions: PublicAgentExecutionOptions<any> | undefined;
   threadId?: string;
   resourceId?: string;
   messageList: MessageList;
@@ -13198,6 +13200,7 @@ export class Agent<
     runId,
     workflowInput,
     requestContext,
+    defaultOptions,
     threadId,
     resourceId,
     messageList,
@@ -13209,6 +13212,7 @@ export class Agent<
     runId: string;
     workflowInput: DurableAgenticWorkflowInput;
     requestContext: RequestContext;
+    defaultOptions: PublicAgentExecutionOptions<any> | undefined;
     threadId?: string;
     resourceId?: string;
     messageList: MessageList;
@@ -13238,7 +13242,6 @@ export class Agent<
       // Recovered runs run the agent's default lifecycle callbacks like stream() does, then the
       // caller's. Both run (rather than the caller replacing the default) because
       // recoverActiveRuns() and automatic recovery always pass their own bookkeeping callbacks.
-      const defaultOptions = await this.getDefaultOptions({ requestContext });
       const onFinish = async (result: any) => {
         await defaultOptions?.onFinish?.(result);
         await options?.onFinish?.(result);
@@ -13516,6 +13519,8 @@ export class Agent<
     }
     executionFence.throwIfLost();
 
+    const defaultOptions = await wrapped.getDefaultOptions({ requestContext });
+
     // The entry below carries a live model, so resolveRuntimeDependencies trusts
     // it as fully hydrated and never rebuilds tools — they must be restored here.
     let tools: Record<string, CoreTool> = {};
@@ -13526,6 +13531,7 @@ export class Agent<
         threadId,
         resourceId,
         requestContext,
+        resolvedDefaultOptions: defaultOptions,
         memoryConfig: workflowInput.state?.memoryConfig,
         autoResumeSuspendedTools: workflowInput.options?.autoResumeSuspendedTools,
         clientTools: workflowInput.options?.clientTools as ToolsInput | undefined,
@@ -13738,6 +13744,7 @@ export class Agent<
 
     return {
       requestContext,
+      defaultOptions,
       threadId,
       resourceId,
       messageList,
@@ -14100,6 +14107,7 @@ export class Agent<
         runId,
         workflowInput,
         requestContext,
+        defaultOptions: recoveryState.defaultOptions,
         threadId,
         resourceId,
         messageList,
