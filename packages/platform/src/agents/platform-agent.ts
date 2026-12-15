@@ -19,6 +19,8 @@ import { createTool } from '@mastra/core/tools';
 import { PlatformAgentConfiguration, PlatformAgentReloadError } from './configuration';
 import type { PlatformStoredInstructions } from './configuration';
 import { PlatformAgentConversation } from './conversation';
+import { signalActivityIn, signalRequestsIn } from './signals';
+import type { PlatformSignalEvent, PlatformSignalRequests } from './signals';
 
 type ClientAgent = ReturnType<MastraClient['getAgent']>;
 
@@ -366,6 +368,33 @@ export class PlatformAgent extends Agent<string> {
     params: { resourceId: string; page?: number; perPage?: number },
   ): Promise<Omit<ListMemoryThreadMessagesResponse, 'messages'> & { messages: MastraDBMessage[] }> {
     return this.#client.listThreadMessages(threadId, { ...params, agentId: this.id });
+  }
+
+  /** Every message in one of the end user's threads with this agent, oldest first. */
+  async #allMessages(threadId: string, params: { resourceId: string }): Promise<MastraDBMessage[]> {
+    const messages: MastraDBMessage[] = [];
+    for (let page = 0; ; page++) {
+      const result = await this.listMessages(threadId, { ...params, page });
+      messages.push(...result.messages);
+      if (!result.hasMore) return messages;
+    }
+  }
+
+  /**
+   * The signal requests one of this agent's threads leaves open — what the agent owes an answer
+   * to — and the ones due an answer now: those not waiting on an answer to a request this agent
+   * sent after them. Read from the thread's messages.
+   */
+  async listOpenRequests(threadId: string, params: { resourceId: string }): Promise<PlatformSignalRequests> {
+    return signalRequestsIn(await this.#allMessages(threadId, params));
+  }
+
+  /**
+   * The signal events one of this agent's threads carries, oldest first: signals received, signals
+   * sent (with the request each opened, answered, or passed on), and run-end reply markers.
+   */
+  async listSignalActivity(threadId: string, params: { resourceId: string }): Promise<PlatformSignalEvent[]> {
+    return signalActivityIn(await this.#allMessages(threadId, params));
   }
 
   /**

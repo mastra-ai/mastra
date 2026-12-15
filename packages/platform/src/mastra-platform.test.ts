@@ -505,6 +505,82 @@ describe('MastraPlatform managed agents', () => {
     await expect(agent.delete()).rejects.toThrow(/404/);
     await expect(client.getAgent(agent.id)).rejects.toThrow(/404/);
   });
+
+  it('deletes an agent by id without reading it first', async () => {
+    const client = platform();
+    const agent = await client.createAgent({ name: 'Ephemeral', instructions: 'Short-lived.' });
+
+    await client.deleteAgent(agent.id);
+
+    expect(Object.keys(await client.listAgents())).not.toContain(agent.id);
+    await expect(client.getAgent(agent.id)).rejects.toThrow(/404/);
+    await expect(client.deleteAgent(agent.id)).rejects.toThrow(/404/);
+  });
+
+  it("reads the signal requests and activity an agent's thread carries", async () => {
+    const agent = await platform().createAgent({ name: 'Signals', instructions: 'Coordinate the fleet.' });
+    const memory = { thread: 'thread-signals', resource: 'user-signals' };
+    await agent.generate('Where is my invoice?', { memory });
+
+    // What the Managed Agents runtime writes for signals: a received request, a request this
+    // agent sent, and the answer that came back for it.
+    const at = (offset: number) => new Date(Date.now() + offset);
+    await platformApi.storage.stores.memory!.saveMessages({
+      messages: [
+        {
+          id: 'sig-1',
+          threadId: memory.thread,
+          resourceId: memory.resource,
+          role: 'signal',
+          createdAt: at(1000),
+          content: {
+            format: 2,
+            parts: [],
+            metadata: { signal: { attributes: { requestId: 'r1', fromAgentId: 'planner', fromThreadId: 'p-1' } } },
+          },
+        },
+        {
+          id: 'sig-2',
+          threadId: memory.thread,
+          resourceId: memory.resource,
+          role: 'assistant',
+          createdAt: at(2000),
+          content: {
+            format: 2,
+            parts: [
+              {
+                type: 'tool-invocation',
+                toolInvocation: { state: 'result', toolName: 'agent_signal_send', result: { requestId: 'mine' } },
+              },
+            ],
+          },
+        },
+        {
+          id: 'sig-3',
+          threadId: memory.thread,
+          resourceId: memory.resource,
+          role: 'signal',
+          createdAt: at(3000),
+          content: {
+            format: 2,
+            parts: [],
+            metadata: { signal: { attributes: { inReplyTo: 'mine', fromAgentId: 'qa', fromThreadId: 'q-1' } } },
+          },
+        },
+      ] as never[],
+    });
+
+    const requests = await agent.listOpenRequests(memory.thread, { resourceId: memory.resource });
+    expect(requests.open).toEqual([{ id: 'r1', agentId: 'planner', threadId: 'p-1' }]);
+    expect(requests.due).toEqual([{ id: 'r1', agentId: 'planner', threadId: 'p-1' }]);
+
+    const activity = await agent.listSignalActivity(memory.thread, { resourceId: memory.resource });
+    expect(activity).toEqual([
+      { kind: 'received', fromAgentId: 'planner', fromThreadId: 'p-1', requestId: 'r1' },
+      { kind: 'sent', requestId: 'mine' },
+      { kind: 'received', fromAgentId: 'qa', fromThreadId: 'q-1', inReplyTo: 'mine' },
+    ]);
+  });
 });
 
 describe("updating an agent's tools", () => {

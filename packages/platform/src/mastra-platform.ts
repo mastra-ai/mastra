@@ -368,6 +368,18 @@ export class MastraProject {
   }
 
   /**
+   * Deletes a managed agent by id, along with its workspace bucket and Gateway key, without
+   * reading it first.
+   */
+  async deleteAgent(agentId: string): Promise<void> {
+    // The API answers 204 with no body; `stream` returns the response instead of parsing JSON.
+    await this.#services.client.request(`/agents/${encodeURIComponent(agentId)}`, {
+      method: 'DELETE',
+      stream: true,
+    });
+  }
+
+  /**
    * An existing managed agent, with its name, instructions, model, and tools read from the
    * Platform.
    */

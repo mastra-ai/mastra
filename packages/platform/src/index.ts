@@ -88,6 +88,8 @@ export type {
   PlatformUnknownInstructionBlock,
 } from './agents/configuration';
 export { PlatformAgentConversation } from './agents/conversation';
+export { signalActivityIn, signalRequestsIn } from './agents/signals';
+export type { PlatformSignalEvent, PlatformSignalRequest, PlatformSignalRequests } from './agents/signals';
 export { PlatformOwnedConnections } from './connections';
 export type { PlatformConnectLaunch, PlatformConnectProvider, PlatformOwnedConnection } from './connections';
 export { WorkstationAssistant, PlatformAssistantSetupError, redactForModel } from './assistant/index';
