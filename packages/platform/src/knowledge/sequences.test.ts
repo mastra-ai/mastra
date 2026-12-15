@@ -158,6 +158,8 @@ describe('sequences through PlatformKnowledge', () => {
       b: { __knowledgeDate: 'not a date', extra: 1 },
       d: { __knowledgeDate: 'not a date' },
       c: { __knowledgeMap: [['k', 1]], extra: true },
+      e: { __knowledgeMap: [1] },
+      f: { __knowledgeMap: [['k']] },
     };
     expect(decodeKnowledgeTransport(encodeKnowledgeTransport({ properties }))).toEqual({ properties });
   });

@@ -193,7 +193,11 @@ function decode<T>(text: string): T {
       const date = new Date(value.__knowledgeDate);
       if (!Number.isNaN(date.getTime())) return date;
     }
-    if (wrapped(value, '__knowledgeMap') && Array.isArray(value.__knowledgeMap)) {
+    if (
+      wrapped(value, '__knowledgeMap') &&
+      Array.isArray(value.__knowledgeMap) &&
+      value.__knowledgeMap.every(entry => Array.isArray(entry) && entry.length === 2)
+    ) {
       return new Map(value.__knowledgeMap as [unknown, unknown][]);
     }
     return value;
