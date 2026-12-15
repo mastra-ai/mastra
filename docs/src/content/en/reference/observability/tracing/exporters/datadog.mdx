@@ -193,6 +193,20 @@ Mastra span types are mapped to Datadog LLM Observability span kinds. When your 
 
 All unmapped span types (including `MODEL_CHUNK`, `WORKFLOW_STEP`, `GENERIC`, and future span types) automatically default to `task`.
 
+## Cost tracking
+
+Datadog shows a span's `total_cost` metric as its cost when the metric is set, and estimates the cost from token metrics and its own model prices when it isn't. The exporter sets `total_cost` on a `MODEL_INFERENCE` span only when the cost metadata of that model call meets every condition:
+
+- `costContext.costMetadata.source` is `'provider_reported'`, meaning the model provider returned the cost, as OpenRouter and Vercel AI Gateway do.
+- `costContext.costUnit` is `'USD'`.
+- `costContext.estimatedCost` is a finite number greater than `0`.
+
+Mastra's own cost estimates aren't exported, so Datadog prices those spans with its model prices. A reported cost of `0` is skipped as well. Vercel AI Gateway reports `0` for bring-your-own-key requests, which your model provider still bills, and Datadog's estimate is closer to that charge.
+
+Datadog still estimates the input and output parts of the cost from its own prices. Their sum can differ from the total it shows.
+
+The cost is sent only when your `@mastra/core` version emits `MODEL_INFERENCE` spans.
+
 ## Feedback export
 
 Feedback recorded with [`addFeedback()`](/docs/observability/feedback) is exported to Datadog as end-user feedback. Feedback with a `spanId` targets that span, and feedback with only a `traceId` targets the trace. No extra configuration is needed.
