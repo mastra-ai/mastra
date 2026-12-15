@@ -363,6 +363,7 @@ const ITEM_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
   links: { kind: 'links' },
   aliases: { kind: 'aliases' },
   fingerprint: { kind: 'string' },
+  occurredAt: { kind: 'isoTime' },
 };
 
 function checkString(value: unknown, where: string, nonEmpty = false): string {
@@ -531,7 +532,7 @@ function checkFields<T>(
           throw new TypeError(`${at}.orderBy must be "timeline" or "position".`);
         }
         if (sequence.itemSchema !== undefined && !KNOWLEDGE_SCHEMA_NAME.test(sequence.itemSchema)) {
-          throw new TypeError(`${at}.itemSchema must be a schema name from Knowledge config propertySchemas.`);
+          throw new TypeError(`${at}.itemSchema must be a schema name the importer or Knowledge config declares.`);
         }
         out[key] = sequence;
         break;

@@ -16,7 +16,7 @@ const item = (fields: Partial<KnowledgeImportItem> & { sourceId: string }): Know
   ...fields,
 });
 
-function setup() {
+function setup(target = 'docs:acme#crm') {
   let ops: KnowledgeImporterOp[] = [];
   let probe: ((ctx: KnowledgeImporterContext<Record<string, never>, never>) => Promise<void>) | undefined;
   const knowledge = new Knowledge({
@@ -32,7 +32,7 @@ function setup() {
           }
           await probe?.(ctx);
         }
-      })({ id: 'b1', target: 'docs:acme#crm' }),
+      })({ id: 'b1', target }),
     ],
   });
   const run = (next: KnowledgeImporterOp[], after?: typeof probe) => {
@@ -231,6 +231,7 @@ describe('importer item keys', () => {
     ['a key too long encoded', { key: ':'.repeat(171) }, /512/],
     ['a fingerprint over 256 characters', { fingerprint: 'f'.repeat(257) }, /fingerprint must be at most 256/],
     ['a newline in a key', { key: 'a\nb' }, /key must not contain a newline/],
+    ['a "|" in a key', { key: 'a|b' }, /key must not contain "\|"/],
     ['a newline in a path segment', { path: ['a\nb'] }, /path segments must not contain a newline/],
     ['a newline in the sourceId it is keyed by', { sourceId: 'a\nb' }, /sourceId must not contain a newline/],
     [
@@ -255,6 +256,91 @@ describe('importer item keys', () => {
     expect(() =>
       parseKnowledgeImporterFlushBody({ ops: [{ op: 'declare', item: { sourceId: 'a', title: 'A', key: 3 } }] }),
     ).toThrow(TypeError);
+  });
+
+  it('refuses a new page or folder whose key from its sourceId or path holds "|", and keeps one saved before', async () => {
+    const { knowledge, run, page } = setup();
+    await run([{ op: 'upsert', item: item({ sourceId: 'plain' }) }]);
+    const storage = await knowledge.getStorage();
+    await storage.createPage({
+      parentId: (await page('crm'))!.id,
+      key: 'old|key',
+      name: 'Old|name',
+      body: '',
+      provenance: { author: 'test' },
+    });
+    const receipt = await run([
+      { op: 'upsert', item: item({ sourceId: 'plain' }) },
+      { op: 'upsert', item: item({ sourceId: 'a|b' }) },
+      { op: 'upsert', item: item({ sourceId: 'p', path: ['folder', 'x|y'] }) },
+      { op: 'upsert', item: item({ sourceId: 'q', path: ['f|g', 'leaf'] }) },
+      { op: 'upsert', item: item({ sourceId: 'old|key', title: 'Old|name' }) },
+      { op: 'upsert', item: item({ sourceId: 'c', path: ['old|key', 'child'] }) },
+    ]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 3 } });
+    expect(await page('crm/a|b')).toBeNull();
+    expect(await page('crm/folder/x|y')).toBeNull();
+    expect(await page('crm/f|g')).toBeNull();
+    expect((await page('crm/old|key'))?.body).toBe('body of old|key');
+    expect(await page('crm/old|key/child')).not.toBeNull();
+  });
+
+  it('refuses to create a target folder whose key holds "|"', async () => {
+    const { run, page } = setup('docs:acme#crm|archive');
+    const receipt = await run([{ op: 'upsert', item: item({ sourceId: 'a' }) }]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 0, refused: 1 } });
+    expect(await page('crm|archive')).toBeNull();
+  });
+
+  it('refuses moving an imported page to a path whose key holds "|"', async () => {
+    const { run, page } = setup();
+    await run([{ op: 'upsert', item: item({ sourceId: 'r', path: ['old'] }) }]);
+    const receipt = await run([{ op: 'upsert', item: item({ sourceId: 'r', path: ['a|b'] }) }]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 1 } });
+    expect(await page('crm/a|b')).toBeNull();
+    expect(await page('crm/old')).not.toBeNull();
+  });
+
+  it('imports a title holding "|" and links to it with the "|" escaped', async () => {
+    const { knowledge, run, page } = setup();
+    const storage = await knowledge.getStorage();
+    await run([{ op: 'upsert', item: item({ sourceId: 'plain' }) }]);
+    await storage.createPage({
+      parentId: (await page('crm'))!.id,
+      key: 'old|key',
+      name: 'Old',
+      body: '',
+      provenance: { author: 'test' },
+    });
+    const receipt = await run([
+      { op: 'upsert', item: item({ sourceId: 'plan', title: 'Q3 | Q4 plan' }) },
+      { op: 'upsert', item: item({ sourceId: 'plain', title: 'Plain | renamed' }) },
+      { op: 'upsert', item: item({ sourceId: 'old|key' }) },
+      {
+        op: 'upsert',
+        item: item({ sourceId: 'hub', links: [{ sourceId: 'plan', rel: 'plan' }, { sourceId: 'old|key' }] }),
+      },
+    ]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 0 } });
+    const plan = (await page('crm/plan'))!;
+    expect(plan.name).toBe('Q3 | Q4 plan');
+    expect((await page('crm/plain'))?.name).toBe('Plain | renamed');
+    const legacy = (await page('crm/old|key'))!;
+    const hub = (await page('crm/hub'))!;
+    expect(hub.body).toContain('- plan: [[docs:acme#crm/plan]]');
+    expect(hub.body).toContain('- [[docs:acme#crm/old\\|key]]');
+    const out = async (pageId: string) =>
+      (await storage.listPageLinks({ pageIds: [pageId], read: 'all', direction: 'out' }))
+        .map(link => link.toPageId)
+        .sort();
+    expect(await out(hub.id)).toEqual([plan.id, legacy.id].sort());
+
+    // A person's link to the imported title, with its "|" escaped, reaches it and keeps its text.
+    const note = (
+      await knowledge.upsertPage({ scope: 'docs:acme', path: 'note', name: 'Note', body: 'see [[Q3 \\| Q4 plan]]' })
+    ).page;
+    expect(await out(note.id)).toEqual([plan.id]);
+    expect((await storage.getPage({ id: note.id, read: 'all' }))?.body).toBe('see [[Q3 \\| Q4 plan]]');
   });
 
   it('refuses keyed items on a store without page re-key', async () => {

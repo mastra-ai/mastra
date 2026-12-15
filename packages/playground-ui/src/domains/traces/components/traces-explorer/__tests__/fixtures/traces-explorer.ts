@@ -15,6 +15,7 @@ type GetTraceResponse = Awaited<ReturnType<MastraClient['getTrace']>>;
 type ListFeedbackResponse = Awaited<ReturnType<MastraClient['listFeedback']>>;
 type MetricBreakdownResponse = Awaited<ReturnType<MastraClient['getMetricBreakdown']>>;
 type GetSpanResponse = Awaited<ReturnType<MastraClient['getSpan']>>;
+type ListSpanScoresResponse = Awaited<ReturnType<MastraClient['listScoresBySpan']>>;
 
 export const traceQueryCapabilities: GetObservabilityCapabilitiesResponse = {
   observabilityStorageType: 'ObservabilityStorageDuckDB',
@@ -272,6 +273,27 @@ export const weatherTraceUsage: MetricBreakdownResponse = {
 export const emptyScores: ListScoresResponse = {
   scores: [],
   pagination: { total: 0, page: 0, perPage: 10, hasMore: false },
+};
+
+/** One score on the weather trace's root span, as `listScoresBySpan` returns it. */
+export const weatherRootScores: ListSpanScoresResponse = {
+  scores: [
+    {
+      id: 'score-weather',
+      scorerId: 'answer-relevancy',
+      entityId: 'weather-agent',
+      runId: 'run-weather',
+      score: 0.8,
+      scorer: { name: 'Answer relevancy' },
+      source: 'LIVE',
+      entity: {},
+      traceId: 'trace-weather',
+      spanId: 'span-weather',
+      createdAt: '2026-08-30T12:00:02.000Z',
+      updatedAt: null,
+    },
+  ],
+  pagination: { total: 1, page: 0, perPage: 10, hasMore: false },
 };
 
 export const emptyFeedback: ListFeedbackResponse = {

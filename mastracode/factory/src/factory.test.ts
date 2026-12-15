@@ -15,6 +15,7 @@ import { AgentController } from '@mastra/core/agent-controller';
 import type { MastraBrowser } from '@mastra/core/browser';
 import { AgentControllerChannels } from '@mastra/core/channels';
 import { Knowledge } from '@mastra/core/knowledge';
+import { MastraGateway } from '@mastra/core/llm';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute, AuthInitContext, IMastraAuthProvider, ServerConfig } from '@mastra/core/server';
@@ -46,6 +47,11 @@ import type { VersionControl } from './capabilities/version-control.js';
 import { MastraFactory } from './factory.js';
 import type { FactoryIntegration, IntegrationContext } from './integrations/base.js';
 import type * as platformGithubModule from './integrations/platform/github/integration.js';
+import { postedRunErrorReset } from './integrations/posted-run-error.js';
+import { migrateFactoryStorage } from './migrations/index.js';
+import type * as migrationsModule from './migrations/index.js';
+import { FACTORY_MIGRATIONS } from './migrations/registry.js';
+import type { MigrationRunReport } from './migrations/report.js';
 import { invalidateCustomProvidersSnapshots } from './routes/custom-provider-source.js';
 import type * as projectRoutesModule from './routes/projects.js';
 import { loose } from './routes/route.js';
@@ -272,6 +278,20 @@ vi.mock('./session/resource-migration', async importOriginal => {
     ...actual,
     migrateSessionResources: (deps: Parameters<typeof actual.migrateSessionResources>[0]) =>
       sessionMigrationOverride.current?.() ?? actual.migrateSessionResources(deps),
+  };
+});
+
+// Replace the boot's storage-migration report so tests can show what boot logs. Unset, the real
+// report runs over the shipped registry.
+const migrationReportOverride: {
+  current?: (options: Parameters<typeof migrationsModule.migrateFactoryStorage>[0]) => Promise<MigrationRunReport>;
+} = {};
+vi.mock('./migrations/index', async importOriginal => {
+  const actual = await importOriginal<typeof migrationsModule>();
+  return {
+    ...actual,
+    migrateFactoryStorage: (options: Parameters<typeof actual.migrateFactoryStorage>[0]) =>
+      migrationReportOverride.current?.(options) ?? actual.migrateFactoryStorage(options),
   };
 });
 
@@ -620,6 +640,16 @@ describe('MastraFactory.prepare', () => {
       observerModelId: 'openai/observer-1',
     });
 
+    // An unchanged row leaves the context as it was, so Agent keeps the workspace and memory
+    // resolutions it made with it.
+    const loaded = requestContext.get('mastra__factoryMemorySettings');
+    const entries = [...requestContext.entries()];
+    const writes = requestContext.__getWriteCount();
+    await inputProcessors({ requestContext });
+    expect(requestContext.get('mastra__factoryMemorySettings')).toBe(loaded);
+    expect([...requestContext.entries()]).toEqual(entries);
+    expect(requestContext.__getWriteCount()).toBe(writes);
+
     await memorySettings.patch({
       orgId: 'local',
       userId: 'local',
@@ -649,9 +679,10 @@ describe('MastraFactory.prepare', () => {
     const input = await inputProcessors({ requestContext: new RequestContext() });
     expect(input.slice(0, 3)).toEqual([first, second, expect.any(FactoryEnvironmentStateProcessor)]);
     const output = config.outputProcessors as unknown[];
-    expect(output).toHaveLength(2);
+    expect(output).toHaveLength(3);
     expect(output[0]).toBe(out);
     expect(output[1]).toBeInstanceOf(FactoryReplyCredentialProcessor);
+    expect(output[2]).toBe(postedRunErrorReset);
   });
 
   it('still loads the saved memory settings when work items are unavailable', async () => {
@@ -699,6 +730,13 @@ describe('MastraFactory.prepare', () => {
     expect(emitEvent).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'error', errorType: 'factory_memory_settings_unavailable' }),
     );
+
+    // The same failure again leaves the context unchanged, so Agent keeps the lookups it made.
+    const marker = requestContext.get('mastra__factoryMemorySettings');
+    const writes = requestContext.__getWriteCount();
+    await inputProcessors({ requestContext });
+    expect(requestContext.get('mastra__factoryMemorySettings')).toBe(marker);
+    expect(requestContext.__getWriteCount()).toBe(writes);
     warn.mockRestore();
   });
 
@@ -1477,6 +1515,92 @@ describe('MastraFactory.prepare', () => {
       publicUrl: 'http://localhost:4111',
       allowedOrigins: [],
     } satisfies AuthInitContext);
+  });
+
+  it('logs storage migrations boot has not seen finished, and leaves applying them to the host', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const calls: unknown[] = [];
+    migrationReportOverride.current = async options => {
+      calls.push(options.mode);
+      return {
+        mode: 'status',
+        owner: 'boot',
+        outcome: 'inspected',
+        journal: 'bootstrapped',
+        complete: false,
+        partial: false,
+        entries: [
+          {
+            id: '0001_add_field',
+            kind: 'schema',
+            scope: 'global',
+            status: 'done',
+            scopes: { done: 1, pending: 0, running: 0, failed: 0, blocked: 0 },
+            errors: [],
+          },
+          {
+            id: '0002_backfill_field',
+            kind: 'data',
+            scope: 'project',
+            status: 'failed',
+            scopes: { done: 1, pending: 0, running: 0, failed: 1, blocked: 0 },
+            errors: [],
+          },
+          {
+            id: '0003_finish',
+            kind: 'data',
+            scope: 'global',
+            status: 'pending',
+            scopes: { done: 0, pending: 1, running: 0, failed: 0, blocked: 0 },
+            errors: [],
+          },
+        ],
+      };
+    };
+    onTestFinished(() => {
+      migrationReportOverride.current = undefined;
+    });
+
+    await prepareFactory({ storage: fakeStorage() });
+
+    expect(calls).toEqual(['status']);
+    expect(warn).toHaveBeenCalledWith(
+      '[factory] storage migrations not finished: 0002_backfill_field (failed), 0003_finish (pending). Run factory.migrate() to apply them.',
+    );
+  });
+
+  it('still boots when the storage migration report throws', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    migrationReportOverride.current = () => Promise.reject(new Error('catalog unreadable'));
+    onTestFinished(() => {
+      migrationReportOverride.current = undefined;
+    });
+
+    await prepareFactory({ storage: fakeStorage() });
+
+    expect(warn).toHaveBeenCalledWith('[factory] storage migrations could not be checked: catalog unreadable');
+  });
+
+  it('names every shipped migration a store has not run, and logs nothing once factory.migrate() ran them', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const storage = fakeStorage();
+    const factory = new MastraFactory({ secretEncryption, storage });
+
+    await factory.prepare();
+
+    const pending = FACTORY_MIGRATIONS.map(({ id }) => `${id} (pending)`).join(', ');
+    expect(warn).toHaveBeenCalledWith(
+      `[factory] storage migrations not finished: ${pending}. Run factory.migrate() to apply them.`,
+    );
+    // Boot only reports, so it never bootstraps the journal.
+    expect(await storage.collectionExists('factory_migrations')).toBe(false);
+
+    expect(await factory.migrate()).toMatchObject({ outcome: 'finished', complete: true });
+
+    // The status read the next boot makes finds nothing to report.
+    const status = await migrateFactoryStorage({ storage, mode: 'status' });
+    expect(status).toMatchObject({ outcome: 'inspected', complete: true });
+    expect(status.entries.map(entry => entry.status)).toEqual(FACTORY_MIGRATIONS.map(() => 'done'));
   });
 
   it('surfaces provider init failures at prepare()', async () => {
@@ -2763,8 +2887,9 @@ describe('MastraFactory.prepare', () => {
       // Install the resolver the factory registered, so tenant resolution needs
       // the policy token prepareSessionRunContext sets, as in a deployment.
       const actual = await vi.importActual<typeof tenantCredentialsModule>('./routes/tenant-credentials');
-      const [credentials, deploymentProviders, resolveTenant] = registerTenantCredentialResolverMock.mock.calls[0]!;
-      actual.registerTenantCredentialResolver(credentials, deploymentProviders, resolveTenant);
+      const [credentials, deploymentProviders, resolveTenant, resolverOptions] =
+        registerTenantCredentialResolverMock.mock.calls[0]!;
+      actual.registerTenantCredentialResolver(credentials, deploymentProviders, resolveTenant, resolverOptions);
       try {
         const prepareWake = config.prepareWakeRequestContext as (args: {
           requestContext: RequestContext;
@@ -3245,6 +3370,244 @@ describe('MastraFactory.prepare', () => {
     }
   });
 
+  it("offers MCP callers the Factory's API as tools, run as them with the access they have in the UI", async () => {
+    const users: Record<string, object> = {
+      admin: { id: 'user_a', organizationId: 'org_1', role: 'admin' },
+      member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
+      viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
+      // A sign-in that names no role: the provider says who administers the org.
+      owner: { id: 'user_o', organizationId: 'org_1' },
+    };
+    const admins = new Set(['user_o']);
+    // Who the configured tools were resolved for, each time the tool catalog listed them.
+    const toolsResolvedFor: unknown[] = [];
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: fakeProvider({
+        authenticateToken: vi.fn(async (token: string) => users[token] ?? null),
+        ensureOrganization: vi.fn(async () => {}),
+        isOrganizationAdmin: vi.fn(async (_orgId: string, userId: string) => admins.has(userId)),
+      }),
+      publicUrl: 'https://factory.example.com',
+      tools: ({ requestContext }) => {
+        toolsResolvedFor.push(requestContext.get('user'));
+        return { deploy_preview: { description: 'Deploy a preview.', execute: async () => ({}) } };
+      },
+      mcp: { authorizationServers: ['https://auth.example.com'] },
+    });
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: {
+        ...sessionNotifierStub,
+        listAvailableModels: async () => [
+          { id: 'openai/gpt-5.6', modelName: 'gpt-5.6', provider: 'openai', hasApiKey: false },
+          { id: 'anthropic/claude-fable-5', modelName: 'claude-fable-5', provider: 'anthropic', hasApiKey: false },
+        ],
+      },
+      authStorage: {},
+    });
+    const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+    const created = await app.request('http://localhost/web/factory/projects', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+    expect(created.status).toBe(201);
+
+    const rpc = async (token: string, method: string, params: { name?: string; arguments?: object } = {}) => {
+      const response = await app.request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'Mcp-Protocol-Version': '2026-07-28',
+          'Mcp-Method': method,
+          ...('name' in params ? { 'Mcp-Name': String(params.name) } : {}),
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method,
+          params: {
+            ...params,
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientInfo': { name: 'test', version: '1.0.0' },
+              'io.modelcontextprotocol/clientCapabilities': {},
+            },
+          },
+        }),
+      });
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      const json = text.startsWith('{')
+        ? text
+        : text
+            .split('\n')
+            .find(line => line.startsWith('data:'))!
+            .slice(5);
+      return JSON.parse(json).result;
+    };
+    type ListedTool = {
+      name: string;
+      inputSchema?: { required?: string[]; properties?: object };
+      annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+    };
+    const listTools = async (token: string) => (await rpc(token, 'tools/list')).tools as ListedTool[];
+    const toolNames = async (token: string) => (await listTools(token)).map(tool => tool.name);
+    const callTool = async (token: string, name: string, args: object = {}) => {
+      const result = await rpc(token, 'tools/call', { name, arguments: args });
+      return { isError: result.isError === true, text: result.content?.[0]?.text as string };
+    };
+
+    // Each caller is offered what the routes would let them do.
+    const viewerTools = await toolNames('viewer');
+    expect(viewerTools).toEqual(expect.arrayContaining(['factory_board_catalog', 'factory_intake_route_list']));
+    expect(viewerTools).not.toContain('factory_board_create');
+    expect(viewerTools).toEqual(expect.arrayContaining(['factory_session_list', 'factory_session_get']));
+    expect(viewerTools).not.toContain('factory_session_delete');
+    const memberTools = await toolNames('member');
+    expect(memberTools).toContain('factory_decision_approve');
+    expect(memberTools).toEqual(expect.arrayContaining(['factory_session_title_update', 'factory_session_delete']));
+    // Settings only an admin may change aren't offered to anyone else.
+    for (const adminTool of ['factory_project_update', 'factory_board_create', 'factory_skill_create']) {
+      expect(memberTools).not.toContain(adminTool);
+    }
+    expect(await toolNames('admin')).toEqual(
+      expect.arrayContaining(['factory_project_update', 'factory_board_create']),
+    );
+    // An admin as their provider says, with no role on their sign-in, is one here too.
+    expect(await toolNames('owner')).toEqual(
+      expect.arrayContaining(['factory_project_update', 'factory_skill_create']),
+    );
+
+    // The hints say what a call does, whoever may make it: marking attention read changes it.
+    const hints = Object.fromEntries((await listTools('viewer')).map(tool => [tool.name, tool.annotations]));
+    expect(hints.factory_board_catalog).toMatchObject({ readOnlyHint: true });
+    expect(hints.factory_intake_dry_run).toMatchObject({ readOnlyHint: true });
+    expect(hints.factory_attention_read).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    expect(hints.factory_attention_archive).toMatchObject({ readOnlyHint: false });
+
+    // A lookup answers what the route does, for the project the endpoint serves.
+    const catalog = await callTool('viewer', 'factory_board_catalog');
+    expect(catalog.isError).toBe(false);
+    expect(JSON.parse(catalog.text).boards).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'work' })]));
+
+    // A skill the caller creates is in the list, which is for the endpoint's project too.
+    const skill = '---\nname: release-notes\ndescription: Write release notes for a merged change\n---\n\n# Notes\n';
+    const createdSkill = await callTool('owner', 'factory_skill_create', {
+      body: { name: 'release-notes', content: skill },
+    });
+    expect(createdSkill.isError, createdSkill.text).toBe(false);
+    const skills = await callTool('viewer', 'factory_skill_list');
+    expect(JSON.parse(skills.text).skills).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'release-notes' })]),
+    );
+
+    // The tools a board phase can grant are the ones the Factory UI's phase editor is given.
+    expect(viewerTools).toContain('factory_tool_catalog');
+    expect(hints.factory_tool_catalog).toMatchObject({ readOnlyHint: true });
+    // It asks the caller for nothing.
+    const catalogTool = (await listTools('viewer')).find(tool => tool.name === 'factory_tool_catalog');
+    expect(catalogTool?.inputSchema?.required ?? []).toEqual([]);
+    expect(catalogTool?.inputSchema?.properties ?? {}).toEqual({});
+    // The configured tools are resolved for the MCP caller, as their own sessions would get them.
+    toolsResolvedFor.length = 0;
+    const sessionTools = await callTool('viewer', 'factory_tool_catalog');
+    expect(sessionTools.isError, sessionTools.text).toBe(false);
+    expect(toolsResolvedFor).toEqual([{ workosId: 'user_v', organizationId: 'org_1' }]);
+    expect(JSON.parse(sessionTools.text).tools).toContainEqual({
+      id: 'deploy_preview',
+      label: 'deploy_preview',
+      description: 'Deploy a preview.',
+      group: 'custom',
+    });
+    const served = await app.request('http://localhost/web/factory/tools', {
+      headers: { Authorization: 'Bearer viewer' },
+    });
+    expect(served.status).toBe(200);
+    expect(JSON.parse(sessionTools.text)).toEqual(await served.json());
+    // Personal model defaults: anyone may look, anyone who writes may change their own, and
+    // a change is the caller's alone, as the same read over HTTP shows.
+    expect(viewerTools).toContain('factory_default_model_get');
+    expect(viewerTools).not.toContain('factory_default_model_update');
+    expect(memberTools).toEqual(expect.arrayContaining(['factory_default_model_update', 'factory_model_packs_update']));
+    expect(hints.factory_default_model_get).toMatchObject({ readOnlyHint: true });
+    const setDefault = await callTool('member', 'factory_default_model_update', {
+      body: { modelId: 'openai/gpt-5.6' },
+    });
+    expect(setDefault.isError, setDefault.text).toBe(false);
+    expect(JSON.parse(setDefault.text)).toEqual({ ok: true, modelId: 'openai/gpt-5.6' });
+    const quick = { id: 'quick', name: 'Quick', models: [{ modelId: 'openai/gpt-5.6-sol', thinkingLevel: 'low' }] };
+    const setPacks = await callTool('member', 'factory_model_packs_update', {
+      body: { modelPacks: [quick], defaultModelPackId: 'quick' },
+    });
+    expect(setPacks.isError, setPacks.text).toBe(false);
+    const memberDefaults = JSON.parse((await callTool('member', 'factory_default_model_get')).text);
+    expect(memberDefaults).toMatchObject({ modelPacks: [quick], defaultModelPackId: 'quick' });
+    const servedDefaults = await app.request('http://localhost/web/config/default-model', {
+      headers: { Authorization: 'Bearer member' },
+    });
+    expect(await servedDefaults.json()).toEqual(memberDefaults);
+    expect(JSON.parse((await callTool('viewer', 'factory_default_model_get')).text)).toMatchObject({
+      modelPacks: [],
+      defaultModelPackId: null,
+    });
+    const badPacks = await callTool('member', 'factory_model_packs_update', {
+      body: { modelPacks: [quick], defaultModelPackId: 'missing' },
+    });
+    expect(badPacks.isError).toBe(true);
+
+    // Model discovery: what a default model or a pack can name is what the caller's own credentials
+    // reach, the same answer the settings pickers get over HTTP. A signed-in caller's catalog also
+    // asks the Mastra Gateway for its models; this test keeps that off the network.
+    const gatewayCatalog = vi.spyOn(MastraGateway.prototype, 'fetchProviders').mockResolvedValue({});
+    onTestFinished(() => gatewayCatalog.mockRestore());
+    expect(viewerTools).toEqual(expect.arrayContaining(['factory_model_list', 'factory_provider_list']));
+    expect(hints.factory_model_list).toMatchObject({ readOnlyHint: true });
+    expect(hints.factory_provider_list).toMatchObject({ readOnlyHint: true });
+    const savedKey = await app.request('http://localhost/web/config/providers/openai/key', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer member', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: 'sk-member' }),
+    });
+    expect(savedKey.status).toBe(200);
+    const servedTo = async (token: string, path: string) =>
+      (await app.request(`http://localhost${path}`, { headers: { Authorization: `Bearer ${token}` } })).json();
+    const memberModels = JSON.parse((await callTool('member', 'factory_model_list')).text);
+    expect(memberModels.models).toEqual([
+      expect.objectContaining({ id: 'openai/gpt-5.6', credentialHolder: 'personal' }),
+    ]);
+    expect(memberModels).toEqual(await servedTo('member', '/web/config/models'));
+    expect(gatewayCatalog).toHaveBeenCalled();
+    // The member's key is theirs: the viewer can run none of these models.
+    expect(JSON.parse((await callTool('viewer', 'factory_model_list')).text)).toEqual({ models: [] });
+    // A Factory project answers with the credentials its sessions run on.
+    const projectId = ((await created.json()) as { project: { id: string } }).project.id;
+    const projectModels = await callTool('member', 'factory_model_list', { query: { factoryId: projectId } });
+    expect(projectModels.isError, projectModels.text).toBe(false);
+    expect(JSON.parse(projectModels.text)).toEqual(
+      await servedTo('member', `/web/config/models?factoryId=${projectId}`),
+    );
+    const memberProviders = JSON.parse((await callTool('member', 'factory_provider_list')).text);
+    expect(memberProviders.providers).toEqual(
+      expect.arrayContaining([expect.objectContaining({ provider: 'openai', source: 'stored-user' })]),
+    );
+    expect(memberProviders).toEqual(await servedTo('member', '/web/config/providers'));
+
+    // An admin-only setting changes for an admin; access is looked up on every request,
+    // so once the provider stops naming them admin, the tool is gone.
+    const renamed = await callTool('owner', 'factory_project_update', { body: { name: 'Acme 2' } });
+    expect(renamed.isError, renamed.text).toBe(false);
+    expect(JSON.parse(renamed.text).project).toMatchObject({ name: 'Acme 2' });
+    admins.delete('user_o');
+    expect(await toolNames('owner')).not.toContain('factory_project_update');
+
+    // Nothing reaches the API from outside without signing in.
+    expect((await app.request('http://localhost/web/factory/projects')).status).toBe(401);
+  });
+
   it('holds read-only callers to their access on routes the gate never sees', async () => {
     const users: Record<string, object> = {
       viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
@@ -3645,6 +4008,8 @@ describe('MastraFactory.prepare', () => {
     registerTenantCredentialResolverMock.mockClear();
     await prepareFactory({ storage: fakeStorage(), auth: fakeProvider() });
     expect(registerTenantCredentialResolverMock).toHaveBeenCalledTimes(1);
+    // Factory opts in to policy reuse.
+    expect(registerTenantCredentialResolverMock.mock.calls[0]![3]).toEqual({ reusePolicy: true });
   });
 
   it('skips the per-tenant credential resolver when auth is disabled (auth: null)', async () => {

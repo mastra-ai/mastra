@@ -4,7 +4,8 @@ import { browserCliHandler } from '../../browser/cli-handler';
 import { createTool } from '../../tools';
 import { WORKSPACE_TOOLS } from '../constants';
 import { SandboxFeatureNotSupportedError } from '../errors';
-import { SandboxError } from '../sandbox/errors';
+import { SandboxError, commandFailureReason } from '../sandbox/errors';
+import type { CommandFailureReason } from '../sandbox/errors';
 import { MastraSandbox } from '../sandbox/mastra-sandbox';
 import {
   DEFAULT_MAX_RETAINED_PROCESS_OUTPUT_BYTES,
@@ -297,6 +298,17 @@ function emulatePipefail(stages: string[]): string {
 const ABORTED_COMMAND_NOTE =
   'Command aborted: the run was cancelled (by the user or system) while this command was running, so it was killed before it finished.';
 const CANCELLED_RUN_NOTE = 'The run was cancelled (by the user or system) while this command was running.';
+
+/** What the agent can do about a command the sandbox itself failed. */
+const FAILURE_REASON_NOTES: Partial<Record<CommandFailureReason, string>> = {
+  sandbox_unresponsive:
+    'The sandbox stopped responding, usually because it ran out of memory or CPU (for example, several builds or test runs at once). Run fewer jobs at once. If even simple commands keep failing, restart the sandbox.',
+  sandbox_gone: 'The sandbox was shut down while this command ran. Restart the sandbox to keep working.',
+  connection_lost:
+    'The connection to the sandbox dropped and could not be restored. The command may still be running. If commands keep failing, restart the sandbox.',
+  sandbox_start_failed:
+    'The sandbox failed to start, so this command did not run. The error below says why. Restart the sandbox; if its setup itself is broken, recreate it.',
+};
 
 /** Format command streams consistently with get_process_output. */
 function formatCommandOutput(stdout: string, stderr: string): string[] {
@@ -783,6 +795,18 @@ async function executeCommand(input: Record<string, any>, context: any) {
           abortedWhenSettled = context?.abortSignal?.aborted === true;
         });
     }
+    // The exit code of an aborted command is a provider-specific kill code (LocalSandbox
+    // reports 128, which also means "fatal" for git), so the abort signal is the only
+    // reliable way to tell the model why it stopped. `killed: false` means the command
+    // exited on its own just before the abort. Only claim a kill when the provider confirms
+    // it; missing kill metadata is not confirmation that remote work stopped.
+    const aborted = !result.success && abortedWhenSettled && result.killed !== false && !result.timedOut;
+    // A command that exited with its own non-zero code didn't fail for a reason worth recording.
+    const failureReason: CommandFailureReason | undefined = aborted
+      ? 'aborted'
+      : result.timedOut
+        ? 'timed_out'
+        : undefined;
 
     await context?.writer?.custom({
       type: 'data-sandbox-exit',
@@ -792,11 +816,20 @@ async function executeCommand(input: Record<string, any>, context: any) {
         executionTimeMs: result.executionTimeMs,
         killed: result.killed,
         timedOut: result.timedOut,
+        ...(failureReason && { reason: failureReason }),
         toolCallId,
       },
     });
 
-    span.end({ success: result.success }, { exitCode: result.exitCode });
+    span.end(
+      { success: result.success },
+      {
+        exitCode: result.exitCode,
+        killed: result.killed,
+        timedOut: result.timedOut,
+        ...(failureReason && { reason: failureReason }),
+      },
+    );
 
     const stdoutForModel = noteDroppedOutput(
       await truncateOutput(result.stdout, tail, tokenLimit, tokenFrom),
@@ -811,12 +844,6 @@ async function executeCommand(input: Record<string, any>, context: any) {
 
     if (!result.success) {
       const parts = formatCommandOutput(stdoutForModel, stderrForModel);
-      // The exit code of an aborted command is a provider-specific kill code (LocalSandbox
-      // reports 128, which also means "fatal" for git), so the abort signal is the only
-      // reliable way to tell the model why it stopped. `killed: false` means the command
-      // exited on its own just before the abort. Only claim a kill when the provider confirms
-      // it; missing kill metadata is not confirmation that remote work stopped.
-      const aborted = abortedWhenSettled && result.killed !== false && !result.timedOut;
       const abortNote = result.killed === true ? ABORTED_COMMAND_NOTE : CANCELLED_RUN_NOTE;
       const exitLine = `Exit code: ${result.exitCode}`;
       return appendTerminalLine(parts, aborted ? `${abortNote}\n${exitLine}` : exitLine);
@@ -825,6 +852,7 @@ async function executeCommand(input: Record<string, any>, context: any) {
     return formatCommandOutput(stdoutForModel, stderrForModel).join('\n') || '(no output)';
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
+    const reason = abortedWhenSettled ? 'aborted' : commandFailureReason(error);
     await context?.writer?.custom({
       type: 'data-sandbox-exit',
       data: {
@@ -833,16 +861,18 @@ async function executeCommand(input: Record<string, any>, context: any) {
         executionTimeMs: Date.now() - startedAt,
         // -1 is no exit code: the command could not run or be observed, and this says why.
         error: errorMessage,
+        reason,
         toolCallId,
       },
     });
-    span.end({ success: false }, { exitCode: -1 });
+    span.error(error, { success: false }, { exitCode: -1, reason });
     const parts = formatCommandOutput(
       noteDroppedOutput(await truncateOutput(stdout.toString(), tail, tokenLimit, tokenFrom), stdout.dropped, 'stdout'),
       noteDroppedOutput(await truncateOutput(stderr.toString(), tail, tokenLimit, tokenFrom), stderr.dropped, 'stderr'),
     );
     const errorLine = `Error: ${errorMessage}\nExit code: -1`;
-    return appendTerminalLine(parts, abortedWhenSettled ? `${CANCELLED_RUN_NOTE}\n${errorLine}` : errorLine);
+    const note = abortedWhenSettled ? CANCELLED_RUN_NOTE : FAILURE_REASON_NOTES[reason];
+    return appendTerminalLine(parts, note ? `${note}\n${errorLine}` : errorLine);
   }
 }
 

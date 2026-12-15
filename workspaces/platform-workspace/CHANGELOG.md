@@ -1,5 +1,40 @@
 # @mastra/platform
 
+## 2.1.0-alpha.3
+
+### Patch Changes
+
+- Fixed long commands being cut off when a Platform sandbox went to sleep. A command or background process whose `timeout` runs past the sandbox's idle timeout now keeps the sandbox running until that limit, plus one idle timeout. Commands without a `timeout`, like dev servers, still let the sandbox sleep when idle. ([#32943](https://github.com/mastra-ai/mastra/pull/32943))
+
+- Updated dependencies [[`3e8793c`](https://github.com/mastra-ai/mastra/commit/3e8793c95ea4c9a4938732bde9247ff98cf5fddd), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c), [`134c9e8`](https://github.com/mastra-ai/mastra/commit/134c9e89c81ead194be5ed0e81c4f8c488dc3ce5), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`a5dbc7d`](https://github.com/mastra-ai/mastra/commit/a5dbc7d1068583370aa36dfabdbddf7ef93426de), [`be033b1`](https://github.com/mastra-ai/mastra/commit/be033b155fdd73daef0a7d7745a77443744af699), [`9c6d7f3`](https://github.com/mastra-ai/mastra/commit/9c6d7f33312ffe8b69a2bd42133a5b23bcb066fa), [`fe42ae2`](https://github.com/mastra-ai/mastra/commit/fe42ae285d037a9e41e5744a78fc823121ba1e7e)]:
+  - @mastra/core@1.90.0-alpha.8
+
+## 2.1.0-alpha.2
+
+### Patch Changes
+
+- `PlatformFactorySandbox` now passes the session's thread ID to the Platform sandbox it creates, so a newly created session sandbox can be found from the ID in the session's URL. Existing sandboxes aren't tagged. ([#33129](https://github.com/mastra-ai/mastra/pull/33129))
+
+- Updated dependencies [[`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/core@1.90.0-alpha.4
+
+## 2.1.0-alpha.1
+
+### Minor Changes
+
+- Fixed commands on a Platform sandbox failing with exit code 124 when the sandbox went to sleep while they ran. The command kept running, but the agent saw a timeout and often ran it again. ([#32944](https://github.com/mastra-ai/mastra/pull/32944))
+
+  If the sandbox sleeps while an `executeCommand` call is waiting on a command, that call now wakes the sandbox, keeps waiting on the command that was already running (it isn't run again), and returns its real result. This works however many times the sandbox sleeps. A background process with no timeout lets the sandbox sleep: its wait fails with a `SandboxError` coded `SANDBOX_ASLEEP` saying it's paused, not ended, and the next wait (such as `get_process_output`) wakes the sandbox and picks it up again.
+
+  When a process's timeout runs out, the process and its children are now stopped, and it's reported as exit code 124 with `timedOut: true`.
+
+  A connection that drops and can't be restored throws `SandboxExecTransportError` instead of reporting a made-up exit code. `PlatformSandbox` now runs commands through its process manager, so the test-only `e2bExecRunner` option is gone.
+
+### Patch Changes
+
+- Updated dependencies [[`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`181631c`](https://github.com/mastra-ai/mastra/commit/181631cc843c9ce8d6a4d2166bd30fe9fb26f975), [`0ab4f50`](https://github.com/mastra-ai/mastra/commit/0ab4f5096a8220158beaf2949786fbece2ea7616), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`adf34eb`](https://github.com/mastra-ai/mastra/commit/adf34eb2a1eb13eace24db7ebcd70e1dc820c978), [`24f761d`](https://github.com/mastra-ai/mastra/commit/24f761d318be3bf4667a5d28361aa3a38a60ae90), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69)]:
+  - @mastra/core@1.90.0-alpha.2
+
 ## 2.1.0-alpha.0
 
 ### Minor Changes

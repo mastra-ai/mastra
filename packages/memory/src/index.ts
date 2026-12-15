@@ -36,7 +36,7 @@ import type {
   MemoryRunState,
 } from '@mastra/core/memory';
 import { SpanType, EntityType } from '@mastra/core/observability';
-import type { ObservabilityContext, MemoryOperationAttributes } from '@mastra/core/observability';
+import type { AnySpan, ObservabilityContext, MemoryOperationAttributes } from '@mastra/core/observability';
 import { isProcessorWorkflow, TokenLimiterProcessor } from '@mastra/core/processors';
 import type {
   ErrorProcessor,
@@ -59,7 +59,6 @@ import type {
   StorageCopyThreadOutput,
   ThreadCloneMetadata,
   ObservationalMemoryRecord,
-  BufferedObservationChunk,
 } from '@mastra/core/storage';
 import type { ToolAction } from '@mastra/core/tools';
 import { generateEmptyFromSchema } from '@mastra/core/utils';
@@ -74,6 +73,7 @@ import {
   createThreadBranchError,
   isOwnQueuedSignalRow,
   MASTRA_THREAD_BRANCH_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_METADATA_KEYS,
   MASTRA_THREAD_BRANCH_STATE_METADATA_KEY,
 } from './branching/core-compat';
 import type {
@@ -109,10 +109,8 @@ import {
 import type { ThreadBranchSegment } from './branching/query';
 import { queryReachableVectorResults } from './branching/semantic-recall';
 import type { ObservationalMemory, ObservationalMemoryConfig } from './processors/observational-memory';
-import {
-  remapDurableObservedMessageIds,
-  withDurableObservationCursor,
-} from './processors/observational-memory/message-utils';
+import { withDurableObservationCursor } from './processors/observational-memory/message-utils';
+import { remapObservationalMemoryRecord } from './processors/observational-memory/remap-record';
 import { summarizeConversation, SUMMARIZE_THREAD_DEFAULTS } from './processors/observational-memory/summarize';
 import type {
   SummarizeConversationOptions,
@@ -163,6 +161,8 @@ export type {
   SubconsciousObservationEntry,
 } from './removed-subconscious';
 export { summarizeConversation, SUMMARIZE_THREAD_DEFAULTS } from './processors/observational-memory/summarize';
+export { recallTool } from './tools/om-tools';
+export type { RecallMemory } from './tools/om-tools';
 export type {
   SummarizeConversationOptions,
   SummarizeConversationResult,
@@ -644,6 +644,26 @@ function hasConfiguredProcessorId(processors: readonly unknown[], id: string): b
   );
 }
 
+type MemorySpan = Pick<AnySpan, 'end' | 'error'> | undefined;
+
+/** Ends a memory operation's span. Tracing must never fail the operation. */
+function endMemorySpan(span: MemorySpan, options: Parameters<AnySpan['end']>[0]): void {
+  try {
+    span?.end(options);
+  } catch {
+    // Tracing must never fail the operation.
+  }
+}
+
+/** Ends a memory operation's span with its error, which the caller then rethrows unchanged. */
+function failMemorySpan(span: MemorySpan, error: unknown, metadata?: Record<string, unknown>): void {
+  try {
+    span?.error({ error: error as Error, endSpan: true, ...(metadata ? { metadata } : {}) });
+  } catch {
+    // Tracing must never replace the operation's error.
+  }
+}
+
 export class Memory extends MastraMemory {
   protected override createMemoryTokenCounter() {
     return new TokenCounter();
@@ -879,14 +899,19 @@ export class Memory extends MastraMemory {
   ) {
     const currentSpan = observabilityContext?.tracingContext?.currentSpan;
     if (!currentSpan) return undefined;
-    return currentSpan.createChildSpan({
-      type: SpanType.MEMORY_OPERATION,
-      name: `memory: ${operationType}`,
-      entityType: EntityType.MEMORY,
-      entityName: 'Memory',
-      input,
-      attributes: { operationType, ...attributes },
-    });
+    try {
+      return currentSpan.createChildSpan({
+        type: SpanType.MEMORY_OPERATION,
+        name: `memory: ${operationType}`,
+        entityType: EntityType.MEMORY,
+        entityName: 'Memory',
+        input,
+        attributes: { operationType, ...attributes },
+      });
+    } catch {
+      // Tracing must never fail the memory operation.
+      return undefined;
+    }
   }
 
   async recall(
@@ -1872,6 +1897,37 @@ export class Memory extends MastraMemory {
   }
 
   async listThreads(args: StorageListThreadsInput): Promise<StorageListThreadsOutput> {
+    const result = await this.listVisibleRawThreads(args);
+    return { ...result, threads: result.threads.map(sanitizeThread) };
+  }
+
+  // No `override` keyword: older `@mastra/core` versions in the peer range do not declare this
+  // method on `MastraMemory`, and this source has to compile against them too.
+  protected async __mastraListThreadsWithBranchState(
+    args: StorageListThreadsInput,
+  ): Promise<StorageListThreadsOutput & { branchedThreadIds?: string[] }> {
+    if (
+      this.listThreads !== Memory.prototype.listThreads ||
+      this.getBranchHistory !== Memory.prototype.getBranchHistory ||
+      this.__mastraGetThreadBranchAuthorizationCandidates !==
+        Memory.prototype.__mastraGetThreadBranchAuthorizationCandidates
+    ) {
+      // A subclass customizes listing or lineage; keep its results and let callers treat every row as branched.
+      return { ...(await this.listThreads(args)), branchedThreadIds: undefined };
+    }
+    const result = await this.listVisibleRawThreads(args);
+    const branchedThreadIds = result.threads
+      .filter(thread =>
+        MASTRA_THREAD_BRANCH_METADATA_KEYS.some(
+          key => thread.metadata && Object.prototype.hasOwnProperty.call(thread.metadata, key),
+        ),
+      )
+      .map(thread => thread.id);
+    return { ...result, threads: result.threads.map(sanitizeThread), branchedThreadIds };
+  }
+
+  /** Lists the caller's page with pending branches hidden, returning raw rows that still carry branch metadata. */
+  private async listVisibleRawThreads(args: StorageListThreadsInput): Promise<StorageListThreadsOutput> {
     assertNoReservedThreadBranchMetadata(args.filter?.metadata);
     const page = args.page ?? 0;
     const perPage = args.perPage ?? 100;
@@ -1893,7 +1949,7 @@ export class Memory extends MastraMemory {
     };
     if (perPage === false) {
       const result = await memoryStore.listThreads({ ...args, page: 0, perPage: false });
-      const threads = result.threads.filter(isVisible).map(sanitizeThread);
+      const threads = result.threads.filter(isVisible);
       return { threads, total: threads.length, page, perPage, hasMore: false };
     }
 
@@ -1915,7 +1971,7 @@ export class Memory extends MastraMemory {
     const pendingBefore = await listPending();
     if (pendingBefore.length === 0) {
       const result = await memoryStore.listThreads({ ...args, page, perPage });
-      const threads = result.threads.filter(isVisible).map(sanitizeThread);
+      const threads = result.threads.filter(isVisible);
       return { threads, total: result.total, page, perPage, hasMore: result.hasMore };
     }
 
@@ -1941,7 +1997,7 @@ export class Memory extends MastraMemory {
     const visible = window.threads.filter(isVisible);
     const pendingInWindow = window.threads.length - visible.length;
     const skip = offset - (windowStart - pendingBeforeWindow);
-    const threads = visible.slice(skip, skip + perPage).map(sanitizeThread);
+    const threads = visible.slice(skip, skip + perPage);
     const total = Math.max(0, window.total - pendingInWindow - pendingBeforeWindow - pendingAfterWindow);
     return { threads, total, page, perPage, hasMore: offset + threads.length < total };
   }
@@ -2447,7 +2503,7 @@ export class Memory extends MastraMemory {
         .map(message => [message.id, message.id]),
     );
     const hasher = scope === 'resource' ? await this.hasher : undefined;
-    let cloned = this.remapObservationalMemoryRecord(sourceRecord, {
+    let cloned = remapObservationalMemoryRecord(sourceRecord, {
       newThreadId: childThreadId,
       newResourceId: resourceId,
       messageIdMap: reachableMessageIds,
@@ -3200,6 +3256,7 @@ ${workingMemory}`;
     const span = this.createMemorySpan('save', observabilityContext, undefined, {
       messageCount: messages.length,
     });
+    const phasesMs = { mutationChecks: 0, write: 0, validate: 0, vectors: 0 };
 
     try {
       // System messages are runtime instructions and should never be stored in memory.
@@ -3224,51 +3281,97 @@ ${workingMemory}`;
       }
 
       const memoryStore = await this.getMemoryStore();
-      let persistedMessages = dbMessages;
-      const result = await this.withValidatedMessageMutation(
+      const result = await this.writeValidatedMessages(
         memoryStore,
         dbMessages,
-        async (validatedMessages, existingById) => {
-          const storageResult = await memoryStore.saveMessages({ messages: validatedMessages });
-          await this.validateCanonicalPersistedMessages(
-            memoryStore,
-            validatedMessages,
-            existingById,
-            storageResult.messages,
-          );
-          persistedMessages = storageResult.messages;
-          return storageResult;
-        },
         generatedMessageIds,
+        phasesMs,
         thread,
         requireThreadCreation,
       );
+      const persistedMessages = result.messages;
 
-      const usage =
-        this.vector && config.semanticRecall && !skipVectors
-          ? await this.writeMessageVectors({
-              items: persistedMessages.map(message => ({ message })),
-              config,
-              embeddedMessages,
-            })
-          : undefined;
+      const vectorsStartedAt = Date.now();
+      let usage: { tokens: number } | undefined;
+      try {
+        usage =
+          this.vector && config.semanticRecall && !skipVectors
+            ? await this.writeMessageVectors({
+                items: persistedMessages.map(message => ({ message })),
+                config,
+                embeddedMessages,
+              })
+            : undefined;
+      } finally {
+        phasesMs.vectors = Date.now() - vectorsStartedAt;
+      }
 
       const saveResult = { ...result, usage };
 
-      span?.end({
+      endMemorySpan(span, {
         output: { success: true },
         attributes: {
           messageCount: dbMessages.length,
           embeddingTokens: saveResult.usage?.tokens,
           semanticRecallEnabled: Boolean(config.semanticRecall),
         },
+        metadata: { phasesMs },
       });
 
       return saveResult;
     } catch (error) {
-      span?.error({ error: error as Error, endSpan: true });
+      failMemorySpan(span, error, { phasesMs });
       throw error;
     }
+  }
+
+  /**
+   * Writes messages through the mutation guard and times its parts for the `memory: save` span.
+   * `mutationChecks` is what the guard reads before the write (stored copies, owner threads and branch
+   * lookups) plus the wait for its lock.
+   */
+  private writeValidatedMessages(
+    memoryStore: MemoryStorage,
+    messages: MastraDBMessage[],
+    generatedMessageIds: readonly string[],
+    phasesMs: { mutationChecks: number; write: number; validate: number },
+    thread?: StorageThreadType,
+    requireThreadCreation?: boolean,
+  ) {
+    // Each part's time is recorded also when it rejects, so a slow save that fails still shows where it waited.
+    const mutationStartedAt = Date.now();
+    let writeStartedAt: number | undefined;
+    return this.withValidatedMessageMutation(
+      memoryStore,
+      messages,
+      async (validatedMessages, existingById) => {
+        const startedWrite = Date.now();
+        writeStartedAt = startedWrite;
+        phasesMs.mutationChecks = startedWrite - mutationStartedAt;
+        let validateStartedAt: number | undefined;
+        try {
+          const storageResult = await memoryStore.saveMessages({ messages: validatedMessages });
+          validateStartedAt = Date.now();
+          phasesMs.write = validateStartedAt - startedWrite;
+          await this.validateCanonicalPersistedMessages(
+            memoryStore,
+            validatedMessages,
+            existingById,
+            storageResult.messages,
+          );
+          return storageResult;
+        } finally {
+          if (validateStartedAt === undefined) phasesMs.write = Date.now() - startedWrite;
+          else phasesMs.validate = Date.now() - validateStartedAt;
+        }
+      },
+      generatedMessageIds,
+      thread,
+      requireThreadCreation,
+    ).finally(() => {
+      // The guard failed before the write: its time belongs to the checks.
+      if (writeStartedAt === undefined) phasesMs.mutationChecks = Date.now() - mutationStartedAt;
+    });
   }
 
   private prepareMessagesForPersistence(messages: MastraDBMessage[]): MastraDBMessage[] {
@@ -3717,7 +3820,12 @@ ${workingMemory}`;
    * Raw message upsert — apply the persistence projection without embedding or extracting working memory.
    * Used by the processor to save sealed messages before firing a background buffer operation.
    */
-  async persistMessages(messages: MastraDBMessage[], generatedMessageIds: readonly string[] = []): Promise<void> {
+  async persistMessages(
+    messages: MastraDBMessage[],
+    generatedMessageIds: readonly string[] = [],
+    /** Parent of the save's `memory: save` span. */
+    observabilityContext?: Partial<ObservabilityContext>,
+  ): Promise<void> {
     if (messages.length === 0) return;
 
     const persistableMessages = this.prepareMessagesForPersistence(messages);
@@ -3725,20 +3833,22 @@ ${workingMemory}`;
 
     const memoryStore = await this.getMemoryStore();
     const persistedIds = new Set(persistableMessages.map(message => message.id));
-    await this.withValidatedMessageMutation(
-      memoryStore,
-      persistableMessages,
-      async (validatedMessages, existingById) => {
-        const storageResult = await memoryStore.saveMessages({ messages: validatedMessages });
-        await this.validateCanonicalPersistedMessages(
-          memoryStore,
-          validatedMessages,
-          existingById,
-          storageResult.messages,
-        );
-      },
-      generatedMessageIds.filter(messageId => persistedIds.has(messageId)),
-    );
+    const span = this.createMemorySpan('save', observabilityContext, undefined, {
+      messageCount: persistableMessages.length,
+    });
+    const phasesMs = { mutationChecks: 0, write: 0, validate: 0 };
+    try {
+      await this.writeValidatedMessages(
+        memoryStore,
+        persistableMessages,
+        generatedMessageIds.filter(messageId => persistedIds.has(messageId)),
+        phasesMs,
+      );
+      endMemorySpan(span, { output: { success: true }, metadata: { phasesMs } });
+    } catch (error) {
+      failMemorySpan(span, error, { phasesMs });
+      throw error;
+    }
   }
 
   /**
@@ -3824,6 +3934,7 @@ ${workingMemory}`;
             inputProcessors: omConfig.observation.inputProcessors,
             threadTitle: omConfig.observation.threadTitle,
             observeAttachments: omConfig.observation.observeAttachments,
+            tokenCounting: omConfig.observation.tokenCounting,
             observeReasoning: omConfig.observation.observeReasoning,
             continuationHints: omConfig.observation.continuationHints,
             maxRetries: omConfig.observation.maxRetries,
@@ -5381,7 +5492,7 @@ Notes:
     const messageIdMap = result.messageIdMap ?? {};
     const hasher = await this.hasher;
 
-    const cloned = this.remapObservationalMemoryRecord(sourceOM, {
+    const cloned = remapObservationalMemoryRecord(sourceOM, {
       newThreadId: sourceOM.scope === 'thread' ? clonedThreadId : null,
       newResourceId: clonedResourceId,
       messageIdMap,
@@ -5397,93 +5508,6 @@ Notes:
     // replaced by a reflection; that source's `supersededBy` must not carry over.
     cloned.supersededBy = null;
     await memoryStore.insertObservationalMemoryRecord(cloned);
-  }
-
-  /**
-   * Create a remapped copy of an OM record with new thread/message IDs.
-   */
-  private remapObservationalMemoryRecord(
-    record: ObservationalMemoryRecord,
-    opts: {
-      newThreadId: string | null;
-      newResourceId: string;
-      messageIdMap: Record<string, string>;
-      sourceThreadId?: string;
-      clonedThreadId?: string;
-      hasher?: Awaited<ReturnType<typeof xxhash>>;
-    },
-  ): ObservationalMemoryRecord {
-    const { newThreadId, newResourceId, messageIdMap, sourceThreadId, clonedThreadId, hasher } = opts;
-    const cloned: ObservationalMemoryRecord = structuredClone(record);
-
-    cloned.threadId = newThreadId;
-    cloned.resourceId = newResourceId;
-
-    // Remap observedMessageIds — drop any IDs not present in the clone's message set
-    if (Array.isArray(cloned.observedMessageIds)) {
-      cloned.observedMessageIds = cloned.observedMessageIds
-        .map(id => messageIdMap[id])
-        .filter((id): id is string => Boolean(id));
-    } else {
-      cloned.observedMessageIds = undefined;
-    }
-    remapDurableObservedMessageIds(cloned, messageIdMap);
-
-    // Remap deprecated bufferedMessageIds
-    if (Array.isArray(cloned.bufferedMessageIds)) {
-      cloned.bufferedMessageIds = cloned.bufferedMessageIds
-        .map(id => messageIdMap[id])
-        .filter((id): id is string => Boolean(id));
-    } else {
-      cloned.bufferedMessageIds = undefined;
-    }
-
-    // Remap bufferedObservationChunks
-    if (Array.isArray(cloned.bufferedObservationChunks)) {
-      cloned.bufferedObservationChunks = cloned.bufferedObservationChunks.map(
-        (chunk: BufferedObservationChunk): BufferedObservationChunk => ({
-          ...chunk,
-          messageIds: Array.isArray(chunk.messageIds)
-            ? chunk.messageIds.map((id: string) => messageIdMap[id]).filter((id): id is string => Boolean(id))
-            : [],
-        }),
-      );
-    } else {
-      cloned.bufferedObservationChunks = undefined;
-    }
-
-    // For resource-scoped OM cloned to a new resource, remap thread tags in text fields
-    if (sourceThreadId && clonedThreadId && hasher) {
-      const sourceObscured = hasher.h32ToString(sourceThreadId);
-      const clonedObscured = hasher.h32ToString(clonedThreadId);
-
-      if (sourceObscured !== clonedObscured) {
-        const replaceThreadTags = (text: string | undefined): string | undefined => {
-          if (!text) return text;
-          return text.replaceAll(`<thread id="${sourceObscured}">`, `<thread id="${clonedObscured}">`);
-        };
-
-        cloned.activeObservations = replaceThreadTags(cloned.activeObservations) ?? '';
-        cloned.bufferedReflection = replaceThreadTags(cloned.bufferedReflection);
-
-        if (cloned.bufferedObservationChunks) {
-          cloned.bufferedObservationChunks = cloned.bufferedObservationChunks.map(
-            (chunk: BufferedObservationChunk): BufferedObservationChunk => ({
-              ...chunk,
-              observations: replaceThreadTags(chunk.observations) ?? chunk.observations,
-            }),
-          );
-        }
-      }
-    }
-
-    // Reset transient state flags
-    cloned.isObserving = false;
-    cloned.isReflecting = false;
-    cloned.isBufferingObservation = false;
-    cloned.isBufferingReflection = false;
-
-    return cloned;
   }
 
   /**

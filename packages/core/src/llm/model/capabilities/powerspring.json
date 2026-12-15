@@ -1,5 +1,12 @@
 {
-  "attachment": ["deepseek-v4.1-flash", "gemma-4-26b-a4b", "gemma-4-31b", "glm-5.3-flash", "qwen3.8-27b"],
+  "attachment": [
+    "deepseek-v4.1-flash",
+    "gemma-4-26b-a4b",
+    "gemma-4-31b",
+    "glm-5.3-flash",
+    "qwen3.8-27b",
+    "qwen4-35b-a3b"
+  ],
   "temperature": [
     "deepseek-v4.1-flash",
     "gemma-4-26b-a4b",
@@ -7,7 +14,8 @@
     "glm-5.3-flash",
     "gpt-oss-120b",
     "gpt-oss-20b",
-    "qwen3.8-27b"
+    "qwen3.8-27b",
+    "qwen4-35b-a3b"
   ],
   "structuredOutput": [
     "deepseek-v4.1-flash",
@@ -16,37 +24,14 @@
     "glm-5.3-flash",
     "gpt-oss-120b",
     "gpt-oss-20b",
-    "qwen3.8-27b"
+    "qwen3.8-27b",
+    "qwen4-35b-a3b"
   ],
   "reasoning": {
-    "gpt-oss-20b": [
+    "qwen4-35b-a3b": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
-    "qwen3.8-27b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
-    "gemma-4-26b-a4b": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "gemma-4-31b": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
+        "values": ["none", "low", "high", "xhigh"]
       }
     ],
     "deepseek-v4.1-flash": [
@@ -55,10 +40,40 @@
         "values": ["none", "low", "high"]
       }
     ],
+    "gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
     "glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high"]
+      }
+    ],
+    "qwen3.8-27b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
+      }
+    ],
+    "gpt-oss-20b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "gemma-4-31b": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "gemma-4-26b-a4b": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
       }
     ]
   }

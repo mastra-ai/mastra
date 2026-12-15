@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { formatDataStreamPart, parsePartialJson, processDataStream } from '.';
+import { formatDataStreamPart, parsePartialJson, processDataStream } from './index';
 
 function streamOf(chunks: string[]) {
   const encoder = new TextEncoder();

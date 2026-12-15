@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ScorerDefinitionsOracle } from '.';
+import { ScorerDefinitionsOracle } from './index';
 
 function createScorerDefinitionsOracle(): ScorerDefinitionsOracle {
   return new ScorerDefinitionsOracle({ poolManager: {} as any });

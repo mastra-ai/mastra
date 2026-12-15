@@ -4,6 +4,7 @@ import { buttonVariants } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { SettingsContainer, SettingsGroup, SettingsTitle } from '@mastra/playground-ui/new/settings';
 
+import { useOrgKeyAdminQuery } from '../../../../hooks/use-providers';
 import { useAvailableModelsQuery } from '../../../../hooks/useAvailableModels';
 import { useProviderConnectionState } from '../hooks/useProviderConnectionState';
 import { settingsSectionPath } from '../settingsSections';
@@ -71,7 +72,16 @@ function PersonalOMSection({
 
 function FactoryOMSection({ factoryId }: { factoryId: string }) {
   const modelsQuery = useAvailableModelsQuery({ factoryProjectId: factoryId });
-  return <OMSection factoryId={factoryId} models={modelsQuery.data ?? []} />;
+  const isAdminQuery = useOrgKeyAdminQuery();
+  return (
+    <OMSection
+      factoryId={factoryId}
+      models={modelsQuery.data ?? []}
+      readOnlyReason={
+        isAdminQuery.data === false ? "Only organization admins can change the Factory's memory settings." : undefined
+      }
+    />
+  );
 }
 
 const OM_DESCRIPTION =

@@ -139,6 +139,102 @@ describe('resolveTarget', () => {
     });
   });
 
+  describe('observability default target', () => {
+    const reachableLocal = () => fetchMock.mockResolvedValueOnce({ ok: true, body: { cancel: vi.fn() } });
+
+    it('uses the local dev server for an unlinked project when it is reachable', async () => {
+      reachableLocal();
+
+      await expect(
+        resolveTarget(options({ header: ['X-Test: yes'] }), fetchMock as typeof fetch, '/observability/traces'),
+      ).resolves.toEqual({
+        baseUrl: 'http://localhost:4111',
+        headers: { 'X-Test': 'yes' },
+        timeoutMs: 30_000,
+      });
+
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledWith('http://localhost:4111/api/system/api-schema', {
+        method: 'GET',
+        signal: expect.any(AbortSignal),
+      });
+      expect(mocks.getToken).not.toHaveBeenCalled();
+    });
+
+    it('uses hosted observability for an unlinked project when the local server is unreachable', async () => {
+      await expect(resolveTarget(options(), fetchMock as typeof fetch, '/observability/traces')).resolves.toEqual({
+        baseUrl: 'https://observability.mastra.ai',
+        headers: { Authorization: 'Bearer platform-token' },
+        timeoutMs: 30_000,
+      });
+    });
+
+    it('uses hosted observability for a linked project even when the local server is reachable', async () => {
+      mocks.loadProjectConfig.mockResolvedValue(linkedProject);
+      fetchMock.mockResolvedValue({ ok: true, json: async () => ({ environments: [] }) });
+
+      await expect(resolveTarget(options(), fetchMock as typeof fetch, '/observability/traces')).resolves.toEqual({
+        baseUrl: 'https://observability.mastra.ai',
+        headers: {
+          Authorization: 'Bearer platform-token',
+          'X-Mastra-Project-Id': 'project-1',
+        },
+        timeoutMs: 30_000,
+      });
+
+      expect(fetchMock).not.toHaveBeenCalledWith('http://localhost:4111/api/system/api-schema', expect.anything());
+    });
+
+    it.each([
+      ['MASTRA_PROJECT_ID', 'env-project'],
+      ['MASTRA_PLATFORM_ACCESS_TOKEN', 'env-token'],
+    ])('uses hosted observability when %s is set even when the local server is reachable', async (name, value) => {
+      process.env[name] = value;
+      fetchMock.mockResolvedValue({ ok: true, json: async () => ({ environments: [] }) });
+
+      const target = await resolveTarget(options(), fetchMock as typeof fetch, '/observability/traces');
+
+      expect(target.baseUrl).toBe('https://observability.mastra.ai');
+      expect(fetchMock).not.toHaveBeenCalledWith('http://localhost:4111/api/system/api-schema', expect.anything());
+    });
+
+    it('uses hosted observability when the project .env sets platform credentials', async () => {
+      const cwd = mkdtempSync(join(tmpdir(), 'mastra-api-target-'));
+      const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(cwd);
+      writeFileSync(join(cwd, '.env'), 'MASTRA_PROJECT_ID=dotenv-project\n');
+      fetchMock.mockResolvedValue({ ok: true, json: async () => ({ environments: [] }) });
+
+      try {
+        const target = await resolveTarget(options(), fetchMock as typeof fetch, '/observability/traces');
+        expect(target.baseUrl).toBe('https://observability.mastra.ai');
+        expect(target.headers['X-Mastra-Project-Id']).toBe('dotenv-project');
+        expect(fetchMock).not.toHaveBeenCalledWith('http://localhost:4111/api/system/api-schema', expect.anything());
+      } finally {
+        cwdSpy.mockRestore();
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('hostedObservabilityAuthHint', () => {
+    const hint = async (baseUrl: string, status: unknown) =>
+      (await import('./target.js')).hostedObservabilityAuthHint(baseUrl, status);
+
+    it.each([401, 403])('suggests the local server or linking for a %s from hosted observability', async status => {
+      for (const baseUrl of ['https://observability.mastra.ai', 'https://observability.eu.mastra.ai/']) {
+        const message = await hint(baseUrl, status);
+        expect(message).toContain('--url http://localhost:4111');
+        expect(message).toContain('mastra auth login');
+      }
+    });
+
+    it('returns no hint for other statuses or targets', async () => {
+      expect(await hint('https://observability.mastra.ai', 500)).toBeUndefined();
+      expect(await hint('http://localhost:4111', 401)).toBeUndefined();
+      expect(await hint('https://runtime.example.com', 403)).toBeUndefined();
+    });
+  });
+
   it('uses the hosted observability endpoint with env credentials for observability routes', async () => {
     process.env.MASTRA_PLATFORM_ACCESS_TOKEN = 'env-token';
     process.env.MASTRA_PROJECT_ID = 'env-project';
@@ -425,7 +521,7 @@ describe('resolveTarget', () => {
       await expect(resolveTarget(options(), fetchMock as typeof fetch, '/observability/traces')).resolves.toMatchObject(
         { baseUrl: 'https://observability.mastra.ai' },
       );
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining('/environments'), expect.anything());
     });
 
     it('lets --url win over the endpoint env and region lookup', async () => {
@@ -693,6 +789,30 @@ describe('resolveTarget', () => {
         },
         timeoutMs: 30_000,
       });
+    });
+
+    it.each([
+      '/web/config/default-model',
+      '/web/config/model-packs',
+      '/web/config/models',
+      '/web/config/providers',
+      '/web/user-sessions/:sessionId',
+      '/web/user-sessions/:sessionId/title',
+    ])('sends the selected organization for Factory routes outside /web/factory at %s', async path => {
+      await expect(
+        resolveTarget(options({ url: 'https://shipyard.factory.mastra.cloud' }), undefined, path),
+      ).resolves.toMatchObject({
+        headers: { 'X-Mastra-Organization-Id': 'org-current' },
+      });
+    });
+
+    it('does not send the organization for other config routes', async () => {
+      const target = await resolveTarget(
+        options({ url: 'https://shipyard.factory.mastra.cloud' }),
+        undefined,
+        '/web/config/features',
+      );
+      expect(target.headers).not.toHaveProperty('X-Mastra-Organization-Id');
     });
 
     it('preserves an explicit organization header for an explicit hosted Factory route', async () => {

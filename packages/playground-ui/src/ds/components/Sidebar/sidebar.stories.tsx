@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useRef, useState } from 'react';
-import { Sidebar, useSidebar } from '.';
+import { Sidebar, useSidebar } from './index';
 import { Avatar } from '@/ds/components/Avatar';
 import {
   Dialog,

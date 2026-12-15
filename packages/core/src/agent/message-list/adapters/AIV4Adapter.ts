@@ -170,6 +170,7 @@ export class AIV4Adapter {
       .experimental_attachments
       ? [...m.content.experimental_attachments]
       : [];
+    const unmatchedStoredAttachments = [...experimentalAttachments];
     const contentString =
       typeof m.content.content === `string` && m.content.content !== ''
         ? m.content.content
@@ -207,6 +208,19 @@ export class AIV4Adapter {
             // Non-string payload (shouldn't happen for stored file parts, but handle it):
             // coerce to a string so `normalizedUrl` stays typed `string`.
             normalizedUrl = imageContentToString(fileData as ImageContent, fileMimeType);
+          }
+
+          // Stored messages usually carry the same file in both `parts` and
+          // `experimental_attachments`. Each stored attachment accounts for one file part,
+          // so the file reaches the model once while intentional repeats are kept.
+          const storedIndex = unmatchedStoredAttachments.findIndex(a => a.url === normalizedUrl || a.url === fileData);
+          if (storedIndex !== -1) {
+            const [storedAttachment] = unmatchedStoredAttachments.splice(storedIndex, 1);
+            if (storedAttachment && !storedAttachment.contentType && fileMimeType) {
+              const attachmentIndex = experimentalAttachments.indexOf(storedAttachment);
+              experimentalAttachments[attachmentIndex] = { ...storedAttachment, contentType: fileMimeType };
+            }
+            continue;
           }
 
           experimentalAttachments.push({

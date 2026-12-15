@@ -4,8 +4,8 @@ import {
   SourcesColumn as SharedSourcesColumn,
   laneText,
   useBoardSettingsHost,
-} from '..';
-import type { IntakeProvider, RuleEvent } from '..';
+} from '../index';
+import type { IntakeProvider, RuleEvent } from '../index';
 
 import { ARRIVAL_EVENTS } from './arrival-events';
 import { LaneIcon } from './lane-icon';

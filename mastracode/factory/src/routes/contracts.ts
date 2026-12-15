@@ -2,11 +2,17 @@ import type {
   BoardPhasesFilter,
   BoardPhasesResponse,
   CardChangeRequest,
+  FactoryToolCatalog,
+  PersonalModelDefaultsResponse,
+  ProvidersResponse,
   RunQueueResponse,
+  SessionModelCatalog,
+  SettingsModelCatalog,
   WorkItemFilterOptionsResponse,
 } from '@internal/factory-contract';
 import {
   BOARD_PHASES_SORTS,
+  FACTORY_TOOL_GROUPS,
   boardPhasesResponseSchema,
   cardSchema,
   cardStampSchema,
@@ -24,6 +30,7 @@ import {
   INTAKE_ROUTE_RULE_FIELDS,
   intakeRouteTargetSchema,
   MODEL_PACK_ID_PATTERN,
+  MODEL_THINKING_LEVELS,
   PULL_REQUEST_STATUSES,
   ROUTE_EVENTS,
   routeEventsProblem,
@@ -31,6 +38,7 @@ import {
   boardCatalogResponseSchema,
   STATUS_EVENTS,
 } from '@internal/factory-contract';
+import { storedIconFormatSchema } from '@internal/icons';
 
 export {
   BOARD_PHASES_SORTS,
@@ -143,6 +151,7 @@ const storedBoardResponseSchema = z.object({
     key: z.string(),
     name: z.string(),
     description: z.string().nullable(),
+    icon: storedIconFormatSchema.nullable(),
     /** In order; the first phase is where cards start. */
     phases: z.array(storedPhaseInputSchema),
     /**
@@ -594,6 +603,14 @@ export const modelPackSetSchema = z
     const problem = modelPackSetProblem(set);
     if (problem) ctx.addIssue({ code: 'custom', message: problem });
   });
+
+/** The caller's own model defaults: their default model, and the model packs they route on. */
+const personalModelDefaultsResponseSchema = z.object({
+  modelId: z.string().nullable(),
+  thinkingLevel: z.enum(THINKING_LEVELS).nullable(),
+  modelPacks: modelPacksSchema,
+  defaultModelPackId: defaultModelPackIdSchema,
+}) satisfies z.ZodType<PersonalModelDefaultsResponse>;
 
 const projectSchema = entitySchema;
 const projectResponseSchema = z.object({ project: projectSchema });
@@ -1352,6 +1369,146 @@ export const skillCreateBodySchema = z
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 
+const sessionPathSchema = z.object({ sessionId: z.string().min(1).max(512) });
+const sessionVisibilitySchema = z.enum(['private', 'org']);
+const sessionOwnershipLockSchema = z.enum(['card', 'slack-thread', 'side-session']);
+
+/** A session row as the session routes send it. */
+const userSessionSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  projectRepositoryId: z.string().nullable(),
+  factoryProjectId: z.string().nullable(),
+  orgId: z.string(),
+  userId: z.string(),
+  owner: z.object({ id: z.string(), name: z.string(), avatarUrl: z.string().optional() }).optional(),
+  title: z.string().nullable(),
+  visibility: sessionVisibilitySchema,
+  branch: z.string(),
+  baseBranch: z.string(),
+  originSessionId: z.string().nullable(),
+  sandboxId: z.string().nullable(),
+  sandboxWorkdir: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export const sessionTitleBodySchema = z.object({ title: z.string().trim().min(1) });
+export const sessionVisibilityBodySchema = z.object({ visibility: sessionVisibilitySchema });
+export const sessionApprovalAnswerBodySchema = z
+  .object({
+    decision: z.enum(['approve', 'decline']),
+    reason: z.string().trim().min(1).max(1000).optional(),
+    toolCallId: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+const toolCatalogResponseSchema = z.object({
+  tools: z.array(
+    z.object({
+      id: z.string(),
+      label: z.string(),
+      description: z.string().nullable(),
+      group: z.enum(FACTORY_TOOL_GROUPS),
+      integrationId: z.string().optional(),
+      integrationName: z.string().optional(),
+    }),
+  ),
+  problem: z.string().optional(),
+});
+
+// The schema and the shared type must describe the same catalog: a field added to either fails to compile.
+type SameType<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+const toolCatalogSchemaMatchesType: SameType<z.infer<typeof toolCatalogResponseSchema>, FactoryToolCatalog> = true;
+void toolCatalogSchemaMatchesType;
+
+const providerListResponseSchema = z.object({
+  providers: z.array(
+    z.object({
+      provider: z.string(),
+      envVar: z.string().optional(),
+      source: z.enum([
+        'deployment',
+        'oauth',
+        'stored',
+        'env',
+        'none',
+        'oauth-user',
+        'oauth-org',
+        'stored-user',
+        'stored-org',
+      ]),
+      orgKey: z.boolean().optional(),
+      userCredential: z.enum(['oauth', 'api_key']).optional(),
+      userCredentialExpired: z.literal(true).optional(),
+      orgCredential: z.enum(['oauth', 'api_key']).optional(),
+      orgCredentialExpired: z.literal(true).optional(),
+      oauth: z.object({ supported: z.literal(true), modes: z.array(z.enum(['paste-code', 'device-code'])) }).optional(),
+      accounts: z
+        .array(
+          z.object({
+            id: z.string(),
+            label: z.string().optional(),
+            owner: z.string().optional(),
+            scope: z.enum(['user', 'org']).optional(),
+            expired: z.literal(true).optional(),
+          }),
+        )
+        .optional(),
+      custom: z.literal(true).optional(),
+      connectWithMastraAccount: z.literal(true).optional(),
+      serverKey: z.literal(true).optional(),
+    }),
+  ),
+  orgKeyAdmin: z.boolean().optional(),
+});
+const providerListSchemaMatchesType: SameType<z.infer<typeof providerListResponseSchema>, ProvidersResponse> = true;
+void providerListSchemaMatchesType;
+
+const modelListResponseSchema = z.object({
+  models: z.array(
+    z.object({
+      id: z.string(),
+      provider: z.string(),
+      modelName: z.string(),
+      releaseDate: z.string().optional(),
+      hasApiKey: z.literal(true),
+      reasoningOptions: z
+        .array(
+          z.discriminatedUnion('type', [
+            z.object({ type: z.literal('effort'), values: z.array(z.string()) }),
+            z.object({ type: z.literal('budget_tokens'), min: z.number().optional(), max: z.number().optional() }),
+            z.object({ type: z.literal('toggle') }),
+          ]),
+        )
+        .optional(),
+      credentialLabel: z.string().optional(),
+      credentialHolder: z.enum(['personal', 'organization', 'deployment']).optional(),
+    }),
+  ),
+  fallbackModelId: z.string().nullable().optional(),
+  modelPacks: modelPacksSchema.optional(),
+  defaultModelPackId: z.string().nullable().optional(),
+  modelSelection: z
+    .discriminatedUnion('kind', [
+      z.object({ kind: z.literal('pack'), packId: z.string() }),
+      z.object({
+        kind: z.literal('model'),
+        modelId: z.string().optional(),
+        thinkingLevel: z.enum(MODEL_THINKING_LEVELS).optional(),
+      }),
+    ])
+    .optional(),
+  modelScope: z.enum(['factory', 'user']).optional(),
+  defaultModelId: z.string().nullable().optional(),
+  personalThinkingLevel: z.enum(THINKING_LEVELS).nullable().optional(),
+});
+const modelListSchemaMatchesType: SameType<
+  z.infer<typeof modelListResponseSchema>,
+  // One object either way: a scope's catalog, or a session's with its model settings.
+  Omit<SettingsModelCatalog & SessionModelCatalog, never>
+> = true;
+void modelListSchemaMatchesType;
+
 export const FACTORY_ROUTE_CONTRACTS = {
   projectList: {
     method: 'GET',
@@ -1880,6 +2037,148 @@ export const FACTORY_ROUTE_CONTRACTS = {
       "Revert a project's edited Factory skill to its original SKILL.md, or delete a skill the project created",
     pathSchema: skillPathSchema,
     responseSchema: skillRevertResponseSchema,
+  },
+  sessionList: {
+    method: 'GET',
+    path: '/web/factory/projects/:id/sessions',
+    description: "List a project's sessions you can see, with the cards each one follows",
+    pathSchema: projectPathSchema,
+    responseSchema: z.object({
+      sessions: z.array(userSessionSchema.extend({ followedWorkItemIds: z.array(z.string()) })),
+    }),
+  },
+  sessionGet: {
+    method: 'GET',
+    path: '/web/user-sessions/:sessionId',
+    description: 'Show a session you can see, the memory resource it runs on, and what you may do with it',
+    pathSchema: sessionPathSchema,
+    responseSchema: z.object({
+      session: userSessionSchema.extend({
+        resourceId: z.string(),
+        capabilities: z.object({
+          recreateSandbox: z.boolean(),
+          restartSandbox: z.boolean(),
+          takeOwnership: z.boolean(),
+          switchModel: z.boolean(),
+          ownershipLock: sessionOwnershipLockSchema.optional(),
+        }),
+      }),
+    }),
+  },
+  sessionTitleUpdate: {
+    method: 'PUT',
+    path: '/web/user-sessions/:sessionId/title',
+    description: 'Rename a session you own; automatic naming leaves the title alone after',
+    pathSchema: sessionPathSchema,
+    bodySchema: sessionTitleBodySchema,
+    responseSchema: z.object({ title: z.string() }),
+  },
+  sessionTitleGenerate: {
+    method: 'POST',
+    path: '/web/user-sessions/:sessionId/title',
+    description: 'Have a model name a session you own from its conversation',
+    pathSchema: sessionPathSchema,
+    responseSchema: z.object({ title: z.string() }),
+  },
+  sessionVisibilityUpdate: {
+    method: 'PUT',
+    path: '/web/user-sessions/:sessionId/visibility',
+    description:
+      'Share a session you own with the Factory (`org`) or make it yours alone (`private`); runs and Slack sessions keep theirs',
+    pathSchema: sessionPathSchema,
+    bodySchema: sessionVisibilityBodySchema,
+    responseSchema: z.object({ session: userSessionSchema }),
+  },
+  sessionDelete: {
+    method: 'DELETE',
+    path: '/web/user-sessions/:sessionId',
+    description: 'Delete a session you own and its sandbox. Its stored conversation is kept',
+    pathSchema: sessionPathSchema,
+    responseSchema: z.object({ removed: z.literal(true) }),
+  },
+  sessionSandboxStart: {
+    method: 'POST',
+    path: '/web/user-sessions/:sessionId/sandbox/start',
+    description: "Start a session's sandbox without sending it a message; the owner or an org admin may",
+    pathSchema: sessionPathSchema,
+    responseSchema: z.object({ started: z.literal(true) }),
+  },
+  sessionSandboxRestart: {
+    method: 'POST',
+    path: '/web/user-sessions/:sessionId/sandbox/restart',
+    description: "Reboot a session's sandbox keeping its files, stopping any run first; the owner or an org admin may",
+    pathSchema: sessionPathSchema,
+    responseSchema: z.object({ restarted: z.boolean(), recreated: z.boolean(), aborted: z.boolean() }),
+  },
+  sessionSandboxRecreate: {
+    method: 'POST',
+    path: '/web/user-sessions/:sessionId/sandbox/recreate',
+    description:
+      "Replace a session's sandbox with a fresh one, losing its files, stopping any run first; the owner or an org admin may",
+    pathSchema: sessionPathSchema,
+    responseSchema: z.object({ recreated: z.literal(true), aborted: z.boolean() }),
+  },
+  sessionApprovalAnswer: {
+    method: 'POST',
+    path: '/web/user-sessions/:sessionId/parked-approval',
+    description:
+      'Approve or decline the tool call a session waits on; its owner, an org admin, or someone following its card may',
+    pathSchema: sessionPathSchema,
+    bodySchema: sessionApprovalAnswerBodySchema,
+    responseSchema: z.object({
+      answered: z.enum(['approve', 'decline']),
+      sessionId: z.string(),
+      toolCallId: z.string(),
+      toolName: z.string(),
+    }),
+  },
+  toolCatalog: {
+    method: 'GET',
+    path: '/web/factory/tools',
+    description:
+      'List every tool Factory sessions get, with the ids board phases use to grant them, and why any are missing',
+    responseSchema: toolCatalogResponseSchema,
+  },
+  defaultModelGet: {
+    method: 'GET',
+    path: '/web/config/default-model',
+    description: 'Get your own default model and model packs, which your new sessions start on',
+    responseSchema: personalModelDefaultsResponseSchema,
+  },
+  defaultModelUpdate: {
+    method: 'PUT',
+    path: '/web/config/default-model',
+    description: 'Set the model your own new sessions start on',
+    bodySchema: z.object({ modelId: modelIdSchema }),
+    responseSchema: z.object({ ok: z.literal(true), modelId: z.string() }),
+  },
+  modelPacksUpdate: {
+    method: 'PUT',
+    path: '/web/config/model-packs',
+    description: 'Replace your own model packs and pick which one your new sessions start on',
+    bodySchema: modelPackSetSchema,
+    responseSchema: personalModelDefaultsResponseSchema,
+  },
+  providerList: {
+    method: 'GET',
+    path: '/web/config/providers',
+    description:
+      'List model providers and where your credential for each comes from: your own, your organization, or the server',
+    responseSchema: providerListResponseSchema,
+  },
+  modelList: {
+    method: 'GET',
+    path: '/web/config/models',
+    description:
+      'List the models you can run, by the id a default model or model pack takes. Name a Factory project with factoryId to list what its sessions can run, or a session to get its model settings too',
+    querySchema: z.object({
+      factoryId: z.string().optional(),
+      scope: z.enum(['org', 'user']).optional(),
+      resourceId: z.string().optional(),
+      threadId: z.string().optional(),
+      sessionId: z.string().optional(),
+    }),
+    responseSchema: modelListResponseSchema,
   },
 } as const satisfies Record<string, FactoryRouteContract>;
 

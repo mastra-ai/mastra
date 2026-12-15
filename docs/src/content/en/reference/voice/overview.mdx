@@ -28,7 +28,7 @@ const voiceAgent = new Agent({
   id: 'voice-agent',
   name: 'Voice Agent',
   instructions: 'You are a voice assistant that can help users with their tasks.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   voice: new OpenAIVoice(),
 })
 ```
@@ -53,7 +53,7 @@ For detailed configuration options and advanced features, see the [Text-to-Speec
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new OpenAIVoice(),
     })
 
@@ -81,8 +81,10 @@ For detailed configuration options and advanced features, see the [Text-to-Speec
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
-      voice: new AzureVoice(),
+      model: '__ROUTER_OPENAI_MODEL__',
+      voice: new AzureVoice({
+        speechModel: { voiceName: 'en-US-JennyNeural' },
+      }),
     })
 
     const { text } = await voiceAgent.generate('What color is the sky?')
@@ -108,7 +110,7 @@ For detailed configuration options and advanced features, see the [Text-to-Speec
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new ElevenLabsVoice(),
     })
 
@@ -135,7 +137,7 @@ For detailed configuration options and advanced features, see the [Text-to-Speec
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new GoogleVoice(),
     })
 
@@ -162,7 +164,7 @@ For detailed configuration options and advanced features, see the [Text-to-Speec
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new DeepgramVoice(),
     })
 
@@ -189,7 +191,7 @@ For detailed configuration options and advanced features, see the [Text-to-Speec
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new InworldVoice(),
     })
 
@@ -216,7 +218,7 @@ For detailed configuration options and advanced features, see the [Text-to-Speec
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new SpeechifyVoice(),
     })
 
@@ -243,7 +245,7 @@ For detailed configuration options and advanced features, see the [Text-to-Speec
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new SarvamVoice(),
     })
 
@@ -270,7 +272,7 @@ For detailed configuration options and advanced features, see the [Text-to-Speec
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new MurfVoice(),
     })
 
@@ -309,7 +311,7 @@ You can download a sample audio file from [here](https://github.com/mastra-ai/re
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new OpenAIVoice(),
     })
 
@@ -338,8 +340,10 @@ You can download a sample audio file from [here](https://github.com/mastra-ai/re
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
-      voice: new AzureVoice(),
+      model: '__ROUTER_OPENAI_MODEL__',
+      voice: new AzureVoice({
+        listeningModel: { language: 'en-US' },
+      }),
     })
 
     // Use an audio file from a URL
@@ -366,7 +370,7 @@ You can download a sample audio file from [here](https://github.com/mastra-ai/re
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new ElevenLabsVoice(),
     })
 
@@ -394,7 +398,7 @@ You can download a sample audio file from [here](https://github.com/mastra-ai/re
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new GoogleVoice(),
     })
 
@@ -422,7 +426,7 @@ You can download a sample audio file from [here](https://github.com/mastra-ai/re
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new CloudflareVoice(),
     })
 
@@ -450,7 +454,7 @@ You can download a sample audio file from [here](https://github.com/mastra-ai/re
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new DeepgramVoice(),
     })
 
@@ -478,7 +482,7 @@ You can download a sample audio file from [here](https://github.com/mastra-ai/re
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new InworldVoice(),
     })
 
@@ -506,7 +510,7 @@ You can download a sample audio file from [here](https://github.com/mastra-ai/re
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new SarvamVoice(),
     })
 
@@ -541,7 +545,7 @@ For detailed configuration options and advanced features, check out [Speech to S
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new OpenAIRealtimeVoice(),
     })
 
@@ -571,11 +575,11 @@ For detailed configuration options and advanced features, check out [Speech to S
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new GeminiLiveVoice({
         // Live API mode
         apiKey: process.env.GOOGLE_API_KEY,
-        model: 'gemini-2.0-flash-exp',
+        model: '__AI_SDK_GOOGLE_MODEL_LIVE__',
         speaker: 'Puck',
         debug: true,
         // Vertex AI alternative:
@@ -620,7 +624,7 @@ For detailed configuration options and advanced features, check out [Speech to S
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new NovaSonicVoice({
         region: 'us-east-1',
         speaker: 'matthew',
@@ -663,7 +667,7 @@ For detailed configuration options and advanced features, check out [Speech to S
       id: 'voice-agent',
       name: 'Voice Agent',
       instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice: new InworldRealtimeVoice({
         apiKey: process.env.INWORLD_API_KEY,
         model: 'inworld/models/gemma-4-26b-a4b-it',
@@ -1019,7 +1023,7 @@ Each voice provider can be configured with different models and options. Below a
     // Google Gemini Live Voice Configuration
     const voice = new GeminiLiveVoice({
       speechModel: {
-        name: 'gemini-2.0-flash-exp', // Example model name
+        name: '__AI_SDK_GOOGLE_MODEL_LIVE__', // Example model name
         apiKey: process.env.GOOGLE_API_KEY,
       },
       speaker: 'Puck', // Example speaker name
@@ -1090,7 +1094,7 @@ Each voice provider can be configured with different models and options. Below a
       id: 'aisdk-voice-agent',
       name: 'AI SDK Voice Agent',
       instructions: 'You are a helpful assistant with voice capabilities.',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
       voice,
     })
     ```

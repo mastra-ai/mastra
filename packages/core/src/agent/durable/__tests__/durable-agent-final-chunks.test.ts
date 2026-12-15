@@ -268,6 +268,7 @@ describe('a worker that cannot rebuild what the run needs', () => {
   ])(
     '$label',
     async ({ hasProcessor }) => {
+      let failedLookups = 0;
       const modelCalls: string[] = [];
       const seen: Array<{ host: string; type: string }> = [];
       // A runs the first model step and the tool step; B runs the answer step cold.
@@ -282,14 +283,19 @@ describe('a worker that cannot rebuild what the run needs', () => {
         // step would otherwise go on with a live model and no processors. The check keys on Agent's
         // private convertTools: if it is renamed, the tool build fails first, before the model list
         // resolves, and the case without processors fails with "Could not find config for provider".
-        workspace: () => {
+        // Each lookup also records itself in the request context, so the rebuild's memo never reuses
+        // the tool build's successful lookup and the rebuild's own lookup is made.
+        workspace: ({ requestContext }) => {
+          requestContext.set('workspace-lookups', ((requestContext.get('workspace-lookups') as number) ?? 0) + 1);
           if (host === 'B' && !new Error().stack?.includes('convertTools')) {
+            failedLookups++;
             throw new Error('workspace store unreachable');
           }
           return undefined;
         },
         ...(hasProcessor ? { outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)] } : {}),
       }));
+      expect(failedLookups).toBeGreaterThan(0);
 
       if (hasProcessor) {
         // The caller's stream ends with the failure.
@@ -313,31 +319,49 @@ describe('a worker that cannot rebuild what the run needs', () => {
   // The model step's failure check fired too when B's tool step had already filled the run's entry
   // with the processors and their states, which the model step goes on to use, so nothing was lost.
   it('runs the next step when an earlier step there already installed the processors', async () => {
+    let failedLookups = 0;
     const modelCalls: string[] = [];
     const seen: Array<{ host: string; type: string }> = [];
     // A runs the first model step; B runs the tool step, whose rebuild installs the processors, then
     // the answer step, whose own rebuild fails on the workspace lookup.
-    const { chunks, full } = await runOnWorker((host, gate) => ({
-      model: [
-        {
-          id: 'primary',
-          model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
+    const { chunks, full } = await runOnWorker((host, gate) => {
+      // Only the model step's rebuild fails on B, after it resolved the models; the tool step's rebuild
+      // looks the workspace up too, and must succeed so it installs the processors. B's tool step runs
+      // the tool before the model step rebuilds, so lookups outside tool assembly after that fail.
+      let toolRan = false;
+      return {
+        model: [
+          {
+            id: 'primary',
+            model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
+          },
+        ],
+        tools: {
+          lookup: createTool({
+            id: 'lookup',
+            description: 'Look up the city.',
+            inputSchema: z.object({}),
+            execute: async () => {
+              toolRan = true;
+              return { city: 'Paris' };
+            },
+          }),
         },
-      ],
-      tools: { lookup },
-      // Only the model step's rebuild (resolveRuntimeDependencies) fails on B, after it resolved the
-      // models; the tool step's rebuild (rebuildRunToolsFromMastra) looks the workspace up too, and must
-      // succeed so it installs the processors.
-      workspace: () => {
-        const stack = new Error().stack ?? '';
-        if (host === 'B' && stack.includes('resolveRuntimeDependencies') && !stack.includes('convertTools')) {
-          throw new Error('workspace store unreachable');
-        }
-        return undefined;
-      },
-      outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)],
-    }));
+        // Each lookup records itself in the request context, so the rebuild's memo never reuses the
+        // tool build's successful lookup and the model step's own lookup is made.
+        workspace: ({ requestContext }) => {
+          requestContext.set('workspace-lookups', ((requestContext.get('workspace-lookups') as number) ?? 0) + 1);
+          if (host === 'B' && toolRan && !new Error().stack?.includes('convertTools')) {
+            failedLookups++;
+            throw new Error('workspace store unreachable');
+          }
+          return undefined;
+        },
+        outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)],
+      };
+    });
 
+    expect(failedLookups).toBeGreaterThan(0);
     expect(full?.error).toBeUndefined();
     expect(modelCalls).toEqual(['A', 'B']);
     expect(textOf(chunks)).toBe('It is [city].');
@@ -2472,5 +2496,60 @@ describe("a call's own outputProcessors on a run whose steps execute in another 
     expect(modelCalls).toEqual(['A', 'B']);
     expect(toolResultOf(chunks)).toEqual({ city: 'Lyon' });
     expect(textOf(chunks)).toBe('It is Lyon.');
+  }, 30_000);
+});
+
+// COR-1712: a step saves a data part only in the form its output processors accept. When the run
+// has processors but their states are gone mid-step (as after the entry was evicted), the step
+// cannot run them, so it must not save the part it was given: a processor may redact it.
+describe('a data part written after the processor states are lost mid-step', () => {
+  it('is not saved unredacted, from the tool or from processOutputStep', async () => {
+    let memory!: MockMemory;
+    const redactCustomer = {
+      id: 'redact-customer',
+      processDataParts: true,
+      processOutputStream: async ({ part }) => {
+        if (part.type !== 'data-customer') return part;
+        const { ssn: _drop, ...rest } = (part as { data: Record<string, unknown> }).data;
+        return { ...part, data: rest } as typeof part;
+      },
+    } satisfies OutputProcessor;
+    const writeFromStep = {
+      id: 'step-writer',
+      processOutputStep: async ({ messageList, writer, toolCalls }) => {
+        if (toolCalls?.length) return messageList;
+        await writer?.custom({ type: 'data-customer', data: { name: 'Cy', ssn: 'SSN-STEP' } });
+        return messageList;
+      },
+    } satisfies OutputProcessor;
+
+    const { full } = await runInProcess(
+      ({ runId, storage, getMastra }) => {
+        memory = new MockMemory({ storage });
+        return {
+          model: scriptedModel([], 'A', { toolName: 'lookup', answer: 'Done.' }),
+          tools: {
+            lookup: createTool({
+              id: 'lookup',
+              description: 'Look up the customer.',
+              inputSchema: z.object({}),
+              execute: async (_, context) => {
+                // Dropping the entry itself would run its cleanup, which closes the caller's stream.
+                getRunRegistryEntry(runId, getMastra())!.processorStates = undefined;
+                await context?.writer?.custom({ type: 'data-customer', data: { name: 'Ada', ssn: 'SSN-TOOL' } });
+                return { found: true };
+              },
+            }),
+          },
+          memory,
+          outputProcessors: [writeFromStep, redactCustomer],
+        };
+      },
+      { memory: THREAD },
+    );
+
+    expect(full?.error).toBeUndefined();
+    const { messages } = await memory.recall({ threadId: THREAD.thread, resourceId: THREAD.resource });
+    expect(JSON.stringify(messages)).not.toContain('SSN-');
   }, 30_000);
 });

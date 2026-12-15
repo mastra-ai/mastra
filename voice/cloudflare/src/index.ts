@@ -21,13 +21,14 @@ type CloudflareListenOutput =
 const defaultListeningModel = {
   model: '@cf/openai/whisper-large-v3-turbo' as const,
   apiKey: process.env.CLOUDFLARE_AI_API_KEY,
-  account_id: process.env.CLOUDFLARE_ACCOUNT_ID!,
+  account_id: process.env.CLOUDFLARE_ACCOUNT_ID,
 };
 
 export class CloudflareVoice extends MastraVoice {
   private apiToken?: string;
   private client: Cloudflare | null = null;
   private binding?: Ai;
+  private accountId?: string;
 
   constructor({
     listeningModel,
@@ -42,6 +43,9 @@ export class CloudflareVoice extends MastraVoice {
         apiKey: listeningModel?.apiKey ?? defaultListeningModel.apiKey,
       },
     });
+
+    // Stored separately from the base voice config, which only keeps the model name.
+    this.accountId = listeningModel?.account_id ?? defaultListeningModel.account_id;
 
     // Store Workers AI binding if provided
     this.binding = binding;
@@ -78,7 +82,9 @@ export class CloudflareVoice extends MastraVoice {
     const audioBuffer = Buffer.concat(chunks);
     const base64Audio = audioBuffer.toString('base64');
 
-    const model = options?.model || defaultListeningModel.model;
+    // Per-call options win, then the constructor's listeningModel, then defaults.
+    const model =
+      options?.model || (this.listeningModel?.name as CloudflareListenOptions['model']) || defaultListeningModel.model;
 
     // Use native binding if available, otherwise use REST API
     if (this.binding) {
@@ -89,7 +95,13 @@ export class CloudflareVoice extends MastraVoice {
       return response.text;
     } else if (this.client) {
       // Using REST API client
-      const payload = { audio: base64Audio, account_id: options?.account_id || defaultListeningModel.account_id };
+      const accountId = options?.account_id || this.accountId;
+      if (!accountId) {
+        throw new Error(
+          'Cloudflare account ID is required for REST listen(): pass account_id to listen() or the constructor, or set CLOUDFLARE_ACCOUNT_ID',
+        );
+      }
+      const payload = { audio: base64Audio, account_id: accountId };
       const response = (await this.client.ai.run(model, payload)) as any;
       return response.text as string;
     }

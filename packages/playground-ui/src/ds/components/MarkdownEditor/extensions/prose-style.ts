@@ -21,7 +21,7 @@ const proseHighlighter = tagHighlighter([
 ]);
 
 const proseTheme = EditorView.theme({
-  '&.cm-editor': { fontSize: 'var(--text-body)' },
+  '&.cm-editor': { fontSize: 'var(--markdown-size)' },
   // The editor grows with its text and never scrolls itself: the page, or DocumentEditor's body, scrolls it.
   // CodeMirror's `overflow-x: auto` still made the scroller a clipping box, which cut the caret at the left edge and
   // anything drawn past the text's box.

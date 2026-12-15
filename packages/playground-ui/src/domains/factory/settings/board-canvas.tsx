@@ -19,6 +19,7 @@ import {
   LeaveDialog,
   TestInput,
   usePhoneLayout,
+  draftBody,
   draftChanged,
   movePhase,
   phaseHasProblem,
@@ -27,8 +28,8 @@ import {
   withNextPhases,
   boardName,
   boardParts,
-} from '..';
-import type { PhaseToolChanges, StoredPhaseInfo, BoardDraft, RuleEvent } from '..';
+} from '../index';
+import type { PhaseToolChanges, StoredPhaseInfo, BoardDraft, RuleEvent } from '../index';
 import { useBoardWrite } from './board-actions';
 import { BoardSettingsHeader } from './board-header';
 import { useBoardSettingsHost } from './board-settings-host';
@@ -266,14 +267,7 @@ function BoardCanvasRoot({
                 stale={stale}
                 error={save.refusal?.reasons}
                 saving={save.running}
-                onSave={() =>
-                  save.send({
-                    name: draft.name,
-                    description: draft.description,
-                    phases: draft.phases,
-                    expectedRevision: board.revision ?? 0,
-                  })
-                }
+                onSave={() => save.send({ ...draftBody(draft, board), expectedRevision: board.revision ?? 0 })}
                 onDiscard={discardEdits}
                 onReload={onReload}
               />

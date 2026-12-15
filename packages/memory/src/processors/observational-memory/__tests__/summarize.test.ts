@@ -11,7 +11,7 @@ import { InMemoryStore } from '@mastra/core/storage';
 import { describe, it, expect, vi } from 'vitest';
 import { z } from 'zod';
 
-import { Memory } from '../../..';
+import { Memory } from '../../../index';
 import { Extractor } from '../extractor';
 import { summarizeConversation } from '../summarize';
 
@@ -225,6 +225,35 @@ describe('Memory.summarizeThread()', () => {
     );
     return { model, promptText: () => prompts.join('\n') };
   }
+
+  it.each(['summarizeConversation', 'summarizeThread'])(
+    '%s attributes private thoughts separately from user speech',
+    async api => {
+      const { model, promptText } = createPromptCapturingModel();
+      const question = 'Which drawing is current?';
+      const answer = createTestMessage('', 'assistant', {
+        content: {
+          format: 2,
+          parts: [
+            { type: 'reasoning', reasoning: 'I should compare the revision dates.', details: [] },
+            { type: 'text', text: 'Drawing C is current.' },
+          ],
+        },
+      });
+      if (api === 'summarizeConversation') {
+        await summarizeConversation({ model: model as any, messages: [createTestMessage(question), answer] });
+      } else {
+        const { memory, threadId, resourceId } = await createThreadWithMessages([question]);
+        await memory.saveMessages({
+          messages: [{ ...answer, threadId, resourceId, createdAt: new Date(Date.now() + 1000) }],
+        });
+        await memory.summarizeThread({ model: model as any, threadId, resourceId });
+      }
+      expect(promptText()).toMatch(/User( \([^)]*\))?: Which drawing is current\?/);
+      expect(promptText()).toContain('assistant private thought: I should compare the revision dates.');
+      expect(promptText()).toMatch(/Assistant( \([^)]*\))?: Drawing C is current\./);
+    },
+  );
 
   it('loads the thread messages from storage and summarizes them', async () => {
     const memory = new Memory({ storage: new InMemoryStore() });

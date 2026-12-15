@@ -58,7 +58,12 @@ import {
 import { chooseTooltipSide } from '../lib/tooltipSide';
 import type { Box, TooltipPlacementInput, TooltipSide } from '../lib/tooltipSide';
 import { KNOWLEDGE_GRAPH_TRANSITION_MS, prefersMotion, useLeavingNodes } from '../lib/useLeavingNodes';
-import type { KnowledgePageEdge, KnowledgePagePayload, KnowledgeScopeGrantPayload } from '../pageTypes';
+import type {
+  KnowledgePageEdge,
+  KnowledgePagePayload,
+  KnowledgeScopeDenialPayload,
+  KnowledgeScopeGrantPayload,
+} from '../pageTypes';
 import { KnowledgePageCard } from './KnowledgePageCard';
 import { KnowledgeTimelineCard } from './KnowledgeTimelineCard';
 import type {
@@ -123,6 +128,9 @@ const PARENT_ARROW = { type: MarkerType.Arrow, color: PARENT_ARROW_COLOR, width:
 const GRANT_EDGE_COLOR = 'var(--chart-purple)';
 const GRANT_EDGE_STYLE = { stroke: GRANT_EDGE_COLOR, strokeWidth: 1.75, strokeDasharray: '8 3 2 3' };
 const GRANT_ARROW = { type: MarkerType.ArrowClosed, color: GRANT_EDGE_COLOR, width: 13, height: 13 };
+// A `none` rule: red, short dashes, a bar at the end instead of a head, so it reads as "stops here", not "reaches".
+const DENIAL_EDGE_COLOR = 'var(--chart-red)';
+const DENIAL_EDGE_STYLE = { stroke: DENIAL_EDGE_COLOR, strokeWidth: 1.75, strokeDasharray: '3 3' };
 // A declared principal with no scope page yet: same size as a scope, dashed outline, nothing to open.
 // Body links: a thin green line with a filled head, so a link written in a page reads apart from a note's
 // mention (blue, weighted by count) and from the dashed parent line.
@@ -649,6 +657,14 @@ function rimToRim(from: Circle, to: Circle, gap = 3) {
   };
 }
 
+/** A short bar across the line's end, 12px long, where a denial stops. */
+function denialBar(x1: number, y1: number, x2: number, y2: number) {
+  const length = Math.hypot(x2 - x1, y2 - y1) || 1;
+  const nx = -(y2 - y1) / length;
+  const ny = (x2 - x1) / length;
+  return `M ${x2 + nx * 6} ${y2 + ny * 6} L ${x2 - nx * 6} ${y2 - ny * 6}`;
+}
+
 function RimEdgeComponent({ id, data, style, markerEnd }: EdgeProps<Edge<RimEdgeData>>) {
   if (!data) return null;
   const { x1, y1, x2, y2 } = rimToRim(data.from, data.to);
@@ -670,6 +686,21 @@ function RimEdgeComponent({ id, data, style, markerEnd }: EdgeProps<Edge<RimEdge
         >
           <title>{`Grants ${data.role}`}</title>
         </path>
+      ) : null}
+      {data.kind === 'denial' ? (
+        <>
+          <path d={denialBar(x1, y1, x2, y2)} stroke={DENIAL_EDGE_COLOR} strokeWidth={2.5} />
+          <path
+            d={path}
+            fill="none"
+            stroke="transparent"
+            strokeWidth={14}
+            data-testid="knowledge-denial-edge"
+            aria-label="No access"
+          >
+            <title>No access</title>
+          </path>
+        </>
       ) : null}
     </>
   );
@@ -816,7 +847,7 @@ function graphBounds(nodes: Array<{ position: { x: number; y: number }; width?: 
 const LEGEND_SWATCH = 'knowledge-circle inline-block size-3 shrink-0 rounded-full border-2';
 
 /** The line styles the graph draws, which its legend names. */
-type EdgeStyleKey = 'out' | 'in' | 'mention' | 'link' | 'grant' | 'dot-parent' | 'parent' | 'up';
+type EdgeStyleKey = 'out' | 'in' | 'mention' | 'link' | 'grant' | 'denial' | 'dot-parent' | 'parent' | 'up';
 
 /** What the circles, lines and badge mean. */
 function GraphLegend({
@@ -1081,6 +1112,17 @@ function GraphLegend({
             </Txt>
           </li>
         ) : null}
+        {drawn.has('denial') ? (
+          <li className="flex items-center gap-2">
+            <svg width="16" height="8" aria-hidden className="shrink-0" data-testid="knowledge-legend-denial">
+              <line x1="0" y1="4" x2="14" y2="4" {...DENIAL_EDGE_STYLE} strokeDasharray="2 2" strokeWidth="1.5" />
+              <line x1="14.5" y1="0" x2="14.5" y2="8" stroke={DENIAL_EDGE_COLOR} strokeWidth="2" />
+            </svg>
+            <Txt as="span" variant="meta" tone="muted">
+              No access (a none rule)
+            </Txt>
+          </li>
+        ) : null}
         <li className="flex items-center gap-2">
           <span
             className="flex size-3 shrink-0 items-center justify-center rounded-full bg-badge-amber-strong text-badge-amber-foreground [&>svg]:size-2"
@@ -1140,6 +1182,8 @@ export interface KnowledgePageGraphProps {
   pinnedIds?: readonly string[];
   /** Access grants between scopes, drawn from each principal scope to the scope it reaches. */
   grants?: readonly KnowledgeScopeGrantPayload[];
+  /** `none` rules, drawn from each denied principal scope to the scope it is kept out of. */
+  denials?: readonly KnowledgeScopeDenialPayload[];
   selectedPageId?: string | null;
   /** The page the layout centres on when none is selected, drawn like a focused page without the ring. */
   centerId?: string | null;
@@ -1214,6 +1258,7 @@ export function KnowledgePageGraph(props: KnowledgePageGraphProps) {
         edges: held.current.edges,
         pinnedIds: held.current.pinnedIds,
         grants: held.current.grants,
+        denials: held.current.denials,
         selectedPageId: held.current.selectedPageId,
         centerId: held.current.centerId,
         hiddenLinks: held.current.hiddenLinks,
@@ -1255,6 +1300,7 @@ function KnowledgePageGraphInner({
   edges,
   pinnedIds = [],
   grants,
+  denials,
   selectedPageId,
   centerId,
   hiddenLinks,
@@ -1277,12 +1323,12 @@ function KnowledgePageGraphInner({
   panOnScroll = true,
   collapsibleLegend,
 }: KnowledgePageGraphProps) {
-  // Grants add placeholder circles for declared principals with no scope page yet, and their own lines.
+  // Grants and none rules add placeholder circles for declared principals with no scope page yet, and their own lines.
   const { graphPages, allEdges } = useMemo(() => {
-    const granted = grantGraph(pages, grants);
+    const granted = grantGraph(pages, grants, denials);
     const withPlaceholders = granted.placeholders.length ? [...pages, ...granted.placeholders] : pages;
     return { graphPages: withPlaceholders, allEdges: [...pageGraphEdges(pages, edges), ...granted.edges] };
-  }, [pages, edges, grants]);
+  }, [pages, edges, grants, denials]);
   // The selected timeline opens as a card when the host passes its items. Its id and the room it takes in
   // the layout are kept apart from the items, so paging Newer or Older never moves the pages around it.
   const openTimelineId =
@@ -1794,6 +1840,7 @@ function KnowledgePageGraphInner({
       .map((edge): Edge<RimEdgeData> => {
         const mention = edge.data?.kind === 'mention';
         const grant = edge.data?.kind === 'grant';
+        const denial = edge.data?.kind === 'denial';
         const link = edge.data?.kind === 'link';
         const toDot = laidOut.shape.form.get(edge.target) === 'dot';
         // A link touching the selected page reads by direction: out of it or into it.
@@ -1805,10 +1852,28 @@ function KnowledgePageGraphInner({
                 ? 'in'
                 : undefined
             : undefined;
-        const up = !mention && !grant && !link && edge.source === focusParentId && edge.target === laidOut.shape.center;
+        const up =
+          !mention &&
+          !grant &&
+          !denial &&
+          !link &&
+          edge.source === focusParentId &&
+          edge.target === laidOut.shape.center;
         drawn.add(
           direction ??
-            (up ? 'up' : mention ? 'mention' : grant ? 'grant' : link ? 'link' : toDot ? 'dot-parent' : 'parent'),
+            (up
+              ? 'up'
+              : mention
+                ? 'mention'
+                : grant
+                  ? 'grant'
+                  : denial
+                    ? 'denial'
+                    : link
+                      ? 'link'
+                      : toDot
+                        ? 'dot-parent'
+                        : 'parent'),
         );
         return {
           ...edge,
@@ -1831,11 +1896,13 @@ function KnowledgePageGraphInner({
                 ? UP_EDGE_STYLE
                 : grant
                   ? GRANT_EDGE_STYLE
-                  : link
-                    ? LINK_EDGE_STYLE
-                    : toDot
-                      ? DOT_PARENT_EDGE_STYLE
-                      : PARENT_EDGE_STYLE,
+                  : denial
+                    ? DENIAL_EDGE_STYLE
+                    : link
+                      ? LINK_EDGE_STYLE
+                      : toDot
+                        ? DOT_PARENT_EDGE_STYLE
+                        : PARENT_EDGE_STYLE,
           markerEnd: direction
             ? DIRECTION_ARROW[direction]
             : up
@@ -1844,11 +1911,13 @@ function KnowledgePageGraphInner({
                 ? { type: MarkerType.ArrowClosed, color: MENTION_EDGE_COLOR, width: 14, height: 14 }
                 : grant
                   ? GRANT_ARROW
-                  : link
-                    ? LINK_ARROW
-                    : toDot
-                      ? undefined
-                      : PARENT_ARROW,
+                  : denial
+                    ? undefined
+                    : link
+                      ? LINK_ARROW
+                      : toDot
+                        ? undefined
+                        : PARENT_ARROW,
         };
       });
     return { flowEdges, drawnEdgeStyles: drawn };

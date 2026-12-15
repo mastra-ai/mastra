@@ -3310,6 +3310,67 @@ describe('MDocument', () => {
   });
 
   describe('MarkdownHeader', () => {
+    const timeOffAndExpenses = `# Time Off
+
+## Vacation
+Full-time employees accrue paid vacation.
+
+## Sick Leave
+Employees get eight paid sick days.
+
+# Expenses
+
+## Travel
+Book flights through the travel portal.`;
+
+    it.each([false, true])('keeps chunks in their own section with stripHeaders=%s (#32990)', async stripHeaders => {
+      const chunks = await MDocument.fromMarkdown(timeOffAndExpenses).chunk({
+        strategy: 'markdown',
+        headers: [
+          ['#', 'h1'],
+          ['##', 'h2'],
+          ['###', 'h3'],
+        ],
+        stripHeaders,
+        maxSize: 1000,
+        overlap: 0,
+      });
+
+      const expected = [
+        { text: 'Full-time employees accrue paid vacation.', h1: 'Time Off', h2: 'Vacation' },
+        { text: 'Employees get eight paid sick days.', h1: 'Time Off', h2: 'Sick Leave' },
+        { text: 'Book flights through the travel portal.', h1: 'Expenses', h2: 'Travel' },
+      ];
+      expect(chunks.map(({ metadata }) => ({ h1: metadata.h1, h2: metadata.h2 }))).toEqual(
+        expected.map(({ h1, h2 }) => ({ h1, h2 })),
+      );
+
+      if (stripHeaders) {
+        expect(chunks.map(chunk => chunk.text.trim())).toEqual(expected.map(({ text }) => text));
+      } else {
+        expected.forEach(({ text }, index) => expect(chunks[index]?.text).toContain(text));
+        expect(chunks[2]?.text).toContain('# Expenses');
+        expect(chunks[2]?.text).toContain('## Travel');
+      }
+    });
+
+    it('keeps top-level prose with its heading but without subsection metadata (#32990)', async () => {
+      const text = timeOffAndExpenses.replace('# Expenses', '# Expenses\n\nKeep all receipts.');
+      const chunks = await MDocument.fromMarkdown(text).chunk({
+        strategy: 'markdown',
+        headers: [
+          ['#', 'h1'],
+          ['##', 'h2'],
+        ],
+        stripHeaders: false,
+      });
+
+      const expenses = chunks.find(chunk => chunk.text.includes('Keep all receipts.'));
+      expect(expenses?.text).toContain('# Expenses');
+      expect(expenses?.metadata.h1).toBe('Expenses');
+      expect(expenses?.metadata).not.toHaveProperty('h2');
+    });
+
     it('should split on headers and preserve metadata', async () => {
       const text = `# Main Title
 
@@ -3425,6 +3486,67 @@ describe('MDocument', () => {
         .forEach(doc => {
           expect(doc.metadata?.['Header 1']).toBe('Title');
         });
+    });
+
+    describe('returnEachLine with buffered blocks', () => {
+      const text = [
+        '# Pricing',
+        '',
+        '| Plan | Price |',
+        '| --- | --- |',
+        '| Pro | $10 |',
+        '',
+        'Billed monthly.',
+        '',
+        '~~~bash',
+        '# not a heading | still code',
+        'npm install',
+        '~~~',
+        '',
+        '# Notes',
+        '',
+        'Use A | B wisely.',
+        'Next line.',
+      ].join('\n');
+
+      const pricingLines = [
+        '| Plan | Price |',
+        '| --- | --- |',
+        '| Pro | $10 |',
+        'Billed monthly.',
+        '~~~bash',
+        '# not a heading | still code',
+        'npm install',
+        '~~~',
+      ];
+      const notesLines = ['Use A | B wisely.', 'Next line.'];
+
+      const chunkLines = async (stripHeaders: boolean) => {
+        const doc = MDocument.fromMarkdown(text);
+        await doc.chunk({
+          strategy: 'markdown',
+          headers: [['#', 'Header 1']],
+          returnEachLine: true,
+          stripHeaders,
+        });
+        return doc.getDocs().map(d => ({ text: d.text, section: d.metadata['Header 1'] }));
+      };
+
+      it('keeps every table row, fenced code line, and prose pipe line when stripping headers', async () => {
+        expect(await chunkLines(true)).toEqual([
+          ...pricingLines.map(line => ({ text: line, section: 'Pricing' })),
+          ...notesLines.map(line => ({ text: line, section: 'Notes' })),
+        ]);
+      });
+
+      it('keeps every table row, fenced code line, and prose pipe line when keeping headers', async () => {
+        expect(await chunkLines(false)).toEqual([
+          { text: '# Pricing', section: 'Pricing' },
+          ...pricingLines.map(line => ({ text: line, section: 'Pricing' })),
+          { text: '# Notes', section: 'Notes' },
+          ...notesLines.map(line => ({ text: line, section: 'Notes' })),
+        ]);
+      });
     });
 
     it('should handle stripHeaders option', async () => {
