@@ -819,6 +819,8 @@ export class DatasetsPG extends DatasetsStorage {
             text: `Purged dataset item cannot be updated: ${args.id}`,
           });
         }
+        // Compare-and-set precondition, read inside the write transaction so it cannot go stale.
+        this.assertExpectedItemVersion(args, existing);
 
         const mergedInput = args.input !== undefined ? args.input : existing.input;
         const mergedGroundTruth = args.groundTruth !== undefined ? args.groundTruth : existing.groundTruth;

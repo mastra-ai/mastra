@@ -62,7 +62,8 @@ function checkPayload(op: 'addItem' | 'updateItem', args: unknown[]) {
     const { datasetId: _d, filters: _f, ...item } = input;
     validateDatasetItemPayloadSerialization(item, 'items[0]');
   } else {
-    const { id: _i, datasetId: _d, filters: _f, ...payload } = input;
+    // `expectedItemVersion` is control metadata, not item data: keep it out of the payload check.
+    const { id: _i, datasetId: _d, filters: _f, expectedItemVersion: _v, ...payload } = input;
     validateDatasetItemPayloadSerialization(payload, 'item');
   }
 }

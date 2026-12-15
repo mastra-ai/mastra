@@ -581,6 +581,17 @@ export class MongoDBDatasetsStorage extends DatasetsStorage {
 
   protected async _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem> {
     try {
+      // A version precondition needs an atomic read-compare-write; standalone MongoDB has no
+      // transactions, so refuse the option before any write (and before the no-change return below).
+      if (args.expectedItemVersion !== undefined && !(await this.#connector.supportsTransactions())) {
+        throw new MastraError({
+          id: 'MONGODB_DATASET_ITEM_VERSION_PRECONDITION_REQUIRES_TRANSACTIONS',
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          text: 'Dataset item version preconditions require a MongoDB replica set or sharded deployment with transaction support.',
+          details: { datasetId: args.datasetId, itemId: args.id },
+        });
+      }
       const hasChanges =
         args.input !== undefined ||
         args.groundTruth !== undefined ||
@@ -609,6 +620,8 @@ export class MongoDBDatasetsStorage extends DatasetsStorage {
             details: { itemId: args.id, expectedDatasetId: args.datasetId, actualDatasetId: existing.datasetId },
           });
         }
+        // No payload change: still enforce the precondition so a stale expectation cannot pass silently.
+        this.assertExpectedItemVersion(args, existing);
         return existing;
       }
 
@@ -647,6 +660,8 @@ export class MongoDBDatasetsStorage extends DatasetsStorage {
             text: `Purged dataset item cannot be updated: ${args.id}`,
           });
         }
+        // Compare-and-set precondition, read inside the transaction so it cannot go stale.
+        this.assertExpectedItemVersion(args, existing);
 
         const result = await datasetsCollection.findOneAndUpdate(
           { id: args.datasetId },

@@ -207,7 +207,13 @@ export abstract class DatasetsStorage extends StorageDomain {
       });
     }
 
-    const { id: _id, datasetId: _datasetId, filters: _filters, ...payload } = args;
+    const {
+      id: _id,
+      datasetId: _datasetId,
+      filters: _filters,
+      expectedItemVersion: _expectedItemVersion,
+      ...payload
+    } = args;
     validateDatasetItemPayloadSerialization(payload, 'item');
 
     // Validate new values against schemas if enabled
@@ -227,6 +233,35 @@ export abstract class DatasetsStorage extends StorageDomain {
 
   /** Subclasses implement actual storage update logic with SCD-2 versioning */
   protected abstract _doUpdateItem(args: UpdateDatasetItemInput): Promise<DatasetItem>;
+
+  /**
+   * Compare-and-set guard for {@link UpdateDatasetItemInput.expectedItemVersion}.
+   * Synchronous by design: call it immediately after reading the current item
+   * row inside the adapter's mutation/transaction boundary and before any merge,
+   * dataset-version increment, SCD-2 write, or history insert, so no `await`
+   * separates the comparison from the write. When the option is omitted the
+   * legacy unconditional update behavior is preserved.
+   */
+  protected assertExpectedItemVersion(args: UpdateDatasetItemInput, currentRow: { datasetVersion: number }): void {
+    const { expectedItemVersion } = args;
+    if (expectedItemVersion === undefined) return;
+
+    const actualItemVersion = currentRow.datasetVersion;
+    if (expectedItemVersion === actualItemVersion) return;
+
+    throw new MastraError({
+      id: 'DATASET_ITEM_VERSION_CONFLICT',
+      domain: ErrorDomain.STORAGE,
+      category: ErrorCategory.USER,
+      details: {
+        datasetId: args.datasetId,
+        itemId: args.id,
+        expectedItemVersion,
+        actualItemVersion,
+      },
+      text: `Dataset item ${args.id} is at version ${actualItemVersion}, but version ${expectedItemVersion} was expected`,
+    });
+  }
 
   /**
    * Delete an item from a dataset. Creates a tombstone row via SCD-2.

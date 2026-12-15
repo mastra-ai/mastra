@@ -703,6 +703,8 @@ export class DatasetsLibSQL extends DatasetsStorage {
               text: `Purged dataset item cannot be updated: ${args.id}`,
             });
           }
+          // Compare-and-set precondition, read inside the write transaction so it cannot go stale.
+          this.assertExpectedItemVersion(args, existing);
           const datasetResult = await tx.execute({
             sql: `SELECT organizationId, projectId FROM ${TABLE_DATASETS} WHERE id = ?`,
             args: [args.datasetId],

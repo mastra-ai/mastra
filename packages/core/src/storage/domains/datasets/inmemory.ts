@@ -301,6 +301,8 @@ export class DatasetsInMemory extends DatasetsStorage {
       throw new Error(`Purged dataset item cannot be updated: ${args.id}`);
     }
 
+    this.assertExpectedItemVersion(args, currentRow);
+
     const dataset = this.db.datasets.get(args.datasetId);
     if (!dataset) {
       throw new Error(`Dataset not found: ${args.datasetId}`);

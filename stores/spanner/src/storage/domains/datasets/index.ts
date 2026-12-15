@@ -775,6 +775,9 @@ export class DatasetsSpanner extends DatasetsStorage {
                 text: `Purged dataset item cannot be updated: ${args.id}`,
               });
             }
+            // Compare-and-set precondition. `runWithAbortRetry` re-runs this closure on abort, so the
+            // row read above and this check are both re-evaluated against the retried transaction.
+            this.assertExpectedItemVersion(args, existing);
 
             const merged = {
               input: args.input !== undefined ? args.input : existing.input,

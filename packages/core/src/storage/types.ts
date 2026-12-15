@@ -2936,6 +2936,16 @@ export interface UpdateDatasetItemInput extends Partial<Omit<DatasetItemPayload,
   datasetId: string;
   scorerIds?: string[] | null;
   filters?: DatasetTenancyFilters;
+  /**
+   * Optional compare-and-set precondition. When supplied, the update only
+   * proceeds if the current item row's `datasetVersion` equals this value;
+   * otherwise a `DATASET_ITEM_VERSION_CONFLICT` error is thrown and no version,
+   * history, or item change is written. Compare against the item's own
+   * `datasetVersion` (as returned by `addItem`, `getItem`, or the last
+   * successful update), not the dataset's global version. Control metadata
+   * only — never stored as item data.
+   */
+  expectedItemVersion?: number;
 }
 
 export interface DatasetItemIdentityConflictDetail {

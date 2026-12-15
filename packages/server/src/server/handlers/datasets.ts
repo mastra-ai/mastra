@@ -217,6 +217,7 @@ function getHttpStatusForMastraError(errorId: string): number {
     case 'DATASET_ITEM_EXTERNAL_ID_INVALID':
     case 'DATASET_ITEM_PAYLOAD_NOT_SERIALIZABLE':
     case 'DATASET_SCHEMA_PATTERN_UNSUPPORTED':
+    case 'MONGODB_DATASET_ITEM_VERSION_PRECONDITION_REQUIRES_TRANSACTIONS':
       return 400;
     case 'DATASET_ITEM_NOT_FOUND':
       return 404;
@@ -229,6 +230,7 @@ function getHttpStatusForMastraError(errorId: string): number {
     case 'EXPERIMENT_TARGET_NOT_FOUND':
       return 404;
     case 'DATASET_ITEM_IDENTITY_CONFLICT':
+    case 'DATASET_ITEM_VERSION_CONFLICT':
     case 'EXPERIMENT_ID_CONFLICT':
     case 'EXPERIMENT_ALREADY_FINALIZED':
       return 409;
@@ -635,6 +637,7 @@ export const UPDATE_ITEM_ROUTE = createRoute({
         toolMocks,
         unmockedToolPolicy,
         scorerIds,
+        expectedItemVersion,
       } = params as {
         input?: unknown;
         groundTruth?: unknown;
@@ -644,6 +647,7 @@ export const UPDATE_ITEM_ROUTE = createRoute({
         toolMocks?: DatasetItemToolMock[];
         unmockedToolPolicy?: 'allow' | 'deny';
         scorerIds?: string[] | null;
+        expectedItemVersion?: number;
       };
       const ds = await mastra.datasets.get({ id: datasetId });
       // Check if item exists and belongs to dataset
@@ -661,6 +665,7 @@ export const UPDATE_ITEM_ROUTE = createRoute({
         toolMocks,
         unmockedToolPolicy,
         scorerIds,
+        expectedItemVersion,
       });
     } catch (error) {
       if (isSchemaValidationError(error)) {

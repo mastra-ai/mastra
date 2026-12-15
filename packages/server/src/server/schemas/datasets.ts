@@ -411,8 +411,13 @@ export const updateItemBodySchema = z.object({
   requestContext: z.record(z.string(), z.unknown()).optional().describe('Request context preset for this item'),
   metadata: z.record(z.string(), z.unknown()).optional().describe('Additional metadata'),
   source: datasetItemSourceSchema,
+  expectedItemVersion: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Reject the update unless the item is still at this version'),
 });
-
 export const updateExperimentBodySchema = z
   .object({
     name: z.string().optional().describe('New name of the experiment'),
