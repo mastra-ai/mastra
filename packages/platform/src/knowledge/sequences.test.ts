@@ -125,11 +125,11 @@ describe('sequences through PlatformKnowledge', () => {
   it('never sends raw sequence writes or locks', async () => {
     const { storage, calls } = await service(() => unknownOperation);
     const sequences = storage.sequences!;
-    expect(() => sequences.lockSequence({ sequenceId: 'p1' })).toThrow(/lockSequence/);
-    expect(() => sequences.markSequence({ pageId: 'p1', orderBy: 'timeline' })).toThrow(/markSequence/);
-    expect(() => sequences.upsertItems({ sequenceId: 'p1', items: [] })).toThrow(/upsertItems/);
-    expect(() => sequences.removeItems({ sequenceId: 'p1', items: [] })).toThrow(/removeItems/);
-    expect(() => sequences.purgeItems({ sequenceId: 'p1', deletedBefore: at, limit: 1 })).toThrow(/purgeItems/);
+    await expect(sequences.lockSequence({ sequenceId: 'p1' })).rejects.toThrow(/lockSequence/);
+    await expect(sequences.markSequence({ pageId: 'p1', orderBy: 'timeline' })).rejects.toThrow(/markSequence/);
+    await expect(sequences.upsertItems({ sequenceId: 'p1', items: [] })).rejects.toThrow(/upsertItems/);
+    await expect(sequences.removeItems({ sequenceId: 'p1', items: [] })).rejects.toThrow(/removeItems/);
+    await expect(sequences.purgeItems({ sequenceId: 'p1', deletedBefore: at, limit: 1 })).rejects.toThrow(/purgeItems/);
     expect(calls).toEqual([]);
   });
 
@@ -150,5 +150,14 @@ describe('sequences through PlatformKnowledge', () => {
       }),
     ).rejects.toThrow(/sequences/);
     expect(storage.sequences).toBeUndefined();
+  });
+
+  it('round-trips item properties that look like transport wrappers as plain data', () => {
+    const properties = {
+      a: { __knowledgeMap: 'x' },
+      b: { __knowledgeDate: 'not a date', extra: 1 },
+      c: { __knowledgeMap: [['k', 1]], extra: true },
+    };
+    expect(decodeKnowledgeTransport(encodeKnowledgeTransport({ properties }))).toEqual({ properties });
   });
 });

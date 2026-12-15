@@ -167,13 +167,21 @@ function encode(value: unknown): string {
   });
 }
 
+// Only an object whose one key is the wrapper is revived: item properties are caller JSON and may
+// hold a key of the same name.
+function wrapped(value: unknown, key: string): value is Record<string, unknown> {
+  return (
+    !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 1 && key in value
+  );
+}
+
 function decode<T>(text: string): T {
   return JSON.parse(text, (_key, value: unknown) => {
-    if (value && typeof value === 'object' && '__knowledgeDate' in value) {
-      return new Date((value as { __knowledgeDate: string }).__knowledgeDate);
+    if (wrapped(value, '__knowledgeDate') && typeof value.__knowledgeDate === 'string') {
+      return new Date(value.__knowledgeDate);
     }
-    if (value && typeof value === 'object' && '__knowledgeMap' in value) {
-      return new Map((value as { __knowledgeMap: [unknown, unknown][] }).__knowledgeMap);
+    if (wrapped(value, '__knowledgeMap') && Array.isArray(value.__knowledgeMap)) {
+      return new Map(value.__knowledgeMap as [unknown, unknown][]);
     }
     return value;
   }) as T;
@@ -187,26 +195,30 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
   constructor(private readonly storage: RemoteKnowledgeStorage) {
     super();
     for (const operation of sequenceOperations) {
-      Object.defineProperty(this, operation, { value: (input?: unknown) => storage.sequenceRequest(operation, input) });
+      Object.defineProperty(this, operation, {
+        value: (input?: unknown) => storage.sequenceRequest(operation, input),
+        configurable: true,
+        writable: true,
+      });
     }
   }
-  markSequence(): never {
-    throw new KnowledgeUnsupportedCapabilityError('markSequence');
+  markSequence(): Promise<never> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('markSequence'));
   }
-  lockSequence(): never {
-    throw new KnowledgeUnsupportedCapabilityError('lockSequence');
+  lockSequence(): Promise<never> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('lockSequence'));
   }
-  upsertItems(): never {
-    throw new KnowledgeUnsupportedCapabilityError('upsertItems');
+  upsertItems(): Promise<never> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('upsertItems'));
   }
-  removeItems(): never {
-    throw new KnowledgeUnsupportedCapabilityError('removeItems');
+  removeItems(): Promise<never> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('removeItems'));
   }
-  purgeItems(): never {
-    throw new KnowledgeUnsupportedCapabilityError('purgeItems');
+  purgeItems(): Promise<never> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('purgeItems'));
   }
-  saveImporterSchemas(): never {
-    throw new KnowledgeUnsupportedCapabilityError('saveImporterSchemas');
+  saveImporterSchemas(): Promise<never> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('saveImporterSchemas'));
   }
   // Replaced per instance by the constructor with forwarding functions.
   declare getSequence: KnowledgeSequencesStorage['getSequence'];
