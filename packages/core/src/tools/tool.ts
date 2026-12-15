@@ -653,6 +653,16 @@ export class Tool<
           }
         }
 
+        const runtime = organizedContext.mastra;
+        if (!organizedContext.vault && runtime && 'getVaultClient' in runtime) {
+          const vault = await runtime.getVaultClient({
+            toolId: this.id,
+            agentId: organizedContext.agent?.agentId,
+            requestContext: organizedContext.requestContext,
+          });
+          if (vault) organizedContext = { ...organizedContext, vault };
+        }
+
         // Call the original execute with validated input and organized context
         const output = await originalExecute(data as any, organizedContext);
 

@@ -103,6 +103,7 @@ import type { MastraTTS } from '../tts';
 import type { MastraIdGenerator, IdGeneratorContext } from '../types';
 import { readPositiveIntEnv } from '../utils';
 import { waitMs } from '../utils/test-waits';
+import type { VaultClient } from '../vault/ee';
 import type { MastraVector } from '../vector';
 import { OrchestrationWorker, SchedulerWorker, BackgroundTaskWorker } from '../worker';
 import type { MastraWorker, WorkerDeps, WorkerStopOptions } from '../worker';
@@ -581,6 +582,15 @@ export interface Config<
    * Skills are accessed via workspace.skills when skills is configured.
    */
   workspace?: AnyWorkspace;
+
+  /** Enterprise Vault client, or a trusted resolver for per-invocation authority. */
+  vault?:
+    | VaultClient
+    | ((options: {
+        toolId: string;
+        agentId?: string;
+        requestContext?: RequestContext<any>;
+      }) => VaultClient | undefined | Promise<VaultClient | undefined>);
 
   /**
    * Custom model router gateways for accessing LLM providers.
@@ -1189,6 +1199,11 @@ export class Mastra<
   #memoriesInUsePruneAt = 64;
   #knowledge: TKnowledge;
   #workspace?: Workspace;
+  #vault?: Config['vault'];
+
+  public getVaultClient(options: { toolId: string; agentId?: string; requestContext?: RequestContext<any> }) {
+    return typeof this.#vault === 'function' ? this.#vault(options) : this.#vault;
+  }
   #workspaces: Record<string, RegisteredWorkspace> = {};
   #server?: ServerConfig;
   #serverExplicit = false;
@@ -2236,6 +2251,7 @@ export class Mastra<
       });
     }
 
+    this.#vault = config?.vault;
     if (config?.workspace) {
       this.#workspace = config.workspace;
       // Also register in the workspaces registry for direct lookup by ID
