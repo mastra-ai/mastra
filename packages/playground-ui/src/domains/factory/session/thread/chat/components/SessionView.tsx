@@ -21,24 +21,36 @@ export function SessionView({
   start,
   openingSession = false,
   emptyState,
+  draftStart,
 }: {
   start?: DraftSessionStart;
   openingSession?: boolean;
   emptyState: ReactNode;
+  /**
+   * Drawn instead of the chat until the conversation starts, e.g. a `DraftStart`: the draft's first message
+   * then shows in the transcript at once, while its session opens.
+   */
+  draftStart?: ReactNode;
 }) {
   const { workspacePath } = useSessionHost();
+  const { transcript } = useChatTranscript();
+  const conversationStarted = transcript.entries.some(entry => entry.kind !== 'notice');
   return (
     <SessionEffects workspacePath={workspacePath}>
       <PageTitle />
       <DraftSessionStartContext.Provider value={start}>
-        <SessionChatSurface
-          secondaryBar={<GoalPanel />}
-          emptyState={emptyState}
-          openingSession={openingSession}
-          composerLabel="Thread composer"
-          composerStatus={<TeammateSessionLine />}
-          contentOverlay={<ThreadRailSlot />}
-        />
+        {draftStart && !conversationStarted ? (
+          draftStart
+        ) : (
+          <SessionChatSurface
+            secondaryBar={<GoalPanel />}
+            emptyState={emptyState}
+            openingSession={openingSession}
+            composerLabel="Thread composer"
+            composerStatus={<TeammateSessionLine />}
+            contentOverlay={<ThreadRailSlot />}
+          />
+        )}
       </DraftSessionStartContext.Provider>
     </SessionEffects>
   );

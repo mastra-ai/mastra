@@ -7,3 +7,5 @@ export * from './activity-totals';
 export * from './activity-reveal';
 export * from './activity-period-menu';
 export * from './activity-band';
+export * from './period-activity';
+export * from './factory-activity-band';

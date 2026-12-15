@@ -2,25 +2,16 @@ import { providerDisplayName } from '@mastra/factory/provider-display-name';
 import { buttonVariants } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconRobot } from '@mastra/playground-ui/icons/central/IconRobot';
-import { cn } from '@mastra/playground-ui/utils/cn';
 import type { ReactNode } from 'react';
+import { DraftStart as SharedDraftStart, draftStartClass } from '@mastra/playground-ui/domains/factory';
 import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 
-import { traySurface } from '../../../ui/tray';
 import { MODEL_DEFAULTS_LABELS } from '../../settings/components/models/routing/model-routes';
 import { MODEL_DEFAULTS_ANCHORS } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionSettings';
 import type { ModelDefaultsAnchor } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionSettings';
-import { reservedSpaceClass } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
-import { useChatTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatTranscript';
 import type { DraftModelGuards, MissingCredentialGuard } from '../hooks/useDraftModelGuards';
 import { useGlobalShortcuts } from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useGlobalShortcuts';
-import { ComposerPanel } from './ComposerPanel';
-import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
-import { draftPageClass } from '@mastra/playground-ui/domains/factory/card-session';
-
-const draftStartClass = 'flex min-w-0 w-full flex-col items-stretch gap-6';
 
 export function DraftStart({
   heading,
@@ -34,30 +25,21 @@ export function DraftStart({
   children?: ReactNode;
 }) {
   useGlobalShortcuts();
-  const { transcript } = useChatTranscript();
   const { location } = useSessionHost();
   const routeErrorNotice = readRouteErrorNotice(location.state);
-  const noticeEntries = transcript.entries.filter(entry => entry.kind === 'notice');
-  const hasNotices = Boolean(routeErrorNotice) || noticeEntries.length > 0;
+  const { activeFactory, configurationError } = guards;
 
   return (
-    // `cqw` in the reserved width measures the nearest container: the main area, as under ChatShell.
-    <div className="@container">
-      <div className={reservedSpaceClass.page}>
-        <div className={draftPageClass}>
-          <div className="flex w-full min-w-0 flex-col items-center gap-4">
-            <DraftComposer heading={heading} guards={guards} starters={starters} />
-            {hasNotices && (
-              <div className="flex w-full flex-col gap-4">
-                {routeErrorNotice && <Notice variant="destructive">{routeErrorNotice}</Notice>}
-                <TranscriptEntries entries={noticeEntries} onApprove={() => undefined} onRespond={() => undefined} />
-              </div>
-            )}
-          </div>
-          {children}
-        </div>
-      </div>
-    </div>
+    <SharedDraftStart
+      heading={heading}
+      blocked={draftBlocked(guards)}
+      composer={activeFactory !== undefined}
+      notice={configurationError && <ConfigurationErrorNotice error={configurationError} />}
+      starters={starters}
+      notices={routeErrorNotice && <Notice variant="destructive">{routeErrorNotice}</Notice>}
+    >
+      {children}
+    </SharedDraftStart>
   );
 }
 
@@ -71,15 +53,8 @@ export function ConfigurationErrorNotice({ error }: { error: Error }) {
   return <Notice variant="destructive">Failed to load session configuration: {error.message}</Notice>;
 }
 
-function DraftComposer({
-  heading,
-  guards: { activeFactory, defaultsAnchor, missingModel, missingCredential, configurationError },
-  starters,
-}: {
-  heading: ReactNode;
-  guards: DraftModelGuards;
-  starters: ReactNode;
-}) {
+/** Why no session can start here, or undefined while one can. */
+function draftBlocked({ activeFactory, defaultsAnchor, missingModel, missingCredential }: DraftModelGuards) {
   if (activeFactory && missingModel) {
     return (
       <section className={draftStartClass} aria-label="Model setup required">
@@ -96,21 +71,7 @@ function DraftComposer({
     );
   }
 
-  return (
-    <section className={draftStartClass} aria-labelledby="draft-start-heading">
-      <Txt as="h2" variant="title" tone="ink" id="draft-start-heading" className="m-0">
-        {heading}
-      </Txt>
-      {configurationError && <ConfigurationErrorNotice error={configurationError} />}
-
-      {activeFactory && (
-        <div className={cn(traySurface, 'flex flex-col gap-1.5 p-1.5')}>
-          <ComposerPanel composerVariant="textarea" />
-          {starters}
-        </div>
-      )}
-    </section>
-  );
+  return undefined;
 }
 
 function missingCredentialDescription(guard: MissingCredentialGuard, anchor: ModelDefaultsAnchor): string {

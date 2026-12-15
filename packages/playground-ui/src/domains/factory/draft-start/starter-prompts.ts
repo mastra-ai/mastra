@@ -1,6 +1,8 @@
-import type { WorkItemStarters } from '../../../api/types';
-import type { BoardInfo } from '@mastra/playground-ui/domains/factory';
-import { phaseLabel, triageDecisions } from '@mastra/playground-ui/domains/factory';
+import type { WorkItemStartersResponse as WorkItemStarters } from '@mastra/client-js';
+
+import type { BoardInfo } from '../card/board-flow';
+import { phaseLabel } from '../card/board-stages';
+import { triageDecisions } from '../card/card-primary-action';
 
 export type StarterKind = 'unblock' | 'feedback' | 'review' | 'decide' | 'triage' | 'bug' | 'sweep' | 'stale';
 

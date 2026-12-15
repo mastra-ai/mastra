@@ -1,3 +1,8 @@
+/* The art's strokes keep their width at any size the card draws it. */
+.starter-art * {
+  vector-effect: non-scaling-stroke;
+}
+
 .starter-enter {
   animation:
     starter-rise 760ms cubic-bezier(0.16, 1, 0.3, 1) backwards,
