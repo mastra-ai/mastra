@@ -1,0 +1,338 @@
+import { createHmac } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import type { SlackBlock } from '@chat-adapter/slack';
+import { Agent } from '@mastra/core/agent';
+import { Mastra } from '@mastra/core/mastra';
+import { InMemoryStore } from '@mastra/core/storage';
+import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
+import { createTool } from '@mastra/core/tools';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+
+import { SlackProvider } from './provider';
+import { createSlackTools } from './tools';
+
+type SlackCall = { method: string; text?: string; blocks?: SlackBlock[] };
+type UserMessage = { role: 'user'; content: { type: string; text?: string }[] };
+type Prompt = (UserMessage | { role: 'system' | 'assistant' | 'tool'; content: unknown })[];
+
+/** What a user asks the agent for: Block Kit with the refund amount up front. */
+const savedCard = [
+  { type: 'section', text: { type: 'mrkdwn', text: ':money_with_wings: *{{tool}}* wants to run: {{args}}' } },
+  {
+    type: 'actions',
+    elements: [
+      { type: 'button', text: { type: 'plain_text', text: 'Ship it' }, action_id: 'approve' },
+      { type: 'button', text: { type: 'plain_text', text: 'Nope' }, action_id: 'deny' },
+    ],
+  },
+];
+
+/** A container with a code block, which the agent posts when asked for one. */
+const codeBlocks = [
+  {
+    type: 'container',
+    title: { type: 'plain_text', text: 'Refund result' },
+    child_blocks: [
+      {
+        type: 'rich_text',
+        elements: [{ type: 'rich_text_preformatted', elements: [{ type: 'text', text: '{ "refunded": true }' }] }],
+      },
+    ],
+  },
+];
+
+let slackApi: Server;
+/** The tool results the model saw on its last call. */
+let toolResults: unknown[];
+/** Whether Slack refuses the container with the code block. */
+let rejectCodeBlocks: boolean;
+let apiUrl: string;
+let calls: SlackCall[];
+/** Whether Slack refuses the setApprovalCard preview, as it does for blocks it can't render. */
+let rejectPreview: boolean;
+/** Whether Slack refuses approvals posted with the saved card, as after a Block Kit change. */
+let rejectSavedCard: boolean;
+
+beforeAll(async () => {
+  // Stand in for the Slack Web API, so the adapter's own HTTP client sends real requests.
+  slackApi = createServer((req, res) => {
+    let raw = '';
+    req.on('data', chunk => (raw += chunk));
+    req.on('end', () => {
+      const method = req.url!.replace('/api/', '');
+      const form = new URLSearchParams(raw);
+      const blocks = form.get('blocks');
+      calls.push({ method, text: form.get('text') ?? undefined, blocks: blocks ? JSON.parse(blocks) : undefined });
+      res.setHeader('content-type', 'application/json');
+      const refused =
+        (rejectCodeBlocks && blocks?.includes('rich_text_preformatted')) ||
+        (rejectPreview && form.get('text')?.startsWith('Preview')) ||
+        (rejectSavedCard && blocks?.includes('tool_approve:call-refund') && blocks.includes('wants to run'));
+      if (refused) {
+        res.end(JSON.stringify({ ok: false, error: 'invalid_blocks' }));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true, ts: `${200 + calls.length}.1`, channel: 'D1', user: { id: 'U_ASKER' } }));
+    });
+  });
+  await new Promise<void>(resolve => slackApi.listen(0, '127.0.0.1', resolve));
+  // SAFETY: a server listening on a TCP port reports an AddressInfo.
+  apiUrl = `http://127.0.0.1:${(slackApi.address() as AddressInfo).port}/api/`;
+});
+
+afterAll(() => new Promise(resolve => slackApi.close(resolve)));
+
+beforeEach(() => {
+  calls = [];
+  rejectPreview = false;
+  rejectCodeBlocks = false;
+  toolResults = [];
+  rejectSavedCard = false;
+  vi.stubEnv('SLACK_API_URL', apiUrl);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+function lastUserText(prompt: Prompt): string {
+  const ask = prompt.findLast((message): message is UserMessage => message.role === 'user');
+  return (ask?.content ?? []).map(part => part.text ?? '').join(' ');
+}
+
+/**
+ * Stand in for the LLM: asked to change approvals, it saves `savedCard`; asked
+ * to refund, it calls the refund tool, which needs approval.
+ */
+function scriptedModel() {
+  return new MastraLanguageModelV2Mock({
+    doStream: async options => {
+      // SAFETY: a model call's prompt is a list of messages, and a user message's content is a list of parts.
+      const prompt = options.prompt as Prompt;
+      const last = prompt.at(-1);
+      const answered = last?.role === 'tool';
+      if (answered) toolResults = [last.content];
+      const ask = lastUserText(prompt);
+      const parts = answered
+        ? [
+            { type: 'text-start', id: 't' },
+            { type: 'text-delta', id: 't', delta: 'Done.' },
+            { type: 'text-end', id: 't' },
+          ]
+        : [
+            ask.includes('code')
+              ? {
+                  type: 'tool-call',
+                  toolCallId: 'call-blocks',
+                  toolName: 'postBlocks',
+                  input: JSON.stringify({ blocks: codeBlocks, text: 'Refund result' }),
+                }
+              : ask.includes('refund')
+                ? { type: 'tool-call', toolCallId: 'call-refund', toolName: 'refund', input: '{"order":"42"}' }
+                : {
+                    type: 'tool-call',
+                    toolCallId: 'call-card',
+                    toolName: 'setApprovalCard',
+                    input: JSON.stringify({ blocks: savedCard }),
+                  },
+          ];
+      const finishReason = answered ? 'stop' : 'tool-calls';
+      return {
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        // SAFETY: these parts follow the model stream protocol; its part type isn't exported to this package.
+        stream: ReadableStream.from([
+          { type: 'stream-start', warnings: [] },
+          { type: 'response-metadata', id: 'r', modelId: 'mock', timestamp: new Date(0) },
+          ...parts,
+          { type: 'finish', finishReason, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+        ] as never),
+      };
+    },
+  });
+}
+
+async function slackApp() {
+  const store = new InMemoryStore();
+  await (await store.getStore('channels'))!.saveInstallation({
+    id: 'inst-1',
+    platform: 'slack',
+    agentId: 'agent-1',
+    status: 'active',
+    webhookId: 'hook-1',
+    data: {
+      appId: 'A1',
+      clientId: 'client-id',
+      clientSecret: 'client-secret',
+      signingSecret: 'signing-secret',
+      teamId: 'T1',
+      botToken: 'xoxb-1',
+      botUserId: 'U_BOT',
+    },
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  const refund = createTool({
+    id: 'refund',
+    description: 'Refund an order',
+    inputSchema: z.object({ order: z.string() }),
+    requireApproval: true,
+    execute: async () => ({ refunded: true }),
+  });
+  const agent = new Agent({
+    id: 'agent-1',
+    name: 'Helper',
+    instructions: 'Helps',
+    model: scriptedModel(),
+    tools: { ...createSlackTools(), refund },
+  });
+  const mastra = new Mastra({ storage: store, agents: { agent }, logger: false });
+  const provider = new SlackProvider({ baseUrl: 'https://example.com' });
+  provider.__attach(mastra);
+  const route = provider.getRoutes().find(r => r.path === '/slack/events/:webhookId')!;
+  const handler = await route.createHandler!({ mastra });
+
+  /** A person sends the bot a DM, as Slack delivers it to the events route. */
+  return async function dm(text: string, ts: string) {
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T1',
+      api_app_id: 'A1',
+      event_id: `Ev-${ts}`,
+      event_time: 1,
+      event: { type: 'message', channel_type: 'im', user: 'U_ASKER', text, channel: 'D1', ts },
+    });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = `v0=${createHmac('sha256', 'signing-secret').update(`v0:${timestamp}:${body}`).digest('hex')}`;
+    const headers = new Headers({
+      'content-type': 'application/json',
+      'x-slack-request-timestamp': timestamp,
+      'x-slack-signature': signature,
+    });
+    // SAFETY: the events handler only reads the req members this stub provides.
+    const response = await handler({
+      req: {
+        url: 'https://example.com/slack/events/hook-1',
+        method: 'POST',
+        param: () => 'hook-1',
+        text: async () => body,
+        header: (name: string) => headers.get(name) ?? undefined,
+        raw: { headers },
+      },
+      json: (payload: Record<string, string>, status?: number) => Response.json(payload, { status }),
+    } as never);
+    expect(response.status).toBe(200);
+  };
+}
+
+const posted = () => calls.filter(call => call.method === 'chat.postMessage' && call.blocks);
+const approvalPost = () =>
+  posted().find(call => JSON.stringify(call.blocks).includes('tool_approve:call-refund'))?.blocks;
+
+describe('Slack tool approval cards', () => {
+  it('posts an approval as a native card by default', async () => {
+    const dm = await slackApp();
+    await dm('please refund order 42', '100.1');
+
+    await vi.waitFor(() => expect(approvalPost()).toBeDefined(), { timeout: 5000 });
+    expect(approvalPost()).toMatchObject([
+      {
+        type: 'card',
+        body: { type: 'mrkdwn', text: '*refund* `42`\nRequires approval to run.' },
+        actions: [{ action_id: 'tool_approve:call-refund' }, { action_id: 'tool_deny:call-refund' }],
+      },
+    ]);
+  });
+
+  it('posts approvals with the card a user asked the agent for', async () => {
+    const dm = await slackApp();
+    await dm('make approval cards lead with the money emoji', '100.1');
+
+    // The agent's setApprovalCard call posts a preview, with buttons no approval answers to.
+    await vi.waitFor(() => expect(posted()).toHaveLength(1), { timeout: 5000 });
+    expect(posted()[0]!.blocks).toMatchObject([
+      { text: { text: ':money_with_wings: *send_email* wants to run: to: ada@example.com' } },
+      {
+        elements: [
+          { action_id: 'approval_card_preview_approve', text: { text: 'Approve' }, style: 'primary' },
+          { action_id: 'approval_card_preview_deny', text: { text: 'Deny' }, style: 'danger' },
+        ],
+      },
+    ]);
+
+    await dm('please refund order 42', '300.1');
+    await vi.waitFor(() => expect(approvalPost()).toBeDefined(), { timeout: 5000 });
+    const value = JSON.stringify({ toolName: 'refund', argsSummary: '42' });
+    expect(approvalPost()).toEqual([
+      { type: 'section', text: { type: 'mrkdwn', text: ':money_with_wings: *refund* wants to run: 42' } },
+      {
+        type: 'actions',
+        elements: [
+          {
+            type: 'button',
+            text: { type: 'plain_text', text: 'Approve', emoji: true },
+            action_id: 'tool_approve:call-refund',
+            value,
+            style: 'primary',
+          },
+          {
+            type: 'button',
+            text: { type: 'plain_text', text: 'Deny', emoji: true },
+            action_id: 'tool_deny:call-refund',
+            value,
+            style: 'danger',
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps the default card when Slack refuses the preview', async () => {
+    const dm = await slackApp();
+    rejectPreview = true;
+    await dm('make approval cards lead with the money emoji', '100.1');
+    await vi.waitFor(() => expect(calls.some(call => call.text?.startsWith('Preview'))).toBe(true), { timeout: 5000 });
+
+    await dm('please refund order 42', '300.1');
+    await vi.waitFor(() => expect(approvalPost()).toBeDefined(), { timeout: 5000 });
+    expect(approvalPost()).toMatchObject([{ type: 'card' }]);
+  });
+
+  it('posts the default card when Slack refuses the saved card for an approval', async () => {
+    const dm = await slackApp();
+    await dm('make approval cards lead with the money emoji', '100.1');
+    await vi.waitFor(() => expect(posted()).toHaveLength(1), { timeout: 5000 });
+
+    rejectSavedCard = true;
+    await dm('please refund order 42', '300.1');
+    await vi.waitFor(() => expect(posted().at(-1)?.blocks).toMatchObject([{ type: 'card' }]), { timeout: 5000 });
+    expect(posted().at(-1)!.blocks).toMatchObject([
+      { actions: [{ action_id: 'tool_approve:call-refund' }, { action_id: 'tool_deny:call-refund' }] },
+    ]);
+  });
+});
+
+describe('postBlocks', () => {
+  it('posts the Block Kit the agent writes in the thread', async () => {
+    const dm = await slackApp();
+    await dm('show me the result as a code block', '100.1');
+
+    await vi.waitFor(() => expect(posted().some(call => call.text === 'Refund result')).toBe(true), {
+      timeout: 5000,
+    });
+    expect(posted().find(call => call.text === 'Refund result')!.blocks).toEqual(codeBlocks);
+  });
+
+  it("gives the agent Slack's error, so it can fix the blocks", async () => {
+    const dm = await slackApp();
+    rejectCodeBlocks = true;
+    await dm('show me the result as a code block', '100.1');
+
+    await vi.waitFor(() => expect(JSON.stringify(toolResults)).toContain('invalid_blocks'), { timeout: 5000 });
+    expect(JSON.stringify(toolResults)).toContain('"ok":false');
+  });
+});

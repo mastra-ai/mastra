@@ -231,15 +231,14 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
   logger?: SlackAdapterConfig['logger'];
 
   /**
-   * Post cards as Slack's native blocks. A short card with text and up to three
-   * buttons becomes a bordered `card` block. A bigger card with a title, such as
-   * one with code blocks, fields, a table or more buttons, becomes a `container`
-   * block holding the same blocks as today. Anything else (untitled cards that
-   * don't fit a `card`, charts, more than ten blocks) is still posted as header
-   * and section blocks. Button action ids and the notification text are the same
-   * either way.
+   * Post cards that fit as Slack's native `card` block: a bordered card with a
+   * title, subtitle, body and up to three buttons, like tool approval cards.
+   * Other cards are posted as header and section blocks. Button action ids and
+   * the notification text are the same either way. Set `false` to post every
+   * card as header and section blocks. An approval card saved with the
+   * `setApprovalCard` tool from `createSlackTools()` is used either way.
    *
-   * @default false
+   * @default true
    */
   nativeCards?: boolean;
 

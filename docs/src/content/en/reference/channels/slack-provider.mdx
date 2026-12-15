@@ -145,9 +145,9 @@ await slack.configure({
     name: 'nativeCards',
     type: 'boolean',
     isOptional: true,
-    defaultValue: 'false',
+    defaultValue: 'true',
     description:
-      "Posts cards as Slack's native blocks. A short card with text and up to three buttons becomes a bordered [card block](https://docs.slack.dev/reference/block-kit/blocks/card-block). A bigger card with a title, such as one with code blocks, fields, a table, or more buttons, becomes a [container block](https://docs.slack.dev/reference/block-kit/blocks/container-block) that holds the same blocks as before. Untitled cards that don't fit a card block, cards with charts, and cards with more than ten blocks are posted as header and section blocks. Button action IDs and notification text stay the same.",
+      "Posts cards that fit as Slack's native [card block](https://docs.slack.dev/reference/block-kit/blocks/card-block): a bordered card with a title, subtitle, body, and up to three buttons, like tool approval cards. Other cards are posted as header and section blocks. Button action IDs and notification text stay the same. Set `false` to post every card as header and section blocks. An approval card saved with [`setApprovalCard`](#slack-tools) is used either way.",
   },
   {
     name: 'waitUntil',
@@ -412,7 +412,7 @@ const result = await slack.connect('example-agent')
 
 ## Slack tools
 
-`createSlackTools()` returns Slack-only tools that sit alongside the [channel tools](/reference/agents/channels#channel-tools): `findChannel` (find channels by name), `findUser` (find people by name), `searchMessages` (search recent top-level messages in channels) and `downloadSlackAttachment` (show a JPEG, PNG or WebP attachment to the model). They take the same options as `createChannelTools()`. `searchMessages` and `downloadSlackAttachment` only read channels those options allow. `findChannel` and `findUser` look up the whole workspace, so they can return channels and people outside them.
+`createSlackTools()` returns Slack-only tools that sit alongside the [channel tools](/reference/agents/channels#channel-tools): `findChannel` (find channels by name), `findUser` (find people by name), `searchMessages` (search recent top-level messages in channels) and `downloadSlackAttachment` (show a JPEG, PNG or WebP attachment to the model), `postBlocks` (post a message built from [Block Kit](https://docs.slack.dev/reference/block-kit/blocks) blocks) and `setApprovalCard` (change how tool approval cards look). They take the same options as `createChannelTools()`. `searchMessages` and `downloadSlackAttachment` only read channels those options allow, and `postBlocks` only posts where they allow. `findChannel` and `findUser` look up the whole workspace, so they can return channels and people outside them.
 
 ```typescript title="src/mastra/agents/slack-tools.ts"
 import { Agent } from '@mastra/core/agent'
@@ -429,6 +429,10 @@ const agent = new Agent({
   tools: { ...(await createChannelTools(limits)), ...createSlackTools(limits) },
 })
 ```
+
+With `postBlocks`, the agent writes the blocks itself, such as a container with a code block or a carousel of cards. If Slack rejects them, the tool returns Slack's error so the agent can fix the blocks and try again.
+
+With `setApprovalCard`, someone can ask the agent to change its tool approval cards, for example "show approvals as one line with the amount first". The agent saves Block Kit blocks where `{{tool}}` is the tool name, `{{args}}` its arguments, and buttons with the action IDs `approve` and `deny` answer the approval. The buttons keep the Approve and Deny labels. The tool posts a preview in the thread and saves the card only if Slack accepts it. The card applies to every approval this Slack app posts, and it's stored in the channel state, so it survives restarts. If Slack later rejects it, the approval posts with the default card. Ask the agent to go back to the default card to remove it.
 
 A call made outside a Slack conversation fails with an error. `findChannel` and `findUser` use the `channels:read`, `groups:read` and `users:read` scopes, which are in the [default manifest](#default-manifest).
 

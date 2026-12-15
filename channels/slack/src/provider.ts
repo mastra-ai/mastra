@@ -889,7 +889,7 @@ export class SlackProvider implements ChannelProvider {
       signingSecret: installation.signingSecret,
       userName,
     });
-    return this.#channelConfig.nativeCards ? withNativeCards(adapter) : adapter;
+    return withNativeCards(adapter, this.#channelConfig.nativeCards ?? true);
   }
 
   /**

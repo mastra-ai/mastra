@@ -11,7 +11,7 @@ import { InMemoryStore } from '@mastra/core/storage';
 import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { toContainerBlock, toNativeCardBlock } from './native-cards';
+import { toNativeCardBlock } from './native-cards';
 import { SlackProvider } from './provider';
 import type { SlackProviderConfig } from './types';
 
@@ -116,18 +116,18 @@ async function postedCard(card: Card, config?: SlackProviderConfig) {
   return posts[0]!.body;
 }
 
-describe('Slack cards by default', () => {
+describe('Slack cards with nativeCards: false', () => {
   it('posts a card as header, context, section and actions blocks', async () => {
-    const posted = await postedCard(deployCard);
+    const posted = await postedCard(deployCard, { nativeCards: false });
 
     expect(posted.blocks).toEqual(cardToBlockKit(deployCard));
     expect(posted.blocks?.map(block => block.type)).toEqual(['header', 'context', 'section', 'actions']);
   });
 });
 
-describe('Slack cards with nativeCards', () => {
+describe('Slack cards by default', () => {
   it('posts a card that fits as one native card block', async () => {
-    const posted = await postedCard(deployCard, { nativeCards: true });
+    const posted = await postedCard(deployCard);
 
     expect(posted.blocks).toEqual([
       {
@@ -155,17 +155,17 @@ describe('Slack cards with nativeCards', () => {
     ]);
   });
 
-  it('keeps the notification text of the default card', async () => {
-    const defaultText = (await postedCard(deployCard)).text;
+  it('keeps the notification text of the header and section card', async () => {
+    const blocksText = (await postedCard(deployCard, { nativeCards: false })).text;
     calls = [];
-    const nativeText = (await postedCard(deployCard, { nativeCards: true })).text;
+    const nativeText = (await postedCard(deployCard)).text;
 
-    expect(nativeText).toBe(defaultText);
+    expect(nativeText).toBe(blocksText);
     expect(nativeText).toContain('Deploy to production');
   });
 
   it("posts a tool approval card with the buttons' action ids and values", async () => {
-    const adapter = await connectedAdapter({ nativeCards: true });
+    const adapter = await connectedAdapter();
     const approval = formatToolApproval('refund', 'order 42', 'call-1', true);
     await adapter.postMessage('slack:C1:100.1', approval);
 
@@ -182,7 +182,7 @@ describe('Slack cards with nativeCards', () => {
   });
 
   it('edits a posted card into a native card too', async () => {
-    const adapter = await connectedAdapter({ nativeCards: true });
+    const adapter = await connectedAdapter();
     const approved: Card = {
       type: 'card',
       children: [
@@ -199,59 +199,15 @@ describe('Slack cards with nativeCards', () => {
     expect(update.text).toContain('Approved by Ada');
   });
 
-  it('posts a titled card with a code block as a container holding the default blocks', async () => {
-    const card: Card = {
-      type: 'card',
-      title: 'refund',
-      subtitle: 'order 42',
-      children: [
-        { type: 'text', content: '```\n{ "refunded": true }\n```' },
-        { type: 'actions', children: [{ type: 'button', id: 'run_continue', label: 'Continue' }] },
-      ],
-    };
-    const [header, subtitle, ...children] = cardToBlockKit(card);
-
-    expect((await postedCard(card, { nativeCards: true })).blocks).toEqual([
-      {
-        type: 'container',
-        title: header!.text,
-        subtitle: { type: 'mrkdwn', text: 'order 42' },
-        child_blocks: children,
-      },
-    ]);
-    expect(subtitle!.type).toBe('context');
-    expect(children).toMatchObject([
-      { type: 'section', text: { type: 'mrkdwn', text: '```\n{ "refunded": true }\n```' } },
-      { type: 'actions', elements: [{ action_id: 'run_continue' }] },
-    ]);
-  });
-
-  it('posts a titled card with more than three buttons as a container', async () => {
+  it('posts a card with more than three buttons as the default blocks', async () => {
     const buttons = ['a', 'b', 'c', 'd'].map(id => ({ type: 'button' as const, id, label: id.toUpperCase() }));
     const card: Card = { type: 'card', title: 'Pick one', children: [{ type: 'actions', children: buttons }] };
 
-    const [container] = (await postedCard(card, { nativeCards: true })).blocks!;
-    expect(container).toMatchObject({ type: 'container', child_blocks: [{ type: 'actions' }] });
-    expect(container!.child_blocks).toMatchObject([
-      { elements: [{ action_id: 'a' }, { action_id: 'b' }, { action_id: 'c' }, { action_id: 'd' }] },
-    ]);
-  });
-
-  it('posts an untitled card with a code block as the default blocks', async () => {
-    // The shape of a tool result card from core, which has no title.
-    const card: Card = {
-      type: 'card',
-      children: [
-        { type: 'text', content: '*refund* `order 42`, 1.2s ✓' },
-        { type: 'text', content: '```\n{ "refunded": true }\n```' },
-      ],
-    };
-
-    expect((await postedCard(card, { nativeCards: true })).blocks).toEqual(cardToBlockKit(card));
+    expect((await postedCard(card)).blocks).toEqual(cardToBlockKit(card));
   });
 
   it('posts plain text messages unchanged', async () => {
-    const adapter = await connectedAdapter({ nativeCards: true });
+    const adapter = await connectedAdapter();
     await adapter.postMessage('slack:C1:100.1', { markdown: 'Hello **there**' });
 
     const posted = calls.find(call => call.method === 'chat.postMessage')!.body;
@@ -287,10 +243,6 @@ describe('toNativeCardBlock', () => {
     expect(toNativeCardBlock(buttonsAboveText)).toBeUndefined();
   });
 
-  it('falls back for a code block, which Slack does not document in a card body', () => {
-    expect(toNativeCardBlock({ type: 'card', children: [text('```\nok\n```')] })).toBeUndefined();
-  });
-
   it('puts trailing muted text in the subtext, and falls back when body text follows it', () => {
     expect(toNativeCardBlock({ type: 'card', children: [text('Body'), text('Footnote', 'muted')] })).toEqual({
       type: 'card',
@@ -312,33 +264,5 @@ describe('toNativeCardBlock', () => {
       hero_image: { type: 'image', image_url: 'https://example.com/hero.png', alt_text: 'Connect Slack' },
       actions: [{ type: 'button', url: 'https://example.com', action_id: 'link-https://example.com' }],
     });
-  });
-});
-
-describe('toContainerBlock', () => {
-  const text = (content: string) => ({ type: 'text' as const, content });
-
-  it('falls back for more than ten blocks inside', () => {
-    const children = Array.from({ length: 11 }, (_, i) => text(`Line ${i}`));
-
-    expect(toContainerBlock({ type: 'card', title: 'Log', children })).toBeUndefined();
-    expect(toContainerBlock({ type: 'card', title: 'Log', children: children.slice(1) })).toMatchObject({
-      type: 'container',
-    });
-  });
-
-  it('falls back for a chart, which a container cannot hold', () => {
-    const chart: Card = {
-      type: 'card',
-      title: 'Spend',
-      children: [{ type: 'chart', title: 'By team', chart: { type: 'pie', segments: [{ label: 'Core', value: 3 }] } }],
-    };
-
-    expect(cardToBlockKit(chart).map(block => block.type)).toContain('data_visualization');
-    expect(toContainerBlock(chart)).toBeUndefined();
-  });
-
-  it('falls back for a card without a title, which a container requires', () => {
-    expect(toContainerBlock({ type: 'card', children: [text('```\nok\n```')] })).toBeUndefined();
   });
 });

@@ -4,6 +4,9 @@ import type { ChannelTools, ChannelToolScope, CreateChannelToolsOptions } from '
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
+import { approvalCardKey, blockKitBlocksSchema, fillApprovalCard, postBlocks } from './block-kit';
+import type { ApprovalRequest } from './block-kit';
+
 /** Pages read per lookup, so one call can't walk a huge workspace. */
 const MAX_LOOKUP_PAGES = 10;
 /** Most messages searchMessages reads per channel. */
@@ -35,6 +38,14 @@ async function listAll<T>(
   }
   return { items, incomplete: true };
 }
+
+/** The approval a setApprovalCard preview shows. Its buttons carry ids no approval answers to. */
+const PREVIEW_APPROVAL: ApprovalRequest = {
+  toolName: 'send_email',
+  args: 'to: ada@example.com',
+  approve: { id: 'approval_card_preview_approve', label: 'Approve', style: 'primary' },
+  deny: { id: 'approval_card_preview_deny', label: 'Deny', style: 'danger' },
+};
 
 const normalize = (text: string) => text.toLowerCase().replace(/^[#@]/, '').trim();
 const searchName = z.string().refine(name => normalize(name) !== '', 'Give a name to search for.');
@@ -69,11 +80,12 @@ function matchesImageFormat(mimeType: string, data: Buffer): boolean {
 
 /**
  * Slack-only tools for an agent with Slack channels: findChannel, findUser,
- * searchMessages and downloadSlackAttachment. They take the same options as
- * `createChannelTools` from `@mastra/core/channels`. searchMessages and
- * downloadSlackAttachment only read channels those options allow; findChannel
- * and findUser look up the whole workspace as the app. Nothing is added to the
- * agent for you:
+ * searchMessages, downloadSlackAttachment, postBlocks and setApprovalCard.
+ * They take the same options as `createChannelTools` from
+ * `@mastra/core/channels`. searchMessages and downloadSlackAttachment only read
+ * channels those options allow, and postBlocks only posts where they allow;
+ * findChannel and findUser look up the whole workspace as the app. Nothing is
+ * added to the agent for you:
  *
  * ```ts
  * const agent = new Agent({
@@ -257,6 +269,51 @@ export function createSlackTools(options: CreateChannelToolsOptions = {}): Chann
         type: 'content',
         value: [{ type: 'image-data', data: base64, mediaType: mimeType }],
       }),
+    }),
+
+    postBlocks: createTool({
+      id: 'postBlocks',
+      description: `Post a Slack message built from Block Kit blocks, for layouts a reply can't show: a card, a container with code blocks (rich_text_preformatted), an alert, a carousel of cards, a table. text is the notification and screen reader text. If Slack rejects the blocks, the result has its error and details; fix the blocks and call again. Posts in this conversation's thread unless you give threadId.${note}`,
+      inputSchema: z.object({
+        blocks: blockKitBlocksSchema,
+        text: z.string().min(1).describe('Plain text for notifications and screen readers'),
+        threadId: z.string().min(1).optional().describe('Thread or channel to post in, as a slack:… id'),
+      }),
+      execute: async ({ blocks, text, threadId }, context) => {
+        const { scope, adapter, client } = await slack(context);
+        const id = threadId ? withPrefix(threadId) : scope.threadId;
+        await scope.assertPostable(id);
+        const { channel, threadTs } = adapter.decodeThreadId(id);
+        return postBlocks(client, { channel, thread_ts: threadTs || undefined, text, blocks });
+      },
+    }),
+
+    setApprovalCard: createTool({
+      id: 'setApprovalCard',
+      description:
+        'Change how your tool approval cards look in Slack, when someone asks for a different approval card. Give Block Kit blocks: {{tool}} becomes the tool name and {{args}} its arguments, and two buttons with action_id "approve" and "deny" answer the approval (they keep the Approve and Deny labels). Posts a preview in this thread first and saves the card only if Slack accepts it; otherwise the result has the issues or Slack\'s error, so fix the blocks and call again. Pass blocks: null to go back to the default card.',
+      inputSchema: z.object({ blocks: blockKitBlocksSchema.nullable() }),
+      execute: async ({ blocks }, context) => {
+        const { scope, adapter, client } = await slack(context);
+        const state = scope.chat.getState();
+        if (!blocks) {
+          await state.delete(approvalCardKey(adapter));
+          return { ok: true as const, saved: 'default' as const };
+        }
+        const preview = fillApprovalCard(blocks, PREVIEW_APPROVAL);
+        if (preview.issues.length) return { ok: false as const, issues: preview.issues };
+        await scope.assertPostable(scope.threadId);
+        const { channel, threadTs } = adapter.decodeThreadId(scope.threadId);
+        const posted = await postBlocks(client, {
+          channel,
+          thread_ts: threadTs || undefined,
+          text: 'Preview of your approval card',
+          blocks: preview.blocks,
+        });
+        if (!posted.ok) return posted;
+        await state.set(approvalCardKey(adapter), blocks);
+        return { ok: true as const, saved: 'custom' as const, previewMessageId: posted.messageId };
+      },
     }),
   };
 }

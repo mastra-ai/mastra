@@ -2,16 +2,19 @@
 '@mastra/slack': minor
 ---
 
-Added a `nativeCards` option to `SlackProvider` that posts cards as Slack's native blocks.
+Slack cards now post as Slack's native card block when they fit, and agents can post Block Kit and change their approval cards.
 
-- A short card with text and up to three buttons, like a tool approval card, posts as Slack's bordered card block.
-- A bigger card with a title, such as one with code blocks, fields, a table, or more buttons, posts as a container block holding the same content as before.
-- Anything else, like an untitled card that doesn't fit a card block, a chart, or more than ten blocks, posts as header and section blocks, as it does today.
-
-Button action IDs and the notification text stay the same. Leaving the option out keeps the current behavior.
+- **Native cards by default.** A short card with text and up to three buttons, like a tool approval card, posts as Slack's bordered card block. Other cards post as header and section blocks, as before. Button action IDs and the notification text stay the same. Set `nativeCards: false` to keep the previous look.
+- **`postBlocks` tool.** `createSlackTools()` gives the agent a tool to post any Block Kit blocks, such as a container with a code block. Slack's errors come back to the agent so it can fix the blocks and try again.
+- **`setApprovalCard` tool.** When someone asks the agent to change how approval cards look, it saves Block Kit blocks with `{{tool}}`, `{{args}}`, and `approve` and `deny` buttons. It posts a preview first and saves the card only if Slack accepts it. Every approval after that uses it, and the buttons keep the Approve and Deny labels.
 
 ```ts
+const agent = new Agent({
+  tools: { ...createSlackTools() },
+});
+
 const slack = new SlackProvider({
-  nativeCards: true,
+  // Optional: keep header and section blocks for every card
+  nativeCards: false,
 });
 ```
