@@ -1,5 +1,17 @@
 # @mastra/factory
 
+## 0.35.0-alpha.12
+
+### Patch Changes
+
+- `createFactoryPhaseStateProcessor` now takes any GitHub access that can read back a pull request (`getInstallationOctokit`), not only the full GitHub integration class, so Platform's GitHub adapter can link pull requests to the cards that opened them. ([#33382](https://github.com/mastra-ai/mastra/pull/33382))
+
+- Updated dependencies [[`21bf680`](https://github.com/mastra-ai/mastra/commit/21bf68014b233372a04e8e809edd86762e0067ac), [`26295ef`](https://github.com/mastra-ai/mastra/commit/26295ef1bcf50053c99e6d99bae27aadbc099d62)]:
+  - @mastra/core@1.90.0-alpha.11
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/code-sdk@1.24.0-alpha.12
+  - @mastra/server@1.90.0-alpha.11
+
 ## 0.35.0-alpha.11
 
 ### Patch Changes
