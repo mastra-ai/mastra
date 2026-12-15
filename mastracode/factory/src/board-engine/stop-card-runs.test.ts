@@ -1,11 +1,12 @@
 import { Agent } from '@mastra/core/agent';
-import { createDurableAgent } from '@mastra/core/agent/durable';
+import { agentThreadStreamRuntime, createDurableAgent } from '@mastra/core/agent/durable';
 import { EventEmitterPubSub } from '@mastra/core/events';
-import type { Event } from '@mastra/core/events';
+import type { Event, PubSub } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
 import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
-import { describe, expect, it, vi } from 'vitest';
+import { RedisStreamsPubSub } from '@mastra/redis-streams';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
@@ -40,7 +41,7 @@ class ReplicaPubSub extends EventEmitterPubSub {
  * A real code agent on a replica that never saw any of the card's runs start. Only a durable one
  * can stop a run another process executes.
  */
-function coldReplica(pubsub: ReplicaPubSub, durable: boolean) {
+function coldReplica(pubsub: PubSub, durable: boolean) {
   const base = new Agent({
     id: 'code-agent',
     name: 'code agent',
@@ -173,9 +174,11 @@ describe('stopCardRuns', () => {
     );
   });
 
-  it('stops a run this process holds on the seat', async () => {
+  async function stopStreamingRun(executor: PubSub, remote?: RedisStreamsPubSub) {
     const storage = (await createFactoryStorageForTests()).workItems;
     const seat = await seatOn(storage, { name: 'a' });
+    const thread = { threadId: seat.threadId, resourceId: PROJECT_ID };
+    const started = vi.fn();
     const model = new MastraLanguageModelV2Mock({
       // The model never answers, so the run stays in flight until it is stopped.
       doStream: async ({ abortSignal }) => ({
@@ -183,28 +186,58 @@ describe('stopCardRuns', () => {
           start(controller) {
             controller.enqueue({ type: 'stream-start', warnings: [] });
             abortSignal?.addEventListener('abort', () => controller.error(abortSignal.reason));
+            started();
           },
         }),
       }),
     });
+    const codeAgent = new Agent({
+      id: 'code-agent',
+      name: 'code agent',
+      instructions: 'Work cards.',
+      model,
+      durable: remote ? { executionEngine: 'default', storageVersion: 2 } : undefined,
+    });
     const mastra = new Mastra({
-      agents: { codeAgent: new Agent({ id: 'code-agent', name: 'code agent', instructions: 'Work cards.', model }) },
-      pubsub: new EventEmitterPubSub(),
+      agents: { codeAgent },
+      pubsub: executor,
       storage: new InMemoryStore(),
       logger: false,
     });
     const agent = mastra.getAgent('codeAgent');
     const run = await agent.stream('Build it', { memory: { thread: seat.threadId, resource: PROJECT_ID } });
     const ended = run.consumeStream().catch(() => undefined);
-    await vi.waitFor(() =>
-      expect(agent.getActiveThreadRunId({ threadId: seat.threadId, resourceId: PROJECT_ID })).toBeDefined(),
-    );
-
-    await expect(stopCardRuns({ storage, agentFor: async () => agent })(seat.card)).resolves.toBe(true);
+    onTestFinished(async () => {
+      if (agent.getActiveThreadRunId(thread)) agent.abortThreadStream(thread);
+      await mastra.shutdown();
+    });
+    await vi.waitFor(() => expect(started).toHaveBeenCalledOnce());
+    const boardAgent = remote ? coldReplica(remote, true) : agent;
+    if (remote) expect(boardAgent.getActiveThreadRunId(thread)).toBeUndefined();
+    await expect(stopCardRuns({ storage, agentFor: async () => boardAgent })(seat.card)).resolves.toBe(true);
 
     await ended;
     expect(await run.finishReason).toBe('aborted');
+    if (remote)
+      await vi.waitFor(async () =>
+        expect(await agentThreadStreamRuntime.getThreadLeaseOwnerRunId(remote, thread)).toBeUndefined(),
+      );
+    expect(started).toHaveBeenCalledOnce();
     await expect(storage.runBindingStopRequested({ orgId: 'org-1', bindingId: seat.bindingId })).resolves.toBe(true);
+  }
+
+  it('stops a run this process holds on the seat', () => stopStreamingRun(new EventEmitterPubSub()));
+
+  const redisUrl = process.env.FACTORY_TEST_REDIS_URL;
+  it.skipIf(!redisUrl)('stops a durable run on a different replica over Redis', async () => {
+    const options = { url: redisUrl!, keyPrefix: crypto.randomUUID(), blockMs: 100 };
+    const executor = new RedisStreamsPubSub(options);
+    const remote = new RedisStreamsPubSub(options);
+    onTestFinished(async () => {
+      await remote.close();
+      await executor.close();
+    });
+    await stopStreamingRun(executor, remote);
   });
 
   it('never marks a remote run a plain agent cannot stop', async () => {
