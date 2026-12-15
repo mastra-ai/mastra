@@ -2,7 +2,7 @@
 
 Read the root `AGENTS.md` first. Full workflows: `scripts/README.md` (provider generation) and `scripts/smoke-test/README.md` (scenario authoring).
 
-This package exposes Mastra Platform connections as agent toolsets. Everything under `src/providers/` is generated from `NangoHQ/integration-templates` by maintainer scripts; treat it as untrusted vendored code and security-review every template-SHA bump. All HTTP goes through the platform proxy; credentials stay server-side.
+This package exposes Mastra Platform connections as agent toolsets. Everything under `src/providers/` is generated from `NangoHQ/integration-templates` by maintainer scripts; treat it as untrusted vendored code and security-review every template-SHA bump. All HTTP goes through the platform proxy and credentials stay server-side, with one deliberate exception: `slackChannelTools()` runs the generated Slack tools through `src/runtime/slack-direct-proxy.ts`, which is origin-pinned to `https://slack.com/api/` and authenticates with the agent's locally held `slack-channels` install token (re-audit it on every Slack template bump).
 
 Commands: `pnpm --filter @mastra/connect test` (also `lint`, `build:lib`); `smoke-test [--provider <id>]` needs `MASTRA_PLATFORM_SECRET_KEY` + `MASTRA_PROJECT_ID`. Static audits (any cwd): `scripts/smoke-test/audit-coverage.ts` and `audit-shapes.mjs`.
 
