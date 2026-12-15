@@ -27,14 +27,28 @@ export function redactText(value: string): string {
 
 export function describeError(error: unknown): string {
   const message =
-    error instanceof Error
+    serverMessage(error) ??
+    (error instanceof Error
       ? error.message
       : isRecord(error) && typeof error.message === 'string'
         ? error.message
-        : String(error);
+        : String(error));
   const text = safeText(redactText(message));
   // A 401 means the credential itself was refused: retrying can't help, signing in again can.
   return statusOf(error) === 401 ? `${text} · ${SIGN_IN_AGAIN}` : text;
+}
+
+/**
+ * What the server said, from a client error's parsed body, in place of the client's
+ * "HTTP error! status: 400 - {…}" wrapper. Errors that already word their message are left as they are.
+ */
+function serverMessage(error: unknown): string | undefined {
+  if (!(error instanceof Error) || !error.message.startsWith('HTTP error! status:')) return undefined;
+  const body = (error as { body?: unknown }).body;
+  if (!isRecord(body)) return undefined;
+  const said = typeof body.error === 'string' ? body.error : body.message;
+  const status = statusOf(error);
+  return typeof said === 'string' && said.trim() ? `${said}${status ? ` (${status})` : ''}` : undefined;
 }
 
 /** The HTTP status of a failed request, also when it is the cause of a later failure. */

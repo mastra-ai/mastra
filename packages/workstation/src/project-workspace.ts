@@ -48,6 +48,7 @@ const keyHelp = [
   ['Ctrl+D', 'Diff what the latest coding run changed, in the editor'],
   ['Ctrl+A', 'Managed agents'],
   ['Ctrl+N', 'New conversation in the open agent; in the agent list, a new agent'],
+  ['Ctrl+T', 'The open agent’s schedules: standing work on a cadence'],
   ['Ctrl+R', 'Refresh the visible data'],
   ['Ctrl+P', 'Projects: ↑↓ then Enter switches; each keeps its place'],
   ['Ctrl+Q', 'Quit: agent runs keep going on Platform; a coding run is stopped'],
@@ -192,6 +193,7 @@ export class ProjectWorkspace extends Screen {
         onBack: () => this.#openAgent(undefined),
         onTrace: link => this.#openTrace(link),
         onMemory: link => this.#openMemory(link),
+        openDialog: options => this.handlers.openDialog(options),
       },
       options,
     );
@@ -618,8 +620,10 @@ export class ProjectWorkspace extends Screen {
       return '↑↓ move · Enter open · Tab content · Ctrl+K go to · ? help · Ctrl+P projects · Ctrl+Q quit';
     if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.configuring)
       return 'Esc back to chat · Ctrl+A agents · Ctrl+K go to · Ctrl+Q quit';
+    if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.scheduling)
+      return 'Esc back to chat · Ctrl+A agents · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
     if (this.#domain === 'agents' && this.#agentId)
-      return 'Enter send · Tab threads · Ctrl+N new thread · Ctrl+A agents · Esc navigation · Ctrl+K go to';
+      return 'Enter send · Tab threads · Ctrl+N new thread · Ctrl+T schedules · Ctrl+A agents · Esc navigation';
     if (this.#domain === 'agents')
       return 'Type to filter · Enter open · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
     if (['traces', 'infrastructure', 'development', 'knowledge', 'memory', 'connections'].includes(this.#domain))

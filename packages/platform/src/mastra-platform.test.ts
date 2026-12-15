@@ -312,6 +312,15 @@ describe('MastraPlatform managed agents', () => {
     expect(JSON.stringify(messages)).toContain(REPLY);
   });
 
+  it('creates an empty, titled thread for an end user, ready to be written to later', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    await agent.createThread({ resourceId: 'user-3', threadId: 'schedule-1', title: 'Schedule · nightly' });
+
+    const { threads } = await agent.listThreads({ resourceId: 'user-3' });
+    expect(threads).toEqual([expect.objectContaining({ id: 'schedule-1', title: 'Schedule · nightly' })]);
+    expect((await agent.listMessages('schedule-1', { resourceId: 'user-3' })).messages).toEqual([]);
+  });
+
   it("reads the agent's memory configuration and observational memory, and says when it doesn't observe", async () => {
     platformApi.setup.observe = 'turn';
     const observing = await platform()
@@ -682,6 +691,18 @@ describe('agent schedules', () => {
     await client.schedules.delete(created.id);
     expect(await client.schedules.list({ agentId: agent.id })).toEqual([]);
     await expect(client.schedules.get(created.id)).rejects.toThrow(/404/);
+  });
+
+  it('fires a schedule on demand without moving its cadence', async () => {
+    const client = platform();
+    const agent = await client.createAgent({ name: 'Reporter', instructions: 'Write the weekly report.' });
+    const created = await client.schedules.create({ agentId: agent.id, cron: '0 9 * * 1', prompt: 'Summarize.' });
+
+    const fired = await client.schedules.run(created.id);
+    expect(fired.scheduleId).toBe(created.id);
+    expect(fired.claimId).toEqual(expect.any(String));
+    expect((await client.schedules.get(created.id)).nextFireAt).toBe(created.nextFireAt);
+    await expect(client.schedules.run('missing')).rejects.toThrow(/404/);
   });
 
   it('refuses a schedule for an agent that does not exist', async () => {

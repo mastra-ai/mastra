@@ -232,6 +232,8 @@ export async function startTestPlatform({
     }),
   };
   const mastra = new Mastra({ agents, storage, logger: false });
+  // As a deployment does, so schedules created here get the scheduler and the worker that runs fires.
+  await mastra.startWorkers();
   await seedTeamThread(storage);
   const app = new Hono();
   const holds = new Map<string, { promise: Promise<void>; resume: () => void }>();
@@ -413,6 +415,13 @@ export async function startTestPlatform({
     if (c.req.method !== 'GET' || !agentReadBackFailure || !c.req.param('agentId').startsWith('agent-')) return next();
     agentReadBackFailure = false;
     return c.json({ error: 'Agent not found' }, 404);
+  });
+  let threadCreateFailure: number | undefined;
+  app.use(`${prefix}/memory/threads`, async (c, next) => {
+    if (c.req.method !== 'POST' || !threadCreateFailure) return next();
+    const status = threadCreateFailure;
+    threadCreateFailure = undefined;
+    return c.json({ error: 'Memory is unavailable' }, status as 503);
   });
   app.post(`${prefix}/agents`, async c => {
     await agentCreateHold;
@@ -656,6 +665,10 @@ export async function startTestPlatform({
     failNextAgentCreate: (status: number) => {
       agentCreateFailure = status;
     },
+    /** Fails the next thread creation with `status`. */
+    failNextThreadCreate: (status: number) => {
+      threadCreateFailure = status;
+    },
     /** Fails the next read of a created agent, as when the Platform has stored it but can't serve it yet. */
     failNextAgentReadBack: () => {
       agentReadBackFailure = true;
@@ -750,6 +763,7 @@ export async function startTestPlatform({
     },
     close: async () => {
       release();
+      await mastra.stopWorkers();
       infrastructure.close();
       memory.close();
       knowledge.close();

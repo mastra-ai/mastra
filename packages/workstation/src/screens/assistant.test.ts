@@ -203,6 +203,21 @@ describe('Assistant', () => {
       await see(app, () => expect(frame(app)).toContain(reply));
     });
 
+    it("lists the delegated thread even when the agent's thread list was loaded before it", async () => {
+      const { app } = await openAssistant();
+      // Support is open, with its threads read before the delegation exists.
+      await press(app, '\x01', '▸ Support');
+      await press(app, '\r', '0 threads');
+      await press(app, '\x0b', 'Go to');
+      await press(app, 'Workstation', 'Workstation');
+      await press(app, '\r', 'Ask in plain language');
+
+      await ask(app, 'delegate to support: Triage the inbox.', 'Allow?');
+      await press(app, 'y', 'Delegated; the agent is working on it.');
+      await press(app, '\x0f', 'Triage the inbox.');
+      await see(app, () => expect(frame(app)).toContain('1 threads'));
+    });
+
     it('continues a named thread, and declining sends nothing', async () => {
       const { app, server } = await openAssistant();
       await ask(app, 'delegate to support: Close out invoice 88. in thread refunds-1', 'Allow?');

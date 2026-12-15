@@ -362,6 +362,14 @@ export class PlatformAgent extends Agent<string> {
     return this.#client.listMemoryThreads({ ...params, agentId: this.id });
   }
 
+  /**
+   * Starts an empty thread for an end user, for work that posts into a thread rather than opening
+   * one — a schedule's fires need their thread to exist. `threadId` picks the ID; otherwise one is made.
+   */
+  createThread(params: { resourceId: string; threadId?: string; title?: string; metadata?: Record<string, unknown> }) {
+    return this.#client.createMemoryThread({ ...params, agentId: this.id });
+  }
+
   /** Messages in one of the end user's threads with this agent; `orderBy` DESC reads the newest first. */
   listMessages(
     threadId: string,

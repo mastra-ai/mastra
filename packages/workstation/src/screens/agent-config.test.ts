@@ -422,7 +422,12 @@ describe('Agent configuration', () => {
     // A refused credential says how to sign in again rather than looking like a permission refusal.
     config.failNextPatch(401);
     await press(app, keys.ctrlS, 'Review changes');
-    await press(app, 'y', 'Run mastra auth login, then restart mastra workstation.');
+    // The server's own words now lead, so the advice can wrap; it is matched across the wrap.
+    await press(
+      app,
+      'y',
+      /Update failed \(401\) · The Platform session is missing[\s\S]*Run mastra auth[\s\S]*login, then restart mastra workstation\./,
+    );
     expect(frame(app)).toContain('1 unsaved change');
   });
 
