@@ -18,6 +18,7 @@ import type { Mastra } from '../../mastra';
 import { getRunRegistryEntry, setRunRegistryEntry } from './run-registry';
 import { getRunStreamPublisher } from './run-stream-publisher';
 import type { RunRegistryEntry } from './types';
+import { hasRunEnded } from './workflows/shared/background-results';
 
 export {
   publishAbortRequest,
@@ -88,8 +89,8 @@ export async function ensureRemoteAbortListener(
     pubsub,
     () => {
       const current = getRunRegistryEntry(runId, mastra);
-      // The run's reader saw it finish before the workers settled it and released this listener.
-      if ((current ?? entry).ended) return false;
+      // The run's reader saw it finish, or this process ended it and is only finishing work like title generation.
+      if ((current ?? entry).ended || hasRunEnded(runId, mastra)) return false;
       const controller = current?.abortController ?? entry.abortController;
       if (controller && !controller.signal.aborted) controller.abort(new Error('Aborted'));
     },
