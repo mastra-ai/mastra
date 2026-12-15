@@ -583,6 +583,39 @@ describe('ValkeyStreamsPubSub reclaim loop', () => {
     }
   });
 
+  it('does not drop a sibling-reclaimed entry when a stale consumer nacks it at its cap', async () => {
+    // A's handler stalls past reclaimIdleMs, so B reclaims the entry. A then
+    // nacks its stale delivery at A's cap of 1. The drop must only ack while
+    // A still owns the entry, or it xAcks B's delivery out from under it and
+    // the event is lost if B crashes.
+    const psA = createPubSub({ reclaimIdleMs: 60_000 });
+    const psB = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const group = `stale-cap-${randomUUID()}`;
+    const streamKey = `mastra:topic:${topic}`;
+
+    let nackA: (() => Promise<void>) | undefined;
+    await psA.subscribe(topic, (_event, _ack, nack) => void (nackA = nack), { group, maxDeliveryAttempts: 1 });
+    await psA.publish(topic, makeEvent({ type: 'shared' }));
+    await waitFor(() => nackA !== undefined, 5000);
+
+    const attemptsB: number[] = [];
+    await psB.subscribe(topic, event => void attemptsB.push(event.deliveryAttempt ?? 1), { group });
+    await waitFor(() => attemptsB.length === 1, 5000);
+    expect(attemptsB).toEqual([2]);
+
+    await nackA!();
+
+    const raw = await rawClient();
+    try {
+      // B still holds the only entry; A's nack neither acked nor republished it.
+      expect(await raw.xPendingRange(streamKey, group, 10)).toHaveLength(1);
+      expect(await xLen(raw, streamKey)).toBe(1);
+    } finally {
+      await raw.quit();
+    }
+  });
+
   it('does not republish or xAck when a sibling claims the entry inside the timeout settlement', async () => {
     // The tightest possible race: the sibling's XCLAIM lands after the timeout
     // path has decided to nack but before the nack reaches the server. A

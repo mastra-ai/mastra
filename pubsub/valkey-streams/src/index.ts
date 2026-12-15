@@ -1413,35 +1413,25 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       settled = true;
       const attempt = event.deliveryAttempt ?? 1;
       // Cap redelivery to avoid an infinite poison-pill loop. When the cap
-      // is hit we drop the event (xAck without republish) and warn so an
+      // is hit we drop the event (ack without republish) and warn so an
       // operator can find it in logs.
       const max = sub.maxDeliveryAttempts ?? this.#maxDeliveryAttempts;
       if (attempt >= max && !sub.uncappedEventTypes?.includes(event.type)) {
-        this.#logger?.warn?.('valkey-streams: dropping event after max delivery attempts', {
-          topic: sub.topic,
-          eventType: event.type,
-          eventId: event.id,
-          attempt,
-          max,
-        });
-        try {
-          // Group-scoped ack only — see ack() above for why we never xDel.
-          await this.#writeClient.xAck(sub.streamKey, sub.group, streamId);
-        } catch (err) {
-          this.#logger?.debug?.('valkey-streams: ack on dropped poison message failed', {
+        if (await settleNack('')) {
+          this.#logger?.warn?.('valkey-streams: dropping event after max delivery attempts', {
             topic: sub.topic,
-            err: err instanceof Error ? err.message : err,
+            eventType: event.type,
+            eventId: event.id,
+            attempt,
+            max,
           });
-        } finally {
-          // Cleared only after settlement — see ack() for the reclaim-window
-          // rationale.
-          sub.inFlight.delete(streamId);
         }
         return;
       }
       // Back off before redelivering so a handler failing on a brief outage
       // of something it depends on does not burn its delivery budget in a
       // few milliseconds. unsubscribe()/close() wake the wait early.
+      const payload = JSON.stringify({ ...event, deliveryAttempt: attempt + 1 } satisfies Event);
       const delay = this.#redeliveryDelay(attempt, !!sub.uncappedEventTypes?.includes(event.type));
       if (delay > 0 && !sub.stopped) {
         const backoff = new Promise<void>(resolve => {
@@ -1453,7 +1443,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
           const timer = setTimeout(wake, delay);
           sub.backoffs.add(wake);
         });
-        const redelivery = backoff.then(() => republish());
+        const redelivery = backoff.then(async () => {
+          await settleNack(payload);
+        });
         this.#pendingRedeliveries.add(redelivery);
         try {
           await redelivery;
@@ -1462,20 +1454,16 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         }
         return;
       }
-      await republish();
+      await settleNack(payload);
     };
-    const republish = async () => {
-      const attempt = event.deliveryAttempt ?? 1;
-      // One script republishes with the incremented deliveryAttempt, refreshes
-      // the TTL and acks the original, and only while this consumer still owns
-      // it: during the backoff a sibling may have reclaimed (and acked) the
-      // entry, and a late republish would then re-run work it already did and
-      // xAck its entry out from under it. If the script fails, the original
-      // stays pending so the reclaim loop (or another consumer) picks it up.
-      const next: Event = {
-        ...event,
-        deliveryAttempt: attempt + 1,
-      };
+    // One script republishes `payload` (or, when empty, just drops the entry),
+    // refreshes the TTL and acks the original, and only while this consumer
+    // still owns it: a sibling may have reclaimed the entry while the handler
+    // stalled or during the backoff, and a late nack would then re-run work it
+    // already did or xAck its entry out from under it. If the script fails,
+    // the original stays pending so the reclaim loop (or another consumer)
+    // picks it up. Resolves whether this consumer settled the entry.
+    const settleNack = async (payload: string): Promise<boolean> => {
       let owned: unknown;
       try {
         owned = await this.#writeClient.eval(NACK_IF_OWNED_SCRIPT, {
@@ -1484,13 +1472,13 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
             sub.group,
             sub.consumer,
             streamId,
-            JSON.stringify(next),
+            payload,
             String(this.#idleTtlFor(sub.topic)),
             String(this.#maxStreamLength > 0 ? this.#maxStreamLength : 0),
           ],
         });
       } catch (err) {
-        this.#logger?.warn?.('valkey-streams: nack republish failed; leaving original pending for reclaim', {
+        this.#logger?.warn?.('valkey-streams: nack failed; leaving original pending for reclaim', {
           topic: sub.topic,
           eventId: event.id,
           err: err instanceof Error ? err.message : err,
@@ -1501,7 +1489,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         // make it eligible for a future reclaim.
         settled = false;
         sub.inFlight.delete(streamId);
-        return;
+        return false;
       }
       // Cleared only after settlement — see ack() for the reclaim-window
       // rationale.
@@ -1512,7 +1500,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
           group: sub.group,
           streamId,
         });
+        return false;
       }
+      return true;
     };
 
     // Timeout-driven nack, used by #expireInFlight. Like `nack` above this
