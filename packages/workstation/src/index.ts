@@ -76,7 +76,7 @@ export class Workstation implements Component {
   readonly #slots = new Map<string, ProjectSlot>();
   #current?: ProjectSlot;
   #confirmation?: { key: string; message: string };
-  /** Set while quit waits for Neovim to say whether any buffer is unsaved; more Ctrl+Q presses wait too. */
+  /** Set while quit waits for Neovim to say whether any buffer is unsaved; input meanwhile is dropped. */
   #settlingQuit = false;
   /** Counts quits that waited on Neovim, so one called off with Escape can't go ahead later. */
   #quitAttempt = 0;
@@ -341,9 +341,8 @@ export class Workstation implements Component {
       return;
     }
     if (this.#settlingQuit) {
-      // Quit is waiting on Neovim's answer: keys now would reach Neovim after it was asked, so they
-      // wait, except Escape, which calls the quit off.
-      // A second Ctrl+Q waits too, since it would confirm a question nobody has seen yet.
+      // Quit is waiting on Neovim's answer: keys now would reach Neovim after it was asked, and a second
+      // Ctrl+Q would confirm a question nobody has seen, so input is dropped. Escape calls the quit off.
       if (isKey(data, 'escape')) {
         this.#settlingQuit = false;
         this.#quitAttempt++;

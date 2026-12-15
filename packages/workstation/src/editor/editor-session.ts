@@ -35,7 +35,8 @@ const REMOTE_READY_MS = 10_000;
 // beside it and moved in whole so an interrupted download never looks installed.
 // Neovim and each `nvim --server` call create the log directory on start; in a fresh home they race, and
 // a loser either leaves the editor on a "Press ENTER" prompt or writes nvim.log into its working
-// directory. Made here, before any of them runs, it's never contended.
+// directory. Made here, before any of them runs, it's never contended. This runs over exec, so it relies
+// on exec and the SSH login being the same user with the same home, as driving Neovim over exec does.
 const INSTALL_NVIM = `mkdir -p "\${XDG_STATE_HOME:-$HOME/.local/state}/nvim/logs" 2>/dev/null
 if command -v nvim >/dev/null 2>&1; then printf 'nvim=%s\\n' "$(command -v nvim)"; exit 0; fi
 dir="$HOME/.mastra-workstation/nvim"
