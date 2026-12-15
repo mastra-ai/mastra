@@ -6,6 +6,7 @@ import type { IMastraLogger } from '../logger';
 import type { Mastra } from '../mastra';
 import type { MastraMemory } from '../memory/memory';
 import type { MemoryConfigInternal, StorageThreadType } from '../memory/types';
+import type { RequestContext } from '../request-context';
 import { assertThreadOwnedByResource } from './memory-thread-ownership';
 import { MessageList } from './message-list';
 
@@ -69,6 +70,16 @@ export function throwMissingMemoryIds({
   });
   logger?.trackException(error);
   throw error;
+}
+
+/**
+ * For a run without a memory thread of its own. A caller's request context, such as the one a tool hands to the
+ * agent it calls, can carry the calling run's memory; left in place, the agent's memory processors would read
+ * that run's thread and inject its working memory into this prompt. An agent without memory keeps it: that is
+ * how memory processors it was given directly, such as MessageHistory, find their thread.
+ */
+export function clearInheritedMemoryContext(requestContext: RequestContext, memory: MastraMemory | undefined): void {
+  if (memory) requestContext.delete('MastraMemory');
 }
 
 /**

@@ -11,7 +11,12 @@ import type { RequestContext } from '../../../request-context';
 import { createStep } from '../../../workflows/workflow';
 import type { InnerAgentExecutionOptions } from '../../agent.types';
 import { addSystemMessage, getInitialSignalEchoes } from '../../helpers';
-import { createRunMessageList, saveRunThread, throwMissingMemoryIds } from '../../run-preparation';
+import {
+  clearInheritedMemoryContext,
+  createRunMessageList,
+  saveRunThread,
+  throwMissingMemoryIds,
+} from '../../run-preparation';
 import type { AgentMethodType } from '../../types';
 import type { PrepareStreamRunScope } from './run-scope';
 import {
@@ -89,6 +94,7 @@ export function createPrepareMemoryStep<OUTPUT = undefined>({
       addSystemMessage(messageList, options.system, 'user-provided');
 
       if (!memory || (!thread?.id && !resourceId)) {
+        clearInheritedMemoryContext(requestContext, memory);
         messageList.add(options.messages, 'input');
         const initialSignalEchoes = getInitialSignalEchoes(messageList);
 

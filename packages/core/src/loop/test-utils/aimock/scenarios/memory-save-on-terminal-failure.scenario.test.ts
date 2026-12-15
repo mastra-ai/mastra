@@ -1306,10 +1306,10 @@ describeForAllEngines('memory saves the turn when a run ends without finishing',
     TEST_TIMEOUT_MS,
   );
 
-  // A tool can point the run's memory context at another thread, which MessageHistory then writes to.
-  // The deadline save checks write access to that thread too.
+  // A tool can point the request context's memory at another thread. That change ends with the tool, so the
+  // deadline save neither writes that thread nor asks for access to it.
   it.skipIf(engine === 'inngest')(
-    'total-timeout does not save the turn when a tool points memory at a thread the caller cannot write',
+    "total-timeout saves the turn to the run's thread when a tool points memory at a thread the caller cannot write",
     async () => {
       const memory = new MockMemory();
       const threadId = `${THREAD}-timeout-fga-redirect-${engine}`;
@@ -1371,16 +1371,14 @@ describeForAllEngines('memory saves the turn when a run ends without finishing',
         // Absence can't be polled for; give the deadline save time to land.
         await new Promise(resolve => setTimeout(resolve, 1_500));
 
-        // Evented tools run with a copy of the request context, so there the change never reaches the save,
-        // which writes the run's own thread.
-        const redirected = engine !== 'evented' && engine !== 'native-evented';
-        expect(denied.includes(otherThreadId)).toBe(redirected);
+        // The tool's change ends with the tool, so the save writes the run's own thread.
+        expect(denied).not.toContain(otherThreadId);
         const saved = async (id: string) =>
           (await memory.recall({ threadId: id, resourceId: RESOURCE })).messages.some(
             message => message.role === 'assistant',
           );
         expect(await saved(otherThreadId)).toBe(false);
-        expect(await saved(threadId)).toBe(!redirected);
+        expect(await saved(threadId)).toBe(true);
       } finally {
         hang.resolve({});
       }

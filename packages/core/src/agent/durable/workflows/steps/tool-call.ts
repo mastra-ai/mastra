@@ -3135,6 +3135,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             void outcomeRecordedPromise.then(() => {
               if (!recordedAtStepEnd || stepEnded) settleRunTool();
             }),
+          requestContext: toolOptions.requestContext,
           logger: logger as any,
         })
           .then(async settled => {

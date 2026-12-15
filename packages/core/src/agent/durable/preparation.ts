@@ -48,7 +48,12 @@ import type { MessageList, MessageListInput } from '../message-list';
 import { modelSpanAttributes } from '../model-span-attributes';
 import { snapshotRequestContextEntries } from '../request-context-snapshot';
 import { validateAgentRequestContext } from '../request-context-validation';
-import { createRunMessageList, saveRunThread, throwMissingMemoryIds } from '../run-preparation';
+import {
+  clearInheritedMemoryContext,
+  createRunMessageList,
+  saveRunThread,
+  throwMissingMemoryIds,
+} from '../run-preparation';
 import { openAgentRunSpan } from '../run-span';
 import type { AgentRunSpanSource } from '../run-span';
 import { SaveQueueManager } from '../save-queue';
@@ -523,13 +528,8 @@ async function prepareInScope<OUTPUT>(
     }
     requestContext.set('MastraMemory', { thread: threadObject, resourceId, memoryConfig });
   } else {
-    // This run has no complete per-request memory context. Clear any
-    // MastraMemory inherited from a caller-provided requestContext (e.g. a
-    // parent agent's context during sub-agent delegation) so processor
-    // resolution can't pick up the working-memory injector from stale/parent
-    // memory — that would both leak prior resource memory into this prompt and
-    // break the "no per-request memory options means no injection" gate.
-    requestContext.delete('MastraMemory');
+    // Before processors resolve, so they can't pick up the working-memory injector from the caller's memory.
+    clearInheritedMemoryContext(requestContext, memory);
   }
   const signalsStored = resumedSignalsStored ?? signalsStore !== undefined;
   if (
