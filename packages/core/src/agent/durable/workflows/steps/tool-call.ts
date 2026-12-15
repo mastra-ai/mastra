@@ -2065,18 +2065,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // Provide outputWriter so context.writer.write() / context.writer.custom()
       // emit chunks through pubsub (matching the regular agent's tool streaming).
       // Non-transient data-* chunks are also collected for persistence, as the
-      // regular agent does for tool-written data parts (#25122).
+      // regular agent does for tool-written data parts (#25122), in the form the
+      // output processors emitted, so a redacted or dropped part is saved that way.
       const outputWriter = pubsub
         ? async (chunk: any) => {
-            const dataPart = chunk?.type === 'tool-output' ? chunk.payload?.output : chunk;
-            if (typeof dataPart?.type === 'string' && dataPart.type.startsWith('data-') && !dataPart.transient) {
-              collectProcessorDataPart({
-                type: dataPart.type,
-                data: dataPart.data,
-                id: dataPart.id,
-                messageId: dataPart.messageId,
-              });
-            }
             // Plain sends what a tool writes through outputWriter, which runs the output processors.
             await processChunkThroughOutputProcessors(
               chunk as ChunkType,
@@ -2089,6 +2081,17 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               messageList,
               processorObservabilityContext,
               collectProcessorDataPart,
+              (emitted: any) => {
+                const dataPart = emitted?.type === 'tool-output' ? emitted.payload?.output : emitted;
+                if (typeof dataPart?.type === 'string' && dataPart.type.startsWith('data-') && !dataPart.transient) {
+                  collectProcessorDataPart({
+                    type: dataPart.type,
+                    data: dataPart.data,
+                    id: dataPart.id,
+                    messageId: dataPart.messageId,
+                  });
+                }
+              },
             );
           }
         : undefined;
@@ -3368,7 +3371,8 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                       data: { type: string; data?: unknown; transient?: boolean },
                       writerOptions?: { messageId?: string },
                     ) => {
-                      // Plain routes this hook's data through outputWriter, which runs the output processors.
+                      // Plain routes this hook's data through outputWriter, which runs the output
+                      // processors and saves the part they accept.
                       await processChunkThroughOutputProcessors(
                         data as ChunkType,
                         outputEntry(),
@@ -3380,14 +3384,20 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                         messageList,
                         processorObservabilityContext,
                         collectProcessorDataPart,
+                        (emitted: any) => {
+                          if (
+                            typeof emitted?.type === 'string' &&
+                            emitted.type.startsWith('data-') &&
+                            !emitted.transient
+                          ) {
+                            collectProcessorDataPart({
+                              type: emitted.type,
+                              data: emitted.data,
+                              messageId: writerOptions?.messageId,
+                            });
+                          }
+                        },
                       );
-                      if (data.type.startsWith('data-') && !data.transient) {
-                        collectProcessorDataPart({
-                          type: data.type,
-                          data: data.data,
-                          messageId: writerOptions?.messageId,
-                        });
-                      }
                     },
                   }
                 : undefined,

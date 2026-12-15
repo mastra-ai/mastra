@@ -329,6 +329,84 @@ describeForAllEngines('Support agent output stream processors', engine => {
     expect(parts.filter(p => p.type === 'data-progress')).toHaveLength(1);
   });
 
+  // Technical: a non-transient data-* part a tool, processToolResult, or processOutputStep writes
+  // goes through the output processors that opted into data parts. Plain saves only what they
+  // accept; durable and evented saved the part as written, before the processors ran (COR-1712).
+  it('a customer card a processor redacts or drops is saved redacted, and a dropped one not at all (COR-1712)', async () => {
+    const memory = new MockMemory();
+    const lookupCustomer = createTool({
+      id: 'lookupCustomer',
+      description: 'Look up the customer on the order.',
+      inputSchema: z.object({ orderId: z.string() }),
+      execute: async (_, context) => {
+        await context?.writer?.custom({ type: 'data-customer', data: { name: 'Ada', ssn: 'SSN-TOOL' } });
+        await context?.writer?.custom({ type: 'data-debug', data: { trace: 'DEBUG-TOOL' } });
+        return { found: true };
+      },
+    });
+    const writeFromHooks: Processor = {
+      id: 'hook-writer',
+      processToolResult: async ({ messageList, writer }) => {
+        await writer?.custom({ type: 'data-customer', data: { name: 'Bea', ssn: 'SSN-RESULT' } });
+        await writer?.custom({ type: 'data-debug', data: { trace: 'DEBUG-RESULT' } });
+        return messageList;
+      },
+      processOutputStep: async ({ messageList, writer, toolCalls }) => {
+        if (toolCalls?.length) return messageList;
+        await writer?.custom({ type: 'data-customer', data: { name: 'Cy', ssn: 'SSN-STEP' } });
+        await writer?.custom({ type: 'data-debug', data: { trace: 'DEBUG-STEP' } });
+        return messageList;
+      },
+    };
+    const redactor: Processor = {
+      id: 'customer-redactor',
+      processDataParts: true,
+      processOutputStream: async ({ part }) => {
+        if (part.type === 'data-debug') return null;
+        if (part.type === 'data-customer') {
+          const { ssn: _drop, ...rest } = (part as { data: Record<string, unknown> }).data;
+          return { ...part, data: rest } as typeof part;
+        }
+        return part;
+      },
+    };
+
+    const { chunks } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: CUSTOMER_QUESTION,
+      tools: { lookupCustomer },
+      stopWhen: stepCountIs(5),
+      collectChunks: true,
+      memory,
+      ...THREAD,
+      outputProcessors: [writeFromHooks, redactor],
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ id: 'call_1', name: 'lookupCustomer', arguments: { orderId: '4821' } }] },
+        );
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: 'The order is under Ada.' });
+      },
+    });
+
+    const names = (items: Array<{ type: string; data?: unknown }>) =>
+      items.filter(p => p.type === 'data-customer').map(p => (p.data as { name: string }).name);
+    const streamed = chunks!.filter(c => c.type.startsWith('data-')) as Array<{ type: string; data?: unknown }>;
+    expect(JSON.stringify(streamed)).not.toMatch(/SSN-|DEBUG-/);
+    expect(names(streamed).sort()).toEqual(['Ada', 'Bea', 'Cy']);
+
+    const savedMessages = await savedAssistant(memory);
+    expect(JSON.stringify(savedMessages)).not.toMatch(/SSN-|DEBUG-/);
+    // Each kept part stays where plain saves it: the tool and processToolResult cards on the
+    // tool-call message, the processOutputStep card after the reply.
+    expect(
+      savedMessages.map(m =>
+        m.content.parts.map(p => (p.type === 'data-customer' ? (p as { data: { name: string } }).data.name : p.type)),
+      ),
+    ).toEqual([['tool-invocation', 'Ada', 'Bea', 'step-start', 'text', 'Cy']]);
+  });
+
   // Technical: processToolResult runs once per tool result, before the result is streamed,
   // sent back to the model, and saved. All three must see the processed result.
   it('internal fields trimmed from an order lookup never reach the model or the thread', async () => {

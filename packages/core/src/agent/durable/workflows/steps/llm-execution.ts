@@ -1337,8 +1337,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
              * so it is processed here and published marked processed. A processor that blocks the data
              * publishes a tripwire, as plain's outputWriter does; the step goes on, as plain's does, but
              * publishes no structured result after it (see writtenChunkBlocked).
+             * With `saveTo`, a non-transient data part is saved under that message id as the processors
+             * accepted it, as plain's outputWriter saves it: redacted, or not at all when dropped.
              */
-            const publishWrittenChunk = async (data: { type: string }) => {
+            const publishAndSaveWrittenChunk = async (data: { type: string }, saveTo?: string) => {
               if (!pubsub) return;
               if (effectiveOutputProcessors.length > 0 && registryEntry?.processorStates) {
                 await processAndEmitChunk(data as ChunkType, {
@@ -1350,13 +1352,16 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   // No tracing context, like plain's outputWriter: the hook that wrote the data owns the span.
                   emitChunk: async chunk => {
                     if (chunk.type === 'tripwire') writtenChunkBlocked = true;
+                    if (saveTo) persistProcessorDataChunk(messageList, saveTo, chunk);
                     await emitChunkEvent(pubsub, runId, chunk, true);
                   },
                 });
                 return;
               }
+              if (saveTo) persistProcessorDataChunk(messageList, saveTo, data);
               await emitChunkEvent(pubsub, runId, data as ChunkType, publishesFinal || undefined);
             };
+            const publishWrittenChunk = (data: { type: string }) => publishAndSaveWrittenChunk(data);
 
             // Match the plain loop: per-step system-message overrides are scoped
             // to one model attempt, while tagged processor-owned buckets remain.
@@ -2228,8 +2233,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     writerOptions?: { messageId?: string },
                   ) => {
                     ownership?.throwIfLost();
-                    persistProcessorDataChunk(messageList, writerOptions?.messageId ?? currentMessageId, data);
-                    await publishWrittenChunk(data);
+                    await publishAndSaveWrittenChunk(data, writerOptions?.messageId ?? currentMessageId);
                   },
                 }
               : undefined;
@@ -3516,8 +3520,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       writerOptions?: { messageId?: string },
                     ) => {
                       ownership?.throwIfLost();
-                      persistProcessorDataChunk(messageList, writerOptions?.messageId ?? currentMessageId, data);
-                      await publishWrittenChunk(data);
+                      await publishAndSaveWrittenChunk(data, writerOptions?.messageId ?? currentMessageId);
                     },
                   }
                 : undefined;
