@@ -1,0 +1,102 @@
+---
+title: 'Reference: slackChannelTools() | Connect'
+description: "API reference for slackChannelTools() in @mastra/connect: the generated Slack tools executed directly against the Slack Web API as the calling agent's own channel app."
+packages:
+  - '@mastra/connect'
+---
+
+# slackChannelTools()
+
+Returns the bot-capable subset of the generated Slack tools, executed directly against the Slack Web API as the calling agent's own Slack app: the per-agent app that the [`slack-channels` connection](/integrations/channels/slack#agent-chat) creates and installs. Calls authenticate with that installation's bot token, so no platform `slack` tools connection is required. Use [`tools()`](/reference/connect/tools) instead when you want tools backed by a platform `slack` connection, including the user-token tools this function excludes.
+
+```typescript title="src/mastra/agents/assistant.ts"
+import { Agent } from '@mastra/core/agent'
+import { slackChannelTools } from '@mastra/connect'
+
+export const assistant = new Agent({
+  id: 'assistant',
+  name: 'Assistant',
+  instructions: 'You help the team work in Slack.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  tools: slackChannelTools(),
+})
+```
+
+Returns: a flat tool record keyed by tool key (for example `slack_post_message`), containing the generated Slack tools minus the [excluded tools](#excluded-tools).
+
+Every request is pinned to `https://slack.com/api/`. The tools work both inside and outside Slack conversations, so an agent can use them from workflows, schedules, or Studio as long as it has an active `slack-channels` installation.
+
+## Token resolution
+
+Each tool call resolves the bot token in order:
+
+1. **In a Slack conversation**: the conversation's installed app supplies its token. The tool acts as the app the user is talking to.
+1. **Outside a conversation**: the calling agent's active installation on the registered Slack channel provider supplies the token, via [`getAgentBotToken()`](/reference/channels/slack-provider#getagentbottokenagentid).
+
+When neither path produces a token, the tool call fails with an error telling you to connect the agent through the `slack-channels` channel first.
+
+## Parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'options',
+    type: 'SlackChannelToolsOptions',
+    description: 'Optional tool filtering and transport configuration.',
+    isOptional: true,
+    properties: [
+      {
+        type: 'SlackChannelToolsOptions',
+        parameters: [
+          {
+            name: 'allowTools',
+            type: 'string[]',
+            description:
+              'Restrict the returned toolset to these tool keys. Entries containing * are globs. Mutually exclusive with disallowTools.',
+            isOptional: true,
+          },
+          {
+            name: 'disallowTools',
+            type: 'string[]',
+            description:
+              'Remove these tool keys from the returned toolset. Entries containing * are globs. Mutually exclusive with allowTools.',
+            isOptional: true,
+          },
+          {
+            name: 'fetch',
+            type: 'typeof globalThis.fetch',
+            description:
+              'Transport override for tests and demos. Requests stay pinned to https://slack.com/api/ regardless of the implementation passed here.',
+            isOptional: true,
+          },
+        ],
+      },
+    ],
+  },
+]}
+/>
+
+## Excluded tools
+
+A channel app installation holds a bot token (`xoxb-`), and four Slack Web API methods only accept user tokens (`xoxp-`). Their tools are excluded, and the exported `SLACK_CHANNEL_TOOLS_EXCLUDED` constant lists them:
+
+| Tool key | Slack method |
+| - | - |
+| `slack_search_messages` | `search.messages` |
+| `slack_search_files` | `search.files` |
+| `slack_create_reminder` | `reminders.add` |
+| `slack_set_status` | `users.profile.set` |
+
+To use these tools, add a platform `slack` connection and use [`tools()`](/reference/connect/tools), which runs with the connection's user credential.
+
+## Required scopes
+
+The [default Slack manifest](/reference/channels/slack-provider#default-manifest) requests every scope these tools need, so newly created agent apps work out of the box. Apps installed before the scope expansion receive the updated manifest automatically, but Slack only grants new scopes after a workspace admin reinstalls the app; until then, tools needing a missing scope fail with `missing_scope`.
+
+Some tools also depend on workspace capabilities rather than scopes: `slack_invite_shared` requires a workspace with Slack Connect, and rate limits apply per app at Slack's standard tiers.
+
+## Related
+
+- [Slack channel setup](/integrations/channels/slack#agent-chat): connecting an agent through `slack-channels`
+- [SlackProvider](/reference/channels/slack-provider): the channel provider that holds the installation
+- [tools()](/reference/connect/tools): platform-connection-backed toolsets
