@@ -236,7 +236,7 @@ const hasSession = browser.hasThreadSession('thread-123')
 
 #### `closeThreadSession(threadId)`
 
-Closes a specific thread's browser session. With 'thread' scope, it closes that thread's browser instance. With 'shared' scope, it clears the thread state.
+Closes a specific thread's browser session. With 'thread' scope, it closes that thread's browser instance. With 'shared' scope, it doesn't close the shared browser, but it still notifies callbacks registered for that thread and releases stale profile locks. Call `close()` to close the shared browser.
 
 ```typescript
 await browser.closeThreadSession('thread-123')

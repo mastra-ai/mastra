@@ -19,7 +19,7 @@ import { createSlackAdapter, type SlackAdapter } from '@chat-adapter/slack';
 
 import { SlackManifestClient, slackApiUrl } from './client';
 import { verifySlackRequest, parseSlackFormBody, encrypt, decrypt } from './crypto';
-import { buildManifest } from './manifest';
+import { buildManifest, DEFAULT_BOT_SCOPES } from './manifest';
 import { withNativeCards } from './native-cards';
 import {
   SlackInstallationDataSchema,
@@ -126,18 +126,22 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
 /**
  * Create a hash of the agent config for change detection.
  * Uses the resolved app name (config.name ?? agentName) to detect renames.
+ * Includes the default bot scope set so scope additions in a new @mastra/slack
+ * version trigger a manifest drift update for existing apps.
  */
 export function hashConfig(
   opts: { description?: string; slashCommands?: SlackConnectOptions['slashCommands'] },
   baseUrl: string,
   resolvedAppName: string,
   resolvedDescription: string,
+  scopes: readonly string[] = DEFAULT_BOT_SCOPES,
 ): string {
   const normalized = JSON.stringify({
     name: resolvedAppName,
     description: resolvedDescription,
     slashCommands: opts.slashCommands,
     baseUrl,
+    scopes: [...scopes],
   });
   return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 16);
 }
@@ -1377,6 +1381,19 @@ export class SlackProvider implements ChannelProvider {
   async getInstallation(agentId: string): Promise<SlackInstallation | null> {
     const installationEncrypted = await this.#getInstallation(agentId);
     return installationEncrypted ? this.#decryptInstallation(installationEncrypted) : null;
+  }
+
+  /**
+   * Get the decrypted bot token of an agent's active Slack installation.
+   *
+   * Returns null when the agent has no active installation (none, pending, or
+   * error). The token is a live credential: callers must never log it,
+   * serialize it, or embed it in error messages.
+   */
+  async getAgentBotToken(agentId: string): Promise<string | null> {
+    const installationEncrypted = await this.#getInstallation(agentId);
+    if (!installationEncrypted) return null;
+    return this.#decryptInstallation(installationEncrypted).botToken;
   }
 
   /**
