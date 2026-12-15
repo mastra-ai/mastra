@@ -14862,7 +14862,7 @@ export class Agent<
       actor: options?.actor,
     });
 
-    const runId = resolveRunId(options?.runId);
+    const runId = this.#resolveRunId(options?.runId);
     // A run started from another run's context reads its own model and pins, not that run's.
     const requestContext = controllerRunRequestContext(options?.requestContext ?? new RequestContext(), runId);
     if (options?.requestContext && requestContext !== options.requestContext) {
