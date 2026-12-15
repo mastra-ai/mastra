@@ -40,7 +40,19 @@ describe('Parsed structured output (#32981)', () => {
 
     expectTypeOf((await agent.generate('Extract the event', options)).object).toEqualTypeOf<Output>();
     expectTypeOf((await agent.resumeGenerate({}, options)).object).toEqualTypeOf<Output>();
-    expectTypeOf(await (await agent.stream('Extract the event', options)).object).toEqualTypeOf<Output>();
+    const stream = await agent.stream('Extract the event', {
+      ...options,
+      onChunk(chunk) {
+        if (chunk.type === 'object') expectTypeOf(chunk.object.date).toEqualTypeOf<string | undefined>();
+      },
+    });
+    expectTypeOf(await stream.object).toEqualTypeOf<Output>();
+    expectTypeOf(stream.objectStream).toEqualTypeOf<
+      import('node:stream/web').ReadableStream<Partial<z.input<typeof schema>>>
+    >();
+    const chunk = (await stream.fullStream.getReader().read()).value;
+    if (chunk?.type === 'object') expectTypeOf(chunk.object.date).toEqualTypeOf<string | undefined>();
+    if (chunk?.type === 'object-result') expectTypeOf(chunk.object).toEqualTypeOf<Output>();
     expectTypeOf(await (await agent.resumeStream({}, options)).object).toEqualTypeOf<Output>();
     expectTypeOf(await (await agent.streamUntilIdle('Extract the event', options)).object).toEqualTypeOf<Output>();
     expectTypeOf(await (await agent.resumeStreamUntilIdle({}, options)).object).toEqualTypeOf<Output>();

@@ -37,7 +37,7 @@ export const FLUSH_HELD_PARTS_KEY = '__mastraFlushHeldParts';
 export type FlushHeldParts = (options?: { discard?: boolean }) => Promise<ChunkType[]> | ChunkType[];
 
 /** Whether a part marks its model stream as errored or aborted (held parts are then discarded). */
-export function isFailedStreamChunk<OUTPUT>(part: ChunkType<OUTPUT>): boolean {
+export function isFailedStreamChunk<OUTPUT, INPUT = OUTPUT>(part: ChunkType<OUTPUT, INPUT>): boolean {
   if (part.type === 'error' || part.type === 'abort') return true;
   if (part.type !== 'finish') return false;
   const reason = (part.payload as { stepResult?: { reason?: string } } | undefined)?.stepResult?.reason;
