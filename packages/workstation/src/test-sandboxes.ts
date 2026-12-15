@@ -102,6 +102,8 @@ cat "$file"
     failNextExec: undefined as number | undefined,
     /** Stops that never take: a command that kills a process group answers that it still runs. */
     failKill: false,
+    /** Holds an exec's answer after it has run until the promise this returns settles, as a slow link would. */
+    holdAnswer: undefined as ((command: string, env: Record<string, string>) => Promise<void> | undefined) | undefined,
     /**
      * SSH: the bridge a lease points at, the user it names, and the file the stand-in sshd reads keys
      * from (a lease adds the posted key, as the real route authorizes it). Unset, leases answer 501.
@@ -216,6 +218,7 @@ cat "$file"
         }),
       );
     });
+    await state.holdAnswer?.(command, env);
     return c.json({ ...result, timedOut: false, truncated: false });
   });
 

@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { projectId, startTestPlatform } from '../test-server.js';
 import { startEcho, startSshBridge, startSshd } from '../test-ssh.js';
 import type { SshBridgeFixture } from '../test-ssh.js';
@@ -27,7 +27,8 @@ beforeAll(async () => {
   server = await startTestPlatform();
   echo = await startEcho();
   bridge = await startSshBridge(() => target());
-  key = await ensureSshKey(join(mkdtempSync(join(tmpdir(), 'workstation-ssh-')), 'ssh'));
+  // Production keeps the key under the home directory, which may hold spaces or a %.
+  key = await ensureSshKey(join(mkdtempSync(join(tmpdir(), 'workstation ssh %h-')), 'ssh'));
   sandboxId = (await server.platform.getProject(projectId).createSandbox({ environmentId: 'env-production' }))
     .sandboxId!;
 });
@@ -222,6 +223,10 @@ describe('connectSsh', () => {
     useBridge('sshd');
     const first = await open({ command: 'echo up; exec sleep 30' });
     const ssh = spawn(first.file, first.args);
+    onTestFinished(() => {
+      ssh.kill('SIGKILL');
+      first.close();
+    });
     let out = '';
     ssh.stdout.on('data', chunk => (out += String(chunk)));
     await vi.waitFor(() => expect(out).toContain('up'), { timeout: 10_000 });
@@ -231,7 +236,6 @@ describe('connectSsh', () => {
     bridge.drop();
     const code = await new Promise<number | null>(resolve => ssh.on('close', resolve));
     expect(code).not.toBe(0);
-    first.close();
 
     // Reconnecting asks the Platform for a fresh lease rather than reusing the old one.
     const leases = server.sandboxes.state.sshLeases.length;

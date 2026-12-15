@@ -76,6 +76,8 @@ export class Workstation implements Component {
   readonly #slots = new Map<string, ProjectSlot>();
   #current?: ProjectSlot;
   #confirmation?: { key: string; message: string };
+  /** Set while quit waits for Neovim to say whether any buffer is unsaved; more Ctrl+Q presses wait too. */
+  #settlingQuit = false;
   readonly #dirty = new DirtyRegistry();
   readonly #shell: Shell;
   #tooSmall = false;
@@ -137,6 +139,8 @@ export class Workstation implements Component {
   }
 
   #switchOrganization = () => {
+    // Bring Neovim's unsaved mark up to date while the user picks; the dialog keeps keys from Neovim.
+    for (const slot of this.#slots.values()) void slot.workspace.settleUnsaved();
     const dialog = new Dialog({
       title: 'Switch organization',
       note: 'The workspace reloads with the organization you choose.',
@@ -315,7 +319,10 @@ export class Workstation implements Component {
   }
 
   #syncNotice() {
-    if (this.#current) this.#current.workspace.notice = this.#confirmation?.message;
+    if (this.#current)
+      this.#current.workspace.notice = this.#settlingQuit
+        ? 'Checking Neovim for unsaved buffers…'
+        : this.#confirmation?.message;
   }
 
   handleInput(data: string): void {
@@ -332,6 +339,8 @@ export class Workstation implements Component {
       return;
     }
     if (isKey(data, 'ctrl+q')) {
+      // A second press while the check runs would otherwise confirm a prompt nobody has seen.
+      if (this.#settlingQuit) return;
       const quit = () => this.#shell.guard('q', 'quit', () => this.host.exit());
       // Keys just sent to Neovim may have left a buffer unsaved that the guard doesn't know of yet.
       const settling =
@@ -339,11 +348,16 @@ export class Workstation implements Component {
           ? []
           : [...this.#slots.values()].flatMap(slot => slot.workspace.settleUnsaved() ?? []);
       if (!settling.length) quit();
-      else
+      else {
+        this.#settlingQuit = true;
+        this.#syncNotice();
         void Promise.all(settling).then(() => {
+          this.#settlingQuit = false;
           quit();
+          this.#syncNotice();
           this.host.requestRender();
         });
+      }
     } else if (this.#dialog && !this.#tooSmall) this.#dialog.handleKey(data);
     // The editor takes every key but quit, including the ones the shell would otherwise act on.
     else if (this.#current?.workspace.capturesKeys && !this.#confirmation && !this.#tooSmall)

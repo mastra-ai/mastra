@@ -248,9 +248,16 @@ export class EditorView extends Screen {
   settleUnsaved(): Promise<void> | undefined {
     const state = this.#state;
     if (state.kind !== 'open' || (!this.#modifiedTimer && !this.#checkingModified)) return undefined;
+    const keysSinceCheck = Boolean(this.#modifiedTimer);
     clearTimeout(this.#modifiedTimer);
     this.#modifiedTimer = undefined;
-    const check = this.#checkingModified ?? this.#checkModified(state.session);
+    const running = this.#checkingModified;
+    // A check already under way asked Neovim before the latest keys; ask again once it's done.
+    const check = !running
+      ? this.#checkModified(state.session)
+      : keysSinceCheck
+        ? running.then(() => this.#checkModified(state.session))
+        : running;
     return Promise.race([check, new Promise<void>(resolve => setTimeout(resolve, MODIFIED_SETTLE_MS))]);
   }
 

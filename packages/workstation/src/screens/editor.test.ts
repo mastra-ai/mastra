@@ -252,6 +252,32 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     await app.done;
   });
 
+  it('waits for a fresh unsaved check when keys beat a slow one, and takes one Ctrl+Q for the question', async () => {
+    const { app, fixture } = await openWorkstation();
+    await press(app, keys.ctrlE, /NVIM v\d/);
+    // Hold the next unsaved check's answer: it has asked Neovim, but the answer is slow to come back.
+    let release!: () => void;
+    let held!: () => void;
+    const holding = new Promise<void>(resolve => (held = resolve));
+    fixture.state.holdAnswer = (_command, env) => {
+      if (!env.EXPRESSION?.includes('bufmodified')) return undefined;
+      fixture.state.holdAnswer = undefined;
+      held();
+      return new Promise<void>(resolve => (release = resolve));
+    };
+    await type(app, ':', ...'echo "clean"', keys.enter);
+    await holding;
+
+    // The held check saw a clean buffer; these keys change that, and quit comes before its answer.
+    await type(app, 'i', ...'typed after', keys.escape);
+    await see(app, () => expect(frame(app)).toContain('typed after'));
+    await press(app, keys.ctrlQ, 'Checking Neovim for unsaved buffers…');
+    app.stdin.write(keys.ctrlQ);
+    release();
+    await press(app, '', 'an unsaved Neovim buffer in Local project will be discarded. Press Ctrl+Q again to quit');
+    expect(frame(app)).toContain('typed after');
+  });
+
   it('ends Neovim when the Workstation closes', async () => {
     const { app, logins } = await openWorkstation();
     await press(app, keys.ctrlE, /NVIM v\d/);
