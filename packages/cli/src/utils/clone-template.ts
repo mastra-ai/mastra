@@ -99,6 +99,8 @@ async function downloadTemplateWithSignal(
   signal.throwIfAborted();
 
   await new Promise<void>((resolve, reject) => {
+    let pipelinePromise: Promise<void> | undefined;
+    let requestError: Error | undefined;
     const request = https.get(url, { signal, ...(proxy ? { agent: new HttpsProxyAgent(proxy) } : {}) }, response => {
       const status = response.statusCode ?? 0;
 
@@ -136,10 +138,25 @@ async function downloadTemplateWithSignal(
 
       // pipeline waits for the write stream to close after abort, so cleanup
       // cannot remove the destination while the download can still write to it.
-      pipeline(response, createWriteStream(destination), { signal }).then(() => resolve(), reject);
+      pipelinePromise = pipeline(response, createWriteStream(destination), { signal });
+      pipelinePromise.then(
+        () => {
+          if (requestError) reject(requestError);
+          else resolve();
+        },
+        pipelineError => reject(requestError ?? pipelineError),
+      );
     });
 
-    request.on('error', reject);
+    request.on('error', error => {
+      if (pipelinePromise) {
+        // A request error can arrive while the write stream is still closing.
+        // Wait for pipeline to settle before rejecting so cleanup cannot race it.
+        requestError ??= error;
+      } else {
+        reject(error);
+      }
+    });
   });
 }
 
