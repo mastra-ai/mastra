@@ -16,28 +16,9 @@ Hosted Knowledge is in beta. The open source Knowledge API in `@mastra/core` tha
 
 :::
 
-## Hosted or self-hosted
-
-Both run the same Knowledge: pages, notes, sequences, scopes, roles, and the same agent tools. The difference is what you build and run yourself.
-
-| | Mastra platform | Open source |
-| - | - | - |
-| Storage | A managed Postgres database per project | A storage adapter you configure and host |
-| Importers | 12 built-in importers with schedules and run logs, plus your own | Importers you write and run |
-| Curators | Agents that write curated pages from what changed | Not included |
-| Setup | A setup MCP that plans and applies your config with a coding agent | Scope declarations in code |
-| Config changes | Previewed, versioned, and recorded with who made them. Only admins change scopes | Changed in code and redeployed |
-| Browsing | Studio for everyone in your organization, with their organization role | Studio for local development |
-| Search | Keyword search | Keyword search, plus [search by meaning](/docs/knowledge/search#add-search-by-meaning) |
-
-Use hosted Knowledge when you want imports, curation, and team access without building them. Use [open source Knowledge](/docs/knowledge/overview) when your data must stay on your own infrastructure, you need a different storage backend, or you run fully local.
-
 ## Set up Knowledge
 
-Set up Knowledge on a project to create its database. Only organization admins can set it up.
-
-1. Open your project in [Mastra platform](https://projects.mastra.ai) and select **Knowledge**.
-1. Select **Set up Knowledge**.
+Open your project in [Mastra platform](https://projects.mastra.ai) and select **Knowledge** and select **Set up Knowledge**. Only organization admins can set it up.
 
 To start from the organization instead, open **Knowledge** in the organization, select **Set up Knowledge**, and choose a project. You can also connect the tools you want to import from on that page. For a project that holds only Knowledge, with no repository, agent, or environment, select **Create project**, then **Knowledge**.
 
@@ -90,6 +71,22 @@ Each plan sets how much Knowledge an organization can use:
 Curators don't count as importers. Deleted pages and removed notes and items don't count toward the content limit.
 
 When an instance reaches its content limit, new pages, notes, and items are refused, and importers and curators pause. Edits and deletes still work. Delete content or [upgrade your plan](https://mastra.ai/pricing) to resume. Curators also pause when your organization runs out of [Gateway](/docs/mastra-platform/gateway/overview) credits, because they run on Gateway models.
+
+## Hosted or self-hosted
+
+Both run the same Knowledge: pages, notes, sequences, scopes, roles, and the same agent tools. The difference is what you build and run yourself.
+
+| | Mastra platform | Open source |
+| - | - | - |
+| Storage | A managed Postgres database per project | A storage adapter you configure and host |
+| Importers | 12 built-in importers with schedules and run logs, plus your own | Importers you write and run |
+| Curators | Agents that write curated pages from what changed | Not included |
+| Setup | A setup MCP that plans and applies your config with a coding agent | Scope declarations in code |
+| Config changes | Previewed, versioned, and recorded with who made them. Only admins change scopes | Changed in code and redeployed |
+| Browsing | Studio for everyone in your organization, with their organization role | Studio for local development |
+| Search | Keyword search | Keyword search, plus [search by meaning](/docs/knowledge/search#add-search-by-meaning) |
+
+Use hosted Knowledge when you want imports, curation, and team access without building them. Use [open source Knowledge](/docs/knowledge/overview) when your data must stay on your own infrastructure, you need a different storage backend, or you run fully local.
 
 ## Related
 

@@ -68,15 +68,16 @@ Pinned pages reach the agent on every turn without a tool call, such as standing
 ```typescript
 const knowledge = new PlatformKnowledge({
   tools: true,
+  // highlight-next-line
   pinnedContext: true,
 })
 ```
 
 Pinned context needs [Memory](/docs/memory/overview) on the agent. [Pinned context](/docs/knowledge/pinned-context) explains how pages get pinned and how much context they use.
 
-## Connect Claude Code, Codex, or Cursor
+## Connect through MCP
 
-Coding agents can read and write Knowledge through MCP, acting as one of the instance's `agent:` scopes, for example `agent:claude-code`. They get the same Knowledge tools as a Mastra agent, with the access that scope declares.
+Coding agents like Claude Code, Codex, or Cursor can read and write Knowledge through MCP, acting as one of the instance's `agent:` scopes, for example `agent:claude-code`. They get the same Knowledge tools as a Mastra agent, with the access that scope declares.
 
 1. Ask the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp) to declare an `agent:` scope for the coding agent and grant it access to the scopes it should read or write.
 1. Open your project's **Knowledge** page and select **Connect an agent**.
@@ -93,11 +94,7 @@ The scope is part of the server URL, so to act as another scope, add the server 
 | `MASTRA_PLATFORM_ACCESS_TOKEN` | A Mastra platform [access token](/docs/mastra-platform/access-tokens). Used when `MASTRA_KNOWLEDGE_ACCESS_TOKEN` isn't set. Falls back to `MASTRA_PLATFORM_SECRET_KEY`. |
 | `MASTRA_KNOWLEDGE_API_URL` | Optional. The Knowledge API URL. Defaults to `https://knowledge-api.mastra.ai`. |
 
-You can also pass these values as the `instanceId`, `accessToken`, and `apiUrl` options.
-
-### When you deploy to Mastra platform
-
-When you deploy a server to the project, the platform sets `MASTRA_KNOWLEDGE_INSTANCE_ID` and `MASTRA_KNOWLEDGE_ACCESS_TOKEN` for you. The agent needs no extra configuration.
+You can also pass these values as the `instanceId`, `accessToken`, and `apiUrl` options. Most people don't need to set any of these environment variables explicitly.
 
 ## Related
 

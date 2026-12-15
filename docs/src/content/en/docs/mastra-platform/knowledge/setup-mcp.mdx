@@ -20,15 +20,13 @@ Set up Knowledge on a project first, as [Set up Knowledge](/docs/mastra-platform
 
 <Tabs>
   <TabItem value="claude-code" label="Claude Code">
-    1. Add the server:
+    Add the server:
 
-       ```bash
-       claude mcp add --transport http mastra-knowledge 'https://platform.mastra.ai/v1/mcp?toolsets=knowledge'
-       ```
+    ```bash
+    claude mcp add --transport http mastra-knowledge 'https://platform.mastra.ai/v1/mcp?toolsets=knowledge'
+    ```
 
-    1. Start Claude Code and run `/mcp`.
-
-    1. Select **mastra-knowledge** to sign in.
+    Start Claude Code and run `/mcp`. Select **mastra-knowledge** to sign in.
   </TabItem>
 
   <TabItem value="codex" label="Codex">
@@ -58,7 +56,7 @@ Set up Knowledge on a project first, as [Set up Knowledge](/docs/mastra-platform
   </TabItem>
 
   <TabItem value="mastra-code" label="Mastra Code">
-    Add the server to your MCP configuration. Mastra Code asks you to sign in the first time it connects:
+    Add the server to your MCP configuration and run `/mcp`. Mastra Code asks you to sign in the first time it connects:
 
     ```json title="~/.mastracode/mcp.json"
     {
