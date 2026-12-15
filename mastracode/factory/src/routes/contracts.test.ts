@@ -26,6 +26,7 @@ import {
   updateProjectBodySchema,
 } from './contracts.js';
 import { IntakeRouteRoutes } from './intake-routes.js';
+import { modelDefaultsRoutes } from './model-pack-routes.js';
 import { ProjectRoutes } from './projects.js';
 import { SandboxEnvRoutes } from './sandbox-envs.js';
 import { SkillRoutes } from './skills.js';
@@ -90,6 +91,7 @@ function registeredFactoryRoutes() {
     writable: true,
   } as never).routes();
   const toolCatalog = buildToolCatalogRoute({} as never, { builtins: () => [] });
+  const modelDefaults = modelDefaultsRoutes({ auth: {} as never });
   return [
     ...projects,
     ...work,
@@ -100,6 +102,7 @@ function registeredFactoryRoutes() {
     ...intakeRoutes,
     ...sandboxEnvs,
     toolCatalog,
+    ...modelDefaults,
   ];
 }
 

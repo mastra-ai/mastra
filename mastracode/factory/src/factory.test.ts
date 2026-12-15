@@ -3518,6 +3518,36 @@ describe('MastraFactory.prepare', () => {
     });
     expect(served.status).toBe(200);
     expect(JSON.parse(sessionTools.text)).toEqual(await served.json());
+    // Personal model defaults: anyone may look, anyone who writes may change their own, and
+    // a change is the caller's alone, as the same read over HTTP shows.
+    expect(viewerTools).toContain('factory_default_model_get');
+    expect(viewerTools).not.toContain('factory_default_model_update');
+    expect(memberTools).toEqual(expect.arrayContaining(['factory_default_model_update', 'factory_model_packs_update']));
+    expect(hints.factory_default_model_get).toMatchObject({ readOnlyHint: true });
+    const setDefault = await callTool('member', 'factory_default_model_update', {
+      body: { modelId: 'openai/gpt-5.6' },
+    });
+    expect(setDefault.isError, setDefault.text).toBe(false);
+    expect(JSON.parse(setDefault.text)).toEqual({ ok: true, modelId: 'openai/gpt-5.6' });
+    const quick = { id: 'quick', name: 'Quick', models: [{ modelId: 'openai/gpt-5.6-sol', thinkingLevel: 'low' }] };
+    const setPacks = await callTool('member', 'factory_model_packs_update', {
+      body: { modelPacks: [quick], defaultModelPackId: 'quick' },
+    });
+    expect(setPacks.isError, setPacks.text).toBe(false);
+    const memberDefaults = JSON.parse((await callTool('member', 'factory_default_model_get')).text);
+    expect(memberDefaults).toMatchObject({ modelPacks: [quick], defaultModelPackId: 'quick' });
+    const servedDefaults = await app.request('http://localhost/web/config/default-model', {
+      headers: { Authorization: 'Bearer member' },
+    });
+    expect(await servedDefaults.json()).toEqual(memberDefaults);
+    expect(JSON.parse((await callTool('viewer', 'factory_default_model_get')).text)).toMatchObject({
+      modelPacks: [],
+      defaultModelPackId: null,
+    });
+    const badPacks = await callTool('member', 'factory_model_packs_update', {
+      body: { modelPacks: [quick], defaultModelPackId: 'missing' },
+    });
+    expect(badPacks.isError).toBe(true);
 
     // An admin-only setting changes for an admin; access is looked up on every request,
     // so once the provider stops naming them admin, the tool is gone.
