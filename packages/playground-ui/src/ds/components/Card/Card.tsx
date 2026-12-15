@@ -176,7 +176,7 @@ CardAction.displayName = 'CardAction';
 
 // Card Media component
 // A full-bleed band (an image, a gradient fill) at the top or bottom of the card. It takes the card's
-// corners and positions what it holds, so a `GrainFill` or an image fills it. The caller sets its height.
+// corners and positions what it holds, so a `GradientFill` or an image fills it. The caller sets its height.
 export type CardMediaProps = React.HTMLAttributes<HTMLDivElement>;
 
 export const CardMedia = React.forwardRef<HTMLDivElement, CardMediaProps>(({ className, ...props }, ref) => (

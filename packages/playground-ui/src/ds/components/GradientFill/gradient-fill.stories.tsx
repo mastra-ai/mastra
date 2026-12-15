@@ -1,14 +1,14 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { GrainFill } from './grain-fill';
+import { GradientFill } from './gradient-fill';
 
-const meta: Meta<typeof GrainFill> = {
-  title: 'Design System/Elements/GrainFill',
-  component: GrainFill,
+const meta: Meta<typeof GradientFill> = {
+  title: 'Design System/Elements/GradientFill',
+  component: GradientFill,
   parameters: { layout: 'padded' },
 };
 
 export default meta;
-type Story = StoryObj<typeof GrainFill>;
+type Story = StoryObj<typeof GradientFill>;
 
 const surfaceClassName =
   'relative isolate h-50 w-116 max-w-full overflow-hidden rounded-2xl border border-surface-rim shadow-(--elevation-raised)';
@@ -21,7 +21,7 @@ export const Tones: Story = {
       {tones.map(tone => (
         <div key={tone} className={surfaceClassName}>
           <div className={backgroundClassName}>
-            <GrainFill tone={tone} width={464} height={200} />
+            <GradientFill tone={tone} width={464} height={200} />
           </div>
         </div>
       ))}
@@ -37,7 +37,7 @@ export const AnyColorToken: Story = {
       {colorTokens.map(tone => (
         <div key={tone} className={surfaceClassName}>
           <div className={backgroundClassName}>
-            <GrainFill tone={tone} width={464} height={200} />
+            <GradientFill tone={tone} width={464} height={200} />
           </div>
         </div>
       ))}

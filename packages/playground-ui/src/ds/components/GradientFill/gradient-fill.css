@@ -1,0 +1,68 @@
+@layer properties, theme, base, components, utilities;
+
+/* The fill covers its nearest positioned ancestor, so a band or a card header only
+ * needs `relative` (and its own size) to show it. It used to sit in place at no size,
+ * which drew nothing unless every caller remembered `absolute inset-0`. Utilities can
+ * still override it. */
+@layer components {
+  [data-gradient-tone] {
+    position: absolute;
+    inset: 0;
+  }
+}
+
+[data-gradient-tone='warning'] {
+  --gradient-ink: var(--warning-indicator);
+  --gradient-surface: var(--warning-subtle);
+}
+
+[data-gradient-tone='destructive'] {
+  --gradient-ink: var(--destructive-indicator);
+  --gradient-surface: var(--destructive-subtle);
+}
+
+[data-gradient-tone='info'] {
+  --gradient-ink: var(--info-indicator);
+  --gradient-surface: var(--info-subtle);
+}
+
+[data-gradient-tone='success'] {
+  --gradient-ink: var(--success-indicator);
+  --gradient-surface: var(--success-subtle);
+}
+
+[data-gradient-tone='color'] {
+  --gradient-surface: color-mix(in oklab, var(--gradient-ink) 22%, var(--card));
+}
+
+[data-gradient-tone] {
+  --gradient-back: color-mix(in oklab, var(--gradient-ink) 16%, var(--gradient-surface));
+
+  pointer-events: none;
+}
+
+/* A flat tint, faded out from the left edge by the mask. Keep this layer square:
+ * its owner clips the background and content together. */
+[data-gradient-tone]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-color: var(--gradient-back);
+  mask-image: radial-gradient(
+    ellipse 120% 160% at -20% 65%,
+    white 0%,
+    color-mix(in srgb, white 60%, transparent) 28%,
+    color-mix(in srgb, white 13%, transparent) 60%,
+    transparent 85%
+  );
+  mask-size: var(--gradient-width) max(var(--gradient-height), 100%);
+  mask-repeat: no-repeat;
+}
+
+html.light [data-gradient-tone] {
+  --gradient-back: color-mix(in oklab, var(--gradient-ink) 18%, var(--gradient-surface));
+}
+
+html.light [data-gradient-tone='color'] {
+  --gradient-surface: color-mix(in oklab, var(--gradient-ink) 18%, var(--card));
+}

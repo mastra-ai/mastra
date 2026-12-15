@@ -60,7 +60,7 @@ import { DropdownMenu } from '../components/DropdownMenu';
 import { EmptyState } from '../components/EmptyState';
 import { Field, FieldContent, FieldDescription, FieldItem, FieldLabel } from '../components/Field';
 import { Form } from '../components/Form';
-import { GrainFill } from '../components/GrainFill';
+import { GradientFill } from '../components/GradientFill';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '../components/HoverCard';
 import { InlineCode } from '../components/InlineCode';
 import { Input } from '../components/Input';
@@ -1155,7 +1155,7 @@ function PlanCard() {
   return (
     <Card>
       <CardMedia className="h-28">
-        <GrainFill tone="info" width={480} height={112} />
+        <GradientFill tone="info" width={480} height={112} />
       </CardMedia>
       <CardContent>
         <Item media={<BillingIllustration name="teams" tone="ink" />} title="Teams plan" description="Renews Jan 3" />
