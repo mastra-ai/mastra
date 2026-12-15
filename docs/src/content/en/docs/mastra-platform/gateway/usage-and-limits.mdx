@@ -19,6 +19,32 @@ Inference usage paid from Mastra credit includes a 3% processing fee to cover ca
 
 When credit runs out, requests return `402` with `insufficient_credit`. Add credits or turn on auto top-up in **Billing** at [projects.mastra.ai](https://projects.mastra.ai).
 
+### Check credits from code
+
+`MastraGateway.fetchCredits()` reads the credits of the gateway's key. It uses the `apiKey` you pass, or `MASTRA_GATEWAY_API_KEY`:
+
+```typescript title="src/check-credits.ts"
+import { MastraGateway } from '@mastra/core/llm'
+
+const gateway = new MastraGateway({ apiKey: process.env.MASTRA_GATEWAY_API_KEY })
+const credits = await gateway.fetchCredits()
+
+if (credits?.outOfCredits) {
+  console.log(credits.topUpUrl ? `Add credits at ${credits.topUpUrl}` : 'Out of credits')
+}
+```
+
+The result has these fields:
+
+- `outOfCredits`: `true` when requests fail until credits are added. A key whose organization has BYOK connections isn't blocked by a zero balance.
+- `remainingUsd`: Dollars left after outstanding holds, or `null` when unlimited or unknown.
+- `byok`: `true` when some of the key's requests run on the organization's own provider keys.
+- `topUpUrl`: The page where the organization adds credits, when Gateway returns one.
+
+`fetchCredits()` returns `undefined` without an API key, or when the key isn't an organization (v2) key and `MASTRA_GATEWAY_VERSION` isn't set to `v2`. It also returns `undefined` when the request fails: Gateway doesn't answer within 5 seconds, returns an error status or an invalid body, or can't be reached.
+
+Studio reads the same credits. When the gateway is out of credits, the model picker shows **No credits left** on the Mastra Gateway, and a run that fails for lack of credits shows an **Add credits** action. The action links to the page Gateway returns for adding credits, and Studio shows no action when there's no such page.
+
 ## Spend caps
 
 An organization can set a Gateway spend cap. It's separate from the auto top-up limit: auto top-up controls how much credit is bought, and the spend cap controls how much Gateway may use. When the cap is reached, requests return `402` with `spend_limit_reached`.

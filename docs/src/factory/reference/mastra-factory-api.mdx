@@ -117,7 +117,7 @@ The constructor takes one `MastraFactoryConfig` object. Import the type from `@m
       type: 'false | { enabled?: boolean; authorizationServers?: string[] }',
       isOptional: true,
       description:
-        'Factory MCP server at /web/factory/projects/:projectId/mcp, which lets MCP clients use Factory tools as the signed-in user. Served only with an auth provider and at least one OAuth authorization server. authorizationServers defaults to the MASTRA_FACTORY_MCP_AUTHORIZATION_SERVER environment variable, then to the Mastra platform authorization server when Factory uses Mastra platform authentication. Pass false or { enabled: false } to turn it off.',
+        'Factory MCP server at /api/mcp (the earlier /mcp path redirects there), which lets MCP clients use Factory tools as the signed-in user. Served only with an auth provider and at least one OAuth authorization server. authorizationServers defaults to the MASTRA_FACTORY_MCP_AUTHORIZATION_SERVER environment variable, then to the Mastra platform authorization server when Factory uses Mastra platform authentication. Pass false or { enabled: false } to turn it off.',
     },
     {
       name: 'allowedOrigins',
