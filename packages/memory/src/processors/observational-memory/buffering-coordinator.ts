@@ -6,6 +6,9 @@ import { isOpActiveInProcess } from './operation-registry';
 import type { ResolvedObservationConfig, ResolvedReflectionConfig } from './types';
 import { waitWithAbort } from './wait-with-abort';
 
+/** Ids of records whose stale buffering flag has a clear queued and not yet settled. */
+const staleFlagClears = new Set<string>();
+
 /** The buffered-reflection op that owns a reflection boundary and cycle. */
 export interface ReflectionBufferOwner {
   /** The generation the op buffers for. */
@@ -261,11 +264,19 @@ export class BufferingCoordinator {
     if (record.isBufferingObservation) {
       if (isOpActiveInProcess(record.id, 'bufferingObservation')) return false;
       omDebug(`[OM:shouldTriggerAsyncObs] isBufferingObservation=true but stale, clearing`);
-      if (storage) {
-        void runOMFlagWrite(lockKey, () => storage.setBufferingObservationFlag(record.id, false)).catch(() => {});
+      // One clear per record at a time: later checks while it is queued must not queue another. The
+      // record only shows the flag cleared once the write lands; a failed clear is retried next check.
+      if (storage && !staleFlagClears.has(record.id)) {
+        staleFlagClears.add(record.id);
+        void runOMFlagWrite(lockKey, () => storage.setBufferingObservationFlag(record.id, false))
+          .then(
+            () => {
+              if (!isOpActiveInProcess(record.id, 'bufferingObservation')) record.isBufferingObservation = false;
+            },
+            () => {},
+          )
+          .finally(() => staleFlagClears.delete(record.id));
       }
-      // The clear is queued; later checks on this record must not queue it again.
-      record.isBufferingObservation = false;
     }
 
     const bufferKey = this.getObservationBufferKey(lockKey);

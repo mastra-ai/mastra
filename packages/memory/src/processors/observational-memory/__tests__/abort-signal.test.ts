@@ -17,7 +17,7 @@ import { InMemoryStore, InMemoryMemory, InMemoryDB } from '@mastra/core/storage'
 import { describe, it, expect } from 'vitest';
 
 import { Memory } from '../../../index';
-import { getOMFlagWriteKey, runOMCommit, waitingOMCommits } from '../commit-queue';
+import { runOMCommit, waitingOMCommits } from '../commit-queue';
 import { Extractor } from '../extractor';
 import { ObservationalMemoryProcessor } from '../processor';
 
@@ -1317,15 +1317,19 @@ it.each(['stale boundary reset', 'post-commit buffering reset'] as const)(
       createdAt: new Date(),
       content: { format: 2, parts: [{ type: 'text', text: 'Short request.' }] },
     };
-    // A stale boundary reset is a flag write, so it waits on the flag queue.
-    const key = getOMFlagWriteKey(engine.buffering.getLockKey(threadId, resourceId));
+    // An earlier reset whose write hangs in storage, as behind another process's row lock, holds
+    // the queue the reset under test waits on.
     const release = Promise.withResolvers<void>();
-    const entered = Promise.withResolvers<void>();
-    const blocker = runOMCommit(key, async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
+    const setFlag = storage.setBufferingObservationFlag.bind(storage);
+    const written: unknown[][] = [];
+    let flagWrites = 0;
+    storage.setBufferingObservationFlag = async (...args) => {
+      if (flagWrites++ === 0) await release.promise;
+      written.push(args);
+      return setFlag(...args);
+    };
+    const blocker = engine.resetBufferingState({ threadId, resourceId, recordId: record.id });
+    while (flagWrites === 0) await new Promise<void>(resolve => setImmediate(resolve));
     const controller = new AbortController();
     let settled = false;
     const operation = (
@@ -1348,7 +1352,8 @@ it.each(['stale boundary reset', 'post-commit buffering reset'] as const)(
     );
     try {
       await new Promise<void>(resolve => setImmediate(resolve));
-      expect(waitingOMCommits(key).normal).toBeGreaterThan(0);
+      expect(settled).toBe(false);
+      expect(flagWrites).toBe(1);
       controller.abort();
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(settled).toBe(true);
@@ -1359,9 +1364,8 @@ it.each(['stale boundary reset', 'post-commit buffering reset'] as const)(
       await operation;
       await engine.settled();
     }
-    const after = await engine.getRecord(threadId, resourceId);
-    // Only the post-commit reset belongs to work that already committed, so only it still applies.
-    expect(after?.lastBufferedAtTokens).toBe(mode === 'stale boundary reset' ? 50_000 : 0);
-    expect(after?.isBufferingObservation).toBe(mode === 'stale boundary reset');
+    // Only the post-commit reset belongs to work that already committed, so only it still writes.
+    const reset = [record.id, false, 0];
+    expect(written).toEqual(mode === 'stale boundary reset' ? [reset] : [reset, reset]);
   },
 );

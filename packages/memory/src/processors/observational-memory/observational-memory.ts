@@ -4194,13 +4194,18 @@ ${formattedMessages}
     if (this.buffering.isAsyncObservationEnabled()) {
       const lockKey = this.buffering.getLockKey(threadId, resourceId);
       const bufKey = this.buffering.getObservationBufferKey(lockKey);
-      const dbBoundary = record.lastBufferedAtTokens ?? 0;
-      if (dbBoundary > 0 && opts.messages) {
+      // This process's boundary can be ahead of the stored one: buffer() sets it in memory at once
+      // and queues the write. Decide from the larger, as shouldTriggerAsyncObservation does.
+      const boundary = Math.max(
+        record.lastBufferedAtTokens ?? 0,
+        BufferingCoordinator.lastBufferedBoundary.get(bufKey) ?? 0,
+      );
+      if (boundary > 0 && opts.messages) {
         const unobserved = this.getUnobservedMessages(opts.messages, record);
         const currentContextTokens = this.tokenCounter.countMessages(unobserved);
-        if (currentContextTokens < dbBoundary * 0.5) {
+        if (currentContextTokens < boundary * 0.5) {
           omDebug(
-            `[OM:activate] resetting stale lastBufferedBoundary: dbBoundary=${dbBoundary}, currentContextTokens=${currentContextTokens}`,
+            `[OM:activate] resetting stale lastBufferedBoundary: boundary=${boundary}, currentContextTokens=${currentContextTokens}`,
           );
           BufferingCoordinator.setObservationBoundary(bufKey, 0);
           await runOMFlagWrite(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false, 0), {
