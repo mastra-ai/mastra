@@ -264,3 +264,5 @@ export interface Vault {
 
 export { VaultEngine } from './engine';
 export { HmacGrantSigner } from './token';
+
+export { StorageVaultStore } from './storage-store';

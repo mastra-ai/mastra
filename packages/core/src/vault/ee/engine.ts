@@ -2,8 +2,10 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 import { isEEEnabled } from '../../auth/ee/index';
+import { bind } from './binding';
 import { mintSessionToken, verifySessionToken } from './token';
 import type {
+  VaultBindingOptions,
   Vault,
   VaultOptions,
   VaultStore,
@@ -15,7 +17,7 @@ import type {
   GrantSigner,
   ResolvedCredential,
 } from './index';
-function hostMatches(pattern: string, host: string) {
+export function hostMatches(pattern: string, host: string) {
   const p = pattern.toLowerCase();
   return p.startsWith('*.') ? host.endsWith(p.slice(1)) && host.length > p.length - 1 : host === p;
 }
@@ -105,6 +107,14 @@ export class VaultEngine implements Pick<Vault, 'startSession' | 'endSession' | 
     this.#store = opts.store;
     this.#signer = opts.signer;
   }
+  bind(options: VaultBindingOptions) {
+    requireLicense();
+    return bind(this, this.#store, options, VAULT_TOKEN_HEADER);
+  }
+  getBinding(options: VaultBindingOptions & { bindingId: string }) {
+    requireLicense();
+    return bind(this, this.#store, options, VAULT_TOKEN_HEADER, options.bindingId);
+  }
   async startSession(session: Omit<VaultSession, 'active' | 'sessionId'> & { sessionId?: string }): Promise<string> {
     requireLicense();
     if (!this.#store.saveSession) throw new Error('This vault store does not manage sessions; use mintToken');
@@ -161,9 +171,13 @@ export class VaultEngine implements Pick<Vault, 'startSession' | 'endSession' | 
     const { orgId, projectId, environmentId, principal, target, bindingId } = session;
     const scope = { orgId, projectId, environmentId };
     const owners: VaultSubject[] = [];
+    let revisions: Record<string, string> | undefined;
     if (bindingId !== undefined) {
       const raw = await this.#store.bindings?.getBinding({ id: bindingId });
-      if (!raw || JSON.parse(raw).sessionId !== sessionId) return deny(401, 'inactive');
+      const record = raw ? JSON.parse(raw) : null;
+      revisions = record?.revisions;
+      if (record?.sessionId !== sessionId || !(Number(session.metadata?.vaultExpiresAt) > Date.now()))
+        return deny(401, 'inactive');
       owners.push({ kind: target.type, id: bindingId });
     } else {
       if (principal.agentId) owners.push({ kind: 'agent', id: principal.agentId });
@@ -206,7 +220,8 @@ export class VaultEngine implements Pick<Vault, 'startSession' | 'endSession' | 
     const credential = grant.credential;
     const source = this.#opts.sources?.find(s => s.id === credential.source);
     if (!source) return deny(502, 'source_failed');
-    const cacheKey = JSON.stringify([grant.id, credential, request.method, url.href]) + ':' + sessionId;
+    const cacheKey =
+      JSON.stringify([grant.id, revisions?.[grant.id], credential, request.method, url.href]) + ':' + sessionId;
     const cached = this.#cache.get(cacheKey);
     if (!forceRefresh && cached?.expiresAt && cached.expiresAt.getTime() - REFRESH_MARGIN_MS > Date.now()) {
       return { ok: true, session, grant, headers: { ...cached.headers } };
