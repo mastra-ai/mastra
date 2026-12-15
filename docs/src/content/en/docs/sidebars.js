@@ -555,6 +555,11 @@ const sidebars = {
           items: [
             {
               type: 'doc',
+              id: 'auth/agent-identity',
+              label: 'Agent Identity',
+            },
+            {
+              type: 'doc',
               id: 'auth/composite-auth',
               label: 'Composite Auth',
             },
