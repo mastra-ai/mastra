@@ -2111,6 +2111,10 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
             if (observation === undefined && reflection === undefined) {
               return json({ error: 'Provide observationThreshold and/or reflectionThreshold (positive numbers)' }, 400);
             }
+            // A fraction under half a token rounds to 0, which no reflection can run at.
+            if (reflection === 0) {
+              return json({ error: 'reflectionThreshold must be at least 1 token' }, 400);
+            }
             if (observation !== undefined && observation < MIN_OBSERVATION_THRESHOLD) {
               return json(
                 { error: `observationThreshold must be greater than ${MIN_OBSERVATION_THRESHOLD - 1} tokens` },
