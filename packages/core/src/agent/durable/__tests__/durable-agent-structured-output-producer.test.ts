@@ -450,6 +450,21 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     expect(full.object).toEqual({ title: 'Dune' });
   });
 
+  // A step that keeps the caller's own schema has no schema of its own: the caller's reader holds
+  // it, so it validates the raw value again and returns its transformed value across the pubsub.
+  it("returns the caller's transformed value when prepareStep keeps the caller's schema", async () => {
+    const when = '2026-12-03T10:00:00.000Z';
+    const schema = z.object({ when: z.string().transform(value => new Date(value)) });
+    const { tail, full } = await runTurn(engine, {
+      model: answerModel(JSON.stringify({ when })),
+      structuredOutput: { schema },
+      prepareStep: async () => ({ structuredOutput: { schema } }),
+    });
+
+    expect(full.object).toEqual({ when: new Date(when) });
+    expect(tail.ofType('object-result')[0]!.objectResultRaw).toEqual({ value: { when } });
+  });
+
   // A reader in another process that has neither the run's live schema nor its stored workflow
   // input (its own storage) reads the run back through the stream adapter, from the shared replay log.
   it('gives a reader in another process without the schema the object when it observes the run', async () => {
