@@ -64,7 +64,13 @@ export interface ChannelConnectionDocs {
 }
 
 /** Providers present in src/providers but not part of the documented release. */
-export const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set(['confluence', 'stripe', 'twitter-v2', 'zendesk']);
+export const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set([
+  'confluence',
+  'quickbooks',
+  'stripe',
+  'twitter-v2',
+  'zendesk',
+]);
 
 /** Shared Connect setup that every generated page links to as its prerequisite. */
 export const CONNECT_GUIDE_PATH = '/docs/mastra-platform/connect';
@@ -326,19 +332,6 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     ownership: 'handwritten-with-partial',
     summary:
       'capture events, run queries, and manage feature flags, experiments, insights, dashboards, cohorts, and surveys',
-    emit: true,
-  },
-  quickbooks: {
-    name: 'QuickBooks',
-    logo: { slug: 'quickbooks' },
-    canonicalPage: 'other/quickbooks.mdx',
-    ownership: 'generated-page',
-    category: 'Other providers',
-    summary:
-      'manage customers, vendors, invoices, estimates, bills, payments, credit memos, deposits, and journal entries, and query company data',
-    warning:
-      'QuickBooks tools can create and update records in your company ledger, and `quickbooks_send_invoice` emails the invoice to its recipient. The example below requires approval for every QuickBooks tool so a person confirms each call before it runs. To let reads run without approval, list only the write tools by key in `requireApproval`. See [Per-provider options](/reference/connect/tools#per-provider-options).',
-    requireApproval: true,
     emit: true,
   },
   resend: {

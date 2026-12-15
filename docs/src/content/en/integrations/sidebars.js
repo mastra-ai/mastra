@@ -1401,14 +1401,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'other/quickbooks',
-          label: 'QuickBooks',
-          customProps: {
-            icon: 'https://cdn.simpleicons.org/quickbooks?viewbox=auto&size=28',
-          },
-        },
-        {
-          type: 'doc',
           id: 'other/resend',
           label: 'Resend',
           customProps: {

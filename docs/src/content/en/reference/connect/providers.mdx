@@ -11,7 +11,7 @@ import { ProviderLogo } from '@site/src/components/connect/provider-logo';
 
 # Provider toolsets
 
-This page documents generated toolsets for 36 providers (1310 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
+This page documents generated toolsets for 35 providers (1263 tools in this version of `@mastra/connect`). It isn't an exhaustive list of providers registered in the SDK or available in the platform catalog. [`tools()`](/reference/connect/tools) exposes a provider's toolset when the project has an active connection for its provider ID.
 
 Tool keys are stable identifiers of the form `<provider>_<action>` and are the values accepted by `allowTools` and `disallowTools`. Toolsets are versioned with the package: the exact list depends on the installed `@mastra/connect` version, and this page reflects the version it was generated from.
 
@@ -47,7 +47,6 @@ MCP providers ([Attio](/integrations/crm/attio), [Canva](/integrations/other/can
 | <ProviderLogo src="https://svgl.app/library/openai.svg" mono /> [OpenAI](#openai) | `openai` | 26 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/outlook.svg" /> [Microsoft Outlook](#microsoft-outlook) | `outlook` | 30 |
 | <ProviderLogo slug="posthog" /> [PostHog](#posthog) | `posthog` | 67 |
-| <ProviderLogo slug="quickbooks" /> [QuickBooks](#quickbooks) | `quickbooks` | 47 |
 | <ProviderLogo slug="resend" mono /> [Resend](#resend) | `resend` | 80 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/sendgrid.svg" /> [SendGrid](#sendgrid) | `sendgrid` | 53 |
 | <ProviderLogo src="https://app.nango.dev/images/template-logos/sharepoint-online.svg" /> [SharePoint Online](#sharepoint-online) | `sharepoint-online` | 53 |
@@ -1212,60 +1211,6 @@ Provider ID: `posthog` · 67 tools
 | `posthog_update_person` | Update a person in PostHog. |
 | `posthog_update_property_definition` | Update a property definition in PostHog. |
 | `posthog_update_survey` | Update a survey in PostHog. |
-
-## QuickBooks
-
-Provider ID: `quickbooks` · 47 tools
-
-| Tool | Description |
-| - | - |
-| `quickbooks_create_account` | Create a QuickBooks Online chart of accounts entry. |
-| `quickbooks_create_bill` | Create a vendor bill with expense or item lines |
-| `quickbooks_create_credit_memo` | Create a QuickBooks credit memo. |
-| `quickbooks_create_customer` | Create a customer record in QuickBooks Online |
-| `quickbooks_create_deposit` | Create a bank deposit transaction |
-| `quickbooks_create_invoice` | Create a customer invoice with line items |
-| `quickbooks_create_item` | Create a product or service item |
-| `quickbooks_create_journal_entry` | Create a QuickBooks journal entry |
-| `quickbooks_create_payment` | Record a customer payment against invoices |
-| `quickbooks_create_purchase_order` | Create a QuickBooks purchase order |
-| `quickbooks_create_vendor` | Create a vendor record in QuickBooks Online. |
-| `quickbooks_get_account` | Retrieve an account by ID. |
-| `quickbooks_get_bill` | Retrieve a bill by ID. |
-| `quickbooks_get_credit_memo` | Retrieve a QuickBooks credit memo by ID. |
-| `quickbooks_get_customer` | Retrieve a customer by ID. |
-| `quickbooks_get_deposit` | Retrieve a deposit by ID |
-| `quickbooks_get_estimate` | Retrieve an estimate by ID. |
-| `quickbooks_get_invoice` | Retrieve an invoice by ID |
-| `quickbooks_get_item` | Retrieve an item by ID. |
-| `quickbooks_get_journal_entry` | Retrieve a QuickBooks journal entry by ID. |
-| `quickbooks_get_payment` | Retrieve a payment by ID. |
-| `quickbooks_get_purchase_order` | Retrieve a QuickBooks purchase order by ID. |
-| `quickbooks_get_vendor` | Retrieve a vendor by ID |
-| `quickbooks_list_accounts` | List accounts with the QuickBooks query endpoint |
-| `quickbooks_list_credit_memos` | List QuickBooks credit memos. |
-| `quickbooks_list_customers` | List customers with the QuickBooks query endpoint. |
-| `quickbooks_list_deposits` | List deposits with the QuickBooks query endpoint. |
-| `quickbooks_list_estimates` | List estimates with the QuickBooks query endpoint |
-| `quickbooks_list_invoices` | List invoices with the QuickBooks query endpoint |
-| `quickbooks_list_items` | List items with the QuickBooks query endpoint. |
-| `quickbooks_list_journal_entries` | List QuickBooks journal entries with optional filtering and pagination. |
-| `quickbooks_list_payments` | List payments using the QuickBooks query endpoint. |
-| `quickbooks_list_purchase_orders` | List QuickBooks purchase orders |
-| `quickbooks_list_vendors` | List vendors with the QuickBooks query endpoint. |
-| `quickbooks_query_entities` | Run a custom QuickBooks SQL-like query over supported entities |
-| `quickbooks_send_invoice` | Email an invoice using QuickBooks delivery settings |
-| `quickbooks_update_account` | Update an account using its current SyncToken |
-| `quickbooks_update_bill` | Update a bill using its current SyncToken |
-| `quickbooks_update_credit_memo` | Update a QuickBooks credit memo |
-| `quickbooks_update_deposit` | Update a deposit using its current SyncToken. |
-| `quickbooks_update_estimate` | Update an existing estimate in QuickBooks with sparse update support. |
-| `quickbooks_update_invoice` | Update an invoice using its current SyncToken |
-| `quickbooks_update_item` | Update a QuickBooks item using its current SyncToken with sparse update support. |
-| `quickbooks_update_journal_entry` | Update a QuickBooks journal entry. |
-| `quickbooks_update_payment` | Update a payment using its current SyncToken. |
-| `quickbooks_update_purchase_order` | Update a QuickBooks purchase order |
-| `quickbooks_update_vendor` | Update a vendor using its current SyncToken |
 
 ## Resend
 
