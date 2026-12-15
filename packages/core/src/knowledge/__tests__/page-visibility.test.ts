@@ -30,6 +30,26 @@ async function setup() {
 }
 
 describe('same-scope visibility ceiling', () => {
+  it('keeps a visible name ahead of a nearby key regardless of hidden namesakes', async () => {
+    for (const hidden of [false, true]) {
+      const { scope, kb, call, visible, store } = await setup();
+      await kb.upsertPage({ scope, path: 'named', name: 'guide' });
+      await kb.upsertPage({ scope, path: 'guide', name: 'Alternative' });
+      if (hidden) await kb.upsertPage({ scope, path: 'private/duplicate', name: 'guide' });
+      const body = '[[guide|Read this]]';
+      const result = await call('knowledge_page', { op: 'write', page: visible.id, body });
+      expect((await store.getPage({ id: visible.id, read: 'all' }))?.body).toBe(body);
+      expect(result).not.toHaveProperty('rewrittenLinks');
+    }
+  });
+  it('rejects unversioned visibility changes before creating destination scopes', async () => {
+    const { scope, kb, store } = await setup();
+    const toScope = 'resource:new';
+    await expect(kb.movePage({ scope, path: 'other', toScope, allowVisibilityChange: true })).rejects.toThrow(
+      /expected/,
+    );
+    expect(await store.getScopesByAddress([toScope])).toHaveLength(0);
+  });
   it('treats a hidden branch like missing references, including untyped descendants', async () => {
     const { parent, child, visible, scope, read, store } = await setup();
     for (const ref of [parent.id, child.id, 'Hidden', scope + '#private/child', 'missing'])

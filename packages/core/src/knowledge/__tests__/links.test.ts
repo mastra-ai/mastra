@@ -4,6 +4,7 @@ import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
+import { knowledgeBodyLinkRefs, refreshKnowledgeLinksTo } from '../links';
 
 const memory = knowledgeMemoryScopes();
 
@@ -62,6 +63,181 @@ function setup(storage = new InMemoryStore()) {
 }
 
 describe('Knowledge page link index', () => {
+  it('indexes labeled refs without treating their labels as addresses', async () => {
+    expect([...knowledgeBodyLinkRefs('[[ customers:org_example#feedback/saved-views |saved-views|details]]')]).toEqual([
+      ['customers:org_example#feedback/saved-views', 1],
+    ]);
+    const { write, out, store } = setup();
+    const target = await write('Saved views', 'Saved filters.', { key: 'saved-views' });
+    const hub = await write('Hub', '[[ org:acme#saved-views |saved-views|details]]');
+    expect(await out(hub.id)).toEqual([target.id]);
+    expect((await (await store()).getPage({ id: hub.id, read: 'all' }))?.body).toContain('|saved-views|details]]');
+  });
+
+  it('links an existing page whose key holds "|" only through an escaped "\\|"', async () => {
+    const { knowledge, write, out, store } = setup();
+    const plain = await write('A', 'Plain.', { key: 'a' });
+    const scope = (await (await store()).getScopesByAddress(['org:acme']))[0]!;
+    // Saved before new keys refused "|".
+    const piped = await (
+      await store()
+    ).createPage({ parentId: scope.id, key: 'a|b', name: 'A or B', body: '', provenance: { author: 'test' } });
+
+    const whole = await write('Whole', 'See [[org:acme#a|b]].');
+    const escaped = await write('Escaped', 'See [[org:acme#a\\|b]].');
+    const labeled = await write('Labeled', 'See [[org:acme#a|details]].');
+    // An unescaped "|" starts the label, even though a page answers to the whole text.
+    expect(await out(whole.id)).toEqual([plain.id]);
+    expect(await out(escaped.id)).toEqual([piped.id]);
+    expect(await out(labeled.id)).toEqual([plain.id]);
+
+    const host = await knowledge.upsertPage({
+      scope: 'org:acme',
+      path: 'host',
+      name: 'Host',
+      body: '[[org:acme#a|b]] [[org:acme#a\\|b]]',
+    });
+    expect(await out(host.page.id)).toEqual([plain.id, piped.id].sort());
+    // A bare key is rewritten to its full ref, with the key's "|" escaped so the ref stays whole.
+    const bare = await write('Bare', 'See [[a\\|b]].');
+    expect((await (await store()).getPage({ id: bare.id, read: 'all' }))?.body).toBe('See [[org:acme#a\\|b]].');
+    expect(await out(bare.id)).toEqual([piped.id]);
+  });
+
+  it('reports an escaped link to an existing page whose key holds "|" as resolved', async () => {
+    const { call, write, store } = setup();
+    await write('Seed', 'Makes the scope.');
+    const scope = (await (await store()).getScopesByAddress(['org:acme']))[0]!;
+    await (
+      await store()
+    ).createPage({ parentId: scope.id, key: 'a|b', name: 'A or B', body: '', provenance: { author: 'test' } });
+    const result = await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Hub',
+      body: '[[org:acme#a\\|b]]',
+    });
+    expect(result.unresolvedLinks).toBeUndefined();
+    const labeled = await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Labeled',
+      body: '[[org:acme#a|b]]',
+    });
+    expect(labeled.unresolvedLinks).toEqual([{ ref: 'org:acme#a' }]);
+    const missing = await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Other',
+      body: '[[org:acme#c|label]]',
+    });
+    expect(missing.unresolvedLinks).toEqual([{ ref: 'org:acme#c' }]);
+  });
+
+  it('keeps a labeled link on its ref when a page whose key holds "|" appears', async () => {
+    const { write, out, store } = setup();
+    const plain = await write('A', 'Plain.', { key: 'a' });
+    const hub = await write('Hub', 'See [[org:acme#a|b]].');
+    const unresolved = await write('Unresolved', 'See [[org:acme#c|d]].');
+    expect(await out(hub.id)).toEqual([plain.id]);
+    expect(await out(unresolved.id)).toEqual([]);
+
+    const scope = (await (await store()).getScopesByAddress(['org:acme']))[0]!;
+    const created = (key: string) =>
+      store().then(s => s.createPage({ parentId: scope.id, key, name: key, body: '', provenance: { author: 'test' } }));
+    const piped = await created('a|b');
+    const other = await created('c|d');
+    await refreshKnowledgeLinksTo(await store(), [piped, other]);
+    expect(await out(hub.id)).toEqual([plain.id]);
+    expect(await out(unresolved.id)).toEqual([]);
+  });
+
+  it('refuses a "|" key before touching the store', async () => {
+    const { write, countCalls } = setup();
+    const { total } = await countCalls(() =>
+      expect(write('Plain', 'x', { key: 'a|b' })).rejects.toThrow('Knowledge page key "a|b" must not contain "|"'),
+    );
+    expect(total).toBe(0);
+  });
+
+  it('lets an agent create and rename pages whose name holds "|", and links them with \\|', async () => {
+    const { write, edit, out } = setup();
+    const piped = await write('A | B', 'x');
+    expect(piped).toMatchObject({ name: 'A | B' });
+    const hub = await write('Hub', 'See [[A \\| B]].');
+    expect(await out(hub.id)).toEqual([piped.id]);
+
+    const plain = await write('Plain', 'x');
+    const renamed = await edit(plain, { name: 'C | D' });
+    expect(renamed).toMatchObject({ name: 'C | D' });
+  });
+
+  it('refuses a "|" in the key of a page an agent creates, keeping names free', async () => {
+    const { write, store } = setup();
+    await expect(write('Plain', 'x', { key: 'a|b' })).rejects.toThrow('must not contain "|"');
+    // A path's titles become keys, so a title holding "|" needs a key for the leaf and can't name a new folder.
+    await expect(write('Folder/A | B', 'x')).rejects.toThrow('Knowledge page key "A | B" must not contain "|"');
+    await expect(write('F | G/Leaf', 'x')).rejects.toThrow('Knowledge page key "F | G" must not contain "|"');
+    const leaf = await write('Folder/A | B', 'x', { key: 'a-or-b' });
+    expect(await (await store()).getPage({ id: leaf.id, read: 'all' })).toMatchObject({ name: 'A | B', key: 'a-or-b' });
+  });
+
+  it('refuses to recreate a "|"-keyed folder removed after the path check', async () => {
+    const { write, store } = setup();
+    await write('Seed', 'Makes the scope.');
+    const s = await store();
+    const scope = (await s.getScopesByAddress(['org:acme']))[0]!;
+    // Saved before new keys refused "|".
+    const folder = await s.createPage({
+      parentId: scope.id,
+      key: 'F | G',
+      name: 'F | G',
+      body: '',
+      provenance: { author: 'test' },
+    });
+    const target = s as { getPageByPath: typeof s.getPageByPath };
+    const original = target.getPageByPath.bind(s);
+    target.getPageByPath = async input => {
+      const found = await original(input);
+      // Another writer removes the folder right after the check sees it.
+      if (found?.id === folder.id) {
+        target.getPageByPath = original;
+        await s.deletePage({ id: folder.id, expectedVersion: found.version, deletedBy: 'test' });
+      }
+      return found;
+    };
+
+    await expect(write('F | G/Leaf', 'x')).rejects.toThrow('Knowledge page key "F | G" must not contain "|"');
+    expect(await original({ scopeId: scope.id, path: ['F | G'], read: 'all' })).toBeNull();
+  });
+
+  it('lets upsertPage write a name holding "|" but not a new key holding it', async () => {
+    const { knowledge } = setup();
+    await expect(knowledge.upsertPage({ scope: 'org:acme', path: 'a|b', name: 'A', body: 'x' })).rejects.toThrow(
+      'Knowledge page key "a|b" must not contain "|"',
+    );
+    const created = await knowledge.upsertPage({ scope: 'org:acme', path: 'host', name: 'A | B', body: 'x' });
+    expect(created).toMatchObject({ status: 'created', page: { name: 'A | B' } });
+    const renamed = await knowledge.upsertPage({ scope: 'org:acme', path: 'host', name: 'C | D', body: 'x' });
+    expect(renamed.page).toMatchObject({ name: 'C | D' });
+  });
+
+  it('keeps a page whose existing key holds "|" editable and renamable', async () => {
+    const { write, edit, store } = setup();
+    await write('Seed', 'Makes the scope.');
+    const scope = (await (await store()).getScopesByAddress(['org:acme']))[0]!;
+    // Saved before new keys refused "|".
+    const legacy = await (
+      await store()
+    ).createPage({ parentId: scope.id, key: 'a|b', name: 'A | B', body: 'Old.', provenance: { author: 'test' } });
+
+    await edit(legacy, { name: 'A | B', body: 'New.' });
+    const saved = (await (await store()).getPage({ id: legacy.id, read: 'all' }))!;
+    expect(saved).toMatchObject({ key: 'a|b', name: 'A | B', body: 'New.' });
+    await edit(saved, { name: 'C | D' });
+    expect(await (await store()).getPage({ id: legacy.id, read: 'all' })).toMatchObject({ key: 'a|b', name: 'C | D' });
+  });
+
   it('indexes body links by id, path, scope address and name, and skips code', async () => {
     const { write, out, store } = setup();
     const refunds = await write('Refunds', 'How refunds work.', { key: 'refunds' });
