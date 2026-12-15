@@ -103,7 +103,7 @@ import type { MastraTTS } from '../tts';
 import type { MastraIdGenerator, IdGeneratorContext } from '../types';
 import { readPositiveIntEnv } from '../utils';
 import { waitMs } from '../utils/test-waits';
-import type { VaultClient } from '../vault/ee';
+import type { Vault, VaultClient } from '../vault/ee';
 import type { MastraVector } from '../vector';
 import { OrchestrationWorker, SchedulerWorker, BackgroundTaskWorker } from '../worker';
 import type { MastraWorker, WorkerDeps, WorkerStopOptions } from '../worker';
@@ -583,14 +583,8 @@ export interface Config<
    */
   workspace?: AnyWorkspace;
 
-  /** Enterprise Vault client, or a trusted resolver for per-invocation authority. */
-  vault?:
-    | VaultClient
-    | ((options: {
-        toolId: string;
-        agentId?: string;
-        requestContext?: RequestContext<any>;
-      }) => VaultClient | undefined | Promise<VaultClient | undefined>);
+  /** Enterprise Vault or a fetch-only client supplied by the deployment. */
+  vault?: Vault | VaultClient;
 
   /**
    * Custom model router gateways for accessing LLM providers.
@@ -1201,8 +1195,10 @@ export class Mastra<
   #workspace?: Workspace;
   #vault?: Config['vault'];
 
-  public getVaultClient(options: { toolId: string; agentId?: string; requestContext?: RequestContext<any> }) {
-    return typeof this.#vault === 'function' ? this.#vault(options) : this.#vault;
+  /** @internal */
+  public getVaultClient(context?: RequestContext<any>): VaultClient | undefined {
+    const vault = this.#vault;
+    return vault && '__registerStorage' in vault ? vault.client(context) : vault;
   }
   #workspaces: Record<string, RegisteredWorkspace> = {};
   #server?: ServerConfig;
@@ -2252,6 +2248,8 @@ export class Mastra<
     }
 
     this.#vault = config?.vault;
+    if (this.#vault && '__registerStorage' in this.#vault && this.#storage)
+      this.#vault.__registerStorage(this.#storage);
     if (config?.workspace) {
       this.#workspace = config.workspace;
       // Also register in the workspaces registry for direct lookup by ID

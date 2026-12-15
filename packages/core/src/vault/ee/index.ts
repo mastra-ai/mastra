@@ -231,6 +231,7 @@ export interface VaultOptions {
   store?: VaultStore;
   /** Defaults to persisted grants. The broker must still enforce scope, binding and host restrictions. */
   authorization?: VaultAuthorizationResolver;
+  serverId?: string;
   toolScope?: { projectId: string; environmentId: string };
   signer?: GrantSigner;
   sources?: CredentialSource[];
@@ -244,7 +245,7 @@ export interface VaultOptions {
 type PersonalScope = VaultScope & { userId: string };
 
 /** Trusted broker interface. Only the broker should see resolved credential headers. */
-export interface Vault {
+export interface VaultBroker {
   readonly grants: {
     create(input: PersonalScope & Pick<NewVaultGrant, 'hosts' | 'label' | 'credential'>): Promise<VaultGrant>;
     list(input: PersonalScope): Promise<VaultGrant[]>;
@@ -262,7 +263,7 @@ export interface Vault {
   fetch(input: { token: string | null | undefined; request: Request }): Promise<Response>;
 }
 
-export { VaultEngine } from './engine';
+export { Vault } from './engine';
 export { HmacGrantSigner } from './token';
 
 export { StorageVaultStore } from './storage-store';

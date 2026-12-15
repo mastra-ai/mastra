@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
-import { VaultEngine, HmacGrantSigner } from './index';
+import { Vault, HmacGrantSigner } from './index';
 import type { VaultGrant, VaultAuditRecord } from './index';
 
 async function setup(revokeOnForward = true) {
@@ -23,7 +23,7 @@ async function setup(revokeOnForward = true) {
   let allowed = true;
   let resolved = 0;
   const events: VaultAuditRecord[] = [];
-  const engine = new VaultEngine({
+  const engine = new Vault({
     store,
     signer: new HmacGrantSigner([{ id: 'test', secret: 'x'.repeat(32) }]),
     authorization: {

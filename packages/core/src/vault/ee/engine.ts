@@ -2,11 +2,17 @@
  * @license Mastra Enterprise License - see ee/LICENSE
  */
 import { isEEEnabled } from '../../auth/ee/index';
+import type { RequestContext } from '../../request-context';
+import type { MastraCompositeStore } from '../../storage';
+import { getRequestUser } from '../../utils/dynamic-argument';
 import { bind } from './binding';
-import { mintSessionToken, verifySessionToken } from './token';
+import { StorageVaultStore } from './storage-store';
+import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
 import type {
   VaultBindingOptions,
-  Vault,
+  VaultBroker,
+  VaultClient,
+  VaultPrincipal,
   VaultOptions,
   VaultStore,
   VaultAuditRecord,
@@ -94,18 +100,86 @@ async function readCappedBody(request: Request, maxBytes: number): Promise<Array
   return out.buffer;
 }
 
-export class VaultEngine implements Pick<Vault, 'startSession' | 'endSession' | 'check' | 'fetch'> {
+export class Vault implements VaultBroker {
   readonly #opts: VaultOptions;
   readonly #signer: GrantSigner;
   readonly #store: VaultStore;
+  #storage?: MastraCompositeStore;
   readonly #cache = new Map<string, ResolvedCredential>();
-  constructor(opts: VaultOptions & { store: VaultStore; signer: GrantSigner }) {
+  constructor(opts: VaultOptions = {}) {
     requireLicense();
     if (opts.maxBodyBytes !== undefined && (!Number.isSafeInteger(opts.maxBodyBytes) || opts.maxBodyBytes < 0))
       throw new Error('Invalid maxBodyBytes');
-    this.#opts = { ...opts, allowedHosts: opts.allowedHosts?.slice(), sources: opts.sources?.slice() };
-    this.#store = opts.store;
-    this.#signer = opts.signer;
+    this.#opts = {
+      ...opts,
+      toolScope: opts.toolScope && { ...opts.toolScope },
+      allowedHosts: opts.allowedHosts?.slice(),
+      sources: opts.sources?.slice(),
+    };
+    this.#store = opts.store ?? new StorageVaultStore({ storage: async () => this.#storage?.getStore('vault') });
+    this.#signer =
+      opts.signer ?? new HmacGrantSigner([{ id: 'default', secret: globalThis.process?.env?.MASTRA_VAULT_KEY ?? '' }]);
+  }
+  /** @internal */
+  __registerStorage(storage: MastraCompositeStore) {
+    if (this.#opts.store) return;
+    if (this.#storage && this.#storage !== storage) throw new Error('Vault already registered with different storage');
+    this.#storage = storage;
+  }
+  #grantStore() {
+    requireLicense();
+    if (!this.#store.grants) throw new Error('Vault store does not support grant management');
+    return this.#store.grants;
+  }
+  readonly grants: VaultBroker['grants'] = {
+    create: ({ userId, ...grant }) =>
+      this.#grantStore().addGrant({ ...grant, ...this.#opts.toolScope, owner: { kind: 'user', id: userId } }),
+    list: ({ userId, ...scope }) =>
+      this.#grantStore().listGrants({ ...scope, ...this.#opts.toolScope, owner: { kind: 'user', id: userId } }),
+    revoke: ({ userId, ...scope }) =>
+      this.#grantStore().revokeGrant({ ...scope, ...this.#opts.toolScope, owner: { kind: 'user', id: userId } }),
+  };
+  /** @internal */
+  client(context?: RequestContext<any>): VaultClient | undefined {
+    const caller = context?.getRaw('mastra__user');
+    if (!caller || typeof caller !== 'object' || !('organizationId' in caller)) return;
+    const orgId = caller.organizationId;
+    if (typeof orgId !== 'string' || !orgId.trim()) return;
+    let principal: VaultPrincipal;
+    if ('kind' in caller && caller.kind === 'agent') {
+      if (!('agentId' in caller) || typeof caller.agentId !== 'string' || !caller.agentId.trim()) return;
+      const owner = 'actingFor' in caller ? caller.actingFor : undefined;
+      if (owner !== undefined) {
+        if (!owner || typeof owner !== 'object' || !('id' in owner) || typeof owner.id !== 'string' || !owner.id.trim())
+          return;
+        principal = { agentId: caller.agentId, userId: owner.id };
+      } else principal = { agentId: caller.agentId };
+    } else {
+      const user = getRequestUser(context);
+      if (!user?.id.trim()) return;
+      principal = { userId: user.id };
+    }
+    const { projectId, environmentId } = this.#opts.toolScope ?? {};
+    const serverId = this.#opts.serverId ?? 'mastra';
+    return {
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        const sessionId = crypto.randomUUID();
+        const token = await this.startSession({
+          sessionId,
+          orgId,
+          projectId,
+          environmentId,
+          principal,
+          target: { type: 'server', serverId },
+        });
+        try {
+          return await this.fetch({ token, request });
+        } finally {
+          await this.endSession({ sessionId });
+        }
+      },
+    };
   }
   bind(options: VaultBindingOptions) {
     requireLicense();

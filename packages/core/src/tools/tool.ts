@@ -655,11 +655,7 @@ export class Tool<
 
         const runtime = organizedContext.mastra;
         if (!organizedContext.vault && runtime && 'getVaultClient' in runtime) {
-          const vault = await runtime.getVaultClient({
-            toolId: this.id,
-            agentId: organizedContext.agent?.agentId,
-            requestContext: organizedContext.requestContext,
-          });
+          const vault = runtime.getVaultClient(organizedContext.requestContext);
           if (vault) organizedContext = { ...organizedContext, vault };
         }
 

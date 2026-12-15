@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
-import { VaultEngine, StorageVaultStore, HmacGrantSigner } from './index';
+import { Vault, StorageVaultStore, HmacGrantSigner } from './index';
 
 it.each([
   { type: 'server', serverId: 'server' },
@@ -11,7 +11,7 @@ it.each([
   const storage = await db.getStore('vault');
   if (!storage) throw new Error('missing vault');
   const broker = () =>
-    new VaultEngine({
+    new Vault({
       store: new StorageVaultStore({ storage, encryptionKey: 'e'.repeat(32) }),
       signer: new HmacGrantSigner([{ id: 'key', secret: 'k'.repeat(32) }]),
       onAudit: () => {},
