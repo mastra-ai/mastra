@@ -338,7 +338,8 @@ export class VaultEngine implements Pick<Vault, 'startSession' | 'endSession' | 
     };
     let upstream = await forward(decision);
     if (upstream.status === 401 && decision.grant.credential.type === 'source') {
-      const retry = await authorize(true);
+      // When forwarding rechecks authority, force refresh only on that final check.
+      const retry = await authorize(!request.body && !this.#opts.onAudit && decision.session.bindingId === undefined);
       if (retry.ok && retry.grant.id === decision.grant.id && retry.session.sessionId === decision.session.sessionId) {
         await upstream.body?.cancel();
         decision = retry;

@@ -1,9 +1,11 @@
-import { expect, it } from 'vitest';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage/mock';
 import { VaultEngine, HmacGrantSigner } from './index';
 import type { VaultGrant, VaultAuditRecord } from './index';
 
-async function setup() {
+async function setup(revokeOnForward = true) {
   const db = new InMemoryStore();
   await db.init();
   const store = await db.getStore('vault');
@@ -39,7 +41,7 @@ async function setup() {
     ],
     onAudit(event) {
       events.push(event);
-      if (event.phase === 'forward') allowed = false;
+      if (revokeOnForward && event.phase === 'forward') allowed = false;
     },
   });
   const token = await engine.startSession({
@@ -93,4 +95,55 @@ it('stops dispatch when policy changes during audit and omits sensitive data', a
   expect(response.status).toBe(403);
   expect(events.map(e => e.phase)).toEqual(['forward', 'result']);
   expect(JSON.stringify(events)).not.toMatch(/sensitive|private-/);
+});
+it('replays a capped upload with one refreshed credential and filters headers both ways', async () => {
+  const { engine, token, request, events } = await setup(false);
+  const received: unknown[] = [];
+  const server = createServer(async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    received.push([
+      req.method,
+      req.url,
+      req.headers.authorization,
+      req.headers.cookie,
+      req.headers['x-mastra-vault-token'],
+      data,
+    ]);
+    res.writeHead(received.length === 1 ? 401 : 200, { 'set-cookie': 'secret', authorization: 'secret' });
+    res.end('done');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing port');
+  // Route the approved default-port URL to the ephemeral test listener only at the transport boundary.
+  const transport = globalThis.fetch;
+  const route = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    const url = new URL(String(input));
+    if (url.origin !== request.url.origin) throw new Error('Unexpected origin');
+    return transport(`http://127.0.0.1:${address.port}${url.pathname}${url.search}`, init);
+  });
+  try {
+    const result = await engine.fetch({
+      token,
+      request: new Request(request.url, {
+        method: 'POST',
+        headers: { cookie: 'private', authorization: 'caller', 'x-mastra-vault-token': token },
+        body: 'upload',
+      }),
+    });
+    expect(result.status).toBe(200);
+    expect(await result.text()).toBe('done');
+    expect(result.headers.has('set-cookie')).toBe(false);
+    expect(result.headers.has('authorization')).toBe(false);
+    expect(received).toEqual(
+      ['private-1', 'private-2'].map(value => ['POST', '/user?code=sensitive', value, undefined, undefined, 'upload']),
+    );
+    expect(events.filter(e => e.phase === 'result').map(e => e.status)).toEqual([401, 200]);
+  } finally {
+    route.mockRestore();
+    server.close();
+    server.closeAllConnections();
+  }
 });
