@@ -29,6 +29,7 @@ import { IntakeRouteRoutes } from './intake-routes.js';
 import { ProjectRoutes } from './projects.js';
 import { SandboxEnvRoutes } from './sandbox-envs.js';
 import { SkillRoutes } from './skills.js';
+import { buildToolCatalogRoute } from './tool-catalog.js';
 import { WorkItemRoutes } from './work-items.js';
 
 const projectId = '11111111-1111-4111-8111-111111111111';
@@ -88,7 +89,18 @@ function registeredFactoryRoutes() {
     sandboxEnvs: {},
     writable: true,
   } as never).routes();
-  return [...projects, ...work, ...attention, ...automationRuns, ...boards, ...skills, ...intakeRoutes, ...sandboxEnvs];
+  const toolCatalog = buildToolCatalogRoute({} as never, { builtins: () => [] });
+  return [
+    ...projects,
+    ...work,
+    ...attention,
+    ...automationRuns,
+    ...boards,
+    ...skills,
+    ...intakeRoutes,
+    ...sandboxEnvs,
+    toolCatalog,
+  ];
 }
 
 describe('Factory route contracts', () => {
