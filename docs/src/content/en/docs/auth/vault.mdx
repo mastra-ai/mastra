@@ -28,6 +28,12 @@ const githubUser = createTool({
 
 Keep the destination fixed and return only the fields the agent needs. A host grant doesn't limit which operations the upstream token permits. Use a token with the narrowest permissions the tool needs.
 
+## Forward sandbox traffic
+
+The `egressProxy` delivery mode returns credentials for a TLS-wrapped SOCKS5 or HTTPS CONNECT listener. On the trusted host, call `createVaultForwardProxy({ vault, tls, destinations })` and start the returned server with `.listen()`. Supply the listener's key and certificate in `tls` and a `Map` of destination hostnames to `{ key, cert }` pairs in `destinations`.
+
+The listener terminates TLS for configured HTTPS destinations on port 443. Configure sandbox egress to use the listener and trust its certificates. Keep private keys on the host. Plain SOCKS5 clients can't connect directly.
+
 ## Run locally
 
 Set `MASTRA_VAULT_KEY` to a stable, random secret of at least 32 bytes before starting your server. Keep it outside the database. Without a stable key, ephemeral signing keys invalidate session tokens on restart.
