@@ -1,10 +1,14 @@
 import { KNOWLEDGE_PAGES_TABLE_NAMES } from '@internal/core/knowledge-compat';
-import { createKnowledgePageStoreTests, createKnowledgeSchemaResetTests } from '@internal/storage-test-utils';
+import {
+  createKnowledgeKeepApartTests,
+  createKnowledgePageStoreTests,
+  createKnowledgeSchemaResetTests,
+} from '@internal/storage-test-utils';
 import { createPool } from 'mysql2/promise';
 import { afterAll, expect, vi } from 'vitest';
 
 import { StoreOperationsMySQL } from '../operations';
-import { KnowledgeMySQL } from '.';
+import { KnowledgeMySQL } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -22,6 +26,12 @@ const createStore = () => new KnowledgeMySQL({ pool, operations });
 afterAll(() => pool.end());
 
 createKnowledgePageStoreTests(async () => {
+  const store = createStore();
+  await store.dangerouslyReset();
+  return store;
+});
+
+createKnowledgeKeepApartTests(async () => {
   const store = createStore();
   await store.dangerouslyReset();
   return store;

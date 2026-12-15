@@ -3,15 +3,12 @@ import type { Mastra } from '@mastra/core/mastra';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@mastra/core/agent/durable', () => ({
-  createDurableAgent: vi.fn(),
-  createEventedAgent: vi.fn(),
-  isDurableAgent: (agent: { experimentalAgent?: string }) =>
-    agent.experimentalAgent === 'durable' || agent.experimentalAgent === 'evented',
-  isEventedAgent: (agent: { experimentalAgent?: string }) => agent.experimentalAgent === 'evented',
+  isDurableAgent: (agent: { experimentalAgent?: string }) => agent.experimentalAgent === 'durable',
 }));
 
 import {
   parseExperimentalAgentEnvironment,
+  resolveEventedStorageVersion,
   resolveExperimentalAgent,
   validateExperimentalAgent,
 } from './experimental-agent.js';
@@ -19,6 +16,7 @@ import {
 function createAgent(selection: 'durable' | 'evented' | null, engineType: string, mastra?: Mastra): Agent {
   return {
     experimentalAgent: selection ?? undefined,
+    durable: selection === 'evented' ? { executionEngine: 'evented', storageVersion: 2 } : undefined,
     getMastraInstance: () => mastra,
     getWorkflow: () => ({ engineType }),
   } as unknown as Agent;
@@ -61,6 +59,22 @@ describe('experimental agent selection', () => {
   });
 });
 
+describe('evented storage version', () => {
+  it.each([
+    [{}, 2],
+    [{ MASTRACODE_EVENTED_STORAGE_VERSION: '2' }, 2],
+    [{ MASTRACODE_EVENTED_STORAGE_VERSION: '1' }, 1],
+  ] as const)('parses %j as %s', (env, expected) => {
+    expect(resolveEventedStorageVersion(env)).toBe(expected);
+  });
+
+  it.each(['', '3', 'v2'])('rejects %j', value => {
+    expect(() => resolveEventedStorageVersion({ MASTRACODE_EVENTED_STORAGE_VERSION: value })).toThrow(
+      `Invalid MASTRACODE_EVENTED_STORAGE_VERSION value ${JSON.stringify(value)}`,
+    );
+  });
+});
+
 describe('experimental agent validation', () => {
   it('does nothing when the experiment is disabled', () => {
     const report = vi.fn();
@@ -86,7 +100,7 @@ describe('experimental agent validation', () => {
     const report = vi.fn();
     const mastra = createMastra(true);
     validateExperimentalAgent(createAgent('evented', 'evented', mastra), mastra, report);
-    expect(report).toHaveBeenCalledWith('Experimental agent: evented (workflow engine: evented)');
+    expect(report).toHaveBeenCalledWith('Experimental agent: native evented (workflow engine policy: evented)');
   });
 
   it('rejects an evented agent without a Mastra host', () => {
@@ -109,10 +123,10 @@ describe('experimental agent validation', () => {
     );
   });
 
-  it('rejects a silent evented fallback', () => {
+  it('rejects a durable wrapper using the wrong workflow engine', () => {
     const mastra = createMastra(true);
-    expect(() => validateExperimentalAgent(createAgent('evented', 'default', mastra), mastra)).toThrow(
-      'resolved workflow engine "default" instead of "evented"',
+    expect(() => validateExperimentalAgent(createAgent('durable', 'evented', mastra), mastra)).toThrow(
+      'resolved workflow engine "evented" instead of "default"',
     );
   });
 });

@@ -542,6 +542,8 @@ export class DefaultExecutionEngine extends ExecutionEngine {
       stepSpan?: Span<SpanType>;
       workflowId: string;
       runId: string;
+      /** The run's abort signal: once it fires, a failed attempt is final and no retry starts. */
+      abortSignal?: AbortSignal;
     },
   ): Promise<
     | {
@@ -560,9 +562,6 @@ export class DefaultExecutionEngine extends ExecutionEngine {
       }
   > {
     for (let i = 0; i < params.retries + 1; i++) {
-      if (i > 0 && params.delay) {
-        await new Promise(resolve => setTimeout(resolve, params.delay));
-      }
       try {
         const result = await retryCountStorage.run(i, () =>
           withSpanErrorAttempt(`${params.stepSpan?.id ?? stepId}:attempt:${i}`, async () => {
@@ -583,8 +582,13 @@ export class DefaultExecutionEngine extends ExecutionEngine {
         // so neither a retry nor a failed step result may follow. Another run's conflict is a step error.
         if (isOwnRunFenceConflict(e)) throw e;
         const isNonRetryable = e instanceof MastraNonRetryableError;
+        const willRetry = !isNonRetryable && i < params.retries;
+        if (willRetry && params.delay) {
+          await abortableSleep(params.delay, params.abortSignal);
+        }
 
-        if (isNonRetryable || i === params.retries) {
+        // A canceled run starts no more attempts: a retry would repeat the step's side effects.
+        if (!willRetry || params.abortSignal?.aborted) {
           // Use getErrorFromUnknown directly on the original error to preserve custom properties
           const errorInstance = getErrorFromUnknown(e, {
             serializeStack: false,
@@ -610,7 +614,12 @@ export class DefaultExecutionEngine extends ExecutionEngine {
             });
           } else {
             this.logger?.trackException(mastraError);
-            this.logger?.error(`Error executing step ${stepId}: ` + errorInstance?.stack);
+            // An expected refusal that is rethrown to the caller with a clear message, so don't log it as a crash
+            if ((e as { id?: string })?.id === 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED') {
+              this.logger?.debug(`Step ${stepId} failed: ${errorInstance.message}`);
+            } else {
+              this.logger?.error(`Error executing step ${stepId}: ` + errorInstance?.stack);
+            }
           }
 
           params.stepSpan?.error({

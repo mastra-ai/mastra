@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { userEvent, waitFor, within } from 'storybook/test';
 import { dashboardStoryFetch, STORY_BASE_URL } from '../../../../.storybook/fixtures/dashboards';
 import { MetricsProvider } from '../../metrics/hooks/use-metrics';
+import { DashboardHostWidget } from '../__tests__/fixtures/dashboard-host-widget';
 import { METRICS_DASHBOARD } from '../metrics-dashboard';
 import type { DashboardAlert, DashboardAlertAction, DashboardAlertSource, DashboardAlertTarget } from '../widget-kind';
 import { DashboardRenderer } from './dashboard-renderer';
@@ -59,20 +60,18 @@ const kpis: Widget = {
       ],
       options: {
         items: [
-          { label: 'Agent runs', icon: 'bot', format: 'count', value: { query: 'runs' }, detail: 'in this range' },
+          { label: 'Agent runs', icon: 'bot', format: 'count', value: { query: 'runs' } },
           {
             label: 'Threads',
             icon: 'threads',
             format: 'count',
             value: { query: 'threads' },
-            detail: 'with agent runs',
           },
           {
             label: 'Tokens',
             icon: 'hash',
             format: 'count',
             value: { sum: [{ query: 'input' }, { query: 'output' }] },
-            detail: 'input and output',
           },
         ],
       },
@@ -178,6 +177,7 @@ function AlertingHost({ hostResponse, editing }: Args) {
               {opened ? `The host would open ${opened}` : 'Hover a card for its Create alert button.'}
             </p>
             <DashboardRenderer
+              renderWidget={widget => <DashboardHostWidget {...widget} />}
               definition={definition}
               scope="project"
               onDrilldown={() => {}}

@@ -31,6 +31,8 @@
     "@mastra/observability": "workspace:*",
     "@mastra/server": "workspace:*",
     "@types/node": "22.19.15",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "jose": "^6.2.12",
     "tsdown": "0.23.1",
     "typescript": "catalog:",
@@ -43,6 +45,8 @@
     "@mastra/mcp": ">=1.18.0-0 <3.0.0-0",
     "@mastra/observability": ">=1.24.0-0 <2.0.0-0",
     "@mastra/server": ">=1.64.0-0 <2.0.0-0",
+    "ajv": "^8.0.0",
+    "ajv-formats": "^3.0.0",
     "jose": "^6.0.0",
     "vitest": ">=4.0.0 <5.0.0",
     "zod": "^3.25.0 || ^4.0.0"

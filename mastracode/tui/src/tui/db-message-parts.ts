@@ -1,4 +1,4 @@
-import { ACCOUNT_SWITCH_PART_TYPE, isAccountSwitchReason } from '@mastra/code-sdk/auth/account-rotation-processor';
+import { ACCOUNT_SWITCH_PART_TYPE, parseAccountSwitchPart } from '@mastra/code-sdk/auth/account-rotation-processor';
 import type { AccountSwitchPartData } from '@mastra/code-sdk/auth/account-rotation-processor';
 import { MODEL_FALLBACK_PART_TYPE, parseModelFallbackPart } from '@mastra/code-sdk/model-fallback';
 import type { ModelFallbackPartData } from '@mastra/code-sdk/model-fallback';
@@ -7,6 +7,8 @@ import { mastraDBMessageToSignal } from '@mastra/core/signals';
 import type { CreatedAgentSignal } from '@mastra/core/signals';
 
 import { getBackgroundToolMetadata } from './background-tool-result.js';
+import { isNestedApproval, parseCodeModeSuspension } from './components/code-mode-result.js';
+import type { CodeModePause } from './components/code-mode-result.js';
 import type { CommandExitRecord } from './components/tool-execution-interface.js';
 
 /**
@@ -86,37 +88,6 @@ const OM_EVENT_BY_TYPE: Record<string, OmRenderPart['event']> = {
   'data-om-observation-failed': 'failed',
   'data-om-thread-update': 'thread-title',
 };
-
-function accountSwitchRenderPart(data: unknown): AccountSwitchRenderPart | null {
-  if (!data || typeof data !== 'object') return null;
-  const record = data as Record<string, unknown>;
-  if (typeof record.provider !== 'string' || !isAccountSwitchReason(record.reason)) return null;
-  const endpoint = (value: unknown): { id: string; label: string } | null => {
-    if (!value || typeof value !== 'object') return null;
-    const entry = value as Record<string, unknown>;
-    if (typeof entry.id !== 'string' || typeof entry.label !== 'string') return null;
-    return { id: entry.id, label: entry.label };
-  };
-  // `null` is the explicit persisted marker for "no usable account" (pool
-  // exhaustion). Anything else that doesn't parse is schema drift and must not
-  // collapse to `null` either — that renders as "All accounts unavailable",
-  // misreporting a rotation as exhaustion. Unknown endpoint instead.
-  const toEndpoint = (value: unknown): { id: string; label: string } | null => {
-    if (value === null || value === undefined) return null;
-    return endpoint(value) ?? { id: 'unknown', label: 'unknown' };
-  };
-  return {
-    kind: 'account-switch',
-    provider: record.provider,
-    from: endpoint(record.from),
-    to: toEndpoint(record.to),
-    reason: record.reason,
-    at: typeof record.at === 'string' ? record.at : '',
-    // A12 exclusivity flag: without it a pinned route's exhaustion would
-    // re-render from history as "all accounts unavailable".
-    ...(record.exclusive === true ? { exclusive: true } : {}),
-  };
-}
 
 /**
  * Walk a message's `content.parts` and project them into flat render items in
@@ -246,8 +217,8 @@ export function getAssistantRenderParts(message: MastraDBMessage): AssistantRend
       }
       default: {
         if (partType === ACCOUNT_SWITCH_PART_TYPE) {
-          const switchPart = accountSwitchRenderPart((part as { data?: unknown }).data);
-          if (switchPart) out.push(switchPart);
+          const switchPart = parseAccountSwitchPart((part as { data?: unknown }).data);
+          if (switchPart) out.push({ kind: 'account-switch', ...switchPart });
           break;
         }
         if (partType === MODEL_FALLBACK_PART_TYPE) {
@@ -283,6 +254,32 @@ export function getAssistantRenderParts(message: MastraDBMessage): AssistantRend
   }
 
   return out;
+}
+
+/**
+ * What a stored, unfinished Code Mode call waits on, from the suspension or approval record core
+ * keeps on its assistant message. A nested approval names the nested tool; core also records the
+ * outer call under `parentToolName`, which isNestedApproval prefers over comparing with the call.
+ */
+export function getCodeModePause(
+  message: MastraDBMessage,
+  call: { toolCallId: string; toolName: string; args: unknown },
+): CodeModePause | undefined {
+  const content = message.content;
+  if (typeof content === 'string') return undefined;
+  const metadata = asRecord(content?.metadata);
+  const suspended = asRecord(asRecord(metadata?.suspendedTools)?.[call.toolCallId]);
+  const suspension = parseCodeModeSuspension(suspended?.suspendPayload);
+  if (suspension) return suspension;
+  const approval = asRecord(asRecord(metadata?.pendingToolApprovals)?.[call.toolCallId]);
+  const toolName = asString(approval?.toolName);
+  if (!toolName) return undefined;
+  const nested = isNestedApproval(call, {
+    toolName,
+    args: approval?.args,
+    parentToolName: asString(approval?.parentToolName),
+  });
+  return nested ? { kind: 'approval', toolName, args: approval?.args } : undefined;
 }
 
 function isErrorResult(result: unknown): boolean {

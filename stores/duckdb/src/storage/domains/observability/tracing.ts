@@ -212,7 +212,10 @@ const SPAN_RECONSTRUCT_SELECT_LIGHT = `
     ${argMaxNonNull('entityType')},
     ${argMaxNonNull('entityId')},
     ${argMaxNonNull('entityName')},
-    ${argMaxNonNull('error')}
+    ${argMaxNonNull('error')},
+    ${argMaxNonNull('outcome')},
+    ${argMaxNonNull('stopReason')},
+    ${argMaxNonNull('stopReasonContext')}
   FROM span_events
 `;
 
@@ -236,6 +239,9 @@ const SPAN_RECONSTRUCT_SELECT_LIGHT_LIST = `
     ${argMaxNonNull('threadId')},
     ${argMaxNonNull('resourceId')},
     ${argMaxNonNull('error')},
+    ${argMaxNonNull('outcome')},
+    ${argMaxNonNull('stopReason')},
+    ${argMaxNonNull('stopReasonContext')},
     ${argMaxNonNull('metadata')},
     ${RECONSTRUCT_PREVIEWS_SQL},
     min(timestamp) AS firstEventAt,
@@ -378,6 +384,9 @@ function rowToLightSpanRecord(row: Record<string, unknown>): LightSpanRecord {
     entityId: (row.entityId as string) ?? null,
     entityName: (row.entityName as string) ?? null,
     error: parseJson(row.error),
+    outcome: (row.outcome as string) ?? null,
+    stopReason: (row.stopReason as string) ?? null,
+    stopReasonContext: parseJson(row.stopReasonContext) as Record<string, unknown> | null,
     createdAt: toDate(row.startedAt), // DuckDB event-sourced — use startedAt as proxy
     updatedAt: rowEndedAt(row),
   };

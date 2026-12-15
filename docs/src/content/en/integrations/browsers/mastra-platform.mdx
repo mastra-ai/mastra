@@ -45,7 +45,7 @@ import { PlatformBrowser } from '@mastra/platform'
 export const webAgent = new Agent({
   id: 'web-agent',
   name: 'Web Agent',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   browser: new PlatformBrowser(),
   instructions: `You are a web automation assistant.
 
@@ -57,6 +57,33 @@ When interacting with pages:
 ```
 
 To pass the values directly instead of reading them from the environment, use `accessToken`, `projectId`, and `environmentId`.
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { webAgent } from './agents/web-agent'
+
+export const mastra = new Mastra({
+  agents: { webAgent },
+})
+```
+
+## Verify the setup
+
+Start the dev server:
+
+```bash
+mastra dev
+```
+
+Open **Web Agent** in [Studio](/docs/studio/overview) and send:
+
+```text
+Go to https://example.com and tell me the main heading on the page.
+```
+
+The agent calls `browser_goto` and `browser_snapshot` in a hosted browser, then replies that the heading is "Example Domain". The session is listed on your project's **Browsers** page.
 
 ## Browser scope
 
@@ -86,7 +113,7 @@ const browser = new PlatformBrowser({
 })
 ```
 
-- `idleTimeoutSeconds`: Seconds without activity before the platform ends the browser. Defaults to 300.
+- `idleTimeoutSeconds`: Seconds with no CDP client connected before the platform ends the browser. Defaults to 300.
 - `maxDurationSeconds`: Longest the browser may run, in seconds. Unset by default.
 - `stealth`: Ask the browser vendor to reduce bot detection, where supported.
 - `recording`: Record the session so you can play it back from the project's **Browsers** page, where supported.

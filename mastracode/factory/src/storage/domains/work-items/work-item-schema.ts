@@ -275,3 +275,12 @@ export const FACTORY_WORK_ITEM_SPLIT_STATE_SCHEMA: CollectionSchema = {
     completed_at: { type: 'timestamp' },
   },
 };
+
+/**
+ * The source a card was filed from. One attached later (a pull request on the card that wrote it)
+ * is never what the card is, even as its only source. A source row written before `role` existed
+ * is its work item's only source, so it is the origin.
+ */
+export function isOriginSource(source: Pick<WorkItemSourceDbRecord, 'role'>): boolean {
+  return source.role !== 'attached';
+}

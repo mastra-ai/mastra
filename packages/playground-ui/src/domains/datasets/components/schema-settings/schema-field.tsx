@@ -1,19 +1,16 @@
 'use client';
 
-import type { JSONSchema7 } from 'json-schema';
 import { useState, useEffect, useRef } from 'react';
 import { CodeEditor } from '@/ds/components/CodeEditor';
 import { Field, FieldError, FieldLabel } from '@/ds/components/Field';
 import { Switch } from '@/ds/components/Switch';
-import { cn } from '@/utils/cn';
 
 interface SchemaFieldProps {
   label: string;
   value: Record<string, unknown> | null | undefined;
   onChange: (schema: Record<string, unknown> | null) => void;
-  error?: string;
   /** Schema to auto-populate when field is enabled */
-  sourceSchema?: JSONSchema7 | null;
+  sourceSchema?: Record<string, unknown> | null;
   /** Whether to auto-populate from sourceSchema when enabled */
   autoPopulate?: boolean;
 }
@@ -24,7 +21,7 @@ interface SchemaFieldProps {
  * JSON parsing errors shown inline.
  * Supports auto-population from sourceSchema when autoPopulate is true.
  */
-export function SchemaField({ label, value, onChange, error, sourceSchema, autoPopulate = false }: SchemaFieldProps) {
+export function SchemaField({ label, value, onChange, sourceSchema, autoPopulate = false }: SchemaFieldProps) {
   const isEnabled = value !== null && value !== undefined;
   const [jsonText, setJsonText] = useState(() => (value ? JSON.stringify(value, null, 2) : ''));
   const [parseError, setParseError] = useState<string | null>(null);
@@ -55,7 +52,7 @@ export function SchemaField({ label, value, onChange, error, sourceSchema, autoP
       // Auto-populate from sourceSchema if available and not yet populated
       if (autoPopulate && sourceSchema && !hasAutoPopulatedRef.current) {
         hasAutoPopulatedRef.current = true;
-        onChange(sourceSchema as Record<string, unknown>);
+        onChange(sourceSchema);
       } else {
         // Enable with default empty object schema
         onChange({ type: 'object', properties: {} });
@@ -82,7 +79,7 @@ export function SchemaField({ label, value, onChange, error, sourceSchema, autoP
     }
   };
 
-  const errorMessage = parseError ?? error;
+  const errorMessage = parseError ?? undefined;
 
   return (
     <div className="space-y-3">
@@ -94,12 +91,7 @@ export function SchemaField({ label, value, onChange, error, sourceSchema, autoP
       {isEnabled && (
         <Field invalid={Boolean(errorMessage)}>
           <FieldLabel className="sr-only">{`${label} JSON`}</FieldLabel>
-          <CodeEditor
-            value={jsonText}
-            onChange={handleJsonChange}
-            showCopyButton={false}
-            className={cn('h-48 rounded-md border', errorMessage && 'border-destructive-indicator')}
-          />
+          <CodeEditor value={jsonText} onChange={handleJsonChange} showCopyButton={false} className="h-48" />
           <FieldError>{errorMessage}</FieldError>
         </Field>
       )}

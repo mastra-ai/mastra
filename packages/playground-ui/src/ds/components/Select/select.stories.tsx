@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from './select';
 
 const meta: Meta<typeof Select> = {
-  title: 'Elements/Select',
+  title: 'Design System/Elements/Select',
   component: Select,
   parameters: {
     layout: 'centered',

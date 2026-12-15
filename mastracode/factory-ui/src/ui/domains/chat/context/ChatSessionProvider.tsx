@@ -8,6 +8,8 @@ import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/th
 import { useApiConfig } from '../../../../api/config';
 import { SkeletonRows } from '../../../ui/SkeletonRows';
 import { useAgentControllerThreadMessages } from '../../../../hooks/useAgentControllerThreadMessages';
+import { useFactoryQuery } from '../../../../hooks/useFactories';
+import { useUserSessionQuery } from '../../../../hooks/useWorkspaces';
 import {
   sessionUnavailableError,
   isSessionNotFound,
@@ -30,7 +32,10 @@ import { ChatTranscriptProvider } from './ChatTranscriptProvider';
 import { useChatMessagePreparation } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatMessagePreparation';
 import { TranscriptLoading } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/TranscriptLoading';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
-import { TranscriptContinuationContext, useTranscriptKey } from './transcriptKey';
+import {
+  TranscriptContinuationContext,
+  useTranscriptKey,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/transcriptKey';
 
 function modelLockedReason(session: FactoryUserSession | undefined): string | undefined {
   if (session?.capabilities?.switchModel !== false) return undefined;
@@ -52,11 +57,11 @@ export function ChatSessionConfigProvider({
   userScoped?: boolean;
   draftSessionId?: string;
 }) {
-  const { factoryProjectId: factoryId, sessionId, location, data } = useSessionHost();
+  const { factoryProjectId: factoryId, sessionId, location } = useSessionHost();
   const { baseUrl } = useApiConfig();
-  const factoryQuery = data.useProject(factoryId);
+  const factoryQuery = useFactoryQuery(factoryId);
   const isDraft = Boolean(draftSessionId);
-  const sessionQuery = data.useUserSession(userScoped ? threadId : sessionId);
+  const sessionQuery = useUserSessionQuery(userScoped ? threadId : sessionId);
   const factory = factoryQuery.data;
   const storedSession = sessionQuery.data;
   const owner = useMemo(

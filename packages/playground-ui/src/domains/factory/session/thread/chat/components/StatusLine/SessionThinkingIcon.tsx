@@ -17,7 +17,7 @@ export function SessionThinkingIcon({ modelId, switchingModel }: SessionThinking
     <ThinkingLevelIcon
       options={options}
       value={ready ? state.effective.level : undefined}
-      loading={!ready && state.loading}
+      loading={!ready && state.waiting}
     />
   );
 }

@@ -23,18 +23,18 @@ import { typeSafeAi } from '@ai-sdk/typesafe-ai'
 export const agent = new Agent({
   name: 'support-agent',
   instructions: 'Answer the user concisely.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   inputProcessors: [
     new ModelSelectionProcessor({
       model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
       choices: [
         {
-          model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+          model: '__ROUTER_OPENAI_MODEL_LUNA__',
           criteria:
             'Answerable in one or two sentences from general knowledge, with no reasoning steps',
         },
         {
-          model: '__GATEWAY_OPENAI_MODEL__',
+          model: '__ROUTER_OPENAI_MODEL__',
           criteria:
             'Requires multi-step reasoning, planning, weighing trade-offs, or careful judgment',
         },
@@ -162,8 +162,8 @@ const logger = new PinoLogger({ name: 'model-selection' })
 new ModelSelectionProcessor({
   model: typeSafeAi.decisionModel('__AI_SDK_TYPESAFE_DECISION_MODEL__'),
   choices: [
-    { model: '__GATEWAY_OPENAI_MODEL_LUNA__', criteria: 'Simple lookups' },
-    { model: '__GATEWAY_OPENAI_MODEL__', criteria: 'Multi-step reasoning' },
+    { model: '__ROUTER_OPENAI_MODEL_LUNA__', criteria: 'Simple lookups' },
+    { model: '__ROUTER_OPENAI_MODEL__', criteria: 'Multi-step reasoning' },
   ],
   onDecision: decision => {
     logger.info('model routing', decision)
@@ -228,7 +228,7 @@ const triage = new Classifier({
 new ModelSelectionProcessor({
   classifier: triage,
   select: ({ complexity }) =>
-    complexity.choice === 'trivial' ? '__GATEWAY_OPENAI_MODEL_LUNA__' : undefined,
+    complexity.choice === 'trivial' ? '__ROUTER_OPENAI_MODEL_LUNA__' : undefined,
 })
 ```
 
@@ -279,7 +279,7 @@ new ModelSelectionProcessor({
   select: ({ complexity, sensitive }) => {
     // Never downgrade a sensitive request, however simple it looks.
     if (sensitive.probability >= 0.3) return undefined
-    return complexity.choice === 'trivial' ? '__GATEWAY_OPENAI_MODEL_LUNA__' : undefined
+    return complexity.choice === 'trivial' ? '__ROUTER_OPENAI_MODEL_LUNA__' : undefined
   },
 })
 ```

@@ -11,8 +11,8 @@ import { normalizeSuccess, writeJson } from './output.js';
 import { normalizeResponse } from './response-normalizer.js';
 import { API_ROUTE_METADATA } from './route-metadata.generated.js';
 import { buildCommandExamples, getCommandSchema } from './schema.js';
-import { resolveTarget } from './target.js';
-import type { ApiGlobalOptions } from './target.js';
+import { hostedObservabilityAuthHint, resolveTarget } from './target.js';
+import type { ApiGlobalOptions, ResolvedTarget } from './target.js';
 import type { ApiCommandActionOptions, ApiCommandDescriptor, HttpMethod } from './types.js';
 
 const API_ANALYTICS_SHUTDOWN_TIMEOUT_MS = 1000;
@@ -44,7 +44,16 @@ export function registerApiCommand(program: CommanderCommand): void {
     )
     .option('--header <header>', 'custom HTTP header (repeatable)', collect, [])
     .option('--timeout <ms>', 'client-side request timeout')
-    .option('--pretty', 'pretty-print JSON output', false);
+    .option('--pretty', 'pretty-print JSON output', false)
+    .addHelpText(
+      'after',
+      `
+Target:
+  Without --url, runtime commands use a local mastra dev server at http://localhost:4111 when it is reachable.
+  Observability commands (trace, span, log, score, metric, feedback) also use it, unless hosted configuration
+  is present: a linked project (.mastra-project.json), MASTRA_PROJECT_ID, MASTRA_PLATFORM_ACCESS_TOKEN or
+  MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT in the environment or .env, or an X-Mastra-Project-Id header.`,
+    );
 
   const agent = api.command('agent').description('List, inspect, and run agents');
   addAction(agent, 'list', 'GET /agents', { description: 'List available agents', list: true });
@@ -271,6 +280,11 @@ export function registerApiCommand(program: CommanderCommand): void {
         description: 'Query traces containing failed tool calls',
         command: `mastra api trace query '{"timeRange":{"from":"2026-08-01T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"spans":{"some":{"op":"and","args":[{"op":"eq","left":{"path":"spanType"},"right":{"literal":"tool_call"}},{"op":"exists","path":"error"}]}}}}'`,
       },
+      {
+        description: 'Find traces with a span whose content contains every word (Mastra Platform only)',
+        note: 'Word search (hasAllTokens) works only on Mastra Platform; self-hosted servers reject it.',
+        command: `mastra api trace query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"spans":{"some":{"op":"hasAllTokens","left":{"path":"all"},"right":{"literal":"refund order"}}}}}'`,
+      },
     ],
   });
   addAction(trace, 'aggregate', 'POST /observability/traces/aggregate', {
@@ -308,6 +322,11 @@ export function registerApiCommand(program: CommanderCommand): void {
       {
         description: 'Fetch the next page by passing data.page.next as page.after',
         command: `mastra api span query '{"timeRange":{"from":"2026-08-01T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"op":"and","args":[{"op":"eq","left":{"path":"spanType"},"right":{"literal":"agent_run"}},{"op":"eq","left":{"path":"entityName"},"right":{"literal":"weather-agent"}}]},"page":{"limit":50,"after":"NEXT_CURSOR"}}'`,
+      },
+      {
+        description: 'Find spans whose error contains every word (Mastra Platform only)',
+        note: 'Word search (hasAllTokens) works only on Mastra Platform; self-hosted servers reject it.',
+        command: `mastra api span query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"op":"hasAllTokens","left":{"path":"error"},"right":{"literal":"connection refused"}}}'`,
       },
     ],
   });
@@ -954,22 +973,17 @@ export function registerApiCommand(program: CommanderCommand): void {
     .command('intake-order')
     .description("Read or set the order in which a Factory project's boards are asked to take a new item");
   addAction(factoryIntakeOrder, 'get', FACTORY_API_ROUTE_CATALOG.intakeOrderGet, {
-    description:
-      'Get the intake order, the evaluator in use and where it came from, and how the old and new evaluators compare',
+    description: 'Get the intake order, and whether it was saved or worked out from the order of the rules',
     routePlacement: 'origin',
   });
   addAction(factoryIntakeOrder, 'set', FACTORY_API_ROUTE_CATALOG.intakeOrderUpdate, {
-    description: "Set the intake order, naming every board once, or switch the project's evaluator",
+    description: 'Set the intake order, naming every board once',
     input: 'required',
     routePlacement: 'origin',
     examples: [
       {
         description: 'Ask the docs board before Work',
         command: `mastra api factory intake-order set <project-id> '{"boardKeys":["docs","work"]}'`,
-      },
-      {
-        description: 'Switch an older project to intake order',
-        command: `mastra api factory intake-order set <project-id> '{"evaluator":"intake-order"}'`,
       },
     ],
   });
@@ -1226,7 +1240,12 @@ function addAction(
   const examples = buildCommandExamples(descriptor);
 
   if (examples.length > 0) {
-    command.addHelpText('after', `\nExamples:\n${examples.map(example => `  ${example.command}`).join('\n')}`);
+    command.addHelpText(
+      'after',
+      `\nExamples:\n${examples
+        .map(example => (example.note ? `  # ${example.note}\n  ${example.command}` : `  ${example.command}`))
+        .join('\n')}`,
+    );
   }
 
   if (descriptor.acceptsInput) {
@@ -1419,10 +1438,11 @@ export async function executeDescriptor(
   inputText: string | undefined,
   options: ApiGlobalOptions & { verbose?: boolean },
 ): Promise<void> {
+  let target: ResolvedTarget | undefined;
   try {
     const requestDescriptor =
       options.verbose && descriptor.verbose ? { ...descriptor, ...descriptor.verbose } : descriptor;
-    const target = await resolveTarget(options, fetch, requestDescriptor.path);
+    target = await resolveTarget(options, fetch, requestDescriptor.path);
 
     if (options.schema) {
       // Schema output is a discovery path, so it intentionally skips required argument validation.
@@ -1499,6 +1519,13 @@ export async function executeDescriptor(
       (apiError.details.status === 405 || apiError.details.status === 501)
     ) {
       apiError.message = `Target server does not support ${descriptor.name}; check its version and enabled endpoints`;
+    }
+    const hint =
+      target && apiError.code === 'HTTP_ERROR'
+        ? hostedObservabilityAuthHint(target.baseUrl, apiError.details.status)
+        : undefined;
+    if (hint) {
+      apiError.details.hint = hint;
     }
     writeJson(errorEnvelope(apiError), options.pretty, process.stderr);
     process.exitCode = 1;

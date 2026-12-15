@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render as renderUI, screen, waitFor } from '@testin
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { TraceInFlight } from './compositions/fixture-trace';
 import { FullTracePanel } from './compositions/full-trace-panel';
 import type { FullTracePanelProps } from './compositions/full-trace-panel';
 import { rootSpanFixture } from './fixtures/trace-spans';
@@ -34,13 +35,14 @@ const props = (entityType: string): FullTracePanelProps => ({
   spans: withEntityType(entityType),
   onClose: vi.fn(),
   placement: 'traces-list',
-  messagesPanelSlot: <div>messages</div>,
+  initialSpanId: 'root',
+  spanPanelSlot: <div>span details</div>,
 });
 
 const storageKey = (entityType: string) => `mastra:trace-panel-widths:${entityType}`;
 
-const sidePanelFlexGrow = () =>
-  (document.body.querySelector('[data-panel][id="trace-side"]') as HTMLElement | null)?.style.flexGrow;
+const spanPanelFlexGrow = () =>
+  document.body.querySelector<HTMLElement>('[data-panel][id="trace-span"]')?.style.flexGrow;
 
 // jsdom lays nothing out: give the panel group a real width, split across its panels, and report it
 // through ResizeObserver — pixel default sizes only resolve once the group has been measured.
@@ -85,39 +87,33 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const sideWidthPercent = (px: number) => (px / GROUP_WIDTH) * 100;
-const expectSideWidth = (px: number) =>
-  waitFor(() => expect(Number(sidePanelFlexGrow())).toBeCloseTo(sideWidthPercent(px)));
+const widthPercent = (px: number) => (px / GROUP_WIDTH) * 100;
+const expectSpanWidth = (px: number) =>
+  waitFor(() => expect(Number(spanPanelFlexGrow())).toBeCloseTo(widthPercent(px)));
 
-describe('TracePanel, fully composed — default side column width', () => {
-  it('starts the side column at 480px for agent traces', async () => {
+describe('TracePanel, fully composed — default span column width', () => {
+  it('opens the span column at 480px', async () => {
     render(<FullTracePanel {...props('agent')} />);
 
-    await expectSideWidth(480);
-  });
-
-  it('starts the side column at 320px for non-agent traces', async () => {
-    render(<FullTracePanel {...props('workflow_run')} />);
-
-    await expectSideWidth(320);
+    await expectSpanWidth(480);
   });
 });
 
 describe('TracePanel, fully composed — persisted widths', () => {
-  it('restores the side column width, in pixels, stored for the trace entity type', async () => {
-    localStorage.setItem(storageKey('agent'), JSON.stringify({ side: 700 }));
+  it('restores the span column width, in pixels, stored for the trace entity type', async () => {
+    localStorage.setItem(storageKey('agent'), JSON.stringify({ span: 560 }));
 
     render(<FullTracePanel {...props('agent')} />);
 
-    await expectSideWidth(700);
+    await expectSpanWidth(560);
   });
 
   it('does not apply a width stored for another entity type', async () => {
-    localStorage.setItem(storageKey('agent'), JSON.stringify({ side: 700 }));
+    localStorage.setItem(storageKey('agent'), JSON.stringify({ span: 560 }));
 
     render(<FullTracePanel {...props('scorer')} />);
 
-    await expectSideWidth(320);
+    await expectSpanWidth(480);
   });
 
   it('falls back to the default width when the stored value is corrupted', async () => {
@@ -125,7 +121,7 @@ describe('TracePanel, fully composed — persisted widths', () => {
 
     render(<FullTracePanel {...props('agent')} />);
 
-    await expectSideWidth(480);
+    await expectSpanWidth(480);
   });
 
   it('falls back to the default width when storage is unavailable', async () => {
@@ -135,36 +131,42 @@ describe('TracePanel, fully composed — persisted widths', () => {
 
     render(<FullTracePanel {...props('agent')} />);
 
-    await expectSideWidth(480);
+    await expectSpanWidth(480);
     getItem.mockRestore();
   });
 
   it('lays the columns out at their stored widths while the trace is still loading', async () => {
-    localStorage.setItem(storageKey('agent'), JSON.stringify({ side: 700 }));
-    const loading = { ...props('agent'), spans: undefined, isLoading: true, entityType: 'agent' };
+    localStorage.setItem(storageKey('agent'), JSON.stringify({ span: 560 }));
+    const { rerender } = render(
+      <TraceInFlight inFlight>
+        <FullTracePanel {...props('agent')} entityType="agent" />
+      </TraceInFlight>,
+    );
+    await expectSpanWidth(560);
+    const spanPanel = document.body.querySelector('[data-panel][id="trace-span"]');
 
-    const { rerender } = render(<FullTracePanel {...loading} />);
-    await expectSideWidth(700);
-    const sidePanel = document.body.querySelector('[data-panel][id="trace-side"]');
-
-    rerender(<FullTracePanel {...props('agent')} />);
+    rerender(
+      <TraceInFlight inFlight={false}>
+        <FullTracePanel {...props('agent')} entityType="agent" />
+      </TraceInFlight>,
+    );
 
     // Same columns once the spans land: no remount, so nothing shifts.
-    await expectSideWidth(700);
-    expect(document.body.querySelector('[data-panel][id="trace-side"]')).toBe(sidePanel);
+    await expectSpanWidth(560);
+    expect(document.body.querySelector('[data-panel][id="trace-span"]')).toBe(spanPanel);
   });
 
-  it('stores the side column width in pixels once it is resized', async () => {
+  it('stores the span column width in pixels once it is resized', async () => {
     render(<FullTracePanel {...props('agent')} />);
-    await expectSideWidth(480);
+    await expectSpanWidth(480);
     // Laying the columns out is not a resize: nothing is remembered until the user moves a separator.
     expect(localStorage.getItem(storageKey('agent'))).toBeNull();
 
-    fireEvent.keyDown(screen.getAllByRole('separator')[0], { key: 'ArrowRight' });
+    fireEvent.keyDown(screen.getAllByRole('separator')[0], { key: 'ArrowLeft' });
 
     await waitFor(() => {
       const stored = JSON.parse(localStorage.getItem(storageKey('agent')) ?? '{}');
-      expect(stored.side).toBeGreaterThan(480);
+      expect(stored.span).toBeGreaterThan(480);
     });
   });
 });
@@ -234,11 +236,11 @@ describe('TracePanel, fully composed — opening a span while the drawer widens'
   afterEach(() => clearInterval(resetChain));
 
   const openSpan = async () => {
-    const workflowTrace = props('workflow_run');
+    const workflowTrace = { ...props('workflow_run'), initialSpanId: undefined };
     const { rerender } = render(<FullTracePanel {...workflowTrace} />);
-    await waitFor(() => expect(sidePanelFlexGrow()).toBeTruthy());
+    await screen.findByRole('tab', { name: /Timeline/ });
 
-    rerender(<FullTracePanel {...workflowTrace} initialSpanId="root" spanPanelSlot={<div>span details</div>} />);
+    rerender(<FullTracePanel {...workflowTrace} initialSpanId="root" />);
     await screen.findByText('span details');
     await new Promise(resolve => setTimeout(resolve, 50));
   };
@@ -249,7 +251,7 @@ describe('TracePanel, fully composed — opening a span while the drawer widens'
     expect(starved, 'selecting the span froze the tab').toBe(false);
   });
 
-  it('brings the side and span columns back to their pixel widths once the drawer has widened', async () => {
+  it('brings the span column back to its pixel width once the drawer has widened', async () => {
     await openSpan();
 
     resizeDrawer(1200);
@@ -257,7 +259,6 @@ describe('TracePanel, fully composed — opening a span while the drawer widens'
     const flexGrow = (id: string) =>
       Number((document.body.querySelector(`[data-panel][id="${id}"]`) as HTMLElement | null)?.style.flexGrow);
     await waitFor(() => {
-      expect(flexGrow('trace-side')).toBeCloseTo((320 / 1200) * 100);
       expect(flexGrow('trace-span')).toBeCloseTo((480 / 1200) * 100);
     });
     expect(starved).toBe(false);

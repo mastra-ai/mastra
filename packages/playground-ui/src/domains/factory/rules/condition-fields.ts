@@ -112,9 +112,26 @@ export function intakeRouteFacts(on: readonly string[]): Facts {
     ...(on.includes('work_item.closed') ? { reason: { type: 'string', title: 'Reason' } } : {}),
     ...(on.some(type => UPDATE_EVENTS.has(type)) ? CHANGE_FACTS : {}),
   };
+  const pullRequestEvent = on.some(type => type.startsWith('pull_request.'));
   return {
     type: 'object',
-    properties: { ...ROUTE_FACT_PROPERTIES, event: { type: 'object', title: 'Event', properties: event } },
+    properties: {
+      ...ROUTE_FACT_PROPERTIES,
+      card: { type: 'object', title: 'Card', properties: { phase: { type: 'string', title: 'Phase' } } },
+      ...(pullRequestEvent
+        ? {
+            actor: { type: 'object', title: 'Actor', properties: { trusted: { type: 'boolean', title: 'Trusted' } } },
+            pullRequest: {
+              ...ROUTE_FACT_PROPERTIES.pullRequest,
+              properties: {
+                ...ROUTE_FACT_PROPERTIES.pullRequest.properties,
+                working: { type: 'boolean', title: 'Is the card’s' },
+              },
+            },
+          }
+        : {}),
+      event: { type: 'object', title: 'Event', properties: event },
+    },
   };
 }
 
@@ -216,6 +233,13 @@ const FIELD_SHAPES: Record<string, FieldShape> = {
   'source.repository': { label: 'Repository, team or project', strict: false },
   'pullRequest.closesIssue': { label: 'Pull request closes an issue', options: yesNo(), strict: true },
   'closedIssue.phase': { label: 'Closed issue phase' },
+  'card.phase': { label: 'Card phase' },
+  'actor.trusted': { label: 'Who acted', options: yesNo('Has write access', 'Outsider'), strict: true },
+  'pullRequest.working': {
+    label: 'Pull request the card works on',
+    options: yesNo('The card’s', 'Another'),
+    strict: true,
+  },
   'closedIssue.hasPullRequest': { label: 'Closed issue has a pull request', options: yesNo(), strict: true },
   'event.labels.added': { label: 'Label added', list: true },
   'event.labels.removed': { label: 'Label removed', list: true },
@@ -297,13 +321,20 @@ const BOOLEAN_TEXT: Record<string, readonly [yes: string, no: string]> = {
   'item.trusted': ['author is trusted', 'author is not trusted'],
   'pullRequest.trusted': ["pull request's author is trusted", "pull request's author is not trusted"],
   'pullRequest.closesIssue': ['pull request closes an issue', 'pull request closes no issue'],
+  'actor.trusted': ['someone with write access acted', 'an outsider acted'],
+  'pullRequest.working': ['pull request is the one the card works on', 'pull request is not the one the card works on'],
   'closedIssue.hasPullRequest': ['closed issue has a pull request', 'closed issue has no pull request'],
 };
 
 /** Values named after a product or a phase keep their capitals mid-sentence. */
-const PROPER_VALUES = new Set(['source.integration', 'source.provider', 'closedIssue.phase']);
+const PROPER_VALUES = new Set(['source.integration', 'source.provider', 'closedIssue.phase', 'card.phase']);
 
-const EVERY_FACT = intakeRouteFacts(['work_item.opened', 'work_item.closed', 'work_item.updated']);
+const EVERY_FACT = intakeRouteFacts([
+  'work_item.opened',
+  'work_item.closed',
+  'work_item.updated',
+  'pull_request.updated',
+]);
 const everyField = (options: Record<string, FilterBarOption[]>) =>
   new Map([...conditionFields(EVERY_FACT, options), ...legacyConditionFields(options)].map(field => [field.id, field]));
 

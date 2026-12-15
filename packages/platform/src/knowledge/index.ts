@@ -11,7 +11,7 @@ import {
   KnowledgePageHasChildrenError,
   KnowledgePageKeyConflictError,
 } from '@mastra/core/storage';
-import type { KnowledgePageStore } from '@mastra/core/storage';
+import type { KnowledgeListedPin, KnowledgePageStore } from '@mastra/core/storage';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
 import { handleImporterRun } from './importer-run';
 
@@ -61,7 +61,9 @@ export interface PlatformKnowledgeOptions extends Omit<
 
 // These are the schema-v4 page-store methods, not arbitrary object properties or storage lifecycle methods.
 // `renameScopeDeclaration` is left to the base class, which rejects it: its `check` callback can't be
-// serialized, so the hosted store couldn't validate affected scopes before re-keying them.
+// serialized, so the hosted store couldn't validate affected scopes before re-keying them. `listItemLinkWindow`
+// and `listItemLinksTo` are left to the base class too until the hosted service answers them; readers then
+// list no item links.
 const operations = [
   'materializeScope',
   'getScopesByAddress',
@@ -101,12 +103,23 @@ const operations = [
 
 // Fails to compile when a page-store method is neither forwarded nor deliberately left to the base class.
 type UnforwardedOperation = Exclude<keyof KnowledgePageStore, (typeof operations)[number]>;
-const operationsAreExhaustive: [UnforwardedOperation] extends ['renameScopeDeclaration']
-  ? ['renameScopeDeclaration'] extends [UnforwardedOperation]
+type LeftToBase = 'renameScopeDeclaration' | 'listItemLinkWindow' | 'listItemLinksTo';
+const operationsAreExhaustive: [UnforwardedOperation] extends [LeftToBase]
+  ? [LeftToBase] extends [UnforwardedOperation]
     ? true
     : never
   : never = true;
 void operationsAreExhaustive;
+
+// Optional batch reads Core uses when a store has them. A service without one answers 404 "Knowledge
+// operation not found": the client then answers that call from the single-item operations and stops
+// offering the method, so Core goes back to its own per-item reads.
+const batchOperations = ['getPagesAtPaths', 'listPinsByTier'] as const;
+type BatchOperation = (typeof batchOperations)[number];
+
+function isUnknownOperation(error: unknown): boolean {
+  return (error as { status?: unknown }).status === 404 && (error as Error).message === 'Knowledge operation not found';
+}
 
 function encode(value: unknown): string {
   return JSON.stringify(value, function (key, item: unknown) {
@@ -125,6 +138,8 @@ function decode<T>(text: string): T {
 }
 
 class RemoteKnowledgeStorage extends KnowledgeStorage {
+  readonly #unsupported = new Set<BatchOperation>();
+
   constructor(
     private readonly endpoint: string,
     private readonly token: PlatformAccessToken,
@@ -134,6 +149,11 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       get(target, key) {
         if (typeof key === 'string' && operations.includes(key as (typeof operations)[number])) {
           return (input?: unknown) => target.request(key, input);
+        }
+        if (typeof key === 'string' && batchOperations.includes(key as BatchOperation)) {
+          const operation = key as BatchOperation;
+          if (target.#unsupported.has(operation)) return undefined;
+          return (input: never) => target.#batch(operation, input);
         }
         const value: unknown = Reflect.get(target, key, target);
         return typeof value === 'function' ? value.bind(target) : value;
@@ -220,6 +240,55 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     return decode<{ result?: unknown }>(text).result;
   }
 
+  async #batch(operation: BatchOperation, input: never): Promise<unknown> {
+    try {
+      return await this.request(operation, input);
+    } catch (error) {
+      if (!isUnknownOperation(error)) throw error;
+      this.#unsupported.add(operation);
+      return operation === 'getPagesAtPaths' ? this.#pagesAtPaths(input) : this.#pinsByTier(input);
+    }
+  }
+
+  #pagesAtPaths({ lookups, read }: Parameters<NonNullable<KnowledgeStorage['getPagesAtPaths']>>[0]) {
+    return Promise.all(lookups.map(lookup => this.request('getPageByPath', { ...lookup, read })));
+  }
+
+  /** What `listPinsByTier` returns, from `listPins` tier by tier, as Core reads them without it. */
+  async #pinsByTier({
+    tiers,
+    count,
+    limit = Infinity,
+    ...filters
+  }: Parameters<NonNullable<KnowledgeStorage['listPinsByTier']>>[0]) {
+    const pins: KnowledgeListedPin[] = [];
+    const seen = new Set<string>();
+    for (const audience of tiers) {
+      let cursor: string | undefined;
+      do {
+        const page = (await this.request('listPins', {
+          ...filters,
+          audience,
+          cursor,
+          ...(Number.isFinite(limit) && { limit: limit - pins.length }),
+        })) as { pins: KnowledgeListedPin[]; nextCursor?: string };
+        for (const pin of page.pins) {
+          if (seen.has(pin.id) || pins.length >= limit) continue;
+          seen.add(pin.id);
+          pins.push(pin);
+        }
+        cursor = page.nextCursor;
+      } while (cursor && pins.length < limit);
+      if (pins.length >= limit) break;
+    }
+    if (!count) return { pins };
+    const audience = [...new Set(tiers.flat())];
+    const { total } = (await this.request('listPins', { ...filters, audience, limit: 1, count: true })) as {
+      total?: number;
+    };
+    return { pins, total };
+  }
+
   /**
    * The scope declarations the instance supplies, such as the ones its importers write to, with their
    * access rules. A service that doesn't have the operation yet answers 404 "Knowledge operation not
@@ -231,8 +300,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     try {
       result = await this.request('getScopeDeclarations');
     } catch (error) {
-      const status = (error as { status?: unknown }).status;
-      if (status === 404 && (error as Error).message === 'Knowledge operation not found') return {};
+      if (isUnknownOperation(error)) return {};
       throw error;
     }
     if (!result || typeof result !== 'object' || Array.isArray(result)) {

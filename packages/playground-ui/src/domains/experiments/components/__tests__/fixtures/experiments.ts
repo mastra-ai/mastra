@@ -25,32 +25,35 @@ const base: DatasetExperiment = {
   updatedAt: '2026-07-01T10:05:00.000Z',
 };
 
+/** `experiments[1]`: the second named experiment, an hour newer than the first. */
+export const modelBExperiment: DatasetExperiment = {
+  ...base,
+  id: 'e5f6a7b8-0000-0000-0000-000000000002',
+  name: 'entity-extraction / model-b',
+  description: 'Entity extraction evaluation using Model B',
+  createdAt: '2026-07-01T11:00:00.000Z',
+};
+
+/** `experiments[2]`: no name, labelled by its short id. */
+export const namelessExperiment: DatasetExperiment = {
+  ...base,
+  id: 'c0ffee00-0000-0000-0000-000000000003',
+  name: undefined,
+  description: undefined,
+  createdAt: '2026-07-01T12:00:00.000Z',
+};
+
+/** `experiments[3]`: a blank name, which nothing rejects server-side. */
+export const blankNamedExperiment: DatasetExperiment = {
+  ...base,
+  id: 'b1a11c00-0000-0000-0000-000000000004',
+  name: '',
+  description: undefined,
+  createdAt: '2026-07-01T13:00:00.000Z',
+};
+
 /** Two named experiments, one unnamed and one blank-named, to exercise labels and search. */
-export const experiments: DatasetExperiment[] = [
-  base,
-  {
-    ...base,
-    id: 'e5f6a7b8-0000-0000-0000-000000000002',
-    name: 'entity-extraction / model-b',
-    description: 'Entity extraction evaluation using Model B',
-    createdAt: '2026-07-01T11:00:00.000Z',
-  },
-  {
-    ...base,
-    id: 'c0ffee00-0000-0000-0000-000000000003',
-    name: undefined,
-    description: undefined,
-    createdAt: '2026-07-01T12:00:00.000Z',
-  },
-  // nothing rejects an empty name server-side
-  {
-    ...base,
-    id: 'b1a11c00-0000-0000-0000-000000000004',
-    name: '',
-    description: undefined,
-    createdAt: '2026-07-01T13:00:00.000Z',
-  },
-];
+export const experiments: DatasetExperiment[] = [base, modelBExperiment, namelessExperiment, blankNamedExperiment];
 
 /** Completed run: 10:00 → 10:05, 10 items. Same as `experiments[0]`. */
 export const completedExperiment: DatasetExperiment = base;

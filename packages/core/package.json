@@ -1,6 +1,6 @@
 {
   "name": "@mastra/core",
-  "version": "1.87.0-alpha.20",
+  "version": "1.90.0-alpha.11",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
@@ -120,6 +120,16 @@
       "require": {
         "types": "./dist/agent-builder/ee/index.d.ts",
         "default": "./dist/agent-builder/ee/index.cjs"
+      }
+    },
+    "./identity/ee": {
+      "import": {
+        "types": "./dist/identity/ee/index.d.ts",
+        "default": "./dist/identity/ee/index.js"
+      },
+      "require": {
+        "types": "./dist/identity/ee/index.d.ts",
+        "default": "./dist/identity/ee/index.cjs"
       }
     },
     "./background-tasks": {
@@ -412,6 +422,16 @@
         "default": "./dist/memory/index.cjs"
       }
     },
+    "./memory/internal": {
+      "import": {
+        "types": "./dist/memory/internal.d.ts",
+        "default": "./dist/memory/internal.js"
+      },
+      "require": {
+        "types": "./dist/memory/internal.d.ts",
+        "default": "./dist/memory/internal.cjs"
+      }
+    },
     "./observability": {
       "import": {
         "types": "./dist/observability/index.d.ts",
@@ -530,6 +550,26 @@
       "require": {
         "types": "./dist/storage/index.d.ts",
         "default": "./dist/storage/index.cjs"
+      }
+    },
+    "./storage/trace-query-text": {
+      "import": {
+        "types": "./dist/storage/trace-query-text.d.ts",
+        "default": "./dist/storage/trace-query-text.js"
+      },
+      "require": {
+        "types": "./dist/storage/trace-query-text.d.ts",
+        "default": "./dist/storage/trace-query-text.cjs"
+      }
+    },
+    "./storage/trace-aggregate-limits": {
+      "import": {
+        "types": "./dist/storage/trace-aggregate-limits.d.ts",
+        "default": "./dist/storage/trace-aggregate-limits.js"
+      },
+      "require": {
+        "types": "./dist/storage/trace-aggregate-limits.d.ts",
+        "default": "./dist/storage/trace-aggregate-limits.cjs"
       }
     },
     "./stream": {
@@ -923,17 +963,18 @@
     "@lukeed/uuid": "^2.0.1",
     "@mastra/schema-compat": "workspace:*",
     "@standard-schema/spec": "^1.1.0",
+    "@types/json-schema": "^7.0.15",
     "chat": "catalog:",
     "croner": "^10.0.1",
     "dotenv": "^17.4.2",
     "execa": "^9.6.1",
     "fastq": "^1.20.3",
     "hono": "^4.13.13",
-    "hono-openapi": "^1.5.0",
     "ignore": "^7.0.14",
     "jpeg-js": "^0.4.4",
     "json-schema": "^0.4.0",
     "lru-cache": "^11.5.3",
+    "openapi-types": "^12.1.3",
     "p-map": "^7.1.1",
     "p-retry": "^7.1.1",
     "picomatch": "^4.0.7",
@@ -995,7 +1036,6 @@
     "@openrouter/ai-sdk-provider-v5": "npm:@openrouter/ai-sdk-provider@1.5.4",
     "@openrouter/ai-sdk-provider-v6": "npm:@openrouter/ai-sdk-provider@2.10.0",
     "@sindresorhus/slugify": "^2.2.1",
-    "@types/json-schema": "^7.0.15",
     "@types/node": "22.19.15",
     "@types/picomatch": "4.0.2",
     "@types/ws": "^8.18.2",
@@ -1003,6 +1043,7 @@
     "@vitest/ui": "catalog:",
     "arktype": "^2.2.9",
     "fast-deep-equal": "^3.1.3",
+    "hono-openapi": "^1.5.0",
     "rollup": "^4.65.0",
     "tinyglobby": "^0.2.17",
     "tokenx": "^1.6.0",

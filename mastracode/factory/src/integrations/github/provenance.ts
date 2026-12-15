@@ -6,6 +6,9 @@ import type { GithubIntegration } from './integration.js';
 import { cardBelongsToRepository } from './rules.js';
 import { parseCreatedPullRequest } from './session-subscriptions.js';
 
+/** The GitHub access provenance needs: reading back the pull request a step opened. Any host's adapter can meet it. */
+export type FactoryPullRequestProvenanceGithub = Pick<GithubIntegration, 'getInstallationOctokit'>;
+
 export interface RecordFactoryPullRequestProvenanceInput {
   binding: FactoryRunBindingRecord;
   item: Card;
@@ -51,7 +54,7 @@ export async function resolveFactoryPullRequestParentWorkItemId(
 }
 
 export async function recordFactoryPullRequestProvenance(
-  github: GithubIntegration,
+  github: FactoryPullRequestProvenanceGithub,
   sourceControl: SourceControlStorageHandle,
   integrationStorage: IntegrationStorageHandle<
     Record<string, unknown>,
@@ -164,6 +167,5 @@ export async function recordFactoryPullRequestProvenance(
         parentWorkItemId: input.item.id,
       });
     }
-  } catch {
-  }
+  } catch {}
 }

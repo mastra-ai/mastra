@@ -450,12 +450,17 @@ it("names the abort's reason when a sync observation is cancelled", async () => 
     abortSignal: controller.signal,
     memory: { thread: threadId, resource: 'lease-lost-resource' },
   });
-  const consumed = result.consumeStream().catch(() => undefined);
+  const chunks: { type: string; payload?: { reason?: string } }[] = [];
+  const consumed = (async () => {
+    for await (const chunk of result.fullStream) chunks.push(chunk as (typeof chunks)[number]);
+  })().catch(() => undefined);
   try {
     await observer.started;
     controller.abort(new Error('Thread run run-1 lost its lease before publishing a terminal event'));
     await consumed;
-    expect(result.tripwire?.reason).toBe(
+    // The run ends aborted, not as a tripwire (#32324); the abort chunk carries the reason.
+    expect(result.tripwire).toBeUndefined();
+    expect(chunks.find(chunk => chunk.type === 'abort')?.payload?.reason).toBe(
       'Agent execution was aborted: Thread run run-1 lost its lease before publishing a terminal event',
     );
   } finally {
@@ -1153,6 +1158,38 @@ it.each(['sync', 'async'] as const)(
     }
   },
 );
+
+it('does not write sync reflection values when the run aborts during the thread read (#27792)', async () => {
+  const { storage, provider, engine, threadId, record } = await createReflectionFixture(
+    'sync',
+    '<observations>\n- Late reflection\n</observations>\n<extracted-values>\n{"priority":"Late priority"}\n</extracted-values>',
+  );
+  const controller = new AbortController();
+  const reflection = engine.reflector.maybeReflect({
+    record,
+    observationTokens: 1000,
+    threadId,
+    abortSignal: controller.signal,
+  });
+  try {
+    await provider.started;
+    // The next thread read is the metadata write's own, after the reflection commits.
+    storage.pause = true;
+    provider.release();
+    await storage.readStarted.promise;
+    controller.abort();
+    storage.releaseRead.resolve();
+    await reflection.catch(() => undefined);
+    const thread = await storage.getThreadById({ threadId });
+    expect(JSON.stringify(thread?.metadata ?? {})).not.toContain('Late priority');
+  } finally {
+    controller.abort();
+    storage.releaseRead.resolve();
+    provider.release();
+    await reflection.catch(() => undefined);
+    await engine.settled();
+  }
+});
 
 it('stores a background reflection and its extracted values after its run aborts mid-commit (#27792)', async () => {
   const { storage, provider, engine, threadId, resourceId, record } = await createReflectionFixture(

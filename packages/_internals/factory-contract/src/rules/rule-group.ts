@@ -23,7 +23,7 @@ export const RULE_OPERATORS = [
 export type RuleOperator = (typeof RULE_OPERATORS)[number];
 
 export const MAX_RULE_GROUP_DEPTH = 3;
-const MAX_CONDITIONS_PER_GROUP = 20;
+export const MAX_CONDITIONS_PER_GROUP = 20;
 const MAX_STRING_VALUE_LENGTH = 500;
 
 /** Facts a phase condition can test about a card (see `cardRuleFacts`). */

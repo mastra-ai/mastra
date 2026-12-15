@@ -1,0 +1,81 @@
+import { Button } from '@mastra/playground-ui/components/Button';
+import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconArrowRotateCounterClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateCounterClockwise';
+import { Power } from 'lucide-react';
+
+import type { WorkspaceUnavailableReason } from '@internal/factory-contract';
+import { useRetryWorkspaceRead } from '../../workspaces/hooks/useRetryWorkspaceRead';
+import { useStartSessionSandbox } from '../../workspaces/hooks/useStartSessionSandbox';
+
+type Action = { kind: 'start'; label: string } | { kind: 'retry' };
+
+const WAKE: Action = { kind: 'start', label: 'Wake sandbox' };
+const START_NEW: Action = { kind: 'start', label: 'Start a new sandbox' };
+const RETRY: Action = { kind: 'retry' };
+
+const UNAVAILABLE: Record<WorkspaceUnavailableReason, { message: string; action?: Action }> = {
+  // Also sent for a session that ran before but has no stored VM id, or a
+  // sandbox this server holds but hasn't started.
+  'not-started': { message: "The sandbox isn't running.", action: WAKE },
+  // Docker, local and callback sandboxes can't be read without starting them here, and may be running.
+  unsupported: { message: 'Wake the sandbox to read its files.', action: WAKE },
+  // The sandbox may be up, and each read attaches again, so reading comes before starting.
+  'attach-failed': { message: "Couldn't reach the sandbox.", action: RETRY },
+  // Starting provisions a new VM, unless the host requires reattaching: then it fails and shows why.
+  gone: { message: 'The sandbox no longer exists.', action: START_NEW },
+  // The sandbox is running and git failed, so no action here can help.
+  unreadable: { message: "Git couldn't read this workspace." },
+};
+
+/** A server that predates `reason` sent `available: false` only for a sandbox that wasn't running. */
+const NO_REASON = UNAVAILABLE['not-started'];
+
+/** Shown when a session's workspace couldn't be read: says why, and offers the action that can help. */
+export function WorkspaceUnavailable({
+  workspacePath,
+  reason,
+}: {
+  workspacePath: string;
+  reason?: WorkspaceUnavailableReason;
+}) {
+  const { message, action } = reason ? UNAVAILABLE[reason] : NO_REASON;
+  return (
+    <div className="flex flex-col items-center gap-2">
+      <Txt as="span" variant="caption" tone="muted">
+        {message}
+      </Txt>
+      {action?.kind === 'start' ? <StartSandboxButton workspacePath={workspacePath} label={action.label} /> : null}
+      {action?.kind === 'retry' ? <RetryReadButton workspacePath={workspacePath} /> : null}
+    </div>
+  );
+}
+
+function StartSandboxButton({ workspacePath, label }: { workspacePath: string; label: string }) {
+  const start = useStartSessionSandbox(workspacePath);
+  return (
+    <>
+      <Button size="sm" onClick={() => start.mutate()} icon={<Power />} loading={start.isPending}>
+        {label}
+      </Button>
+      {start.error ? (
+        <Txt as="span" variant="caption" className="text-destructive-foreground">
+          {start.error.message}
+        </Txt>
+      ) : null}
+    </>
+  );
+}
+
+function RetryReadButton({ workspacePath }: { workspacePath: string }) {
+  const retry = useRetryWorkspaceRead(workspacePath);
+  return (
+    <Button
+      size="sm"
+      onClick={() => retry.mutate()}
+      icon={<IconArrowRotateCounterClockwise />}
+      loading={retry.isPending}
+    >
+      Try again
+    </Button>
+  );
+}

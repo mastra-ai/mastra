@@ -5,10 +5,19 @@ import type { Checkpoint, CoreGraph, RestartResult } from '../../agent/durable/_
 import type { WorkflowRunState } from '../types';
 
 const anySchema = z.any();
-const stateSchema = z.object({ left: z.number().default(0), right: z.number().default(0) });
+const stateSchema = z.object({
+  left: z.number().default(0),
+  right: z.number().default(0),
+  removable: z.string().optional(),
+});
 const initialState = { left: 0, right: 0 };
 type Effect = { generation: number; step: string; input: any; state?: any };
-type Execute = (args: { inputData: any; state: any; setState: (state: any) => Promise<void> }) => any;
+type Execute = (args: {
+  inputData: any;
+  state: any;
+  setState: (state: any) => Promise<void>;
+  updateState: (changes: any) => Promise<void>;
+}) => any;
 type Build = (core: CoreGraph, generation: number, effects: Effect[]) => any;
 type Context = Record<string, any>;
 const context = (snapshot: WorkflowRunState): Context => snapshot.context as Context;
@@ -114,6 +123,52 @@ const cases: CompletedCase[] = [
         .commit();
     },
   },
+  ...(['sleep', 'sleepUntil'] as const).map(
+    (timer): CompletedCase => ({
+      name: `saved ${timer} output with storage v1 pruning`,
+      index: 1,
+      finished: ['first', 'nap'],
+      next: { step: 'after', input: { n: 2 } },
+      expected: { n: 3 },
+      build(core, generation, effects) {
+        const id = `completed-pruned-${timer}`;
+        const { step, record } = builders(core, id, generation, effects);
+        const workflow = core
+          .createEventedWorkflow({
+            id,
+            inputSchema: anySchema,
+            outputSchema: anySchema,
+            stateSchema,
+            options: {
+              storageVersion: 1,
+              pruneSnapshot: ({ snapshot }) => {
+                const nap = snapshot.context.nap;
+                if (nap?.status !== 'success') return snapshot;
+                return { ...snapshot, context: { ...snapshot.context, nap: { ...nap, output: undefined } } };
+              },
+            },
+          })
+          .then(step('first'));
+        const sleeping =
+          timer === 'sleep'
+            ? workflow.sleep(
+                ({ inputData }) => {
+                  record('nap', inputData);
+                  return 1;
+                },
+                { id: 'nap' },
+              )
+            : workflow.sleepUntil(
+                ({ inputData }) => {
+                  record('nap', inputData);
+                  return new Date(Date.now() + 1);
+                },
+                { id: 'nap' },
+              );
+        return sleeping.then(step('after')).commit();
+      },
+    }),
+  ),
   {
     name: 'terminated loop',
     input: { n: 0 },
@@ -165,6 +220,43 @@ const cases: CompletedCase[] = [
           }),
         ])
         .then(step('after', ({ inputData, state }) => ({ n: inputData.left.n + inputData.right.n, state })))
+        .commit();
+    },
+  },
+  {
+    // Issue #33047: a key a parallel branch deleted with updateState must stay deleted
+    // when restart rebuilds state from the saved branch deltas.
+    name: 'parallel branch deletion before aggregation',
+    index: 1,
+    finished: ['seed', 'remove', 'keep'],
+    next: { step: 'after', input: { remove: { n: 3 }, keep: { n: 4 } } },
+    expected: { n: 7, hasRemovable: false, state: { left: 1, right: 0 } },
+    build(core, generation, effects) {
+      const { workflow, step } = builders(core, 'completed-parallel-deletion', generation, effects);
+      return workflow()
+        .then(
+          step('seed', async ({ inputData, updateState }) => {
+            await updateState({ removable: 'remove-me' });
+            return { n: inputData.n + 1 };
+          }),
+        )
+        .parallel([
+          step('remove', async ({ inputData, updateState }) => {
+            await updateState({ removable: undefined });
+            return { n: inputData.n + 1 };
+          }),
+          step('keep', async ({ inputData, updateState }) => {
+            await updateState({ left: 1 });
+            return { n: inputData.n + 2 };
+          }),
+        ])
+        .then(
+          step('after', ({ inputData, state }) => ({
+            n: inputData.remove.n + inputData.keep.n,
+            hasRemovable: Object.hasOwn(state, 'removable'),
+            state,
+          })),
+        )
         .commit();
     },
   },

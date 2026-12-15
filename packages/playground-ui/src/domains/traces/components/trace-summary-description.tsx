@@ -13,6 +13,12 @@ import { formatCompactNumber, formatCost } from '@/lib/cost';
 import { formatDate, formatTimestampPrecise } from '@/utils/date-format';
 import { formatDuration, formatDurationPrecise } from '@/utils/duration';
 
+/**
+ * The timing, token and cost figures open their tooltips below them: they sit right under the trace
+ * panel's header, whose title and actions a tooltip above would cover.
+ */
+const STATS_TOOLTIP_SIDE = 'bottom';
+
 function formatEntityType(entityType: string): string {
   return entityType
     .split('_')
@@ -34,6 +40,8 @@ type RootSpanSummary = {
   startedAt: Date | string;
   endedAt?: Date | string | null;
   error?: unknown;
+  /** How the run ended, when its runtime recorded it. */
+  outcome?: string | null;
 };
 
 export interface TraceEntityMetaProps {
@@ -68,15 +76,15 @@ export function TraceEntityMeta({ rootSpan, onOpenEntity }: TraceEntityMetaProps
 }
 
 export interface TraceStatusMetaProps {
-  rootSpan: Pick<RootSpanSummary, 'endedAt' | 'error'>;
+  rootSpan: Pick<RootSpanSummary, 'endedAt' | 'error' | 'outcome'>;
 }
 
-/** The trace's status badge as a `DataPanel.Meta` item. */
+/** The trace's status badge as a `DataPanel.Meta` item: the run's recorded outcome, else its error-based status. */
 export function TraceStatusMeta({ rootSpan }: TraceStatusMetaProps) {
   return (
-    // `px-0`: the badge is already a pill, so it sits flush with the panel's content edge.
-    <DataPanel.Meta tooltip="Trace status" className="px-0">
-      <TraceStatusValue status={computeTraceStatus(rootSpan)} />
+    // `flush`: the badge is already a pill, so it sits flush with the panel's content edge.
+    <DataPanel.Meta tooltip="Trace status" flush>
+      <TraceStatusValue status={computeTraceStatus(rootSpan)} outcome={rootSpan.outcome} />
     </DataPanel.Meta>
   );
 }
@@ -110,24 +118,28 @@ export function TraceSummaryDescription({
       {showEntity && <TraceEntityMeta rootSpan={rootSpan} onOpenEntity={onOpenEntity} />}
       {showStatus && <TraceStatusMeta rootSpan={rootSpan} />}
       {startedAtTimestamp && exactStartedAtTimestamp && (
-        <DataPanel.Meta icon={<IconCalendarClock4 />} tooltip={`Started at ${exactStartedAtTimestamp}`}>
+        <DataPanel.Meta
+          icon={<IconCalendarClock4 />}
+          tooltip={`Started at ${exactStartedAtTimestamp}`}
+          tooltipSide={STATS_TOOLTIP_SIDE}
+        >
           {startedAtTimestamp}
         </DataPanel.Meta>
       )}
       {duration && exactDuration && (
-        <DataPanel.Meta icon={<IconStopwatch />} tooltip={`Duration ${exactDuration}`}>
+        <DataPanel.Meta icon={<IconStopwatch />} tooltip={`Duration ${exactDuration}`} tooltipSide={STATS_TOOLTIP_SIDE}>
           {duration}
         </DataPanel.Meta>
       )}
       {usage && (
         <>
-          <DataPanel.Meta icon={<IconArrowWallDown />} tooltip="Input tokens">
+          <DataPanel.Meta icon={<IconArrowWallDown />} tooltip="Input tokens" tooltipSide={STATS_TOOLTIP_SIDE}>
             {usage.inputTokens === undefined ? '—' : formatCompactNumber(usage.inputTokens)}
           </DataPanel.Meta>
-          <DataPanel.Meta icon={<IconArrowUpWall />} tooltip="Output tokens">
+          <DataPanel.Meta icon={<IconArrowUpWall />} tooltip="Output tokens" tooltipSide={STATS_TOOLTIP_SIDE}>
             {usage.outputTokens === undefined ? '—' : formatCompactNumber(usage.outputTokens)}
           </DataPanel.Meta>
-          <DataPanel.Meta icon={<IconDollar />} tooltip="Estimated cost">
+          <DataPanel.Meta icon={<IconDollar />} tooltip="Estimated cost" tooltipSide={STATS_TOOLTIP_SIDE}>
             {usage.estimatedCost === undefined ? '—' : formatCost(usage.estimatedCost, usage.costUnit)}
           </DataPanel.Meta>
         </>

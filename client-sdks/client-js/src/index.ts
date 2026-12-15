@@ -21,10 +21,12 @@ export type {
   KnowledgeChangeNotice,
   KnowledgeGraphResponse,
   KnowledgeInstanceSummary,
+  KnowledgeItemLinksResponse,
   KnowledgeLinkCountsResponse,
   KnowledgePageLinksResponse,
   KnowledgePageResponse,
   KnowledgeSearchResponse,
+  KnowledgeSequenceResponse,
   KnowledgeTreeResponse,
 } from './resources/knowledge';
 export { agentControllerMessageText, isKnownAgentControllerEvent } from './resources/agent-controller';
@@ -43,6 +45,7 @@ export type {
   AgentControllerCommandRejection,
 } from './resources/agent-controller';
 export { RequestContext } from '@mastra/core/request-context';
+export { parseClientRequestContext } from './utils';
 // ObservabilityCollector type is available for power users but most
 // users interact via `observe` on the tool execution context.
 export type { ObservabilityCollector } from './observability/types';
@@ -208,6 +211,8 @@ export type {
   IntakeTestResponse,
   IntakeRouteResponse,
   IntakeDecisionInfo,
+  FactoryFeedEvent,
+  FactoryMoveAnswer,
 } from './resources/factory';
 export { FactoryRequestError } from './resources/factory';
 export type {
@@ -232,7 +237,9 @@ export type {
   ModelCatalogTarget,
   ModelPackSet,
   ModelSelectionRequest,
+  ProviderAccountInfo,
   ProviderInfo,
+  OAuthCompleteResponse,
   OAuthPollResponse,
   OAuthStartResponse,
   PersonalModelDefaultsResponse,

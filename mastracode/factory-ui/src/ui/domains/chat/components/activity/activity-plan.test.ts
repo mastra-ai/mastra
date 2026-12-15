@@ -6,7 +6,7 @@ import type {
   SuspensionPrompt,
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
 import type { MessagePart } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/transcript-parts';
-import { drawsModelFallback } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/modelFallback';
+import { drawsRoutingSwitch } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/routingSwitch';
 import { planTurnActivity, sameEntryActivity } from './activity-plan';
 import type { EntryActivity } from './activity-plan';
 
@@ -79,7 +79,7 @@ describe('planTurnActivity', () => {
       [assistant('s1', [tool('a'), hop, tool('b')])],
       NO_SUSPENSIONS,
       false,
-      drawsModelFallback,
+      drawsRoutingSwitch,
     );
     expect(stretches(plan)).toEqual([['a'], ['b']]);
   });

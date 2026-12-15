@@ -1,12 +1,13 @@
 /*
- * One line until focus or a draft opens it. Actions keep their open-layout bottom inset whatever their size,
- * and the content sits on the box's bottom edge, so "+" and Send never move. Hidden parts keep a box so the glide can fade them.
+ * One line until the placeholder or draft no longer fits beside the actions; `data-open` marks that (see
+ * composer-engagement.ts). Focus keeps the line but shows what an idle line hides, which can leave the text no room.
+ * Actions keep their open-layout bottom inset whatever their size, and the content sits on the box's bottom edge,
+ * so "+" and Send never move. Hidden parts keep a box so the glide can fade them.
  * Actions not grouped into start/end have no place on the line, so those composers stay open.
  */
 [data-slot='composer']:not(
-  [data-engaged],
+  [data-open],
   :has(
-    [data-slot='composer-input']:not(:placeholder-shown),
     [data-slot='composer-input'][data-variant='textarea'],
     [data-slot='composer-attachments'],
     [data-slot='composer-annotations'],
@@ -68,14 +69,15 @@
     display: none;
   }
 
-  & [data-slot='composer-actions-detail'] > * {
+  /* Idle only: focus brings these back while the line still fits. */
+  &:not([data-engaged]) [data-slot='composer-actions-detail'] > * {
     position: absolute;
     visibility: hidden;
     opacity: 0;
   }
 
   @container (width < 40rem) {
-    & [data-composer-line-hidden] {
+    &:not([data-engaged]) [data-composer-line-hidden] {
       display: none;
     }
   }

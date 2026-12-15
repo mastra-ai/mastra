@@ -172,7 +172,9 @@ export const emptyImportOverlayRows = (): ImportOverlayRows => ({
 /** Store work run after the batched write, in call order, on the real transaction. */
 export type ImportDeferredWork = (storage: KnowledgeStorage, importers: KnowledgeImportersStorage) => Promise<void>;
 /** A link-index call the sink would make now: a page's body links, or the links to a page. */
-export type ImportLinkWork = { sync: KnowledgePage } | { refresh: KnowledgePage; withDescendants: boolean };
+export type ImportLinkWork =
+  | { sync: KnowledgePage }
+  | { refresh: KnowledgePage; withDescendants: boolean; formerNames?: string[] };
 
 /** The binding and targets of a deferred mark, so back-to-back marks for one binding run as one. */
 const markTargets = new WeakMap<ImportDeferredWork, { bindingId: string; targets: string[] }>();
@@ -419,6 +421,7 @@ export class ImportOverlay {
   #storage(now: () => Date): KnowledgeStorage {
     const rows = () => this.#state.rows;
     const impl: Partial<KnowledgeStorage> = {
+      lockStructure: async () => {},
       transaction: async <T>(fn: (tx: KnowledgeStorage) => Promise<T>): Promise<T> => {
         const saved = copyState(this.#state);
         try {
@@ -514,6 +517,7 @@ export class ImportOverlay {
           updatedBy: structuredClone(input.provenance),
           createdAt: at,
           updatedAt: at,
+          ...(input.occurredAt ? { occurredAt: new Date(input.occurredAt) } : {}),
         };
         const state = rows();
         this.#setPage(id, page);
@@ -535,6 +539,7 @@ export class ImportOverlay {
           ...(input.body !== undefined ? { body: input.body } : {}),
           position,
           depth,
+          ...(input.occurredAt ? { occurredAt: input.occurredAt } : {}),
           provenance: input.provenance,
         });
         return structuredClone(page);
@@ -556,6 +561,8 @@ export class ImportOverlay {
           else delete next.description;
         }
         if (input.body !== undefined) next.body = input.body;
+        if (input.occurredAt) next.occurredAt = new Date(input.occurredAt);
+        else if (input.occurredAt === null) delete next.occurredAt;
         this.#setPage(page.id, next);
         this.#state.writes.push({
           op: 'update',
@@ -565,6 +572,7 @@ export class ImportOverlay {
           ...(input.name !== undefined ? { name: input.name } : {}),
           ...(input.description !== undefined ? { description: input.description } : {}),
           ...(input.body !== undefined ? { body: input.body } : {}),
+          ...(input.occurredAt !== undefined ? { occurredAt: input.occurredAt } : {}),
           provenance: input.provenance,
         });
         return structuredClone(next);

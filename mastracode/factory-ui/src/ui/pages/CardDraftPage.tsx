@@ -1,23 +1,14 @@
-import { cardThreadSession } from '@internal/factory-contract';
-import { Button, buttonVariants } from '@mastra/playground-ui/components/Button';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { buttonVariants } from '@mastra/playground-ui/components/Button';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { CardDraftView, useDraftedCardView } from '@mastra/playground-ui/domains/factory/card-session';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
-import { IconTicket } from '@mastra/playground-ui/icons/central/IconTicket';
-import { useEffect, useEffectEvent } from 'react';
+import { useCardControls, useDraftCard, useWorkItemSessionRepositoryQuery } from '@mastra/react/hooks/factory';
 import { Link, useParams } from 'react-router';
-
-import { ConfigurationErrorNotice, DraftStart, draftPageClass } from '../domains/chat/components/DraftStart';
+import { ConfigurationErrorNotice, DraftStart } from '../domains/chat/components/DraftStart';
 import { EmptyThreadState } from '../domains/chat/components/EmptyThreadState';
-import { SessionView } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/SessionView';
 import { RouteThreadSync } from '../../hooks/useRouteThreadSync';
-import { useContinueIntoThread } from '../domains/chat/context/transcriptKey';
-import { useDraftModelGuards } from '../domains/chat/hooks/useDraftModelGuards';
-import { currentItemStage, CardDraftEmptyState } from '@mastra/playground-ui/domains/factory';
 import { useFactoryAuth } from '../../hooks/useFactoryAuth';
-import { useCardSessionRepository } from '../domains/factory/hooks/useCardSessionRepository';
-import { useDraftCard } from '../domains/factory/hooks/useDraftCard';
+import { useDraftModelGuards } from '../domains/chat/hooks/useDraftModelGuards';
 import { useStartCardSessionFromDraft } from '../domains/factory/hooks/useStartCardSessionFromDraft';
 import { settingsSectionPath } from '../domains/settings/settingsSections';
 import { factoryHomePath } from '../domains/workspaces/services/factoryPaths';
@@ -25,102 +16,53 @@ import { factoryHomePath } from '../domains/workspaces/services/factoryPaths';
 export function CardDraftPage({ workItemId }: { workItemId: string }) {
   const { factoryId = '', workItemId: routedWorkItemId } = useParams<{ factoryId: string; workItemId?: string }>();
   const guards = useDraftModelGuards(factoryId, 'factory');
-  const currentUserId = useFactoryAuth().data?.user?.userId;
-  const { card, item, board } = useDraftCard(factoryId, workItemId);
+  const draft = useDraftCard(factoryId, workItemId);
+  const { item, board } = draft;
   const factory = guards.activeFactory;
   const unconfigured = guards.missingModel || guards.missingCredential !== undefined;
   const drafting = Boolean(routedWorkItemId && item && factory && !unconfigured);
-  const sessionRepository = useCardSessionRepository(factoryId, drafting ? item : undefined);
+  const sessionRepository = useWorkItemSessionRepositoryQuery(factoryId, drafting ? item : undefined);
   const draftStart = useStartCardSessionFromDraft(
     factory,
     item,
     sessionRepository.error || sessionRepository.isPlaceholderData ? undefined : sessionRepository.data,
   );
-  const continueIntoThread = useContinueIntoThread();
-  const cardSession = item && cardThreadSession(item, board?.phases, currentItemStage(item, board) ?? '');
-  const openedSession =
-    routedWorkItemId && cardSession && !draftStart.ownsSession(cardSession.sessionId) ? cardSession : undefined;
-  const openedSessionId = openedSession?.sessionId;
-  const openedThreadId = openedSession?.threadId;
-  const openThread = useEffectEvent((session: { sessionId: string; threadId: string }) => continueIntoThread(session));
-  useEffect(() => {
-    if (openedSessionId && openedThreadId) openThread({ sessionId: openedSessionId, threadId: openedThreadId });
-  }, [openedSessionId, openedThreadId]);
+  const viewerId = useFactoryAuth().data?.user?.userId;
+  const controls = useCardControls(board ? factoryId : undefined, viewerId, { runQueue: true });
+  const view = useDraftedCardView(draft);
 
-  const threadOpened = !routedWorkItemId;
-  if (threadOpened)
+  if (view.kind === 'error') return <CardDraftView.Error message={view.error.message} onRetry={view.retry} />;
+  if (view.kind === 'not-found') {
     return (
-      <>
-        <RouteThreadSync />
-        <SessionView emptyState={<EmptyThreadState />} />
-      </>
-    );
-  if (card.isLoadingError) {
-    return (
-      <div className={draftPageClass}>
-        <EmptyState
-          as="h2"
-          iconSlot={<IconTicket />}
-          titleSlot="Could not load this card"
-          descriptionSlot={card.error.message}
-          actionSlot={
-            <Button variant="primary" onClick={() => void card.refetch()}>
-              Try again
-            </Button>
-          }
-        />
-      </div>
-    );
-  }
-  if (card.data === null) {
-    return (
-      <div className={draftPageClass}>
-        <EmptyState
-          as="h2"
-          iconSlot={<IconTicket />}
-          titleSlot="This card no longer exists"
-          descriptionSlot="It was removed from the board."
-          actionSlot={
-            <Link to={factoryHomePath({ id: factoryId })} className={buttonVariants({ variant: 'primary' })}>
-              Back to the board
-            </Link>
-          }
-        />
-      </div>
-    );
-  }
-  if (!item || !factory) {
-    return (
-      <div className={draftPageClass} aria-busy="true">
-        <Skeleton aria-label="Loading card" className="h-8 w-2/3" />
-        <Skeleton className="h-36 w-full rounded-xl" />
-      </div>
-    );
-  }
-  if (unconfigured && !openedSession) return <DraftStart heading={item.title} guards={guards} />;
-
-  return (
-    <>
-      <RouteThreadSync />
-      <SessionView
-        start={openedSession ? { ...draftStart, ready: false } : draftStart}
-        openingSession={Boolean(openedSession)}
-        emptyState={
-          <CardDraftEmptyState
-            item={item}
-            board={board}
-            factoryProjectId={factory.id}
-            currentUserId={currentUserId}
-            notices={
-              <>
-                {guards.configurationError && <ConfigurationErrorNotice error={guards.configurationError} />}
-                <CardRepositoryNotice factoryId={factoryId} lookup={sessionRepository} />
-              </>
-            }
-          />
+      <CardDraftView.NotFound
+        backSlot={
+          <Link to={factoryHomePath({ id: factoryId })} className={buttonVariants({ variant: 'primary' })}>
+            Back to the board
+          </Link>
         }
       />
-    </>
+    );
+  }
+  // Only the draft waits for the factory; the thread it started already has it.
+  if (view.kind === 'loading' || (routedWorkItemId && !factory)) return <CardDraftView.Skeleton />;
+
+  return (
+    <CardDraftView
+      item={view.item}
+      board={board}
+      start={draftStart}
+      controls={controls}
+      emptyThreadState={<EmptyThreadState />}
+      unconfigured={card => (unconfigured ? <DraftStart heading={card.title} guards={guards} /> : undefined)}
+      notices={
+        <>
+          {guards.configurationError && <ConfigurationErrorNotice error={guards.configurationError} />}
+          <CardRepositoryNotice factoryId={factoryId} lookup={sessionRepository} />
+        </>
+      }
+    >
+      <RouteThreadSync />
+    </CardDraftView>
   );
 }
 
@@ -129,7 +71,7 @@ function CardRepositoryNotice({
   lookup,
 }: {
   factoryId: string;
-  lookup: ReturnType<typeof useCardSessionRepository>;
+  lookup: ReturnType<typeof useWorkItemSessionRepositoryQuery>;
 }) {
   if (lookup.error) {
     return (

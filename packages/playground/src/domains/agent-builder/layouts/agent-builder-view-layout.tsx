@@ -13,7 +13,7 @@ export const AgentBuilderViewLayout = ({ topBar, chat, browserOverlay }: AgentBu
       {topBar}
 
       <div
-        className="min-h-0 w-full min-w-0 flex-1 overflow-hidden px-4 pt-10 pb-4 md:mx-auto md:max-w-[80ch] md:px-10 md:pt-4 md:pb-10"
+        className="min-h-0 w-full min-w-0 flex-1 overflow-hidden px-4 pt-8 pb-4 md:mx-auto md:max-w-[80ch] md:px-8 md:pt-4 md:pb-8"
         data-testid="agent-builder-panel-chat"
       >
         {chat}

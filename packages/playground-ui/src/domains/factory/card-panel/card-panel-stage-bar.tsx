@@ -1,53 +1,53 @@
-import { BUSY_CARD_MOVE_REFUSAL } from '@internal/factory-contract';
+import { BUSY_CARD_MOVE_REFUSAL, phaseMayStartRun } from '@internal/factory-contract';
 import type { InstalledBoardInfo, InstalledPhaseInfo, WorkItem } from '@mastra/client-js';
-import { useCardSessions } from '@mastra/react/hooks/factory';
 
 import {
   CardStageBar as SharedCardStageBar,
   boardCardState,
   canMoveTo,
   installedPhaseName,
-  phaseIconKind,
-  useItemDecisions,
-  useBoardItems,
-} from '..';
-import type { CardStagePhase, PullRequestSubscription } from '..';
+  useCardMoves,
+} from '../index';
+import type { CardStagePhase, PullRequestSubscription } from '../index';
 import { elapsedLabel } from '../session';
+import type { CardControls } from './card-controls';
 import { cardStages, enteredCurrentStageAt, stageBlockReason, stageDescription } from './card-stage-bar';
 import type { StageStep } from './card-stage-bar';
 import { toast } from '@/ds/components/Toaster';
+
+const NO_SUBSCRIPTIONS: readonly PullRequestSubscription[] = [];
 
 export function CardPanelStageBar({
   item,
   sessionItems,
   board,
-  factoryProjectId,
-  currentUserId,
+  controls: { data, actions },
   repository,
-  subscriptions,
+  subscriptions = NO_SUBSCRIPTIONS,
   openContext,
 }: {
   item: WorkItem;
   sessionItems: readonly WorkItem[];
   board: InstalledBoardInfo;
-  factoryProjectId: string;
-  currentUserId: string | undefined;
+  /** Who holds the card, and the moves the host sends: `useCardControls` from `@mastra/react`. */
+  controls: CardControls;
   /** The session's repository slug. */
-  repository: string | undefined;
-  subscriptions: readonly PullRequestSubscription[];
+  repository?: string;
+  /** The pull requests the session's thread follows. */
+  subscriptions?: readonly PullRequestSubscription[];
   openContext?: string;
 }) {
-  const { effectByItem } = useItemDecisions(factoryProjectId);
-  const { move, evaluatingStages } = useBoardItems({
-    factoryProjectId: factoryProjectId,
+  const { move } = useCardMoves({
+    boards: data.boards,
     kind: board.id,
     items: sessionItems,
-    currentUserId,
+    transition: actions.transition,
     onFailure: message => toast.error(message),
   });
-  const cardSessions = useCardSessions(factoryProjectId);
-  const sessionHolds = cardSessions.current && cardSessions.held.has(item.id);
-  const { owner } = boardCardState({ decision: effectByItem.get(item.id), sessionHolds });
+  const { owner } = boardCardState({
+    decision: data.decisions.effectByItem.get(item.id),
+    sessionHolds: data.sessionHeld.has(item.id),
+  });
   const stages = cardStages(item, board);
   const enteredAt = stages?.current.kind === 'working' ? enteredCurrentStageAt(item, stages.current.id) : undefined;
   if (!stages) return null;
@@ -56,9 +56,12 @@ export function CardPanelStageBar({
   const shared = (phase: InstalledPhaseInfo, blockedReason?: string): CardStagePhase => ({
     id: phase.id,
     name: installedPhaseName(phase),
-    kind: phaseIconKind(board.id, phase.kind),
+    kind: phase.kind,
+    icon: phase.icon,
     description: stageDescription(board, item, phase, openContext, { repository, subscriptions }),
     ...(blockedReason === undefined ? {} : { blockedReason }),
+    // The moves the server stops the card's run for: one into a phase that runs, or one that ends the card.
+    confirmMove: phaseMayStartRun(phase.kind) || phase.kind === 'terminal',
   });
   const option = (phase: InstalledPhaseInfo) => shared(phase, held(phase) ? BUSY_CARD_MOVE_REFUSAL : undefined);
   const neighbour = (step: StageStep | undefined) =>
@@ -72,7 +75,7 @@ export function CardPanelStageBar({
       previous={neighbour(stages.previous)}
       next={neighbour(stages.next)}
       enteredAt={enteredAt}
-      moving={evaluatingStages.has(item.id)}
+      moving={data.evaluatingStages.has(item.id)}
       elapsed={elapsedLabel}
       onMove={stage => move(item.id, stage)}
     />

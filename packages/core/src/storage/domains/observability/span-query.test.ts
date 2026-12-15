@@ -184,6 +184,42 @@ describe('span query contract', () => {
     );
   });
 
+  it('accepts metadata predicates only when the host opts in', () => {
+    const where = {
+      op: 'or',
+      args: [
+        { op: 'eq', left: { path: 'metadata.customer' }, right: { literal: 'acme' } },
+        { op: 'not', arg: { op: 'exists', path: 'metadata.tier' } },
+      ],
+    };
+    expect(planSpanQuery({ timeRange, where }, { allowMetadataPredicates: true }).where).toEqual({
+      type: 'boolean',
+      operator: 'or',
+      args: [
+        { type: 'comparison', field: 'metadata.customer', operator: 'eq', value: 'acme' },
+        { type: 'not', arg: { type: 'presence', field: 'metadata.tier', operator: 'exists' } },
+      ],
+    });
+    expect(() => planSpanQuery({ timeRange, where })).toThrowError(
+      expect.objectContaining({
+        issues: [
+          expect.objectContaining({ code: 'field_not_allowed', path: ['where', 'args', 0, 'left', 'path'] }),
+          expect.objectContaining({ code: 'field_not_allowed', path: ['where', 'args', 1, 'arg', 'path'] }),
+        ],
+      }),
+    );
+  });
+
+  it.each(['metadata.', 'metadata.a.b'])('rejects the invalid metadata key %s like trace queries', path => {
+    const where = { op: 'eq', left: { path }, right: { literal: 'a' } };
+    expect(() => planSpanQuery({ timeRange, where }, { allowMetadataPredicates: true })).toThrowError(
+      expect.objectContaining({ issues: [expect.objectContaining({ code: 'invalid_metadata_key' })] }),
+    );
+    expect(() => planTraceQuery({ timeRange, where })).toThrowError(
+      expect.objectContaining({ issues: [expect.objectContaining({ code: 'invalid_metadata_key' })] }),
+    );
+  });
+
   it('guards recursive grammar before parsing, including cyclic objects', () => {
     let deep: unknown = where;
     for (let i = 0; i < TRACE_QUERY_MAX_DEPTH; i++) deep = { op: 'not', arg: deep };

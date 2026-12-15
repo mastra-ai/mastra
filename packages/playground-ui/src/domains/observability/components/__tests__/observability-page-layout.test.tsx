@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { ObservabilityViewsState } from '../../hooks/use-observability-views';
 import { ObservabilityPageLayout } from '../observability-page-layout';
+import { TracesSpansSwitch, TracesSpansSwitchSkeleton } from '@/domains/traces/components/traces-spans-switch';
 import type { ObservabilityView } from '@/domains/traces/components/traces-spans-switch';
 import { recordRequests } from '@/test/record-requests';
 
@@ -11,20 +11,21 @@ import { recordRequests } from '@/test/record-requests';
  * no React Query, no router. The app says which views it offers; the header draws them and reports picks.
  */
 
-const EVERY_VIEW: ObservabilityViewsState = {
-  views: ['traces', 'spans', 'threads'],
-  isLoading: false,
-  showSwitch: true,
-};
+const EVERY_VIEW: ObservabilityView[] = ['traces', 'spans', 'threads'];
 
-const renderLayout = (views: ObservabilityViewsState, current: ObservabilityView = 'traces') => {
+/** The app: it picks the switch, or its skeleton while it is still resolving its views. */
+const renderLayout = (views: ObservabilityView[] | 'resolving', current: ObservabilityView = 'traces') => {
   const onViewChange = vi.fn<(view: ObservabilityView) => void>();
   render(
     <ObservabilityPageLayout
-      current={current}
-      views={views}
-      onViewChange={onViewChange}
-      breadcrumbs={state => <nav aria-label="Breadcrumb">{state.current}</nav>}
+      breadcrumbs={<nav aria-label="Breadcrumb">{current}</nav>}
+      viewSwitch={
+        views === 'resolving' ? (
+          <TracesSpansSwitchSkeleton />
+        ) : (
+          <TracesSpansSwitch current={current} views={views} onViewChange={onViewChange} />
+        )
+      }
     >
       <p>Page body</p>
     </ObservabilityPageLayout>,
@@ -59,7 +60,7 @@ describe('ObservabilityPageLayout in an app other than Studio', () => {
 
   describe('while the app is still resolving its views', () => {
     it('holds the switch place with a loading placeholder', () => {
-      renderLayout({ views: ['traces'], isLoading: true, showSwitch: false });
+      renderLayout('resolving');
 
       expect(screen.getByRole('status', { name: 'Loading views' })).toBeTruthy();
       expect(screen.getByText('Page body')).toBeTruthy();

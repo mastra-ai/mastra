@@ -7,7 +7,7 @@ import { forwardRef, useMemo } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
 import { ApiConfigProvider, createApiConfig } from '../../src/api/config';
-import { useFactorySessionData } from '../../src/ui/domains/chat/context/RouterSessionHost';
+import { FACTORY_SESSION_SLOTS, useFactorySessionData } from '../../src/ui/domains/chat/context/RouterSessionHost';
 import { SessionHostContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 import type {
   SessionHost,
@@ -57,11 +57,19 @@ const STATIC_SESSION_HOST: Omit<SessionHost, 'data'> = {
     card: workItemId => `/cards/${workItemId}`,
     workItemBoard: () => '/boards/work',
   },
+  slots: FACTORY_SESSION_SLOTS,
 };
+
+const NO_ROUTE = {
+  factoryProjectId: undefined,
+  routeKind: 'none',
+  routedSessionId: undefined,
+  threadId: undefined,
+} as const;
 
 /** A session host outside any route, reading Factory's data like the app does. */
 function StaticSessionHost({ children }: { children: ReactNode }) {
-  const data = useFactorySessionData();
+  const { data } = useFactorySessionData(NO_ROUTE);
   const host = useMemo<SessionHost>(() => ({ ...STATIC_SESSION_HOST, data }), [data]);
   return <SessionHostContext.Provider value={host}>{children}</SessionHostContext.Provider>;
 }

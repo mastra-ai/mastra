@@ -59,6 +59,7 @@ import type {
   BlobResourceContents,
   CallToolResult,
   ClientCapabilities,
+  CompleteResult,
   HandlerResultTypeMap,
   Implementation,
   InputRequiredResult,
@@ -104,6 +105,19 @@ import {
   toToolExecutionContext,
 } from './request';
 import type { ContinuationEnvelope } from './request';
+import {
+  SERVER_CARD_PATH_SUFFIX,
+  createServerCard,
+  defaultServerCardName,
+  isServerCardName,
+  isServerCardWebsiteUrl,
+  renderServerCard,
+  serverCardProtocolVersions,
+  toServerCardEndpointUrl,
+  toServerCardText,
+  validateServerCardOptions,
+} from './server-card';
+import type { MCPServerCardOptions, ServerCard } from './server-card';
 import { registerSkillHandlers, servesDirectories, skillFileContents, skillSourceFor } from './skills';
 import type { MCPServerSkills, SkillSource } from './skills';
 import { BackgroundTaskMCPTaskStore } from './tasks/background-store';
@@ -138,6 +152,7 @@ import type {
   AppResources,
   MCPAuthInfoToUserMapper,
   MCPServerCacheHints,
+  MCPServerCompletion,
   MCPServerHTTPRequestOptions,
   MCPServerPrompts,
   MCPServerRequest,
@@ -145,9 +160,35 @@ import type {
   MCPServerResources,
   MCPServerToolResultOptions,
 } from './types';
-import { matchesUriTemplate } from './uri-template';
+import { matchesUriTemplate, uriTemplateVariables } from './uri-template';
 
 const UI_EXTENSION_ID = 'io.modelcontextprotocol/ui';
+
+/** The spec caps a completion response at 100 values. */
+const MAX_COMPLETION_VALUES = 100;
+
+const EMPTY_COMPLETION: CompleteResult = { completion: { values: [], hasMore: false } };
+
+/**
+ * Bounds a callback's completion to the spec: at most 100 string values, with `hasMore` set when
+ * values were dropped or the total reports more matches than were sent.
+ */
+function completionResult(completion: MCPServerCompletion): CompleteResult {
+  const values: unknown = completion?.values;
+  if (!Array.isArray(values) || values.some(value => typeof value !== 'string')) {
+    throw new Error('Completion callback must return { values: string[] }');
+  }
+  const sent = values.slice(0, MAX_COMPLETION_VALUES);
+  const truncated = values.length > sent.length;
+  const total = completion.total ?? (truncated ? values.length : undefined);
+  return {
+    completion: {
+      values: sent,
+      ...(total !== undefined ? { total } : {}),
+      hasMore: truncated || completion.hasMore === true || (total !== undefined && total > sent.length),
+    },
+  };
+}
 
 /**
  * Prefix of the `Mcp-Session-Id` handed to a 2025-era client that declared the UI extension at
@@ -285,6 +326,14 @@ export interface MCPServerConfig extends CoreMCPServerConfig {
    * `resources/directory/read`, and each file as a `skill://` resource.
    */
   skills?: MCPServerSkills;
+  /**
+   * Serve an MCP Server Card (SEP-2127) at `GET <httpPath>/server-card` from `startHTTP`: public metadata that lets
+   * clients and registries discover the server before connecting. `true` derives every field from this server;
+   * an object overrides some of them. Off by default. `getServerCard()` builds the card either way.
+   *
+   * @experimental The Server Card extension is experimental; its shape may change.
+   */
+  serverCard?: boolean | MCPServerCardOptions;
 }
 
 /** Skill sources by `skills` config, so servers built per request from one config hash its files once. */
@@ -411,6 +460,7 @@ export class MCPServer extends MCPServerBase {
   private readonly webhooks?: WebhookDispatcher;
   private readonly legacy: 'reject' | 'stateless';
   private readonly maxRequestBodySize?: number;
+  private readonly serverCardOptions?: MCPServerCardOptions;
   private readonly toolResultOptions: MCPServerToolResultOptions;
   private readonly tasks: ResolvedTasksConfig;
   /** Where tasks are kept: `tasks.store`, or the store picked on first use. */
@@ -442,6 +492,10 @@ export class MCPServer extends MCPServerBase {
     this.eventsOptions = config.eventsOptions ?? {};
     this.legacy = config.legacy ?? 'reject';
     this.maxRequestBodySize = config.maxRequestBodySize;
+    if (config.serverCard) {
+      this.serverCardOptions = config.serverCard === true ? {} : config.serverCard;
+      validateServerCardOptions(this.serverCardOptions);
+    }
     this.toolResultOptions = config.toolResult ?? {};
     this.tasks = resolveTasksConfig(config.tasks, {
       tools: Object.keys(config.tools ?? {}),
@@ -835,6 +889,7 @@ export class MCPServer extends MCPServerBase {
       };
     }
     if (this.promptOptions) capabilities.prompts = { listChanged: true };
+    if (this.promptOptions?.complete || this.resourceOptions?.complete) capabilities.completions = {};
     if (this.appResourceList.length > 0 || this.hasUiMetadata()) {
       capabilities.extensions = { ...capabilities.extensions, [UI_EXTENSION_ID]: {} };
     }
@@ -902,6 +957,7 @@ export class MCPServer extends MCPServerBase {
     this.registerToolHandlers(server);
     this.registerResourceHandlers(server);
     this.registerPromptHandlers(server);
+    this.registerCompletionHandler(server);
     if (this.skillsConfig) {
       registerSkillHandlers(server, {
         config: this.skillsConfig,
@@ -1118,7 +1174,8 @@ export class MCPServer extends MCPServerBase {
             new MastraError({
               id: 'MCP_SERVER_REQUEST_FAILED',
               domain: ErrorDomain.MCP,
-              category: ErrorCategory.USER,
+              // Only the result's text is known here, not whose fault it was.
+              category: ErrorCategory.UNKNOWN,
               text: errorResult.content
                 ?.map(c => c.text)
                 .filter(Boolean)
@@ -1266,9 +1323,15 @@ export class MCPServer extends MCPServerBase {
           );
         }
         if (asTask && tool.mcp?.toolType === 'workflow') {
-          return await this.startWorkflowTask(ctx, requestContext, name, args, taskMode, {
-            currentSpan: trace.requestSpan,
-          });
+          return await this.startWorkflowTask(
+            ctx,
+            requestContext,
+            name,
+            args,
+            taskMode,
+            { currentSpan: trace.requestSpan },
+            trace.reportError,
+          );
         }
         if (asTask && taskMode.mode === 'always') {
           try {
@@ -1307,6 +1370,10 @@ export class MCPServer extends MCPServerBase {
             resumeSchema: execution.resumeSchema,
           });
         }
+        // The span says whose fault a failed validation was instead of only carrying the result text.
+        if (isValidationError(execution.output)) {
+          trace.reportError(this.validationFailure(name, tool, args, resume?.resumeData, execution.output));
+        }
         // 2025-era clients need non-object structured results wrapped as `{ result }`; the codec decides per era.
         const result = server.projectCallToolResult(
           await this.completedToolResult(name, tool, execution.output, requestContext, apps),
@@ -1325,6 +1392,41 @@ export class MCPServer extends MCPServerBase {
     });
   }
 
+  /**
+   * The error behind a tool result that failed validation. The result does not say which schema
+   * rejected it, so this checks again: the input (or, when resuming, the resume data) is the
+   * caller's fault; anything else is the tool's output failing its own schema.
+   */
+  private validationFailure(
+    name: string,
+    tool: InternalCoreTool,
+    args: unknown,
+    resumeData: unknown,
+    validation: ValidationError,
+  ): MastraError {
+    // When resuming, the builder checks the resume data instead of the input.
+    const field = resumeData != null ? 'resumeSchema' : 'inputSchema';
+    const original = this.originalTools[name];
+    const declared = original && field in original ? (original as Record<string, unknown>)[field] : undefined;
+    // Workflows and agents have no original tool: a workflow's own input schema stands in, else the converted one.
+    const workflow = field === 'inputSchema' && name.startsWith('run_') ? this.workflowFor(name.slice(4)) : undefined;
+    const own: unknown = declared ?? (field === 'inputSchema' ? (workflow?.inputSchema ?? tool.parameters) : undefined);
+    const schema = !own
+      ? undefined
+      : isStandardSchemaWithJSON(own)
+        ? own
+        : toStandardSchema(own as Parameters<typeof toStandardSchema>[0]);
+    const checked = validateToolInput(schema, resumeData != null ? resumeData : args, name);
+    if (checked.error) return invalidInputError(name, checked.error.message, schema, checked.error);
+    return new MastraError({
+      id: 'MCP_SERVER_TOOL_INVALID_OUTPUT',
+      domain: ErrorDomain.MCP,
+      category: ErrorCategory.SYSTEM,
+      text: validation.message,
+      details: { toolId: name },
+    });
+  }
+
   /** Logs a tool's failure and wraps it as the error a client receives. */
   private toolError(name: string, error: unknown): MastraError {
     this.logger.error('Tool execution failed', { tool: name, error });
@@ -1334,7 +1436,8 @@ export class MCPServer extends MCPServerBase {
           {
             id: 'TOOL_EXECUTION_FAILED',
             domain: ErrorDomain.TOOL,
-            category: ErrorCategory.USER,
+            // A tool that throws a plain error has not said whether the caller or the tool is at fault.
+            category: ErrorCategory.UNKNOWN,
             details: { toolName: name },
           },
           error,
@@ -1626,7 +1729,7 @@ export class MCPServer extends MCPServerBase {
           error: new MastraError({
             id: 'MCP_SERVER_TASK_ATTEMPT_FAILED',
             domain: ErrorDomain.MCP,
-            category: ErrorCategory.USER,
+            category: ErrorCategory.UNKNOWN,
             text: result.result.content
               .map(c => (c.type === 'text' ? c.text : ''))
               .filter(Boolean)
@@ -1732,6 +1835,7 @@ export class MCPServer extends MCPServerBase {
     args: unknown,
     taskMode: ResolvedToolTaskMode,
     tracingContext: TracingContext,
+    reportError: (error: Error) => void,
   ): Promise<CallToolResult> {
     const workflowKey = name.slice('run_'.length);
     const workflow = this.workflowFor(workflowKey);
@@ -1742,6 +1846,7 @@ export class MCPServer extends MCPServerBase {
       this.logger.warn(`Tool '${name}' rejected its input.`, {
         issuePaths: getValidationIssuePaths(input.error, workflow.inputSchema),
       });
+      reportError(invalidInputError(name, input.error.message, workflow.inputSchema, input.error));
       return errorResult(input.error.message);
     }
     // Never the task id: a task id is unguessable, a run id is visible to anyone who can list runs.
@@ -2375,6 +2480,56 @@ export class MCPServer extends MCPServerBase {
     });
   }
 
+  /**
+   * Serves `completion/complete` when `prompts.complete` or `resources.complete` is set. A ref must
+   * name a prompt or template the caller is listed, and the argument one it declares, so callbacks
+   * never see names the caller couldn't have discovered.
+   */
+  private registerCompletionHandler(server: Server): void {
+    const prompts = this.promptOptions;
+    const resources = this.resourceOptions;
+    if (!prompts?.complete && !resources?.complete) return;
+
+    this.setTracedHandler(server, 'completion/complete', async (request, ctx, trace) => {
+      const { ref, argument, context } = request.params;
+      const extra = toToolExecutionContext(ctx, this.name).extra;
+      const requestContext = trace.requestContext;
+      const completionRequest = { argument, context, extra, requestContext };
+
+      if (ref.type === 'ref/prompt') {
+        const listed = prompts ? await prompts.listPrompts({ extra, requestContext }) : [];
+        const prompt = listed.find(p => p.name === ref.name);
+        if (!prompt) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Prompt "${ref.name}" not found`);
+        if (!prompt.arguments?.some(arg => arg.name === argument.name)) {
+          throw new ProtocolError(
+            ProtocolErrorCode.InvalidParams,
+            `Prompt "${ref.name}" has no argument "${argument.name}"`,
+          );
+        }
+        if (!prompts!.complete) return EMPTY_COMPLETION;
+        return completionResult(await prompts!.complete({ name: ref.name, ...completionRequest }));
+      }
+
+      const templates = resources?.resourceTemplates
+        ? await resources.resourceTemplates({ extra, requestContext })
+        : [];
+      // The spec allows a template or a concrete URI; callbacks always receive the template.
+      const template =
+        templates.find(t => t.uriTemplate === ref.uri) ??
+        templates.find(t => matchesUriTemplate(t.uriTemplate, ref.uri));
+      if (!template)
+        throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Resource template not found: ${ref.uri}`);
+      if (!uriTemplateVariables(template.uriTemplate).includes(argument.name)) {
+        throw new ProtocolError(
+          ProtocolErrorCode.InvalidParams,
+          `Resource template ${template.uriTemplate} has no variable "${argument.name}"`,
+        );
+      }
+      if (!resources!.complete) return EMPTY_COMPLETION;
+      return completionResult(await resources!.complete({ uri: template.uriTemplate, ...completionRequest }));
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // App resources
 
@@ -2533,6 +2688,14 @@ export class MCPServer extends MCPServerBase {
    * `legacy: 'stateless'` is configured.
    */
   async startHTTP({ url, httpPath, req, res, options }: MCPServerHTTPOptions): Promise<void> {
+    if (this.serverCardOptions && url.pathname === `${httpPath}${SERVER_CARD_PATH_SUFFIX}`) {
+      try {
+        await this.writeServerCard(`${url.origin}${httpPath}`, req, res);
+      } catch (error) {
+        this.respondHTTPError(error, res);
+      }
+      return;
+    }
     if (url.pathname !== httpPath) {
       res.writeHead(404);
       res.end();
@@ -2553,23 +2716,73 @@ export class MCPServer extends MCPServerBase {
       const parsedBody = (req as http.IncomingMessage & { body?: unknown }).body;
       await this.getNodeHandler()(req, res, parsedBody);
     } catch (error) {
-      const mastraError = new MastraError(
-        {
-          id: 'MCP_SERVER_HTTP_CONNECTION_FAILED',
-          domain: ErrorDomain.MCP,
-          category: ErrorCategory.USER,
-          text: 'Failed to handle MCP request',
-        },
-        error,
-      );
-      this.logger.trackException(mastraError);
-      if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null }),
-        );
-      }
+      this.respondHTTPError(error, res);
     }
+  }
+
+  private respondHTTPError(error: unknown, res: http.ServerResponse<http.IncomingMessage>): void {
+    const mastraError = new MastraError(
+      {
+        id: 'MCP_SERVER_HTTP_CONNECTION_FAILED',
+        domain: ErrorDomain.MCP,
+        category: ErrorCategory.SYSTEM,
+        text: 'Failed to handle MCP request',
+      },
+      error,
+    );
+    this.logger.trackException(mastraError);
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null }));
+    }
+  }
+
+  /**
+   * Builds this server's MCP Server Card (SEP-2127) for its Streamable HTTP endpoint, applying the `serverCard`
+   * overrides. Use it to serve the card from your own host; `startHTTP` serves it when `serverCard` is set.
+   *
+   * @param url Public URL of the Streamable HTTP endpoint. `serverCard.url` takes precedence.
+   * @experimental The Server Card extension is experimental; its shape may change.
+   */
+  getServerCard({ url }: { url: string }): ServerCard {
+    const overrides = this.serverCardOptions ?? {};
+    const requested = overrides.url ?? url;
+    const endpoint = toServerCardEndpointUrl(requested) ?? requested;
+    const repository =
+      overrides.repository ??
+      (this.repository && { url: this.repository.url, source: this.repository.source, id: this.repository.id });
+    return createServerCard({
+      name: overrides.name ?? (isServerCardName(this.name) ? this.name : defaultServerCardName(endpoint, this.id)),
+      version: this.version,
+      description:
+        overrides.description ?? toServerCardText(this.description, `${this.name} MCP server`) ?? 'MCP server',
+      title: overrides.title ?? toServerCardText(this.title, this.name),
+      // The server's own `websiteUrl` isn't validated, so a card leaves out one the schema would reject.
+      websiteUrl:
+        overrides.websiteUrl ??
+        (this.websiteUrl && isServerCardWebsiteUrl(this.websiteUrl) ? this.websiteUrl : undefined),
+      repository,
+      icons: overrides.icons ?? this.icons,
+      remotes: [
+        { type: 'streamable-http', url: endpoint, supportedProtocolVersions: serverCardProtocolVersions(this.legacy) },
+      ],
+    });
+  }
+
+  private async writeServerCard(
+    url: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse<http.IncomingMessage>,
+  ): Promise<void> {
+    const ifNoneMatch = req.headers['if-none-match'];
+    // A card derived from the request URL may differ per Host, so shared caches revalidate it instead of reusing it.
+    const result = await renderServerCard(
+      this.getServerCard({ url }),
+      { method: req.method ?? 'GET', ifNoneMatch: Array.isArray(ifNoneMatch) ? ifNoneMatch.join(',') : ifNoneMatch },
+      { cacheControl: this.serverCardOptions?.url ? undefined : 'no-cache' },
+    );
+    res.writeHead(result.status, result.headers);
+    res.end(result.body);
   }
 
   async close(): Promise<void> {
@@ -2758,15 +2971,9 @@ export class MCPServer extends MCPServerBase {
           resumeData: executionContext.resumeData,
           suspendPayload: executionContext.suspendPayload,
         });
-        // Invalid input or resume data is the caller's error, not a completed call.
+        // A failed validation is not a completed call.
         if (execution.status === 'completed' && isValidationError(execution.output)) {
-          throw new MastraError({
-            id: 'MCP_SERVER_TOOL_INVALID_INPUT',
-            domain: ErrorDomain.MCP,
-            category: ErrorCategory.USER,
-            text: execution.output.message,
-            details: { toolId },
-          });
+          throw this.validationFailure(toolId, tool, args, executionContext.resumeData, execution.output);
         }
         this.logger.info('Tool executed successfully', { tool: toolId });
         return execution;
@@ -2776,7 +2983,7 @@ export class MCPServer extends MCPServerBase {
           {
             id: 'MCP_SERVER_TOOL_EXECUTE_FAILED',
             domain: ErrorDomain.MCP,
-            category: ErrorCategory.USER,
+            category: error instanceof MastraError ? error.category : ErrorCategory.UNKNOWN,
             details: { toolId },
           },
           error,
@@ -2905,6 +3112,22 @@ function completed(result: CallToolResult): MCPTaskAttemptOutcome {
 
 /** How often a workflow task reads its run's state while it runs elsewhere. */
 const WORKFLOW_POLL_INTERVAL_MS = 1_000;
+
+/** The caller's arguments or resume data failed the schema that checked them. */
+function invalidInputError(
+  toolId: string,
+  message: string,
+  schema: Parameters<typeof getValidationIssuePaths>[1],
+  validation: ValidationError,
+): MastraError {
+  return new MastraError({
+    id: 'MCP_SERVER_TOOL_INVALID_INPUT',
+    domain: ErrorDomain.MCP,
+    category: ErrorCategory.USER,
+    text: message,
+    details: { toolId, issuePaths: getValidationIssuePaths(validation, schema).join(', ') },
+  });
+}
 
 function formValidation(message: string, requestedSchema: unknown) {
   return specTypeSchemas.ElicitRequestFormParams['~standard'].validate({ message, requestedSchema });

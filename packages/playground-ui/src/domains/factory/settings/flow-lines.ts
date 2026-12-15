@@ -1,7 +1,7 @@
 import type { InstalledBoardInfo, IntakeRouteInfo } from '@mastra/client-js';
-import type { FlowEmphasis, FlowIncomingRule, FlowRuleLine, RuleEvent } from '..';
+import type { FlowEmphasis, FlowIncomingRule, FlowRuleLine, RuleEvent } from '../index';
 
-import { everythingOn, isOpenedLane, laneText, boardName, phaseOptions, describeConditions } from '..';
+import { everythingOn, isOpenedLane, laneText, boardName, phaseOptions, describeConditions } from '../index';
 import { ruleNotes } from './canvas-model';
 import type { RuleLine } from './canvas-model';
 import type { FilterBarOption } from '@/ds/components/FilterBar';
@@ -52,7 +52,6 @@ export function flowRuleLine(
     label: line.label,
     conditions: conditionLines(line.rule.when, everythingOn(line.event), phaseOptions(board)),
     filed: line.filed,
-    skipsOutsiders: line.skipsOutsiders,
     movesCardsOnly: line.movesCardsOnly,
     notes: ruleNotes(line),
     place: lanes.note(line),

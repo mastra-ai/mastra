@@ -5,6 +5,7 @@ export const Colors = {
   'chart-green': 'var(--chart-green)',
   'chart-cyan': 'var(--chart-cyan)',
   'chart-purple': 'var(--chart-purple)',
+  'chart-database': 'var(--chart-database)',
   'chart-orange': 'var(--chart-orange)',
   'chart-pink': 'var(--chart-pink)',
   'chart-red': 'var(--chart-red)',
@@ -205,6 +206,7 @@ export const Colors = {
   'badge-blue-indicator': 'var(--badge-blue-indicator)',
   'badge-blue-foreground': 'var(--badge-blue-foreground)',
   'badge-amber-indicator': 'var(--badge-amber-indicator)',
+  'database-indicator': 'var(--database-indicator)',
   'badge-amber-foreground': 'var(--badge-amber-foreground)',
   'brand-green': 'var(--color-brand-green)',
   'brand-green-indicator': 'var(--brand-green-indicator)',
@@ -360,5 +362,11 @@ export const BorderColors = {
   'border-hover': 'var(--border-hover)',
   'border-focus': 'var(--border-focus)',
 };
+
+/**
+ * Tailwind colors built from the `--icon-hue` an element sets, as a picked icon's color is. No root
+ * variable holds them, so they have no `var()` for an inline style: use their classes.
+ */
+export const ElementHueColors = ['icon-hue', 'icon-hue-subtle', 'icon-hue-strong'] as const;
 
 export const CHART_LABEL_COLOR = 'var(--muted-foreground)';

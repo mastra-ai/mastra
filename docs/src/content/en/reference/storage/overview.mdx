@@ -85,7 +85,7 @@ The schema definitions below cover the built-in database-backed tables documente
   {
     name: 'role',
     type: 'text',
-    description: 'Enum of `user | assistant`',
+    description: 'Enum of `user | assistant | system | signal`',
     constraints: [{ type: 'nullable', value: false }],
   },
   {

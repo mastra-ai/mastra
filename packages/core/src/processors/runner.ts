@@ -3,8 +3,15 @@ import type { StepResult } from '@internal/ai-sdk-v5';
 import type { Agent } from '../agent';
 import type { MastraDBMessage, MessageInput } from '../agent/message-list';
 import { MessageList, messagesAreEqual } from '../agent/message-list';
+import { getProcessorCall, recordDataPart } from '../agent/message-list/processor-writes';
+import type { DataPartRecord, ProcessorCallRecord } from '../agent/message-list/processor-writes';
 import type { AgentStateSignalInput } from '../agent/signals';
-import { applyStateSignal, getStateSignalsMetadata, resolveStateSignalHistory } from '../agent/state-signals';
+import {
+  applyStateSignal,
+  getStateSignalsMetadata,
+  resolveStateSignalHistory,
+  StateSignalStepBatch,
+} from '../agent/state-signals';
 import { TripWire } from '../agent/trip-wire';
 import type { TripWireOptions } from '../agent/trip-wire';
 import { isSupportedLanguageModel, supportedLanguageModelSpecifications } from '../agent/utils';
@@ -14,6 +21,7 @@ import type { IMastraLogger } from '../logger';
 import { latestProcessedModelOutput } from '../loop/shared/steps/tool-result-commit-core';
 import type { MastraMemory } from '../memory/memory';
 import { parseMemoryRequestContext } from '../memory/types';
+import type { StorageThreadType } from '../memory/types';
 import {
   EntityType,
   InternalSpans,
@@ -53,6 +61,7 @@ import type {
   ErrorProcessorOrWorkflow,
   OutputResult,
   ProcessInputStepResult,
+  ProcessLLMRequestArgs,
   Processor,
   ProcessorMessageResult,
   ProcessorStreamWriter,
@@ -79,6 +88,54 @@ async function invokeOnViolation(processor: Processor, error: TripWire): Promise
   } catch {
     // onViolation errors are silently caught
   }
+}
+
+/**
+ * The message a processor returned, plus the `data-*` parts `writer.custom()` merged into it during the call
+ * (recorded by the writer) that the returned copy does not have. A copy keeps a part's type and id but not its
+ * object identity, and an edit changes its data. So per type and id: copy parts with unchanged content account
+ * for the matching parts first, and each copy part left over beyond the unmatched parts held before the call
+ * accounts for one more written part, earliest first (a copy is a snapshot, so the writes it saw came first).
+ * Parts the message held before the call follow the processor's result, so it can still remove them.
+ */
+function withDataPartsWrittenDuringCall(
+  returned: MastraDBMessage,
+  call: ProcessorCallRecord | undefined,
+  writtenByMessage: Map<string, DataPartRecord[]> | undefined,
+): MastraDBMessage {
+  const written = writtenByMessage?.get(returned.id);
+  if (!call || !written?.length || returned.role !== 'assistant') return returned;
+  // Copy parts not yet accounted for, per key and content.
+  const unclaimed = new Map<string, string[]>();
+  for (const part of returned.content.parts) {
+    if (!part.type.startsWith('data-')) continue;
+    const { key, content } = recordDataPart(part);
+    unclaimed.set(key, [...(unclaimed.get(key) ?? []), content]);
+  }
+  const claim = ({ key, content }: DataPartRecord) => {
+    const pool = unclaimed.get(key);
+    const at = pool?.indexOf(content) ?? -1;
+    if (at === -1) return false;
+    pool!.splice(at, 1);
+    return true;
+  };
+  const beforeUnmatched = new Map<string, number>();
+  for (const part of call.before.get(returned.id) ?? []) {
+    if (!claim(part)) beforeUnmatched.set(part.key, (beforeUnmatched.get(part.key) ?? 0) + 1);
+  }
+  const unmatchedWrites = written.filter(part => !claim(part));
+  const covered = new Map<string, number>();
+  const missing = unmatchedWrites
+    .filter(({ key }) => {
+      const index = (covered.get(key) ?? 0) + 1;
+      covered.set(key, index);
+      // Edited copies of written parts: copy parts left over after the edited parts held before the call.
+      return index > (unclaimed.get(key)?.length ?? 0) - (beforeUnmatched.get(key) ?? 0);
+    })
+    .map(({ part }) => part);
+  if (!missing.length) return returned;
+  const parts = [...returned.content.parts, ...missing];
+  return { ...returned, content: { ...returned.content, parts } };
 }
 
 function getProcessableResponseMessages(messageList: MessageList): MastraDBMessage[] {
@@ -256,6 +313,16 @@ export function findOwnModelStepSpan(span: AnySpan | undefined): AnySpan | undef
 
 /** Chunk types that end the model step an output stream processor span sits under. */
 const STEP_END_CHUNK_TYPES = new Set(['step-finish', 'error', 'abort']);
+
+/**
+ * Fewest state processors in one step for the step to share one thread read and one tracking write.
+ * Unbatched, `P` state processors with `N` changed signals cost `P` reads and `N` `saveThread`
+ * calls; batched, one read plus, when `N > 0`, one `updateThreadMetadata`. On `@mastra/pg` without
+ * a run fence that is `P + N` round trips against `1 + 4` (the update is a locked transaction), so
+ * with one changed signal the batch is only as cheap from `P = 4` on. LibSQL needs `P = 3`, a fenced
+ * pg write `P = 2`; 4 is the value where no adapter pays more than today.
+ */
+const MIN_STATE_PROCESSORS_TO_BATCH = 4;
 
 function endStoredOutputStreamSpan(state: Record<string, unknown>, processorId: string, totalChunks: number): void {
   const spanKey = `__outputStreamSpan_${processorId}`;
@@ -493,6 +560,7 @@ export class ProcessorRunner {
     retryCount,
     rotateResponseMessageId,
     observabilityContext,
+    stateSignalBatch,
   }: {
     processor: Processor;
     messageList: MessageList;
@@ -509,6 +577,7 @@ export class ProcessorRunner {
     abortSignal?: AbortSignal;
     retryCount: number;
     rotateResponseMessageId?: () => string;
+    stateSignalBatch?: StateSignalStepBatch;
   }): Promise<void> {
     const computeStateSignal = processor.computeStateSignal?.bind(processor);
     if (!computeStateSignal) return;
@@ -534,11 +603,13 @@ export class ProcessorRunner {
       return;
     }
 
-    const loadedThread = (await resolvedMemory.getThreadById({ threadId: resolvedThreadId })) ?? memoryContext?.thread;
+    const loadedThread = stateSignalBatch
+      ? await stateSignalBatch.getThread()
+      : ((await resolvedMemory.getThreadById({ threadId: resolvedThreadId })) ?? memoryContext?.thread);
     if (!loadedThread) {
       throw new Error(`[Processor:${processor.id}] computeStateSignal could not load thread ${resolvedThreadId}`);
     }
-    let thread = {
+    let thread: StorageThreadType = {
       ...loadedThread,
       id: resolvedThreadId,
       resourceId: loadedThread.resourceId ?? resolvedResourceId,
@@ -581,6 +652,20 @@ export class ProcessorRunner {
       deltasSinceSnapshot,
       tracking,
       sendStateSignal: async stateSignal => {
+        // Also after the step ended: the batch then writes at once, merged after the step's own write.
+        if (stateSignalBatch) {
+          const batchResult = await stateSignalBatch.publish({
+            input: stateSignal,
+            messageList,
+            defaultId: stateId,
+            beforeAddSignal: beforeAddStateSignal,
+            writeSignal: signal => writer?.custom(signal.toDataPart()),
+          });
+          if (!batchResult) {
+            throw new Error(`[Processor:${processor.id}] computeStateSignal could not load thread ${resolvedThreadId}`);
+          }
+          return batchResult.skipped ? batchResult : batchResult.signal;
+        }
         const sendResult = await applyStateSignal({
           input: stateSignal,
           memory: resolvedMemory,
@@ -603,18 +688,28 @@ export class ProcessorRunner {
 
     if (!result) return;
 
-    await applyStateSignal({
-      input: result,
-      memory: resolvedMemory,
-      thread,
-      resourceId: resolvedResourceId,
-      threadId: resolvedThreadId,
-      memoryConfig: memoryContext?.memoryConfig,
-      messageList,
-      defaultId: stateId,
-      beforeAddSignal: beforeAddStateSignal,
-      writeSignal: signal => writer?.custom(signal.toDataPart()),
-    });
+    if (stateSignalBatch) {
+      await stateSignalBatch.publish({
+        input: result,
+        messageList,
+        defaultId: stateId,
+        beforeAddSignal: beforeAddStateSignal,
+        writeSignal: signal => writer?.custom(signal.toDataPart()),
+      });
+    } else {
+      await applyStateSignal({
+        input: result,
+        memory: resolvedMemory,
+        thread,
+        resourceId: resolvedResourceId,
+        threadId: resolvedThreadId,
+        memoryConfig: memoryContext?.memoryConfig,
+        messageList,
+        defaultId: stateId,
+        beforeAddSignal: beforeAddStateSignal,
+        writeSignal: signal => writer?.custom(signal.toDataPart()),
+      });
+    }
 
     // Record the emission as an event: a signal is a point-in-time fact about
     // what entered the model's context, and the work of computing it is already
@@ -647,6 +742,7 @@ export class ProcessorRunner {
     retryCount,
     rotateResponseMessageId,
     observabilityContext,
+    stateSignalBatch,
   }: {
     workflow: ProcessorWorkflow;
     messageList: MessageList;
@@ -661,6 +757,7 @@ export class ProcessorRunner {
     abortSignal?: AbortSignal;
     retryCount: number;
     rotateResponseMessageId?: () => string;
+    stateSignalBatch?: StateSignalStepBatch;
   }): Promise<void> {
     for (const processor of workflow.__stateSignalProcessors ?? []) {
       const abort = <TMetadata = unknown>(reason?: string, options?: TripWireOptions<TMetadata>): never => {
@@ -683,6 +780,7 @@ export class ProcessorRunner {
         abortSignal,
         retryCount,
         rotateResponseMessageId,
+        stateSignalBatch,
       });
     }
   }
@@ -947,16 +1045,21 @@ export class ProcessorRunner {
             processableMessages = getProcessableResponseMessages(processResult);
           }
         } else if (processResult) {
-          const deletedIds = idsBeforeProcessing.filter(
-            (i: string) => !processResult.some((m: MastraDBMessage) => m.id === i),
-          );
+          const returnedIds = new Set(processResult.map((m: MastraDBMessage) => m.id));
+          const deletedIds = idsBeforeProcessing.filter((i: string) => !returnedIds.has(i));
           if (deletedIds.length) {
             messageList.removeByIds(deletedIds);
           }
           processableMessages = processResult || [];
+          const call = getProcessorCall(check);
+          const written = call?.written();
           for (const message of processResult) {
             messageList.removeByIds([message.id]);
-            messageList.add(message, check.getSource(message) || 'response', { merge: false });
+            messageList.add(
+              withDataPartsWrittenDuringCall(message, call, written),
+              check.getSource(message) || 'response',
+              { merge: false },
+            );
           }
         }
 
@@ -1621,6 +1724,9 @@ export class ProcessorRunner {
 
       // Handle workflow as processor
       if (isProcessorWorkflow(processorOrWorkflow)) {
+        if (processorOrWorkflow.__processInput === false) {
+          continue;
+        }
         const currentSystemMessages = messageList.getSystemMessages();
         await this.executeWorkflowAsProcessor(
           processorOrWorkflow,
@@ -1729,7 +1835,8 @@ export class ProcessorRunner {
           // Handle regular messages
           const regularMessages = result.messages;
           if (regularMessages) {
-            const deletedIds = inputIds.filter(i => !regularMessages.some(m => m.id === i));
+            const returnedIds = new Set(regularMessages.map(m => m.id));
+            const deletedIds = inputIds.filter(i => !returnedIds.has(i));
             if (deletedIds.length) {
               messageList.removeByIds(deletedIds);
             }
@@ -1763,7 +1870,8 @@ export class ProcessorRunner {
 
           if (result) {
             // Clear and re-add since processor worked with array. clear all messages, the new result array is all messages in the list (new input but also any messages added by other processors, memory for ex)
-            const deletedIds = inputIds.filter(i => !result.some(m => m.id === i));
+            const returnedIds = new Set(result.map(m => m.id));
+            const deletedIds = inputIds.filter(i => !returnedIds.has(i));
             if (deletedIds.length) {
               messageList.removeByIds(deletedIds);
             }
@@ -1851,7 +1959,6 @@ export class ProcessorRunner {
    * @returns The processed MessageList
    */
   async runProcessInputStep(args: RunProcessInputStepArgs): Promise<RunProcessInputStepResult> {
-    const { messageList, stepNumber, steps, requestContext, writer } = args;
     const observabilityContext = resolveObservabilityContext(args);
 
     // Initialize with all provided values - processors will modify this object in order
@@ -1871,6 +1978,34 @@ export class ProcessorRunner {
       stepInput.model && needsTrailingAssistantGuard(stepInput.model, this.inputProcessors)
         ? [...this.inputProcessors, new TrailingAssistantGuard()]
         : this.inputProcessors;
+
+    const stateSignalBatch = this.createStateSignalStepBatch(args, processors);
+
+    // Signals already published need their tracking stored before the model request, on every exit.
+    try {
+      await this.runInputStepProcessors(args, processors, stepInput, observabilityContext, stateSignalBatch);
+    } catch (error) {
+      await stateSignalBatch?.flush().catch(flushError => {
+        this.logger.error('Failed to save state signal tracking after an input step processor failed', {
+          error: flushError,
+        });
+      });
+      throw error;
+    }
+    await stateSignalBatch?.flush();
+
+    return stepInput;
+  }
+
+  /** Runs the input step processors in order, applying what each returns to `stepInput`. */
+  private async runInputStepProcessors(
+    args: RunProcessInputStepArgs,
+    processors: ProcessorOrWorkflow[],
+    stepInput: RunProcessInputStepResult,
+    observabilityContext: ObservabilityContext,
+    stateSignalBatch: StateSignalStepBatch | undefined,
+  ): Promise<void> {
+    const { messageList, stepNumber, steps, requestContext, writer } = args;
 
     // Run through all input processors that have processInputStep
     for (const [index, processorOrWorkflow] of processors.entries()) {
@@ -1927,6 +2062,7 @@ export class ProcessorRunner {
                 return nextMessageId;
               }
             : undefined,
+          stateSignalBatch,
         });
         continue;
       }
@@ -2051,6 +2187,21 @@ export class ProcessorRunner {
                 `[Processor:${processor.id}] sendStateSignal requires Mastra memory with an active resourceId and threadId`,
               );
             }
+            if (stateSignalBatch) {
+              const batchResult = await stateSignalBatch.publish({
+                input: stateSignal,
+                messageList,
+                defaultId: processor.stateId ?? processor.id,
+                beforeAddSignal: rotateResponseMessageId,
+                writeSignal: signal => writer?.custom(signal.toDataPart()),
+              });
+              if (!batchResult) {
+                throw new Error(
+                  `[Processor:${processor.id}] sendStateSignal could not load thread ${resolvedThreadId}`,
+                );
+              }
+              return batchResult.skipped ? batchResult : batchResult.signal;
+            }
             const loadedThread =
               (await resolvedMemory.getThreadById({ threadId: resolvedThreadId })) ?? memoryContext?.thread;
             if (!loadedThread) {
@@ -2114,6 +2265,7 @@ export class ProcessorRunner {
           abortSignal: args.abortSignal,
           retryCount: args.retryCount ?? 0,
           rotateResponseMessageId,
+          stateSignalBatch,
         });
 
         // Stop recording and get mutations for this processor
@@ -2154,8 +2306,41 @@ export class ProcessorRunner {
         throw error;
       }
     }
+  }
 
-    return stepInput;
+  /**
+   * A batch for the step's state-signal tracking, or `undefined` to keep one read and one write per
+   * processor: too few state processors (see {@link MIN_STATE_PROCESSORS_TO_BATCH}), or no memory
+   * thread, in which case each processor keeps reporting the problem itself.
+   */
+  private createStateSignalStepBatch(
+    args: RunProcessInputStepArgs,
+    processors: ProcessorOrWorkflow[],
+  ): StateSignalStepBatch | undefined {
+    const stateProcessorCount = processors.reduce(
+      (count, processor) =>
+        count +
+        (isProcessorWorkflow(processor)
+          ? (processor.__stateSignalProcessors?.length ?? 0)
+          : processor.computeStateSignal
+            ? 1
+            : 0),
+      0,
+    );
+    if (stateProcessorCount < MIN_STATE_PROCESSORS_TO_BATCH) return undefined;
+
+    const memoryContext = parseMemoryRequestContext(args.requestContext);
+    const threadId = args.threadId ?? memoryContext?.thread?.id;
+    const resourceId = args.resourceId ?? memoryContext?.resourceId;
+    if (!args.memory || !threadId || !resourceId) return undefined;
+
+    return new StateSignalStepBatch({
+      memory: args.memory,
+      threadId,
+      resourceId,
+      memoryConfig: memoryContext?.memoryConfig,
+      fallbackThread: memoryContext?.thread,
+    });
   }
 
   /**
@@ -2184,6 +2369,9 @@ export class ProcessorRunner {
     apiProviderId?: string;
     messageList?: MessageList;
     workspace?: AnyWorkspace;
+    tools?: ProcessLLMRequestArgs['tools'];
+    activeTools?: ProcessLLMRequestArgs['activeTools'];
+    providerOptions?: ProcessLLMRequestArgs['providerOptions'];
     stepNumber: number;
     steps: Array<StepResult<any>>;
     requestContext?: RequestContext;
@@ -2241,6 +2429,9 @@ export class ProcessorRunner {
           apiProviderId: args.apiProviderId,
           messageList: args.messageList,
           workspace: args.workspace,
+          tools: args.tools,
+          activeTools: args.activeTools,
+          providerOptions: args.providerOptions,
           stepNumber: args.stepNumber,
           steps: args.steps,
           state: processorState.customState,
@@ -2586,16 +2777,18 @@ export class ProcessorRunner {
           // Processor returned the same messageList - mutations have been applied
         } else if (result) {
           // Processor returned an array - apply changes to messageList
-          const deletedIds = idsBeforeProcessing.filter(
-            (i: string) => !result.some((m: MastraDBMessage) => m.id === i),
-          );
+          const returnedIds = new Set(result.map((m: MastraDBMessage) => m.id));
+          const deletedIds = idsBeforeProcessing.filter((i: string) => !returnedIds.has(i));
           if (deletedIds.length) {
             messageList.removeByIds(deletedIds);
           }
 
           // Re-add messages with correct sources
-          for (const message of result) {
+          const call = getProcessorCall(check);
+          const written = call?.written();
+          for (let message of result) {
             messageList.removeByIds([message.id]);
+            message = withDataPartsWrittenDuringCall(message, call, written);
             if (message.role === 'system') {
               const systemText =
                 (message.content.content as string | undefined) ??
@@ -3038,15 +3231,19 @@ export class ProcessorRunner {
     check: ReturnType<MessageList['makeMessageSourceChecker']>,
     defaultSource: 'input' | 'response' = 'input',
   ) {
-    const deletedIds = idsBeforeProcessing.filter(i => !messages.some(m => m.id === i));
+    const returnedIds = new Set(messages.map(m => m.id));
+    const deletedIds = idsBeforeProcessing.filter(i => !returnedIds.has(i));
     if (deletedIds.length) {
       messageList.removeByIds(deletedIds);
     }
 
     const currentById = new Map(messageList.get.all.db().map(message => [message.id, message]));
+    const call = getProcessorCall(check);
+    const written = call?.written();
 
     // Re-add messages with correct sources
-    for (const message of messages) {
+    for (const returned of messages) {
+      const message = withDataPartsWrittenDuringCall(returned, call, written);
       if (currentById.get(message.id) === message) {
         continue;
       }

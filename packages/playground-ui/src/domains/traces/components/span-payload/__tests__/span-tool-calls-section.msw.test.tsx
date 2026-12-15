@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SpanRecord, SpanTab } from '../../../types';
-import { SpanDataPanelView } from '../../span-data-panel-view';
+import { ComposedSpanPanel } from '../../__tests__/composed-span-panel';
 import {
   noToolCallsGenerationSpan,
   TOOL_CALLS_TRACE_ID,
@@ -32,7 +32,7 @@ beforeEach(() => {
 function DataPanelOnOutput({ span }: { span: SpanRecord }) {
   const [tab, setTab] = useState<SpanTab>('output');
   return (
-    <SpanDataPanelView
+    <ComposedSpanPanel
       traceId={TOOL_CALLS_TRACE_ID}
       traceSpans={toolCallsTrace.spans}
       registeredTools={registeredTools}
@@ -65,7 +65,7 @@ describe('Tool calls in the data panel', () => {
   it('sit in the Output tab, in a section counting only the calls the chat draws', async () => {
     const { queryClient } = renderWithProviders(
       <TestLinkProvider>
-        <SpanDataPanelView
+        <ComposedSpanPanel
           traceId={TOOL_CALLS_TRACE_ID}
           traceSpans={toolCallsTrace.spans}
           registeredTools={registeredTools}

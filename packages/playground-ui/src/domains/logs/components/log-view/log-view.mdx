@@ -25,24 +25,25 @@ import {
 
 `LogView` is built from parts. Keep the ones the page needs and leave the rest out. Nothing in it fetches: the page loads the logs, keeps the filter state, and passes both in.
 
-| Part                   | What it is                                                                           | Props                                                                                                                                          |
-| ---------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LogView`              | The card. 36rem tall, so the page doesn't jump between loading, lines and empty.     | `label` names the region for screen readers (default `Logs`). `height="fill"` fills the container instead.                                     |
-| `LogView.Header`       | The row above the list. Lays out whatever you put in it and wraps on narrow screens. | `children`                                                                                                                                     |
-| `LogView.Title`        | The panel's heading.                                                                 | `children` (default `Logs`)                                                                                                                    |
-| `LogView.LevelToggles` | One toggle per level, all on by default.                                             | `levels`, `value`, `onValueChange`                                                                                                             |
-| `LogView.Filters`      | A filter bar for text search and chips built from the logs' fields.                  | `logs`, `value`, `onValueChange`, `search`, `fieldChips`                                                                                       |
-| `LogView.Actions`      | Groups the header's trailing controls at the right edge.                             | `children`                                                                                                                                     |
-| `LogView.Count`        | The number of lines, as "1,204 lines".                                               | `count`                                                                                                                                        |
-| `LogView.Copy`         | An icon button that copies every line.                                               | `content`                                                                                                                                      |
-| `LogView.Refresh`      | An icon button that spins while refreshing.                                          | `onRefresh`, `refreshing`                                                                                                                      |
-| `LogView.List`         | The lines, in a sunken frame with a Time, Level and Message header.                  | `logs`, `logIdMap`, `order`, `wrap`, `onLogClick`, `featuredLogId`, `isLoading`, `hasNextPage`, `isFetchingNextPage`, `onFetchNextPage`, `ref` |
-| `LogView.Empty`        | The empty state, in the same frame as the list.                                      | `onClearFilters`                                                                                                                               |
-| `LogView.Fill`         | The same frame with nothing in it, for your own state, such as a load error.         | `children`                                                                                                                                     |
+| Part                   | What it is                                                                           | Props                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `LogView`              | The card. 36rem tall, so the page doesn't jump between loading, lines and empty.     | `label` names the region for screen readers (default `Logs`). `height="fill"` fills the container instead.  |
+| `LogView.Header`       | The row above the list. Lays out whatever you put in it and wraps on narrow screens. | `children`                                                                                                  |
+| `LogView.Title`        | The panel's heading.                                                                 | `children` (default `Logs`)                                                                                 |
+| `LogView.LevelToggles` | One toggle per level, all on by default.                                             | `levels`, `value`, `onValueChange`                                                                          |
+| `LogView.Filters`      | A filter bar for text search and chips built from the logs' fields.                  | `logs`, `value`, `onValueChange`, `search`, `fieldChips`                                                    |
+| `LogView.Actions`      | Groups the header's trailing controls at the right edge.                             | `children`                                                                                                  |
+| `LogView.Count`        | The number of lines, as "1,204 lines".                                               | `count`                                                                                                     |
+| `LogView.Copy`         | An icon button that copies every line.                                               | `content`                                                                                                   |
+| `LogView.Refresh`      | An icon button that spins while refreshing.                                          | `onRefresh`, `refreshing`                                                                                   |
+| `LogView.List`         | The lines, in a sunken frame with a Time, Level and Message header.                  | `logs`, `logIdMap`, `order`, `wrap`, `onLogClick`, `featuredLogId`, `hasNextPage`, `onFetchNextPage`, `ref` |
+| `LogView.Skeleton`     | Skeleton lines in the same frame, while the page loads the first lines.              | None                                                                                                        |
+| `LogView.Empty`        | The empty state, in the same frame as the list.                                      | `onClearFilters`                                                                                            |
+| `LogView.Fill`         | The same frame with nothing in it, for your own state, such as a load error.         | `children`                                                                                                  |
 
 ## A full panel
 
-This is the sandbox Logs panel in Platform, trimmed. The page owns the query and the filter state. A body component picks exactly one of error, empty or list with early returns, so the panel's frame is written once.
+This is the sandbox Logs panel in Platform, trimmed. The page owns the query and the filter state. A body component picks exactly one of error, loading, empty or list with early returns, so the panel's frame is written once.
 
 ```tsx
 const LEVELS: LogLevel[] = ['debug', 'info', 'warn', 'error'];
@@ -55,7 +56,8 @@ function SandboxLogsBody({ logs, lines, logIdMap, openLogId, onLogClick, onClear
       </LogView.Fill>
     );
   }
-  if (!logs.isLoading && lines.length === 0 && !logs.hasNextPage) {
+  if (logs.isLoading) return <LogView.Skeleton />;
+  if (lines.length === 0 && !logs.hasNextPage) {
     return <LogView.Empty onClearFilters={onClearFilters} />;
   }
   return (
@@ -63,9 +65,7 @@ function SandboxLogsBody({ logs, lines, logIdMap, openLogId, onLogClick, onClear
       logs={lines}
       logIdMap={logIdMap}
       order="oldest-first"
-      isLoading={logs.isLoading}
       hasNextPage={logs.hasNextPage}
-      isFetchingNextPage={logs.isFetchingNextPage}
       onFetchNextPage={logs.fetchNextPage}
       featuredLogId={openLogId}
       onLogClick={onLogClick}
@@ -166,7 +166,9 @@ list.current?.scrollToLog(errorLineId);
 
 <Canvas of={LogViewStories.NewestFirst} />
 
-Pass `hasNextPage`, `isFetchingNextPage` and `onFetchNextPage` from your infinite query. The list calls `onFetchNextPage` when the older end comes into view, and also on its own when the lines fit without scrolling. While a page loads, a spinner shows centered at that end, and screen readers hear "Loading older logs". The row keeps its height between pages, so the lines don't shift.
+Pass `hasNextPage` and `onFetchNextPage` from your infinite query. `onFetchNextPage` returns a promise, as `fetchNextPage` does. The list calls it when the older end comes into view, and also on its own when the lines fit without scrolling. Until the promise settles, a spinner shows centered at that end, screen readers hear "Loading older logs", and the list asks for no other page. The row keeps its height between pages, so the lines don't shift.
+
+When a page fails (the promise rejects, or resolves with `isError`, as `fetchNextPage` does), that end says "Couldn't load older logs" with a Retry button. The list asks for the page again from Retry, or once that end scrolls out of view and back, never on its own.
 
 <Canvas of={LogViewStories.LoadingOlder} />
 
@@ -217,7 +219,7 @@ Put `LogView.Count`, `LogView.Copy` and `LogView.Refresh` inside `LogView.Action
 
 These states sit in the same frame as the list, at the same height, so nothing moves when data arrives.
 
-- `LogView.List` with `isLoading` shows skeleton lines.
+- `LogView.Skeleton` shows skeleton lines while the page loads the first ones.
 - `LogView.Empty` says "No logs in this period". Pass `onClearFilters` when filters hid the lines: the title changes to "No logs match these filters" and a Clear filters button appears.
 - `LogView.Fill` holds anything else, such as your app's load error with a retry.
 

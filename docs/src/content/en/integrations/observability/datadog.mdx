@@ -17,7 +17,7 @@ The Datadog exporter sends your traces to Datadog's LLM Observability product, p
 ### Installation
 
 ```bash npm2yarn
-npm install @mastra/datadog@latest
+npm install @mastra/datadog@latest @mastra/observability@latest
 ```
 
 ### Configuration
@@ -82,60 +82,19 @@ export const mastra = new Mastra({
 })
 ```
 
-### Configuration options
+### Verify the exporter
 
-#### Complete configuration
+1. Start the Mastra development server:
 
-```typescript
-new DatadogExporter({
-  // Required settings
-  mlApp: process.env.DD_LLMOBS_ML_APP!, // Groups traces under this ML app name
-  apiKey: process.env.DD_API_KEY!, // Required for agentless mode (default)
+   ```bash npm2yarn
+   npm run dev
+   ```
 
-  // Optional settings
-  site: 'datadoghq.com', // Datadog site (datadoghq.eu, us3.datadoghq.com, etc.)
-  service: 'my-service', // Service name (defaults to mlApp)
-  env: 'production', // Environment name
-  agentless: true, // true = direct HTTPS, false = local Datadog Agent
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
 
-  // Advanced settings
-  integrationsEnabled: false, // Enable dd-trace auto-instrumentation
+1. Open LLM Observability in Datadog and confirm a trace for the agent run is listed under the `mlApp` name you configured.
 
-  // Diagnostic logging
-  logLevel: 'info', // debug | info | warn | error
-})
-```
-
-#### With local Datadog agent
-
-If you have a Datadog Agent running locally, you can route traces through it instead of direct HTTPS:
-
-```typescript
-new DatadogExporter({
-  mlApp: process.env.DD_LLMOBS_ML_APP!,
-  agentless: false, // Use local Datadog Agent
-  env: 'production',
-})
-```
-
-Note: When using agent mode, the API key is read from the local agent's configuration.
-
-### Span type mapping
-
-Mastra span types are automatically mapped to Datadog LLM Observability span kinds:
-
-| Mastra SpanType | Datadog Kind |
-| - | - |
-| `AGENT_RUN` | `agent` |
-| `MODEL_GENERATION` | `workflow` |
-| `MODEL_STEP` | `llm` |
-| `TOOL_CALL` | `tool` |
-| `MCP_TOOL_CALL` | `tool` |
-| `WORKFLOW_RUN` | `workflow` |
-| Other workflow types | `task` |
-| `GENERIC` | `task` |
-
-Other/future Mastra span types will default to 'task' when mapped unless specified.
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
 ### Application performance monitoring
 
@@ -249,6 +208,64 @@ Server routes appear as APM traces and LLM calls appear as LLM Observability spa
 Import and initialize `dd-trace` before all other modules so its auto-instrumentation can patch HTTP, database, and framework libraries at load time.
 :::
 
+### Configuration options
+
+#### Complete configuration
+
+```typescript
+new DatadogExporter({
+  // Required settings
+  mlApp: process.env.DD_LLMOBS_ML_APP!, // Groups traces under this ML app name
+  apiKey: process.env.DD_API_KEY!, // Required for agentless mode (default)
+
+  // Optional settings
+  site: 'datadoghq.com', // Datadog site (datadoghq.eu, us3.datadoghq.com, etc.)
+  service: 'my-service', // Service name (defaults to mlApp)
+  env: 'production', // Environment name
+  agentless: true, // true = direct HTTPS, false = local Datadog Agent
+
+  // Advanced settings
+  integrationsEnabled: false, // Enable dd-trace auto-instrumentation
+
+  // Diagnostic logging
+  logLevel: 'info', // debug | info | warn | error
+})
+```
+
+#### With local Datadog agent
+
+If you have a Datadog Agent running locally, you can route traces through it instead of direct HTTPS:
+
+```typescript
+new DatadogExporter({
+  mlApp: process.env.DD_LLMOBS_ML_APP!,
+  agentless: false, // Use local Datadog Agent
+  env: 'production',
+})
+```
+
+Note: When using agent mode, the API key is read from the local agent's configuration.
+
+### Span type mapping
+
+Mastra span types are automatically mapped to Datadog LLM Observability span kinds:
+
+| Mastra SpanType | Datadog Kind |
+| - | - |
+| `AGENT_RUN` | `agent` |
+| `MODEL_GENERATION` | `workflow` |
+| `MODEL_STEP` | `llm` (`workflow` when `MODEL_INFERENCE` spans are emitted) |
+| `MODEL_INFERENCE` | `llm` |
+| `TOOL_CALL` | `tool` |
+| `MCP_TOOL_CALL` | `tool` |
+| `WORKFLOW_RUN` | `workflow` |
+| Other workflow types | `task` |
+| `GENERIC` | `task` |
+
+Other/future Mastra span types will default to 'task' when mapped unless specified.
+
+When your installed `@mastra/core` and `@mastra/observability` versions emit `MODEL_INFERENCE` spans, the LLM call is reported as the `MODEL_INFERENCE` span (`llm`), and `MODEL_STEP` becomes a `workflow` span that wraps it. With older versions, `MODEL_STEP` is reported as `llm`.
+
 ### Troubleshooting
 
 #### Native module ABI mismatch
@@ -338,7 +355,7 @@ The bridge fixes this by creating real `dd-trace` spans up front, so the scope i
 ### Installation
 
 ```bash npm2yarn
-npm install @mastra/datadog dd-trace
+npm install @mastra/datadog dd-trace @mastra/observability@latest
 ```
 
 The bridge requires `dd-trace` to be installed and a local Datadog Agent (or compatible OTLP receiver) to receive APM data. See the [APM prerequisites](#apm-prerequisites) for agent setup details.
@@ -491,6 +508,20 @@ If APM spans aren't connecting to Mastra spans as expected:
 - Confirm you haven't also added the `DatadogExporter` to `exporters`: using both will double-emit LLM Observability data
 
 For native-module compatibility issues with `dd-trace` and bundler externals, see the [Datadog exporter troubleshooting](#troubleshooting) section.
+
+### Verify the bridge
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open APM in Datadog and confirm the Mastra spans for the agent run are part of the same trace as your instrumented HTTP or database spans.
+
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
 ### Related
 

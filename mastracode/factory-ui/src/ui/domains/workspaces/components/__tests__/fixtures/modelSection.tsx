@@ -54,7 +54,7 @@ export function renderModelSection({ draft = {}, local = false }: { draft?: Onbo
   const onCreate = vi.fn<(draft: OnboardingDraft) => void>();
   const view = renderWithProviders(
     <ModelSectionHarness
-      initialDraft={{ repository: modelSectionRepository, ...draft }}
+      initialDraft={{ repositories: [modelSectionRepository], ...draft }}
       local={local}
       onCreate={onCreate}
     />,

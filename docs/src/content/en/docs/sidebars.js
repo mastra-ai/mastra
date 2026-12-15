@@ -79,6 +79,11 @@ const sidebars = {
               id: 'agents/code-mode',
               label: 'Code Mode',
             },
+            {
+              type: 'doc',
+              id: 'agents/code-mode-psychoscript',
+              label: 'Code Mode on psychoscript',
+            },
           ],
         },
         {
@@ -251,6 +256,11 @@ const sidebars = {
               type: 'doc',
               id: 'knowledge/pinned-context',
               label: 'Pinned context',
+            },
+            {
+              type: 'doc',
+              id: 'knowledge/sequences',
+              label: 'Sequences',
             },
             {
               type: 'doc',
@@ -545,6 +555,11 @@ const sidebars = {
           items: [
             {
               type: 'doc',
+              id: 'auth/agent-identity',
+              label: 'Agent Identity',
+            },
+            {
+              type: 'doc',
               id: 'auth/composite-auth',
               label: 'Composite Auth',
             },
@@ -790,6 +805,11 @@ const sidebars = {
               id: 'guides/build-an-eval-loop',
               label: 'Build an eval loop',
             },
+            {
+              type: 'doc',
+              id: 'guides/testing-stateful-agents',
+              label: 'Testing stateful agents',
+            },
           ],
         },
       ],
@@ -906,6 +926,7 @@ const sidebars = {
       },
       items: [
         { type: 'doc', id: 'mastra-platform/observability/trace-intelligence', label: 'Trace Intelligence' },
+        { type: 'doc', id: 'mastra-platform/observability/dashboards', label: 'Dashboards' },
         { type: 'doc', id: 'mastra-platform/observability/alerts', label: 'Alerts' },
         { type: 'doc', id: 'mastra-platform/observability/import-traces', label: 'Import traces' },
       ],

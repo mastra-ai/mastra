@@ -63,10 +63,9 @@ async function getPackageRootPath(packageName, parentPath) {
   return rootPath;
 }
 
-async function pathExists(file) {
+async function isFile(file) {
   try {
-    await stat(file);
-    return true;
+    return (await stat(file)).isFile();
   } catch {
     return false;
   }
@@ -98,13 +97,62 @@ function getModuleSpecifiers(sourceFile) {
   return moduleSpecifiers;
 }
 
-async function resolveRelativeDeclaration(moduleSpecifier, fromFile) {
-  if (!(moduleSpecifier.startsWith('./') || moduleSpecifier.startsWith('../'))) {
+export function isRelativeSpecifier(moduleSpecifier) {
+  return (
+    moduleSpecifier === '.' ||
+    moduleSpecifier === '..' ||
+    moduleSpecifier.startsWith('./') ||
+    moduleSpecifier.startsWith('../')
+  );
+}
+
+const runtimeExtensionRegex = /\.(?:[cm]?js|json)$|\.d\.[cm]?ts$/;
+
+async function resolveManifestTarget(directory, target) {
+  const file = join(directory, target);
+  let candidates;
+  if (/\.d\.[cm]?ts$/.test(file)) {
+    candidates = [file];
+  } else if (/\.(?:[cm]?js|jsx)$/.test(file)) {
+    candidates = [file.replace(/\.(?:(m|c)?js|jsx)$/, (_, m = '') => `.d.${m}ts`)];
+  } else {
+    candidates = [`${file}.d.ts`, join(file, 'index.d.ts')];
+  }
+  for (const candidate of candidates) {
+    if (await isFile(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export async function resolveDirectoryDeclaration(directory) {
+  // As in TypeScript, the first non-empty of a directory's package.json `typings`, `types` and `main` wins over
+  // its index. Only that field is tried: when it does not resolve, TypeScript falls back to the index, not the next field.
+  let manifest;
+  try {
+    manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
+  } catch {}
+  const target = [manifest?.typings, manifest?.types, manifest?.main].find(field => typeof field === 'string' && field);
+  if (target) {
+    const resolved = await resolveManifestTarget(directory, target);
+    if (resolved) {
+      return resolved;
+    }
+  }
+
+  const index = join(directory, 'index.d.ts');
+  return (await isFile(index)) ? index : null;
+}
+
+export async function resolveRelativeDeclaration(moduleSpecifier, fromFile) {
+  if (!isRelativeSpecifier(moduleSpecifier)) {
     return null;
   }
 
   const resolvedSpecifier = resolve(dirname(fromFile), moduleSpecifier);
   const candidates = [];
+  let isExtensionless = false;
 
   if (moduleSpecifier.endsWith('.d.ts') || moduleSpecifier.endsWith('.d.cts') || moduleSpecifier.endsWith('.d.mts')) {
     candidates.push(resolvedSpecifier);
@@ -112,24 +160,25 @@ async function resolveRelativeDeclaration(moduleSpecifier, fromFile) {
     candidates.push(resolvedSpecifier.replace(/\.(mjs|cjs|js)$/, '.d.ts'));
     candidates.push(resolvedSpecifier.replace(/\.(mjs|cjs|js)$/, '.d.mts'));
     candidates.push(resolvedSpecifier.replace(/\.(mjs|cjs|js)$/, '.d.cts'));
-  } else if (extname(moduleSpecifier)) {
-    candidates.push(resolvedSpecifier);
   } else {
-    candidates.push(`${resolvedSpecifier}.d.ts`);
-    candidates.push(`${resolvedSpecifier}.d.mts`);
-    candidates.push(`${resolvedSpecifier}.d.cts`);
-    candidates.push(join(resolvedSpecifier, 'index.d.ts'));
-    candidates.push(join(resolvedSpecifier, 'index.d.mts'));
-    candidates.push(join(resolvedSpecifier, 'index.d.cts'));
+    isExtensionless = true;
+    // Like TypeScript: `.`, `..` and a trailing slash only name a directory; otherwise a file wins over a
+    // directory of the same name. Extensionless imports never resolve to `.d.mts`/`.d.cts`.
+    if (!(moduleSpecifier === '.' || moduleSpecifier === '..' || moduleSpecifier.endsWith('/'))) {
+      candidates.push(`${resolvedSpecifier}.d.ts`);
+      if (extname(moduleSpecifier)) {
+        candidates.push(resolvedSpecifier);
+      }
+    }
   }
 
   for (const candidate of candidates) {
-    if (await pathExists(candidate)) {
+    if (await isFile(candidate)) {
       return candidate;
     }
   }
 
-  return null;
+  return isExtensionless ? resolveDirectoryDeclaration(resolvedSpecifier) : null;
 }
 
 /**
@@ -262,16 +311,59 @@ async function resolveBundledSpecifierUncached(specifier, resolverParentFile, ro
   };
 }
 
+function specifierEdit(moduleSpecifier, value) {
+  const quote = moduleSpecifier.getText()[0] === "'" ? "'" : '"';
+  return {
+    start: moduleSpecifier.getStart() + 1,
+    end: moduleSpecifier.getEnd() - 1,
+    text: escapeForWithinString(value, quote),
+  };
+}
+
+export function applyEdits(text, edits) {
+  // Apply from the end of the file so earlier offsets stay valid. `edits` is in collection order, not source order.
+  for (const edit of edits.sort((a, b) => b.start - a.start)) {
+    text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+  }
+  return text;
+}
+
 /**
- * Resolves every bundled import of `sourceFile` and returns the rewritten text plus the bundled declaration
+ * NodeNext cannot resolve extensionless or directory specifiers (`'..'`, `import("./sub")`), so consumers silently
+ * get `any` under skipLibCheck. Points each relative specifier at the declaration TypeScript resolves it to, as
+ * its runtime `.js` path. `fromFile` is where the specifiers resolve; copies keep the same relative layout. (#33178)
+ */
+async function planRelativeSpecifiers(sourceFile, fromFile) {
+  const edits = [];
+  for (const moduleSpecifier of getModuleSpecifiers(sourceFile)) {
+    const value = moduleSpecifier.getLiteralValue();
+    if (!isRelativeSpecifier(value) || runtimeExtensionRegex.test(value)) {
+      continue;
+    }
+
+    const declaration = await resolveRelativeDeclaration(value, fromFile);
+    if (!declaration || !/\.d\.[cm]?ts$/.test(declaration)) {
+      continue;
+    }
+
+    let runtimePath = relative(dirname(fromFile), declaration)
+      .split(sep)
+      .join('/')
+      .replace(/\.d\.([cm]?)ts$/, '.$1js');
+    if (!runtimePath.startsWith('./') && !runtimePath.startsWith('../')) {
+      runtimePath = './' + runtimePath;
+    }
+    edits.push(specifierEdit(moduleSpecifier, runtimePath));
+  }
+  return edits;
+}
+
+/**
+ * Resolves every bundled import of `sourceFile` and returns the specifier edits plus the bundled declaration
  * graphs that have to be copied, in import order.
  */
 async function planBundledReferences(sourceFile, fileDir, resolverParentFile, rootDir, bundledPackages, state) {
   const specifiers = getBundledSpecifiers(sourceFile, bundledPackages);
-  if (specifiers.length === 0) {
-    return null;
-  }
-
   const steps = [];
   const edits = [];
   for (const moduleSpecifier of specifiers) {
@@ -298,21 +390,10 @@ async function planBundledReferences(sourceFile, fileDir, resolverParentFile, ro
       relativeImport = './' + relativeImport;
     }
 
-    const quote = moduleSpecifier.getText()[0] === "'" ? "'" : '"';
-    edits.push({
-      start: moduleSpecifier.getStart() + 1,
-      end: moduleSpecifier.getEnd() - 1,
-      text: escapeForWithinString(relativeImport, quote),
-    });
+    edits.push(specifierEdit(moduleSpecifier, relativeImport));
   }
 
-  let text = sourceFile.getFullText();
-  // Apply from the end of the file so earlier offsets stay valid. `edits` is in collection order, not source order.
-  for (const edit of edits.sort((a, b) => b.start - a.start)) {
-    text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
-  }
-
-  return { text, steps };
+  return { edits, steps };
 }
 
 async function getCopyPlan(sourceFilePath, sourceRootDir, destRootDir, rootDir, bundledPackages, state) {
@@ -338,6 +419,7 @@ async function buildCopyPlan(sourceFilePath, sourceRootDir, destRootDir, rootDir
     bundledPackages,
     state,
   );
+  const relativeEdits = await planRelativeSpecifiers(sourceFile, sourceFilePath);
 
   const relativeChildren = [];
   for (const moduleSpecifier of getModuleSpecifiers(sourceFile)) {
@@ -349,8 +431,8 @@ async function buildCopyPlan(sourceFilePath, sourceRootDir, destRootDir, rootDir
 
   return {
     destFilePath,
-    text: bundled?.text ?? code,
-    steps: bundled?.steps ?? null,
+    text: applyEdits(code, [...bundled.edits, ...relativeEdits]),
+    steps: bundled.steps,
     relativeChildren,
   };
 }
@@ -383,7 +465,7 @@ async function copyDeclarationGraph(sourceFilePath, sourceRootDir, destRootDir, 
   const plan = await getCopyPlan(sourceFilePath, sourceRootDir, destRootDir, rootDir, bundledPackages, state);
   await ensureDir(dirname(plan.destFilePath), state);
 
-  if (plan.steps) {
+  if (plan.steps.length) {
     await copyBundledDependencies(plan.steps, rootDir, bundledPackages, state);
   }
   await writeIfChanged(plan.destFilePath, plan.text, state);
@@ -397,11 +479,12 @@ export async function replaceTypes(file, rootDir, bundledPackages, state = creat
   const code = await readFile(file, 'utf8');
   const sourceFile = parseDeclaration(file, code);
   const bundled = await planBundledReferences(sourceFile, dirname(file), file, rootDir, bundledPackages, state);
+  const edits = [...bundled.edits, ...(await planRelativeSpecifiers(sourceFile, file))];
 
-  if (!bundled) {
+  if (edits.length === 0) {
     return;
   }
 
   await copyBundledDependencies(bundled.steps, rootDir, bundledPackages, state);
-  await writeIfChanged(file, bundled.text, state);
+  await writeIfChanged(file, applyEdits(code, edits), state);
 }

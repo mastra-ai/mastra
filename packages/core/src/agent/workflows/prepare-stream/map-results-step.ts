@@ -2,9 +2,14 @@ import { APICallError } from '@internal/ai-sdk-v5';
 import { MastraFGAPermissions } from '../../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../../auth/ee';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../../error';
+import { providerErrorLogLine, providerModelId, singleLineLogText } from '../../../error/provider-error';
 import { getModelMethodFromAgentMethod } from '../../../llm/model/model-method-from-agent';
 import type { ModelLoopStreamArgs, ModelMethodType } from '../../../llm/model/model.loop.types';
-import { CONTINUATION_STOP_CAUSE_KEY, DELEGATION_FAILURE_KEY } from '../../../loop/run-scope-keys';
+import {
+  CONTINUATION_STOP_CAUSE_KEY,
+  DELEGATION_FAILURE_KEY,
+  UPSTREAM_ERROR_MODEL_KEY,
+} from '../../../loop/run-scope-keys';
 import { agentLoopTermination, executionFailureTermination } from '../../../loop/shared/execution-outcome';
 import type { MastraMemory } from '../../../memory/memory';
 import { isObservationalMemoryEnabled, parseMemoryRequestContext } from '../../../memory/types';
@@ -123,8 +128,15 @@ export function createMapResultsStep<OUTPUT = undefined>({
       messageList,
       onStepFinish: async (props: any) => {
         // When OM is enabled saving per step corrupts things because OM handles its own saving
+        // A call-level OM opt-in counts only if it is still on after merging with the Memory instance's config.
         const shouldSavePerStep =
-          options.savePerStep && !isObservationalMemoryEnabled(memoryConfig?.observationalMemory);
+          options.savePerStep &&
+          !(
+            isObservationalMemoryEnabled(memoryConfig?.observationalMemory) &&
+            isObservationalMemoryEnabled(
+              (memory ? memory.getMergedThreadConfig(memoryConfig) : memoryConfig)?.observationalMemory,
+            )
+          );
         if (shouldSavePerStep && !memoryConfig?.readOnly) {
           if (memoryData.thread?.id) {
             await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE, memoryData.thread.id);
@@ -401,12 +413,16 @@ export function createMapResultsStep<OUTPUT = undefined>({
             const isUpstreamError = APICallError.isInstance(error);
 
             if (isUpstreamError) {
-              capabilities.logger.error('Upstream LLM API error', {
-                error,
-                runId,
-                ...(provider && { provider }),
-                ...(modelId && { modelId }),
-              });
+              // The finish payload can still name the configured model after a step override.
+              const upstreamModel = runScope.get(UPSTREAM_ERROR_MODEL_KEY);
+              const failedModel = upstreamModel?.error === error ? upstreamModel : payload.model;
+              const providerInfo = failedModel?.provider ? ` from ${singleLineLogText(failedModel.provider, 100)}` : '';
+              const requestedModelId = providerModelId(error) ?? failedModel?.modelId;
+              const modelInfo = requestedModelId ? ` (model: ${singleLineLogText(requestedModelId, 100)})` : '';
+              capabilities.logger.error(
+                providerErrorLogLine(`Upstream LLM API error${providerInfo}${modelInfo}`, error, runId),
+              );
+              capabilities.logger.debug('Upstream LLM API error details', { error, runId });
             } else {
               capabilities.logger.error('Error in agent stream', {
                 error,
