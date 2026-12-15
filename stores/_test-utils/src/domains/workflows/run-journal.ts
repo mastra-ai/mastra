@@ -2086,6 +2086,15 @@ export function createRunJournalTests({ getStore }: { getStore: () => WorkflowsS
         expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'v1-run' })).toBe('success');
         expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'v2-run' })).toBe('suspended');
         expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'nope' })).toBeNull();
+        expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'v1-run', storageVersion: 1 })).toBe('success');
+        expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'v2-run', storageVersion: 2 })).toBe(
+          'suspended',
+        );
+        // A hint reads only that store, so a run stored under the other version is absent.
+        expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'v2-run', storageVersion: 1 })).toBeNull();
+        expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'v1-run', storageVersion: 2 })).toBeNull();
+        expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'nope', storageVersion: 1 })).toBeNull();
+        expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'nope', storageVersion: 2 })).toBeNull();
 
         const v2 = await store.getWorkflowRunById({ runId: 'v2-run', workflowName });
         expect(v2).toMatchObject({ runId: 'v2-run', workflowName, resourceId: 'res', storageVersion: 2 });
@@ -2099,6 +2108,22 @@ export function createRunJournalTests({ getStore }: { getStore: () => WorkflowsS
         expect(v1).toMatchObject({ runId: 'v1-run', workflowName, resourceId: 'res' });
         expect(v1!.storageVersion).toBeUndefined();
         expect(await store.getWorkflowRunById({ runId: 'v1-run', workflowName, storageVersion: 2 })).toBeNull();
+      });
+
+      it('resolves status within the requested storage version when both stores contain the run id', async () => {
+        await store.persistWorkflowSnapshot({
+          workflowName,
+          runId: 'both',
+          snapshot: makeSnapshot('both', { status: 'running' }),
+        });
+        await checkpoint('both', makeSnapshot('both', { status: 'suspended' }));
+
+        // Without a hint the storage v2 header wins, as `loadWorkflowSnapshot` resolves it.
+        expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'both' })).toBe('suspended');
+        expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'both', storageVersion: 2 })).toBe('suspended');
+        expect(await store.loadWorkflowRunStatus({ workflowName, runId: 'both', storageVersion: 1 })).toBe('running');
+        expect(await load('both', 1)).toMatchObject({ status: 'running' });
+        expect(await load('both', 2)).toMatchObject({ status: 'suspended' });
       });
 
       it('lists both versions together, newest first across pages', async () => {

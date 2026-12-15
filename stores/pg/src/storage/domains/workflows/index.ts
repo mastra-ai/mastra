@@ -2951,13 +2951,31 @@ export class WorkflowsPG extends WorkflowsStorage {
   async loadWorkflowRunStatus({
     workflowName,
     runId,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunStatus | null> {
     try {
+      // A version hint reads only that store; without one, a storage v2 run's header first,
+      // then a v1 snapshot, as `loadWorkflowSnapshot` looks.
+      if (storageVersion === 2) {
+        const row = await this.#db.client.oneOrNone<{ status: unknown }>(
+          `SELECT status FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2`,
+          [workflowName, runId],
+        );
+        return (row?.status ?? null) as WorkflowRunStatus | null;
+      }
       const statusExpr = await this.#statusExpression('snapshot');
-      // A storage v2 run's header first, then a v1 snapshot, as `loadWorkflowSnapshot` looks.
+      if (storageVersion === 1) {
+        const row = await this.#db.client.oneOrNone<{ status: unknown }>(
+          `SELECT ${statusExpr} AS status FROM ${getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.#schema) })}
+            WHERE "workflow_name" = $1 AND "run_id" = $2 ORDER BY "createdAt" DESC LIMIT 1`,
+          [workflowName, runId],
+        );
+        return (row?.status ?? null) as WorkflowRunStatus | null;
+      }
       const row = await this.#db.client.oneOrNone<{ status: unknown }>(
         `SELECT COALESCE(
            (SELECT status FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2),

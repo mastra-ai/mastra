@@ -681,11 +681,14 @@ export abstract class WorkflowsStorage extends StorageDomain {
   async loadWorkflowRunStatus({
     workflowName,
     runId,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
+    /** @experimental */
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunStatus | null> {
-    const snapshot = await this.loadWorkflowSnapshot({ workflowName, runId });
+    const snapshot = await this.loadWorkflowSnapshot({ workflowName, runId, storageVersion });
     return snapshot?.status ?? null;
   }
 
