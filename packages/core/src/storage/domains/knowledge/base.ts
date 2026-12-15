@@ -170,6 +170,13 @@ export class KnowledgeConflictError extends Error {
   }
 }
 
+/** A recheck in {@link KnowledgeStorage.writeSequenceItems} that failed; a conflict, so a remote store can name it. */
+function sequenceWriteConflict(message: string): KnowledgeConflictError {
+  const error = new KnowledgeConflictError('sequence write');
+  error.message = message;
+  return error;
+}
+
 export class KnowledgeNotFoundError extends Error {
   /** What was missing (`page`, `note`, ...) and the id or ref it was looked up by. */
   readonly type: string;
@@ -418,7 +425,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
       const now = await tx.getPage({ id: pageId, read });
       const locked = await sequences.lockSequence({ sequenceId: pageId });
       if (!now || now.deletedAt || now.scopeId !== expect.scopeId || !locked) {
-        throw new Error(`Knowledge page "${pageId}" moved or was removed while writing to it; read it again.`);
+        throw sequenceWriteConflict(
+          `Knowledge page "${pageId}" moved or was removed while writing to it; read it again.`,
+        );
       }
       if (expect.item) {
         const { externalId, type, writtenBy } = expect.item;
@@ -435,7 +444,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
         }
       }
       if (expect.itemSchema !== undefined && locked.itemSchema !== expect.itemSchema) {
-        throw new Error("knowledge_sequence: this sequence's item schema changed while writing to it; read it again.");
+        throw sequenceWriteConflict(
+          "knowledge_sequence: this sequence's item schema changed while writing to it; read it again.",
+        );
       }
       const results =
         write.op === 'upsert'
