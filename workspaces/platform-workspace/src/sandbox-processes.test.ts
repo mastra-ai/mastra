@@ -519,7 +519,7 @@ describe('PlatformSandbox.processes', () => {
       expect(await result).toMatchObject({ success: true, stdout: 'before\nafter\n' });
     });
 
-    it("doesn't reattach when the stream reached its own deadline", async () => {
+    it('reports the sandbox as unresponsive, without reattaching, when the stream reached its own deadline', async () => {
       const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease('first'));
       const { sandbox } = makeSandbox(fetchMock);
 
@@ -527,8 +527,31 @@ describe('PlatformSandbox.processes', () => {
       await started();
       vm.expire('first', new TimeoutError('[deadline_exceeded] context deadline exceeded'));
 
-      await expect(result).rejects.toBeInstanceOf(TimeoutError);
+      await expect(result).rejects.toMatchObject({ name: 'SandboxError', code: 'SANDBOX_UNRESPONSIVE' });
       expect(vm.calls).not.toContain('first connect');
+    });
+
+    it('gives up shortly after the command limit when the sandbox stops answering', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease('first'));
+        // A frozen sandbox: the command is never acknowledged.
+        const { sandbox } = makeSandbox(fetchMock, jwt => ({
+          ...vm.commandsFor(jwt),
+          run: () => new Promise(() => {}),
+        }));
+
+        const result = sandbox.executeCommand!('echo ok', undefined, { timeout: 5_000 });
+        const settled = vi.fn();
+        result.then(settled, settled);
+
+        await vi.advanceTimersByTimeAsync(14_000);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(result).rejects.toMatchObject({ name: 'SandboxError', code: 'SANDBOX_UNRESPONSIVE' });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("fails as a transport error, not an exit, when the sandbox can't be reached", async () => {
@@ -549,6 +572,7 @@ describe('PlatformSandbox.processes', () => {
       // Both reattach tries failed: the second, on a fresh lease, couldn't reach the VM either.
       await expect(result).rejects.toMatchObject({
         name: 'SandboxExecTransportError',
+        code: 'SANDBOX_CONNECTION_LOST',
         attempts: 2,
         wsEndpoint: 'https://49983-e2b-sbx-1.e2b.app',
       });
@@ -567,6 +591,7 @@ describe('PlatformSandbox.processes', () => {
       sleep('first');
 
       await expect(result).rejects.toBeInstanceOf(SandboxDestroyedError);
+      await expect(result).rejects.toMatchObject({ code: 'SANDBOX_GONE' });
     });
   });
 

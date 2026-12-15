@@ -22,6 +22,51 @@ export class SandboxError extends Error {
 }
 
 // =============================================================================
+// Command failure reasons
+// =============================================================================
+
+/**
+ * Why a command didn't finish with an exit code of its own. Recorded on the command's
+ * `data-sandbox-exit` part and shown to the agent, so failures can be counted by cause.
+ *
+ * - `timed_out`: it ran past its own `timeout` and was stopped.
+ * - `aborted`: the run was cancelled while it ran.
+ * - `sandbox_asleep`: the sandbox went to sleep under it.
+ * - `sandbox_unresponsive`: the sandbox stopped answering, usually because it ran out of memory or CPU.
+ * - `sandbox_gone`: the sandbox was shut down or no longer exists.
+ * - `connection_lost`: the connection to the sandbox dropped and couldn't be restored; it may still be running.
+ * - `unknown`: anything else. The exit record keeps the raw error.
+ */
+export type CommandFailureReason =
+  | 'timed_out'
+  | 'aborted'
+  | 'sandbox_asleep'
+  | 'sandbox_unresponsive'
+  | 'sandbox_gone'
+  | 'connection_lost'
+  | 'unknown';
+
+/**
+ * Sandbox error codes that say why a command failed. A provider throws an error with one of
+ * these as its `code` (a {@link SandboxError} or its own error class) to have the failure
+ * reported with that reason.
+ */
+const FAILURE_REASON_BY_CODE: Record<string, CommandFailureReason> = {
+  TIMEOUT: 'timed_out',
+  ABORTED: 'aborted',
+  SANDBOX_ASLEEP: 'sandbox_asleep',
+  SANDBOX_UNRESPONSIVE: 'sandbox_unresponsive',
+  SANDBOX_GONE: 'sandbox_gone',
+  SANDBOX_CONNECTION_LOST: 'connection_lost',
+};
+
+/** The reason a command failed with `error`, read from the error's `code`. */
+export function commandFailureReason(error: unknown): CommandFailureReason {
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  return (typeof code === 'string' && FAILURE_REASON_BY_CODE[code]) || 'unknown';
+}
+
+// =============================================================================
 // Execution Errors
 // =============================================================================
 
