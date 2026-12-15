@@ -3596,6 +3596,48 @@ describe('MastraFactory.prepare', () => {
     );
     expect(memberProviders).toEqual(await servedTo('member', '/web/config/providers'));
 
+    // Memory settings: your own unless factoryId names the Factory, which the agent reads from
+    // factory_project_get; only an admin changes the Factory's.
+    expect(viewerTools).toContain('factory_memory_settings_get');
+    expect(viewerTools).not.toContain('factory_memory_thresholds_update');
+    expect(memberTools).toEqual(
+      expect.arrayContaining([
+        'factory_memory_model_update',
+        'factory_memory_thresholds_update',
+        'factory_memory_attachments_update',
+      ]),
+    );
+    expect(hints.factory_memory_settings_get).toMatchObject({ readOnlyHint: true });
+    const memoryTool = (await listTools('member')).find(tool => tool.name === 'factory_memory_thresholds_update');
+    expect(memoryTool?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    expect(JSON.stringify(memoryTool?.inputSchema)).toContain('factory_project_get');
+    const thisFactory = JSON.parse((await callTool('member', 'factory_project_get')).text).project.id;
+    expect(thisFactory).toBe(projectId);
+
+    const ownThreshold = await callTool('member', 'factory_memory_thresholds_update', {
+      body: { observationThreshold: 30_000 },
+    });
+    expect(ownThreshold.isError, ownThreshold.text).toBe(false);
+    expect(JSON.parse(ownThreshold.text)).toMatchObject({ ok: true, config: { observationThreshold: 30_000 } });
+    const sharedByMember = await callTool('member', 'factory_memory_model_update', {
+      role: 'observer',
+      body: { modelId: 'openai/gpt-5.6', factoryId: thisFactory },
+    });
+    expect(sharedByMember).toMatchObject({ isError: true, text: expect.stringContaining('organization admins') });
+    const sharedByAdmin = await callTool('owner', 'factory_memory_model_update', {
+      role: 'observer',
+      body: { modelId: 'openai/gpt-5.6', factoryId: thisFactory },
+    });
+    expect(sharedByAdmin.isError, sharedByAdmin.text).toBe(false);
+    const factoryMemory = JSON.parse(
+      (await callTool('member', 'factory_memory_settings_get', { query: { factoryId: thisFactory } })).text,
+    );
+    expect(factoryMemory.config.observer.model).toBe('openai/gpt-5.6');
+    expect(factoryMemory).toEqual(await servedTo('member', `/web/config/om?factoryId=${thisFactory}`));
+    const ownMemory = JSON.parse((await callTool('member', 'factory_memory_settings_get')).text);
+    expect(ownMemory.config).toMatchObject({ observationThreshold: 30_000, observer: { model: 'auto' } });
+    expect(ownMemory).toEqual(await servedTo('member', '/web/config/om'));
+
     // An admin-only setting changes for an admin; access is looked up on every request,
     // so once the provider stops naming them admin, the tool is gone.
     const renamed = await callTool('owner', 'factory_project_update', { body: { name: 'Acme 2' } });
