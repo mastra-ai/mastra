@@ -254,6 +254,11 @@ const sidebars = {
             },
             {
               type: 'doc',
+              id: 'knowledge/durable-delivery',
+              label: 'Durable delivery',
+            },
+            {
+              type: 'doc',
               id: 'knowledge/pinned-context',
               label: 'Pinned context',
             },

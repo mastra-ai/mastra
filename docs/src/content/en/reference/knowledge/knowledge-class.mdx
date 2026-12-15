@@ -636,6 +636,8 @@ The transaction view exposes `coordination.read(key)` (a string or `null`) and `
 
 ### `coordinateKnowledge(store, command, handlers)`
 
+Set `handlers.outbox` to a `KnowledgeOutbox` to enqueue deliveries alongside a successful write. See [durable delivery](/docs/knowledge/durable-delivery) for `knowledgeInbox`, subscription filters, retry limits and `KnowledgeSignalProvider`.
+
 `KnowledgeCommand` requires a unique `key`, authenticated `caller`, `operation`, target page ID (`target`), positive page `version` and JSON `args`. An optional `claim` reserves a unique string across commands. Namespace keys and claims across tenants. Keep credentials out of persisted arguments and results.
 
 Set `policyRevision` on both the command handlers and the issuance policy to the version of the rules your host applies. Refusals retain the caller and operation identifiers, policy revision, phase, category and digest. Use opaque identifiers.
