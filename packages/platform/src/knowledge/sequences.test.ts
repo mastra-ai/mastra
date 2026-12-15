@@ -203,6 +203,47 @@ describe('sequences through PlatformKnowledge', () => {
     };
     expect(decodeKnowledgeTransport(encodeKnowledgeTransport({ properties }))).toEqual({ properties });
   });
+
+  it('round-trips caller JSON shaped exactly like a transport tag, at any depth, beside real Maps and Dates', () => {
+    const value = {
+      map: { __knowledgeMap: [['k', 1]] },
+      date: { __knowledgeDate: '2025-11-15T09:30:00.000Z' },
+      literal: { __knowledgeLiteral: { __knowledgeMap: [['k', 1]] } },
+      plainLiteral: { __knowledgeLiteral: 5 },
+      nested: [{ deep: { __knowledgeDate: '2025-11-15T09:30:00.000Z' } }],
+      tagOfTag: { __knowledgeMap: [['k', { __knowledgeDate: '2025-11-15T09:30:00.000Z' }]] },
+      realMap: new Map<string, unknown>([
+        ['k', { __knowledgeMap: [['x', 1]] }],
+        ['at', at],
+      ]),
+      realDate: at,
+      dateInTag: { __knowledgeDate: at },
+    };
+    const back = decodeKnowledgeTransport<typeof value>(encodeKnowledgeTransport(value));
+    expect(back).toEqual(value);
+    expect(back.map).not.toBeInstanceOf(Map);
+    expect(back.date).not.toBeInstanceOf(Date);
+    expect(back.realMap).toBeInstanceOf(Map);
+    expect(back.realMap.get('k')).toEqual({ __knowledgeMap: [['x', 1]] });
+    expect(back.realDate).toBeInstanceOf(Date);
+    expect(back.dateInTag.__knowledgeDate).toBeInstanceOf(Date);
+  });
+
+  it('sends every value an older service already reads correctly byte for byte as before', () => {
+    // Only values the old decoder would turn into a Date or Map gain the literal wrapper on the wire.
+    const unchanged = {
+      text: 'a',
+      list: [1, { b: 2 }],
+      notADate: { __knowledgeDate: 'not a date' },
+      notAMap: { __knowledgeMap: [1] },
+      twoKeys: { __knowledgeMap: [['k', 1]], extra: true },
+      literal: { __knowledgeLiteral: 5 },
+    };
+    expect(encodeKnowledgeTransport(unchanged)).toBe(JSON.stringify(unchanged));
+    expect(JSON.parse(encodeKnowledgeTransport({ v: { __knowledgeMap: [['k', 1]] } }))).toEqual({
+      v: { __knowledgeLiteral: { __knowledgeMap: [['k', 1]] } },
+    });
+  });
 });
 
 describe('item links and property schemas through PlatformKnowledge', () => {

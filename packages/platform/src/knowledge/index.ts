@@ -171,37 +171,73 @@ function isUnknownOperation(error: unknown): boolean {
   return (error as { status?: unknown }).status === 404 && (error as Error).message === 'Knowledge operation not found';
 }
 
-function encode(value: unknown): string {
-  return JSON.stringify(value, function (key, item: unknown) {
-    const original: unknown = key ? (this as Record<string, unknown>)[key] : item;
-    if (original instanceof Date) return { __knowledgeDate: original.toISOString() };
-    return original instanceof Map ? { __knowledgeMap: [...original] } : item;
-  });
-}
-
-// Only an object whose one key is the wrapper is revived: item properties are caller JSON and may
-// hold a key of the same name.
-function wrapped(value: unknown, key: string): value is Record<string, unknown> {
+// Dates and Maps cross the wire as one-key tag objects. Caller JSON (item properties, page
+// metadata) can hold an object of exactly that shape; it is sent inside `__knowledgeLiteral` so the
+// other side returns it unchanged. Only values a tag-reading decoder would turn into something else
+// are wrapped, so every other value is sent as plain JSON.
+function plainObject(value: unknown): value is Record<string, unknown> {
   return (
-    !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 1 && key in value
+    !!value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
   );
 }
 
+function onlyKey(value: unknown, key: string): value is Record<string, unknown> {
+  return plainObject(value) && Object.keys(value).length === 1 && key in value;
+}
+
+function dateTag(value: unknown): value is { __knowledgeDate: string } {
+  return (
+    onlyKey(value, '__knowledgeDate') &&
+    typeof value.__knowledgeDate === 'string' &&
+    !Number.isNaN(new Date(value.__knowledgeDate).getTime())
+  );
+}
+
+function mapTag(value: unknown): value is { __knowledgeMap: [unknown, unknown][] } {
+  return (
+    onlyKey(value, '__knowledgeMap') &&
+    Array.isArray(value.__knowledgeMap) &&
+    value.__knowledgeMap.every(entry => Array.isArray(entry) && entry.length === 2)
+  );
+}
+
+function literalTag(value: unknown): value is { __knowledgeLiteral: Record<string, unknown> } {
+  return onlyKey(value, '__knowledgeLiteral') && tagShaped(value.__knowledgeLiteral);
+}
+
+function tagShaped(value: unknown): boolean {
+  return dateTag(value) || mapTag(value) || literalTag(value);
+}
+
+function encode(value: unknown): string {
+  const escaped = new WeakSet<object>();
+  return JSON.stringify(value, function (key, item: unknown) {
+    const original: unknown = key ? (this as Record<string, unknown>)[key] : item;
+    if (original instanceof Date) return { __knowledgeDate: original.toISOString() };
+    if (original instanceof Map) return { __knowledgeMap: [...original] };
+    if (plainObject(original) && !escaped.has(original) && tagShaped(original)) {
+      const copy = { ...original };
+      escaped.add(copy);
+      return { __knowledgeLiteral: copy };
+    }
+    return item;
+  });
+}
+
+function revive(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(revive);
+  if (!plainObject(value)) return value;
+  if (literalTag(value)) {
+    const [[key, inner]] = Object.entries(value.__knowledgeLiteral);
+    return { [key!]: revive(inner) };
+  }
+  if (dateTag(value)) return new Date(value.__knowledgeDate);
+  if (mapTag(value)) return new Map(value.__knowledgeMap.map(([key, inner]) => [revive(key), revive(inner)]));
+  return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, revive(inner)]));
+}
+
 function decode<T>(text: string): T {
-  return JSON.parse(text, (_key, value: unknown) => {
-    if (wrapped(value, '__knowledgeDate') && typeof value.__knowledgeDate === 'string') {
-      const date = new Date(value.__knowledgeDate);
-      if (!Number.isNaN(date.getTime())) return date;
-    }
-    if (
-      wrapped(value, '__knowledgeMap') &&
-      Array.isArray(value.__knowledgeMap) &&
-      value.__knowledgeMap.every(entry => Array.isArray(entry) && entry.length === 2)
-    ) {
-      return new Map(value.__knowledgeMap as [unknown, unknown][]);
-    }
-    return value;
-  }) as T;
+  return revive(JSON.parse(text)) as T;
 }
 
 /**
@@ -253,7 +289,6 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
 class RemoteKnowledgeStorage extends KnowledgeStorage {
   readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
   readonly #sequences = new RemoteKnowledgeSequences(this);
-  // Set once the service answers that it has no sequence operations; sequences are then undefined.
   // Sequence operations an older service answered as unknown. Each is turned off on its own, so one
   // missing operation leaves the others usable; a service without getSequence has no sequences at all.
   #missingSequenceOps = new Set<string>();
