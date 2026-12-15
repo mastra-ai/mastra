@@ -265,8 +265,9 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
   });
 
   // A durable step's output processors see the call it built from truncated tool input; plain builds
-  // that call after its processors ran, so there they never see it. Either way, text a processor
-  // publishes is part of the answer and must be validated: a truncated answer with text fails.
+  // that call after its processors ran, so there they never see it. On a durable step, text a
+  // processor publishes in place of the call is part of the answer and must be validated: a
+  // truncated answer with text fails.
   it('validates text an output processor publishes in place of a truncated tool call', async () => {
     const { output, chunks } = await runTruncatedStepWithToolInput({
       text: ' ',
@@ -286,11 +287,13 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
       ],
     });
 
-    const answer = chunks
-      .filter(chunk => chunk.type === 'text-delta')
-      .map(chunk => chunk.payload.text)
-      .join('');
-    if (answer.trim()) {
+    if (engine !== 'normal' && engine !== 'fs') {
+      expect(
+        chunks
+          .filter(chunk => chunk.type === 'text-delta')
+          .map(chunk => chunk.payload.text)
+          .join(''),
+      ).toBe(' {"name":"Jo');
       const errors = chunks.filter(chunk => chunk.type === 'error');
       expect(errors).toHaveLength(1);
       expect(JSON.stringify(errors[0])).toContain('STRUCTURED_OUTPUT_TRUNCATED');
