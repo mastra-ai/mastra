@@ -124,7 +124,7 @@ Over HTTP, observing a run that can't be resumed fails instead of returning an e
 
 ### Reconnect to a `generate()` call
 
-A `generate()` run publishes the same events as `stream()`, and its run log stays for `cleanupTimeoutMs` after it returns. When a client's `generate()` request drops, the run keeps going on the server. Pass your own run ID, so the client can read the answer back with `observe()`:
+A `generate()` run publishes the same events as `stream()`, and its run log stays for `cleanupTimeoutMs` after it returns. The generate route returns nothing until the run ends, so a client that drops the request only has a way back when it chose the run ID. Pass your own run ID, and the run keeps going on the server when the request drops, so the client can read the answer back with `observe()`. Without one, a dropped request cancels the run:
 
 ```typescript title="src/client/reconnect.ts"
 import { MastraClient } from '@mastra/client-js'
@@ -157,7 +157,7 @@ The replay also works from another server that shares the PubSub and cache. Its 
 
 ## Stop a run
 
-With streams on, a closed reader doesn't stop the run. When a client disconnects from the server's stream or generate route, the server detaches that reader and the run keeps going: it keeps generating tokens, calling tools and running `onFinish`, so the client can reconnect or [read a `generate()` answer back](#reconnect-to-a-generate-call). Stop it explicitly, or set `durable: false` on a plain agent whose runs should end with the request. A durable agent's run always continues after a disconnect. A detached run still ends when it finishes, when it's stopped, or when its step budget is spent. With neither `maxSteps` nor `stopWhen` set, each loop stops after five steps, excluding processor retries. The budget applies per loop invocation, with a fresh loop after an approval or background continuation.
+With streams on, a closed reader doesn't stop the run. When a client disconnects from the server's stream route, or from the generate route after passing its own run ID, the server detaches that reader and the run keeps going: it keeps generating tokens, calling tools and running `onFinish`, so the client can reconnect or [read a `generate()` answer back](#reconnect-to-a-generate-call). A generate request without a run ID cancels its run on disconnect. Stop a run explicitly, or set `durable: false` on a plain agent whose runs should end with the request. A durable agent's stream run always continues after a disconnect. A detached run still ends when it finishes, when it's stopped, or when its step budget is spent. With neither `maxSteps` nor `stopWhen` set, each loop stops after five steps, excluding processor retries. The budget applies per loop invocation, with a fresh loop after an approval or background continuation.
 
 Stop a run explicitly with one of these:
 
