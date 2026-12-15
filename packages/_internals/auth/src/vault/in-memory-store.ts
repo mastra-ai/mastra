@@ -28,11 +28,11 @@ export class InMemoryVaultStore implements VaultStore {
   }
   async getSession({ sessionId }: { sessionId: string }) {
     const s = this.#sessions.get(sessionId);
-    return s ? { ...s } : null;
+    return s ? structuredClone(s) : null;
   }
 
   async saveSession(session: VaultSession) {
-    this.#sessions.set(session.sessionId, { ...session });
+    this.#sessions.set(session.sessionId, structuredClone(session));
   }
 
   async addGrant({ credential, ...rest }: NewVaultGrant) {
@@ -45,7 +45,10 @@ export class InMemoryVaultStore implements VaultStore {
           ? { type: 'static', header: credential.header ?? 'authorization', prefix: credential.prefix }
           : { type: 'source', source: credential.source, params: credential.params ?? {} },
     };
-    this.#grants.push({ grant, secret: credential.type === 'static' ? credential.secret : undefined });
+    this.#grants.push({
+      grant: structuredClone(grant),
+      secret: credential.type === 'static' ? credential.secret : undefined,
+    });
     return structuredClone(grant);
   }
 

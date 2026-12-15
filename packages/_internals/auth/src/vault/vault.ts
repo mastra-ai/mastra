@@ -56,7 +56,7 @@ function capStream(stream: ReadableStream<Uint8Array>, maxBytes: number): Readab
         }
         total += value.byteLength;
         if (total > maxBytes) {
-          await reader.cancel();
+          void reader.cancel().catch(() => {});
           controller.error(new Error('body_too_large'));
           return;
         }
@@ -154,7 +154,9 @@ export class Vault extends MastraBase {
 
   constructor(opts: VaultOptions = {}) {
     super({ component: RegisteredLogger.AUTH, name: 'Vault' });
-    this.#opts = opts;
+    if (opts.maxBodyBytes !== undefined && (!Number.isSafeInteger(opts.maxBodyBytes) || opts.maxBodyBytes < 0))
+      throw new Error('maxBodyBytes must be a nonnegative safe integer');
+    this.#opts = { ...opts };
     this.#store = opts.store;
     this.#signer = opts.signer ?? defaultSigner(msg => this.logger.warn(msg));
     this.#sources = new Map((opts.sources ?? []).map(s => [s.id, s]));
@@ -172,8 +174,11 @@ export class Vault extends MastraBase {
   async startSession(session: Omit<VaultSession, 'active' | 'sessionId'> & { sessionId?: string }): Promise<string> {
     if (!this.store.saveSession) throw new Error('This vault store does not manage sessions; use mintToken');
     const sessionId = session.sessionId ?? crypto.randomUUID();
+    if (session.sessionId !== undefined && (!sessionId || (await this.store.getSession({ sessionId }))))
+      throw new Error('Vault session ID unavailable');
+    const token = await this.mintToken({ sessionId });
     await this.store.saveSession({ ...session, sessionId, active: true });
-    return this.mintToken({ sessionId });
+    return token;
   }
 
   async endSession({ sessionId, reason }: { sessionId: string; reason?: string }): Promise<void> {
@@ -197,6 +202,8 @@ export class Vault extends MastraBase {
   }
 
   async getBinding({ bindingId, ...options }: VaultBindingOptions & { bindingId: string }): Promise<VaultBinding> {
+    if (options.delivery?.type === 'identity' && !this.#opts.serverIdentity?.audience.trim())
+      throw new Error('Missing server identity verifier');
     if (!bindingId || !this.#opts.onAudit) throw new Error('Vault binding unavailable');
     return bind(this, options, VAULT_TOKEN_HEADER, bindingId);
   }

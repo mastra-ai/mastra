@@ -87,6 +87,18 @@ describe('Vault', () => {
     expect(apex).toMatchObject({ ok: false, rejection: 'no_credential' });
   });
 
+  it('keeps retired session tokens invalid and snapshots the principal', async () => {
+    const vault = new Vault({ signer });
+    const user = { kind: 'user' as const, id: 'alice' };
+    const input = { user, orgId: 'org', sessionId: 'fixed' };
+    await vault.startSession(input);
+    user.id = 'bob';
+    const stored = await vault.store.getSession(input);
+    expect(stored?.user?.id).toBe('alice');
+    await vault.endSession(input);
+    await expect(vault.startSession(input)).rejects.toThrow('unavailable');
+  });
+
   it('rejects bad tokens, ended sessions, http and revoked grants', async () => {
     const { vault, upstream } = setup();
     const grant = await vault.addGrant({
@@ -102,7 +114,12 @@ describe('Vault', () => {
       rejection: 'missing_token',
       status: 401,
     });
-    expect(await vault.check({ token: token.slice(0, -2) + 'AA', request: { method: 'GET', url } })).toMatchObject({
+    expect(
+      await vault.check({
+        token: token.slice(0, -2) + (token.endsWith('AA') ? 'BA' : 'AA'),
+        request: { method: 'GET', url },
+      }),
+    ).toMatchObject({
       ok: false,
       status: 401,
     });

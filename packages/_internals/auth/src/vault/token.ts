@@ -30,6 +30,8 @@ export class HmacGrantSigner implements GrantSigner {
 
   constructor(keys: { id: string; secret: string }[]) {
     if (!keys.length) throw new Error('HmacGrantSigner needs at least one key');
+    if (keys.some(k => !k.id.trim() || k.id.includes('.')) || new Set(keys.map(k => k.id)).size !== keys.length)
+      throw new Error('Grant key IDs must be nonempty, unique and contain no dots');
     for (const k of keys) if (k.secret.length < 32) throw new Error(`Grant key ${k.id} must be at least 32 chars`);
     this.#current = keys[0]!.id;
     this.#keys = new Map(
