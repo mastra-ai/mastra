@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { Txt } from '@/ds/components/Txt';
 import { CHART_MARGIN, ChartHideYAxis, X_AXIS_HEIGHT } from '@/ds/primitives/chart-layout';
@@ -46,8 +47,34 @@ function Ruler({ className }: { className?: string }) {
   );
 }
 
-/** Full-width rulers at the plot's top, middle and bottom, with the message on the middle one. */
+/**
+ * Full-width rulers at the plot's top and bottom, and one through the message at the card's middle: the
+ * plot starts under the card's title and toolbar, so its own middle sits below the card's.
+ */
 function ChartEmpty({ message }: { message: string }) {
+  const rowRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    const box = row?.parentElement;
+    const card = row?.closest('[data-slot=metrics-card]');
+    if (!row || !box || !card || typeof ResizeObserver === 'undefined') return;
+    const center = () => {
+      const cardRect = card.getBoundingClientRect();
+      const boxRect = box.getBoundingClientRect();
+      const plotTop = boxRect.top + CHART_MARGIN.top;
+      const plotBottom = boxRect.bottom - X_AXIS_HEIGHT;
+      // Clear of the top and bottom rulers in a plot too short to reach the card's middle.
+      const half = row.offsetHeight / 2;
+      const middle = Math.min(Math.max(cardRect.top + cardRect.height / 2, plotTop + half), plotBottom - half);
+      row.style.translate = `0 ${middle - (plotTop + plotBottom) / 2}px`;
+    };
+    const observer = new ResizeObserver(center);
+    observer.observe(card);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <div
       className="absolute inset-0 flex flex-col justify-between"
@@ -57,7 +84,7 @@ function ChartEmpty({ message }: { message: string }) {
       }}
     >
       <Ruler />
-      <div className="flex items-center gap-3">
+      <div ref={rowRef} className="flex items-center gap-3">
         <Ruler className="flex-1" />
         <Txt as="span" variant="body-sm" tone="muted" align="center" wrap="balance" className="max-w-[70%]">
           {message}

@@ -44,6 +44,7 @@ export function MetricsCardRoot({
 }) {
   return (
     <Card
+      data-slot="metrics-card"
       className={cn(...metricsCardRootStyles, !fill && metricsCardMinSize, className)}
       aria-busy={stale || undefined}
       data-stale={stale || undefined}
