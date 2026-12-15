@@ -531,6 +531,23 @@ describe('PlatformSandbox.processes', () => {
       expect(vm.calls).not.toContain('first connect');
     });
 
+    it("doesn't count a slow sandbox start against the command's limit", async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const slowCreate = new Promise<Response>(resolve => setTimeout(() => resolve(created()), 20_000));
+        const fetchMock = vi.fn().mockReturnValueOnce(slowCreate).mockResolvedValue(e2bLease('first'));
+        const { sandbox } = makeSandbox(fetchMock);
+
+        const result = sandbox.executeCommand!('echo ok', undefined, { timeout: 5_000 });
+        await vi.advanceTimersByTimeAsync(20_000);
+        vi.useRealTimers();
+
+        await expect(result).resolves.toMatchObject({ exitCode: 0, stdout: 'ok\n' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('gives up shortly after the command limit when the sandbox stops answering', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       try {

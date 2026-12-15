@@ -683,8 +683,10 @@ export class PlatformSandbox extends MastraSandbox {
     };
     // A sandbox that stops answering can hold a request open far past the command's own
     // limit, so give up shortly after that limit and report the sandbox as unresponsive.
+    // Starting the sandbox (provisioning, setup) doesn't count against the limit.
     this.executeCommand = async (command, args, opts) => {
       const limit = opts?.timeout ?? this._timeout;
+      if (limit) await this.ensureRunning();
       const giveUp = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const unanswered = new Promise<never>((_, reject) => {
