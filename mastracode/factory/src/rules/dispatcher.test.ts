@@ -4649,7 +4649,7 @@ describe('FactoryDecisionDispatcher', () => {
   });
 
   describe("label changes while the card's run is in flight", () => {
-    async function runningCard(phaseKey = 'done', { ledger = true } = {}) {
+    async function runningCard(phaseKey = 'done', { ledger = true, remote = false } = {}) {
       const seed = await createFactoryStorageForTests();
       const storage = seed.workItems;
       const item = await createItem(storage);
@@ -4688,6 +4688,7 @@ describe('FactoryDecisionDispatcher', () => {
                 bindingId: binding.id,
                 role: binding.role,
                 startedBy: 'factory-rule-dispatcher',
+                ...(remote ? { ownerId: 'worker-2', heartbeatAt: Date.now() } : {}),
                 orgId: binding.orgId,
                 factoryProjectId: binding.factoryProjectId,
                 workItemId: binding.workItemId,
@@ -4698,7 +4699,8 @@ describe('FactoryDecisionDispatcher', () => {
             ]
           : [],
       );
-      controller.listActiveThreadRuns.mockReturnValue([{ runId: 'run-1', threadId: binding.threadId }]);
+      if (remote) controller.getSession.mockResolvedValue(undefined);
+      controller.listActiveThreadRuns.mockReturnValue(remote ? [] : [{ runId: 'run-1', threadId: binding.threadId }]);
       observeSessionRunEnd(session, { audit: seed.audit, openRuns: seed.openRuns });
       let deliveries = 0;
       const update = async (added: string[], removed: string[], at: string, fromCardSession: boolean) => {
@@ -4742,11 +4744,16 @@ describe('FactoryDecisionDispatcher', () => {
         (await storage.listDeferredDecisions('org-1', PROJECT_ID, { workItemId: item.id }))
           .filter(entry => entry.decision.type === 'routeEvent')
           .map(entry => entry.status);
-      return { item, dispatcher, controller, emitAgentEnd, update, stages, updates };
+      async function finishRun() {
+        controller.listActiveThreadRuns.mockReturnValue([]);
+        emitAgentEnd('complete');
+        await waitForSessionRunAudit(session);
+      }
+      return { dispatcher, finishRun, update, stages, updates };
     }
 
     it("holds the session's own changes until its run ends, then routes them as one event with the net change", async () => {
-      const { dispatcher, controller, emitAgentEnd, update, stages, updates } = await runningCard();
+      const { dispatcher, finishRun, update, stages, updates } = await runningCard();
       const before = await stages();
 
       // The session adds four labels during its run, and takes one back.
@@ -4761,8 +4768,7 @@ describe('FactoryDecisionDispatcher', () => {
       expect(await stages()).toEqual(before);
       expect(await updates()).toEqual(['superseded', 'superseded', 'superseded', 'superseded', 'pending']);
 
-      controller.listActiveThreadRuns.mockReturnValue([]);
-      emitAgentEnd('complete');
+      await finishRun();
       await dispatcher.runOnce(new Date('2030-01-01T00:03:00Z'));
 
       expect(await stages()).toEqual(['done']);
@@ -4775,6 +4781,14 @@ describe('FactoryDecisionDispatcher', () => {
         case: "the session's own change, for a run the ledger never recorded",
         phase: 'done',
         ledger: false,
+        fromCardSession: true,
+        held: true,
+      },
+      {
+        case: "a remote session's label change before this worker has loaded the session",
+        phase: 'done',
+        ledger: true,
+        remote: true,
         fromCardSession: true,
         held: true,
       },
@@ -4792,8 +4806,8 @@ describe('FactoryDecisionDispatcher', () => {
         fromCardSession: false,
         held: true,
       },
-    ])('moves the card by $case once the run ends: $held', async ({ phase, ledger, fromCardSession, held }) => {
-      const { dispatcher, controller, emitAgentEnd, update, stages, updates } = await runningCard(phase, { ledger });
+    ])('moves the card by $case once the run ends: $held', async ({ phase, ledger, remote, fromCardSession, held }) => {
+      const { dispatcher, finishRun, update, stages, updates } = await runningCard(phase, { ledger, remote });
       const before = await stages();
 
       await update(['ship'], [], '2030-01-01T00:00:00Z', fromCardSession);
@@ -4803,8 +4817,7 @@ describe('FactoryDecisionDispatcher', () => {
         held ? { stages: before, updates: ['pending'] } : { stages: [phase], updates: ['succeeded'] },
       );
 
-      controller.listActiveThreadRuns.mockReturnValue([]);
-      emitAgentEnd('complete');
+      await finishRun();
       await dispatcher.runOnce(new Date('2030-01-01T00:02:00Z'));
       expect(await stages()).toEqual([phase]);
     });
