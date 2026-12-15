@@ -281,16 +281,14 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
     });
   }
 
-  // The step is judged by its own schema, not the run's: an answer the run's schema accepts fails
-  // when the schema prepareStep set for the step rejects it, as on plain.
-  it("validates a step's answer with the schema prepareStep set for it", async () => {
-    const model = new MockLanguageModelV2({
+  const answerModel = (answer: string) =>
+    new MockLanguageModelV2({
       doStream: async () => ({
         stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
           { type: 'stream-start', warnings: [] },
           { type: 'response-metadata', id: 'r-1', modelId: 'mock', timestamp: new Date(0) },
           { type: 'text-start', id: 't' },
-          { type: 'text-delta', id: 't', delta: '{"name":"Jo"}' },
+          { type: 'text-delta', id: 't', delta: answer },
           { type: 'text-end', id: 't' },
           { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
         ]),
@@ -298,20 +296,54 @@ describeForAllEngines('AIMock loop scenario: structured output validation failur
       }),
     }) as LanguageModelV2;
 
-    const { output } = await runLoopScenario({
+  // The step is judged and shaped by its own schema, not the run's, as on plain: the caller gets the
+  // object the step's schema built, and an answer only the run's schema accepts fails. Durable
+  // readers validated the producer's raw value with the run's schema instead (COR-1760).
+  const titleSchemaOverrides = {
+    prepareStep: () => ({
+      prepareStep: async () => ({ structuredOutput: { schema: z.object({ title: z.string() }) } }),
+    }),
+    'an input processor': () => ({
+      inputProcessors: [
+        {
+          id: 'step-schema',
+          processInputStep: async () => ({ structuredOutput: { schema: z.object({ title: z.string() }) } }),
+        } satisfies Processor,
+      ],
+    }),
+  } as const;
+  const runAnswer = (answer: string, overrides: object) =>
+    runLoopScenario({
       engine,
       llm: getMock(),
-      model: () => model,
+      model: () => answerModel(answer),
       errorProcessors: [],
       prompt: 'Extract the title.',
       stopWhen: stepCountIs(1),
       structuredOutput: { schema: RUN_SCHEMA },
-      prepareStep: async () => ({ structuredOutput: { schema: z.object({ title: z.string() }) } }),
+      ...overrides,
       fixtures: () => {},
     });
+  for (const [name, overrides] of Object.entries(titleSchemaOverrides)) {
+    it(`returns the object the schema ${name} set for the step builds`, async () => {
+      for (const answer of ['{"title":"Dune"}', '{"name":"Jo","title":"Dune"}']) {
+        const { output } = await runAnswer(answer, overrides());
+        expect(await output.finishReason).toBe('stop');
+        expect(await output.object).toEqual({ title: 'Dune' });
+      }
+    });
 
-    expect(await output.finishReason).toBe('error');
-    await expect(output.object).rejects.toThrow('Structured output validation failed');
+    it(`fails an answer the schema ${name} set for the step rejects`, async () => {
+      const { output } = await runAnswer('{"name":"Jo"}', overrides());
+      expect(await output.finishReason).toBe('error');
+      await expect(output.object).rejects.toThrow('Structured output validation failed');
+    });
+  }
+
+  it("returns the object the run's schema builds when no step sets its own", async () => {
+    const { output } = await runAnswer('{"name":"Jo","title":"Dune"}', {});
+    expect(await output.finishReason).toBe('stop');
+    expect(await output.object).toEqual({ name: 'Jo' });
   });
 
   // A durable step judges the answer its output processors produced, so whether a truncated tool

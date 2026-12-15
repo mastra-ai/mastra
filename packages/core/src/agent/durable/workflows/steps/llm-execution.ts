@@ -3226,9 +3226,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     for (const chunk of finalChunks) {
                       // Marked processed: the plain step forwards object chunks past the output processors.
                       // The raw value lets a reader with the live schema validate it again (see objectResultRaw).
-                      await emitChunkEvent(pubsub, runId, { ...chunk, runId } as ChunkType, true, {
-                        objectResultRaw: finalization?.raw ?? {},
-                      });
+                      // A step schema lives only here, so readers keep this object instead of
+                      // validating the raw value with the run schema, which plain never applies.
+                      await emitChunkEvent(
+                        pubsub,
+                        runId,
+                        { ...chunk, runId } as ChunkType,
+                        true,
+                        stepStructuredOutput ? {} : { objectResultRaw: finalization?.raw ?? {} },
+                      );
                     }
                   };
                 }

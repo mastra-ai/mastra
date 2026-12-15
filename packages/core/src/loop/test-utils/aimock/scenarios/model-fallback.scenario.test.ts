@@ -380,9 +380,7 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
     expect(object).toEqual({ reply: 'hi' });
   });
 
-  // Durable engines validate against the agent's schema even when prepareStep sets its own, as on main.
-  const itValidatesStepSchema = engine === 'normal' || engine === 'fs' ? it : it.fails;
-  itValidatesStepSchema('validates against a schema prepareStep sets itself in place of the agent schema', async () => {
+  it('validates against a schema prepareStep sets itself in place of the agent schema', async () => {
     const openai = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
     const { output, requests } = await runLoopScenario({
       engine,

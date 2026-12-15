@@ -21,6 +21,7 @@ import { InMemoryStore } from '../../../storage/mock';
 import type { ChunkType } from '../../../stream/types';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
+import type { AgentExecutionOptions } from '../../agent.types';
 import type { AgentStreamEvent } from '../../streams/types';
 import type { PublicStructuredOutputOptions } from '../../types';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes, DurableStepIds } from '../constants';
@@ -127,6 +128,7 @@ async function runTurn(
     outputProcessors,
     inputProcessors,
     callOutputProcessors,
+    prepareStep,
     abortSignal,
     cache,
   }: {
@@ -136,6 +138,7 @@ async function runTurn(
     inputProcessors?: Processor[];
     /** Output processors passed with the call, which replace the agent's own. */
     callOutputProcessors?: OutputProcessor[];
+    prepareStep?: AgentExecutionOptions<any>['prepareStep'];
     /** Cancels the run when aborted. */
     abortSignal?: AbortSignal;
     cache?: InMemoryServerCache;
@@ -158,6 +161,7 @@ async function runTurn(
     runId,
     structuredOutput,
     ...(callOutputProcessors ? { outputProcessors: callOutputProcessors } : {}),
+    ...(prepareStep ? { prepareStep } : {}),
     ...(abortSignal ? { abortSignal } : {}),
   });
   const chunks: ChunkType<any>[] = [];
@@ -430,8 +434,20 @@ describe.each(['durable', 'evented'] as const)('structured output on the %s run 
     expect(tail.ofType('object-result').map(event => event.data.object)).toEqual([answer]);
     expect(tail.ofType('error')).toEqual([]);
     expect(tail.ofType('step-finish').at(-1)!.data.payload.stepResult.reason).toBe('stop');
-    // The reader validates the result again with the run-level schema, as before COR-1547.
-    expect(full.object).toBeUndefined();
+    // The reader has only the run-level schema, so it keeps the producer's object instead of
+    // validating the raw value with a schema plain never applies to this step.
+    expect(tail.ofType('object-result')[0]!.objectResultRaw).toBeUndefined();
+    expect(full.object).toEqual(answer);
+  });
+
+  it('returns the object shaped by the schema prepareStep set for the step', async () => {
+    const { full } = await runTurn(engine, {
+      model: answerModel(JSON.stringify({ name: 'Jo', title: 'Dune' })),
+      structuredOutput: { schema: z.object({ name: z.string() }) },
+      prepareStep: async () => ({ structuredOutput: { schema: z.object({ title: z.string() }) } }),
+    });
+
+    expect(full.object).toEqual({ title: 'Dune' });
   });
 
   // A reader in another process that has neither the run's live schema nor its stored workflow
