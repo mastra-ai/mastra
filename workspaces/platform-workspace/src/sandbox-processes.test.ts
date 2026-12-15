@@ -527,7 +527,7 @@ describe('PlatformSandbox.processes', () => {
       await started();
       vm.expire('first', new TimeoutError('[deadline_exceeded] context deadline exceeded'));
 
-      await expect(result).rejects.toMatchObject({ name: 'SandboxError', code: 'SANDBOX_UNRESPONSIVE' });
+      await expect(result).rejects.toMatchObject({ name: 'SandboxUnresponsiveError', code: 'SANDBOX_UNRESPONSIVE' });
       expect(vm.calls).not.toContain('first connect');
     });
 
@@ -565,7 +565,7 @@ describe('PlatformSandbox.processes', () => {
         await vi.advanceTimersByTimeAsync(14_000);
         expect(settled).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1_000);
-        await expect(result).rejects.toMatchObject({ name: 'SandboxError', code: 'SANDBOX_UNRESPONSIVE' });
+        await expect(result).rejects.toMatchObject({ name: 'SandboxUnresponsiveError', code: 'SANDBOX_UNRESPONSIVE' });
       } finally {
         vi.useRealTimers();
       }

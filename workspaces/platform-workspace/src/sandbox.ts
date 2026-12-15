@@ -6,6 +6,9 @@ import {
   CommandsApiProcessHandle,
   CommandsApiProcessManager,
   SANDBOX_TIMEOUT_GRACE_MS,
+  SandboxAsleepError,
+  SandboxGoneError,
+  SandboxUnresponsiveError,
 } from '@internal/workspace';
 import type { CommandsApi, CommandsApiHandle, CommandsApiOperation } from '@internal/workspace';
 import type { RequestContext } from '@mastra/core/di';
@@ -242,9 +245,7 @@ export interface SandboxPortAuthCookie {
  * instance are cleared, so the next `ensureRunning()` on a reused instance
  * will re-provision cleanly.
  */
-export class SandboxDestroyedError extends Error {
-  /** Reports a command that failed on it as `sandbox_gone`. */
-  readonly code = 'SANDBOX_GONE';
+export class SandboxDestroyedError extends SandboxGoneError {
   readonly sandboxId: string | undefined;
   readonly command: string;
   readonly attempts: number;
@@ -435,10 +436,9 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
         if (!this.timeLimited && !this.slept && (await this.manager.sandbox[isAsleep](error))) {
           this.exited = undefined;
           this.slept = true;
-          throw new SandboxError(
+          throw new SandboxAsleepError(
             `The sandbox went to sleep while process ${this.pid} was running. It's paused, not ended: ` +
               `read its output with get_process_output to wake the sandbox and keep waiting.`,
-            'SANDBOX_ASLEEP',
             { pid: this.pid },
           );
         }
@@ -693,9 +693,8 @@ export class PlatformSandbox extends MastraSandbox {
         if (!limit) return;
         timer = setTimeout(() => {
           reject(
-            new SandboxError(
+            new SandboxUnresponsiveError(
               `The sandbox didn't respond within ${Math.round((limit + UNRESPONSIVE_GRACE_MS) / 1000)}s, past the command's ${Math.round(limit / 1000)}s limit.`,
-              'SANDBOX_UNRESPONSIVE',
             ),
           );
           giveUp.abort();
@@ -708,7 +707,7 @@ export class PlatformSandbox extends MastraSandbox {
         return await Promise.race([run, unanswered]);
       } catch (error) {
         if (isUnresponsiveSandboxError(error)) {
-          throw new SandboxError(error.message, 'SANDBOX_UNRESPONSIVE', { cause: error });
+          throw new SandboxUnresponsiveError(error.message, { cause: error });
         }
         throw error;
       } finally {
