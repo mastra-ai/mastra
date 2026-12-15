@@ -30,7 +30,6 @@ import { ScoresLibSQL } from './domains/scores';
 import { SkillsLibSQL } from './domains/skills';
 import { ThreadStateLibSQL } from './domains/thread-state';
 import { ToolProviderConnectionsLibSQL } from './domains/tool-provider-connections';
-import { VaultLibSQL } from './domains/vault';
 import { WorkflowDefinitionsLibSQL } from './domains/workflow-definitions';
 import { WorkflowsLibSQL } from './domains/workflows';
 import { WorkspacesLibSQL } from './domains/workspaces';
@@ -61,7 +60,6 @@ export {
   FavoritesLibSQL,
   ThreadStateLibSQL,
   ToolProviderConnectionsLibSQL,
-  VaultLibSQL,
   WorkflowDefinitionsLibSQL,
   WorkflowsLibSQL,
   WorkspacesLibSQL,
@@ -299,7 +297,6 @@ export class LibSQLStore extends MastraCompositeStore {
     const toolProviderConnections = new ToolProviderConnectionsLibSQL(domainConfig);
     const notifications = new NotificationsLibSQL(domainConfig);
     const threadState = new ThreadStateLibSQL(domainConfig);
-    const vault = new VaultLibSQL(domainConfig);
 
     this.stores = {
       scores,
@@ -326,7 +323,6 @@ export class LibSQLStore extends MastraCompositeStore {
       toolProviderConnections,
       notifications,
       threadState,
-      vault,
     };
   }
 

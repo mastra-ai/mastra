@@ -42,7 +42,6 @@ import type { MastraStreamReturn } from './stream-types';
 import { SYSTEM_ROUTES } from './system';
 import { TOOL_PROVIDER_ROUTES } from './tool-providers';
 import { TOOLS_ROUTES } from './tools';
-import { VAULT_ROUTES } from './vault';
 import { VECTORS_ROUTES } from './vectors';
 import { WORKFLOWS_ROUTES } from './workflows';
 import { WORKSPACE_ROUTES } from './workspace';
@@ -201,8 +200,7 @@ export type ServerRoute<
  * by spreading them into `server.apiRoutes`:
  *
  * ```ts
- * import { VAULT_ROUTES } from './vault';
-import { KNOWLEDGE_ROUTES } from '@mastra/server/server-adapter';
+ * import { KNOWLEDGE_ROUTES } from '@mastra/server/server-adapter';
  *
  * new Mastra({
  *   server: { apiRoutes: [...KNOWLEDGE_ROUTES] },
@@ -212,7 +210,7 @@ import { KNOWLEDGE_ROUTES } from '@mastra/server/server-adapter';
  * Knowledge browsing is opt-in because it reads every page as the instance owner,
  * so a host should decide deliberately who may call it (auth, RBAC `knowledge:read`, FGA).
  */
-export const OPT_IN_ROUTES: readonly ServerRoute[] = [...KNOWLEDGE_ROUTES, ...VAULT_ROUTES];
+export const OPT_IN_ROUTES: readonly ServerRoute[] = [...KNOWLEDGE_ROUTES];
 
 const OPT_IN_ROUTE_SET = new Set<ServerRoute>(OPT_IN_ROUTES);
 
@@ -235,7 +233,6 @@ export const ALL_SERVER_ROUTES: readonly ServerRoute[] = [
   ...LOGS_ROUTES,
   ...VECTORS_ROUTES,
   ...KNOWLEDGE_ROUTES,
-  ...VAULT_ROUTES,
   ...A2A_ROUTES,
   ...WORKSPACE_ROUTES,
   ...LEGACY_ROUTES,
@@ -283,7 +280,6 @@ export type ServerRoutes = readonly [
   ...typeof LOGS_ROUTES,
   ...typeof VECTORS_ROUTES,
   ...typeof KNOWLEDGE_ROUTES,
-  ...typeof VAULT_ROUTES,
   ...typeof A2A_ROUTES,
   ...typeof AGENT_BUILDER_ROUTES,
   ...typeof WORKSPACE_ROUTES,
@@ -312,5 +308,3 @@ export { KNOWLEDGE_ROUTES } from './knowledge';
 
 // Export permission utilities
 export { derivePermission, extractResource, deriveAction, getEffectivePermission } from './permissions';
-
-export { VAULT_ROUTES } from './vault';
