@@ -150,8 +150,8 @@ export function knowledgeOwnerEndpoint(
     );
     const action = registry.resolve(capability);
     const remaining = deadline - Date.now();
-    check(action && remaining > 0 && remaining <= action.timeoutMs);
-    const signal = AbortSignal.timeout(remaining);
+    check(action && remaining > 0);
+    const signal = AbortSignal.timeout(Math.min(remaining, action.timeoutMs));
     const payload = await redeem(structuredClone(ticket));
     check(
       payload.invocationId === invocationId &&

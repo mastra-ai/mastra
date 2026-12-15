@@ -66,6 +66,26 @@ it('requires the designated channel even with the same implementation available 
   expect(remote).toHaveBeenCalledTimes(1);
   expect(local).not.toHaveBeenCalled();
 });
+it('caps the local timeout when the worker clock trails the broker by 50ms', async () => {
+  const { call, local, remote, connect } = await setup();
+  const now = vi.spyOn(Date, 'now');
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  try {
+    connect(ticket => {
+      // Only the endpoint's initial clock read is on the worker.
+      now.mockReturnValueOnce(ticket.deadline - 5050);
+      return ticket;
+    });
+    expect(await call()).toMatchObject({ status: 'success', result: 'remote' });
+    expect(timeout).toHaveBeenCalledWith(5000);
+    expect(remote).toHaveBeenCalledTimes(1);
+    expect(local).not.toHaveBeenCalled();
+  } finally {
+    now.mockRestore();
+    timeout.mockRestore();
+  }
+});
+
 it.each(['generation', 'binding', 'revision', 'deadline', 'owner'])(
   'rejects wrong %s before execution',
   async field => {
