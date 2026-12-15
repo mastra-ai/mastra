@@ -1,0 +1,20 @@
+import { InvalidArgumentError } from 'commander';
+import { describe, expect, it } from 'vitest';
+
+import { parsePositiveWholeNumber, parseWholeNumber } from './utils';
+
+describe('CLI option parsers', () => {
+  it('accepts non-negative whole numbers and rejects everything else', () => {
+    expect(parseWholeNumber('0')).toBe(0);
+    expect(parseWholeNumber('42')).toBe(42);
+    for (const invalid of ['-1', '1.5', '1e2', ' 1', 'abc', '']) {
+      expect(() => parseWholeNumber(invalid)).toThrow(InvalidArgumentError);
+    }
+  });
+
+  it('requires positive whole numbers for 1-based options', () => {
+    expect(parsePositiveWholeNumber('1')).toBe(1);
+    expect(() => parsePositiveWholeNumber('0')).toThrow(InvalidArgumentError);
+    expect(() => parsePositiveWholeNumber('no')).toThrow(InvalidArgumentError);
+  });
+});

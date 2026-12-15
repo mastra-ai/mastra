@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import * as p from '@clack/prompts';
+import degit from 'degit';
 import { execa } from 'execa';
 import yoctoSpinner from 'yocto-spinner';
 
@@ -84,6 +85,32 @@ async function directoryExists(dirPath: string): Promise<boolean> {
   }
 }
 
+async function cloneWithDegit(source: string, targetPath: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  if (!signal) {
+    await degit(source).clone(targetPath);
+    return;
+  }
+
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      try {
+        signal.throwIfAborted();
+      } catch (error) {
+        reject(error);
+      }
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+
+  try {
+    await Promise.race([degit(source).clone(targetPath), aborted]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 async function cloneRepositoryWithoutGit(
   template: Template,
   targetPath: string,
@@ -101,10 +128,7 @@ async function cloneRepositoryWithoutGit(
     : `${template.githubUrl.replace('https://github.com/', '')}${branch ? `#${branch}` : ''}`;
 
   try {
-    await execa('npx', ['degit', degitSource, targetPath], {
-      cwd: process.cwd(),
-      ...(signal ? { cancelSignal: signal } : {}),
-    });
+    await cloneWithDegit(degitSource, targetPath, signal);
     signal?.throwIfAborted();
 
     if ((await fs.readdir(targetPath)).length === 0) {
