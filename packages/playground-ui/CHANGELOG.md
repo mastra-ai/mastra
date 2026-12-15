@@ -1,5 +1,16 @@
 # @mastra/playground-ui
 
+## 75.0.0-alpha.10
+
+### Patch Changes
+
+- A Knowledge link `[[a|b]]` now always opens page `a` with the label `b`, in agent tools and in Studio. Before, a page whose key or name was `a|b` took the link. Link to such a page by escaping each `|`, as in `[[Q3 \| Q4 plan]]`. Importing a page titled `Rota|On call` no longer moves existing `[[Rota|On call]]` links off `Rota`. Links saved before this change keep their old target in backlinks until their page is written again; run `knowledge.reindexLinks()` once after upgrading to update them all. ([#33331](https://github.com/mastra-ai/mastra/pull/33331))
+
+- Updated dependencies [[`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`efa8fcb`](https://github.com/mastra-ai/mastra/commit/efa8fcbb359ef3bafafa56bbc26eb93a09eed2d7), [`a13aaee`](https://github.com/mastra-ai/mastra/commit/a13aaee5f9876859a9b7c69f6902dc5bda844c3b)]:
+  - @mastra/core@1.90.0-alpha.10
+  - @mastra/react@1.19.0-alpha.10
+  - @mastra/client-js@1.66.0-alpha.10
+
 ## 75.0.0-alpha.9
 
 ### Patch Changes

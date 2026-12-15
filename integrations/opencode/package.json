@@ -1,6 +1,6 @@
 {
   "name": "@mastra/opencode",
-  "version": "0.2.0-alpha.10",
+  "version": "0.2.0-alpha.11",
   "description": "OpenCode plugin for Mastra Observational Memory",
   "type": "module",
   "sideEffects": false,
