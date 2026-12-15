@@ -609,24 +609,27 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
                 session,
                 ...(body.data.toolCallId ? { toolCallId: body.data.toolCallId } : {}),
                 decision,
-                declineReason: reason ?? 'Declined from the card.',
+                declineReason: reason ?? (ctx.surface === 'mcp' ? 'Declined over MCP.' : 'Declined from the card.'),
               },
             );
           } catch (error) {
             return json({ error: error instanceof Error ? error.message : String(error) }, 409);
           }
           const { toolCallId, toolName } = answered;
+          const origin = ctx.origin();
           await options.audit?.record({
             orgId: session.orgId,
             actorId: tenant.userId,
             actorType: 'human',
+            ...(origin.actorProfile ? { actorProfile: origin.actorProfile } : {}),
+            context: origin.context,
             action: decision === 'approve' ? 'factory.run.approved' : 'factory.run.dismissed',
             ...(session.factoryProjectId ? { factoryProjectId: session.factoryProjectId } : {}),
             targets: [
               { type: 'session', id: session.sessionId },
               ...(binding ? [{ type: 'work_item' as const, id: binding.workItemId }] : []),
             ],
-            metadata: { toolCallId, toolName, sessionId: session.sessionId, decision, cause: 'web' },
+            metadata: { toolCallId, toolName, sessionId: session.sessionId, decision, cause: ctx.surface },
           });
           return json({ answered: decision, sessionId: session.sessionId, toolCallId, toolName });
         },
@@ -928,11 +931,11 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
         effect: 'destructive',
         handle: async (input, ctx) => {
           const tenant = orgTenant(ctx.tenant);
-          const body = (await input.json().catch(() => undefined)) as { visibility?: unknown } | undefined;
-          const visibility = body?.visibility;
-          if (visibility !== 'private' && visibility !== 'org') {
-            return json({ error: "visibility must be 'private' or 'org'" }, 400);
-          }
+          const body = FACTORY_ROUTE_CONTRACTS.sessionVisibilityUpdate.bodySchema.safeParse(
+            await input.json().catch(() => undefined),
+          );
+          if (!body.success) return json({ error: "visibility must be 'private' or 'org'" }, 400);
+          const { visibility } = body.data;
           const sessionId = sessionIdOf(input);
           const match = await resolveSession(options.sourceControls, sessionId);
           const row = match?.session;

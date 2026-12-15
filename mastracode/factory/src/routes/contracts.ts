@@ -1378,7 +1378,7 @@ const userSessionSchema = z.object({
   updatedAt: z.string(),
 });
 
-export const sessionTitleBodySchema = z.object({ title: z.string() });
+export const sessionTitleBodySchema = z.object({ title: z.string().trim().min(1) });
 export const sessionVisibilityBodySchema = z.object({ visibility: sessionVisibilitySchema });
 export const sessionApprovalAnswerBodySchema = z
   .object({
@@ -1971,7 +1971,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
   sessionDelete: {
     method: 'DELETE',
     path: '/web/user-sessions/:sessionId',
-    description: 'Delete a session you own, with its conversation and sandbox',
+    description: 'Delete a session you own and its sandbox. Its stored conversation is kept',
     pathSchema: sessionPathSchema,
     responseSchema: z.object({ removed: z.literal(true) }),
   },

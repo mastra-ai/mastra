@@ -2357,6 +2357,7 @@ describe('session housekeeping over MCP', () => {
         context: () => ({
           tenant: { orgId: 'org-1', userId: MEMBER.workosId },
           authEnabled: true,
+          surface: 'mcp',
           isAdmin: async () => false,
           audit: async () => {},
           origin: () => ({ actorProfile: undefined, context: {} }),
@@ -2418,6 +2419,21 @@ describe('session housekeeping over MCP', () => {
   it("changes and deletes the caller's own session, and leaves a teammate's alone", async () => {
     const { sourceControl, toolsFor } = await overMcp();
     const tools = toolsFor('write');
+    const before = await sourceControl.sessions.getBySessionId('mine');
+
+    await expect(
+      tools.factory_session_title_update!.execute!({ sessionId: 'mine', body: { title: '   ' } }, {} as never),
+    ).resolves.toMatchObject({ error: true, message: expect.stringContaining('body.title') });
+    await expect(
+      tools.factory_session_visibility_update!.execute!(
+        { sessionId: 'mine', body: { visibility: 'everyone' } },
+        {} as never,
+      ),
+    ).resolves.toMatchObject({ error: true, message: expect.stringContaining('body.visibility') });
+    expect(await sourceControl.sessions.getBySessionId('mine')).toMatchObject({
+      title: before?.title,
+      visibility: before?.visibility,
+    });
 
     const unshared = (await tools.factory_session_visibility_update!.execute!(
       { sessionId: 'mine', body: { visibility: 'private' } },

@@ -848,7 +848,7 @@ Target:
     ],
   });
   addAction(factorySession, 'delete', FACTORY_API_ROUTE_CATALOG.sessionDelete, {
-    description: 'Delete a session you own, with its conversation and sandbox',
+    description: 'Delete a session you own and its sandbox. Its stored conversation is kept',
     routePlacement: 'origin',
   });
   addAction(factorySession, 'sandbox-start', FACTORY_API_ROUTE_CATALOG.sessionSandboxStart, {

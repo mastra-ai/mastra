@@ -109,7 +109,7 @@ export const FACTORY_API_ROUTE_METADATA = {
     "contractKey": "sessionDelete",
     "method": "DELETE",
     "path": "/web/user-sessions/:sessionId",
-    "description": "Delete a session you own, with its conversation and sandbox",
+    "description": "Delete a session you own and its sandbox. Its stored conversation is kept",
     "pathParams": [
       "sessionId"
     ],
@@ -15117,7 +15117,8 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       "type": "object",
       "properties": {
         "title": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
