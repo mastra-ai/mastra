@@ -129,7 +129,7 @@ The server calls the reader only after its own auth and permission checks, so ca
 
 - Results default to the app's environment (`Mastra({ environment })`, `development` under `mastra dev`). Anyone who may read observability can still filter for any other environment in the project.
 - Scores and feedback you add or change in Studio change the project's data. Deleting traces isn't supported.
-- Without `server.auth`, the server only uses the reader for requests to a loopback host from the same origin, so open Studio at `localhost`. Other callers get a 403.
+- Without `server.auth`, the server only uses the reader under `mastra dev`, for Studio at `localhost`. A built app without `server.auth` answers 403. `mastra dev` trusts anyone who can reach its port, so set `server.auth` when it runs on a shared network.
 
 ## View observability data
 

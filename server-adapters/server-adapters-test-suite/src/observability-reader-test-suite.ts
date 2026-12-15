@@ -5,7 +5,7 @@ import type { RoleDefinition } from '@mastra/core/auth/ee';
 import type { ObservabilityReader } from '@mastra/core/observability';
 import { InMemoryStore } from '@mastra/core/storage';
 import { Observability, TestExporter } from '@mastra/observability';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 export interface ObservabilityReaderTestConfig {
   /** Serve `mastra` over real HTTP on a loopback port and return its origin, e.g. `http://localhost:1234`. */
@@ -51,16 +51,39 @@ const ROLES: RoleDefinition[] = [
 
 const timeRange = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-02T00:00:00.000Z' };
 
+function setMastraDev(value: string | undefined) {
+  if (value === undefined) delete process.env.MASTRA_DEV;
+  else process.env.MASTRA_DEV = value;
+}
+
+/** Sends `GET path` with a `Host` header of the caller's choosing, which `fetch` doesn't allow. */
+function getWithHost(url: string, path: string, host: (port: string) => string) {
+  return new Promise<number | undefined>((resolve, reject) => {
+    const target = new URL(path, url);
+    httpRequest(target, { headers: { host: host(target.port) } }, res => {
+      res.resume();
+      resolve(res.statusCode);
+    })
+      .on('error', reject)
+      .end();
+  });
+}
+
 /**
  * `new Observability({ reader })` answers the app's observability routes, after the server's own
- * auth and permission checks. Run on every server adapter.
+ * auth and permission checks. Run on every server adapter. Tests without server auth run as
+ * `mastra dev` (`MASTRA_DEV=true`) unless they say otherwise.
  */
 export function createObservabilityReaderTestSuite({ startServer }: ObservabilityReaderTestConfig) {
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  const initialMastraDev = process.env.MASTRA_DEV;
+
+  beforeEach(() => setMastraDev('true'));
 
   afterEach(async () => {
     await server?.close();
     server = undefined;
+    setMastraDev(initialMastraDev);
   });
 
   async function start(options: { auth?: boolean; environment?: string } = {}) {
@@ -93,6 +116,8 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
   }
 
   describe('with server auth', () => {
+    beforeEach(() => setMastraDev(undefined));
+
     it('refuses signed-out callers before the reader sees the request', async () => {
       const { url, calls } = await start({ auth: true });
       const response = await fetch(`${url}/api/observability/traces`);
@@ -135,7 +160,7 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
     });
   });
 
-  describe('without server auth', () => {
+  describe('without server auth, under mastra dev', () => {
     it("refuses another web page's requests without calling the reader", async () => {
       const { url, calls } = await start();
       const response = await fetch(`${url}/api/observability/traces`, { headers: { origin: 'https://evil.example' } });
@@ -145,15 +170,7 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
 
     it('refuses requests addressed to a non-loopback host without calling the reader', async () => {
       const { url, calls } = await start();
-      const status = await new Promise<number | undefined>((resolve, reject) => {
-        const target = new URL('/api/observability/traces', url);
-        httpRequest(target, { headers: { host: `evil.example:${target.port}` } }, res => {
-          res.resume();
-          resolve(res.statusCode);
-        })
-          .on('error', reject)
-          .end();
-      });
+      const status = await getWithHost(url, '/api/observability/traces', port => `evil.example:${port}`);
       expect(status).toBe(403);
       expect(calls).toHaveLength(0);
     });
@@ -166,6 +183,25 @@ export function createObservabilityReaderTestSuite({ startServer }: Observabilit
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ from: 'reader', path: '/traces/a%2Fb' });
       expect(calls).toMatchObject([{ method: 'GET', environment: 'staging' }]);
+    });
+  });
+
+  // `Host` is up to the client, so outside `mastra dev` a loopback host proves nothing.
+  describe('without server auth, outside mastra dev', () => {
+    beforeEach(() => setMastraDev(undefined));
+
+    it('refuses a request claiming a loopback host without calling the reader', async () => {
+      const { url, calls } = await start();
+      const status = await getWithHost(url, '/api/observability/traces', port => `localhost:${port}`);
+      expect(status).toBe(403);
+      expect(calls).toHaveLength(0);
+    });
+
+    it("refuses this machine's Studio without calling the reader", async () => {
+      const { url, calls } = await start();
+      const response = await fetch(`${url}/api/observability/traces`, { headers: { origin: url } });
+      expect(response.status).toBe(403);
+      expect(calls).toHaveLength(0);
     });
   });
 

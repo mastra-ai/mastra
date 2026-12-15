@@ -79,6 +79,8 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  // The app has no server.auth, so the reader only answers Studio under `mastra dev`.
+  vi.stubEnv('MASTRA_DEV', 'true');
   vi.stubEnv('MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT', upstream.url);
   vi.stubEnv('MASTRA_CLOUD_TRACES_ENDPOINT', '');
 });

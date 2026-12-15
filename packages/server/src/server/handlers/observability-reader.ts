@@ -40,10 +40,12 @@ export function withObservabilityReader<TRoute extends ServerRoute<any, any, any
       const reader = params.mastra.observability?.getReader?.();
       if (!reader) return handler(params as never);
 
-      // A reader answers with credentials the caller doesn't have. Without a signed-in user, only this
-      // machine's Studio may use it: the same checks as Studio's Agent Learning dev proxy
-      // (`packages/deployer/src/server/handlers/agent-learning.ts`).
-      if (!params.requestContext?.get(MASTRA_USER_KEY)) refuseUnlessLocal(params.request);
+      // A reader answers with credentials the caller doesn't have, so without a signed-in user it only
+      // serves Studio under `mastra dev`, like Studio's Agent Learning proxy
+      // (`packages/deployer/src/server/handlers/agent-learning.ts`). `mastra dev` already trusts anyone
+      // who can reach its port (see `isDevPlaygroundRequest`); the host and origin checks only stop
+      // other web pages, since a client off the browser can send any `Host`.
+      if (!params.requestContext?.get(MASTRA_USER_KEY)) refuseUnlessDevStudio(params.request);
 
       const path = fillPath(route.path.slice(OBSERVABILITY_PREFIX.length), params);
       const response = await reader.handle(toReaderRequest(route, path, params), {
@@ -60,7 +62,12 @@ export function withObservabilityReader<TRoute extends ServerRoute<any, any, any
   } as TRoute;
 }
 
-function refuseUnlessLocal(request: Request | undefined) {
+function refuseUnlessDevStudio(request: Request | undefined) {
+  if (process.env.MASTRA_DEV !== 'true') {
+    throw new HTTPException(403, {
+      message: 'The observability reader only answers signed-in users, or Studio under mastra dev',
+    });
+  }
   const url = request ? new URL(request.url) : undefined;
   if (!url || !LOOPBACK_HOSTS.has(url.hostname)) {
     throw new HTTPException(403, {
@@ -81,9 +88,10 @@ function fillPath(path: string, params: Record<string, unknown>): string {
 }
 
 /**
- * The request for the reader: the route's path and the caller's query string and headers, with the validated body.
- * Handlers get path params, query params and body fields spread together, so the body is what's left after removing
- * the server's context keys, the path params and the query params.
+ * The request for the reader: the route's path and the caller's headers, with the validated params. Handlers get path
+ * params, query params and body fields spread together, so the fields are what's left after removing the server's
+ * context keys and the path params. On the route's own request the caller's query string is sent as is and the body
+ * is the rest; in-process calls (e.g. MCP tools) carry another URL, so all fields go in the query or the body.
  */
 function toReaderRequest(
   route: ServerRoute<any, any, any>,
@@ -95,7 +103,8 @@ function toReaderRequest(
     `${(params.routePrefix ?? '').replace(/\/+$/, '')}${OBSERVABILITY_PREFIX}${path}`,
     original?.origin ?? 'http://localhost',
   );
-  if (original) url.search = original.search;
+  const routeRequest = original !== undefined && isRouteRequest(original, path);
+  if (routeRequest) url.search = original.search;
 
   const pathParamNames = new Set([...route.path.matchAll(ROUTE_PATH_PARAM)].map(([, name]) => name));
   const fields = Object.entries(params).filter(
@@ -107,13 +116,25 @@ function toReaderRequest(
   headers.delete('content-length');
   headers.delete('transfer-encoding');
   const sendsBody = route.method !== 'GET' && route.method !== 'HEAD';
-  if (!original && !sendsBody) {
-    // In-process calls (e.g. MCP tools) have no URL, so a GET's params become its query string.
-    for (const [key, value] of fields) {
-      for (const item of Array.isArray(value) ? value : [value]) url.searchParams.append(key, String(item));
-    }
+  if (!routeRequest && !sendsBody) {
+    for (const [key, value] of fields) url.searchParams.append(key, toQueryValue(value));
   }
   const body = sendsBody && fields.length > 0 ? JSON.stringify(Object.fromEntries(fields)) : undefined;
   if (body) headers.set('content-type', 'application/json');
   return new Request(url, { method: route.method, headers, body });
+}
+
+function isRouteRequest(original: URL, path: string): boolean {
+  try {
+    return decodeURIComponent(original.pathname).endsWith(decodeURIComponent(`${OBSERVABILITY_PREFIX}${path}`));
+  } catch {
+    return false;
+  }
+}
+
+// The form the routes' query schemas parse: complex values as JSON (`wrapSchemaForQueryParams`).
+function toQueryValue(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'object' && value !== null) return JSON.stringify(value);
+  return String(value);
 }

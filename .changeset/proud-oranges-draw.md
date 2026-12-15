@@ -16,4 +16,4 @@ export const mastra = new Mastra({
 });
 ```
 
-Results default to the app's environment, but anyone who may read observability can read every environment in the project. Scores and feedback written in Studio change the project's data; deleting traces isn't supported.
+Without `server.auth`, it only answers Studio at `localhost` under `mastra dev`. Results default to the app's environment, but anyone who may read observability can read every environment in the project. Scores and feedback written in Studio change the project's data; deleting traces isn't supported.

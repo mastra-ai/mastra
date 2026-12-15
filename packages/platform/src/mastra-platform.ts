@@ -417,11 +417,12 @@ export class MastraProject {
    * observability with `MastraPlatformExporter`; no local observability storage is needed.
    *
    * The server calls it from its observability routes after `server.auth` and permission checks
-   * (`observability:read`, `observability:write`). Without a signed-in user it only answers Studio on
-   * a loopback host. Requests go to the same host the exporter sends to, with this project's access
-   * token, and default to the app's environment; that is a default filter, not a boundary, so anyone
-   * who may read observability can read every environment in the project. Scores and feedback written
-   * in Studio change the project's data. Deleting traces isn't supported.
+   * (`observability:read`, `observability:write`). Without a signed-in user it only answers Studio at
+   * `localhost` under `mastra dev`; a built app answers 403. Requests go to the same host the exporter
+   * sends to, with this project's access token, and default to the app's environment; that is a
+   * default filter, not a boundary, so anyone who may read observability can read every environment in
+   * the project. Scores and feedback written in Studio change the project's data. Deleting traces
+   * isn't supported.
    *
    * @example
    * ```ts
