@@ -147,7 +147,7 @@ await slack.configure({
     isOptional: true,
     defaultValue: 'false',
     description:
-      "Posts cards as Slack's native [card block](https://docs.slack.dev/reference/block-kit/blocks/card-block): a bordered card with a title, subtitle, body, and up to three buttons. Cards with other elements (fields, tables, images, selects, or more buttons) or text over Slack's card limits are posted as header and section blocks. Button action IDs and notification text stay the same.",
+      "Posts cards as Slack's native blocks. A short card with text and up to three buttons becomes a bordered [card block](https://docs.slack.dev/reference/block-kit/blocks/card-block). A bigger card with a title, such as one with code blocks, fields, a table, or more buttons, becomes a [container block](https://docs.slack.dev/reference/block-kit/blocks/container-block) that holds the same blocks as before. Untitled cards that don't fit a card block, cards with charts, and cards with more than ten blocks are posted as header and section blocks. Button action IDs and notification text stay the same.",
   },
   {
     name: 'waitUntil',

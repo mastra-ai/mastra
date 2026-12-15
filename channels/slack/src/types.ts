@@ -231,11 +231,13 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
   logger?: SlackAdapterConfig['logger'];
 
   /**
-   * Post cards as Slack's native `card` block: a bordered card with a title,
-   * subtitle, body and up to three buttons. A card that holds anything else
-   * (fields, tables, images, selects, more buttons, or text over Slack's limits)
-   * is still posted as header and section blocks. Button action ids and the
-   * notification text are the same either way.
+   * Post cards as Slack's native blocks. A short card with text and up to three
+   * buttons becomes a bordered `card` block. A bigger card with a title, such as
+   * one with code blocks, fields, a table or more buttons, becomes a `container`
+   * block holding the same blocks as today. Anything else (untitled cards that
+   * don't fit a `card`, charts, more than ten blocks) is still posted as header
+   * and section blocks. Button action ids and the notification text are the same
+   * either way.
    *
    * @default false
    */
