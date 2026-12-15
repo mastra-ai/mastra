@@ -50,7 +50,7 @@ const REMOTE_READY_MS = 10_000;
 
 // The image's Neovim when it has one; otherwise an official release under ~/.mastra-workstation, one
 // directory per version so a new pin reaches sandboxes that have an older install. Checked against its
-// pinned digest (an empty pin or digest never matches) and staged beside it, then moved in whole so an
+// pinned digest (an empty pin never matches) and staged beside it, then moved in whole so an
 // interrupted or tampered download never looks installed.
 // Neovim and each `nvim --server` call create the log directory on start; in a fresh home they race, and
 // a loser either leaves the editor on a "Press ENTER" prompt or writes nvim.log into its working
@@ -73,7 +73,7 @@ if [ ! -x "$dir/bin/nvim" ]; then
   fi
   if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$stage.tar.gz"); else got=$(shasum -a 256 "$stage.tar.gz"); fi
   got=\${got%% *}
-  if [ -z "$want" ] || [ -z "$got" ] || [ "$got" != "$want" ]; then
+  if [ -z "$want" ] || [ "$got" != "$want" ]; then
     rm -rf "$stage" "$stage.tar.gz"; echo "$url has SHA-256 $got, not the pinned $want" >&2; exit 4
   fi
   tar -xzf "$stage.tar.gz" -C "$stage" --strip-components=1 || { rm -rf "$stage" "$stage.tar.gz"; exit 4; }
@@ -121,8 +121,8 @@ export interface EditorSessionOptions {
 const RELEASE_VERSION = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 
-/** The sandbox's Neovim, installing `release` when it has none; returns the binary's path. */
-export async function installNvim(exec: CodingExec, sandboxId: string, release: NvimRelease): Promise<string> {
+/** Throws unless `release` names a release tag and a SHA-256 digest for each archive. */
+export function checkNvimRelease(release: NvimRelease): void {
   if (!RELEASE_VERSION.test(release.version)) {
     throw new Error(`editor.nvim.version ${JSON.stringify(release.version)} isn't a Neovim release tag.`);
   }
@@ -131,6 +131,11 @@ export async function installNvim(exec: CodingExec, sandboxId: string, release: 
       throw new Error(`editor.nvim.sha256.${arch} isn't a SHA-256 hex digest.`);
     }
   }
+}
+
+/** The sandbox's Neovim, installing `release` when it has none; returns the binary's path. */
+export async function installNvim(exec: CodingExec, sandboxId: string, release: NvimRelease): Promise<string> {
+  checkNvimRelease(release);
   const installed = await exec(INSTALL_NVIM, {
     env: {
       NVIM_VERSION: release.version,

@@ -88,6 +88,13 @@ async function openWorkstation(
   return { app, fixture, logins };
 }
 
+it('refuses a malformed Neovim pin before creating a coding sandbox', async () => {
+  const { app, fixture } = await openWorkstation({ nvim: { version: 'v0.13.0', sha256: { x86_64: '', arm64: '' } } });
+
+  await press(app, keys.ctrlE, "editor.nvim.sha256.x86_64 isn't a SHA-256 hex digest.");
+  expect(fixture.state.creates).toEqual([]);
+});
+
 describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
   it('opens Neovim in the coding sandbox, and toggles with the thread keeping both as they were', async () => {
     const { app, fixture, logins } = await openWorkstation();

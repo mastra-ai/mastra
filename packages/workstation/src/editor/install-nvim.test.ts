@@ -1,6 +1,6 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,17 +9,41 @@ import type { CodingExec } from '../coding/run-bridge.js';
 import { INSTALL_NVIM, installNvim } from './editor-session.js';
 import type { NvimRelease } from './editor-session.js';
 
+const SCRIPT_TOOLS = [
+  'sh',
+  'mkdir',
+  'rm',
+  'mv',
+  'cp',
+  'cat',
+  'uname',
+  'tar',
+  'gzip',
+  'sed',
+  'tr',
+  'head',
+  'sha256sum',
+  'shasum',
+];
+
+const NO_HASH = { sha256sum: '#!/bin/sh\nexit 127\n', shasum: '#!/bin/sh\nexit 127\n' };
+
 const url = (version: string, arch: string) =>
   `https://github.com/neovim/neovim/releases/download/${version}/nvim-linux-${arch}.tar.gz`;
 
 /**
  * A sandbox without Neovim: a temp home, a `curl` that serves local archives and logs each URL, and a PATH
- * of only the system directories (so this machine's own `nvim`, if any, isn't found).
+ * of only the other tools the install script runs.
  */
 function sandbox(tools: Record<string, string> = {}) {
   const home = mkdtempSync(join(tmpdir(), 'install-nvim-'));
   const bin = join(home, '.bin');
   mkdirSync(bin);
+  // Only the tools the script uses, so a Neovim installed on this machine can't answer for the sandbox's.
+  for (const tool of SCRIPT_TOOLS) {
+    const path = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+    if (path && !(tool in tools)) symlinkSync(path, join(bin, tool));
+  }
   const downloads: Record<string, string> = {};
   writeFileSync(
     join(bin, 'curl'),
@@ -52,7 +76,7 @@ cp "$file" "$out"
   const exec: CodingExec = (command, options = {}) =>
     localExec({
       HOME: home,
-      PATH: `${bin}:/usr/bin:/bin`,
+      PATH: bin,
       DOWNLOADS: Object.entries(downloads)
         .map(([from, file]) => `${from}=${file}`)
         .join(';'),
@@ -97,7 +121,7 @@ describe('installNvim', () => {
     expect(existsSync(join(box.home, '.mastra-workstation/nvim-v9.9.9.partial.tar.gz'))).toBe(false);
   });
 
-  it('refuses a pin that is not a release tag and SHA-256 digests, before touching the sandbox', async () => {
+  it('refuses a pin that is not a release tag and SHA-256 digests, before running anything', async () => {
     const box = sandbox();
     box.release('v9.9.9');
 
@@ -110,15 +134,23 @@ describe('installNvim', () => {
     expect(box.downloaded()).toEqual([]);
   });
 
-  it('never installs when the script gets an empty pin and no digest', async () => {
-    // A hash tool that prints nothing: an empty digest against an empty pin must not count as a match.
-    const box = sandbox({ sha256sum: '#!/bin/sh\n' });
+  it('never installs when the script gets an empty pin, even with nothing to hash the download', async () => {
+    // An empty digest must not count as matching an empty pin.
+    const box = sandbox(NO_HASH);
     box.release('v9.9.9');
 
     const result = await box.exec(INSTALL_NVIM, {
       env: { NVIM_VERSION: 'v9.9.9', NVIM_SHA256_X86_64: '', NVIM_SHA256_ARM64: '' },
     });
     expect(result.exitCode).toBe(4);
+    expect(existsSync(join(box.home, '.mastra-workstation/nvim-v9.9.9'))).toBe(false);
+  });
+
+  it('never installs when the sandbox has no way to hash the download', async () => {
+    const box = sandbox(NO_HASH);
+    const digest = box.release('v9.9.9');
+
+    await expect(installNvim(box.exec, 'sbx-1', pin('v9.9.9', digest))).rejects.toThrow('not the pinned');
     expect(existsSync(join(box.home, '.mastra-workstation/nvim-v9.9.9'))).toBe(false);
   });
 });

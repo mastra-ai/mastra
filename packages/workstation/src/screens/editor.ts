@@ -7,7 +7,7 @@ import { Screen } from '../components/screen.js';
 import type { Env } from '../components/screen.js';
 import { fitLine, fitStart, paint } from '../components/style.js';
 import { describeError, safeText } from '../conversation.js';
-import { EditorSession } from '../editor/editor-session.js';
+import { checkNvimRelease, EditorSession } from '../editor/editor-session.js';
 import type { EditorConnect, NvimRelease } from '../editor/editor-session.js';
 import { followEdit } from '../editor/follow.js';
 import { terminalInput } from '../editor/keys.js';
@@ -160,6 +160,8 @@ export class EditorView extends Screen {
   async #open(abort: AbortController, step: (text: string) => void) {
     // Without the PTY binding there's nothing to show Neovim in, so find out before making a sandbox.
     const spawn = await loadPty();
+    // A malformed pin fails here, before it costs a sandbox.
+    if (this.source.nvim) checkNvimRelease(this.source.nvim);
     if (abort.signal.aborted) return;
     const workspace = await this.source.workspace(step);
     if (abort.signal.aborted) return;
