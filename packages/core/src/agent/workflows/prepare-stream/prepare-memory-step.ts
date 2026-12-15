@@ -2,7 +2,6 @@ import deepEqual from 'fast-deep-equal';
 import { z } from 'zod/v4';
 import { MastraFGAPermissions } from '../../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../../auth/ee';
-import { MastraError, ErrorDomain, ErrorCategory } from '../../../error';
 import type { SystemMessage } from '../../../llm';
 import type { MastraMemory } from '../../../memory/memory';
 import { MemoryRunState } from '../../../memory/run-state';
@@ -16,6 +15,7 @@ import type { InnerAgentExecutionOptions } from '../../agent.types';
 import { addSystemMessage, getInitialSignalEchoes } from '../../helpers';
 import { assertThreadOwnedByResource } from '../../memory-thread-ownership';
 import { MessageList } from '../../message-list';
+import { throwMissingMemoryIds } from '../../run-preparation';
 import type { AgentMethodType } from '../../types';
 import type { PrepareStreamRunScope } from './run-scope';
 import {
@@ -127,19 +127,12 @@ export function createPrepareMemoryStep<OUTPUT = undefined>({
       }
 
       if (!thread?.id || !resourceId) {
-        const mastraError = new MastraError({
-          id: 'AGENT_MEMORY_MISSING_RESOURCE_ID',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.USER,
-          details: {
-            agentName: capabilities.agentName,
-            threadId: thread?.id || '',
-            resourceId: resourceId || '',
-          },
-          text: `A resourceId and a threadId must be provided when using Memory. Saw threadId "${thread?.id}" and resourceId "${resourceId}"`,
+        throwMissingMemoryIds({
+          agentName: capabilities.agentName,
+          threadId: thread?.id,
+          resourceId,
+          logger: capabilities.logger,
         });
-        capabilities.logger.trackException(mastraError);
-        throw mastraError;
       }
 
       let threadObject: StorageThreadType | undefined = undefined;

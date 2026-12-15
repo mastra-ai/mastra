@@ -49,6 +49,7 @@ import type { MessageListInput } from '../message-list';
 import { modelSpanAttributes } from '../model-span-attributes';
 import { snapshotRequestContextEntries } from '../request-context-snapshot';
 import { validateAgentRequestContext } from '../request-context-validation';
+import { throwMissingMemoryIds } from '../run-preparation';
 import { openAgentRunSpan } from '../run-span';
 import type { AgentRunSpanSource } from '../run-span';
 import { SaveQueueManager } from '../save-queue';
@@ -458,6 +459,7 @@ async function prepareInScope<OUTPUT>(
         resourceId,
         agentName: publicAgentName,
         authorizeMemory,
+        logger,
       }),
     ]);
 
@@ -1255,6 +1257,7 @@ async function resolveMemoryAndThread({
   resourceId,
   agentName,
   authorizeMemory,
+  logger,
 }: {
   after: Promise<unknown>;
   agent: DurablePreparationAgent;
@@ -1263,10 +1266,12 @@ async function resolveMemoryAndThread({
   resourceId: string | undefined;
   agentName: string;
   authorizeMemory: (permission: MastraFGAPermissionInput) => Promise<void>;
+  logger: IMastraLogger | undefined;
 }): Promise<{ memory: MastraMemory | undefined; existingThread: StorageThreadType | null | undefined }> {
   await after;
   const memory = await agent.getMemory({ requestContext });
-  if (!memory || !threadId || !resourceId) return { memory, existingThread: undefined };
+  if (!memory || (!threadId && !resourceId)) return { memory, existingThread: undefined };
+  if (!threadId || !resourceId) throwMissingMemoryIds({ agentName, threadId, resourceId, logger });
   await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
   const existingThread = await memory.getThreadById({ threadId });
   if (existingThread) {
