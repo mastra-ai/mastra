@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Writable } from 'node:stream';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -168,6 +171,13 @@ describe('parseHeadlessArgs', () => {
 
   it('rejects an invalid --permission-mode value', () => {
     expect(() => parseHeadlessArgs(argv('-p', 'x', '--permission-mode', 'yolo'))).toThrow(/--permission-mode must be/);
+  });
+
+  it('parses --approvals-file and leaves it undefined when absent', () => {
+    expect(parseHeadlessArgs(argv('-p', 'x', '--approvals-file', '/tmp/run/approvals.jsonl')).approvalsFile).toBe(
+      '/tmp/run/approvals.jsonl',
+    );
+    expect(parseHeadlessArgs(argv('-p', 'x')).approvalsFile).toBeUndefined();
   });
 
   it('parses every flag together', () => {
@@ -352,6 +362,65 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
 
     const { subagents } = lifecycleMocks.createMastraCode.mock.calls[0]![0];
     expect(subagents.map((agent: { id: string }) => agent.id)).toEqual(['explore', 'plan', 'execute']);
+  });
+
+  it('turns YOLO off and answers approvals from the file when given --approvals-file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mc-approvals-'));
+    process.argv = argv('--prompt', 'do it', '--approvals-file', join(dir, 'approvals.jsonl'));
+    lifecycleMocks.createMastraCode.mockImplementation(async () => ({
+      controller: {
+        getMastra: vi.fn(() => ({ stopWorkers: vi.fn(async () => {}) })),
+        stopIntervals: vi.fn(async () => {}),
+      },
+      session: {},
+      mcpManager: { hasServers: () => false, disconnect: vi.fn(async () => {}) },
+      signalsPubSub: { async close() {} },
+    }));
+    let decided: unknown;
+    lifecycleMocks.runMC.mockImplementation(({ policy }) => ({
+      async *[Symbol.asyncIterator]() {},
+      // While the run is live, an approval waits for its line in the file.
+      result: (async () => {
+        const decision = policy.onToolApproval({
+          type: 'tool_approval_required',
+          toolCallId: 'c1',
+          toolName: 'x',
+          args: {},
+        });
+        expect(decision).toBeInstanceOf(Promise);
+        writeFileSync(join(dir, 'approvals.jsonl'), '{"toolCallId":"c1","decision":"deny"}\n');
+        decided = await decision;
+        return { status: 'completed', exitCode: 0 };
+      })(),
+    }));
+
+    await expect(runMCCli('do it')).rejects.toThrow('EXIT:0');
+
+    expect(lifecycleMocks.createMastraCode.mock.calls[0]![0].initialState).toEqual({
+      yolo: false,
+      permissionRules: { categories: { read: 'allow', edit: 'ask', execute: 'ask', mcp: 'ask' }, tools: {} },
+    });
+    expect(decided).toBe('deny');
+  });
+
+  it('leaves YOLO to settings without --approvals-file', async () => {
+    lifecycleMocks.createMastraCode.mockImplementation(async () => ({
+      controller: {
+        getMastra: vi.fn(() => ({ stopWorkers: vi.fn(async () => {}) })),
+        stopIntervals: vi.fn(async () => {}),
+      },
+      session: {},
+      mcpManager: { hasServers: () => false, disconnect: vi.fn(async () => {}) },
+      signalsPubSub: { async close() {} },
+    }));
+    lifecycleMocks.runMC.mockReturnValue({
+      async *[Symbol.asyncIterator]() {},
+      result: Promise.resolve({ status: 'completed', exitCode: 0 }),
+    });
+
+    await expect(runMCCli('do it')).rejects.toThrow('EXIT:0');
+
+    expect(lifecycleMocks.createMastraCode.mock.calls[0]![0]).not.toHaveProperty('initialState');
   });
 
   it('passes a deferred pack resolver to runMC and activates the pack only once applied', async () => {

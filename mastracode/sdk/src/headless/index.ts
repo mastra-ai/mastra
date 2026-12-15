@@ -20,6 +20,8 @@ export { runMC } from './run-mc.js';
 
 // Resolution policy
 export { autoApprovePolicy, denyPolicy, permissionModeToPolicy } from './policy.js';
+export { approvalsFilePolicy } from './approvals-file.js';
+export type { ApprovalsFilePolicy, ApprovalsFilePolicyOptions } from './approvals-file.js';
 
 // Formatters (pure, sink-agnostic)
 export {
@@ -50,6 +52,7 @@ export type {
   RunMCGoalOptions,
   ResolutionPolicy,
   SuspensionOutcome,
+  ToolApprovalDecision,
   RunMode,
   ThinkingLevel,
   PermissionMode,

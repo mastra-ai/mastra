@@ -16,6 +16,7 @@ import { createMastraCode } from '../index.js';
 import { activateModePackInSettings, resolveModePackArg, resolvePackSelection } from '../onboarding/pack-activation.js';
 import { listBuiltinModePacks } from '../onboarding/packs.js';
 import { loadSettings, resolveModelDefaults, saveSettings } from '../onboarding/settings.js';
+import { createDefaultRules } from '../permissions.js';
 import {
   createProcessMemoryDiagnosticsFromEnvironment,
   startConfiguredProcessMemoryDiagnostics,
@@ -24,6 +25,7 @@ import {
 import { setupDebugLogging } from '../utils/debug-log.js';
 import { releaseAllThreadLocks } from '../utils/thread-lock.js';
 
+import { approvalsFilePolicy } from './approvals-file.js';
 import { buildParseArgsOptions, FLAGS, renderFlagUsage } from './flags.js';
 import { createHumanFormatState, formatHuman, formatJsonl, isJsonlEvent, renderJsonResult } from './format.js';
 import { permissionModeToPolicy } from './policy.js';
@@ -52,6 +54,8 @@ export interface HeadlessArgs {
   maxTurns?: number;
   /** Named permission mode resolving to a built-in policy. Defaults to `auto`. */
   permissionMode?: PermissionMode;
+  /** File answering tool approvals from another process; see {@link approvalsFilePolicy}. */
+  approvalsFile?: string;
 }
 
 const parseArgsOptions = buildParseArgsOptions();
@@ -249,6 +253,9 @@ export async function runMCCli(
   // Default to a non-zero exit so an unexpected throw before the run resolves
   // still surfaces as a failure to the caller / CI.
   let exitCode = 1;
+  const approvals = args.approvalsFile
+    ? approvalsFilePolicy(args.approvalsFile, { base: permissionModeToPolicy(args.permissionMode ?? 'auto') })
+    : undefined;
   try {
     boot = await createMastraCode({
       settingsPath: args.settings,
@@ -256,6 +263,9 @@ export async function runMCCli(
       subagents: resolveSubagentsSetting(settings.preferences.subagentsEnabled),
       // Headless approves submit_plan without starting a goal.
       planApprovalStartsGoal: false,
+      // Headless starts in YOLO mode, where no tool asks. Answering approvals from a file means the
+      // caller wants them asked: reads run, while edits, commands and MCP tools wait for an answer.
+      ...(args.approvalsFile ? { initialState: { yolo: false, permissionRules: createDefaultRules() } } : {}),
     });
     const { controller, session, mcpManager } = boot;
 
@@ -297,7 +307,7 @@ export async function runMCCli(
       title: args.title,
       timeoutMs: args.timeout ? args.timeout * 1000 : undefined,
       maxTurns: args.maxTurns,
-      policy: args.permissionMode ? permissionModeToPolicy(args.permissionMode) : undefined,
+      policy: approvals ?? (args.permissionMode ? permissionModeToPolicy(args.permissionMode) : undefined),
     });
 
     // Stream live events for human + jsonl modes. (json mode prints only the final object.)
@@ -330,6 +340,7 @@ export async function runMCCli(
     exitCode = 1;
   } finally {
     // --- Teardown (always runs, even on a thrown error) ---
+    approvals?.close();
     releaseAllThreadLocks();
     if (boot) {
       // Stop plugin-contributed signal providers (and the plugin reload listener)
