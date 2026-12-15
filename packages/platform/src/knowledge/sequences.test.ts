@@ -149,7 +149,47 @@ describe('sequences through PlatformKnowledge', () => {
         sequence: { orderBy: 'timeline' },
       }),
     ).rejects.toThrow(/sequences/);
-    expect(storage.sequences).toBeUndefined();
+    expect(storage.getCapabilities().supportsSequenceWrites).toBe(false);
+  });
+
+  it('keeps the sequence operations a service answers when it lacks others', async () => {
+    const { storage, calls } = await service(operation =>
+      operation === 'sequences.getSequence'
+        ? { body: { pageId: 'p1', orderBy: 'timeline', itemSchema: null } }
+        : operation === 'sequences.listItems'
+          ? { body: { items: [], nextCursor: null } }
+          : operation === 'writeSequenceItems'
+            ? { body: { results: [], ref: 'org:acme#log' } }
+            : unknownOperation,
+    );
+    const sequences = storage.sequences!;
+    await expect(sequences.searchItems({ sequenceId: 'p1', query: 'x' } as never)).resolves.toEqual([]);
+    await expect(
+      storage.createSequencePage({
+        page: { parentId: 's1', name: 'Log', provenance: { author: 'agent:sam' } },
+        sequence: { orderBy: 'timeline' },
+      }),
+    ).rejects.toThrow(/sequences/);
+
+    expect(storage.sequences).toBeDefined();
+    await expect(sequences.getSequence({ pageId: 'p1' })).resolves.toMatchObject({ pageId: 'p1' });
+    await expect(sequences.listItems({ sequenceId: 'p1' } as never)).resolves.toEqual({ items: [], nextCursor: null });
+    await expect(
+      storage.writeSequenceItems({
+        pageId: 'p1',
+        read: 'all',
+        expect: { scopeId: 's1' },
+        write: { op: 'remove', items: [] },
+      } as never),
+    ).resolves.toEqual({ results: [], ref: 'org:acme#log' });
+    await expect(sequences.searchItems({ sequenceId: 'p1', query: 'y' } as never)).resolves.toEqual([]);
+    expect(calls.map(call => call.operation)).toEqual([
+      'sequences.searchItems',
+      'createSequencePage',
+      'sequences.getSequence',
+      'sequences.listItems',
+      'writeSequenceItems',
+    ]);
   });
 
   it('round-trips item properties that look like transport wrappers as plain data', () => {

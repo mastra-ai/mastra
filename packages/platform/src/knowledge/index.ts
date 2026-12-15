@@ -254,7 +254,9 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
   readonly #sequences = new RemoteKnowledgeSequences(this);
   // Set once the service answers that it has no sequence operations; sequences are then undefined.
-  #noSequences = false;
+  // Sequence operations an older service answered as unknown. Each is turned off on its own, so one
+  // missing operation leaves the others usable; a service without getSequence has no sequences at all.
+  #missingSequenceOps = new Set<string>();
 
   #noActivityRange = false;
   #noExpectedParent = false;
@@ -377,28 +379,37 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   }
 
   async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
-    if (this.#noSequences) return noSequences[operation]();
+    if (this.#missingSequenceOps.has(operation)) return noSequences[operation]();
     try {
       return await this.request(`sequences.${operation}`, input);
     } catch (error) {
       if (!isUnknownOperation(error)) throw error;
-      this.#noSequences = true;
+      this.#missingSequenceOps.add(operation);
       return noSequences[operation]();
     }
   }
 
   async #sequenceWrite(operation: string, input: unknown): Promise<unknown> {
+    if (this.#missingSequenceOps.has(operation)) throw new KnowledgeUnsupportedCapabilityError('sequences');
     try {
       return await this.request(operation, input);
     } catch (error) {
       if (!isUnknownOperation(error)) throw error;
-      this.#noSequences = true;
+      this.#missingSequenceOps.add(operation);
       throw new KnowledgeUnsupportedCapabilityError('sequences');
     }
   }
 
+  #writesSequences(): boolean {
+    return (
+      !this.#missingSequenceOps.has('getSequence') &&
+      !this.#missingSequenceOps.has('createSequencePage') &&
+      !this.#missingSequenceOps.has('writeSequenceItems')
+    );
+  }
+
   override get sequences(): KnowledgeSequencesStorage | undefined {
-    return this.#noSequences ? undefined : this.#sequences;
+    return this.#missingSequenceOps.has('getSequence') ? undefined : this.#sequences;
   }
 
   async #listPageActivity(input: Parameters<KnowledgeStorage['listPageActivity']>[0]) {
@@ -572,7 +583,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.
       supportsPinKinds: true,
       // The service runs sequence page creation and item writes in its own transactions.
-      supportsSequenceWrites: !this.#noSequences,
+      supportsSequenceWrites: this.#writesSequences(),
     } as const;
   }
 
