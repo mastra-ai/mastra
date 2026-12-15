@@ -321,7 +321,7 @@ describe('TraceSpanPanel', () => {
     expect(onSpanSelect).toHaveBeenCalledWith(undefined);
     // The span column collapses, its span fading out out of reach, then lets it go.
     const spanDetail = () => document.querySelector('[data-slot="span-data-panel"]');
-    await waitFor(() => expect(spanDetail()?.closest('[inert]')).not.toBeNull());
+    await waitFor(() => expect(spanDetail()?.closest('[inert]')).toBeInstanceOf(HTMLElement));
     const spanColumn = document.querySelector('[data-trace-column="span"]');
     if (!spanColumn) throw new Error('no span column');
     fireEvent.transitionEnd(spanColumn, { propertyName: 'width' });
