@@ -265,7 +265,16 @@ export async function runMCCli(
       planApprovalStartsGoal: false,
       // Headless starts in YOLO mode, where no tool asks. Answering approvals from a file means the
       // caller wants them asked: reads run, while edits, commands and MCP tools wait for an answer.
-      ...(args.approvalsFile ? { initialState: { yolo: false, permissionRules: createDefaultRules() } } : {}),
+      // The project's hooks, MCP servers and plugins would run its code before any answer, so they
+      // stay off.
+      ...(args.approvalsFile
+        ? {
+            initialState: { yolo: false, permissionRules: createDefaultRules() },
+            disableHooks: true,
+            disableMcp: true,
+            disablePlugins: true,
+          }
+        : {}),
     });
     const { controller, session, mcpManager } = boot;
 

@@ -364,7 +364,7 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
     expect(subagents.map((agent: { id: string }) => agent.id)).toEqual(['explore', 'plan', 'execute']);
   });
 
-  it('turns YOLO off and answers approvals from the file when given --approvals-file', async () => {
+  it('turns YOLO off, loads no project code, and answers approvals from the file when given --approvals-file', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'mc-approvals-'));
     process.argv = argv('--prompt', 'do it', '--approvals-file', join(dir, 'approvals.jsonl'));
     lifecycleMocks.createMastraCode.mockImplementation(async () => ({
@@ -396,10 +396,13 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
 
     await expect(runMCCli('do it')).rejects.toThrow('EXIT:0');
 
-    expect(lifecycleMocks.createMastraCode.mock.calls[0]![0].initialState).toEqual({
+    const config = lifecycleMocks.createMastraCode.mock.calls[0]![0];
+    expect(config.initialState).toEqual({
       yolo: false,
       permissionRules: { categories: { read: 'allow', edit: 'ask', execute: 'ask', mcp: 'ask' }, tools: {} },
     });
+    // A repository's hooks, MCP servers and plugins would run before the first answer.
+    expect(config).toMatchObject({ disableHooks: true, disableMcp: true, disablePlugins: true });
     expect(decided).toBe('deny');
   });
 
@@ -420,7 +423,10 @@ describe('runMCCli process memory diagnostics lifecycle', () => {
 
     await expect(runMCCli('do it')).rejects.toThrow('EXIT:0');
 
-    expect(lifecycleMocks.createMastraCode.mock.calls[0]![0]).not.toHaveProperty('initialState');
+    const config = lifecycleMocks.createMastraCode.mock.calls[0]![0];
+    expect(config).not.toHaveProperty('initialState');
+    expect(config).not.toHaveProperty('disableHooks');
+    expect(config).not.toHaveProperty('disableMcp');
   });
 
   it('passes a deferred pack resolver to runMC and activates the pack only once applied', async () => {

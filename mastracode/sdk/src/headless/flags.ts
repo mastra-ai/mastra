@@ -152,6 +152,7 @@ export const FLAGS: FlagSpec[] = [
       'Turn YOLO off and wait for each tool approval (edits, commands, MCP)',
       'to be answered in this file, one JSON line per answer:',
       '{"toolCallId":"…","decision":"approve"|"deny"}.',
+      'Project hooks, MCP servers and plugins are not loaded.',
       'Suspensions still follow --permission-mode',
     ],
   },

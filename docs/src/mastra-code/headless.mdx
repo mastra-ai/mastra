@@ -30,43 +30,43 @@ echo "Summarize the repo" | mastracode --prompt -
 
 ### Flags
 
-| Flag | Description |
-| - | - |
-| `--prompt`, `-p <text>` | The task to execute (required, or pipe via stdin) |
-| `--continue`, `-c` | Resume the most recent thread instead of creating a new one |
-| `--thread`, `-t <id>` | Resume a specific thread by ID |
-| `--title <title>` | Set or rename the thread title |
-| `--clone-thread` | Clone the current thread before running (work on a copy) |
-| `--resource-id <id>` | Set the resource ID for thread scoping |
-| `--timeout <seconds>` | Exit with code 2 if not complete within the timeout |
-| `--max-turns <n>` | Abort after N agentic turns (exit code 1) |
-| `--permission-mode <mode>` | How tool approvals/suspensions resolve: `auto` (default) approves everything; `deny` refuses approvals and aborts on suspension |
-| `--approvals-file <path>` | Turn YOLO off and wait for each tool approval (edits, commands, MCP tools) to be answered in this file, one JSON line per answer. Suspensions still follow `--permission-mode`. See [Answering approvals from another process](#answering-approvals-from-another-process) |
-| `--output`, `-o <mode>` | Output mode: `human` (default), `json`, or `jsonl` |
-| `--model`, `-m <id>` | Model override (e.g. a `provider/model` id). Takes precedence over the pack's model for the active mode |
-| `--pack <id>` | Start with a model pack: a built-in pack id (e.g. `anthropic`, `openai`), `custom:<name>`, or a bare custom-pack name. Applies the pack like `/models` → Activate (mode models, subagent models, model route) and makes it the default pack; also takes precedence over `MASTRACODE_MODEL_ID` |
-| `--mode <build\|plan\|fast>` | Execution mode. Defaults to `build` if omitted. `fast` selects Explore mode |
-| `--thinking-level <level>` | Thinking level: `off`, `low`, `medium`, `high`, `xhigh`, `max` |
-| `--settings <path>` | Path to a `settings.json` file (default: global settings) |
-| `--help`, `-h` | Show usage |
+| Flag                         | Description                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--prompt`, `-p <text>`      | The task to execute (required, or pipe via stdin)                                                                                                                                                                                                                                                                                |
+| `--continue`, `-c`           | Resume the most recent thread instead of creating a new one                                                                                                                                                                                                                                                                      |
+| `--thread`, `-t <id>`        | Resume a specific thread by ID                                                                                                                                                                                                                                                                                                   |
+| `--title <title>`            | Set or rename the thread title                                                                                                                                                                                                                                                                                                   |
+| `--clone-thread`             | Clone the current thread before running (work on a copy)                                                                                                                                                                                                                                                                         |
+| `--resource-id <id>`         | Set the resource ID for thread scoping                                                                                                                                                                                                                                                                                           |
+| `--timeout <seconds>`        | Exit with code 2 if not complete within the timeout                                                                                                                                                                                                                                                                              |
+| `--max-turns <n>`            | Abort after N agentic turns (exit code 1)                                                                                                                                                                                                                                                                                        |
+| `--permission-mode <mode>`   | How tool approvals/suspensions resolve: `auto` (default) approves everything; `deny` refuses approvals and aborts on suspension                                                                                                                                                                                                  |
+| `--approvals-file <path>`    | Turn YOLO off and wait for each tool approval (edits, commands, MCP tools) to be answered in this file, one JSON line per answer. Project hooks, MCP servers, and plugins aren't loaded. Suspensions still follow `--permission-mode`. See [Answering approvals from another process](#answering-approvals-from-another-process) |
+| `--output`, `-o <mode>`      | Output mode: `human` (default), `json`, or `jsonl`                                                                                                                                                                                                                                                                               |
+| `--model`, `-m <id>`         | Model override (e.g. a `provider/model` id). Takes precedence over the pack's model for the active mode                                                                                                                                                                                                                          |
+| `--pack <id>`                | Start with a model pack: a built-in pack id (e.g. `anthropic`, `openai`), `custom:<name>`, or a bare custom-pack name. Applies the pack like `/models` → Activate (mode models, subagent models, model route) and makes it the default pack; also takes precedence over `MASTRACODE_MODEL_ID`                                    |
+| `--mode <build\|plan\|fast>` | Execution mode. Defaults to `build` if omitted. `fast` selects Explore mode                                                                                                                                                                                                                                                      |
+| `--thinking-level <level>`   | Thinking level: `off`, `low`, `medium`, `high`, `xhigh`, `max`                                                                                                                                                                                                                                                                   |
+| `--settings <path>`          | Path to a `settings.json` file (default: global settings)                                                                                                                                                                                                                                                                        |
+| `--help`, `-h`               | Show usage                                                                                                                                                                                                                                                                                                                       |
 
 `--continue` and `--thread` can't be used together.
 
 ### Output modes
 
-| Mode | Behavior |
-| - | - |
-| `human` | Streaming assistant text to stdout; tool activity and errors to stderr |
-| `json` | A single final JSON object (text, usage, tool calls/results, threadId, status) |
+| Mode    | Behavior                                                                                                                              |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `human` | Streaming assistant text to stdout; tool activity and errors to stderr                                                                |
+| `json`  | A single final JSON object (text, usage, tool calls/results, threadId, status)                                                        |
 | `jsonl` | Newline-delimited JSON: one line per event except `display_state_changed` UI snapshots, then a final `{ "type": "result", ... }` line |
 
 ### Exit codes
 
-| Code | Meaning |
-| - | - |
-| `0` | Run completed successfully (`completed` or `done`) |
-| `1` | Error, aborted, or max turns reached |
-| `2` | Timeout |
+| Code | Meaning                                            |
+| ---- | -------------------------------------------------- |
+| `0`  | Run completed successfully (`completed` or `done`) |
+| `1`  | Error, aborted, or max turns reached               |
+| `2`  | Timeout                                            |
 
 Warnings go to stderr in every output mode and don't change the exit code. For example, if the local embedder package `@mastra/fastembed` can't be loaded (a partial or broken install), the run still completes, but Mastra Code prints one `Warning: Memory recall is off: ...` line explaining that recall search won't work until you reinstall Mastra Code.
 
@@ -97,24 +97,24 @@ mastracode -c --prompt "Continue where you left off"
 Bootstrap Mastra Code with [`createMastraCode()`](/reference), then pass the returned `controller` and `session` to `runMC()`. `createMastraCode()` is async. `runMC()` is synchronous and returns a run handle immediately. Pass `planApprovalStartsGoal: false` because `runMC()`'s default `autoApprovePolicy` approves submitted plans without starting a goal, so the agent shouldn't be told one will start.
 
 ```typescript title="src/run.ts"
-import { createMastraCode, runMC } from 'mastracode'
+import { createMastraCode, runMC } from 'mastracode';
 
-const { controller, session } = await createMastraCode({ planApprovalStartsGoal: false })
+const { controller, session } = await createMastraCode({ planApprovalStartsGoal: false });
 
 const run = runMC({
   controller,
   session,
   prompt: 'Fix the failing test in auth.test.ts',
-})
+});
 
 // Optional: stream live events as they happen.
 for await (const event of run) {
-  console.log(event.type)
+  console.log(event.type);
 }
 
 // Resolves once the run completes, times out, errors, or is aborted.
-const result = await run.result
-console.log(result.status, result.text)
+const result = await run.result;
+console.log(result.status, result.text);
 ```
 
 `runMC` never calls `process.exit` and never writes to global streams, so it's safe to embed in CI scripts and servers.
@@ -124,10 +124,10 @@ console.log(result.status, result.text)
 `runMC` returns an `MCRun`, which is both an async-iterable over controller events and a handle that resolves to a final result:
 
 ```typescript oxfmt:false
-const run = runMC({ controller, session, prompt })
+const run = runMC({ controller, session, prompt });
 
-run.result // Promise<RunMCResult>
-run.abort() // abort the in-flight run
+run.result; // Promise<RunMCResult>
+run.abort(); // abort the in-flight run
 for await (const event of run) {
   /* ... */
 }
@@ -137,42 +137,42 @@ Both `for await (const event of run)` and `await run.result` work on the same ru
 
 ### `runMC` options
 
-| Option | Type | Description |
-| - | - | - |
-| `controller` | `AgentController` | Controller from `createMastraCode()` (required) |
-| `session` | `Session` | Session from `createMastraCode()` (required) |
-| `prompt` | `string` | The task to run (required unless `goal` is set) |
-| `goal` | `RunMCGoalOptions` | Run a goal instead of a prompt. Requires `objective`, `judgeModelId`, and `maxRuns` |
-| `model` | `string` | Explicit model id override; takes precedence over `mode` |
-| `mode` | `'build' \| 'plan' \| 'fast'` | Execution mode; resolves a model from `modeDefaults` when `model` is absent |
-| `modeDefaults` | `Record<string, string>` | Per-mode default model ids |
-| `thinkingLevel` | `'off' \| 'low' \| 'medium' \| 'high' \| 'xhigh' \| 'max'` | Thinking-effort level |
-| `thread` | `{ id?: string; continueLatest?: boolean; clone?: boolean }` | Thread selection / mutation |
-| `resourceId` | `string` | Resource id for thread scoping |
-| `title` | `string` | Set or rename the thread title before running |
-| `timeoutMs` | `number` | Abort with `status: 'timeout'` (exit code 2) if not complete in time |
-| `maxTurns` | `number` | Abort with `status: 'max_turns'` (exit code 1) after N assistant turns |
-| `policy` | `ResolutionPolicy` | How approvals/suspensions resolve (defaults to `autoApprovePolicy`) |
-| `signal` | `AbortSignal` | External abort signal; aborting it aborts the run |
+| Option          | Type                                                         | Description                                                                         |
+| --------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| `controller`    | `AgentController`                                            | Controller from `createMastraCode()` (required)                                     |
+| `session`       | `Session`                                                    | Session from `createMastraCode()` (required)                                        |
+| `prompt`        | `string`                                                     | The task to run (required unless `goal` is set)                                     |
+| `goal`          | `RunMCGoalOptions`                                           | Run a goal instead of a prompt. Requires `objective`, `judgeModelId`, and `maxRuns` |
+| `model`         | `string`                                                     | Explicit model id override; takes precedence over `mode`                            |
+| `mode`          | `'build' \| 'plan' \| 'fast'`                                | Execution mode; resolves a model from `modeDefaults` when `model` is absent         |
+| `modeDefaults`  | `Record<string, string>`                                     | Per-mode default model ids                                                          |
+| `thinkingLevel` | `'off' \| 'low' \| 'medium' \| 'high' \| 'xhigh' \| 'max'`   | Thinking-effort level                                                               |
+| `thread`        | `{ id?: string; continueLatest?: boolean; clone?: boolean }` | Thread selection / mutation                                                         |
+| `resourceId`    | `string`                                                     | Resource id for thread scoping                                                      |
+| `title`         | `string`                                                     | Set or rename the thread title before running                                       |
+| `timeoutMs`     | `number`                                                     | Abort with `status: 'timeout'` (exit code 2) if not complete in time                |
+| `maxTurns`      | `number`                                                     | Abort with `status: 'max_turns'` (exit code 1) after N assistant turns              |
+| `policy`        | `ResolutionPolicy`                                           | How approvals/suspensions resolve (defaults to `autoApprovePolicy`)                 |
+| `signal`        | `AbortSignal`                                                | External abort signal; aborting it aborts the run                                   |
 
 ### `RunMCResult`
 
-| Field | Type | Description |
-| - | - | - |
-| `status` | `'completed' \| 'done' \| 'paused' \| 'error' \| 'aborted' \| 'timeout' \| 'max_turns'` | How the run ended. `done` and `paused` are terminal goal-run states |
-| `text` | `string` | Aggregated assistant text across the run |
-| `objective` | `string` | Goal objective for a goal run |
-| `goalEvent` | `AgentControllerEvent` | Terminal goal evaluation for a goal run |
-| `reason` | `string` | Goal reason, when the goal evaluation provides one |
-| `iterations` | `number` | Goal iterations completed |
-| `maxRuns` | `number` | Maximum goal runs configured for the goal |
-| `finishReason` | `string` | Underlying finish reason when the run finished normally |
-| `usage` | `{ inputTokens?; outputTokens?; totalTokens? }` | Token usage |
-| `toolCalls` | `Array<{ id; name; args }>` | Tool calls made during the run |
-| `toolResults` | `Array<{ id; name; result; isError }>` | Tool results |
-| `threadId` | `string` | The thread the run executed in |
-| `error` | `{ name; message; stack? }` | Present when `status` is `error` |
-| `exitCode` | `number` | `0` success, `1` error/aborted/max\_turns, `2` timeout |
+| Field          | Type                                                                                    | Description                                                         |
+| -------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `status`       | `'completed' \| 'done' \| 'paused' \| 'error' \| 'aborted' \| 'timeout' \| 'max_turns'` | How the run ended. `done` and `paused` are terminal goal-run states |
+| `text`         | `string`                                                                                | Aggregated assistant text across the run                            |
+| `objective`    | `string`                                                                                | Goal objective for a goal run                                       |
+| `goalEvent`    | `AgentControllerEvent`                                                                  | Terminal goal evaluation for a goal run                             |
+| `reason`       | `string`                                                                                | Goal reason, when the goal evaluation provides one                  |
+| `iterations`   | `number`                                                                                | Goal iterations completed                                           |
+| `maxRuns`      | `number`                                                                                | Maximum goal runs configured for the goal                           |
+| `finishReason` | `string`                                                                                | Underlying finish reason when the run finished normally             |
+| `usage`        | `{ inputTokens?; outputTokens?; totalTokens? }`                                         | Token usage                                                         |
+| `toolCalls`    | `Array<{ id; name; args }>`                                                             | Tool calls made during the run                                      |
+| `toolResults`  | `Array<{ id; name; result; isError }>`                                                  | Tool results                                                        |
+| `threadId`     | `string`                                                                                | The thread the run executed in                                      |
+| `error`        | `{ name; message; stack? }`                                                             | Present when `status` is `error`                                    |
+| `exitCode`     | `number`                                                                                | `0` success, `1` error/aborted/max_turns, `2` timeout               |
 
 ## Resolution policies
 
@@ -180,11 +180,11 @@ A resolution policy decides how the run resumes `tool_approval_required` and `to
 
 The package exports a resolver and these built-in policies:
 
-| Export | Behavior |
-| - | - |
-| `autoApprovePolicy` | Approve every tool; auto-resolve suspensions (default) |
-| `denyPolicy` | Refuse every tool approval; abort on any suspension |
-| `permissionModeToPolicy(mode)` | Resolve a `PermissionMode` (`'auto'` or `'deny'`) to a built-in policy |
+| Export                                | Behavior                                                                                                                       |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `autoApprovePolicy`                   | Approve every tool; auto-resolve suspensions (default)                                                                         |
+| `denyPolicy`                          | Refuse every tool approval; abort on any suspension                                                                            |
+| `permissionModeToPolicy(mode)`        | Resolve a `PermissionMode` (`'auto'` or `'deny'`) to a built-in policy                                                         |
 | `approvalsFilePolicy(path, options?)` | Wait for each tool approval to be answered in a file; settle suspensions with `options.base` (defaults to `autoApprovePolicy`) |
 
 The CLI `--permission-mode` flag maps directly onto these via `permissionModeToPolicy`.
@@ -194,20 +194,20 @@ The CLI `--permission-mode` flag maps directly onto these via `permissionModeToP
 Implement the `ResolutionPolicy` interface to make per-event decisions. `onToolApproval` runs when a tool requests approval and returns `'approve'` or `'deny'`. `onSuspension` runs when a tool suspends and returns `{ resumeData }` to resume it or `{ abort: true }` to abort the run. A policy doesn't choose which tools the agent can use. For a read-only run, also select Explore mode with `mode: 'fast'`, whose tool set excludes writes and shell commands.
 
 ```typescript title="src/strict-policy.ts"
-import { createMastraCode, runMC, type ResolutionPolicy } from 'mastracode'
+import { createMastraCode, runMC, type ResolutionPolicy } from 'mastracode';
 
 const readOnlyPolicy: ResolutionPolicy = {
   // Only approve reading files with view; deny everything else.
   onToolApproval(event) {
-    return event.toolName === 'view' ? 'approve' : 'deny'
+    return event.toolName === 'view' ? 'approve' : 'deny';
   },
   // Abort rather than answer suspensions unattended.
   onSuspension() {
-    return { abort: true }
+    return { abort: true };
   },
-}
+};
 
-const { controller, session } = await createMastraCode({ planApprovalStartsGoal: false })
+const { controller, session } = await createMastraCode({ planApprovalStartsGoal: false });
 
 const run = runMC({
   controller,
@@ -215,9 +215,9 @@ const run = runMC({
   prompt: 'Audit the codebase for secrets',
   mode: 'fast',
   policy: readOnlyPolicy,
-})
+});
 
-const result = await run.result
+const result = await run.result;
 ```
 
 `onToolApproval` returns `'approve'` or `'deny'`, or a promise of one. `onSuspension` returns either `{ resumeData }` to resume the suspended tool or `{ abort: true }` to abort the run.
@@ -228,7 +228,7 @@ When `onToolApproval` returns a promise, the tool stays parked until the promise
 
 `--approvals-file` builds on this: a supervising process reads `tool_approval_required` events from the JSONL stream and appends one answer per line to the file. Only `"approve"` runs the tool; `"deny"` declines it, and malformed lines are ignored.
 
-Headless runs otherwise start in YOLO mode, where no tool asks. With `--approvals-file`, YOLO is off and the default permission rules apply: reads such as `view` and `search_content` run, while file edits, shell commands, and MCP tools wait for an answer.
+Headless runs otherwise start in YOLO mode, where no tool asks. With `--approvals-file`, YOLO is off and the default permission rules apply: reads such as `view` and `search_content` run, while file edits, shell commands, and MCP tools wait for an answer. The project's hooks, MCP servers, and plugins aren't loaded, since they would run the project's code before the first answer. Anything that can write to the file can answer, including a command you approved earlier in the run, so keep the file where only the supervisor writes and treat an approved command as trusted for the rest of the run.
 
 ```sh
 mastracode --prompt "Fix the failing test" --output jsonl --approvals-file /tmp/run/approvals.jsonl > /tmp/run/events.jsonl &
