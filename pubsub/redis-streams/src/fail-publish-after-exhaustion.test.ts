@@ -12,6 +12,8 @@ const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6381';
 // When an event exhausts its delivery budget the evented workflow processor
 // publishes workflow.fail. If that publish throws, a Redis redelivery must
 // retry it so the caller waiting on workflows-finish still gets the failure.
+// The budget is the transport's cap (5), so those retries need deliveries past
+// it: the workflows subscription asks Redis for them.
 describe('workflow.fail publish fails after retry exhaustion', () => {
   let mastra: Mastra | undefined;
   let pubsub: RedisStreamsPubSub | undefined;
@@ -45,7 +47,7 @@ describe('workflow.fail publish fails after retry exhaustion', () => {
         )
         .commit();
 
-      pubsub = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix: workflowId, blockMs: 50 });
+      pubsub = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix: workflowId, blockMs: 50, redeliveryDelayMs: 10 });
       const publish = pubsub.publish.bind(pubsub);
       let failAttempts = 0;
       // Every step-end publish throws, so the step.run event exhausts its
@@ -83,7 +85,7 @@ describe('workflow.fail publish fails after retry exhaustion', () => {
         runId: run.runId,
       });
 
-      expect(executions).toBe(3);
+      expect(executions).toBe(5);
       if (failPublishes === 3) {
         // Bounded give-up: no more publishes, run left for recoverActiveRuns().
         expect(failAttempts).toBe(3);

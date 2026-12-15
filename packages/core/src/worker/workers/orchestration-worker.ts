@@ -169,6 +169,7 @@ export class OrchestrationWorker extends MastraWorker {
       group,
       logger: this.deps.logger,
       uncappedEventTypes: this.#config.onWorkflowTerminal ? ['workflow.end', 'workflow.fail'] : undefined,
+      maxDeliveryAttempts: WorkflowEventProcessor.subscriptionDeliveryCap(this.deps.pubsub),
     });
 
     await transport.start({

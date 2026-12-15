@@ -20,6 +20,8 @@ import { createFlakyPublishPubSub } from '../../../../workflows/evented/test-uti
 import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
 
 const HANG_MS = 8000;
+// Deliveries an event gets on a transport that reports no cap.
+const DELIVERY_BUDGET = 5;
 
 describeForAllEngines(
   'AIMock loop scenario: evented workflow.fail publish fails after retry exhaustion',
@@ -28,10 +30,10 @@ describeForAllEngines(
 
     async function run(failPublishRejections: number) {
       // Every step-end publish of the first step throws until the event's
-      // delivery budget (3 attempts) is spent, then workflow.fail is rejected
+      // delivery budget is spent, then workflow.fail is rejected
       // `failPublishRejections` times.
       const flaky = createFlakyPublishPubSub(new EventEmitterPubSub(), {
-        'workflow.step.end': 3,
+        'workflow.step.end': DELIVERY_BUDGET,
         'workflow.fail': failPublishRejections,
       });
 
@@ -70,7 +72,7 @@ describeForAllEngines(
         expect(outcome).toBe('finish:stop');
         return;
       }
-      expect(flaky.rejected['workflow.step.end']).toBe(3);
+      expect(flaky.rejected['workflow.step.end']).toBe(DELIVERY_BUDGET);
       expect(outcome).toBe('error:injected publish failure for workflow.step.end');
     });
 

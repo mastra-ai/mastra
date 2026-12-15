@@ -19,7 +19,8 @@ describe('localOnly evented workflow redelivery', () => {
     vi.unstubAllEnvs();
   });
 
-  it.each([1, 3])(
+  // Redis Streams allows 5 deliveries by default, so 5 failures exhaust the run's delivery budget.
+  it.each([1, 5])(
     'settles the run after %i injected processing failures',
     async failures => {
       vi.stubEnv('MASTRA_EVENTED_EXECUTION', 'true');
@@ -70,9 +71,9 @@ describe('localOnly evented workflow redelivery', () => {
         .map(([event]) => event)
         .filter(event => event.runId === run.runId && event.type === 'workflow.start');
       expect(injected).toBe(failures);
-      expect(starts.map(event => event.deliveryAttempt)).toEqual(failures === 1 ? [1, 2] : [1, 2, 3]);
+      expect(starts.map(event => event.deliveryAttempt)).toEqual(failures === 1 ? [1, 2] : [1, 2, 3, 4, 5]);
       expect(new Set(starts.map(event => event.id)).size).toBe(1);
-      expect(Date.now() - started).toBeGreaterThanOrEqual(failures === 1 ? 1000 : 3000);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(failures === 1 ? 1000 : 1000 + 2000 + 4000 + 8000);
       const failPublications = () =>
         publications.mock.calls.filter(
           ([topic, event]) => topic === 'workflows' && event.runId === run.runId && event.type === 'workflow.fail',
@@ -89,6 +90,6 @@ describe('localOnly evented workflow redelivery', () => {
       await new Promise(resolve => setTimeout(resolve, 4100));
       expect(deliveries.mock.calls).toHaveLength(count);
     },
-    20_000,
+    30_000,
   );
 });

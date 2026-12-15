@@ -46,6 +46,9 @@ function makeWorkflow(id: string) {
 }
 
 // Forces #dispatch to throw a transient-looking error every time.
+// Deliveries an event gets when the transport reports no cap.
+const DEFAULT_BUDGET = 5;
+
 class AlwaysThrowsProcessor extends WorkflowEventProcessor {
   public dispatchCalls = 0;
   override async loadData(): Promise<undefined> {
@@ -72,23 +75,20 @@ describe('WorkflowEventProcessor retry budget (Sig D)', () => {
     const processor = new AlwaysThrowsProcessor({ mastra });
     const event = makeStartEvent('wf', 'run-id-cap', 'event-id-1');
 
-    // First 2 attempts must report retryable; 3rd must be terminal.
-    const r1 = await processor.handle(event);
-    expect(r1).toEqual({ ok: false, retry: true });
-    const r2 = await processor.handle(event);
-    expect(r2).toEqual({ ok: false, retry: true });
-    const r3 = await processor.handle(event);
-    expect(r3).toEqual({ ok: false, retry: false });
+    // Every delivery before the last must report retryable; the last must be terminal.
+    for (let i = 1; i < DEFAULT_BUDGET; i++) {
+      expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
+    }
+    expect(await processor.handle(event)).toEqual({ ok: false, retry: false });
 
     // Further attempts (e.g. a duplicate redelivery) must also stay terminal,
     // not silently flip back to retry: true.
-    const r4 = await processor.handle(event);
-    expect(r4).toEqual({ ok: false, retry: false });
+    expect(await processor.handle(event)).toEqual({ ok: false, retry: false });
 
     // errorWorkflow runs once on the terminal attempt; subsequent terminal
     // results from the sentinel must not re-publish (idempotent).
     expect(failEvents.length).toBe(1);
-    expect(processor.dispatchCalls).toBeGreaterThanOrEqual(3);
+    expect(processor.dispatchCalls).toBe(DEFAULT_BUDGET);
 
     await mastra.shutdown();
   });
@@ -112,10 +112,10 @@ describe('WorkflowEventProcessor retry budget (Sig D)', () => {
     // Re-create the event each time to simulate the transport synthesizing a
     // fresh delivery (no id). A Date.now()-based key would reset every call;
     // the composite key must persist across these calls.
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < DEFAULT_BUDGET; i++) {
       const event = makeStartEvent('wf', 'run-id-noid');
       const result = await processor.handle(event);
-      if (i < 2) {
+      if (i < DEFAULT_BUDGET - 1) {
         expect(result).toEqual({ ok: false, retry: true });
       } else {
         expect(result).toEqual({ ok: false, retry: false });
@@ -196,8 +196,9 @@ describe('WorkflowEventProcessor retry budget (Sig D)', () => {
       },
     } as Event;
 
-    expect(await processor.handle(failEvent)).toEqual({ ok: false, retry: true });
-    expect(await processor.handle(failEvent)).toEqual({ ok: false, retry: true });
+    for (let i = 1; i < DEFAULT_BUDGET; i++) {
+      expect(await processor.handle(failEvent)).toEqual({ ok: false, retry: true });
+    }
     expect(await processor.handle(failEvent)).toEqual({ ok: false, retry: false });
 
     expect(failEvents.length).toBe(0);
@@ -226,7 +227,7 @@ describe('WorkflowEventProcessor retry budget (Sig D)', () => {
       type: 'workflow.fail',
       runId: 'run-fail-redelivered',
       createdAt: new Date(),
-      deliveryAttempt: 4,
+      deliveryAttempt: DEFAULT_BUDGET + 1,
       data: {
         workflowId: 'wf',
         runId: 'run-fail-redelivered',
@@ -279,10 +280,10 @@ describe('WorkflowEventProcessor retry budget (Sig D)', () => {
     const cap = (WorkflowEventProcessor as unknown as { DELIVERY_ATTEMPTS_MAX_ENTRIES: number })
       .DELIVERY_ATTEMPTS_MAX_ENTRIES;
     const exhaust = async (event: Event) => {
-      for (let i = 0; i < 3; i++) await processor.handle(event);
+      for (let i = 0; i < DEFAULT_BUDGET; i++) await processor.handle(event);
     };
 
-    // Target exhausts first: three deliveries, its first publish fails.
+    // Target exhausts first: its last delivery's publish fails.
     const target = makeStartEvent('wf', 'run-target', 'target');
     await exhaust(target);
 
@@ -298,8 +299,11 @@ describe('WorkflowEventProcessor retry budget (Sig D)', () => {
 
     rejectFailPublish = false;
     const dispatchBefore = processor.dispatchCalls;
-    // The transport still reports this as the 4th delivery.
-    expect(await processor.handle({ ...target, deliveryAttempt: 4 })).toEqual({ ok: false, retry: false });
+    // The transport still reports this as the delivery after the budget.
+    expect(await processor.handle({ ...target, deliveryAttempt: DEFAULT_BUDGET + 1 })).toEqual({
+      ok: false,
+      retry: false,
+    });
 
     // The handler must not rerun; the redelivery only retries the publish.
     expect(processor.dispatchCalls).toBe(dispatchBefore);
@@ -386,8 +390,9 @@ describe('WorkflowEventProcessor retry budget (Sig D)', () => {
     const pending = (processor as unknown as { pendingFailures: Map<string, unknown> }).pendingFailures;
     const event = makeStartEvent('wf', 'run-evicted-repeatedly', 'event-evicted-repeatedly');
 
-    expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
-    expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
+    for (let i = 1; i < DEFAULT_BUDGET; i++) {
+      expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
+    }
     // Budget spent; first publish throws.
     expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
     pending.delete('event-evicted-repeatedly');
@@ -398,7 +403,7 @@ describe('WorkflowEventProcessor retry budget (Sig D)', () => {
     expect(await processor.handle(event)).toEqual({ ok: false, retry: false });
 
     expect(failPublishes).toBe(3);
-    expect(processor.dispatchCalls).toBe(3);
+    expect(processor.dispatchCalls).toBe(DEFAULT_BUDGET);
 
     await mastra.shutdown();
   });
@@ -416,12 +421,12 @@ describe('WorkflowEventProcessor retry budget (Sig D)', () => {
       if (event.type === 'workflow.fail') failEvents.push(event);
     });
 
-    // A fresh processor (e.g. another Redis consumer) receives the 4th
-    // delivery: three earlier deliveries failed elsewhere.
+    // A fresh processor (e.g. another Redis consumer) receives the delivery
+    // after the budget: every earlier delivery failed elsewhere.
     const processor = new AlwaysThrowsProcessor({ mastra });
     const event = {
       ...makeStartEvent('wf', 'run-other-consumer', 'event-other-consumer'),
-      deliveryAttempt: 4,
+      deliveryAttempt: DEFAULT_BUDGET + 1,
     };
 
     expect(await processor.handle(event)).toEqual({ ok: false, retry: false });
@@ -454,15 +459,16 @@ describe('WorkflowEventProcessor retry budget (Sig D)', () => {
     const processor = new FlakyProcessor({ mastra });
     const event = makeStartEvent('wf', 'run-flaky', 'event-id-flaky');
 
-    expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
-    expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
+    for (let i = 1; i < DEFAULT_BUDGET; i++) {
+      expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
+    }
 
     shouldThrow = false;
     // A success must wipe the per-event counter.
     expect(await processor.handle(event)).toEqual({ ok: true });
 
     shouldThrow = true;
-    // Counter should be 1 again, NOT 3 — i.e. retry:true, not terminal.
+    // Counter should be 1 again, NOT the full budget — i.e. retry:true, not terminal.
     expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
 
     await mastra.shutdown();
@@ -519,15 +525,15 @@ describe("WorkflowEventProcessor retry budget follows the transport's maxDeliver
     expect(failEvents).toHaveLength(1);
   });
 
-  it.each([undefined, Infinity, 0, NaN, -1])('falls back to 3 deliveries when the transport reports %s', async cap => {
+  it.each([undefined, Infinity, 0, NaN, -1])('falls back to 5 deliveries when the transport reports %s', async cap => {
     const { results, failEvents } = await deliveriesUntilTerminal(cap);
-    expect(results).toHaveLength(3);
+    expect(results).toHaveLength(DEFAULT_BUDGET);
     expect(results.at(-1)).toEqual({ ok: false, retry: false });
     expect(failEvents).toHaveLength(1);
   });
 
   it('reads the cap through a CachingPubSub wrapper', async () => {
-    const inner = new CappedPubSub(5);
+    const inner = new CappedPubSub(3);
     const mastra = new Mastra({
       logger: false,
       storage: new MockStore(),
@@ -536,7 +542,7 @@ describe("WorkflowEventProcessor retry budget follows the transport's maxDeliver
     });
     const processor = new AlwaysThrowsProcessor({ mastra });
     const event = makeStartEvent('wf', 'run-cap-wrapped', 'event-cap-wrapped');
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 2; i++) {
       expect(await processor.handle(event)).toEqual({ ok: false, retry: true });
     }
     expect(await processor.handle(event)).toEqual({ ok: false, retry: false });

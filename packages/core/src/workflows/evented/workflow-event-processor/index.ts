@@ -315,13 +315,13 @@ export class WorkflowEventProcessor extends EventProcessor {
   // silently hanging agent.generate().
   private deliveryAttempts: Map<string, number> = new Map();
   // Delivery budget used when the transport reports no finite delivery cap
-  // (`PubSub.maxDeliveryAttempts`). Otherwise handle() fails the run on the
-  // transport's last delivery, so it never asks for a redelivery the
-  // transport would drop. The storage layer already retries lock errors
-  // internally (~5 attempts with backoff), so 3 deliveries is enough headroom
-  // for transient failures without keeping a poisoned event in flight for
-  // minutes, and an uncapped transport can't retry a run forever.
-  private static readonly DEFAULT_MAX_DELIVERY_ATTEMPTS = 3;
+  // (`PubSub.maxDeliveryAttempts`), matching the Redis and Valkey Streams
+  // default. Otherwise handle() fails the run on the transport's last
+  // delivery. Deliveries are spent when the platform loses work (a crashed
+  // worker, a storage or broker outage), not when a step throws, so the
+  // budget sizes the outage a run survives, and an uncapped transport can't
+  // retry a run forever.
+  private static readonly DEFAULT_MAX_DELIVERY_ATTEMPTS = 5;
   // Sentinel value stored in deliveryAttempts to mark an event whose terminal
   // workflow.fail has already been published. Any subsequent redelivery of
   // the same logical event short-circuits as terminal and does NOT re-run
@@ -332,10 +332,10 @@ export class WorkflowEventProcessor extends EventProcessor {
   // turns TERMINAL once the publish lands or MAX_FAIL_PUBLISH_ATTEMPTS is hit.
   // Without this, a live caller awaiting workflows-finish never hears back.
   private pendingFailures: Map<string, PendingFailure> = new Map();
-  // Publish retries spend deliveries past the delivery budget, so they only
-  // get redelivered on a transport that has deliveries left after it: one
-  // without a finite cap, or one whose cap exceeds the default budget (e.g.
-  // UnixSocketPubSub). On a capped transport the budget is its last delivery.
+  // Publish retries spend deliveries past the delivery budget. The workflows
+  // subscription asks the transport for those extra deliveries
+  // (`subscriptionDeliveryCap`), so a capped transport doesn't drop the event
+  // before its run's failure is published.
   private static readonly MAX_FAIL_PUBLISH_ATTEMPTS = 3;
   // Upper bound on entries kept in deliveryAttempts so a long-lived processor
   // can't grow the map without limit. When the map exceeds this size we evict
@@ -5918,11 +5918,25 @@ export class WorkflowEventProcessor extends EventProcessor {
    * `maxDeliveryAttempts` when it is a finite number of at least 1, else
    * `DEFAULT_MAX_DELIVERY_ATTEMPTS`.
    */
-  get #maxDeliveryAttempts(): number {
-    const cap = this.mastra.pubsub.__rawBus().maxDeliveryAttempts;
+  private static deliveryBudget(pubsub: PubSub): number {
+    const cap = pubsub.__rawBus().maxDeliveryAttempts;
     return typeof cap === 'number' && Number.isFinite(cap) && cap >= 1
       ? Math.floor(cap)
       : WorkflowEventProcessor.DEFAULT_MAX_DELIVERY_ATTEMPTS;
+  }
+
+  /**
+   * Delivery cap for a subscription that feeds this processor: the delivery
+   * budget plus one delivery per retry of publishing a failed run's
+   * `workflow.fail`, so the transport doesn't drop the event before the
+   * failure is published.
+   */
+  static subscriptionDeliveryCap(pubsub: PubSub): number {
+    return WorkflowEventProcessor.deliveryBudget(pubsub) + WorkflowEventProcessor.MAX_FAIL_PUBLISH_ATTEMPTS - 1;
+  }
+
+  get #maxDeliveryAttempts(): number {
+    return WorkflowEventProcessor.deliveryBudget(this.mastra.pubsub);
   }
 
   /**

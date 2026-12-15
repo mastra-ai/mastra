@@ -12,6 +12,7 @@ export class PullTransport implements WorkerTransport {
   #pubsub: PubSub;
   #group: string;
   #uncappedEventTypes?: readonly string[];
+  #maxDeliveryAttempts?: number;
   #topic: string;
   #logger?: IMastraLogger;
   #drainTimeout: number;
@@ -24,6 +25,7 @@ export class PullTransport implements WorkerTransport {
     pubsub,
     group,
     uncappedEventTypes,
+    maxDeliveryAttempts,
     topic,
     logger,
     drainTimeout,
@@ -31,6 +33,8 @@ export class PullTransport implements WorkerTransport {
     pubsub: PubSub;
     group: string;
     uncappedEventTypes?: readonly string[];
+    /** Deliveries of one event before a nack drops it, overriding the transport's own cap. */
+    maxDeliveryAttempts?: number;
     /** Pubsub topic to subscribe to. Defaults to the workflows topic. */
     topic?: string;
     logger?: IMastraLogger;
@@ -40,6 +44,7 @@ export class PullTransport implements WorkerTransport {
     this.#pubsub = pubsub;
     this.#group = group;
     this.#uncappedEventTypes = uncappedEventTypes;
+    this.#maxDeliveryAttempts = maxDeliveryAttempts;
     this.#topic = topic ?? TOPIC_WORKFLOWS;
     this.#logger = logger;
     this.#drainTimeout = assertDrainTimeout(drainTimeout ?? waitMs(DEFAULT_DRAIN_TIMEOUT_MS, 50), 'PullTransport');
@@ -71,6 +76,7 @@ export class PullTransport implements WorkerTransport {
     await this.#pubsub.subscribe(this.#topic, cb, {
       group: this.#group,
       ...(this.#uncappedEventTypes && { uncappedEventTypes: this.#uncappedEventTypes }),
+      ...(this.#maxDeliveryAttempts !== undefined && { maxDeliveryAttempts: this.#maxDeliveryAttempts }),
     });
     this.#callbacks.push({ topic: this.#topic, cb });
   }

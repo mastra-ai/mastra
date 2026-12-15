@@ -17,6 +17,9 @@ function createMockPubSub() {
     getHistory: vi.fn().mockResolvedValue([]),
     subscribeWithReplay: vi.fn().mockResolvedValue(undefined),
     subscribeFromOffset: vi.fn().mockResolvedValue(undefined),
+    __rawBus() {
+      return this;
+    },
   };
 }
 
@@ -100,8 +103,24 @@ describe('OrchestrationWorker', () => {
     await worker.start();
 
     expect(worker.isRunning).toBe(true);
+    // A transport without a cap gets the default budget of 5, plus 2
+    // deliveries to retry publishing a failed run's workflow.fail.
     expect(deps._pubsub.subscribe).toHaveBeenCalledWith('workflows', expect.any(Function), {
       group: 'mastra-orchestration',
+      maxDeliveryAttempts: 7,
+    });
+  });
+
+  it("asks for the transport's cap plus the deliveries that retry publishing a run's failure", async () => {
+    Object.defineProperty(deps._pubsub, 'maxDeliveryAttempts', { value: 3 });
+    worker = new OrchestrationWorker();
+    deps.mastra = mastraStub();
+    await worker.init(deps);
+    await worker.start();
+
+    expect(deps._pubsub.subscribe).toHaveBeenCalledWith('workflows', expect.any(Function), {
+      group: 'mastra-orchestration',
+      maxDeliveryAttempts: 5,
     });
   });
 
@@ -170,6 +189,9 @@ describe('OrchestrationWorker', () => {
         subscribers.delete(cb);
       }),
       flush: vi.fn().mockResolvedValue(undefined),
+      __rawBus() {
+        return this;
+      },
     };
     worker = new OrchestrationWorker();
     const mastra = new Mastra({ logger: false, pubsub: pubsub as any, workers: [worker] });
@@ -195,6 +217,9 @@ describe('OrchestrationWorker', () => {
       }),
       unsubscribe: vi.fn().mockResolvedValue(undefined),
       flush: vi.fn().mockResolvedValue(undefined),
+      __rawBus() {
+        return this;
+      },
     };
     worker = new OrchestrationWorker();
     const mastra = new Mastra({ logger: false, pubsub: pubsub as any, workers: [worker] });
@@ -219,6 +244,9 @@ describe('OrchestrationWorker', () => {
       subscribe: vi.fn(() => new Promise<void>((_, reject) => (failSubscribe = reject))),
       unsubscribe: vi.fn().mockResolvedValue(undefined),
       flush: vi.fn().mockResolvedValue(undefined),
+      __rawBus() {
+        return this;
+      },
     };
     worker = new OrchestrationWorker();
     const mastra = new Mastra({ logger: false, pubsub: pubsub as any, workers: [worker] });
@@ -292,7 +320,10 @@ describe('OrchestrationWorker', () => {
     await worker.init(deps);
     await worker.start();
 
-    expect(deps._pubsub.subscribe).toHaveBeenCalledWith('workflows', expect.any(Function), { group: 'my-group' });
+    expect(deps._pubsub.subscribe).toHaveBeenCalledWith('workflows', expect.any(Function), {
+      group: 'my-group',
+      maxDeliveryAttempts: 7,
+    });
   });
 
   describe('resolveMastra', () => {

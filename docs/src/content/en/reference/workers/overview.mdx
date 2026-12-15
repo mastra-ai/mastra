@@ -52,6 +52,8 @@ The orchestration worker sends step execution requests to:
 ${MASTRA_STEP_EXECUTION_URL}/workflows/:workflowId/runs/:runId/steps/execute
 ```
 
+If the API answers with `400`, `413`, or `422`, the step fails on its first delivery, because sending the same request again gets the same answer. Other failed responses, such as a `503` during a deploy, are delivered again up to the pubsub's `maxDeliveryAttempts`.
+
 ### `MASTRA_WORKER_AUTH_TOKEN`
 
 A bearer token sent by the orchestration worker when calling the API's step execution endpoint. The API's configured auth provider must recognize this token. See [Worker authentication](/docs/auth/workers).

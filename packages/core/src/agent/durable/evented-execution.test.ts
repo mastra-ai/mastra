@@ -335,6 +335,9 @@ async function resumeToFinish(agent: Awaited<ReturnType<typeof startSuspendingSh
  * One connection to a fresh broker with leases, closed after the test. Mastra treats it as a transport other processes
  * share, so runs on it take the shared-execution paths.
  */
+// Deliveries an event gets on a transport that reports no cap.
+const DELIVERY_BUDGET = 5;
+
 function sharedPubSub() {
   const pubsub = sharedBroker({ leases: true }).connect();
   onTestFinished(() => pubsub.close());
@@ -2376,8 +2379,9 @@ it('stops renewing the claim when the processor abandons a root terminal deliver
   );
   const renewals = vi.spyOn(workflowsStore, 'renewRunOwnership');
   try {
-    expect(await processor.handle(terminal)).toEqual({ ok: false, retry: true });
-    expect(await processor.handle(terminal)).toEqual({ ok: false, retry: true });
+    for (let delivery = 1; delivery < DELIVERY_BUDGET; delivery++) {
+      expect(await processor.handle(terminal)).toEqual({ ok: false, retry: true });
+    }
     await vi.waitFor(() => expect(renewals).toHaveBeenCalled(), { timeout: EXECUTION_LEASE_TTL_MS * 2 });
     expect(await processor.handle(terminal)).toEqual({ ok: false, retry: false });
     const renewed = renewals.mock.calls.length;
@@ -2422,8 +2426,9 @@ it('releases the claim so a live coordinator sees the loss when the processor ab
     Object.assign(new Error('SQLITE_BUSY: database is locked (test)'), { code: 'SQLITE_BUSY' }),
   );
   try {
-    expect(await processor.handle(terminal)).toEqual({ ok: false, retry: true });
-    expect(await processor.handle(terminal)).toEqual({ ok: false, retry: true });
+    for (let delivery = 1; delivery < DELIVERY_BUDGET; delivery++) {
+      expect(await processor.handle(terminal)).toEqual({ ok: false, retry: true });
+    }
     expect(coordinator.isLost()).toBe(false);
     expect(await processor.handle(terminal)).toEqual({ ok: false, retry: false });
     expect(await workflowsStore.getRunOwnership({ runId: 'run' })).toMatchObject({
@@ -2477,12 +2482,14 @@ it.each(['exhausted', 'healthy'] as const)(
     const renewLease = vi.spyOn(pubsub, 'renewLease');
     try {
       const results = [];
-      for (let delivery = 0; delivery < 6; delivery++) {
+      for (let delivery = 0; delivery < DELIVERY_BUDGET + 4; delivery++) {
         const result = await processor.handle(terminal);
         results.push(result.retry);
         if (!result.retry) break;
       }
-      expect(results).toEqual(publication === 'exhausted' ? [true, true, true, true, false] : [true, true, false]);
+      // An exhausted publication spends 2 more deliveries retrying the workflow.fail publish.
+      const retries = DELIVERY_BUDGET - 1 + (publication === 'exhausted' ? 2 : 0);
+      expect(results).toEqual([...Array(retries).fill(true), false]);
 
       if (publication === 'healthy') {
         // The published workflow.fail settles the run, so abandonment must leave the claim and lease to it.
@@ -2551,9 +2558,9 @@ it('releases an abandoned unpublished terminal on a serialized redelivery after 
   const redeliver = () => processor.handle(JSON.parse(JSON.stringify(terminal)));
   try {
     const results = [];
-    for (let delivery = 0; delivery < 6; delivery++) results.push((await redeliver()).retry);
+    for (let delivery = 0; delivery < DELIVERY_BUDGET + 3; delivery++) results.push((await redeliver()).retry);
     // The abandoning delivery fails its release and asks for a retry; the next one finds the event terminal.
-    expect(results).toEqual([true, true, true, true, true, false]);
+    expect(results).toEqual([...Array(DELIVERY_BUDGET + 2).fill(true), false]);
     expect(releaseSharedClaim).toHaveBeenCalledTimes(2);
     expect(await workflowsStore.getRunOwnership({ runId: 'run' })).toMatchObject({
       ownerId: coordinator.executionId,

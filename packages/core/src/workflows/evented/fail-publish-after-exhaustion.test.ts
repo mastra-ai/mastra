@@ -588,7 +588,7 @@ describe('evented workflow: workflow.fail publish fails after retry exhaustion',
     expect((result as any).status).toBe('failed');
     expect(stored?.status).toBe('failed');
     // The republish must not rerun the step handler.
-    expect(executions).toBe(3);
+    expect(executions).toBe(5);
   });
 
   it('fails the run when two workflow.fail publishes throw', async () => {
@@ -604,7 +604,7 @@ describe('evented workflow: workflow.fail publish fails after retry exhaustion',
     // Give the transport time to deliver anything else it still would.
     await new Promise(resolve => setTimeout(resolve, 1500));
     expect(flaky.attempts['workflow.fail']).toBe(3);
-    expect(executions).toBe(3);
+    expect(executions).toBe(5);
     // The run is left to crash recovery (recoverActiveRuns) in this case.
     expect(result).toBe('HANG');
     expect(stored?.status).toBe('running');

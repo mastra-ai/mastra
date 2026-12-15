@@ -102,12 +102,8 @@ describe('evented workflow: pre-step cancel check read failure', () => {
     const { result, stored, executions, stepRunResults } = await run(Number.POSITIVE_INFINITY);
     // workflow.fail is published inside the last delivery's handle(), so the
     // run can settle before that call returns.
-    await vi.waitFor(() => expect(stepRunResults).toHaveLength(3));
-    expect(stepRunResults).toEqual([
-      { ok: false, retry: true },
-      { ok: false, retry: true },
-      { ok: false, retry: false },
-    ]);
+    await vi.waitFor(() => expect(stepRunResults).toHaveLength(5));
+    expect(stepRunResults).toEqual([...Array(4).fill({ ok: false, retry: true }), { ok: false, retry: false }]);
     expect(result).not.toBe('HANG');
     expect((result as any).status).toBe('failed');
     expect((result as any).error?.message).toContain('storage unavailable');

@@ -76,7 +76,7 @@ describe.each([1, 2] as const)('evented sleep completion (storage v%i)', storage
         if (fault === 'exhausted write') {
           expect(result.status).toBe('failed');
           expect(after).not.toHaveBeenCalled();
-          expect(failures).toBe(3);
+          expect(failures).toBe(5);
         } else {
           expect(result).toMatchObject({ status: 'success', result: input });
           expect(after).toHaveBeenCalledExactlyOnceWith(input);
