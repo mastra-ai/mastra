@@ -141,7 +141,18 @@ if (capabilities.annotationAggregate) {
 }
 ```
 
-Each row has `dimensions`, `measures`, and a `bucket` when `interval` is set. Measures are `count`, `countDistinct.traceId`, `value.avg`, `value.min`, `value.max`, and `value.trueRate`, the share of boolean answers that are `true`. Unlike `aggregateTraces()`, `limit` counts rows rather than groups, and `truncated` is `true` when it cut rows off. Built-in storage doesn't serve annotation aggregates, so check `capabilities.annotationAggregate` before calling.
+Each row has `dimensions`, `measures`, and a `bucket` when `interval` is set. The measures are:
+
+| Measure | Value |
+| - | - |
+| `count` | Number of annotations |
+| `countDistinct.traceId` | Number of distinct traces annotated |
+| `value.avg` | Average of continuous answers |
+| `value.min` | Lowest continuous answer |
+| `value.max` | Highest continuous answer |
+| `value.trueRate` | Share of boolean answers that are `true` |
+
+Value measures average per trace first, so a trace annotated many times counts once. Unlike `aggregateTraces()`, `limit` counts rows rather than groups, and `truncated` is `true` when it cut rows off. Built-in storage doesn't serve annotation aggregates, so check `capabilities.annotationAggregate` before calling.
 
 :::note
 
