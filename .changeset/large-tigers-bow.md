@@ -1,9 +1,6 @@
 ---
 '@mastra/libsql': minor
-'@mastra/clickhouse': patch
-'@mastra/cloudflare': patch
 '@mastra/code-sdk': patch
-'@mastra/core': patch
 '@mastra/turso': patch
 ---
 

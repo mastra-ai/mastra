@@ -16,6 +16,7 @@ function rowToSession(row: Record<string, unknown>): VaultSession {
     user: parse(row.user),
     agent: parse(row.agent),
     active: Number(row.active) === 1,
+    inactiveReason: row.inactiveReason == null ? undefined : String(row.inactiveReason),
     metadata: parse(row.metadata),
   };
 }
@@ -70,7 +71,7 @@ export class VaultLibSQL extends VaultStorage {
 
     await this.#client.execute(`CREATE TABLE IF NOT EXISTS "${TABLE_VAULT_SESSIONS}" (
       "sessionId" TEXT PRIMARY KEY, "orgId" TEXT NOT NULL, "user" TEXT, "agent" TEXT,
-      "active" INTEGER NOT NULL, "metadata" TEXT, "updatedAt" TEXT NOT NULL)`);
+      "active" INTEGER NOT NULL, "inactiveReason" TEXT, "metadata" TEXT, "updatedAt" TEXT NOT NULL)`);
     await this.#client.execute(`CREATE TABLE IF NOT EXISTS "${TABLE_VAULT_GRANTS}" (
       "id" TEXT PRIMARY KEY, "orgId" TEXT NOT NULL, "ownerKind" TEXT NOT NULL, "ownerId" TEXT NOT NULL,
       "label" TEXT NOT NULL, "hosts" TEXT NOT NULL, "credential" TEXT NOT NULL, "secretCiphertext" TEXT,
@@ -98,10 +99,10 @@ export class VaultLibSQL extends VaultStorage {
 
   async saveSession(s: VaultSession) {
     await this.#client.execute({
-      sql: `INSERT INTO "${TABLE_VAULT_SESSIONS}" ("sessionId","orgId","user","agent","active","metadata","updatedAt")
-            VALUES (?,?,?,?,?,?,?)
+      sql: `INSERT INTO "${TABLE_VAULT_SESSIONS}" ("sessionId","orgId","user","agent","active","inactiveReason","metadata","updatedAt")
+            VALUES (?,?,?,?,?,?,?,?)
             ON CONFLICT("sessionId") DO UPDATE SET "orgId"=excluded."orgId", "user"=excluded."user",
-              "agent"=excluded."agent", "active"=excluded."active", "metadata"=excluded."metadata",
+              "agent"=excluded."agent", "active"=excluded."active", "inactiveReason"=excluded."inactiveReason", "metadata"=excluded."metadata",
               "updatedAt"=excluded."updatedAt"`,
       args: [
         s.sessionId,
@@ -109,6 +110,7 @@ export class VaultLibSQL extends VaultStorage {
         json(s.user),
         json(s.agent),
         s.active ? 1 : 0,
+        s.inactiveReason ?? null,
         json(s.metadata),
         new Date().toISOString(),
       ],
