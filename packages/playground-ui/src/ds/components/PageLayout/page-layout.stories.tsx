@@ -240,6 +240,17 @@ export const PageWithSectionsAndList: Story = {
       ?.querySelector<HTMLElement>('main [style*="overflow"]');
     if (!body) throw new Error('Missing the page parts');
     await expect(body.scrollHeight).toBeLessThanOrEqual(body.clientHeight);
+
+    const lastRow = within(canvasElement).getByText('Run 40');
+    lastRow.scrollIntoView({ block: 'end' });
+    const list = lastRow.closest<HTMLElement>('.max-h-full');
+    if (!list) throw new Error('Missing the list');
+    const listBox = list.getBoundingClientRect();
+    const rowBox = lastRow.getBoundingClientRect();
+    await expect(rowBox.bottom).toBeLessThanOrEqual(listBox.bottom);
+    await expect(rowBox.top).toBeGreaterThanOrEqual(listBox.top);
+    await expect(header.getBoundingClientRect().top).toBeGreaterThanOrEqual(listBox.top);
+    await expect(body.scrollTop).toBe(0);
   },
 };
 
