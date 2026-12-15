@@ -367,7 +367,12 @@ function isLearningPath(path?: string): boolean {
 }
 
 // Factory routes outside `/web/factory` that still read or write per-organization data.
-const FACTORY_ORGANIZATION_PATHS = ['/web/config/default-model', '/web/config/model-packs'];
+const FACTORY_ORGANIZATION_PATHS = [
+  '/web/config/default-model',
+  '/web/config/model-packs',
+  '/web/config/models',
+  '/web/config/providers',
+];
 
 function isFactoryPath(path?: string): boolean {
   if (!path) return false;

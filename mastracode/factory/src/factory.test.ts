@@ -15,6 +15,7 @@ import { AgentController } from '@mastra/core/agent-controller';
 import type { MastraBrowser } from '@mastra/core/browser';
 import { AgentControllerChannels } from '@mastra/core/channels';
 import { Knowledge } from '@mastra/core/knowledge';
+import { MastraGateway } from '@mastra/core/llm';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute, AuthInitContext, IMastraAuthProvider, ServerConfig } from '@mastra/core/server';
@@ -3396,7 +3397,13 @@ describe('MastraFactory.prepare', () => {
     });
     const server = (config.buildServerConfig as () => ServerConfig)();
     const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
-      controller: sessionNotifierStub,
+      controller: {
+        ...sessionNotifierStub,
+        listAvailableModels: async () => [
+          { id: 'openai/gpt-5.6', modelName: 'gpt-5.6', provider: 'openai', hasApiKey: false },
+          { id: 'anthropic/claude-fable-5', modelName: 'claude-fable-5', provider: 'anthropic', hasApiKey: false },
+        ],
+      },
       authStorage: {},
     });
     const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
@@ -3551,6 +3558,43 @@ describe('MastraFactory.prepare', () => {
       body: { modelPacks: [quick], defaultModelPackId: 'missing' },
     });
     expect(badPacks.isError).toBe(true);
+
+    // Model discovery: what a default model or a pack can name is what the caller's own credentials
+    // reach, the same answer the settings pickers get over HTTP. A signed-in caller's catalog also
+    // asks the Mastra Gateway for its models; this test keeps that off the network.
+    const gatewayCatalog = vi.spyOn(MastraGateway.prototype, 'fetchProviders').mockResolvedValue({});
+    onTestFinished(() => gatewayCatalog.mockRestore());
+    expect(viewerTools).toEqual(expect.arrayContaining(['factory_model_list', 'factory_provider_list']));
+    expect(hints.factory_model_list).toMatchObject({ readOnlyHint: true });
+    expect(hints.factory_provider_list).toMatchObject({ readOnlyHint: true });
+    const savedKey = await app.request('http://localhost/web/config/providers/openai/key', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer member', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: 'sk-member' }),
+    });
+    expect(savedKey.status).toBe(200);
+    const servedTo = async (token: string, path: string) =>
+      (await app.request(`http://localhost${path}`, { headers: { Authorization: `Bearer ${token}` } })).json();
+    const memberModels = JSON.parse((await callTool('member', 'factory_model_list')).text);
+    expect(memberModels.models).toEqual([
+      expect.objectContaining({ id: 'openai/gpt-5.6', credentialHolder: 'personal' }),
+    ]);
+    expect(memberModels).toEqual(await servedTo('member', '/web/config/models'));
+    expect(gatewayCatalog).toHaveBeenCalled();
+    // The member's key is theirs: the viewer can run none of these models.
+    expect(JSON.parse((await callTool('viewer', 'factory_model_list')).text)).toEqual({ models: [] });
+    // A Factory project answers with the credentials its sessions run on.
+    const projectId = ((await created.json()) as { project: { id: string } }).project.id;
+    const projectModels = await callTool('member', 'factory_model_list', { query: { factoryId: projectId } });
+    expect(projectModels.isError, projectModels.text).toBe(false);
+    expect(JSON.parse(projectModels.text)).toEqual(
+      await servedTo('member', `/web/config/models?factoryId=${projectId}`),
+    );
+    const memberProviders = JSON.parse((await callTool('member', 'factory_provider_list')).text);
+    expect(memberProviders.providers).toEqual(
+      expect.arrayContaining([expect.objectContaining({ provider: 'openai', source: 'stored-user' })]),
+    );
+    expect(memberProviders).toEqual(await servedTo('member', '/web/config/providers'));
 
     // An admin-only setting changes for an admin; access is looked up on every request,
     // so once the provider stops naming them admin, the tool is gone.
