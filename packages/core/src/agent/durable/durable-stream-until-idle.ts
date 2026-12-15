@@ -11,17 +11,14 @@
  * Uses the shared `runIdleLoop` helper from `loop/shared/stream-until-idle-helpers`
  * with durable-specific hooks for cleanup/abort tracking.
  */
-import type { BackgroundTaskManager } from '../../background-tasks/manager';
 import { runIdleLoop } from '../../loop/shared/stream-until-idle-helpers';
+import type { IdleLoopDeps } from '../../loop/shared/stream-until-idle-helpers';
 import type { MessageListInput } from '../message-list';
 
 import type { DurableAgent } from './durable-agent';
 import type { DurableAgentStreamOptions, DurableAgentStreamResult } from './types';
 
-export interface DurableStreamUntilIdleDeps {
-  activeStreams: Map<string, () => void>;
-  bgManager: BackgroundTaskManager | undefined;
-}
+export type DurableStreamUntilIdleDeps = IdleLoopDeps;
 
 /**
  * Run `DurableAgent.streamUntilIdle` (or `DurableAgent.stream({ untilIdle })`).

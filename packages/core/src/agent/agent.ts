@@ -534,10 +534,36 @@ function rebindRecoveredModelList(
 // Type-only imports from the durable module: erased at build time so they
 // don't create the runtime cycle `agent → agent/durable → agent`.
 
-const RESOLVED_EXECUTION_OPTIONS = Symbol('mastra.durable.resolvedExecutionOptions');
-const RESOLVED_DEFAULT_OPTIONS = Symbol('mastra.durable.resolvedDefaultOptions');
-/** Scopes an until-idle run resolved for its first turn, which its continuation turns keep. */
-const IDLE_RUN_SCOPES = Symbol('mastra.agent.idleRunScopes');
+/**
+ * What an until-idle call resolved before its turns re-enter `stream()` or `resume()`. The first turn reuses all of
+ * it, so the call reads `defaultOptions` once. Continuation turns carry only the scopes: they read the current
+ * `defaultOptions` but stay on the thread, resource and scopes the wrapper watches.
+ */
+const IDLE_RUN = Symbol('mastra.agent.idleRun');
+type IdleRunResolution = { scopes: ResolvedAgentScopes; defaultOptions?: PublicAgentExecutionOptions<any> };
+
+function idleRunResolution(options: object | undefined): IdleRunResolution | undefined {
+  return (options as { [IDLE_RUN]?: IdleRunResolution } | undefined)?.[IDLE_RUN];
+}
+
+/** The fields run option resolution reads, shared by plain and durable call options. */
+type RunOptionsToResolve = {
+  requestContext?: RequestContext<any>;
+  memory?: AgentMemoryOption;
+  scopes?: string[];
+  modelSettings?: { timeout?: unknown };
+} & InheritedExecutionOptions;
+
+type PlainRunOptions<OUTPUT> = AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> };
+
+/** The options an until-idle call's first turn runs with: the caller's own, plus what the call resolved. */
+function idleFirstTurnOptions<T extends object>(
+  callerOptions: T,
+  defaultOptions: PublicAgentExecutionOptions<any>,
+  scopes: ResolvedAgentScopes,
+) {
+  return { ...callerOptions, [IDLE_RUN]: { scopes, defaultOptions } satisfies IdleRunResolution };
+}
 
 /**
  * Keeps an until-idle run's continuation turns on the thread, resource and scopes the run resolved, so a change to
@@ -553,7 +579,7 @@ function idleContinuationOptions(
   const runThread = runMemory?.thread;
   const runThreadId = typeof runThread === 'string' ? runThread : runThread?.id;
   return {
-    [IDLE_RUN_SCOPES]: resolved,
+    [IDLE_RUN]: { scopes: resolved } satisfies IdleRunResolution,
     memory: {
       ...callerMemory,
       thread: runThread && runThreadId === resolved.threadId ? runThread : resolved.threadId,
@@ -9181,6 +9207,7 @@ export class Agent<
    * every downstream reader sees the same identity. When the run has scopes, the options
    * carry a run-scoped copy of the request context (`deriveAgentRunRequestContext`); the
    * caller's context is never modified. Options without scopes are returned unchanged.
+   * `resolved` is what an until-idle call already resolved for its turns; it is applied as is.
    */
   async #resolveRunScopes<T extends { requestContext?: RequestContext; memory?: AgentMemoryOption }>(
     options: T,
@@ -9189,14 +9216,19 @@ export class Agent<
       defaultScopes,
       existingSnapshot,
       snapshot,
+      resolved: alreadyResolved,
     }: {
       callScopes?: string[];
       defaultScopes?: string[];
       existingSnapshot?: WorkflowRunState | null;
       snapshot?: AgentScopesSnapshot;
+      resolved?: ResolvedAgentScopes;
     },
   ): Promise<{ options: T; resolved: ResolvedAgentScopes }> {
     const requestContext = options.requestContext ?? new RequestContext();
+    if (alreadyResolved) {
+      return { options: applyResolvedAgentScopes(options, alreadyResolved, requestContext), resolved: alreadyResolved };
+    }
     const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
     const resumeSnapshot =
       snapshot ??
@@ -10291,29 +10323,49 @@ export class Agent<
     return this.resumeNetwork({ approved: false, ...(reason !== undefined ? { reason } : {}) }, resumeOptions);
   }
 
-  async #resolvePlainRunOptions<OUTPUT>(
-    options?: AgentExecutionOptionsBase<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> },
+  /**
+   * Reads the Agent's `defaultOptions` and merges the call's options over them. A start validates the request context
+   * first, since `defaultOptions` may read it. The first turn of an until-idle call reuses the defaults the call read.
+   */
+  async #mergeDefaultOptions<T extends RunOptionsToResolve>(
+    options: T | undefined,
+    { validate }: { validate: boolean },
   ) {
-    await validateAgentRequestContext({
-      schema: this.#requestContextSchema,
-      requestContext: options?.requestContext,
-      agentId: this.id,
-      agentName: this.name,
-    });
-    const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
-    this.#warnInheritedExecutionOptions(defaultOptions);
-    const merged = mergeRunOptions(defaultOptions, options) as AgentExecutionOptions<OUTPUT> & {
-      model?: DynamicArgument<MastraModelConfig>;
-    };
-    // Read from the caller's options: merging drops symbol keys.
-    const idleRunScopes = (options as { [IDLE_RUN_SCOPES]?: ResolvedAgentScopes } | undefined)?.[IDLE_RUN_SCOPES];
-    const { options: mergedOptions, resolved: resolvedScopes } = idleRunScopes
-      ? {
-          options: applyResolvedAgentScopes(merged, idleRunScopes, merged.requestContext ?? new RequestContext()),
-          resolved: idleRunScopes,
-        }
-      : await this.#resolveRunScopes(merged, { callScopes: options?.scopes, defaultScopes: defaultOptions?.scopes });
+    let defaultOptions = idleRunResolution(options)?.defaultOptions as PublicAgentExecutionOptions<TOutput> | undefined;
+    if (!defaultOptions) {
+      if (validate) {
+        await validateAgentRequestContext({
+          // Read through the getter: wrappers like DurableAgent return the wrapped agent's schema.
+          schema: this.requestContextSchema,
+          requestContext: options?.requestContext,
+          agentId: this.id,
+          agentName: this.name,
+        });
+      }
+      defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
+    }
+    const mergedOptions = mergeRunOptions(defaultOptions, options);
+    this.#warnInheritedExecutionOptions(mergedOptions);
     validateModelTimeoutSettings(mergedOptions.modelSettings?.timeout);
+    return { defaultOptions, mergedOptions };
+  }
+
+  /**
+   * The options a run executes with: the call's options over `defaultOptions`, with the run's scopes applied. A resume
+   * passes the suspended run's scopes, which it keeps, and skips request-context validation as it always has.
+   */
+  async #resolveRunOptions<T extends RunOptionsToResolve>(
+    options: T | undefined,
+    resume?: { snapshot?: AgentScopesSnapshot },
+  ) {
+    const { defaultOptions, mergedOptions: merged } = await this.#mergeDefaultOptions(options, { validate: !resume });
+    const { options: mergedOptions, resolved: resolvedScopes } = await this.#resolveRunScopes(merged, {
+      callScopes: options?.scopes,
+      defaultScopes: defaultOptions?.scopes,
+      snapshot: resume?.snapshot,
+      // Read from the caller's options: merging drops symbol keys.
+      resolved: idleRunResolution(options)?.scopes,
+    });
     return { defaultOptions, mergedOptions, resolvedScopes };
   }
 
@@ -10549,8 +10601,8 @@ export class Agent<
     if (this.#resolveExecutionEngine())
       return this.#generateDurable(messages, options as DurableAgentStreamOptions<TOutput>);
 
-    const { mergedOptions, resolvedScopes } = await this.#resolvePlainRunOptions<OUTPUT>(options);
-    return this.#startPlainRun(messages, mergedOptions, resolvedScopes, 'generate');
+    const { mergedOptions, resolvedScopes } = await this.#resolveRunOptions(options);
+    return this.#startPlainRun(messages, mergedOptions as PlainRunOptions<OUTPUT>, resolvedScopes, 'generate');
   }
 
   subscribeToThread<OUTPUT = TOutput>(
@@ -11810,7 +11862,7 @@ export class Agent<
       });
     }
 
-    const { defaultOptions, mergedOptions, resolvedScopes } = await this.#resolvePlainRunOptions<OUTPUT>(streamOptions);
+    const { defaultOptions, mergedOptions, resolvedScopes } = await this.#resolveRunOptions(streamOptions);
 
     // Delegate to the idle-loop wrapper when `untilIdle` is set (from
     // per-call options OR defaultOptions). Strip `untilIdle` before passing
@@ -11821,8 +11873,9 @@ export class Agent<
       return runStreamUntilIdle<OUTPUT>(
         this,
         messages,
-        // Each turn re-enters stream() with only the caller's options, so it reads defaultOptions itself.
-        { ...streamOptions, maxIdleMs },
+        // Each turn re-enters stream() with the caller's options. The first reuses this resolution; continuations
+        // read the current defaultOptions.
+        idleFirstTurnOptions({ ...streamOptions, maxIdleMs }, defaultOptions, resolvedScopes),
         {
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
@@ -11832,7 +11885,7 @@ export class Agent<
       );
     }
 
-    return this.#startPlainRun(messages, mergedOptions, resolvedScopes, 'stream');
+    return this.#startPlainRun(messages, mergedOptions as PlainRunOptions<OUTPUT>, resolvedScopes, 'stream');
   }
 
   /**
@@ -12080,14 +12133,8 @@ export class Agent<
     recover: boolean,
   ): Promise<MastraModelOutput<OUTPUT>> {
     const method = recover ? 'recoverResume' : 'resumeStream';
-    const defaultOptions = await this.getDefaultOptions({
-      requestContext: streamOptions?.requestContext,
-    });
-
-    const mergedStreamOptions = mergeRunOptions(defaultOptions, streamOptions) as typeof defaultOptions & {
-      model?: DynamicArgument<MastraModelConfig>;
-    };
-    validateModelTimeoutSettings(mergedStreamOptions.modelSettings?.timeout);
+    const { defaultOptions, mergedOptions } = await this.#mergeDefaultOptions(streamOptions, { validate: false });
+    const mergedStreamOptions = mergedOptions as typeof defaultOptions & { model?: DynamicArgument<MastraModelConfig> };
     const loopStreamOptions = { ...mergedStreamOptions };
     const actor = mergedStreamOptions.actor;
     delete loopStreamOptions.actor;
@@ -12122,8 +12169,9 @@ export class Agent<
         this,
         resumeData,
         // Each turn gets only the caller's options: defaults merged in above would read as the call's own and
-        // replace the run's scopes, `returnScorerData` and `autoResumeSuspendedTools` (#30190).
-        { ...streamOptions, runId, memory, maxIdleMs },
+        // replace the run's scopes, `returnScorerData` and `autoResumeSuspendedTools` (#30190). The resumed turn
+        // reuses this resolution; continuations read the current defaultOptions.
+        idleFirstTurnOptions({ ...streamOptions, runId, memory, maxIdleMs }, defaultOptions, runScopes),
         {
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
@@ -12167,7 +12215,13 @@ export class Agent<
 
     const { options: scopedStreamOptions, resolved: resolvedScopes } = await this.#resolveRunScopes(
       mergedStreamOptions,
-      { callScopes: streamOptions?.scopes, defaultScopes: defaultOptions?.scopes, existingSnapshot },
+      {
+        callScopes: streamOptions?.scopes,
+        defaultScopes: defaultOptions?.scopes,
+        existingSnapshot,
+        // Read from the caller's options: merging drops symbol keys.
+        resolved: idleRunResolution(streamOptions)?.scopes,
+      },
     );
     mergedStreamOptions.memory = loopStreamOptions.memory = scopedStreamOptions.memory;
     mergedStreamOptions.requestContext = loopStreamOptions.requestContext = scopedStreamOptions.requestContext;
@@ -12413,14 +12467,11 @@ export class Agent<
         } & { model?: DynamicArgument<MastraModelConfig> })
       | undefined,
   ): Promise<FullOutput<OUTPUT>> {
-    const defaultOptions = await this.getDefaultOptions({
-      requestContext: options?.requestContext,
-    });
-
-    const mergedOptions = mergeRunOptions(defaultOptions, options) as typeof defaultOptions & {
+    const resolution = await this.#mergeDefaultOptions(options, { validate: false });
+    const defaultOptions = resolution.defaultOptions;
+    const mergedOptions = resolution.mergedOptions as typeof defaultOptions & {
       model?: DynamicArgument<MastraModelConfig>;
     };
-    validateModelTimeoutSettings(mergedOptions.modelSettings?.timeout);
     const loopOptions = { ...mergedOptions };
     const actor = mergedOptions.actor;
     delete loopOptions.actor;
@@ -14328,71 +14379,6 @@ export class Agent<
   //
   // Plain agents only publish streams; execution requires an engine.
 
-  async #resolveDurableRunOptions(
-    options?: DurableAgentStreamOptions<TOutput>,
-    resume?: { snapshot?: AgentScopesSnapshot },
-  ): Promise<DurableAgentStreamOptions<TOutput>> {
-    if ((options as any)?.[RESOLVED_EXECUTION_OPTIONS]) {
-      return options!;
-    }
-
-    // `defaultOptions` may rely on the schema, so a start validates before reading them, as plain runs do.
-    if (!resume) {
-      await validateAgentRequestContext({
-        // Read through the getter: wrappers like DurableAgent return the wrapped agent's schema.
-        schema: this.requestContextSchema,
-        requestContext: options?.requestContext,
-        agentId: this.id,
-        agentName: this.name,
-      });
-    }
-    const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
-    const resolvedOptions = mergeRunOptions(defaultOptions, options) as DurableAgentStreamOptions<TOutput>;
-    this.#warnInheritedExecutionOptions(resolvedOptions);
-    const scopedOptions = await this.#applyScopes(resolvedOptions, {
-      callScopes: options?.scopes,
-      defaultScopes: defaultOptions?.scopes,
-      snapshot: resume?.snapshot,
-    });
-    // Preserve the marker when the until-idle wrapper spreads these options.
-    Object.defineProperty(scopedOptions, RESOLVED_EXECUTION_OPTIONS, { value: true, enumerable: true });
-    Object.defineProperty(scopedOptions, RESOLVED_DEFAULT_OPTIONS, { value: defaultOptions, enumerable: true });
-    return scopedOptions;
-  }
-
-  /**
-   * Applies agent scopes to durable execution options. Durable runs resolve their thread and
-   * resource from `memory` only, so options are returned unchanged unless the run has scopes.
-   */
-  async #applyScopes<T extends DurableAgentStreamOptions<TOutput>>(
-    options: T,
-    {
-      callScopes,
-      defaultScopes,
-      snapshot,
-    }: { callScopes?: string[]; defaultScopes?: string[]; snapshot?: AgentScopesSnapshot },
-  ): Promise<T> {
-    const requestContext = options.requestContext ?? new RequestContext();
-    // A resumed run keeps its suspended scopes, so the Agent's configuration is not consulted.
-    const incomingScopes = snapshot?.scopes
-      ? undefined
-      : incomingAgentScopes({ requestContext, callScopes, defaultScopes, mastra: this.#mastra });
-    const agentScopes = incomingScopes ? await this.getScopes({ requestContext, scopes: incomingScopes }) : undefined;
-    if (!agentScopes?.length && !callScopes?.length && !requestContext.has(MASTRA_SCOPES_KEY) && !snapshot?.scopes) {
-      return options;
-    }
-    const resolved = resolveAgentScopes({
-      requestContext,
-      agentScopes,
-      incomingScopes,
-      callScopes,
-      memory: options.memory,
-      snapshot,
-      mastra: this.#mastra,
-    });
-    return applyResolvedAgentScopes(options, resolved, requestContext);
-  }
-
   /**
    * Execute the durable workflow on the agent's execution engine, then settle
    * the run unless the engine hands settlement to its workers.
@@ -14767,19 +14753,17 @@ export class Agent<
     messages: MessageListInput,
     options?: DurableAgentStreamOptions<TOutput>,
   ): Promise<DurableAgentStreamResult<TOutput>> {
-    options = await this.#resolveDurableRunOptions(applyReservedMemoryContextKeys(options));
+    options = applyReservedMemoryContextKeys(options);
+    const { defaultOptions, mergedOptions, resolvedScopes } = await this.#resolveRunOptions(options);
 
     // Delegate to the idle-loop wrapper when `untilIdle` is set.
     // Strip `untilIdle` before passing to the wrapper so its internal
     // agent.stream() call doesn't recurse.
-    if (options?.untilIdle) {
-      const { untilIdle, ...rest } = options;
+    if (mergedOptions?.untilIdle) {
+      const { untilIdle, ...rest } = mergedOptions;
       const maxIdleMs = typeof untilIdle === 'object' ? untilIdle.maxIdleMs : undefined;
-      // The idle helper normally resolves defaults for scope discovery. These
-      // options are already resolved, so keep its inner stream on the same values.
-      const resolvedOptionsAgent = {
+      const idleAgent = {
         id: this.id,
-        getDefaultOptions: () => ({}),
         getMemory: (args?: any) => this.getMemory(args),
         // Legacy wrappers route continuations through their public stream() so subclass overrides still run.
         stream: this.returnsDurableStreamResult
@@ -14788,22 +14772,27 @@ export class Agent<
               this.#streamDurable(innerMessages, innerOptions),
       } as unknown as DurableAgent<any, any, TOutput>;
       return runDurableStreamUntilIdle<TOutput>(
-        resolvedOptionsAgent,
+        idleAgent,
         messages,
-        { ...rest, maxIdleMs },
+        // Each turn re-enters stream() with the caller's options. The first reuses this resolution; continuations
+        // read the current defaultOptions.
+        idleFirstTurnOptions({ ...options, maxIdleMs }, defaultOptions, resolvedScopes),
         {
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
+          resolvedOptions: rest,
+          continuationOptions: idleContinuationOptions(options?.memory, mergedOptions.memory, resolvedScopes),
         },
       );
     }
 
-    return this.#startDurableRun(messages, options, 'stream');
+    return this.#startDurableRun(messages, mergedOptions, defaultOptions, 'stream');
   }
 
   async #startDurableRun(
     messages: MessageListInput,
     options: DurableAgentStreamOptions<TOutput>,
+    defaultOptions: AgentExecutionOptionsBase<any>,
     methodType: 'stream' | 'generate',
   ): Promise<DurableAgentStreamResult<TOutput>> {
     // Enforce agent-level FGA (agents:execute) before durable execution. The
@@ -14817,8 +14806,6 @@ export class Agent<
       actor: options?.actor,
     });
 
-    validateModelTimeoutSettings(options?.modelSettings?.timeout);
-
     const runId = resolveRunId(options?.runId);
     // A run started from another run's context reads its own model and pins, not that run's.
     const requestContext = controllerRunRequestContext(options?.requestContext ?? new RequestContext(), runId);
@@ -14826,7 +14813,15 @@ export class Agent<
       options = { ...options, requestContext: requestContext as typeof options.requestContext };
     }
     return this.#onReservedThread(runId, options, holdsThread =>
-      this.#prepareAndStartDurableRun(messages, options, methodType, runId, requestContext, holdsThread),
+      this.#prepareAndStartDurableRun(
+        messages,
+        options,
+        defaultOptions,
+        methodType,
+        runId,
+        requestContext,
+        holdsThread,
+      ),
     );
   }
 
@@ -14867,6 +14862,7 @@ export class Agent<
   async #prepareAndStartDurableRun(
     messages: MessageListInput,
     options: DurableAgentStreamOptions<TOutput>,
+    defaultOptions: AgentExecutionOptionsBase<any>,
     methodType: 'stream' | 'generate',
     runId: string,
     requestContext: RequestContext,
@@ -14886,7 +14882,7 @@ export class Agent<
         runId,
         requestContext,
         optionsAreResolved: true,
-        resolvedDefaultOptions: (options as any)?.[RESOLVED_DEFAULT_OPTIONS],
+        resolvedDefaultOptions: defaultOptions as AgentExecutionOptions<TOutput>,
         scopesResolved: true,
         onRequestContextEntryOmitted: this.#executionEnginePolicy.inherited
           ? () =>
@@ -15202,9 +15198,9 @@ export class Agent<
     messages: MessageListInput,
     options?: DurableAgentStreamOptions<TOutput>,
   ): Promise<FullOutput<TOutput>> {
-    options = await this.#resolveDurableRunOptions(applyReservedMemoryContextKeys(options));
+    const { defaultOptions, mergedOptions } = await this.#resolveRunOptions(applyReservedMemoryContextKeys(options));
 
-    const { output, runId, cleanup } = await this.#startDurableRun(messages, options, 'generate');
+    const { output, runId, cleanup } = await this.#startDurableRun(messages, mergedOptions, defaultOptions, 'generate');
 
     let suspended = false;
     try {
@@ -15497,15 +15493,15 @@ export class Agent<
     // The resumed segment always carries its own claim: without a context the
     // engine would restore the previous segment's claim from the snapshot.
     resumeRequestContext ??= new RequestContext();
-    const resolvedOptions = (await this.#resolveDurableRunOptions(
+    const resolution = await this.#resolveRunOptions(
       {
         ...(options as DurableAgentStreamOptions<TOutput>),
         requestContext: resumeRequestContext as DurableAgentStreamOptions<TOutput>['requestContext'],
         memory: registeredMemory ?? options?.memory,
       },
       { snapshot: resumeScopesSnapshot },
-    )) as DurableAgentResumeOptions<TOutput>;
-    validateModelTimeoutSettings(resolvedOptions.modelSettings?.timeout);
+    );
+    const resolvedOptions = resolution.mergedOptions as DurableAgentResumeOptions<TOutput>;
     // The first call's trace settings hold unless this resume call sets its own. The agent's
     // defaults are already part of them, so they must not win here.
     const { hideInput, hideOutput, requestContextKeys } = options?.tracingOptions ?? {};
@@ -15526,9 +15522,8 @@ export class Agent<
       const maxIdleMs = typeof untilIdle === 'object' ? untilIdle.maxIdleMs : undefined;
       // The idle-loop wrapper re-enters resume() for this same tool call.
       releaseResumeMarker();
-      const resolvedOptionsAgent = {
+      const idleAgent = {
         id: this.id,
-        getDefaultOptions: () => ({}),
         getMemory: (args?: any) => this.getMemory(args),
         resume: (innerRunId: string, innerResumeData: unknown, innerOptions?: DurableAgentResumeOptions<TOutput>) =>
           this.resume(innerRunId, innerResumeData, {
@@ -15542,13 +15537,24 @@ export class Agent<
               this.#streamDurable(innerMessages, innerOptions),
       } as unknown as DurableAgent<any, any, TOutput>;
       return runResumeDurableStreamUntilIdle<TOutput>(
-        resolvedOptionsAgent,
+        idleAgent,
         runId,
         resumeData,
-        { ...rest, maxIdleMs } as DurableAgentStreamOptions<TOutput> & { maxIdleMs?: number },
+        // The resumed turn reuses this resolution; continuations read the current defaultOptions.
+        idleFirstTurnOptions(
+          { ...options, autoResumeSuspendedTools: runAutoResume, maxIdleMs },
+          resolution.defaultOptions,
+          resolution.resolvedScopes,
+        ) as DurableAgentStreamOptions<TOutput> & { maxIdleMs?: number },
         {
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
+          resolvedOptions: rest,
+          continuationOptions: idleContinuationOptions(
+            options?.memory,
+            resolvedOptions.memory,
+            resolution.resolvedScopes,
+          ),
         },
       );
     }
@@ -15664,6 +15670,7 @@ export class Agent<
             backgroundTaskEnabled: Boolean(entry.backgroundTaskManager),
             backgroundTaskPolicy: resolvedOptions.backgroundTaskPolicy,
             model: entry.model,
+            resolvedDefaultOptions: resolution.defaultOptions,
           });
         } catch (error) {
           this.#mastra?.getLogger?.()?.error?.(`[DurableAgent] resume(${runId}) tool resolution failed: ${error}`);

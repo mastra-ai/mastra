@@ -851,11 +851,13 @@ describe('DurableAgent FGA checks', () => {
     }
   });
 
-  it.each([
-    { name: 'generate()', method: 'generate' as const },
-    { name: 'stream()', method: 'stream' as const },
-    { name: 'stream({ untilIdle: true })', method: 'stream' as const, untilIdle: true },
-  ])('$name authorizes the effective default actor exactly once', async ({ method, untilIdle }) => {
+  it.each(
+    (['plain', 'durable'] as const).flatMap(engine => [
+      { engine, name: 'generate()', method: 'generate' as const },
+      { engine, name: 'stream()', method: 'stream' as const },
+      { engine, name: 'stream({ untilIdle: true })', method: 'stream' as const, untilIdle: true },
+    ]),
+  )('$engine $name authorizes the effective default actor exactly once', async ({ engine, method, untilIdle }) => {
     const requireActor = vi
       .fn()
       .mockRejectedValue(new FGADeniedError(null, { type: 'agent', id: 'test-agent' }, 'agents:execute'));
@@ -872,17 +874,15 @@ describe('DurableAgent FGA checks', () => {
       model,
       defaultOptions,
     });
-    const durableAgent = createDurableAgent({ agent: base, pubsub });
+    const agent = engine === 'durable' ? createDurableAgent({ agent: base, pubsub }) : base;
     const mastra = new Mastra({ agents: {}, logger: false, pubsub, server: { fga: fgaProvider } });
-    (durableAgent as any).__registerMastra(mastra);
+    (agent as any).__registerMastra(mastra);
 
     const requestContext = new RequestContext();
     requestContext.set('organizationId', 'org-1');
 
     try {
-      await expect((durableAgent as any)[method]('test', { requestContext, untilIdle })).rejects.toThrow(
-        FGADeniedError,
-      );
+      await expect((agent as any)[method]('test', { requestContext, untilIdle })).rejects.toThrow(FGADeniedError);
       expect(defaultOptions).toHaveBeenCalledTimes(1);
       expect(requireActor).toHaveBeenCalledWith(
         expect.objectContaining({ agentId: 'default-system-agent' }),

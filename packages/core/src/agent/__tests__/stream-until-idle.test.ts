@@ -17,6 +17,8 @@ import {
 import { MockStore } from '../../storage';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
+import { createDurableAgent } from '../durable/create-durable-agent';
+import { createEventedAgent } from '../durable/create-evented-agent';
 import { resolveAgentScopes } from '../scopes';
 
 /**
@@ -207,6 +209,9 @@ describe('Agent.streamUntilIdle', () => {
     await mastra.stopEventEngine();
     const bgStore = await storage.getStore('backgroundTasks');
     await bgStore?.dangerouslyClearAll();
+    // Run IDs restart in every test, so a durable run's claim left behind must not collide with the next test's.
+    const workflowsStore = await storage.getStore('workflows');
+    await workflowsStore?.dangerouslyClearAll();
   });
 
   it('falls through to a plain stream when no bg manager or memory is configured', async () => {
@@ -350,64 +355,76 @@ describe('Agent.streamUntilIdle', () => {
     },
   );
 
-  it.each(['stream({ untilIdle })', 'streamUntilIdle()'] as const)(
-    '%s continuations use the current defaultOptions',
-    async call => {
-      let version = 'v1';
-      const { model } = makeScriptedModel([textResponse('first response'), textResponse('continuation response')]);
-      const id = call === 'streamUntilIdle()' ? 'fresh-defaults-wrapper' : 'fresh-defaults-option';
-      const threadId = `${id}-thread`;
-      const agent = new Agent({
-        id,
-        name: id,
-        instructions: 'test',
-        model,
-        memory: new MockMemory(),
-        defaultOptions: () => ({ instructions: `instructions-${version}` }),
+  it.each([
+    ['regular', 'stream({ untilIdle })'],
+    ['regular', 'streamUntilIdle()'],
+    ['durable', 'stream({ untilIdle })'],
+    ['durable', 'streamUntilIdle()'],
+    ['evented', 'stream({ untilIdle })'],
+    ['evented', 'streamUntilIdle()'],
+  ] as const)('%s agent %s continuations use the current defaultOptions', async (engine, call) => {
+    let version = 'v1';
+    const { model } = makeScriptedModel([textResponse('first response'), textResponse('continuation response')]);
+    const id = `fresh-defaults-${engine}-${call === 'streamUntilIdle()' ? 'wrapper' : 'option'}`;
+    const threadId = `${id}-thread`;
+    const base = new Agent({
+      id,
+      name: id,
+      instructions: 'test',
+      model,
+      memory: new MockMemory(),
+      defaultOptions: () => ({ instructions: `instructions-${version}` }),
+    });
+    // Durable wrappers narrow stream()'s result type; every engine is driven through the Agent API here.
+    const agent = (
+      engine === 'durable'
+        ? createDurableAgent({ agent: base })
+        : engine === 'evented'
+          ? createEventedAgent({ agent: base })
+          : base
+    ) as Agent;
+    mastra.addAgent(agent, id);
+
+    const publishEvent = (type: string) =>
+      (mastra.backgroundTaskManager as any).publishLifecycleEvent(type, {
+        id: `${id}-task`,
+        toolName: 'dummy',
+        toolCallId: `${id}-task`,
+        runId: 'background-run',
+        agentId: id,
+        threadId,
+        resourceId: 'user-1',
+        status: type.split('.')[1],
+        result: {},
+        retryCount: 0,
+        maxRetries: 0,
+        timeoutMs: 1000,
+        createdAt: new Date(),
+        args: {},
       });
-      mastra.addAgent(agent, id);
 
-      const publishEvent = (type: string) =>
-        (mastra.backgroundTaskManager as any).publishLifecycleEvent(type, {
-          id: `${id}-task`,
-          toolName: 'dummy',
-          toolCallId: `${id}-task`,
-          runId: 'background-run',
-          agentId: id,
-          threadId,
-          resourceId: 'user-1',
-          status: type.split('.')[1],
-          result: {},
-          retryCount: 0,
-          maxRetries: 0,
-          timeoutMs: 1000,
-          createdAt: new Date(),
-          args: {},
-        });
+    const memoryOptions = { thread: threadId, resource: 'user-1' };
+    const result =
+      call === 'streamUntilIdle()'
+        ? await agent.streamUntilIdle('hi', { memory: memoryOptions })
+        : await agent.stream('hi', { memory: memoryOptions, untilIdle: true });
+    await publishEvent('task.running');
+    version = 'v2';
+    await new Promise(r => setTimeout(r, 50));
+    await publishEvent('task.completed');
+    await drain(result.fullStream as ReadableStream<any>);
 
-      const memoryOptions = { thread: threadId, resource: 'user-1' };
-      const result =
-        call === 'streamUntilIdle()'
-          ? await agent.streamUntilIdle('hi', { memory: memoryOptions })
-          : await agent.stream('hi', { memory: memoryOptions, untilIdle: true });
-      await publishEvent('task.running');
-      version = 'v2';
-      await new Promise(r => setTimeout(r, 50));
-      await publishEvent('task.completed');
-      await drain(result.fullStream as ReadableStream<any>);
-
-      const systemPrompts = model.doStreamCalls.map(callOptions =>
-        callOptions.prompt
-          .filter(message => message.role === 'system')
-          .map(message => message.content)
-          .join('\n'),
-      );
-      expect(systemPrompts).toHaveLength(2);
-      expect(systemPrompts[0]).toContain('instructions-v1');
-      expect(systemPrompts[1]).toContain('instructions-v2');
-      expect(systemPrompts[1]).not.toContain('instructions-v1');
-    },
-  );
+    const systemPrompts = model.doStreamCalls.map(callOptions =>
+      callOptions.prompt
+        .filter(message => message.role === 'system')
+        .map(message => message.content)
+        .join('\n'),
+    );
+    expect(systemPrompts).toHaveLength(2);
+    expect(systemPrompts[0]).toContain('instructions-v1');
+    expect(systemPrompts[1]).toContain('instructions-v2');
+    expect(systemPrompts[1]).not.toContain('instructions-v1');
+  });
 
   it.each(['stream({ untilIdle })', 'streamUntilIdle()'] as const)(
     '%s stops when the default abort signal aborts',
@@ -638,6 +655,26 @@ describe('Agent.streamUntilIdle', () => {
         await drain(resumed.fullStream as ReadableStream<any>);
 
         expect((await resumed.getFullOutput()).scoringData).toBeUndefined();
+      });
+
+      it('reads defaultOptions once for the resumed turn', async () => {
+        let defaultsRead = 0;
+        const id = call === 'resumeStreamUntilIdle()' ? 'resume-defaults-once-wrapper' : 'resume-defaults-once-option';
+        const { agent, getCallCount } = suspendingAgent(id, () => {
+          defaultsRead++;
+          return {};
+        });
+        const memoryOptions = { thread: `${id}-thread`, resource: 'user-1' };
+        const initial = await agent.stream('start', { memory: memoryOptions });
+        const initialChunks = await drain(initial.fullStream as ReadableStream<any>);
+        expect(initialChunks.some(chunk => chunk.type === 'tool-call-suspended')).toBe(true);
+
+        defaultsRead = 0;
+        const resumed = await resume(agent, { runId: initial.runId, toolCallId: 'approval', memory: memoryOptions });
+        await drain(resumed.fullStream as ReadableStream<any>);
+
+        expect(getCallCount()).toBe(2);
+        expect(defaultsRead).toBe(1);
       });
 
       it('keeps continuations on the run’s thread after the default thread scope changes', async () => {
