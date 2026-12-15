@@ -5,7 +5,12 @@ import type { Mastra } from '@mastra/core/mastra';
 import type { TracingContext, TracingOptions } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
 import { WorkflowRunOutput, ChunkFrom } from '@mastra/core/stream';
-import { createTimeTravelExecutionParams, Run, hydrateSerializedStepErrors } from '@mastra/core/workflows';
+import {
+  createTimeTravelExecutionParams,
+  Run,
+  hydrateSerializedStepErrors,
+  waitForSuspendedSnapshot,
+} from '@mastra/core/workflows';
 import type {
   ExecutionEngine,
   ExecutionGraph,
@@ -542,10 +547,9 @@ export class InngestRun<
     if (!workflowsStore) {
       throw new NonRetriableError(`Workflow storage is required to resume run ${this.runId}`);
     }
-    const snapshot = await workflowsStore.loadWorkflowSnapshot({
-      workflowName: this.workflowId,
-      runId: this.runId,
-    });
+    // A step can call resume() right after suspend(), before the suspended snapshot is
+    // persisted, so wait briefly while the run is still running/pending (as core resume does).
+    const snapshot = await waitForSuspendedSnapshot(workflowsStore, this.workflowId, this.runId);
     if (!snapshot) {
       throw new NonRetriableError(`Cannot resume run ${this.runId}: snapshot not found`);
     }

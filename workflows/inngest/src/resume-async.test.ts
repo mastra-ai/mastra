@@ -173,6 +173,25 @@ describe('InngestRun.resumeAsync()', () => {
     );
   });
 
+  it('waits for a running run to persist its suspension before resuming it', async () => {
+    // A step can trigger resume right after suspend(), before the suspended snapshot is written.
+    const { run, workflowsStore } = await createSuspendedRun('running');
+    const running = await workflowsStore.loadWorkflowSnapshot({ workflowName: 'resume-async-wf', runId: run.runId });
+
+    const resumePromise = run.resumeAsync({ step: 'step1', resumeData: { resumed: 'world' } });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await workflowsStore.persistWorkflowSnapshot({
+      workflowName: 'resume-async-wf',
+      runId: run.runId,
+      snapshot: { ...running!, status: 'suspended', timestamp: Date.now() },
+    });
+
+    await expect(resumePromise).resolves.toEqual({ runId: run.runId });
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    const snap = await workflowsStore.loadWorkflowSnapshot({ workflowName: 'resume-async-wf', runId: run.runId });
+    expect(snap?.status).toBe('running');
+  });
+
   it('lets only one of two concurrent resumes of the same suspension dispatch an event', async () => {
     const { run, workflowsStore } = await createSuspendedRun();
 
