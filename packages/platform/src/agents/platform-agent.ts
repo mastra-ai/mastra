@@ -373,11 +373,18 @@ export class PlatformAgent extends Agent<string> {
   /** Every message in one of the end user's threads with this agent, oldest first. */
   async #allMessages(threadId: string, params: { resourceId: string }): Promise<MastraDBMessage[]> {
     const messages: MastraDBMessage[] = [];
+    const perPage = 100;
     for (let page = 0; ; page++) {
-      const result = await this.listMessages(threadId, { ...params, page });
+      const result = await this.#client.listThreadMessages(threadId, {
+        ...params,
+        agentId: this.id,
+        page,
+        perPage,
+        orderBy: { field: 'createdAt', direction: 'ASC' },
+      });
       messages.push(...result.messages);
-      // `hasMore` is absent on the gateway path, where the response is a single unpaged batch.
-      if (!result.hasMore) return messages;
+      // The gateway path pages without `hasMore`; there, only a short page is the last.
+      if (!(result.hasMore ?? result.messages.length === perPage)) return messages;
     }
   }
 
