@@ -108,7 +108,7 @@ const mastraAuth = new MastraAuthBetterAuth({
 - `public` and `protected` accept exact paths, wildcard patterns (like `/api/*`), and path params (like `/users/:id`).
 - For method-specific rules, use tuples like `["/api/agents", ["GET", "POST"]]`.
 - If a route matches both `public` and `protected`, `public` wins and no auth is required.
-- If neither matches, routes are treated as protected by default (unless a route is explicitly marked `requiresAuth: false`).
+- If neither matches, Mastra's defaults apply: paths under `/api/*` are protected, and custom routes require auth unless marked `requiresAuth: false`. Other paths, such as Studio pages, don't require auth.
 
 ## Client-side setup
 
