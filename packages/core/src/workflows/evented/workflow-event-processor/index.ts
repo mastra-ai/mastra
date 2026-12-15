@@ -1710,6 +1710,19 @@ export class WorkflowEventProcessor extends EventProcessor {
   }
 
   /**
+   * Ends the run when `args.prevResult` is a step result a bail saved, for a delivery that adopts that
+   * saved result instead of running its step. A bail ends the run without a step end, so continuing
+   * from its result would run the steps after the bail. Returns false for any other result.
+   */
+  async #endAdoptedBail(args: ProcessorArgs): Promise<boolean> {
+    const { prevResult } = args;
+    if (prevResult?.status !== 'success' || !prevResult.metadata?.__bailed) return false;
+    const { __bailed: _, ...metadata } = prevResult.metadata;
+    await this.endWorkflow({ ...args, prevResult: { ...prevResult, metadata } }, 'success', false);
+    return true;
+  }
+
+  /**
    * Stores a run's end only while the run has not ended, so a late or second end can't replace
    * the first one. Returns true when the end is to be published: it was stored, the run is not
    * stored (as before), or the run already ended the same way at the same path, which is this end
@@ -2808,6 +2821,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         runId,
         executionPath,
       });
+      if (await this.#endAdoptedBail(finished)) return;
       return this.processWorkflowStepEnd(finished);
     }
 
@@ -3495,6 +3509,7 @@ export class WorkflowEventProcessor extends EventProcessor {
                         startedBy: args.eventId,
                         __restartPending: undefined,
                         __continuationStarted: undefined,
+                        __bailed: undefined,
                         loopCondition: undefined,
                       }
                     : {}),
@@ -3612,6 +3627,7 @@ export class WorkflowEventProcessor extends EventProcessor {
                           startedBy: args.eventId,
                           __restartPending: undefined,
                           __continuationStarted: undefined,
+                          __bailed: undefined,
                           loopCondition: undefined,
                         }
                       : {}),
@@ -3659,6 +3675,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       }
       if (completedResult?.status === 'success') {
         const continuation = { ...args, stepResults, requestContext, state: currentState, prevResult: completedResult };
+        if (await this.#endAdoptedBail(continuation)) return;
         return step.type === 'loop'
           ? this.#processLoop(continuation, step, completedResult, args.eventId)
           : this.processWorkflowStepEnd(continuation);
@@ -4397,11 +4414,12 @@ export class WorkflowEventProcessor extends EventProcessor {
       // A bail skips workflow.step.end (publishing it would advance the graph), so nothing else
       // persists this leaf: write its completed result and state, or the stored run keeps the
       // leaf 'running' and the finish prune, which reloads from storage, never sees its output.
-      // Known and left as is (COR-1667): the result is saved as a plain success, so a delivery of
-      // this event that arrives after this write and before the run ends continues to the next step.
+      // The saved record is marked as a bail, so a delivery of this event that adopts it ends the
+      // run instead of continuing to the next step (COR-1667).
+      const bailed = stepResult as StepResult<any, any, any, any>;
       await this.#runStorage(workflowId, runId).writeStepResult({
         stepId: leafId,
-        result: stepResult,
+        result: { ...bailed, metadata: { ...bailed.metadata, __bailed: true } },
         requestContext: withoutAuthToken(requestContext),
         state: updatedState,
         ...(guardStart ? { completionGuard: { eventId: args.eventId! } } : {}),
