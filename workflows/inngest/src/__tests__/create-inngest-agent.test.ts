@@ -1404,6 +1404,44 @@ describe('InngestAgent parity surface', () => {
     }
   });
 
+  it("cleanup() on an earlier resume() handle leaves the next resume's registry entry alone", async () => {
+    const durableAgent = makeIsolatedAgent('stale-resume-cleanup');
+    setSuspendedSnapshot(durableAgent);
+    const sendSpy = stubInngestSend();
+    const runId = 'stale-resume-cleanup-run';
+    const finished: string[] = [];
+
+    // The run parks, is approved, parks again on a second approval, and is approved again.
+    const firstResume = await durableAgent.resume(runId, { approved: true });
+    const secondResume = await durableAgent.resume(
+      runId,
+      { approved: true },
+      {
+        onFinish: () => {
+          finished.push('second');
+        },
+      },
+    );
+    try {
+      const secondEntry = globalRunRegistry.get(runId);
+      expect(secondEntry?.abortController).toBeDefined();
+
+      firstResume.cleanup();
+      expect(globalRunRegistry.get(runId)).toBe(secondEntry);
+
+      await publishStreamEvent(durableAgent, runId, {
+        type: AgentStreamEventTypes.FINISH,
+        data: { output: { text: 'Done.', steps: [] }, stepResult: { reason: 'stop' } },
+      });
+      await vi.waitFor(() => expect(finished).toEqual(['second']));
+      expect(globalRunRegistry.get(runId)).toBeUndefined();
+    } finally {
+      firstResume.cleanup();
+      secondResume.cleanup();
+      sendSpy.mockRestore();
+    }
+  });
+
   it.each([
     { closeOnSuspend: false, continuation: 'across-suspension' },
     { closeOnSuspend: true, continuation: undefined },
