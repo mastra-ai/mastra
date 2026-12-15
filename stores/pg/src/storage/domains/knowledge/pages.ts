@@ -2642,14 +2642,19 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }): Promise<KnowledgeNoteListOutput> {
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    // Start from the page's mention rows: a correlated mention check on the visible notes lets the
+    // planner walk every readable note and probe the mentions once per note.
+    const mentioning = await this.#rows(this.#client, `SELECT "noteId" FROM ${this.#mentions} WHERE "pageId" = $1`, [
+      input.pageId,
+    ]);
+    if (!mentioning.length) return { notes: [] };
     const params = new Params();
     const filter = new ReadFilter(input.read, params, this.#pages);
-    const pageParam = params.add(input.pageId);
     const extra = [
+      `n."id" = ANY(${params.add(mentioning.map(row => String(row.noteId)))}::text[])`,
       `n."deletedAt" IS NULL`,
-      `n."pageId" <> ${pageParam}`,
+      `n."pageId" <> ${params.add(input.pageId)}`,
       `np."deletedAt" IS NULL`,
-      `EXISTS (SELECT 1 FROM ${this.#mentions} tm WHERE tm."noteId" = n."id" AND tm."pageId" = ${pageParam})`,
     ];
     if (input.cursor) {
       const [createdAt, id] = decodeCursor(input.cursor, 2);
