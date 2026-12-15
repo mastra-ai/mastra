@@ -195,6 +195,10 @@ export class BackgroundTasksStorageD1 extends BackgroundTasksStorage {
       sets.push('delivery_attempts = ?');
       params.push(update.deliveryAttempts ?? null);
     }
+    if ('maxDeliveryAttempts' in update) {
+      sets.push('max_delivery_attempts = ?');
+      params.push(update.maxDeliveryAttempts ?? null);
+    }
     if ('startedAt' in update) {
       sets.push('startedAt = ?');
       params.push(update.startedAt?.toISOString() ?? null);

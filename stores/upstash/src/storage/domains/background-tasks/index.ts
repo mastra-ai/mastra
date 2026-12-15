@@ -105,6 +105,7 @@ export class BackgroundTasksUpstash extends BackgroundTasksStorage {
     if ('suspendPayload' in update) patch.suspend_payload = update.suspendPayload ?? null;
     if ('retryCount' in update) patch.retry_count = update.retryCount;
     if ('deliveryAttempts' in update) patch.delivery_attempts = update.deliveryAttempts ?? null;
+    if ('maxDeliveryAttempts' in update) patch.max_delivery_attempts = update.maxDeliveryAttempts ?? null;
     if ('startedAt' in update) patch.startedAt = update.startedAt?.toISOString() ?? null;
     if ('suspendedAt' in update) patch.suspendedAt = update.suspendedAt?.toISOString() ?? null;
     if ('completedAt' in update) patch.completedAt = update.completedAt?.toISOString() ?? null;

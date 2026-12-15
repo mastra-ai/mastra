@@ -262,6 +262,7 @@ export class BackgroundTasksSpanner extends BackgroundTasksStorage {
     if ('suspendPayload' in update) data.suspend_payload = update.suspendPayload ?? null;
     if ('retryCount' in update) data.retry_count = update.retryCount;
     if ('deliveryAttempts' in update) data.delivery_attempts = update.deliveryAttempts ?? null;
+    if ('maxDeliveryAttempts' in update) data.max_delivery_attempts = update.maxDeliveryAttempts ?? null;
     if ('startedAt' in update) data.startedAt = update.startedAt ?? null;
     if ('suspendedAt' in update) data.suspendedAt = update.suspendedAt ?? null;
     if ('completedAt' in update) data.completedAt = update.completedAt ?? null;

@@ -258,6 +258,10 @@ export class BackgroundTasksMySQL extends BackgroundTasksStorage {
       setClauses.push(`${quoteIdentifier('delivery_attempts', 'column name')} = ?`);
       params.push(update.deliveryAttempts ?? null);
     }
+    if ('maxDeliveryAttempts' in update) {
+      setClauses.push(`${quoteIdentifier('max_delivery_attempts', 'column name')} = ?`);
+      params.push(update.maxDeliveryAttempts ?? null);
+    }
     if ('startedAt' in update) {
       setClauses.push(`${quoteIdentifier('startedAt', 'column name')} = ?`);
       params.push(transformToSqlValue(update.startedAt));

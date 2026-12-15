@@ -197,6 +197,9 @@ describe('BackgroundTasksConvex', () => {
     await storage.updateTask('task-1', { deliveryAttempts: 3 });
     expect(await storage.getTask('task-1')).toMatchObject({ deliveryAttempts: 3, maxDeliveryAttempts: 5 });
 
+    await storage.updateTask('task-1', { maxDeliveryAttempts: 2 });
+    expect(await storage.getTask('task-1')).toMatchObject({ deliveryAttempts: 3, maxDeliveryAttempts: 2 });
+
     rows.set('legacy', createStoredTask({ id: 'legacy' }));
     const legacy = await storage.getTask('legacy');
     expect(legacy!.deliveryAttempts).toBeUndefined();

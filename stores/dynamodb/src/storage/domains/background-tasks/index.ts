@@ -171,6 +171,13 @@ export class BackgroundTasksStorageDynamoDB extends BackgroundTasksStorage {
           setFields.deliveryAttempts = update.deliveryAttempts;
         }
       }
+      if ('maxDeliveryAttempts' in update) {
+        if (update.maxDeliveryAttempts === undefined) {
+          removeFields.push('maxDeliveryAttempts');
+        } else {
+          setFields.maxDeliveryAttempts = update.maxDeliveryAttempts;
+        }
+      }
       if ('result' in update) {
         if (update.result === undefined || update.result === null) {
           removeFields.push('result');

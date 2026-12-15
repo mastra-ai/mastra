@@ -157,6 +157,20 @@ export function createBackgroundTasksTests({ storage }: BackgroundTasksTestOptio
         expect(retried!.maxDeliveryAttempts).toBe(5);
       });
 
+      it('updates and clears the delivery cap', async () => {
+        if (!bgStorage) return;
+        const task = createSampleTask({ deliveryAttempts: 1, maxDeliveryAttempts: 5 });
+        await bgStorage.createTask(task);
+
+        await bgStorage.updateTask(task.id, { maxDeliveryAttempts: 2 });
+        expect((await bgStorage.getTask(task.id))!.maxDeliveryAttempts).toBe(2);
+
+        await bgStorage.updateTask(task.id, { deliveryAttempts: undefined, maxDeliveryAttempts: undefined });
+        const legacy = await bgStorage.getTask(task.id);
+        expect(legacy!.deliveryAttempts).toBeUndefined();
+        expect(legacy!.maxDeliveryAttempts).toBeUndefined();
+      });
+
       it('clears error on retry', async () => {
         if (!bgStorage) return;
         const task = createSampleTask({

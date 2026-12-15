@@ -356,6 +356,10 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
       setClauses.push(`"delivery_attempts" = $${paramIdx++}`);
       params.push(update.deliveryAttempts ?? null);
     }
+    if ('maxDeliveryAttempts' in update) {
+      setClauses.push(`"max_delivery_attempts" = $${paramIdx++}`);
+      params.push(update.maxDeliveryAttempts ?? null);
+    }
     if ('startedAt' in update) {
       setClauses.push(`"startedAt" = $${paramIdx++}`);
       setClauses.push(`"startedAtZ" = $${paramIdx++}`);

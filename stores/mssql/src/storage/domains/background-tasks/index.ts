@@ -257,6 +257,10 @@ export class BackgroundTasksMSSQL extends BackgroundTasksStorage {
       setClauses.push(`[delivery_attempts] = @p${idx}`);
       params[`p${idx++}`] = update.deliveryAttempts ?? null;
     }
+    if ('maxDeliveryAttempts' in update) {
+      setClauses.push(`[max_delivery_attempts] = @p${idx}`);
+      params[`p${idx++}`] = update.maxDeliveryAttempts ?? null;
+    }
     if ('startedAt' in update) {
       setClauses.push(`[startedAt] = @p${idx}`);
       params[`p${idx++}`] = update.startedAt?.toISOString() ?? null;

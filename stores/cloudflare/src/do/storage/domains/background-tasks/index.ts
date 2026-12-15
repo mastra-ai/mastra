@@ -193,6 +193,10 @@ export class BackgroundTasksStorageDO extends BackgroundTasksStorage {
       columns.push('delivery_attempts');
       values.push(update.deliveryAttempts ?? null);
     }
+    if ('maxDeliveryAttempts' in update) {
+      columns.push('max_delivery_attempts');
+      values.push(update.maxDeliveryAttempts ?? null);
+    }
     if ('startedAt' in update) {
       columns.push('startedAt');
       values.push(update.startedAt?.toISOString() ?? null);

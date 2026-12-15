@@ -170,6 +170,7 @@ export class StoreBackgroundTasksLance extends BackgroundTasksStorage {
     if ('suspendPayload' in update) values.suspend_payload = serializeJson(update.suspendPayload) ?? null;
     if ('retryCount' in update) values.retry_count = update.retryCount!;
     if ('deliveryAttempts' in update) values.delivery_attempts = update.deliveryAttempts ?? null;
+    if ('maxDeliveryAttempts' in update) values.max_delivery_attempts = update.maxDeliveryAttempts ?? null;
     if ('startedAt' in update) values.startedAt = update.startedAt?.getTime() ?? 0;
     if ('suspendedAt' in update) values.suspendedAt = update.suspendedAt?.getTime() ?? 0;
     if ('completedAt' in update) values.completedAt = update.completedAt?.getTime() ?? 0;

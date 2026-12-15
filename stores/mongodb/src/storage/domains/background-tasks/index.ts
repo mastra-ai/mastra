@@ -180,6 +180,7 @@ export class BackgroundTasksStorageMongoDB extends BackgroundTasksStorage {
     if ('suspendPayload' in update) $set.suspend_payload = update.suspendPayload ?? null;
     if ('retryCount' in update) $set.retry_count = update.retryCount;
     if ('deliveryAttempts' in update) $set.delivery_attempts = update.deliveryAttempts ?? null;
+    if ('maxDeliveryAttempts' in update) $set.max_delivery_attempts = update.maxDeliveryAttempts ?? null;
     if ('startedAt' in update) $set.startedAt = update.startedAt?.toISOString() ?? null;
     if ('suspendedAt' in update) $set.suspendedAt = update.suspendedAt?.toISOString() ?? null;
     if ('completedAt' in update) $set.completedAt = update.completedAt?.toISOString() ?? null;

@@ -87,6 +87,7 @@ function toStoredPatch(update: UpdateBackgroundTask): StoredTaskPatch {
   if (update.retryCount !== undefined) patch.retry_count = update.retryCount;
   if (update.maxRetries !== undefined) patch.max_retries = update.maxRetries;
   if ('deliveryAttempts' in update) patch.delivery_attempts = update.deliveryAttempts ?? null;
+  if ('maxDeliveryAttempts' in update) patch.max_delivery_attempts = update.maxDeliveryAttempts ?? null;
   if (update.timeoutMs !== undefined) patch.timeout_ms = update.timeoutMs;
   if ('startedAt' in update) patch.startedAt = update.startedAt?.toISOString() ?? null;
   if ('suspendedAt' in update) patch.suspendedAt = update.suspendedAt?.toISOString() ?? null;

@@ -200,6 +200,10 @@ export class BackgroundTasksLibSQL extends BackgroundTasksStorage {
       setClauses.push('delivery_attempts = ?');
       params.push(update.deliveryAttempts ?? null);
     }
+    if ('maxDeliveryAttempts' in update) {
+      setClauses.push('max_delivery_attempts = ?');
+      params.push(update.maxDeliveryAttempts ?? null);
+    }
     if ('startedAt' in update) {
       setClauses.push('startedAt = ?');
       params.push(update.startedAt?.toISOString() ?? null);
