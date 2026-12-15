@@ -173,13 +173,13 @@ describe('Knowledge page link index', () => {
   });
 
   it('refuses a "|" in the key of a page an agent creates, keeping names free', async () => {
-    const { write } = setup();
+    const { write, store } = setup();
     await expect(write('Plain', 'x', { key: 'a|b' })).rejects.toThrow('must not contain "|"');
     // A path's titles become keys, so a title holding "|" needs a key for the leaf and can't name a new folder.
     await expect(write('Folder/A | B', 'x')).rejects.toThrow('Knowledge page key "A | B" must not contain "|"');
     await expect(write('F | G/Leaf', 'x')).rejects.toThrow('Knowledge page key "F | G" must not contain "|"');
     const leaf = await write('Folder/A | B', 'x', { key: 'a-or-b' });
-    expect(leaf).toMatchObject({ name: 'A | B', key: 'a-or-b' });
+    expect(await (await store()).getPage({ id: leaf.id, read: 'all' })).toMatchObject({ name: 'A | B', key: 'a-or-b' });
   });
 
   it('lets upsertPage write a name holding "|" but not a new key holding it', async () => {
@@ -205,7 +205,8 @@ describe('Knowledge page link index', () => {
     await edit(legacy, { name: 'A | B', body: 'New.' });
     const saved = (await (await store()).getPage({ id: legacy.id, read: 'all' }))!;
     expect(saved).toMatchObject({ key: 'a|b', name: 'A | B', body: 'New.' });
-    expect(await edit(saved, { name: 'C | D' })).toMatchObject({ key: 'a|b', name: 'C | D' });
+    await edit(saved, { name: 'C | D' });
+    expect(await (await store()).getPage({ id: legacy.id, read: 'all' })).toMatchObject({ key: 'a|b', name: 'C | D' });
   });
 
   it('indexes body links by id, path, scope address and name, and skips code', async () => {
