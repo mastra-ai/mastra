@@ -149,7 +149,7 @@ try {
 }
 ```
 
-The replay also works from another server that shares the PubSub and cache. Its `finish` chunk carries the usage and steps. For a run in a memory thread, [`subscribeToThread()`](/reference/client-js/agents#subscribetothread) with `withRunStatus: true` reports the run ID in its `thread-run-status` chunk, so the client doesn't have to pick one. After the cleanup window, the observe route returns 404. Read the conversation from storage instead.
+The replay also works from another server that shares the PubSub and cache. Its `finish` chunk carries the usage and steps. For a run in a memory thread, [`subscribeToThread()`](/reference/client-js/agents#subscribetothread) with `withRunStatus: true` reports the run ID in its `thread-run-status` chunk. A `generate()` call still needs its own `runId` to keep running after a disconnect, since a generate request without one is canceled. After the cleanup window, the observe route returns 404. Read the conversation from storage instead.
 
 ### Until-idle streams
 
