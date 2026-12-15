@@ -321,7 +321,40 @@ To upgrade `preview` to a new revision, register the updated implementation and 
 
 A binding adds no sequence entry. Bind to a child page to give that entry an action. Reading or reordering entries never runs actions. A replacement page at the same path starts without bindings.
 
-Register the same instance ID and revision after a restart. Use page record storage and upgrade every writer before binding actions. Older writers may discard the metadata. Keep configuration free of secrets. Implementations run as trusted local code and must return only information the caller can see. Hosted dispatch and elevated permissions are outside this API.
+Register the same instance ID and revision after a restart. Use page record storage and upgrade every writer before binding actions. Older writers may discard the metadata. Keep configuration free of secrets. Implementations run as trusted local code and must return only information the caller can see. Dispatch runs locally.
+
+## Allow one submission
+
+A viewer can submit a draft without receiving edit access to the draft or its review. On a LibSQL store with `coordinationV1`, register two actions on the same page. Give the receiving action `acceptsDelegation: true`. Bind the forwarding action to a specific draft and the receiving binding's ID:
+
+```typescript
+const settings = {
+  pageId: page.id,
+  instanceId: 'local-inbox',
+  revision: 'v1',
+  minimumRole: 'viewer',
+} as const
+const updated = await knowledge.bindAction({
+  ...settings,
+  expectedVersion: page.version,
+  action: 'save',
+  definition: 'inbox/save',
+  acceptsDelegation: true,
+})
+const receiver = updated.actionBindings!.find(binding => binding.action === 'save')!
+await knowledge.bindAction({
+  ...settings,
+  expectedVersion: updated.version,
+  action: 'submit',
+  definition: 'inbox/submit',
+  writeTargetId: draft.id,
+  delegate: { bindingId: receiver.id, expiresAt: Date.now() + 60_000 },
+})
+```
+
+In `submit`, call `await context.delegate(args)` once and return a public acknowledgment. In `save`, validate the proposed text and call `context.submission.stage(draftId, version, text)`. Check that the capability exists first. Calling `save` directly gives it no submission capability. The child result stays private. To skip delegation, omit `delegate` and stage the submission in `submit` itself.
+
+Keep the review decision on a separate page. The host selects one target. The caller must still be able to read it. Replacing the issuer binding without the grant revokes the capability. An expired delegation or changed placement can invalidate a staged submission. Keep external effects outside these handlers because the transaction only covers the Knowledge write and its audit record.
 
 ## Next steps
 

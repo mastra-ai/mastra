@@ -30,6 +30,9 @@ export interface BindKnowledgeAction {
   revision: string;
   action?: string;
   replaceBindingId?: string;
+  writeTargetId?: string;
+  acceptsDelegation?: boolean;
+  delegate?: KnowledgeActionBinding['delegate'];
   minimumRole: KnowledgeRole;
   config?: Record<string, unknown>;
 }
@@ -116,7 +119,47 @@ export class KnowledgeActions {
     } else if (!previous || previous.id !== input.replaceBindingId) {
       throw new Error('Expected the current action binding.');
     }
+    let execution: KnowledgeActionBinding['execution'];
+    if (input.writeTargetId !== undefined) {
+      if (!storage.getCapabilities().coordinationV1) throw new Error('Scoped execution requires coordination.');
+      const target = await storage.getPage({ id: input.writeTargetId, read: 'all' });
+      if (
+        !target ||
+        target.deletedAt ||
+        target.isScope ||
+        !target.parentId ||
+        !page.parentId ||
+        target.id === page.id ||
+        target.scopeId !== page.scopeId ||
+        !(target.parentId === page.id || page.parentId === target.id || page.parentId === target.parentId)
+      )
+        throw new Error('Expected an ordinary relative in the same scope.');
+      execution = {
+        targetId: target.id,
+        scopeId: page.scopeId,
+        sourceParent: page.parentId,
+        targetParent: target.parentId,
+      };
+    }
+    if (input.acceptsDelegation && execution) throw new TypeError('A delegate cannot have an independent write grant.');
+    if (input.delegate !== undefined) {
+      const recipient = bindings.find(b => b.id === input.delegate?.bindingId);
+      if (
+        !execution ||
+        !recipient?.acceptsDelegation ||
+        recipient.id === previous?.id ||
+        recipient.pageId !== pageId ||
+        recipient.execution ||
+        recipient.delegate ||
+        !Number.isSafeInteger(input.delegate.expiresAt) ||
+        input.delegate.expiresAt <= Date.now()
+      )
+        throw new TypeError('Expected an eligible delegate and future expiry.');
+    }
     const binding = {
+      ...(input.acceptsDelegation === true && { acceptsDelegation: true }),
+      ...(input.delegate && { delegate: { bindingId: input.delegate.bindingId, expiresAt: input.delegate.expiresAt } }),
+      ...(execution && { execution }),
       id: randomUUID(),
       pageId,
       instanceId,
