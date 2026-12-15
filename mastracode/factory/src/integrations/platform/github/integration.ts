@@ -244,6 +244,8 @@ const REPOSITORY_TOKEN_PERMISSIONS = {
   contents: 'write',
   issues: 'write',
   pull_requests: 'write',
+  // GitHub rejects pushes that touch `.github/workflows/` without this.
+  workflows: 'write',
   // Read-only CI visibility so sessions can verify checks and workflow runs.
   checks: 'read',
   actions: 'read',
