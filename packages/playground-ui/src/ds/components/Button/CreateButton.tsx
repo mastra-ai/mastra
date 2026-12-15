@@ -8,7 +8,7 @@ import { mergeRefs } from '@/lib/merge-refs';
 
 export const CREATE_BUTTON_SHORTCUT = 'c';
 
-export interface CreateButtonProps extends Omit<ButtonProps, 'icon' | 'tooltip'> {
+export interface CreateButtonProps extends Omit<ButtonProps, 'icon' | 'tooltip' | 'variant' | 'size'> {
   /** Tooltip text. The `C` shortcut hint is appended automatically. */
   tooltip: string;
   /** Set to `false` to unbind the `C` shortcut (the button stays clickable). Defaults to `true`. */
@@ -16,9 +16,11 @@ export interface CreateButtonProps extends Omit<ButtonProps, 'icon' | 'tooltip'>
 }
 
 /**
- * "Create" call-to-action: always renders a `Plus` icon and binds the `C` key to
- * its click. Mount at most one per view — several instances would compete for
- * the same shortcut.
+ * A page's main action, the one look every page header uses for it: a primary button at the
+ * default size with a `Plus` icon, the `C` key bound to its click. Label it "New <thing>" when it
+ * creates something, "Add <thing>" when it brings in something that exists elsewhere (a provider key,
+ * a connection). Mount at most one per view: several instances would compete for the shortcut, and a
+ * page has one main action. Actions of a section within the page are plain `Button`s.
  */
 export const CreateButton = React.forwardRef<HTMLElement, CreateButtonProps>(
   ({ tooltip, shortcutEnabled = true, disabled, children, ...props }, forwardedRef) => {
@@ -32,6 +34,7 @@ export const CreateButton = React.forwardRef<HTMLElement, CreateButtonProps>(
     return (
       <Button
         ref={mergeRefs(buttonRef, forwardedRef)}
+        variant="primary"
         icon={<IconPlusMedium />}
         disabled={disabled}
         tooltip={

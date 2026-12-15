@@ -1,4 +1,4 @@
-import { Button } from '@mastra/playground-ui/components/Button';
+import { CreateButton } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
@@ -8,7 +8,6 @@ import {
   useDisconnectUserConnection,
   useUserConnections,
 } from '@mastra/playground-ui/domains/connect';
-import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 
 import { toast } from '@mastra/playground-ui/utils/toast';
 import { useCallback, useMemo, useState } from 'react';
@@ -136,9 +135,9 @@ export default function ConnectionsPage() {
           <PageHeader.Title>Connections</PageHeader.Title>
           {surface.data?.status === 'ready' ? (
             <PageHeader.Action>
-              <Button icon={<IconPlusMedium />} variant="primary" size="sm" onClick={() => setAddOpen(true)}>
+              <CreateButton tooltip="Add a connection" onClick={() => setAddOpen(true)}>
                 Add connection
-              </Button>
+              </CreateButton>
             </PageHeader.Action>
           ) : null}
         </PageHeader>
