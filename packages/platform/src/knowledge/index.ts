@@ -10,6 +10,8 @@ import {
   KnowledgePageDepthError,
   KnowledgePageHasChildrenError,
   KnowledgePageKeyConflictError,
+  KnowledgeSequencesStorage,
+  KnowledgeUnsupportedCapabilityError,
 } from '@mastra/core/storage';
 import type { KnowledgeListedPin, KnowledgePageStore } from '@mastra/core/storage';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
@@ -117,6 +119,42 @@ void operationsAreExhaustive;
 const batchOperations = ['getPagesAtPaths', 'listPinsByTier'] as const;
 type BatchOperation = (typeof batchOperations)[number];
 
+// Sequence reads, sent as `sequences.<method>`. A sequence record or item a read returns is checked
+// for access by Core, as for pages. `replaceItemLinks` is forwarded too: it is one compare-and-set
+// write (item version and link revision) that needs no lock held across requests.
+const sequenceOperations = [
+  'getSequence',
+  'listSequenceSummaries',
+  'getItemsByExternalId',
+  'getItem',
+  'listItems',
+  'searchItems',
+  'getItemLinkRevisions',
+  'listItemLinkSources',
+  'listImporterSchemas',
+  'replaceItemLinks',
+] as const satisfies readonly (keyof KnowledgeSequencesStorage)[];
+type SequenceOperation = (typeof sequenceOperations)[number];
+
+// What each sequence read answers when the service has no sequence operations yet: no sequences, so
+// reads list no items as they did before this client forwarded them.
+const noSequences: { [Operation in SequenceOperation]: () => unknown } = {
+  getSequence: () => null,
+  listSequenceSummaries: () => [],
+  getItemsByExternalId: () => new Map(),
+  getItem: () => null,
+  listItems: () => ({ items: [], nextCursor: null }),
+  searchItems: () => [],
+  getItemLinkRevisions: () => new Map(),
+  listItemLinkSources: () => [],
+  listImporterSchemas: () => ({}),
+  replaceItemLinks: () => false,
+};
+
+// Store-level writes the service runs in its own transaction: Core's tools check access first and
+// pass what they checked, which the service rechecks under its locks.
+const sequenceWriteOperations = ['createSequencePage', 'writeSequenceItems'] as const;
+
 function isUnknownOperation(error: unknown): boolean {
   return (error as { status?: unknown }).status === 404 && (error as Error).message === 'Knowledge operation not found';
 }
@@ -124,7 +162,8 @@ function isUnknownOperation(error: unknown): boolean {
 function encode(value: unknown): string {
   return JSON.stringify(value, function (key, item: unknown) {
     const original: unknown = key ? (this as Record<string, unknown>)[key] : item;
-    return original instanceof Date ? { __knowledgeDate: original.toISOString() } : item;
+    if (original instanceof Date) return { __knowledgeDate: original.toISOString() };
+    return original instanceof Map ? { __knowledgeMap: [...original] } : item;
   });
 }
 
@@ -133,12 +172,60 @@ function decode<T>(text: string): T {
     if (value && typeof value === 'object' && '__knowledgeDate' in value) {
       return new Date((value as { __knowledgeDate: string }).__knowledgeDate);
     }
+    if (value && typeof value === 'object' && '__knowledgeMap' in value) {
+      return new Map((value as { __knowledgeMap: [unknown, unknown][] }).__knowledgeMap);
+    }
     return value;
   }) as T;
 }
 
+/**
+ * The hosted store's sequences: reads forwarded, raw writes and locks refused. Item writes go through
+ * the store's `writeSequenceItems` instead, which the service runs under its own locks.
+ */
+class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
+  constructor(private readonly storage: RemoteKnowledgeStorage) {
+    super();
+    for (const operation of sequenceOperations) {
+      Object.defineProperty(this, operation, { value: (input?: unknown) => storage.sequenceRequest(operation, input) });
+    }
+  }
+  markSequence(): never {
+    throw new KnowledgeUnsupportedCapabilityError('markSequence');
+  }
+  lockSequence(): never {
+    throw new KnowledgeUnsupportedCapabilityError('lockSequence');
+  }
+  upsertItems(): never {
+    throw new KnowledgeUnsupportedCapabilityError('upsertItems');
+  }
+  removeItems(): never {
+    throw new KnowledgeUnsupportedCapabilityError('removeItems');
+  }
+  purgeItems(): never {
+    throw new KnowledgeUnsupportedCapabilityError('purgeItems');
+  }
+  saveImporterSchemas(): never {
+    throw new KnowledgeUnsupportedCapabilityError('saveImporterSchemas');
+  }
+  // Replaced per instance by the constructor with forwarding functions.
+  declare getSequence: KnowledgeSequencesStorage['getSequence'];
+  declare listSequenceSummaries: KnowledgeSequencesStorage['listSequenceSummaries'];
+  declare getItemsByExternalId: KnowledgeSequencesStorage['getItemsByExternalId'];
+  declare getItem: KnowledgeSequencesStorage['getItem'];
+  declare listItems: KnowledgeSequencesStorage['listItems'];
+  declare searchItems: KnowledgeSequencesStorage['searchItems'];
+  declare getItemLinkRevisions: KnowledgeSequencesStorage['getItemLinkRevisions'];
+  declare listItemLinkSources: KnowledgeSequencesStorage['listItemLinkSources'];
+  declare listImporterSchemas: KnowledgeSequencesStorage['listImporterSchemas'];
+  declare replaceItemLinks: KnowledgeSequencesStorage['replaceItemLinks'];
+}
+
 class RemoteKnowledgeStorage extends KnowledgeStorage {
   readonly #unsupported = new Set<BatchOperation>();
+  readonly #sequences = new RemoteKnowledgeSequences(this);
+  // Set once the service answers that it has no sequence operations; sequences are then undefined.
+  #noSequences = false;
 
   constructor(
     private readonly endpoint: string,
@@ -149,6 +236,12 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       get(target, key) {
         if (typeof key === 'string' && operations.includes(key as (typeof operations)[number])) {
           return (input?: unknown) => target.request(key, input);
+        }
+        if (
+          typeof key === 'string' &&
+          sequenceWriteOperations.includes(key as (typeof sequenceWriteOperations)[number])
+        ) {
+          return (input: unknown) => target.#sequenceWrite(key, input);
         }
         if (typeof key === 'string' && batchOperations.includes(key as BatchOperation)) {
           const operation = key as BatchOperation;
@@ -240,6 +333,31 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     return decode<{ result?: unknown }>(text).result;
   }
 
+  async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
+    if (this.#noSequences) return noSequences[operation]();
+    try {
+      return await this.request(`sequences.${operation}`, input);
+    } catch (error) {
+      if (!isUnknownOperation(error)) throw error;
+      this.#noSequences = true;
+      return noSequences[operation]();
+    }
+  }
+
+  async #sequenceWrite(operation: string, input: unknown): Promise<unknown> {
+    try {
+      return await this.request(operation, input);
+    } catch (error) {
+      if (!isUnknownOperation(error)) throw error;
+      this.#noSequences = true;
+      throw new KnowledgeUnsupportedCapabilityError('sequences');
+    }
+  }
+
+  override get sequences(): KnowledgeSequencesStorage | undefined {
+    return this.#noSequences ? undefined : this.#sequences;
+  }
+
   async #batch(operation: BatchOperation, input: never): Promise<unknown> {
     try {
       return await this.request(operation, input);
@@ -317,6 +435,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       supportsExplicitReset: false,
       // The service's stores keep a pin's kind and depth, so listing pins round-trip.
       supportsPinKinds: true,
+      // The service runs sequence page creation and item writes in its own transactions.
+      supportsSequenceWrites: !this.#noSequences,
     } as const;
   }
 
@@ -453,3 +573,7 @@ export class PlatformKnowledge extends Knowledge {
 
 export { encode as encodeKnowledgeTransport, decode as decodeKnowledgeTransport };
 export { operations as knowledgeOperations };
+export {
+  sequenceOperations as knowledgeSequenceOperations,
+  sequenceWriteOperations as knowledgeSequenceWriteOperations,
+};
