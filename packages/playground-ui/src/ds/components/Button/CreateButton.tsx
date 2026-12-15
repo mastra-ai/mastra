@@ -9,6 +9,8 @@ import { mergeRefs } from '@/lib/merge-refs';
 export const CREATE_BUTTON_SHORTCUT = 'c';
 
 export interface CreateButtonProps extends Omit<ButtonProps, 'icon' | 'tooltip' | 'variant' | 'size'> {
+  /** Replaces the `Plus` icon, only for a state that stands in for creating (a permission lock). Defaults to `Plus`. */
+  icon?: React.ReactNode;
   /** Tooltip text. The `C` shortcut hint is appended automatically. */
   tooltip: string;
   /** Set to `false` to unbind the `C` shortcut (the button stays clickable). Defaults to `true`. */
@@ -23,7 +25,7 @@ export interface CreateButtonProps extends Omit<ButtonProps, 'icon' | 'tooltip' 
  * page has one main action. Actions of a section within the page are plain `Button`s.
  */
 export const CreateButton = React.forwardRef<HTMLElement, CreateButtonProps>(
-  ({ tooltip, shortcutEnabled = true, disabled, children, ...props }, forwardedRef) => {
+  ({ tooltip, shortcutEnabled = true, icon = <IconPlusMedium />, disabled, children, ...props }, forwardedRef) => {
     const buttonRef = useRef<HTMLElement>(null);
 
     useKeydown(
@@ -34,7 +36,7 @@ export const CreateButton = React.forwardRef<HTMLElement, CreateButtonProps>(
     return (
       <Button
         ref={mergeRefs(buttonRef, forwardedRef)}
-        icon={<IconPlusMedium />}
+        icon={icon}
         disabled={disabled}
         tooltip={
           <span className="inline-flex items-center gap-1.5">
