@@ -23,6 +23,7 @@ import { IconFloppyDisk1 } from '@/ds/icons/central/IconFloppyDisk1';
 import { IconGauge } from '@/ds/icons/central/IconGauge';
 import { ScorersIcon } from '@/ds/icons/ScorersIcon';
 import { TraceIcon } from '@/ds/icons/TraceIcon';
+import { cn } from '@/lib/utils';
 
 export interface TracePanelHeaderProps {
   /** Before the title, e.g. `TracePanel.Navigation`. */
@@ -57,9 +58,56 @@ export interface TracePanelMetaProps {
 }
 
 /** The trace's metadata for the header's `meta` slot: what ran, how it ended, then the numbers. Renders nothing without a root span. */
-export function TracePanelMeta({ entity, status, stats }: TracePanelMetaProps) {
+export function TracePanelMeta(props: TracePanelMetaProps) {
   const { rootSpan } = useTracePanel();
   if (!rootSpan) return null;
+  return <TracePanelMetaRow {...props} />;
+}
+
+export interface TracePanelMetaSkeletonProps {
+  /** Holds the token and cost stats too: set it when the host passes `usage` to `TracePanel.Stats`. */
+  usage?: boolean;
+}
+
+/** The header's metadata while the host loads the trace: render it in the header's `meta` slot. */
+export function TracePanelMetaSkeleton({ usage = false }: TracePanelMetaSkeletonProps) {
+  return (
+    // The same row as `TracePanel.Meta`, a bar standing in for each pill's text, so nothing moves when the trace lands.
+    <div role="status" aria-label="Loading trace metadata" className="flex min-w-0 items-center">
+      <TracePanelMetaRow
+        entity={<MetaSkeleton className="w-28" />}
+        status={
+          <DataPanel.Meta flush>
+            <Skeleton className="h-5 w-16" />
+          </DataPanel.Meta>
+        }
+        stats={
+          <DataPanel.Metadata>
+            <MetaSkeleton className="w-18" />
+            <MetaSkeleton className="w-14" />
+            {usage && (
+              <>
+                <MetaSkeleton className="w-13" />
+                <MetaSkeleton className="w-11" />
+                <MetaSkeleton className="w-15" />
+              </>
+            )}
+          </DataPanel.Metadata>
+        }
+      />
+    </div>
+  );
+}
+
+function MetaSkeleton({ className }: { className: string }) {
+  return (
+    <DataPanel.Meta>
+      <Skeleton className={cn('h-3.5', className)} />
+    </DataPanel.Meta>
+  );
+}
+
+function TracePanelMetaRow({ entity, status, stats }: TracePanelMetaProps) {
   const labelled = Boolean(entity || status);
   return (
     <>
@@ -77,17 +125,6 @@ export function TracePanelMeta({ entity, status, stats }: TracePanelMetaProps) {
         )}
       {stats}
     </>
-  );
-}
-
-/** The header's metadata while the host loads the trace: render it in the header's `meta` slot. */
-export function TracePanelMetaSkeleton() {
-  return (
-    <div role="status" aria-label="Loading trace metadata" className="flex items-center gap-2">
-      <Skeleton className="h-3 w-24" />
-      <Skeleton shape="pill" className="h-5 w-16" />
-      <Skeleton className="h-3 w-40" />
-    </div>
   );
 }
 

@@ -157,6 +157,7 @@ export type {
   TracePanelFeedbackProps,
   TracePanelHeaderProps,
   TracePanelMetaProps,
+  TracePanelMetaSkeletonProps,
   TracePanelNavigationProps,
   TracePanelPageHeadingProps,
   TracePanelScoreButtonProps,
