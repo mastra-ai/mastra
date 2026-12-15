@@ -4,7 +4,7 @@ import { MastraFGAPermissions } from '../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../auth/ee';
 import type { AgentBackgroundConfig } from '../../background-tasks/types';
 import type { MastraBrowser } from '../../browser/browser';
-import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
+import { MastraError, ErrorDomain, ErrorCategory, getErrorFromUnknown } from '../../error';
 import { validateModelTimeoutSettings } from '../../llm/model/model-settings';
 import { mergeProviderOptions } from '../../llm/model/provider-options';
 import type { MastraLanguageModel, MastraModelConfig } from '../../llm/model/shared.types';
@@ -735,10 +735,13 @@ async function prepareInScope<OUTPUT>(
   // 7. Convert tools to CoreTool format for execution
   // Resolve the agent's own tools once, after input processors could change the
   // request context. Tool conversion and MCP guidance use the same tools, so the
-  // model never gets a tool without its guidance.
-  let tools: Record<string, CoreTool> = {};
+  // model never gets a tool without its guidance. A tool source that fails fails
+  // the run, as it does on plain runs and when a durable run rebuilds its tools,
+  // instead of letting the model answer as if the agent had no tools.
+  let agentTools: ToolsInput;
+  let tools: Record<string, CoreTool>;
   try {
-    const agentTools = await typedAgent.listTools({ requestContext, resolveWebSearch: false });
+    agentTools = await typedAgent.listTools({ requestContext, resolveWebSearch: false });
     tools = await typedAgent.getToolsForExecution({
       resolvedDefaultOptions: await loadDefaultOptions(),
       resolvedAgentTools: agentTools,
@@ -759,18 +762,23 @@ async function prepareInScope<OUTPUT>(
       // Records `agent:prepare-tools` under the run. A resume whose span was not rebuilt records nothing.
       tracingContext: agentSpan ? { currentSpan: agentSpan } : undefined,
     });
-    addSystemMessage(
-      messageList,
-      getMcpServerGuidance({
-        agentTools,
-        toolsets: execOptions?.toolsets,
-        clientTools: execOptions?.clientTools,
-      }),
-      'mcp-guidance',
-    );
   } catch (error) {
-    logger?.warn?.(`[DurableAgent] Error converting tools: ${error}`);
+    // A rebuilt span ended when the run suspended. Ending it again would rewrite that record.
+    if (!resumedSpans) {
+      const spanError = getErrorFromUnknown(error);
+      agentSpan?.error({ error: spanError, ...executionFailureTermination(spanError), endTree: true });
+    }
+    throw error;
   }
+  addSystemMessage(
+    messageList,
+    getMcpServerGuidance({
+      agentTools,
+      toolsets: execOptions?.toolsets,
+      clientTools: execOptions?.clientTools,
+    }),
+    'mcp-guidance',
+  );
   if (messageList.getSystemMessages('mcp-guidance').length === 0) messageList.clearSystemMessages('mcp-guidance');
   const toolNames = Object.keys(tools);
   if (!resumedSpans && toolNames.length > 0) {
