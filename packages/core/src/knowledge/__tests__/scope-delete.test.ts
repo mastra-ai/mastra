@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryStore, MastraCompositeStore } from '../../storage';
 import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import type { KnowledgeChangeEvent } from '../changes';
 import { Knowledge } from '../index';
+import { deleteKnowledgeScope } from '../scope-delete';
+import type { KnowledgeSemanticIndex } from '../semantic';
 
 function setup() {
   return new Knowledge({
@@ -112,7 +114,7 @@ describe('scope deletion on a store without caller transactions', () => {
       storage,
       scopes: { 'docs:$orgId': { access: [{ principal: 'self', role: 'owner' }] } },
     });
-    return { inner, knowledge };
+    return { inner, knowledge, storage };
   }
 
   it('deletes the scope, its pages and their notes, reporting each change once', async () => {
@@ -160,5 +162,106 @@ describe('scope deletion on a store without caller transactions', () => {
       kept: 3,
     });
     expect((await inner.getPage({ id: guide.id, read: 'all' }))?.deletedAt).toBeFalsy();
+  });
+
+  it('deletes a scope over several chunks, removing note and item vectors', async () => {
+    const { inner, knowledge, storage } = await hosted();
+    const { page: log } = await knowledge.upsertPage({ scope: 'docs:acme', path: 'log', name: 'Log' });
+    await knowledge.addNote({ scope: 'docs:acme', path: 'log', text: 'Weekly' });
+    await inner.sequences!.markSequence({ pageId: log.id, orderBy: 'timeline' });
+    const [item] = await inner.sequences!.upsertItems({
+      sequenceId: log.id,
+      items: [
+        { externalId: 'e1', occurredAt: new Date('2026-01-01T00:00:00Z'), body: 'Shipped', resolvedSchema: null },
+      ],
+    });
+    for (let index = 0; index < 500; index++) {
+      await inner.createPage({
+        parentId: log.scopeId,
+        key: `p${index}`,
+        name: `P${index}`,
+        provenance: { author: 'host' },
+      });
+    }
+    const realChunk = inner.deleteScopeChunk.bind(inner);
+    let chunks = 0;
+    inner.deleteScopeChunk = input => (chunks++, realChunk(input));
+    const semantic = { removePage: vi.fn(async () => {}), remove: vi.fn(async (_ids: string[]) => {}) };
+
+    expect(
+      await deleteKnowledgeScope(
+        {
+          runtime: undefined as never,
+          getStorage: async () => (await storage.getStore('knowledge'))!,
+          semantic: semantic as unknown as KnowledgeSemanticIndex,
+        },
+        { scope: 'docs:acme', expectedPages: 502 },
+      ),
+    ).toMatchObject({ status: 'completed', deleted: 502, kept: 0 });
+    expect(chunks).toBe(2);
+    const vectorIds = semantic.remove.mock.calls.flatMap(([ids]) => ids);
+    expect(vectorIds).toContain(`item:${log.id}/${item!.item!.id}`);
+    expect(vectorIds.filter(id => id.startsWith('note:'))).toHaveLength(1);
+    expect(semantic.removePage).toHaveBeenCalledTimes(502);
+  });
+});
+
+describe('deleteScopeChunk', () => {
+  it('conflicts and deletes nothing when a page is not the kind the caller says', async () => {
+    const store = (await new InMemoryStore().getStore('knowledge'))!;
+    const knowledge = new Knowledge({
+      storage: new MastraCompositeStore({ id: 'local', domains: { knowledge: store } }),
+      scopes: { 'docs:$orgId': { access: [{ principal: 'self', role: 'owner' }] } },
+    });
+    const { page } = await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide' });
+    const remaining = [page, { ...page, id: page.scopeId, parentId: null, isScope: false }].map(
+      ({ id, version, parentId, scopeId, isScope }) => ({ id, version, parentId, scopeId, isScope }),
+    );
+    const scope = (await store.getPage({ id: page.scopeId, read: 'all' }))!;
+    remaining[1] = { ...remaining[1]!, version: scope.version, parentId: scope.parentId, scopeId: scope.scopeId };
+
+    await expect(
+      store.deleteScopeChunk({
+        address: 'docs:acme',
+        scopeId: page.scopeId,
+        remaining: [{ ...remaining[0]!, isScope: true }],
+        known: [],
+        maxNew: 10,
+        deletedBy: 'host',
+      }),
+    ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    await expect(
+      store.deleteScopeChunk({
+        address: 'docs:acme',
+        scopeId: page.scopeId,
+        remaining,
+        known: [],
+        maxNew: 10,
+        deletedBy: 'host',
+      }),
+    ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    expect((await store.getPage({ id: page.id, read: 'all' }))?.deletedAt).toBeFalsy();
+    expect(await store.getScopesByAddress(['docs:acme'])).toHaveLength(1);
+  });
+
+  it('refuses a scope that grows past the deletion page limit with a named error', async () => {
+    const store = (await new InMemoryStore().getStore('knowledge'))!;
+    const knowledge = new Knowledge({
+      storage: new MastraCompositeStore({ id: 'local', domains: { knowledge: store } }),
+      scopes: { 'docs:$orgId': { access: [{ principal: 'self', role: 'owner' }] } },
+    });
+    const { page } = await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide' });
+    await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide/child', name: 'Child' });
+    const { id, version, parentId, scopeId, isScope } = page;
+    await expect(
+      store.deleteScopeChunk({
+        address: 'docs:acme',
+        scopeId,
+        remaining: [{ id, version, parentId, scopeId, isScope }],
+        known: [],
+        maxNew: 0,
+        deletedBy: 'host',
+      }),
+    ).rejects.toMatchObject({ name: 'KnowledgeScopeDeleteTooLargeError' });
   });
 });

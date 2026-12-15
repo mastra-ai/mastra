@@ -1,4 +1,4 @@
-import { MAX_KNOWLEDGE_DELETE_PAGES } from '../storage/domains/knowledge/pages';
+import { KnowledgeScopeDeleteTooLargeError, MAX_KNOWLEDGE_DELETE_PAGES } from '../storage/domains/knowledge/pages';
 import type { KnowledgePage } from '../storage/domains/knowledge/pages';
 import {
   MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES,
@@ -35,7 +35,7 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
       do {
         const result = await storage[list]({ parentId: pages[index]!.id, read: 'all', cursor, limit: 500 });
         pages.push(...result.pages);
-        if (pages.length > MAX_KNOWLEDGE_DELETE_PAGES) throw new Error('Scope exceeds the deletion page limit');
+        if (pages.length > MAX_KNOWLEDGE_DELETE_PAGES) throw new KnowledgeScopeDeleteTooLargeError(input.scope);
         cursor = result.nextCursor;
       } while (cursor);
     }
@@ -63,6 +63,7 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
   const seen = new Set(byId.keys());
   let deleted = 0;
   while (remaining.length) {
+    const pending = new Set(remaining.map(page => page.id));
     const result = await storage.deleteScopeChunk({
       address: input.scope,
       scopeId: scope.id,
@@ -73,7 +74,7 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
         scopeId,
         isScope,
       })),
-      known: [...seen],
+      known: [...seen].filter(id => !pending.has(id)),
       maxNew: MAX_KNOWLEDGE_DELETE_PAGES - seen.size,
       deletedBy,
     });

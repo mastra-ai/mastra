@@ -1,7 +1,13 @@
 import type { KnowledgeScopeDeclarations } from '../../../knowledge/declarations';
 import { StorageDomain } from '../base';
 import type { KnowledgeImportersStorage } from './importers';
-import { KnowledgeMoveTooLargeError, MAX_KNOWLEDGE_MOVE_PAGES, MAX_KNOWLEDGE_PAGE_DEPTH } from './pages';
+import {
+  KnowledgeMoveTooLargeError,
+  KnowledgeScopeDeleteTooLargeError,
+  MAX_KNOWLEDGE_DELETE_PAGES,
+  MAX_KNOWLEDGE_MOVE_PAGES,
+  MAX_KNOWLEDGE_PAGE_DEPTH,
+} from './pages';
 import type {
   KnowledgeListedPin,
   KnowledgeNote,
@@ -14,7 +20,6 @@ import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError, planKnowled
 import type { KnowledgePropertySchema } from './schemas';
 import type { KnowledgeSequencesStorage } from './sequences';
 
-/** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
@@ -126,9 +131,13 @@ export interface DeleteKnowledgeScopeChunkInput {
   /** The scope being deleted. */
   address: string;
   scopeId: string;
-  /** Pages still to delete, children before parents, as the caller confirmed them. */
+  /**
+   * Every page still to delete, children before parents, as the caller confirmed them. The caller
+   * sends the whole confirmed set on each call, up to {@link MAX_KNOWLEDGE_DELETE_PAGES} entries, so a
+   * store that receives it over a network sizes its request limit for that.
+   */
   remaining: Pick<KnowledgePage, 'id' | 'version' | 'parentId' | 'scopeId' | 'isScope'>[];
-  /** Ids the caller has already seen, kept or deleted; a child outside these and `remaining` is new. */
+  /** Ids the caller has already seen outside `remaining` (kept or found); a child outside both is new. */
   known: string[];
   /** How many new pages the walk may find before the scope is over the deletion page limit. */
   maxNew: number;
@@ -151,6 +160,7 @@ export interface DeleteKnowledgeScopeChunkResult {
   itemRefs: string[];
 }
 
+/** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgeConflictError extends Error {
   constructor(id: string) {
     super(`Knowledge record version conflict: ${id}`);
@@ -671,7 +681,8 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
           now.deletedAt ||
           now.version !== page.version ||
           now.parentId !== page.parentId ||
-          now.scopeId !== page.scopeId
+          now.scopeId !== page.scopeId ||
+          !!now.isScope !== !!page.isScope
         ) {
           throw new KnowledgeConflictError(page.id);
         }
@@ -692,7 +703,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
               if (known.has(child.id) || parentOf.has(child.id)) continue;
               known.add(child.id);
               found.push(child.id);
-              if (found.length > input.maxNew) throw new Error('Scope exceeds the deletion page limit');
+              if (found.length > input.maxNew) throw new KnowledgeScopeDeleteTooLargeError(input.address);
               live.push(child);
               let ancestor: string | null | undefined = child.parentId;
               while (ancestor && parentOf.has(ancestor) && !kept.has(ancestor)) {
