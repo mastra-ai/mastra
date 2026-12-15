@@ -391,7 +391,7 @@ After registering revision `2`, preview the changes. Show the reviewer the propo
 const upgrade = { installation, revision: '2' }
 const preview = await knowledge.upgradeTemplate(upgrade)
 if ('changes' in preview) {
-  console.log(preview.changes, preview.permissions, preview.digest)
+  console.log(preview.changes, preview.deferred, preview.permissions, preview.digest)
 }
 ```
 

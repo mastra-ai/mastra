@@ -287,16 +287,35 @@ export class Knowledge extends MastraBase {
   }
 
   async #indexInstallation(receipt: KnowledgeInstallation) {
-    if (!this.#semantic) return;
-    // On receipt replay, refresh current content rather than restoring old vectors.
-    for (const { id } of receipt.pages) {
-      try {
-        const page = await (await this.getStorage()).getPage({ id, read: 'all' });
-        if (page && !page.deletedAt) await this.#semantic.indexPage(page);
-      } catch (error) {
-        this.logger.warn(`Knowledge template indexing failed for ${id}: ${String(error)}`);
+    const semantic = this.#semantic;
+    if (!semantic || !receipt.pages.length) return;
+    let expired = false;
+    const refresh = async () => {
+      // On receipt replay, refresh current content rather than restoring old vectors.
+      for (const { id } of receipt.pages) {
+        if (expired) return;
+        try {
+          const page = await (await this.getStorage()).getPage({ id, read: 'all' });
+          if (!expired && page && !page.deletedAt) await semantic.indexPage(page);
+        } catch (error) {
+          this.logger.warn(`Knowledge template indexing failed for ${id}: ${String(error)}`);
+        }
       }
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>(resolve => {
+      timer = setTimeout(() => {
+        expired = true;
+        resolve();
+      }, 2000);
+    });
+    try {
+      await Promise.race([refresh(), timeout]);
+    } finally {
+      clearTimeout(timer);
     }
+    if (expired)
+      this.logger.warn('Knowledge template indexing timed out. Run reembed() to refresh incomplete vectors.');
   }
 
   async bindAction(input: BindKnowledgeAction) {

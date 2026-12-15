@@ -227,3 +227,18 @@ it('installs the same foreign child only when qualified', async () => {
   const receipt = await f.kb.installTemplate(f.input);
   expect(receipt.pages[1]?.definition).toBe('external/foreign');
 });
+
+it('withholds both receipts after the installed page disappears', async () => {
+  const f = await fixture();
+  f.enable();
+  const installed = await f.kb.installTemplate(f.input);
+  f.revise('viewer');
+  const request = { installation: f.input, revision: '2' };
+  const review = await f.kb.upgradeTemplate(request);
+  await f.kb.upgradeTemplate(request, review);
+  const id = installed.pages[0]!.id;
+  const page = await f.store.getPage({ id, read: 'all' });
+  await f.store.deletePage({ id, expectedVersion: page!.version, deletedBy: 'agent:a' });
+  await expect(f.kb.installTemplate(f.input)).rejects.toThrow(/installation access/);
+  await expect(f.kb.upgradeTemplate(request, review)).rejects.toThrow(/installation access/);
+});
