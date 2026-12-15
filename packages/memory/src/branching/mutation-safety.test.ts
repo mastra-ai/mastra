@@ -756,13 +756,33 @@ describe('branch mutation integrity', () => {
     expect(stored.messages.map(item => item.id)).toEqual(['gap-reminder', 'goal-reminder', 'reply']);
   });
 
+  it('keeps streamed order when a user message delivered mid-step is saved with that step', async () => {
+    await memory.createThread({ threadId: 'ordinary', resourceId });
+    const at = (ms: number) => new Date(forkTime.getTime() + ms);
+    const user = message('user', 'ordinary', at(0));
+    const reply = message('reply', 'ordinary', at(10));
+    const delivered = message('delivered', 'ordinary', at(20));
+
+    // Input rows come before output rows in the save, whatever their timestamps.
+    await persistGeneratedMessages(memory, { messages: [user, delivered, reply] }, [reply.id]);
+
+    const stored = await store.listMessages({
+      threadId: 'ordinary',
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    expect(stored.messages.map(item => item.id)).toEqual(['user', 'reply', 'delivered']);
+    expect(stored.messages.map(item => item.createdAt)).toEqual([at(0), at(10), at(20)]);
+  });
+
   it('keeps the stored timestamp when re-saving a once-generated row from a stale copy', async () => {
     await memory.createThread({ threadId: 'ordinary', resourceId });
     const at = (ms: number) => new Date(forkTime.getTime() + ms);
-    // The reply starts streaming, then the user sends a message before the reply is saved.
+    // The reply starts streaming, then the user's message is saved before the reply is.
+    const prompt = message('prompt', 'ordinary', at(0));
     const reply = message('reply', 'ordinary', at(1));
     const userMessage = message('user', 'ordinary', at(2));
-    await persistGeneratedMessages(memory, { messages: [userMessage, reply] }, [reply.id]);
+    await memory.saveMessages({ messages: [userMessage] });
+    await persistGeneratedMessages(memory, { messages: [prompt, reply] }, [reply.id]);
     const storedReply = (await store.listMessagesById({ messageIds: [reply.id] })).messages[0]!;
     expect(storedReply.createdAt.getTime()).toBeGreaterThan(userMessage.createdAt.getTime());
 
@@ -775,8 +795,8 @@ describe('branch mutation integrity', () => {
       threadId: 'ordinary',
       orderBy: { field: 'createdAt', direction: 'ASC' },
     });
-    expect(stored.messages.map(item => item.id)).toEqual(['user', 'reply', 'continuation']);
-    expect(stored.messages[1]!.createdAt).toEqual(storedReply.createdAt);
+    expect(stored.messages.map(item => item.id)).toEqual(['prompt', 'user', 'reply', 'continuation']);
+    expect(stored.messages[2]!.createdAt).toEqual(storedReply.createdAt);
   });
 
   it('validates raw observational-memory persistence and its generated provenance', async () => {
