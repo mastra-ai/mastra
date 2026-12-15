@@ -467,7 +467,8 @@ export class PlatformAgent extends Agent<string> {
       replyId = undefined;
       if (from < reply.length) messageList.add(reply.slice(from), 'response');
     };
-    const { onChunk } = options;
+    const { onChunk, onFinish } = options;
+    let objectRejected = false;
     // A failed run arrives as an error chunk and then fails the stream too; report it once. The
     // run's own error is what callers see, so an onError that throws is logged, not passed on.
     let failed = false;
@@ -507,6 +508,7 @@ export class PlatformAgent extends Agent<string> {
                   ? await resolveObjectResult(chunk, structuredOutput, logger)
                   : chunk;
 
+              if (chunk.type === 'object-result') objectRejected = result === undefined;
               if (!result) return;
               await onChunk?.(result as never);
               controller.enqueue(result as ChunkType<any>);
@@ -536,7 +538,10 @@ export class PlatformAgent extends Agent<string> {
         logger,
         structuredOutput,
         requestContext: localContext,
-        onFinish: options.onFinish,
+        // Core can reconstruct a missing object-result from the unvalidated response text.
+        onFinish: onFinish
+          ? (result, ...args) => onFinish(objectRejected ? { ...result, object: undefined } : result, ...args)
+          : undefined,
         onStepFinish: options.onStepFinish,
       },
     });

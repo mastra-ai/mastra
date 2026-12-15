@@ -370,12 +370,15 @@ describe('MastraPlatform managed agents', () => {
       agent.__setLogger({ ...noopLogger, warn } as IMastraLogger);
       const schema = z.object({ location: z.string().refine(() => false, 'Wrong folder') });
 
+      const finished: unknown[] = [];
       const output = await agent[method]('Where is my invoice?', {
         resourceId: 'user-4',
         structuredOutput: { schema, errorStrategy: 'warn' },
+        onFinish: result => void finished.push(result.object),
       });
 
       expect(await output.object).toBeUndefined();
+      expect(finished).toEqual([undefined]);
       expect(output.usedFallbackValue).toBe(false);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('Wrong folder'));
     });
