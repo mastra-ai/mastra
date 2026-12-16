@@ -218,6 +218,44 @@ describe('AISDKV5LanguageModel', () => {
       const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
       expect(call.tools[0].inputSchema).toEqual(optionalSchema);
     });
+
+    describe('strict limits on Chat Completions', () => {
+      const chatModel = () => Object.assign(createMockV2Model(), { provider: 'openai.chat' });
+      const enumTool = (values: number) => ({
+        type: 'function',
+        name: 'pick',
+        strict: false,
+        inputSchema: {
+          type: 'object',
+          properties: { v: { type: 'string', enum: Array.from({ length: values }, (_, i) => `v${i}`) } },
+          required: ['v'],
+        },
+      });
+      const strictCall = (values: number) => ({
+        prompt: [],
+        providerOptions: { openai: { strictJsonSchema: true } },
+        tools: [enumTool(values)],
+      });
+
+      it.each(['doGenerate', 'doStream'] as const)(
+        'throws from %s and never calls the model when a tool has more than 1000 enum values',
+        async method => {
+          const model = chatModel();
+          await expect(new AISDKV5LanguageModel(model)[method](strictCall(1001) as any)).rejects.toThrow(
+            /at most 1000 enum values/,
+          );
+          expect(model.doGenerate).not.toHaveBeenCalled();
+          expect(model.doStream).not.toHaveBeenCalled();
+        },
+      );
+
+      it('sends a tool with exactly 1000 enum values', async () => {
+        const model = chatModel();
+        await new AISDKV5LanguageModel(model).doGenerate(strictCall(1000) as any);
+        const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
+        expect(call.tools[0].inputSchema.properties.v.enum).toHaveLength(1000);
+      });
+    });
   });
 
   describe('supportsStructuredOutputs', () => {
