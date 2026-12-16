@@ -512,6 +512,27 @@ describe('Knowledge reembed()', () => {
     expect(vector.sources().filter(id => id.startsWith(`page:${page.id}`))).toHaveLength(KNOWLEDGE_MAX_PAGE_CHUNKS);
   });
 
+  it('selects the dimension after a rejected first batch but never activates an incomplete scan', async () => {
+    await knowledge.reembed();
+    const rejected = await withEmbedder({ calls: 0, dimension: 8, reject: ' ' }).reembed({ limit: 1 });
+    expect(rejected.failed).toContainEqual(
+      expect.objectContaining({ kind: 'page', error: expect.stringContaining('input refused') }),
+    );
+    expect(rejected.nextCursor).toBeDefined();
+    const switched = withEmbedder({ calls: 0, dimension: 8 });
+    const resumed = await switched.reembed({ cursor: rejected.nextCursor });
+    expect(resumed.failed).toEqual([]);
+    expect(resumed.embedded.pages).toBe(5);
+    const manifest = await new KnowledgeSemanticIndex(
+      vector,
+      embedder({ calls: 0, dimension: 8 }),
+      async () => (await storage.getStore('knowledge'))!,
+    ).manifest();
+    expect((await manifest.state())?.state).toMatchObject({ dimension: 8, ready: false });
+    expect((await switched.reembed()).failed).toEqual([]);
+    expect((await manifest.state())?.state.ready).toBe(true);
+  });
+
   it('selects a new dimension on resume if the first page was throttled before publication', async () => {
     await knowledge.reembed();
     Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
