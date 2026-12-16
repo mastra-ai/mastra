@@ -1,3 +1,8 @@
+import {
+  CONTROLLER_RUN_BINDING_KEY,
+  CONTROLLER_RUN_HOOKS,
+  controllerRunBindingSchema,
+} from '../agent-controller/worker-run-binding';
 import type { IMastraLogger } from '../logger';
 import type { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
@@ -65,6 +70,8 @@ export type RunFinishEvent = RunHookEvent & {
 
 export type RunErrorEvent = RunHookEvent & {
   error: { name: string; message: string; id?: string };
+  /** Tokens the step that failed used, when it reported any before failing. */
+  usage?: RunHookUsage;
   /** Tokens the run's steps used, including what the step that failed reported. */
   totalUsage: RunHookUsage;
 };
@@ -125,12 +132,31 @@ export type RunHookName = keyof RunHooks;
 /** The event run hook `K` receives. */
 export type RunHookEventFor<K extends RunHookName> = Parameters<NonNullable<RunHooks[K]>>[0];
 
-/** The run hooks that apply to an agent's runs: Mastra's, then the Agent's. */
+type HasRunHooks = { __getRunHooks?(): RunHooks | undefined };
+
+/**
+ * The run hooks that apply to an agent's run: those of the AgentController that started it, then
+ * Mastra's, then the Agent's. The controller's hooks keep its bookkeeping, such as thread usage,
+ * ahead of user hooks.
+ */
 export function runHookLevels(
-  mastra: { __getRunHooks?(): RunHooks | undefined } | undefined,
-  agent: { __getRunHooks?(): RunHooks | undefined } | undefined,
+  mastra: (HasRunHooks & { getAgentControllerById?(id: string): HasRunHooks | undefined }) | undefined,
+  agent: HasRunHooks | undefined,
+  requestContext: RequestContext | undefined,
 ): RunHooks[] {
-  return [mastra?.__getRunHooks?.(), agent?.__getRunHooks?.()].filter((hooks): hooks is RunHooks => !!hooks);
+  const binding = controllerRunBindingSchema.safeParse(requestContext?.getRaw(CONTROLLER_RUN_BINDING_KEY));
+  const controllerId = binding.success ? binding.data.controllerId : undefined;
+  const liveEntry = requestContext?.get('controller') as
+    | { controllerId?: unknown; [CONTROLLER_RUN_HOOKS]?: () => RunHooks }
+    | undefined;
+  const controllerHooks =
+    controllerId === undefined
+      ? undefined
+      : (mastra?.getAgentControllerById?.(controllerId)?.__getRunHooks?.() ??
+        (liveEntry?.controllerId === controllerId ? liveEntry[CONTROLLER_RUN_HOOKS]?.() : undefined));
+  return [controllerHooks, mastra?.__getRunHooks?.(), agent?.__getRunHooks?.()].filter(
+    (hooks): hooks is RunHooks => !!hooks,
+  );
 }
 
 async function attempt(hook: () => unknown) {

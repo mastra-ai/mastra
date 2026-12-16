@@ -35,7 +35,7 @@ import { resolveRunAgent } from './resolve-runtime';
 type AgentLookup = { agent?: Agent<any, any, any, any>; agentVersionId?: string; logger?: IMastraLogger };
 
 async function loadRunHookLevels(
-  { mastra, runId, agentId }: RunHookEvent,
+  { mastra, runId, agentId, requestContext }: RunHookEvent,
   { agent, agentVersionId, logger }: AgentLookup,
 ): Promise<RunHooks[]> {
   agent ??= getRunRegistryEntry(runId, mastra)?.agent;
@@ -44,12 +44,12 @@ async function loadRunHookLevels(
       agent = await resolveRunAgent(mastra, agentId, runId, agentVersionId);
     } catch (error) {
       logger?.warn?.(
-        `[DurableAgent:${agentId}] Run ${runId}: this process could not load the agent, so only Mastra's run hooks run`,
+        `[DurableAgent:${agentId}] Run ${runId}: this process could not load the agent, so its own run hooks don't run`,
         { error },
       );
     }
   }
-  return runHookLevels(mastra, agent);
+  return runHookLevels(mastra, agent, requestContext);
 }
 
 /**
@@ -159,6 +159,7 @@ export async function fireDurableErrorHooks(
   lookup: AgentLookup,
   error: unknown,
   totalUsage?: AccumulatedUsage | RunHookUsage,
+  failedStepUsage?: RunHookUsage,
 ): Promise<void> {
   await fireDurableRunHooks(
     'onError',
@@ -166,6 +167,7 @@ export async function fireDurableErrorHooks(
       eventId: runHookEventId(event.runId, 'error'),
       ...event,
       error: runHookError(error),
+      ...(failedStepUsage && Object.keys(failedStepUsage).length ? { usage: failedStepUsage } : {}),
       totalUsage: runHookUsage(totalUsage),
     },
     lookup,
