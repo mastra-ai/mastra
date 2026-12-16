@@ -5,7 +5,16 @@ import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 import { formatUntil } from './schedules.js';
 
-const keys = { escape: '\x1b', tab: '\t', backspace: '\x7f', ctrlA: '\x01', ctrlN: '\x0e', ctrlT: '\x14' };
+const keys = {
+  escape: '\x1b',
+  tab: '\t',
+  down: '\x1b[B',
+  up: '\x1b[A',
+  backspace: '\x7f',
+  ctrlA: '\x01',
+  ctrlN: '\x0e',
+  ctrlT: '\x14',
+};
 
 const apps: TestApp[] = [];
 let server: Awaited<ReturnType<typeof startTestPlatform>> | undefined;
@@ -44,7 +53,8 @@ const schedules = () => server!.platform.getProject(projectId).schedules.list({ 
 describe('agent schedules', () => {
   it('schedules an agent from a dialog; a rejected time zone keeps what was typed', async () => {
     const app = await openSchedules();
-    await vi.waitFor(() => expect(frame(app)).toContain('No schedules. Ctrl+N gives this agent standing work'));
+    await vi.waitFor(() => expect(frame(app)).toContain('No schedules. Ctrl+N gives this agent recurring work'));
+    expect(frame(app)).toContain('repeats end after 30 days unless set longer');
 
     await press(app, keys.ctrlN, 'Schedule Support');
     await press(app, 'nightly-triage', 'nightly-triage');
@@ -77,6 +87,41 @@ describe('agent schedules', () => {
     expect(created).not.toHaveProperty('threadId');
     expect(created).not.toHaveProperty('resourceId');
     expect(frame(app)).not.toContain('fire now');
+    // The Platform's default end, 30 days out, is shown rather than implied away.
+    const days = ((created as { endAt: number }).endAt - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(29.9);
+    expect(days).toBeLessThanOrEqual(30);
+    expect(frame(app)).toMatch(/Ends\s+\S+.*UTC/);
+  });
+
+  it('refuses a six-field cron and an out-of-range lifetime, keeping the form; a lifetime sets the end', async () => {
+    const app = await openSchedules();
+    await press(app, keys.ctrlN, 'Runs for (days, optional)');
+    expect(frame(app)).toContain('for 30 days unless you set');
+    await press(app, 'quarterly', 'quarterly');
+    app.stdin.write(keys.tab);
+    await press(app, '0 0 6 * * 1', '0 0 6 * * 1');
+    app.stdin.write(keys.tab);
+    await press(app, 'Review the quarter', 'Review the quarter');
+    app.stdin.write(keys.tab);
+    app.stdin.write(keys.tab);
+    await press(app, '120', '120');
+    await press(app, '\r', 'Runs for takes a whole number of days');
+    for (const _ of '120') app.stdin.write(keys.backspace);
+    await press(app, '60', /› 60\s/);
+    await press(app, '\r', 'Use a five-field cron');
+    expect(frame(app)).toContain('Review the quarter');
+    expect(await schedules()).toEqual([]);
+
+    // Up from the lifetime field, back to the cadence.
+    for (let field = 0; field < 3; field++) app.stdin.write(keys.up);
+    for (const _ of '0 0 6 * * 1') app.stdin.write(keys.backspace);
+    await press(app, '0 6 * * 1', '0 6 * * 1');
+    await press(app, '\r', 'Scheduled quarterly');
+    const [created] = await schedules();
+    const days = ((created as { endAt: number }).endAt - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(59.9);
+    expect(days).toBeLessThanOrEqual(60);
   });
 
   it('pauses and resumes after asking, and Escape asks nothing of the server', async () => {
@@ -121,8 +166,20 @@ describe('agent schedules', () => {
       prompt: 'Check refunds',
       threadId: 'triage-1',
     });
-    await press(app, '\x12', /morning-refunds\s+active/);
+    // The agent also pinned one to a teammate's conversation, which isn't yours to open.
+    await server!.seedAgentSchedule({
+      agentId: 'support',
+      name: 'teammate-payouts',
+      cron: '0 8 * * *',
+      prompt: 'Check payouts',
+      threadId: 'teammate-1',
+      resourceId: 'teammate',
+    });
+    await press(app, '\x12', /▸● morning-refunds\s+active/);
     expect(frame(app)).toContain('t thread');
+    await press(app, keys.down, /▸● teammate-payouts/);
+    expect(frame(app)).not.toContain('t thread');
+    await press(app, keys.up, /▸● morning-refunds/);
     expect(frame(app)).toMatch(/Thread\s+triage-1/);
     await press(app, 't', '● Ready');
     await gone(app, 'Schedules · Support');

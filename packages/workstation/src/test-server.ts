@@ -23,6 +23,10 @@ export const reply = 'The managed agent is connected.';
 /** Support replies in markdown after a lookup, so the transcript shows rendered emphasis and code. */
 export const lookupReply = 'Refunds take **five days**. See `refund-policy`.';
 export const resourceId = 'local-user';
+const DAY_MS = 86_400_000;
+/** How long the Platform keeps a repeating schedule unless asked otherwise, and the most it allows. */
+const SCHEDULE_DEFAULT_DAYS = 30;
+const SCHEDULE_MAX_DAYS = 90;
 export const projectId = 'local-project';
 export const secondProjectId = 'second-project';
 
@@ -437,13 +441,33 @@ export async function startTestPlatform({
     const status = threadListFailures.get(agentId);
     return status ? c.json({ error: 'Memory is unavailable' }, status as 503) : next();
   });
-  // As the Platform does: a schedule made over the API starts a new conversation each run, so it
-  // takes no thread or resource. Only an agent's own schedule tool can pin a thread.
+  // The Platform's rules on a schedule made over the API (`withScheduleLimits`, `createSchedule`):
+  // each run starts a new conversation, so no thread or resource; a five-field cron; and a repeating
+  // schedule ends within 90 days, 30 unless it asks otherwise.
   app.use(`${prefix}/schedules`, async (c, next) => {
     if (c.req.method !== 'POST') return next();
-    const body = (await c.req.raw.clone().json()) as { threadId?: unknown; resourceId?: unknown };
+    const body = (await c.req.raw.clone().json()) as {
+      threadId?: unknown;
+      resourceId?: unknown;
+      cron?: string;
+      endAt?: number;
+    };
+    const refuse = (error: string) => c.json({ error }, 400);
     if (body.threadId !== undefined || body.resourceId !== undefined)
-      return c.json({ error: 'Schedules made here start a new conversation; leave out threadId and resourceId' }, 400);
+      return refuse('Schedules made here start a new conversation; leave out threadId and resourceId');
+    if (body.cron !== undefined) {
+      if (body.cron.trim().split(/\s+/).length !== 5)
+        return refuse('Use a five-field cron: minute hour day month weekday.');
+      const now = Date.now();
+      body.endAt ??= now + SCHEDULE_DEFAULT_DAYS * DAY_MS;
+      if (body.endAt <= now || body.endAt > now + SCHEDULE_MAX_DAYS * DAY_MS)
+        return refuse(`A schedule lasts 1 to ${SCHEDULE_MAX_DAYS} days.`);
+      c.req.raw = new Request(c.req.raw.url, {
+        method: 'POST',
+        headers: c.req.raw.headers,
+        body: JSON.stringify(body),
+      });
+    }
     return next();
   });
   app.post(`${prefix}/agents`, async c => {
@@ -698,6 +722,8 @@ export async function startTestPlatform({
       agentId: string;
       threadId: string;
       title?: string;
+      /** The schedule whose run started the thread, as the Platform marks those threads. */
+      scheduleId?: string;
       at: Date;
       messages: Array<{ role: 'user' | 'assistant' | 'signal'; text?: string; parts?: unknown[]; metadata?: unknown }>;
     }) => {
@@ -708,7 +734,7 @@ export async function startTestPlatform({
           id: threadId,
           resourceId,
           title: options.title ?? '',
-          metadata: { agentId },
+          metadata: { agentId, ...(options.scheduleId ? { scheduleId: options.scheduleId } : {}) },
           createdAt: at,
           updatedAt: last,
         },
@@ -733,7 +759,6 @@ export async function startTestPlatform({
       if (status) threadListFailures.set(agentId, status);
       else threadListFailures.delete(agentId);
     },
-    /** Fails the next thread creation with `status`. */
     /** How many times an agent's thread list has been read. */
     threadListReads: (agentId: string) => threadListReads.get(agentId) ?? 0,
     /** Delays an agent's thread lists until the returned function is called. */
@@ -746,8 +771,14 @@ export async function startTestPlatform({
       };
     },
     /** A schedule the agent made with its own tool, pinned to one of its threads. */
-    seedAgentSchedule: (input: { agentId: string; name: string; cron: string; prompt: string; threadId: string }) =>
-      mastra.schedules.create({ ...input, resourceId }),
+    seedAgentSchedule: (input: {
+      agentId: string;
+      name: string;
+      cron: string;
+      prompt: string;
+      threadId: string;
+      resourceId?: string;
+    }) => mastra.schedules.create({ resourceId, ...input }),
     /** Fails the next read of a created agent, as when the Platform has stored it but can't serve it yet. */
     failNextAgentReadBack: () => {
       agentReadBackFailure = true;

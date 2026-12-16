@@ -8,12 +8,17 @@ import { BrowseScreen } from './browse.js';
 import type { BrowseRow, Level } from './browse.js';
 import { clean, orDash } from './infrastructure.js';
 
+const DAY_MS = 86_400_000;
+/** The Platform ends a repeating schedule after this many days unless asked otherwise, and at most after `MAX_DAYS`. */
+const DEFAULT_DAYS = 30;
+const MAX_DAYS = 90;
+
 /** An agent's schedule; the list also carries workflow schedules, which this view leaves out. */
 type Schedule = Extract<Awaited<ReturnType<MastraProject['schedules']['list']>>[number], { agentId: string }>;
 
 export interface SchedulesHandlers {
   openDialog: (options: Omit<DialogOptions, 'onCancel' | 'onChange'>) => () => void;
-  /** Shows the thread a schedule the agent pinned to one of its conversations runs in. */
+  /** Shows the thread of yours a schedule the agent pinned to it runs in. */
   onThread: (threadId: string) => void;
 }
 
@@ -29,10 +34,11 @@ const tone = (status: string) =>
   status === 'active' ? 'ready' : status === 'paused' ? 'paused' : status === 'completed' ? 'idle' : clean(status);
 
 /**
- * An agent's schedules: the standing work that makes it a long-running participant — a nightly
- * triage pass, a weekly release summary. On the Platform each run of a schedule made here starts a
- * new conversation for the person who made it, so runs show up in their thread list with the agent.
- * Every write asks first; nothing is created, paused or deleted on a read.
+ * An agent's schedules: recurring work that makes it a long-running participant — a nightly triage
+ * pass, a weekly release summary. The list is the project's, so it includes schedules other members
+ * and the agent made. On the Platform each run of a schedule made here starts a new conversation for
+ * whoever made it, and a repeating schedule ends after 30 days unless given up to 90. Every write
+ * asks first; nothing is created, paused or deleted on a read.
  */
 export class Schedules extends BrowseScreen {
   #busy = false;
@@ -44,12 +50,13 @@ export class Schedules extends BrowseScreen {
     env: Env,
     private readonly project: MastraProject,
     private readonly agent: PlatformAgent,
+    private readonly resourceId: string,
     private readonly handlers: SchedulesHandlers,
   ) {
     super(env, {
       crumb: `Schedules · ${clean(agent.name)}`,
       noun: 'schedules',
-      empty: 'No schedules. Ctrl+N gives this agent standing work, such as a nightly triage pass.',
+      empty: 'No schedules. Ctrl+N gives this agent recurring work, such as a nightly triage pass.',
       widths: [16, 7, 12],
       header: ['name', 'status', 'cadence', 'next'],
       load: async () => ({
@@ -69,7 +76,11 @@ export class Schedules extends BrowseScreen {
         {
           key: 't',
           label: 't thread',
-          applies: row => Boolean(this.#schedule(row)?.threadId),
+          // Only a thread of yours: one pinned from someone else's conversation isn't readable here.
+          applies: row => {
+            const schedule = this.#schedule(row);
+            return Boolean(schedule?.threadId) && schedule?.resourceId === this.resourceId;
+          },
           run: row => this.handlers.onThread(this.#schedule(row)!.threadId!),
         },
       ],
@@ -82,7 +93,10 @@ export class Schedules extends BrowseScreen {
   }
 
   protected note(): string {
-    return this.#notice || 'Standing work: each run starts a new conversation of yours with the agent.';
+    return (
+      this.#notice ||
+      `Runs start a new conversation for the schedule's maker; repeats end after ${DEFAULT_DAYS} days unless set longer.`
+    );
   }
 
   override handleKey(data: string): boolean {
@@ -115,6 +129,7 @@ export class Schedules extends BrowseScreen {
         ['ID', clean(schedule.id)],
         ['Status', clean(schedule.status)],
         ['Cadence', `${cadence}${zone}`],
+        ['Ends', schedule.endAt ? `${formatTime(iso(schedule.endAt))} UTC` : 'never'],
         ['Next fire', schedule.status === 'active' ? `${formatTime(iso(schedule.nextFireAt))} UTC` : '—'],
         ['Last fire', schedule.lastFireAt ? formatAgo(iso(schedule.lastFireAt)) : 'never'],
         ['Thread', orDash(schedule.threadId)],
@@ -163,21 +178,26 @@ export class Schedules extends BrowseScreen {
   #create() {
     const close = this.handlers.openDialog({
       title: `Schedule ${clean(this.agent.name)}`,
-      note: 'A standing task: on this cadence the agent starts a new conversation of yours with the prompt.',
+      note: `On this cadence the agent starts a new conversation of yours with the prompt, for ${DEFAULT_DAYS} days unless you set up to ${MAX_DAYS}.`,
       fields: [
         { id: 'name', label: 'Name', required: true, placeholder: 'nightly-triage' },
         { id: 'cron', label: 'Cadence (cron)', required: true, placeholder: '0 6 * * 1-5' },
         { id: 'prompt', label: 'Prompt', required: true, placeholder: 'Triage the issues opened since the last run' },
         { id: 'timezone', label: 'Time zone (optional)', placeholder: 'UTC, or an IANA zone like Europe/Berlin' },
+        { id: 'days', label: 'Runs for (days, optional)', placeholder: `${DEFAULT_DAYS}, up to ${MAX_DAYS}` },
       ],
       submitLabel: 'Schedule',
       onSubmit: async ({ values }) => {
+        const days = values.days?.trim() ? Number(values.days) : undefined;
+        if (days !== undefined && !(Number.isInteger(days) && days >= 1 && days <= MAX_DAYS))
+          throw new Error(`Runs for takes a whole number of days from 1 to ${MAX_DAYS}.`);
         const schedule = await this.project.schedules.create({
           agentId: this.agent.id,
           name: values.name!,
           cron: values.cron!,
           prompt: values.prompt!,
           ...(values.timezone ? { timezone: values.timezone } : {}),
+          ...(days ? { endAt: Date.now() + days * DAY_MS } : {}),
         });
         close();
         if (this.disposed) return;
@@ -209,7 +229,7 @@ export class Schedules extends BrowseScreen {
     const name = clean(schedule.name ?? schedule.id);
     this.#confirm(
       `Delete ${name}?`,
-      'The schedule is removed for good; the conversations it started stay.',
+      'The schedule is removed for good, for everyone in the project; the conversations it started stay.',
       'Delete',
       async () => {
         await this.project.schedules.delete(schedule.id);

@@ -21,6 +21,10 @@ export const FLEET_MESSAGES = 30;
 /** Reads in flight at once, across the fleet. */
 const CONCURRENCY = 4;
 export const POLL_MS = 15_000;
+/** Ticks a read may stay in flight before it's given up and started over. */
+const PATIENT_TICKS = 3;
+/** Scheduled runs each start their own thread; this many of the newest are read beside the conversations. */
+export const FLEET_SCHEDULE_RUNS = 1;
 const FEED_LIMIT = 200;
 /** Activity this recent counts as the agent being active. */
 const ACTIVE_MS = 10 * 60_000;
@@ -198,13 +202,20 @@ export async function readFleet(project: MastraProject, resourceId: string, sign
     if (signal.aborted) return agent;
     try {
       const platformAgent = await project.getAgent(id);
-      const { threads } = await platformAgent.listThreads({ resourceId, perPage: FLEET_THREADS * 2 });
+      const { threads } = await platformAgent.listThreads({ resourceId, perPage: FLEET_THREADS * 4 });
       // The Platform binds each thread to its agent in `metadata.agentId`; others' threads are skipped.
       const own = threads.filter(thread => {
         const owner = (thread.metadata as { agentId?: unknown } | null | undefined)?.agentId;
         return (owner === undefined || owner === id) && !claimed.has(thread.id);
       });
-      const reading = own.slice(0, FLEET_THREADS);
+      // A schedule's runs each start a thread marked with its `scheduleId`; a busy schedule would
+      // otherwise push the person's own conversations, and the requests in them, out of the window.
+      const run = (thread: (typeof own)[number]) =>
+        Boolean((thread.metadata as { scheduleId?: unknown } | null | undefined)?.scheduleId);
+      const reading = [
+        ...own.filter(thread => !run(thread)).slice(0, FLEET_THREADS),
+        ...own.filter(run).slice(0, FLEET_SCHEDULE_RUNS),
+      ];
       // Claimed before the reads below yield, so an agent read alongside can't take them too.
       for (const thread of reading) claimed.add(thread.id);
       for (const thread of reading) {
@@ -280,6 +291,8 @@ export class FleetView extends Screen {
   #feedKey?: string;
   /** A read is in flight; poll ticks wait for it rather than abort it. */
   #reading = false;
+  /** Poll ticks the read in flight has let pass. */
+  #waited = 0;
   #revision = 0;
   #visible = false;
   #polls = 0;
@@ -307,7 +320,9 @@ export class FleetView extends Screen {
     this.effect('poll', [this.#visible], () => {
       if (!this.#visible) return;
       const timer = setInterval(() => {
-        if (this.#reading) return;
+        // A slow read is left to finish; one stuck for a minute is given up and started over.
+        if (this.#reading && this.#waited++ < PATIENT_TICKS) return;
+        if (this.#reading && this.#fleet) this.#stale = 'The last read took over a minute · Reading again.';
         this.#polls++;
         this.changed();
       }, POLL_MS);
@@ -317,6 +332,7 @@ export class FleetView extends Screen {
       if (!this.#visible) return;
       const abort = new AbortController();
       this.#reading = true;
+      this.#waited = 0;
       void readFleet(this.project, this.resourceId, abort.signal)
         .then(fleet => {
           if (abort.signal.aborted) return;
@@ -340,14 +356,27 @@ export class FleetView extends Screen {
     });
   }
 
-  /** Puts the cursors back on the rows they were on, then clamps them to the lists. */
-  #place(agents: readonly FleetAgent[], events: readonly FleetEvent[]) {
+  /**
+   * Puts the cursors back on the rows they were on, then clamps them to the lists. A row that's
+   * gone leaves its cursor where it was; on a key press (`settle`) the cursor takes the row now
+   * there, and the pane whose selected row went is returned so that key isn't acted on.
+   */
+  #place(agents: readonly FleetAgent[], events: readonly FleetEvent[], settle = false): Pane | undefined {
     const agentAt = agents.findIndex(agent => agent.id === this.#agentKey);
     const feedAt = events.findIndex(event => event.key === this.#feedKey);
     this.#agentCursor = Math.max(0, Math.min(agents.length - 1, agentAt >= 0 ? agentAt : this.#agentCursor));
     this.#feedCursor = Math.max(0, Math.min(events.length - 1, feedAt >= 0 ? feedAt : this.#feedCursor));
-    this.#agentKey = agents[this.#agentCursor]?.id;
-    this.#feedKey = events[this.#feedCursor]?.key;
+    const lost: Pane | undefined =
+      this.#pane === 'agents'
+        ? this.#agentKey !== undefined && agentAt < 0
+          ? 'agents'
+          : undefined
+        : this.#feedKey !== undefined && feedAt < 0
+          ? 'feed'
+          : undefined;
+    if (settle || this.#agentKey === undefined) this.#agentKey = agents[this.#agentCursor]?.id;
+    if (settle || this.#feedKey === undefined) this.#feedKey = events[this.#feedCursor]?.key;
+    return settle ? lost : undefined;
   }
 
   #agents(): (FleetAgent & { operator?: CodingRunRecord })[] {
@@ -390,11 +419,17 @@ export class FleetView extends Screen {
   handleKey(data: string): boolean {
     const agents = this.#agents();
     const events = this.#events();
-    this.#place(agents, events);
+    const lost = this.#place(agents, events, true);
     // A notice is read once; the next key gives the line back to the scope note.
     if (this.#notice) {
       this.#notice = '';
       this.changed();
+    }
+    // The selected row left in a refresh: show where the cursor is now rather than act on it.
+    if (lost && (isKey(data, 'enter') || data === 'd')) {
+      this.#notice = `The ${lost === 'agents' ? 'agent' : 'event'} you had selected is gone after a refresh; the cursor moved.`;
+      this.changed();
+      return true;
     }
     if (isKey(data, 'tab')) {
       this.#pane = this.#pane === 'agents' ? 'feed' : 'agents';
@@ -507,7 +542,9 @@ export class FleetView extends Screen {
     lines.push(
       fitLine(
         paint(
-          note ? safeText(note) : `Requests and activity from your ${FLEET_THREADS} latest threads with each agent.`,
+          note
+            ? safeText(note)
+            : `Requests and activity from your ${FLEET_THREADS} latest conversations with each agent and its newest scheduled run.`,
           {
             color: this.#stale || fleet.schedulesError ? theme.warning : theme.muted,
           },

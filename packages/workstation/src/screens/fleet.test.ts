@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
-import { FLEET_AGENTS, POLL_MS } from './fleet.js';
+import { FLEET_AGENTS, FLEET_THREADS, POLL_MS } from './fleet.js';
 
 const keys = { escape: '\x1b', tab: '\t', down: '\x1b[B', ctrlK: '\x0b', ctrlR: '\x12' };
 
@@ -259,7 +259,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     expect(line(app, '▸ Support')).toMatch(/idle/);
   });
 
-  it('lets a slow read finish instead of starting it over on every refresh tick', async () => {
+  it('lets a slow read finish instead of starting it over on every tick, and gives up on one stuck for a minute', async () => {
     await seedFleet();
     // Only the interval is faked: the reads themselves are real requests to the stand-in.
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
@@ -275,11 +275,17 @@ describe('fleet overview', { timeout: 30_000 }, () => {
       await new Promise(resolve => setTimeout(resolve, 200));
       expect(server!.threadListReads('support')).toBe(before + 1);
 
-      // Once it lands, the next tick reads again.
+      // A read stuck for a minute is given up: the next tick starts over, and says so.
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 2));
+      await vi.waitFor(() => expect(frame(app)).toContain('The last read took over a minute · Reading again.'));
+
+      // Once a read lands, the stale note goes and the next tick reads again.
       release();
+      await vi.waitFor(() => expect(frame(app)).not.toContain('took over a minute'));
       await vi.waitFor(() => {
         vi.advanceTimersByTime(POLL_MS);
-        expect(server!.threadListReads('support')).toBe(before + 2);
+        expect(server!.threadListReads('support')).toBe(before + 3);
       });
     } finally {
       vi.useRealTimers();
@@ -305,6 +311,58 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     expect(selectedEvent(app)).toMatch(/Support\s+replied Looking into the stuck refunds/);
     await press(app, '\r', 'Looking into the stuck refunds now.');
     expect(frame(app)).toContain('Which refunds are stuck?');
+  });
+
+  it('does not act on a selected event that a refresh took away', async () => {
+    await seedFleet();
+    const app = await openFleet();
+    await press(app, '', 'owes 1');
+    await press(app, keys.tab, /▸ [\dms ]+ago\s+Publisher/);
+    for (let step = 0; step < 4; step++) app.stdin.write(keys.down);
+    await vi.waitFor(() => expect(selectedEvent(app)).toMatch(/Support\s+replied Looking into the stuck refunds/));
+
+    // Support's threads stop reading, so its events leave the feed.
+    server!.failThreadLists('support', 503);
+    await press(app, keys.ctrlR, /Support\s+read failed/);
+    await vi.waitFor(() => expect(frame(app)).not.toContain('Looking into the stuck refunds'));
+    await press(app, '\r', 'The event you had selected is gone after a refresh; the cursor moved.');
+    expect(frame(app)).toContain('▸ Fleet');
+    // The cursor now sits on a row that's there, and Enter acts on it.
+    await press(app, '\r', '● Ready');
+  });
+
+  it('still counts a request when a busy schedule has started newer threads than the window', async () => {
+    server = await startTestPlatform();
+    await server.seedThread({
+      agentId: 'support',
+      threadId: 'support-1',
+      at: minutesAgo(60),
+      messages: [
+        {
+          role: 'signal',
+          text: 'Which refunds are stuck?',
+          metadata: {
+            signal: {
+              type: 'user-message',
+              attributes: { fromAgentId: 'planner', fromThreadId: 'plan-1', requestId: 'req-7' },
+            },
+          },
+        },
+      ],
+    });
+    for (let run = 1; run <= FLEET_THREADS + 2; run++)
+      await server.seedThread({
+        agentId: 'support',
+        threadId: `run-${run}`,
+        scheduleId: 'agent_hourly',
+        at: minutesAgo(60 - run * 5),
+        messages: [{ role: 'assistant', text: `Hourly check ${run}: queue is clear.` }],
+      });
+    const app = await openFleet();
+    await press(app, '', /▸ Support\s+owes 1/);
+    // The newest run is read; the older runs aren't, so they can't crowd out the conversation.
+    expect(frame(app)).toContain(`Hourly check ${FLEET_THREADS + 2}: queue is clear.`);
+    expect(frame(app)).not.toContain(`Hourly check ${FLEET_THREADS + 1}:`);
   });
 
   it('shows a delegation notice once, then gives the line back', async () => {

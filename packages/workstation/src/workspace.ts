@@ -144,7 +144,7 @@ export class Workspace extends Screen {
 
   #openSchedules(agent: PlatformAgent) {
     this.#configOpen = false;
-    this.#schedules ??= new Schedules(this.env, this.project, agent, {
+    this.#schedules ??= new Schedules(this.env, this.project, agent, this.resourceId, {
       openDialog: this.handlers.openDialog,
       onThread: threadId => this.openThread(threadId),
     });
@@ -174,7 +174,7 @@ export class Workspace extends Screen {
   openThread(threadId: string) {
     this.#configOpen = false;
     this.#closeSchedules();
-    // It may be newer than the list: a delegation or a schedule just made it.
+    // It may be newer than the list: a delegation just made it.
     this.#revision++;
     this.#open(threadId);
   }
