@@ -518,6 +518,24 @@ describe('resolveTarget', () => {
       );
     });
 
+    it.each([
+      ['MASTRA_PROJECT_ID', options()],
+      ['an X-Mastra-Project-Id header', options({ header: ['X-Mastra-Project-Id: other-project'] })],
+    ])('looks up the region with the active organization when %s targets another project', async (name, opts) => {
+      if (name === 'MASTRA_PROJECT_ID') process.env.MASTRA_PROJECT_ID = 'other-project';
+      mocks.loadProjectConfig.mockResolvedValueOnce(linkedProject);
+      fetchMock.mockResolvedValueOnce(environmentsResponse([{ type: 'production', region: 'ams' }]));
+
+      const target = await resolveTarget(opts, fetchMock as typeof fetch, '/observability/traces');
+
+      expect(target.baseUrl).toBe('https://observability.eu.mastra.ai');
+      expect(target.headers).not.toHaveProperty('X-Mastra-Organization-Id');
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('other-project'),
+        expect.objectContaining({ headers: expect.objectContaining({ 'x-organization-id': 'org-current' }) }),
+      );
+    });
+
     it.each(['eu', 'EU', 'europe-west4'])('treats region %s as EU', async region => {
       mocks.loadProjectConfig.mockResolvedValueOnce(linkedProject);
       fetchMock.mockResolvedValueOnce(environmentsResponse([{ type: 'production', region }]));
