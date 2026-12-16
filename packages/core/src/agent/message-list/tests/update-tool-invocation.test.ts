@@ -12,6 +12,52 @@ function makeAssistantMessage(parts: MastraDBMessage['content']['parts'], id?: s
 }
 
 describe('MessageList.updateToolInvocation', () => {
+  it.each([
+    ['suspendedTools', { state: 'result', result: { approved: true } }],
+    ['suspendedTools', { state: 'output-error', errorText: 'Plan expired' }],
+    ['pendingToolApprovals', { state: 'output-denied', approval: { id: 'plan', approved: false } }],
+  ] as const)('clears only the answered call from %s after replaying %o', (key, outcome) => {
+    const plan = { toolCallId: 'plan', toolName: 'submit_plan', args: {} };
+    const sibling = { toolCallId: 'delegate', toolName: 'review', args: {} };
+    const message = makeAssistantMessage([
+      { type: 'tool-invocation', toolInvocation: { ...plan, state: 'call' } },
+      { type: 'tool-invocation', toolInvocation: { ...sibling, state: 'call' } },
+    ]);
+    const delegated = { ...sibling, delegatedToolCallId: plan.toolCallId, runId: 'parent' };
+    message.content.metadata = {
+      [key]: { plan: { ...plan, runId: 'parent' }, delegate: delegated },
+      modelId: 'model',
+    };
+
+    // Durable mapping reloads the step snapshot from before the tool resumed.
+    const snapshot = new MessageList().add(message, 'response').serialize();
+    const list = new MessageList().deserialize(snapshot);
+    list.updateToolInvocation({ type: 'tool-invocation', toolInvocation: { ...plan, ...outcome } });
+
+    expect(list.drainUnsavedMessages()[0]?.content.metadata).toEqual({
+      [key]: { delegate: delegated },
+      modelId: 'model',
+    });
+  });
+
+  it.each([
+    { kind: 'preliminary result', preliminary: true, task: {} },
+    { kind: 'background dispatch', preliminary: false, task: { taskId: 'running' } },
+  ])('keeps an open suspension after a $kind', ({ preliminary, task }) => {
+    const tool = { toolCallId: 'call', toolName: 'review', args: {} };
+    const message = makeAssistantMessage([{ type: 'tool-invocation', toolInvocation: { ...tool, state: 'call' } }]);
+    const suspension = { ...tool, ...task };
+    message.content.metadata = { suspendedTools: { call: suspension } };
+    const list = new MessageList().add(message, 'response');
+    list.updateToolInvocation({
+      type: 'tool-invocation',
+      preliminary,
+      toolInvocation: { ...tool, state: 'result', result: 'Working' },
+    });
+
+    expect(list.drainUnsavedMessages()[0]?.content.metadata?.suspendedTools).toEqual({ call: suspension });
+  });
+
   it('should update a state:call tool invocation to state:result', () => {
     const messageList = new MessageList();
 

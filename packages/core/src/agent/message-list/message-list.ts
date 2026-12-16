@@ -125,6 +125,25 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// Durable mapping can replay a snapshot taken before the tool step cleared its prompt.
+function clearResolvedToolPrompts(metadata: Record<string, unknown>, part: MastraToolInvocationPart) {
+  const { state, toolCallId } = part.toolInvocation;
+  if (part.preliminary || !isTerminalToolInvocationState(state)) return;
+
+  for (const key of ['suspendedTools', 'pendingToolApprovals']) {
+    const prompts = metadata[key];
+    if (!isPlainRecord(prompts)) continue;
+    const remaining = { ...prompts };
+    for (const [id, entry] of Object.entries(prompts)) {
+      // Background tasks own their prompts beyond the initial dispatch result.
+      if (!isPlainRecord(entry) || typeof entry.taskId === 'string') continue;
+      if ((entry.toolCallId ?? id) === toolCallId) delete remaining[id];
+    }
+    if (Object.keys(remaining).length) metadata[key] = remaining;
+    else delete metadata[key];
+  }
+}
+
 function mergeBackgroundTasks(
   existingBgTasks?: Record<string, unknown>,
   incomingBgTasks?: Record<string, unknown>,
@@ -2425,6 +2444,7 @@ export class MessageList {
       ...incomingMeta,
       ...(backgroundTasks ? { backgroundTasks } : {}),
     };
+    clearResolvedToolPrompts(msg.content.metadata, mergedPart);
 
     // Keep the legacy AIV4 `content.toolInvocations` array in sync so a later
     // transformMessageForTranscript() can still map this part back: carry over
