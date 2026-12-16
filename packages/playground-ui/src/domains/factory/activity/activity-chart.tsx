@@ -29,6 +29,12 @@ function chartLabel({ slots, hoursPerSlot }: Activity, status: RunsState['status
     .join('; ');
 }
 
+function emptyChartMessage(period: ActivityPeriod, status: RunsState['periodStatus']) {
+  if (status === 'pending') return 'Loading activity…';
+  if (status === 'error') return 'Activity unavailable for this period.';
+  return `Nothing came in, ran or shipped ${ACTIVITY_PERIOD_LABELS[period].toLowerCase()}.`;
+}
+
 export function ActivityChart({
   id,
   open,
@@ -44,7 +50,8 @@ export function ActivityChart({
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [hovered, setHovered] = useState<HoveredSlot>();
-  const hoveredSlot = hovered && activity.slots[hovered.index];
+  const waiting = runs.periodStatus === 'pending' || runs.periodStatus === 'error';
+  const hoveredSlot = !waiting && hovered && activity.slots[hovered.index];
   const quiet = runs.status === 'success' && ACTIVITY_KIND_ORDER.every(kind => activity.totals[kind] === 0);
   const hover = (index: number, clientX: number) => {
     const box = frame.current?.getBoundingClientRect();
@@ -55,10 +62,10 @@ export function ActivityChart({
       <ActivityReveal id={id} open={open} className="-mx-1.5">
         <div className="px-1.5 pb-1.5">
           <div className="rounded-card bg-card p-4 shadow-raised dark:bg-muted">
-            {quiet ? (
+            {quiet || waiting ? (
               <div className="flex items-center justify-center" style={{ height: FIELD_HEIGHT }}>
                 <Txt as="p" variant="body-sm" tone="muted" className="m-0">
-                  Nothing came in, ran or shipped {ACTIVITY_PERIOD_LABELS[period].toLowerCase()}.
+                  {emptyChartMessage(period, runs.periodStatus)}
                 </Txt>
               </div>
             ) : (

@@ -38,11 +38,12 @@ export function slotWhen(slot: ActivitySlot, hoursPerSlot: number) {
 export function totalOf(kind: ActivityKind, counts: ActivityCounts, runs: RunsState) {
   const { counted } = LOOKS[kind];
   const value = counts[kind];
-  if (kind === 'ran' && runs.status === 'pending') {
+  if (runs.periodStatus === 'pending' || (kind === 'ran' && runs.status === 'pending')) {
     return { count: '…', noun: counted.other, label: `${counted.other} loading` };
   }
   const known = kind !== 'ran' || (runs.status === 'success' && (runs.complete || value > 0));
-  if (!known) return { count: '–', noun: counted.other, label: `${counted.other} unavailable` };
+  if (runs.periodStatus === 'error' || !known)
+    return { count: '–', noun: counted.other, label: `${counted.other} unavailable` };
   const atLeast = kind === 'ran' && !runs.complete;
   const count = `${value.toLocaleString()}${atLeast ? '+' : ''}`;
   const noun = plural.select(value) === 'one' && !atLeast ? counted.one : counted.other;

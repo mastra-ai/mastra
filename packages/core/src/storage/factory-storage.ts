@@ -172,12 +172,12 @@ export interface FactoryStorageOps {
 
   count?(collection: string, where: CollectionWhere): Promise<number>;
 
-  /** Epoch milliseconds, newest first, including `since`. Reads only the indexed timestamp column. */
-  recentTimestamps?(
+  /** Count rows per ascending start (epoch ms), up to the next start excluded. The last interval is open ended. */
+  countByTime?(
     collection: string,
     where: CollectionWhere,
     column: string,
-    range: { since: Date; limit: number },
+    starts: readonly number[],
   ): Promise<number[]>;
 
   /**

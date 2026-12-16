@@ -725,9 +725,10 @@ describe('FeedEventsProvider, on a draft page', () => {
     vi.useRealTimers();
   });
 
-  it('keeps the starter counts and the activity current when the board changes', async () => {
+  it('refreshes starters on board changes and the activity once per visible minute', async () => {
     const stream = pushableFeedStream(PROJECT_ID);
     const board = { untriaged: 1, cards: 1 };
+    const activityRead = vi.fn(() => HttpResponse.json({ total: board.cards, createdAt: [], doneAt: [] }));
     server.use(
       stream.handler,
       http.get(`${BOARD_URL}/starters`, () =>
@@ -741,7 +742,7 @@ describe('FeedEventsProvider, on a draft page', () => {
           stale: 0,
         }),
       ),
-      http.get(`${BOARD_URL}/activity`, () => HttpResponse.json({ total: board.cards, createdAt: [], doneAt: [] })),
+      http.get(`${BOARD_URL}/activity`, activityRead),
     );
     const rendered = renderHookWithProviders(
       () => ({
@@ -763,7 +764,11 @@ describe('FeedEventsProvider, on a draft page', () => {
     stream.push();
     await advance(rendered.client, WITHIN_A_SECOND_MS);
 
+    await waitFor(() => expect(shown()).toEqual({ untriaged: 2, cards: 1 }));
+    expect(activityRead).toHaveBeenCalledTimes(1);
+    await advance(rendered.client, 60_000);
     await waitFor(() => expect(shown()).toEqual({ untriaged: 2, cards: 2 }));
+    expect(activityRead).toHaveBeenCalledTimes(2);
     await waitForMutationsIdle(rendered.client);
   });
 

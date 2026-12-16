@@ -398,9 +398,13 @@ export class Factory extends BaseResource {
     return this.request(`${this.project}/work-items/${encodeURIComponent(workItemId)}/run-state`, { signal });
   }
 
-  /** Card activity and, on hosts that support it, run start times since `since` in epoch milliseconds. */
-  activity(since: number, { signal }: Read = {}): Promise<WorkItemActivityResponse> {
+  /** Card dates since an instant, or card and run counts grouped by local interval starts in epoch ms. */
+  activity(
+    since: number,
+    { signal, buckets }: Read & { buckets?: readonly number[] } = {},
+  ): Promise<WorkItemActivityResponse> {
     const query = new URLSearchParams({ since: new Date(since).toISOString() });
+    if (buckets) query.set('buckets', buckets.join(','));
     return this.request(`${this.project}/work-items/activity?${query}`, { signal });
   }
 

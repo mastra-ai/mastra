@@ -24,7 +24,7 @@ export function NewSessionActivity({ period, onPeriodChange, activity }: NewSess
   // A project with no cards has nothing to show, and neither has a server too old to count them.
   if (cardTimes.total === 0) return null;
   const counted = periodActivity({ period, now: asOf, cardTimes, runStarts });
-  const runs: RunsState = { status: runsStatus, complete: counted.ranComplete };
+  const runs: RunsState = { periodStatus: activity.periodStatus, status: runsStatus, complete: counted.ranComplete };
   return (
     <ActivityBand
       period={period}
@@ -35,7 +35,11 @@ export function NewSessionActivity({ period, onPeriodChange, activity }: NewSess
         { count: live.working, label: 'Working' },
         { count: live.waiting, label: 'Waiting on you' },
       ]}
-      recap={<PromptRecapButton period={period} />}
+      recap={
+        activity.periodStatus === 'pending' || activity.periodStatus === 'error' ? null : (
+          <PromptRecapButton period={period} />
+        )
+      }
     />
   );
 }

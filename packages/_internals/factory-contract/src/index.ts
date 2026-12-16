@@ -10,6 +10,7 @@ export * from './boards/default-board.js';
 export * from './boards/busy-card.js';
 export * from './boards/intake-order.js';
 export * from './boards/phase-kind.js';
+export * from './work-items/activity-window.js';
 export * from './work-items/change-requests.js';
 export * from './work-items/card-people.js';
 export * from './work-items/card-context-sessions.js';

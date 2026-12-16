@@ -1,3 +1,4 @@
+import { activityBucketStarts } from '@internal/factory-contract';
 import type { RunStarts } from '@mastra/react/hooks/factory';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -32,6 +33,25 @@ afterEach(() => {
 });
 
 describe('periodActivity', () => {
+  it.each(['2026-03-08T23:30:00-04:00', '2026-11-01T23:30:00-05:00'])(
+    'groups both the week and Today across the clock change on %s',
+    instant => {
+      process.env.TZ = 'America/New_York';
+      const now = Date.parse(instant);
+      const starts = activityBucketStarts('week', now);
+      const buckets = starts.map(start => ({ start, cameIn: 1, ran: 100, shipped: 2 }));
+      const response = { ...cardTimes({}), buckets };
+      const week = periodActivity({ period: 'week', now, cardTimes: response, runStarts: allRunStarts() });
+      const today = periodActivity({ period: 'today', now, cardTimes: response, runStarts: allRunStarts() });
+      expect(starts[0]).toBe(now - 7 * DAY);
+      expect(starts.length).toBeLessThanOrEqual(80);
+      expect(week.totals).toEqual({ cameIn: starts.length, ran: starts.length * 100, shipped: starts.length * 2 });
+      expect(slotTotals(week)).toEqual(week.totals);
+      expect(today.slots).toHaveLength(instant.includes('03-08') ? 23 : 25);
+      for (const slot of today.slots) expect(slot.counts).toEqual({ cameIn: 1, ran: 100, shipped: 2 });
+    },
+  );
+
   it('counts what came in, ran and shipped in the last seven days, and the slots add up to each total', () => {
     const week = periodActivity({
       period: 'week',

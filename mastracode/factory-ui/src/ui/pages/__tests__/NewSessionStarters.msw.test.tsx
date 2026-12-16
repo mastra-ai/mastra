@@ -187,7 +187,7 @@ describe('the new session page', () => {
     expect(message).toHaveValue(previewed);
   });
 
-  it('asks the server for the counts and dates it shows, never for the whole board', async () => {
+  it('asks the server for the intervals it shows, never for the whole board', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const now = new Date(2026, 9, 27, 12, 25);
     vi.setSystemTime(now);
@@ -207,14 +207,15 @@ describe('the new session page', () => {
     expect(reads.map(read => (read.startsWith(activityRead) ? activityRead : read)).toSorted()).toEqual(
       [`${WORK_ITEMS_URL}/starters`, activityRead].toSorted(),
     );
-    // The browser can only revalidate an address it has asked before: the instant is the hour's, not the millisecond's.
+
     const sent = reads.find(read => read.startsWith(activityRead)) ?? '';
-    const since = Date.parse(new URL(sent, TEST_BASE_URL).searchParams.get('since') ?? '');
-    const hourMs = 60 * 60 * 1000;
-    const weekAgo = now.getTime() - 7 * 24 * hourMs;
-    expect(since % hourMs).toBe(0);
-    expect(since).toBeLessThanOrEqual(weekAgo);
-    expect(since).toBeGreaterThan(weekAgo - hourMs);
+    const query = new URL(sent, TEST_BASE_URL).searchParams;
+    const weekAgo = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+    const starts = query.get('buckets')?.split(',').map(Number);
+    expect(query.get('since')).toBe(new Date(weekAgo).toISOString());
+    expect(starts?.[0]).toBe(weekAgo);
+    expect(starts).toContain(new Date(2026, 9, 27, 11).getTime());
+    expect(starts).toEqual([...new Set(starts)].sort((a, b) => a - b));
   });
 
   it('keeps the activity and its period menu on screen while a newly chosen month loads, then shows the month', async () => {
@@ -254,10 +255,10 @@ describe('the new session page', () => {
 
     const month = await screen.findByRole('region', { name: 'This month' });
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
-    // The same band, not a new one: the menu just used keeps its place and the last seven days stand in.
     expect(month).toBe(week);
     expect(within(month).getByRole('button', { name: 'This month' })).toBeInTheDocument();
-    expect(totals(month)).toHaveAccessibleName('2 came in, 0 agent runs, 0 shipped');
+    expect(totals(month)).toHaveAccessibleName('came in loading, agent runs loading, shipped loading');
+    expect(within(month).queryByRole('img')).not.toBeInTheDocument();
 
     answerMonth();
     await waitFor(() => expect(totals(month)).toHaveAccessibleName('3 came in, 0 agent runs, 0 shipped'));
@@ -288,7 +289,7 @@ describe('the new session page', () => {
       createdAt: [],
       doneAt: [],
       supportsSessionActivity: true,
-      runStarts: { starts: Array<number>(3927).fill(Date.now()) },
+      buckets: [{ start: Date.now(), cameIn: 1, shipped: 0, ran: 12000 }],
     };
     const audit = vi.fn();
     const live = vi.fn();
@@ -300,7 +301,7 @@ describe('the new session page', () => {
     );
     const { client } = renderDraft();
     const week = await screen.findByRole('region', { name: 'This week' });
-    await within(week).findByRole('button', { name: /3,927 agent runs/ });
+    await within(week).findByRole('button', { name: /12,000 agent runs/ });
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(audit).not.toHaveBeenCalled();
     expect(live).toHaveBeenCalledTimes(1);

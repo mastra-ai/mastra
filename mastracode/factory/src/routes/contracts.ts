@@ -14,6 +14,7 @@ import type {
 import {
   BOARD_PHASES_SORTS,
   FACTORY_TOOL_GROUPS,
+  PERIOD_DAYS,
   boardPhasesResponseSchema,
   cardSchema,
   cardStampSchema,
@@ -803,9 +804,24 @@ const workItemListQuerySchema = z
       : query,
   );
 
-export const workItemActivityQuerySchema = z.object({
-  since: z.iso.datetime({ offset: true }).transform(since => Date.parse(since)),
-});
+// The week includes hourly detail for Today, even on a 25-hour day.
+const activityBuckets = z
+  .string()
+  .max(1200)
+  .regex(/^\d+(,\d+)*$/)
+  .transform(value => value.split(',').map(Number))
+  .pipe(z.array(z.number().int().max(8_640_000_000_000_000)).min(1).max(80))
+  .refine(starts => starts.every((at, index) => at > (starts[index - 1] ?? -1)));
+
+// Only grouped reads scan the audit index. Allow a day of clock skew beyond the longest chart.
+const MAX_ACTIVITY_LOOKBACK_MS = (PERIOD_DAYS.month + 1) * 24 * 60 * 60 * 1000;
+
+export const workItemActivityQuerySchema = z
+  .object({
+    since: z.iso.datetime({ offset: true }).transform(since => Date.parse(since)),
+    buckets: activityBuckets.optional(),
+  })
+  .refine(({ since, buckets }) => !buckets || (buckets[0] === since && since >= Date.now() - MAX_ACTIVITY_LOOKBACK_MS));
 
 const countSchema = z.number().int().nonnegative();
 

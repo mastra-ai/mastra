@@ -89,14 +89,14 @@ function serveCards(answer: (since: number) => Response | Promise<Response>) {
 describe('useFactoryActivity', () => {
   describe('when the host has no session activity route', () => {
     it.each([
-      { runStarts: { starts: [] }, status: 'success' },
-      { runStarts: null, status: 'error' },
-    ])('keeps the card counts and reports $status without additional requests', async ({ runStarts, status }) => {
+      { ran: 0, status: 'success' },
+      { ran: null, status: 'error' },
+    ])('keeps the card counts and reports $status without additional requests', async ({ ran, status }) => {
       const activity: WorkItemActivityResponse = {
         total: 4,
         createdAt: [],
         doneAt: [],
-        runStarts,
+        buckets: [{ start: Date.now(), cameIn: 4, shipped: 0, ran }],
         supportsSessionActivity: false,
       };
       const pages = serveTrail([], 200);
@@ -161,7 +161,40 @@ describe('useFactoryActivity', () => {
   });
 
   describe('when the month is asked for after the week', () => {
-    it("keeps showing the week's cards until the month's answer comes", async () => {
+    it('never reports the week as a complete month while the request is pending or after it fails', async () => {
+      const week = {
+        total: 1,
+        createdAt: [],
+        doneAt: [],
+        supportsSessionActivity: false,
+        buckets: [{ start: Date.now(), cameIn: 1, ran: 12, shipped: 0 }],
+      };
+      let failMonth!: () => void;
+      const held = new Promise<void>(resolve => {
+        failMonth = resolve;
+      });
+      serveCards(async since => {
+        if (since > Date.now() - 10 * DAY_MS) return HttpResponse.json(week);
+        await held;
+        return new HttpResponse(null, { status: 500 });
+      });
+      const { wrapper } = setup();
+      const { result, rerender } = renderHook(
+        ({ depth }: { depth: WorkItemActivityDepth }) => useFactoryActivity(FP, depth),
+        { wrapper, initialProps: { depth: 'week' } },
+      );
+      await waitFor(() => expect(result.current.runsStatus).toBe('success'));
+      rerender({ depth: 'month' });
+      expect(result.current.runsStatus).toBe('pending');
+      expect(result.current.cardTimes.buckets).toBeUndefined();
+      failMonth();
+      await waitFor(() => expect(result.current.runsStatus).toBe('error'));
+      expect(result.current.cardTimes.buckets).toBeUndefined();
+      rerender({ depth: 'week' });
+      expect(result.current.runsStatus).toBe('success');
+    });
+
+    it('keeps the band mounted without showing partial card counts while the month loads', async () => {
       const weekCard = new Date(Date.now() - DAY_MS).toISOString();
       const monthCard = new Date(Date.now() - 20 * DAY_MS).toISOString();
       let answerMonth!: () => void;
@@ -183,7 +216,9 @@ describe('useFactoryActivity', () => {
       await waitFor(() => expect(result.current.cardTimes.createdAt).toEqual([weekCard]));
 
       rerender({ depth: 'month' });
-      expect(result.current.cardTimes.createdAt).toEqual([weekCard]);
+      expect(result.current.cardTimes.total).toBe(2);
+      expect(result.current.cardTimes.createdAt).toEqual([]);
+      expect(result.current.periodStatus).toBe('pending');
 
       answerMonth();
       await waitFor(() => expect(result.current.cardTimes.createdAt).toEqual([monthCard, weekCard]));

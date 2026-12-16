@@ -39,7 +39,7 @@ import {
 export interface BoardLiveStateRoutesDeps extends RouteDependencies {
   projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
   workItems: WorkItemsStorage;
-  audit: AuditEmitter & Partial<Pick<AuditDomain, 'runStarts'>>;
+  audit: AuditEmitter & Partial<Pick<AuditDomain, 'runCounts'>>;
   supportsSessionActivity?: boolean;
   boards: ProjectBoardSource;
   /**
@@ -201,19 +201,19 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
           const resolved = await this.#resolve(input, ctx);
           const query = FACTORY_ROUTE_CONTRACTS.workItemActivity.querySchema.safeParse({
             since: input.query('since'),
+            buckets: input.query('buckets'),
           });
           if (!query.success) return json({ error: 'invalid_activity_since' }, 400);
           const project = { orgId: resolved.orgId, factoryProjectId: resolved.factoryProjectId };
           await workItems.ensureReady();
-          const { since } = query.data;
-          const [cards, registry, runStarts] = await Promise.all([
+          const { since, buckets } = query.data;
+          const [cards, registry, runs] = await Promise.all([
             workItems.listShared(project),
             boards.load(project),
-            this.deps.audit.runStarts?.(project, since),
+            buckets && this.deps.audit.runCounts?.(project, buckets),
           ]);
           const answer = hashedBody({
-            ...workItemActivity(cards, registry, since),
-            runStarts,
+            ...workItemActivity(cards, registry, since, buckets, runs),
             supportsSessionActivity: this.deps.supportsSessionActivity ?? false,
           });
           const headers = { ETag: answer.etag, 'Cache-Control': 'private, no-cache' };

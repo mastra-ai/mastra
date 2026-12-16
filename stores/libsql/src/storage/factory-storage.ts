@@ -286,21 +286,28 @@ class LibSQLFactoryStorageOps implements FactoryStorageOps {
     return this.#select<T>(collection, where, opts);
   }
 
-  async recentTimestamps(
+  async countByTime(
     collection: string,
     where: CollectionWhere,
     column: string,
-    { since, limit }: { since: Date; limit: number },
+    starts: readonly number[],
   ): Promise<number[]> {
     const schema = this.#schema(collection);
     if (this.#column(schema, column).type !== 'timestamp') throw new Error(`Expected a timestamp column: ${column}`);
+    if (!starts.length) return [];
     const filter = this.#buildWhere(schema, where);
+    const bounds = starts.map(start => new Date(start).toISOString());
     const { rows } = await this.#client.execute({
-      sql: `SELECT "${column}" AS at FROM "${schema.name}"
-            WHERE ${filter.sql} AND "${column}" >= ? ORDER BY "${column}" DESC LIMIT ?`,
-      args: [...filter.args, since.toISOString(), limit],
+      sql: `WITH buckets AS (
+              SELECT value AS start, lead(value, 1, '9999-12-31T23:59:59.999Z') OVER (ORDER BY key) AS stop
+              FROM json_each(?)
+            )
+            SELECT (SELECT count(*) FROM "${schema.name}"
+                    WHERE ${filter.sql} AND "${column}" >= buckets.start AND "${column}" < buckets.stop) AS count
+            FROM buckets ORDER BY start`,
+      args: [JSON.stringify(bounds), ...filter.args],
     });
-    return rows.map(row => Date.parse(String(row.at)));
+    return rows.map(row => Number(row.count));
   }
 
   async count(collection: string, where: CollectionWhere): Promise<number> {

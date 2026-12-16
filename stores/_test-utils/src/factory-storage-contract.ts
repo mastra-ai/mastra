@@ -407,9 +407,9 @@ export function describeFactoryStorageContract(
         expect(limited.map(r => r.count)).toEqual([4, 3]);
       });
 
-      it('reads the newest matching timestamps with an inclusive cutoff and preserves ties', async () => {
-        const times = storage.ops.recentTimestamps?.bind(storage.ops);
-        if (!times) throw new Error(`${backendName} does not implement recentTimestamps`);
+      it('counts matching timestamps once in each half-open interval, including ties', async () => {
+        const times = storage.ops.countByTime?.bind(storage.ops);
+        if (!times) throw new Error(`${backendName} does not implement countByTime`);
         const since = new Date('2026-07-17T10:00:00.123Z');
         const start = since.getTime();
         for (const [index, time] of [start - 1, start, start, start + 1].entries()) {
@@ -419,11 +419,9 @@ export function describeFactoryStorageContract(
           );
         }
         await storage.ops.insertOne(CONTRACT_ITEMS.name, baseItem({ org_id: 'org-2', occurred_at: since }));
-        const read = (limit: number) =>
-          times(CONTRACT_ITEMS.name, { org_id: 'org-1' }, 'occurred_at', { since, limit });
-        expect(await read(5)).toEqual([start + 1, start, start]);
-        expect(await read(2)).toEqual([start + 1, start]);
-        await expect(times(CONTRACT_ITEMS.name, {}, 'name', { since, limit: 1 })).rejects.toThrow(/timestamp/i);
+        const bounds = [start, start + 1, start + 2];
+        expect(await times(CONTRACT_ITEMS.name, { org_id: 'org-1' }, 'occurred_at', bounds)).toEqual([2, 1, 0]);
+        await expect(times(CONTRACT_ITEMS.name, {}, 'name', bounds)).rejects.toThrow(/timestamp/i);
       });
 
       it('counts rows with equality and in filters', async () => {

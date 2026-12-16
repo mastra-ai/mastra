@@ -350,21 +350,26 @@ class PgFactoryStorageOps implements FactoryStorageOps {
     return this.#select<T>(this.#queryable, collection, where, opts);
   }
 
-  async recentTimestamps(
+  async countByTime(
     collection: string,
     where: CollectionWhere,
     column: string,
-    { since, limit }: { since: Date; limit: number },
+    starts: readonly number[],
   ): Promise<number[]> {
     const schema = this.#schema(collection);
     if (this.#column(schema, column).type !== 'timestamp') throw new Error(`Expected a timestamp column: ${column}`);
-    const filter = this.#buildWhere(schema, where, 3);
-    const { rows } = await this.#queryable.query<{ at: Date | string }>(
-      `SELECT "${column}" AS at FROM "${schema.name}"
-       WHERE ${filter.sql} AND "${column}" >= $1 ORDER BY "${column}" DESC LIMIT $2`,
-      [since, limit, ...filter.args],
+    if (!starts.length) return [];
+    const filter = this.#buildWhere(schema, where, 2);
+    const { rows } = await this.#queryable.query<{ bucket: number; count: string }>(
+      `SELECT width_bucket("${column}", $1::timestamptz[]) AS bucket, count(*) AS count
+       FROM "${schema.name}"
+       WHERE ${filter.sql} AND "${column}" >= ($1::timestamptz[])[1]
+       GROUP BY 1`,
+      [starts.map(start => new Date(start)), ...filter.args],
     );
-    return rows.map(row => new Date(row.at).getTime());
+    const counts = Array<number>(starts.length).fill(0);
+    for (const row of rows) counts[row.bucket - 1] = Number(row.count);
+    return counts;
   }
 
   async count(collection: string, where: CollectionWhere): Promise<number> {

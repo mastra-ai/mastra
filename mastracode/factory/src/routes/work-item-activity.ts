@@ -20,7 +20,32 @@ function doneAt(card: Card, boards: BoardRegistry): string | undefined {
   return card.stageHistory.findLast(entry => entry.stage === completed)?.enteredAt;
 }
 
-export function workItemActivity(cards: readonly Card[], boards: BoardRegistry, since: number): WorkItemActivity {
+type Bucket = NonNullable<WorkItemActivity['buckets']>[number];
+
+function countActivity(buckets: Bucket[], time: number, kind: 'cameIn' | 'shipped') {
+  const first = buckets[0];
+  if (!first || time < first.start) return;
+  const bucket = buckets.findLast(bucket => bucket.start <= time);
+  if (bucket) bucket[kind] += 1;
+}
+
+export function workItemActivity(
+  cards: readonly Card[],
+  boards: BoardRegistry,
+  since: number,
+  starts?: readonly number[],
+  runs?: number[] | null,
+): WorkItemActivity {
+  if (starts && runs !== undefined) {
+    const buckets = starts.map((start, index) => ({ start, cameIn: 0, shipped: 0, ran: runs?.[index] ?? null }));
+    for (const card of cards) {
+      countActivity(buckets, card.createdAt.getTime(), 'cameIn');
+      const done = doneAt(card, boards);
+      if (done !== undefined) countActivity(buckets, Date.parse(done), 'shipped');
+    }
+    return { total: cards.length, createdAt: [], doneAt: [], buckets };
+  }
+
   const activity: WorkItemActivity = { total: cards.length, createdAt: [], doneAt: [] };
   for (const card of cards) {
     if (card.createdAt.getTime() >= since) activity.createdAt.push(card.createdAt.toISOString());

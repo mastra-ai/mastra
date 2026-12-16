@@ -1,39 +1,37 @@
-import { MAX_ACTIVITY_RUNS } from '@internal/factory-contract';
+import { activityBucketStarts, activityStart } from '@internal/factory-contract';
+import type { PERIOD_DAYS } from '@internal/factory-contract';
 import type { Factory, SessionActivityResponse, WorkItemActivityResponse } from '@mastra/client-js';
 import { queryOptions, skipToken, useQuery } from '@tanstack/react-query';
 import type { UseQueryOptions } from '@tanstack/react-query';
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
-import { FEED_STALE_TIME } from './stale-time';
 import { useSessionActivityQuery } from './use-board-activity';
 
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
+export type WorkItemActivityDepth = keyof typeof PERIOD_DAYS;
+type ActivitySnapshot = WorkItemActivityResponse & { asOf: number };
 
-/** How far back an activity read goes: a week serves the day and week views, a month the month view. */
-export type WorkItemActivityDepth = 'week' | 'month';
-const ACTIVITY_DAYS: Record<WorkItemActivityDepth, number> = { week: 7, month: 30 };
+// The rolling window changes even when nobody edits the board.
+const ACTIVITY_REFRESH_MS = 60_000;
+
+async function readActivity(factory: Factory, depth: WorkItemActivityDepth): Promise<ActivitySnapshot> {
+  const asOf = Math.floor(Date.now() / ACTIVITY_REFRESH_MS) * ACTIVITY_REFRESH_MS;
+  const buckets = activityBucketStarts(depth, asOf);
+  const activity = await factory.activity(activityStart(depth, asOf), { buckets });
+  return { ...activity, asOf };
+}
 
 /** Card and run activity over the last `depth`, shared with the route loader. */
 export function workItemActivityQueryOptions(
   factory: Factory,
   depth: WorkItemActivityDepth,
-): UseQueryOptions<
-  WorkItemActivityResponse,
-  Error,
-  WorkItemActivityResponse,
-  ReturnType<typeof factoryKeys.workItemActivity>
-> {
+): UseQueryOptions<ActivitySnapshot, Error, ActivitySnapshot, ReturnType<typeof factoryKeys.workItemActivity>> {
   return queryOptions({
     queryKey: factoryKeys.workItemActivity(factory.factoryProjectId, depth),
     // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
-    queryFn: () => {
-      // From the hour, so the address repeats and the browser can revalidate it; the band drops what falls before its own start.
-      const since = Math.floor((Date.now() - ACTIVITY_DAYS[depth] * DAY_MS) / HOUR_MS) * HOUR_MS;
-      return factory.activity(since);
-    },
-    staleTime: FEED_STALE_TIME,
+    queryFn: () => readActivity(factory, depth),
+    staleTime: ACTIVITY_REFRESH_MS,
+    refetchInterval: query => (query.state.status === 'success' ? ACTIVITY_REFRESH_MS : false),
     refetchOnWindowFocus: true,
   });
 }
@@ -48,7 +46,7 @@ export interface RunStarts {
 
 /** The most events the audit route answers in one page. */
 const RUN_STARTS_PAGE_SIZE = 200;
-const MAX_RUN_STARTS_PAGES = Math.ceil(MAX_ACTIVITY_RUNS / RUN_STARTS_PAGE_SIZE);
+const MAX_RUN_STARTS_PAGES = 20;
 
 /** Compatibility with servers that only return card times in the activity response. */
 export function runStartsQueryOptions(
@@ -59,7 +57,7 @@ export function runStartsQueryOptions(
     queryKey: factoryKeys.audit(factory?.factoryProjectId, 'run-starts', depth),
     queryFn: factory
       ? async ({ signal }): Promise<RunStarts> => {
-          const from = Date.now() - ACTIVITY_DAYS[depth] * DAY_MS;
+          const from = activityStart(depth, Date.now());
           const starts: number[] = [];
           let before: string | undefined;
           for (let page = 1; ; page += 1) {
@@ -82,18 +80,17 @@ export function runStartsQueryOptions(
 
 /** What the activity band counts over the last week or month. */
 export interface FactoryActivity {
-  /**
-   * When cards were created and completed. While the depth asked for loads, the other depth's
-   * answer stands in, so a band stays up when its period changes.
-   */
+  /** Counts for the requested period, or individual dates from an older host. */
   cardTimes: WorkItemActivityResponse;
-  /** When automated runs started; none until they are read. */
+  /** A different period may still be cached when this one is loading or failed. */
+  periodStatus?: 'pending' | 'error' | 'success';
+  /** Individual start times for hosts without grouped activity. */
   runStarts: RunStarts;
   /** Whether the run starts are still loading, failed, or read. */
   runsStatus: 'pending' | 'error' | 'success';
   /** How many cards have a session working now, and how many wait on a person. */
   live: SessionActivityResponse['cards'];
-  /** When the newest of these reads answered: the instant the band counts up to. */
+  /** The instant used to compute the period's local boundaries. */
   asOf: number;
 }
 
@@ -101,27 +98,19 @@ const NO_CARD_TIMES: WorkItemActivityResponse = { total: 0, createdAt: [], doneA
 const NO_RUN_STARTS: RunStarts = { starts: [], completeAfter: Number.NEGATIVE_INFINITY };
 const NO_LIVE_CARDS: SessionActivityResponse['cards'] = { working: 0, waiting: 0 };
 
-function useActivityRuns(
-  factory: Factory,
-  depth: WorkItemActivityDepth,
-  { total, runStarts }: WorkItemActivityResponse,
-  asOf: number,
-): Pick<FactoryActivity, 'runStarts' | 'runsStatus' | 'asOf'> {
-  const needsAudit = total > 0 && runStarts === undefined;
-  const audit = useQuery(runStartsQueryOptions(needsAudit ? factory : undefined, depth));
-  if (runStarts === undefined) {
-    return {
-      runStarts: audit.data ?? NO_RUN_STARTS,
-      runsStatus: audit.status,
-      asOf: Math.max(asOf, audit.dataUpdatedAt),
-    };
-  }
-  if (runStarts === null) return { runStarts: NO_RUN_STARTS, runsStatus: 'error', asOf };
-  return {
-    runStarts: { starts: runStarts.starts, completeAfter: runStarts.completeAfter ?? Number.NEGATIVE_INFINITY },
-    runsStatus: 'success',
-    asOf,
-  };
+function activityPlaceholder(previous: ActivitySnapshot | undefined): WorkItemActivityResponse {
+  if (!previous) return NO_CARD_TIMES;
+  return { ...NO_CARD_TIMES, total: previous.total, supportsSessionActivity: previous.supportsSessionActivity };
+}
+
+function runStatus(
+  period: FactoryActivity['runsStatus'],
+  buckets: WorkItemActivityResponse['buckets'],
+  audit: FactoryActivity['runsStatus'],
+): FactoryActivity['runsStatus'] {
+  if (period !== 'success') return period;
+  if (!buckets) return audit;
+  return buckets.some(bucket => bucket.ran === null) ? 'error' : 'success';
 }
 
 /**
@@ -132,16 +121,21 @@ export function useFactoryActivity(factoryProjectId: string, depth: WorkItemActi
   const factory = useFactory(factoryProjectId);
   const week = useQuery({ ...workItemActivityQueryOptions(factory, 'week'), enabled: depth === 'week' });
   const month = useQuery({ ...workItemActivityQueryOptions(factory, 'month'), enabled: depth === 'month' });
-  // The month's instants contain the week's, and the week's show the last seven days of a month still loading.
+  // Keep the band and its period menu mounted without borrowing counts from another depth.
   const [asked, other] = depth === 'month' ? [month, week] : [week, month];
-  const shown = asked.data ? asked : other;
-  const cardTimes = shown.data ?? NO_CARD_TIMES;
-  const runs = useActivityRuns(factory, depth, cardTimes, shown.dataUpdatedAt);
+  const cardTimes = asked.data ?? activityPlaceholder(other.data);
+  const periodStatus = asked.data ? 'success' : asked.status;
+  const asOf = asked.data?.asOf ?? other.data?.asOf ?? 0;
+  const needsAudit = asked.data && asked.data.total > 0 && !asked.data.buckets;
+  const audit = useQuery(runStartsQueryOptions(needsAudit ? factory : undefined, depth));
   const showLive = cardTimes.total > 0 && cardTimes.supportsSessionActivity !== false;
   const live = useSessionActivityQuery(showLive ? factoryProjectId : undefined).data?.cards;
   return {
     cardTimes,
-    ...runs,
+    periodStatus,
+    runStarts: audit.data ?? NO_RUN_STARTS,
+    runsStatus: runStatus(periodStatus, cardTimes.buckets, audit.status),
+    asOf: Math.max(asOf, audit.dataUpdatedAt),
     live: live ?? NO_LIVE_CARDS,
   };
 }

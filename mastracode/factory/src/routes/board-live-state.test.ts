@@ -109,9 +109,9 @@ describe('BoardLiveStateRoutes', () => {
       expect(await res.json()).toMatchObject({ untriaged: 2, unplannedBugs: 1, sweep: { area: 'Auth', count: 2 } });
     });
 
-    it('returns only project run starts in the period and refreshes the band when a run starts', async () => {
+    it('counts project activity by interval and revalidates when only a run changes', async () => {
       const since = Date.now() - 60_000;
-      const item = await card('Login fails', []);
+      await card('Login fails', []);
       const run = {
         orgId: 'org1',
         factoryProjectId: projectId,
@@ -128,19 +128,30 @@ describe('BoardLiveStateRoutes', () => {
       await seed.audit.record({ ...run, occurredAt: new Date(since - 1) });
       const server = app();
       const path = `/web/factory/projects/${projectId}/work-items/activity?since=${new Date(since).toISOString()}`;
-      const first = await server.request(path);
+      const intervals = path + `&buckets=${since},${since + 1}`;
+      const old = since - 32 * 24 * 60 * 60 * 1000;
+      const history = path.replace(new Date(since).toISOString(), new Date(old).toISOString());
+      expect((await server.request(history)).status).toBe(200);
+      expect((await server.request(history + '&buckets=' + old)).status).toBe(400);
+      for (const invalid of ['bad', `${since},${since}`, `${since - 1}`, `${since},${since + 2},${since + 1}`]) {
+        expect((await server.request(path + '&buckets=' + invalid)).status).toBe(400);
+      }
+      const first = await server.request(intervals);
       expect(await first.json()).toEqual({
         total: 1,
-        createdAt: [item.createdAt.toISOString()],
+        createdAt: [],
         doneAt: [],
-        runStarts: { starts: [since] },
+        buckets: [
+          { start: since, cameIn: 0, shipped: 0, ran: 1 },
+          { start: since + 1, cameIn: 1, shipped: 0, ran: 0 },
+        ],
         supportsSessionActivity: false,
       });
       const headers = { 'if-none-match': first.headers.get('etag') ?? '' };
-      expect((await server.request(path, { headers })).status).toBe(304);
+      expect((await server.request(intervals, { headers })).status).toBe(304);
       await seed.audit.record({ ...run, occurredAt: new Date(since + 1) });
-      const next = await server.request(path, { headers });
-      expect(await next.json()).toMatchObject({ runStarts: { starts: [since + 1, since] } });
+      const next = await server.request(intervals, { headers });
+      expect(await next.json()).toMatchObject({ buckets: [{ ran: 1 }, { ran: 1 }] });
     });
   });
 });

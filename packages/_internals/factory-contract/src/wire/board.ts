@@ -116,15 +116,22 @@ export const workItemStartersResponseSchema = z.object({
   stale: countSchema,
 });
 
-/** The band shows a lower bound when a period exceeds this many runs. */
-export const MAX_ACTIVITY_RUNS = 4000;
-
 export const workItemActivityResponseSchema = z.object({
   total: countSchema,
+  /** Older clients request individual dates. These arrays stay empty for grouped reads. */
   createdAt: z.array(z.string()),
   doneAt: z.array(z.string()),
-  /** Epoch milliseconds for local chart boundaries. Omitted on older hosts, null on a failed read. */
-  runStarts: z.object({ starts: z.array(z.number().int()), completeAfter: z.number().int().optional() }).nullish(),
+  /** Counts since each local boundary (epoch ms). A failed run count is distinct from zero. */
+  buckets: z
+    .array(
+      z.object({
+        start: z.number().int(),
+        cameIn: countSchema,
+        shipped: countSchema,
+        ran: countSchema.nullable(),
+      }),
+    )
+    .optional(),
   supportsSessionActivity: z.boolean().optional(),
 });
 

@@ -20,12 +20,13 @@ export const factoryKeys = {
   /** One view of a board; `windows` is how deep each of its phases is listed. */
   boardPhasesView: (factoryProjectId: string | undefined, { board, windows, ...view }: BoardPhasesRequest) =>
     [...factoryKeys.boardPhases(factoryProjectId, board), view, windows] as const,
-  // Outside the board's key: these hold counts and dates, not cards.
+  // Board facts refresh on feed events without overwriting cached cards.
   boardFacts: (factoryProjectId: string | undefined) => ['factory', 'board-facts', factoryProjectId ?? null] as const,
   workItemStarters: (factoryProjectId: string | undefined) =>
     [...factoryKeys.boardFacts(factoryProjectId), 'starters'] as const,
+  // The rolling chart refreshes on its own clock, independent of board edits.
   workItemActivity: (factoryProjectId: string | undefined, depth: string) =>
-    [...factoryKeys.boardFacts(factoryProjectId), 'activity', depth] as const,
+    ['factory', 'activity', factoryProjectId ?? null, depth] as const,
   workItemFilterOptions: (factoryProjectId: string | undefined) =>
     [...factoryKeys.boardFacts(factoryProjectId), 'filter-options'] as const,
   // Under the board's facts: whatever refreshes the board re-reads it, and no rewrite of the cached cards reaches it.

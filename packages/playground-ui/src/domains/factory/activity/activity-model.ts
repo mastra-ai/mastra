@@ -1,4 +1,8 @@
-export type ActivityPeriod = 'today' | 'week' | 'month';
+import { PERIOD_DAYS } from '@internal/factory-contract';
+import type { ActivityPeriod } from '@internal/factory-contract';
+
+export { PERIOD_DAYS };
+export type { ActivityPeriod };
 export type ActivityKind = 'cameIn' | 'ran' | 'shipped';
 export type ActivityCounts = Record<ActivityKind, number>;
 
@@ -12,8 +16,6 @@ export const ACTIVITY_PERIOD_LABELS: Record<ActivityPeriod, string> = {
   week: 'This week',
   month: 'This month',
 };
-
-export const PERIOD_DAYS = { week: 7, month: 30 } as const;
 
 export interface ActivitySlot {
   start: number;
@@ -30,6 +32,8 @@ export interface Activity {
 }
 
 export interface RunsState {
+  /** All three counts wait for the requested period, even if a different period is cached. */
+  periodStatus?: 'pending' | 'error' | 'success';
   status: 'pending' | 'error' | 'success';
   complete: boolean;
 }
