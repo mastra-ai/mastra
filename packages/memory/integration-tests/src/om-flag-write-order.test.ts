@@ -280,7 +280,17 @@ async function startPeer(threadId: string, resourceId: string, currentTokens: nu
         resolve(message as T);
       });
     });
-  await next<'ready'>();
+  try {
+    await next<'ready'>();
+  } catch (err) {
+    // Not handed to the caller yet, so nothing else would stop it.
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise(resolve => child.once('exit', resolve));
+      child.kill();
+      await exited;
+    }
+    throw err;
+  }
   return {
     ask: () => {
       const answer = next<PeerResult>();

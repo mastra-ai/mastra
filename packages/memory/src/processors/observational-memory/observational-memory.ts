@@ -3479,7 +3479,9 @@ ${formattedMessages}
    * writes. The next step can run in another process, which knows a buffer is running only from
    * the stored flag and `lastBufferedAtTokens`; if they had not landed it would start a second
    * buffer over the same messages. The two queues run side by side, so the step waits for the
-   * slower of the two writes, not both in turn.
+   * slower of the two writes, not both in turn. It waits for the flag writes even when its own
+   * write fails, since the caller carries on to the next step. An aborted step stops waiting: a
+   * queued barrier rejects at once on abort.
    * @internal
    */
   async setPendingMessageTokens(opts: {
@@ -3491,10 +3493,12 @@ ${formattedMessages}
   }): Promise<void> {
     const { recordId, threadId, resourceId, pendingTokens, abortSignal } = opts;
     const lockKey = this.buffering.getLockKey(threadId, resourceId);
-    await Promise.all([
+    const [tokens, flags] = await Promise.allSettled([
       runOMCommit(lockKey, () => this.storage.setPendingMessageTokens(recordId, pendingTokens), { abortSignal }),
       runOMFlagWrite(lockKey, async () => {}, { abortSignal }),
     ]);
+    if (tokens.status === 'rejected') throw tokens.reason;
+    if (flags.status === 'rejected') throw flags.reason;
   }
 
   /**
