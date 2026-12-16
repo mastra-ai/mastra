@@ -51,7 +51,7 @@ export interface DraftSessionStartOptions {
  * Mount it once per draft, keyed by the draft's id: one mount's starts open one draft's thread.
  */
 export function useDraftSessionStart({ ready, createSession, card }: DraftSessionStartOptions): CardDraftStart {
-  const { draftSessionId, links } = useSessionHost();
+  const { draftSessionId, links, isNavigatingAway } = useSessionHost();
   const navigate = useSessionNavigate();
   const { selection } = useChatModels();
   const { localUser, failLocalUser } = useChatTranscript();
@@ -119,9 +119,9 @@ export function useDraftSessionStart({ ready, createSession, card }: DraftSessio
             if (card) continueIntoThread(session, handoff);
             else navigate(links.userThread(session.threadId), { replace: true, state: handoff });
           },
-          // Shown by this mount, so a later one doesn't give the prompt back again.
+          // A slow destination keeps the departing composer mounted. Leave the failure for Back.
           onError: (_error, { draftId }, _result, { client }) => {
-            takeFailedDraftStart(client, draftId);
+            if (!isNavigatingAway?.()) takeFailedDraftStart(client, draftId);
           },
         },
       );

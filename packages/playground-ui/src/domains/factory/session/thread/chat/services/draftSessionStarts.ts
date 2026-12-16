@@ -43,7 +43,7 @@ export function awaitDraftSessionStart(client: QueryClient, draftId: string, sig
   });
 }
 
-/** The original composer consumes a failure if it is still mounted. Otherwise the returning composer gets it. */
+/** The composer that stays on the draft or returns to it takes the failed prompt once. */
 export function takeFailedDraftStart(client: QueryClient, draftId: string) {
   const cache = client.getMutationCache();
   const start = cache.find({ mutationKey: draftSessionStartKey(draftId), status: 'error' });
