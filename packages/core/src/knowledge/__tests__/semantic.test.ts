@@ -1,5 +1,5 @@
 import { estimateTokenCount } from 'tokenx';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import type { MastraEmbeddingModel } from '../../vector';
@@ -51,6 +51,70 @@ describe('Knowledge semantic search', () => {
   });
   afterEach(() => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
+  });
+
+  describe('automatic model retirement', () => {
+    const query = { query: 'reimbursement' };
+    const write = (path: string) => knowledge.upsertPage({ scope: 'org:acme', path, name: path, body: 'refund' });
+    const replacement = () =>
+      new Knowledge({
+        storage: composite,
+        scopes: knowledgeMemoryScopes(),
+        vector,
+        embedder: { ...conceptEmbedder(embedder), modelId: 'replacement' },
+      });
+    const advance = () => vi.setSystemTime(Date.now() + 301_000);
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      await write('returns');
+    });
+    afterEach(() => vi.useRealTimers());
+    it('clears retired vectors and records across concurrent cleanup passes', async () => {
+      const old = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      const name = (await old.state())!.state.indexName;
+      await replacement().reembed();
+      advance();
+      await Promise.all([replacement().searchPages(query), replacement().searchPages(query)]);
+      expect(vector.indexes.has(name)).toBe(false);
+      expect(await old.state()).toBeUndefined();
+      for (const kind of ['hit', 'source', 'pending', 'debt'])
+        expect(await old.list(`${kind}:${name}:`, 1)).toEqual([]);
+    });
+    it('starts the grace period only after the last successful batch', async () => {
+      await write('second');
+      const next = replacement();
+      const first = await next.reembed({ limit: 1 });
+      expect(first.nextCursor).toBeTruthy();
+      advance();
+      await next.searchPages(query);
+      expect(await knowledge.searchPages(query)).toHaveLength(2);
+      await next.reembed({ cursor: first.nextCursor });
+      expect(vector.indexes.size).toBe(2);
+      advance();
+      await next.searchPages(query);
+      expect(vector.indexes.size).toBe(1);
+    });
+    it('allows an old writer during the grace period without reversing the switch', async () => {
+      const next = replacement();
+      await next.reembed();
+      await Promise.all([write('late'), next.searchPages(query)]);
+      expect(await knowledge.searchPages(query)).toHaveLength(2);
+      advance();
+      await next.searchPages(query);
+      expect(vector.indexes.size).toBe(1);
+      expect(await next.searchPages(query)).toHaveLength(1);
+    });
+    it('retries a failed delete on the next search without losing results', async () => {
+      const next = replacement();
+      await next.reembed();
+      advance();
+      const remove = vi.spyOn(vector, 'deleteIndex').mockRejectedValueOnce(new Error('offline'));
+      expect(await next.searchPages(query)).toHaveLength(1);
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect(vector.indexes.size).toBe(2);
+      expect(await replacement().searchPages(query)).toHaveLength(1);
+      expect(vector.indexes.size).toBe(1);
+    });
   });
 
   it('keeps a moved page searchable only in its new scope', async () => {
