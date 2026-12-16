@@ -306,7 +306,9 @@ describe('ProviderLogo', () => {
     const icon = document.querySelector<SVGElement>('svg');
     expect(icon?.style.width).toBe('13px');
     expect(icon?.style.height).toBe('13px');
+    expect(icon?.getAttribute('aria-hidden')).toBe('true');
     expect(screen.queryByRole('img')).toBeNull();
+    expect(document.querySelector('[data-slot="provider-monogram"]')).toBeNull();
     expect(document.querySelector('img')).toBeNull();
   });
 });
