@@ -186,6 +186,19 @@ describe('agent schedules', () => {
     await vi.waitFor(() => expect(frame(app)).toContain('Keep an eye on refunds every morning.'));
   });
 
+  it('shows a one-off schedule as running once, with no end of its own', async () => {
+    const app = await openSchedules();
+    await server!.seedAgentSchedule({
+      agentId: 'support',
+      name: 'quarter-close',
+      prompt: 'Close the quarter.',
+      runAt: Date.now() + 86_400_000,
+    });
+    await press(app, '\x12', /quarter-close\s+active\s+once /);
+    expect(frame(app)).toMatch(/Ends\s+—/);
+    expect(frame(app)).not.toMatch(/Ends\s+never/);
+  });
+
   it('deletes after asking; a schedule gone from the server shows the failure in the dialog', async () => {
     const app = await openSchedules();
     const project = server!.platform.getProject(projectId);

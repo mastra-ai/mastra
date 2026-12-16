@@ -771,14 +771,14 @@ export async function startTestPlatform({
       };
     },
     /** A schedule the agent made with its own tool, pinned to one of its threads. */
-    seedAgentSchedule: (input: {
-      agentId: string;
-      name: string;
-      cron: string;
-      prompt: string;
-      threadId: string;
-      resourceId?: string;
-    }) => mastra.schedules.create({ resourceId, ...input }),
+    seedAgentSchedule: (
+      input: { agentId: string; name: string; prompt: string; threadId?: string; resourceId?: string } & (
+        | { cron: string }
+        | { runAt: number }
+      ),
+    ) =>
+      // A pinned schedule runs in someone's thread; core takes a resourceId only with one.
+      mastra.schedules.create(input.threadId ? { resourceId, ...input } : input),
     /** Fails the next read of a created agent, as when the Platform has stored it but can't serve it yet. */
     failNextAgentReadBack: () => {
       agentReadBackFailure = true;

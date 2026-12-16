@@ -259,7 +259,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     expect(line(app, '▸ Support')).toMatch(/idle/);
   });
 
-  it('lets a slow read finish instead of starting it over on every tick, and gives up on one stuck for a minute', async () => {
+  it('lets a slow read finish instead of starting it over on every tick, and gives up on one stuck for about a minute', async () => {
     await seedFleet();
     // Only the interval is faked: the reads themselves are real requests to the stand-in.
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
@@ -278,11 +278,13 @@ describe('fleet overview', { timeout: 30_000 }, () => {
       // A read stuck for a minute is given up: the next tick starts over, and says so.
       vi.advanceTimersByTime(POLL_MS);
       await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 2));
-      await vi.waitFor(() => expect(frame(app)).toContain('The last read took over a minute · Reading again.'));
+      await vi.waitFor(() =>
+        expect(frame(app)).toContain('The last read took about a minute without an answer · Reading again.'),
+      );
 
       // Once a read lands, the stale note goes and the next tick reads again.
       release();
-      await vi.waitFor(() => expect(frame(app)).not.toContain('took over a minute'));
+      await vi.waitFor(() => expect(frame(app)).not.toContain('took about a minute'));
       await vi.waitFor(() => {
         vi.advanceTimersByTime(POLL_MS);
         expect(server!.threadListReads('support')).toBe(before + 3);
@@ -331,12 +333,12 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     await press(app, '\r', '● Ready');
   });
 
-  it('still counts a request when a busy schedule has started newer threads than the window', async () => {
+  it('pages past a busy schedule to the request it hid, and shows a Platform fire as one', async () => {
     server = await startTestPlatform();
     await server.seedThread({
       agentId: 'support',
       threadId: 'support-1',
-      at: minutesAgo(60),
+      at: minutesAgo(200),
       messages: [
         {
           role: 'signal',
@@ -350,19 +352,38 @@ describe('fleet overview', { timeout: 30_000 }, () => {
         },
       ],
     });
-    for (let run = 1; run <= FLEET_THREADS + 2; run++)
+    // More runs than one page of the thread list, all newer than the conversation.
+    const runs = FLEET_THREADS * 4 + 3;
+    for (let run = 1; run <= runs; run++)
       await server.seedThread({
         agentId: 'support',
         threadId: `run-${run}`,
         scheduleId: 'agent_hourly',
-        at: minutesAgo(60 - run * 5),
-        messages: [{ role: 'assistant', text: `Hourly check ${run}: queue is clear.` }],
+        at: minutesAgo(200 - run * 5),
+        messages: [
+          {
+            role: 'signal',
+            text: `Your schedule "hourly" is running (${run}).`,
+            // How the Platform fires a schedule: a notification, not core's `schedule` tag.
+            metadata: {
+              signal: {
+                type: 'notification',
+                tagName: 'notification',
+                attributes: { source: 'Schedule', kind: 'schedule.run', type: 'schedule.run' },
+              },
+            },
+          },
+          { role: 'assistant', text: `Hourly check ${run}: queue is clear.` },
+        ],
       });
     const app = await openFleet();
     await press(app, '', /▸ Support\s+owes 1/);
+    // Two pages: the second holds the conversation, and says it's the last.
+    expect(server.threadListReads('support')).toBe(2);
     // The newest run is read; the older runs aren't, so they can't crowd out the conversation.
-    expect(frame(app)).toContain(`Hourly check ${FLEET_THREADS + 2}: queue is clear.`);
-    expect(frame(app)).not.toContain(`Hourly check ${FLEET_THREADS + 1}:`);
+    expect(frame(app)).toContain(`Hourly check ${runs}: queue is clear.`);
+    expect(frame(app)).toContain(`schedule fired — Your schedule "hourly" is running (${runs}).`);
+    expect(frame(app)).not.toContain(`Hourly check ${runs - 1}:`);
   });
 
   it('shows a delegation notice once, then gives the line back', async () => {

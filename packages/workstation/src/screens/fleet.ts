@@ -25,6 +25,10 @@ export const POLL_MS = 15_000;
 const PATIENT_TICKS = 3;
 /** Scheduled runs each start their own thread; this many of the newest are read beside the conversations. */
 export const FLEET_SCHEDULE_RUNS = 1;
+/** Threads listed per page while looking for an agent's conversations among its scheduled runs. */
+const THREAD_PAGE = FLEET_THREADS * 4;
+/** Pages listed at most per agent, so a schedule's runs can't make one read unbounded. */
+export const FLEET_THREAD_PAGES = 5;
 const FEED_LIMIT = 200;
 /** Activity this recent counts as the agent being active. */
 const ACTIVE_MS = 10 * 60_000;
@@ -118,7 +122,8 @@ function signalMeta(message: Message): SignalMeta {
 
 /**
  * The activity one thread's messages show, each event timed by its message. Messages the person
- * sends are stored as `user` signals; a schedule's fire as a signal tagged `schedule`; signals
+ * sends are stored as `user` signals; a schedule's fire as a `schedule.run` notification (a
+ * `schedule`-tagged signal when core's own worker fires it); signals
  * between agents carry who sent them and the request they open or answer.
  */
 function threadEvents(agent: FleetAgent, threadId: string, messages: readonly Message[]): FleetEvent[] {
@@ -144,7 +149,7 @@ function threadEvents(agent: FleetAgent, threadId: string, messages: readonly Me
         );
       else if (meta.type === 'user' || meta.type === 'user-message') {
         if (text) events.push({ ...base, key: id, kind: 'you', text });
-      } else if (meta.tagName === 'schedule')
+      } else if (meta.tagName === 'schedule' || attributes.kind === 'schedule.run')
         events.push({ ...base, key: id, kind: 'signal', text: `schedule fired${text ? ` — ${text}` : ''}` });
       else events.push({ ...base, key: id, kind: 'signal', text: `got a signal${text ? ` — ${text}` : ''}` });
       return;
@@ -202,16 +207,24 @@ export async function readFleet(project: MastraProject, resourceId: string, sign
     if (signal.aborted) return agent;
     try {
       const platformAgent = await project.getAgent(id);
-      const { threads } = await platformAgent.listThreads({ resourceId, perPage: FLEET_THREADS * 4 });
+      type Thread = Awaited<ReturnType<typeof platformAgent.listThreads>>['threads'][number];
       // The Platform binds each thread to its agent in `metadata.agentId`; others' threads are skipped.
-      const own = threads.filter(thread => {
+      const mine = (thread: Thread) => {
         const owner = (thread.metadata as { agentId?: unknown } | null | undefined)?.agentId;
         return (owner === undefined || owner === id) && !claimed.has(thread.id);
-      });
+      };
       // A schedule's runs each start a thread marked with its `scheduleId`; a busy schedule would
-      // otherwise push the person's own conversations, and the requests in them, out of the window.
-      const run = (thread: (typeof own)[number]) =>
+      // otherwise push the person's own conversations, and the requests in them, out of the window,
+      // so pages are listed until enough conversations turn up, up to FLEET_THREAD_PAGES.
+      const run = (thread: Thread) =>
         Boolean((thread.metadata as { scheduleId?: unknown } | null | undefined)?.scheduleId);
+      const own: Thread[] = [];
+      for (let page = 0; page < FLEET_THREAD_PAGES && !signal.aborted; page++) {
+        const listed = await platformAgent.listThreads({ resourceId, page, perPage: THREAD_PAGE });
+        own.push(...listed.threads.filter(mine));
+        if (own.filter(thread => !run(thread)).length >= FLEET_THREADS) break;
+        if (!(listed.hasMore ?? listed.threads.length === THREAD_PAGE)) break;
+      }
       const reading = [
         ...own.filter(thread => !run(thread)).slice(0, FLEET_THREADS),
         ...own.filter(run).slice(0, FLEET_SCHEDULE_RUNS),
@@ -320,9 +333,10 @@ export class FleetView extends Screen {
     this.effect('poll', [this.#visible], () => {
       if (!this.#visible) return;
       const timer = setInterval(() => {
-        // A slow read is left to finish; one stuck for a minute is given up and started over.
+        // A slow read is left to finish; one stuck for about a minute is given up and started over.
         if (this.#reading && this.#waited++ < PATIENT_TICKS) return;
-        if (this.#reading && this.#fleet) this.#stale = 'The last read took over a minute · Reading again.';
+        if (this.#reading && this.#fleet)
+          this.#stale = 'The last read took about a minute without an answer · Reading again.';
         this.#polls++;
         this.changed();
       }, POLL_MS);

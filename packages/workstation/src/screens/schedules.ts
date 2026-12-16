@@ -95,7 +95,7 @@ export class Schedules extends BrowseScreen {
   protected note(): string {
     return (
       this.#notice ||
-      `Runs start a new conversation for the schedule's maker; repeats end after ${DEFAULT_DAYS} days unless set longer.`
+      `Runs start a conversation for the maker, or go to a pinned thread; repeats end after ${DEFAULT_DAYS} days unless set longer.`
     );
   }
 
@@ -129,7 +129,8 @@ export class Schedules extends BrowseScreen {
         ['ID', clean(schedule.id)],
         ['Status', clean(schedule.status)],
         ['Cadence', `${cadence}${zone}`],
-        ['Ends', schedule.endAt ? `${formatTime(iso(schedule.endAt))} UTC` : 'never'],
+        // A one-off has no end of its own: it runs once and is done.
+        ['Ends', schedule.endAt ? `${formatTime(iso(schedule.endAt))} UTC` : schedule.cron ? 'never' : '—'],
         ['Next fire', schedule.status === 'active' ? `${formatTime(iso(schedule.nextFireAt))} UTC` : '—'],
         ['Last fire', schedule.lastFireAt ? formatAgo(iso(schedule.lastFireAt)) : 'never'],
         ['Thread', orDash(schedule.threadId)],
