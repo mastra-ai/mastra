@@ -39,6 +39,10 @@ describe('AgentController native background delegation', () => {
     };
 
     let addressModelCalls = 0;
+    let releaseInventory!: () => void;
+    const inventoryGate = new Promise<void>(resolve => {
+      releaseInventory = resolve;
+    });
     const address = new Agent({
       id: 'address-check',
       name: 'Address check',
@@ -46,7 +50,7 @@ describe('AgentController native background delegation', () => {
       instructions: 'Ask for a postcode, then validate the address.',
       tools: { ask_user: askUserTool },
       model: new MockLanguageModelV2({
-        doStream: async () => {
+        doStream: async ({ prompt }) => {
           addressModelCalls++;
           if (addressModelCalls === 1) {
             mark('address child requested postcode');
@@ -67,8 +71,10 @@ describe('AgentController native background delegation', () => {
               ]),
             };
           }
+          const visibleContext = JSON.stringify(prompt);
+          expect(visibleContext).toContain('SW1A 1AA');
           mark('address child completed');
-          return { stream: textStream('Address valid for SW1A 1AA.') };
+          return { stream: textStream(`Address valid for ${visibleContext.match(/SW1A 1AA/)![0]}.`) };
         },
       }),
     });
@@ -81,7 +87,7 @@ describe('AgentController native background delegation', () => {
       model: new MockLanguageModelV2({
         doStream: async () => {
           mark('inventory child started');
-          await new Promise(resolve => setTimeout(resolve, 2_000));
+          await inventoryGate;
           mark('inventory child completed');
           return { stream: textStream('Inventory reserved.') };
         },
@@ -158,17 +164,46 @@ describe('AgentController native background delegation', () => {
       const session = await controller.createSession({ id: 'order-session', ownerId: 'customer' });
       await session.thread.create();
 
+      const events: any[] = [];
+      session.subscribe(event => {
+        events.push(structuredClone(event));
+      });
+
       let parentRunResolved = false;
+      let parentRunError: unknown;
       const parentRun = session
         .sendMessage({
           content: 'Process order 123.',
           untilIdle: { maxIdleMs: 20_000 },
         })
-        .then(() => {
-          parentRunResolved = true;
-        });
+        .then(
+          () => {
+            parentRunResolved = true;
+          },
+          error => {
+            parentRunError = error;
+          },
+        );
 
       const manager = controller.getMastra()!.backgroundTaskManager!;
+      await vi.waitFor(
+        async () => {
+          const { tasks } = await manager.listTasks({});
+          expect(tasks).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ toolName: 'agent-address', status: 'suspended' }),
+              expect.objectContaining({ toolName: 'agent-inventory', status: 'running' }),
+            ]),
+          );
+        },
+        { timeout: 10_000 },
+      );
+      expect(timeline.find(entry => entry.event === 'inventory child started')!.atMs).toBeGreaterThanOrEqual(
+        timeline.find(entry => entry.event === 'address child requested postcode')!.atMs,
+      );
+      expect(parentFinalReplies).toBe(0);
+
+      releaseInventory();
       await vi.waitFor(
         async () => {
           const { tasks } = await manager.listTasks({});
@@ -188,10 +223,11 @@ describe('AgentController native background delegation', () => {
       const tasksBeforeResume = (await manager.listTasks({})).tasks;
       const addressTask = tasksBeforeResume.find(task => task.toolName === 'agent-address');
       const inventoryTask = tasksBeforeResume.find(task => task.toolName === 'agent-inventory');
-      expect(addressTask).toMatchObject({ status: 'suspended' });
+      expect(addressTask).toMatchObject({ status: 'suspended', suspendedAt: expect.any(Date) });
       expect(inventoryTask).toMatchObject({ status: 'completed' });
       expect(parentFinalReplies).toBe(0);
       await parentRun;
+      expect(parentRunError).toBeUndefined();
       expect(parentRunResolved).toBe(true);
 
       mark('postcode supplied to the suspended address child');
@@ -209,6 +245,24 @@ describe('AgentController native background delegation', () => {
       expect(parentFinalReplies).toBe(1);
       expect(supervisorPrompts.at(-1)).toContain('Address valid for SW1A 1AA.');
       expect(supervisorPrompts.at(-1)).toContain('Inventory reserved.');
+
+      const persisted = await session.thread.listMessages({ threadId: session.thread.requireId() });
+      const persistedContext = JSON.stringify(persisted);
+      expect(persistedContext).toContain('Address valid for SW1A 1AA.');
+      expect(persistedContext).toContain('Inventory reserved.');
+      const savedReplies = persisted.filter(
+        message =>
+          message.role === 'assistant' &&
+          message.content.parts.some(
+            part => part.type === 'text' && part.text === 'Order confirmed: address valid and inventory reserved.',
+          ),
+      );
+      const deliveredReplies = events
+        .filter(event => event.type === 'message_end')
+        .filter(event => savedReplies.some(message => message.id === event.id));
+      expect(savedReplies).toHaveLength(1);
+      expect(deliveredReplies).toHaveLength(1);
+
       expect(timeline.find(entry => entry.event === 'inventory child completed')!.atMs).toBeLessThan(
         timeline.find(entry => entry.event === 'postcode supplied to the suspended address child')!.atMs,
       );
@@ -226,7 +280,12 @@ describe('AgentController foreground delegation', () => {
   it('keeps a sibling running while one child suspends, then resumes the exact child and joins both results', async () => {
     const storage = new MockStore();
     let addressModelCalls = 0;
+    let inventoryStarted = false;
     let inventoryCompleted = false;
+    let releaseInventory!: () => void;
+    const inventoryGate = new Promise<void>(resolve => {
+      releaseInventory = resolve;
+    });
     let parentFinalReplies = 0;
 
     const address = new Agent({
@@ -238,7 +297,7 @@ describe('AgentController foreground delegation', () => {
       model: new MastraLanguageModelV2Mock({
         provider: 'mock',
         modelId: 'foreground-address',
-        doStream: async () => {
+        doStream: async ({ prompt }) => {
           addressModelCalls++;
           if (addressModelCalls === 1) {
             return {
@@ -259,7 +318,9 @@ describe('AgentController foreground delegation', () => {
               ]),
             };
           }
-          return { stream: textStream('Address valid for SW1A 1AA.') };
+          const visibleContext = JSON.stringify(prompt);
+          expect(visibleContext).toContain('SW1A 1AA');
+          return { stream: textStream(`Address valid for ${visibleContext.match(/SW1A 1AA/)![0]}.`) };
         },
       }),
     });
@@ -273,7 +334,8 @@ describe('AgentController foreground delegation', () => {
         provider: 'mock',
         modelId: 'foreground-inventory',
         doStream: async () => {
-          await new Promise(resolve => setTimeout(resolve, 200));
+          inventoryStarted = true;
+          await inventoryGate;
           inventoryCompleted = true;
           return { stream: textStream('Inventory reserved.') };
         },
@@ -342,18 +404,19 @@ describe('AgentController foreground delegation', () => {
       await session.thread.create();
 
       let suspension: { toolCallId?: string } | undefined;
-      const eventTypes: string[] = [];
+      const events: any[] = [];
       session.subscribe((event: any) => {
-        eventTypes.push(event.type);
+        events.push(structuredClone(event));
         if (event.type === 'tool_suspended') suspension = event;
       });
 
       await session.sendMessage({ content: 'Process order 123.' });
-      await vi.waitFor(() => expect(suspension?.toolCallId, `events: ${eventTypes.join(', ')}`).toBeDefined(), {
-        timeout: 2_000,
-      });
+      await vi.waitFor(() => expect(suspension?.toolCallId).toBeDefined(), { timeout: 2_000 });
+      expect(inventoryStarted).toBe(true);
+      expect(inventoryCompleted).toBe(false);
       expect(parentFinalReplies).toBe(0);
 
+      releaseInventory();
       await vi.waitFor(() => expect(inventoryCompleted).toBe(true), { timeout: 2_000 });
       expect(addressModelCalls).toBe(1);
 
@@ -364,6 +427,22 @@ describe('AgentController foreground delegation', () => {
       expect(addressModelCalls).toBe(2);
       expect(supervisorCalls).toBe(2);
       expect(parentFinalReplies).toBe(1);
+
+      const persisted = await session.thread.listMessages({ threadId: session.thread.requireId() });
+      const savedReplies = persisted.filter(
+        message =>
+          message.role === 'assistant' &&
+          message.content.parts.some(
+            part => part.type === 'text' && part.text === 'Order confirmed: address valid and inventory reserved.',
+          ),
+      );
+      const deliveredReplies = events
+        .filter(event => event.type === 'message_end')
+        .filter(event => savedReplies.some(message => message.id === event.id));
+      expect(savedReplies).toHaveLength(1);
+      expect(deliveredReplies).toHaveLength(1);
+      expect(JSON.stringify(persisted)).toContain('Address valid for SW1A 1AA.');
+      expect(JSON.stringify(persisted)).toContain('Inventory reserved.');
     } finally {
       await controller.getMastra()?.stopWorkers();
     }
