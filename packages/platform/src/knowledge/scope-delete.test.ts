@@ -54,6 +54,7 @@ describe('internal index records through PlatformKnowledge', () => {
       status: 404,
       body: { title: 'Not Found', detail: 'Knowledge operation not found' },
     }));
+    expect(storage.getCapabilities().supportsIndexRecords).toBe(false);
     await expect(storage.readIndexRecords({ namespace: 'krev1', keys: ['hit:ab'] })).rejects.toBeInstanceOf(
       KnowledgeUnsupportedCapabilityError,
     );
