@@ -194,7 +194,12 @@ export class Knowledge extends MastraBase {
       throw new Error('Knowledge semantic search needs both `vector` and `embedder`; pass both or neither.');
     }
     if (config.vector && config.embedder) {
-      this.#semantic = new KnowledgeSemanticIndex(config.vector, config.embedder, config.embedderOptions);
+      this.#semantic = new KnowledgeSemanticIndex(
+        config.vector,
+        config.embedder,
+        () => this.getStorage(),
+        config.embedderOptions,
+      );
     }
     this.#schemas = new KnowledgeSchemaRuntime(
       config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas),
@@ -554,14 +559,39 @@ export class Knowledge extends MastraBase {
    * resume. Failures are listed, not thrown; if the embedder keeps rate limiting, the call stops
    * early with `rateLimited: true` and a cursor that resumes where it stopped, mid-page if need be; wait before resuming. The
    * cursor is not a snapshot: pages added or removed during a run can be missed or handled twice, and
-   * a page read before a concurrent edit can overwrite the vectors that edit wrote, so rerun after
-   * concurrent writes finish. Throws without `vector` and `embedder`.
+   * only a full run without failures activates a replacement index. Throws without `vector` and `embedder`.
    *
    * @experimental
    */
   async reembed(options?: KnowledgeReembedOptions): Promise<KnowledgeReembedResult> {
     if (!this.#semantic) throw new Error('Knowledge has no `vector` and `embedder` to embed into.');
-    return reembedKnowledge(await this.getStorage(), this.#semantic, options);
+    const manifest = await this.#semantic.manifest();
+    let cursor = options?.cursor;
+    const full = options?.scope === undefined;
+    const current = await manifest.state();
+    let failed = false;
+    if (full && cursor) {
+      const [generation, status, position, ...rest] = cursor.split('.');
+      if (
+        !position ||
+        rest.length ||
+        generation !== (current?.state.generation ?? 'empty') ||
+        !['ok', 'failed'].includes(status!)
+      )
+        throw new Error('Invalid Knowledge reembed cursor. Restart knowledge.reembed().');
+      cursor = position;
+      failed = status === 'failed';
+    } else if (full && current && (await manifest.reconcile(current.state.indexName)) >= 1000) {
+      await manifest.open(current.state.dimension, true);
+    }
+    const result = await reembedKnowledge(await this.getStorage(), this.#semantic, { ...options, cursor });
+    if (!full) return result;
+    const state = (await manifest.state())?.state;
+    failed ||= result.failed.length > 0;
+    if (result.nextCursor)
+      result.nextCursor = `${state?.generation ?? 'empty'}.${failed ? 'failed' : 'ok'}.${result.nextCursor}`;
+    else if (state && !failed) await manifest.activate(state.indexName);
+    return result;
   }
 
   /** The usage block that goes with `createTools(options)`. */

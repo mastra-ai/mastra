@@ -27,9 +27,28 @@ class MemoryVector extends MastraVector {
   async query({ indexName, topK = 10 }: QueryVectorParams): Promise<QueryResult[]> {
     return [...(this.indexes.get(indexName)?.rows.keys() ?? [])].slice(0, topK).map(id => ({ id, score: 1 }));
   }
-  async upsert({ indexName, ids, vectors }: UpsertVectorParams): Promise<string[]> {
+  private labels = new Map<string, string>();
+  label(id: string) {
+    return this.labels.get(id) ?? id;
+  }
+  sources() {
+    return this.ids()
+      .map(id => this.label(id))
+      .sort();
+  }
+  async upsert({ indexName, ids, vectors, metadata }: UpsertVectorParams): Promise<string[]> {
     const index = this.indexes.get(indexName)!;
-    ids!.forEach((id, i) => index.rows.set(id, vectors[i]!));
+    ids!.forEach((id, i) => {
+      const source = metadata?.[i];
+      if (source)
+        this.labels.set(
+          id,
+          source.kind === 'item'
+            ? `item:${source.sequenceId}/${source.id}`
+            : `${source.kind}:${source.id}${source.chunk ? '#' + source.chunk : ''}`,
+        );
+      index.rows.set(id, vectors[i]!);
+    });
     return ids!;
   }
   async createIndex({ indexName, dimension }: CreateIndexParams): Promise<void> {
@@ -156,14 +175,14 @@ describe('Knowledge reembed()', () => {
 
   it('embeds pages and notes written before an embedder was configured, without changing them', async () => {
     const before = await pageIds('org:acme');
-    expect(vector.ids()).toEqual([]);
+    expect(vector.sources()).toEqual([]);
 
     const result = await knowledge.reembed();
 
     expect(result.embedded).toEqual({ pages: 6, notes: 1, items: 0 });
     expect(result.failed).toEqual([]);
     expect(result.nextCursor).toBeUndefined();
-    expect(vector.ids()).toHaveLength(7);
+    expect(vector.sources()).toHaveLength(7);
     const after = await pageIds('org:acme');
     expect(after.map(p => [p.id, p.version, p.body, p.updatedAt])).toEqual(
       before.map(p => [p.id, p.version, p.body, p.updatedAt]),
@@ -182,7 +201,7 @@ describe('Knowledge reembed()', () => {
     // Six pages in batches of two; the calls after them walk the scope tree for notes on scope pages.
     expect(seen.slice(0, 3)).toEqual([2, 2, 2]);
     expect(seen.slice(3).every(n => n === 0)).toBe(true);
-    expect(vector.ids().filter(id => id.startsWith('page:'))).toHaveLength(6);
+    expect(vector.sources().filter(id => id.startsWith('page:'))).toHaveLength(6);
     expect(state.calls).toBe(7);
   });
 
@@ -198,7 +217,7 @@ describe('Knowledge reembed()', () => {
     const [globex] = await pageIds('org:globex');
 
     expect(result.embedded).toEqual({ pages: 1, notes: 0, items: 0 });
-    expect(vector.ids()).toEqual([`page:${globex!.id}`]);
+    expect(vector.sources()).toEqual([`page:${globex!.id}`]);
   });
 
   it('throws for a scope that does not exist', async () => {
@@ -249,7 +268,7 @@ describe('Knowledge reembed()', () => {
       cursor = result.nextCursor;
     }
     expect(pages).toBe(3);
-    expect(vector.ids().filter(id => id.startsWith('page:'))).toHaveLength(5);
+    expect(vector.sources().filter(id => id.startsWith('page:'))).toHaveLength(5);
   });
 
   it('resumes inside a window after a 429: the pages left are embedded once each, none is dropped or redone', async () => {
@@ -279,7 +298,7 @@ describe('Knowledge reembed()', () => {
     // One window of five: the 429 hit the second page, so the cursor sits one page in.
     expect(resumed.embedded.pages).toBe(4);
     expect(state.calls).toBe(4);
-    expect(vector.ids()).toEqual(wide.map(p => `page:${p.id}`).sort());
+    expect(vector.sources()).toEqual(wide.map(p => `page:${p.id}`).sort());
     expect(resumed.nextCursor).toBeUndefined();
   });
 
@@ -315,7 +334,7 @@ describe('Knowledge reembed()', () => {
     const result = await knowledge.reembed();
 
     expect(result.embedded).toEqual({ pages: 6, notes: 3, items: 0 });
-    expect(vector.ids()).toEqual(expect.arrayContaining(noteIds.map(id => `note:${id}`)));
+    expect(vector.sources()).toEqual(expect.arrayContaining(noteIds.map(id => `note:${id}`)));
   });
 
   it('bounds the scope walk per call: listings stay within the limit and the cursor does not grow with the number of scopes', async () => {
@@ -375,7 +394,7 @@ describe('Knowledge reembed()', () => {
     expect(results[0]).toMatchObject({ rateLimited: true, embedded: { pages: 1, notes: 2 } });
     expect(results.reduce((sum, r) => sum + r.embedded.notes, 0)).toBe(7);
     expect(results.reduce((sum, r) => sum + r.embedded.pages, 0)).toBe(1);
-    expect(vector.ids()).toEqual([`page:${busy!.id}`, ...notes.map(n => `note:${n.id}`)].sort());
+    expect(vector.sources()).toEqual([`page:${busy!.id}`, ...notes.map(n => `note:${n.id}`)].sort());
   });
 
   it('a page with more body chunks than one rate-limit window still finishes, and no chunk is embedded twice', async () => {
@@ -396,7 +415,7 @@ describe('Knowledge reembed()', () => {
     } while (cursor && ++calls < 10);
 
     expect(cursor).toBeUndefined();
-    const chunks = vector.ids().filter(id => id.startsWith(`page:${long!.id}`));
+    const chunks = vector.sources().filter(id => id.startsWith(`page:${long!.id}`));
     expect(chunks.length).toBeGreaterThan(3);
     expect(results.reduce((sum, r) => sum + r.embedded.pages, 0)).toBe(1);
     expect(results[0]).toMatchObject({ rateLimited: true, embedded: { pages: 0 } });
@@ -467,7 +486,7 @@ describe('Knowledge reembed()', () => {
 
     expect(result.overChunkCap).toEqual([{ pageId: page.id, chunks: expect.any(Number) }]);
     expect(result.overChunkCap[0]!.chunks).toBeGreaterThan(KNOWLEDGE_MAX_PAGE_CHUNKS);
-    expect(vector.ids().filter(id => id.startsWith(`page:${page.id}`))).toHaveLength(KNOWLEDGE_MAX_PAGE_CHUNKS);
+    expect(vector.sources().filter(id => id.startsWith(`page:${page.id}`))).toHaveLength(KNOWLEDGE_MAX_PAGE_CHUNKS);
   });
 
   it('moves vectors to the new dimension after switching embedders', async () => {
@@ -505,7 +524,7 @@ describe('Knowledge reembed()', () => {
       } while (cursor);
       return { page, ids: ids.sort() };
     };
-    const itemVectors = () => vector.ids().filter(id => id.startsWith('item:'));
+    const itemVectors = () => vector.sources().filter(id => id.startsWith('item:'));
 
     it("embeds a sequence page's items written before an embedder was configured", async () => {
       const { ids } = await seedSequence(3);
@@ -587,13 +606,20 @@ describe('Knowledge reembed()', () => {
       const listing = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 100 });
       const child = listing.items.find(entry => entry.externalId.startsWith('page:'))!;
       // Like Astra: a store that can't delete by id.
+      // Only tracked IDs need cleanup. Seed a previous publication for the now-excluded child.
+      const manifest = await new KnowledgeSemanticIndex(vector, embedder(state), async () => store).manifest();
+      await manifest.publish(
+        { source: { kind: 'item', sequenceId: page.id, id: child.id }, digest: 'previous' },
+        [[1, 0, 0, 0]],
+        async () => true,
+      );
       vector.deleteVectors = async () => {
         throw new Error('delete by id unsupported');
       };
 
       const result = await knowledge.reembed({ scope: 'org:acme' });
 
-      expect(itemVectors()).toEqual(ids);
+      expect(itemVectors()).toEqual([...ids, `item:${page.id}/${child.id}`].sort());
       expect(result.embedded.items).toBe(2);
       expect(result.failed).toEqual([expect.objectContaining({ kind: 'item', id: child.id })]);
     });
@@ -627,6 +653,13 @@ describe('Knowledge reembed()', () => {
       const listing = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 100 });
       const child = listing.items.find(entry => entry.externalId.startsWith('page:'))!;
       const refused = listing.items.find(entry => entry.externalId === 'm0')!;
+      // Only tracked IDs need cleanup. Seed a previous publication for the now-excluded child.
+      const manifest = await new KnowledgeSemanticIndex(vector, embedder(state), async () => store).manifest();
+      await manifest.publish(
+        { source: { kind: 'item', sequenceId: page.id, id: child.id }, digest: 'previous' },
+        [[1, 0, 0, 0]],
+        async () => true,
+      );
       vector.deleteVectors = async () => {
         throw new Error('delete by id unsupported');
       };
@@ -649,6 +682,13 @@ describe('Knowledge reembed()', () => {
       const store = (await storage.getStore('knowledge'))!;
       const listing = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 100 });
       const child = listing.items.find(entry => entry.externalId.startsWith('page:'))!;
+      // Only tracked IDs need cleanup. Seed a previous publication for the now-excluded child.
+      const manifest = await new KnowledgeSemanticIndex(vector, embedder(state), async () => store).manifest();
+      await manifest.publish(
+        { source: { kind: 'item', sequenceId: page.id, id: child.id }, digest: 'previous' },
+        [[1, 0, 0, 0]],
+        async () => true,
+      );
       vector.deleteVectors = async () => {
         throw new Error('delete by id unsupported');
       };

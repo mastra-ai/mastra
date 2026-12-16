@@ -85,7 +85,7 @@ import type { KnowledgeScopeRuntime } from './scope-runtime';
 import { fuse, readSemanticPageHit } from './search';
 import type { SearchHit } from './search';
 import { knowledgeBodyHit, knowledgeSearchQuery } from './search-snippet';
-import { knowledgeEmbedFailedWarning } from './semantic';
+import { knowledgeEmbedFailedWarning, itemDigest } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
 
 /** What the page tools need from their Knowledge. @internal */
@@ -912,6 +912,8 @@ function searchTool(host: KnowledgePageToolHost) {
         words && !itemsOnly && !none
           ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max })
           : [];
+      let semanticTruncated = false;
+      let semanticWarning: string | undefined;
       let hits = lexical;
       let itemList = itemHits;
       if (host.semantic && !none) {
@@ -927,23 +929,32 @@ function searchTool(host: KnowledgePageToolHost) {
           knowledgeSequenceTypeMatches(typeFilter, item.type);
         // Every vector hit is re-read under the run's read scope before it can take a slot.
         const semantic = await host.semantic
-          .search<SearchHit>(query, max, async candidate => {
-            if (candidate.kind === 'item') {
-              if (!sequences) return null;
-              const item = await sequences.getItem({
-                sequenceId: candidate.sequenceId,
-                id: candidate.id,
-                read: run.read,
-              });
-              if (!item || !itemPasses(item)) return null;
-              const page = await run.storage.getPage({ id: item.sequenceId, read: run.read });
-              return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
-            }
-            if (itemsOnly) return null;
-            return readSemanticPageHit(run.storage, candidate, run.read, scopeIds);
-          })
+          .search<SearchHit>(
+            query,
+            max,
+            async candidate => {
+              if (candidate.kind === 'item') {
+                if (!sequences) return null;
+                const item = await sequences.getItem({
+                  sequenceId: candidate.sequenceId,
+                  id: candidate.id,
+                  read: run.read,
+                });
+                if (!item || !itemPasses(item) || itemDigest(item) !== candidate.digest) return null;
+                const page = await run.storage.getPage({ id: item.sequenceId, read: run.read });
+                return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
+              }
+              if (itemsOnly) return null;
+              return readSemanticPageHit(run.storage, candidate, run.read, scopeIds);
+            },
+            () => {
+              semanticTruncated = true;
+            },
+          )
           // Keyword results still answer when the embedder or vector store is down.
           .catch(error => {
+            if (error instanceof Error && error.message.includes('knowledge.reembed()'))
+              semanticWarning = error.message;
             host.warn?.(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
             return [] as SearchHit[];
           });
@@ -1004,7 +1015,12 @@ function searchTool(host: KnowledgePageToolHost) {
             : []),
         ...readOn,
       ];
-      return { results, ...(more.length ? { more } : {}) };
+      return {
+        results,
+        ...(semanticTruncated ? { semanticTruncated } : {}),
+        ...(semanticWarning ? { semanticWarning } : {}),
+        ...(more.length ? { more } : {}),
+      };
     },
   });
 }
