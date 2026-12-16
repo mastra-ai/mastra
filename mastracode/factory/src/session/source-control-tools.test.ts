@@ -1369,6 +1369,13 @@ describe('createSourceControlTools', () => {
       await expect(run).resolves.toMatchObject({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ commitId: head }));
     });
+
+    it('pins a verdict that names no head to the head it read, and reports that head', async () => {
+      const { setup, run } = await submit({ event: 'request-changes', body: 'Verdict: request changes\nFix it.\n' });
+      await expect(run).resolves.toMatchObject({ headSha: head });
+      expect(setup.getPullRequest).toHaveBeenCalledOnce();
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ commitId: head }));
+    });
   });
 
   describe('the review connection a brokered verdict is posted with', () => {

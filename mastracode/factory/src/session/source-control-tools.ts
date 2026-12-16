@@ -985,9 +985,10 @@ export async function createSourceControlTools({
         const reviewedHead = reviewedHeadFromBody(input.body);
         const verdict = reviewVerdict(input.event, input.body);
         // Read before posting: the head a verdict names, and who opened the change request, decide
-        // whether anything is posted and which outcome it reports.
+        // whether anything is posted and which outcome it reports. A verdict is pinned to the head
+        // read here, so a push before it posts can't attach it to a commit the outcome doesn't name.
         let pullRequest: PullRequest | null | undefined;
-        if (reviewedHead || verdict === 'request-changes') {
+        if (reviewedHead || verdict) {
           pullRequest = await target.provider.versionControl.getPullRequest({
             ...(await reference(target)),
             pullRequestId: changeRequestId(input.changeRequestId),
@@ -1019,7 +1020,9 @@ export async function createSourceControlTools({
             ? { commitId: input.commitId }
             : reviewedHead
               ? { commitId: reviewedHead }
-              : {}),
+              : pullRequest?.headSha
+                ? { commitId: pullRequest.headSha }
+                : {}),
         };
         // Changes go back to Factory's builder only on a change request Factory opened; anyone
         // else's waits for its author.
