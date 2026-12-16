@@ -92,7 +92,6 @@ vi.mock('dd-trace', () => {
         submitEvaluation: mockSubmitEvaluation,
         exportSpan: (span: any) => ({ traceId: 'dd-trace-id', spanId: span?.id || 'dd-span-id' }),
       },
-      _tracer: { started: false },
       extract: (_format: string, carrier: { traceparent: string }) => ({ fromTraceparent: carrier.traceparent }),
       scope: () => ({
         activate: mockScopeActivate,

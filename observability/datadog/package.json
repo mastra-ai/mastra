@@ -33,7 +33,7 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@mastra/observability": "workspace:*",
-    "dd-trace": "^5.132.0"
+    "dd-trace": "^5.132.0 || ^6.21.0"
   },
   "devDependencies": {
     "@internal/lint": "workspace:*",
