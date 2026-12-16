@@ -353,7 +353,7 @@ export class Assistant extends Screen {
             this.#push({
               id: `note:${++this.#ids}`,
               role: 'note',
-              text: `${delegated.agentName} has the task in thread ${safeText(delegated.threadId)}. Ctrl+O opens it.`,
+              text: `${delegated.agentName} has the task · Ctrl+O opens thread ${safeText(delegated.threadId)}`,
             });
           }
         } else if (chunk.type === 'error') {

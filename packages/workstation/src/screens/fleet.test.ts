@@ -187,6 +187,24 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     expect(frame(app)).not.toContain('Which refunds are stuck?');
   });
 
+  it('still counts a request after a few newer threads with the agent', async () => {
+    const platform = await seedFleet();
+    for (const [n, minutes] of [
+      [1, 20],
+      [2, 10],
+      [3, 5],
+    ] as const)
+      await platform.seedThread({
+        agentId: 'support',
+        threadId: `support-later-${n}`,
+        at: minutesAgo(minutes),
+        messages: [{ role: 'signal', text: `Follow-up ${n}`, metadata: { signal: { type: 'user' } } }],
+      });
+    const app = await openFleet();
+    await press(app, '', /▸ Support\s+owes 1/);
+    expect(frame(app)).toContain('you → Follow-up 3');
+  });
+
   it(`reads at most ${FLEET_AGENTS} agents and says so`, async () => {
     server = await startTestPlatform();
     const project = server.platform.getProject(projectId);

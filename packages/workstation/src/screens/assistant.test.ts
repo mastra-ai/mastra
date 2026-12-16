@@ -189,7 +189,7 @@ describe('Assistant', () => {
       expect(frame(app)).toContain('Send agent "Support" (support) this task in a new thread');
 
       await press(app, 'y', 'Delegated; the agent is working on it.');
-      const threadId = /Support has the task in thread (delegation-[\w-]+)\./.exec(frame(app))?.[1];
+      const threadId = /Support has the task · Ctrl\+O opens thread (delegation-[\w-]+)/.exec(frame(app))?.[1];
       expect(threadId).toBeDefined();
       // The agent got the task, under the signed-in person's resource, and answered it.
       await see(app, async () => {
@@ -234,7 +234,7 @@ describe('Assistant', () => {
       const { app, server } = await openAssistant();
       await ask(app, 'delegate to support: Watch the refund queue.', 'Allow?');
       await press(app, 'y', 'Delegated; the agent is working on it.');
-      const threadId = /Support has the task in thread (delegation-[\w-]+)\./.exec(frame(app))![1]!;
+      const threadId = /Support has the task · Ctrl\+O opens thread (delegation-[\w-]+)/.exec(frame(app))![1]!;
       await see(app, async () => expect(await messagesIn(server, threadId)).toContain(reply));
 
       await ask(app, `signal support in ${threadId}: The customer paid.`, 'Allow?');

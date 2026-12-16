@@ -15,7 +15,7 @@ import { fit, formatAgo } from '../format.js';
 /** Agents read per load; a larger fleet is named in the title, not read. */
 export const FLEET_AGENTS = 30;
 /** Each agent's most recent threads with the person that are read. */
-export const FLEET_THREADS = 2;
+export const FLEET_THREADS = 5;
 /** The newest messages of each of those threads that are read. */
 export const FLEET_MESSAGES = 30;
 /** Reads in flight at once, across the fleet. */
@@ -559,7 +559,7 @@ export class FleetView extends Screen {
       const speaker = event.kind === 'you' ? 'you →' : event.kind === 'agent' ? 'replied' : '';
       const line =
         paint(selected ? '▸ ' : '  ', { color: theme.accent }) +
-        paint(fit(formatAgo(new Date(event.at).toISOString(), now), 10), { color: theme.muted }) +
+        paint(fit(formatAgo(new Date(event.at).toISOString(), now), 12), { color: theme.muted }) +
         ' ' +
         paint(fit(event.agentName, who), { color: theme.text, bold: selected && focused }) +
         ' ' +
