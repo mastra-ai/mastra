@@ -1219,8 +1219,11 @@ export class CoreToolBuilder extends MastraBase {
       // OpenAI only needs every field listed as required (nullable) in strict mode. Without strict, that rewrite
       // makes the model invent values for fields it should leave out, so a tool that doesn't ask for strict keeps
       // its optional fields and is sent with `strict: false`. Groq validates tool calls strictly, so it keeps the rewrite.
+      // AI SDK v4 (spec v1) OpenAI models with structured outputs send every tool strict and ignore the tool's own flag.
+      const v1SendsEveryToolStrict = model.specificationVersion === 'v1' && supportsStructuredOutputs;
       sendsNonStrictToOpenAI =
         toolStrict !== true &&
+        !v1SendsEveryToolStrict &&
         !model.provider.includes('groq') &&
         (new OpenAISchemaCompatLayer(modelInfo).shouldApply() ||
           new OpenAIReasoningSchemaCompatLayer(modelInfo).shouldApply());

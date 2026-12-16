@@ -328,8 +328,10 @@ const modelsToTestV1 = [
   openrouter('anthropic/claude-haiku-4.5'),
   openrouter('openai/gpt-4o-mini'),
   openrouter('openai/gpt-4.1-mini'),
-  openai('o3-mini'),
-  openai('o4-mini'),
+  // OpenAI retired o3-mini and o4-mini from the API; use current models
+  openai('gpt-5.4-mini'),
+  // gpt-6-luna rejects function tools on Chat Completions while reasoning is on
+  openai('gpt-5.4-nano'),
   openrouter('google/gemini-2.5-pro'),
   openrouter('google/gemini-2.5-flash'),
   // gemini-2.0-flash-lite-001 was delisted from OpenRouter; use the current lite tier
@@ -340,9 +342,9 @@ const modelsToTestV2 = [
   openrouter_v5('anthropic/claude-haiku-4.5'),
   openrouter_v5('openai/gpt-4o-mini'),
   openrouter_v5('openai/gpt-4.1-mini'),
-  // openai/o3-mini was delisted from OpenRouter; o3-mini is still covered through openai_v5 below
-  openai_v5('o3-mini'),
-  openai_v5('o4-mini'),
+  // OpenRouter and the OpenAI API no longer serve o3-mini or o4-mini; use current models
+  openai_v5('gpt-5.4-mini'),
+  openai_v5('gpt-6-luna'),
   openrouter_v5('google/gemini-2.5-pro'),
   openrouter_v5('google/gemini-2.5-flash'),
   openrouter_v5('google/gemini-3.1-flash-lite'),

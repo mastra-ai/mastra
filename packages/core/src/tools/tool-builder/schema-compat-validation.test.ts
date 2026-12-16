@@ -774,6 +774,17 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
       expect(strict).toBeUndefined();
     });
 
+    it('promotes optional properties to required on AI SDK v4 OpenAI models that send every tool strict', () => {
+      const { required, strict } = buildFor(undefined, {
+        ...openaiModelConfig,
+        modelId: 'gpt-5.4-mini',
+        specificationVersion: 'v1',
+        supportsStructuredOutputs: true,
+      });
+      expect(required).toEqual(expect.arrayContaining(['name', 'city']));
+      expect(strict).toBeUndefined();
+    });
+
     it('keeps optional properties optional when the tool sets strict: false', () => {
       expect(buildFor(false)).toEqual({ required: [], strict: false });
     });
