@@ -33,21 +33,25 @@ Each importer reads through a [Connect](/docs/mastra-platform/connect) connectio
 
 Add an importer in the project's Knowledge area. Choose the source and account to read from, choose a schedule, and run the first import.
 
-Pages show up after the first run finishes. An importer you add in Studio writes under a page named after its source in your organization's scope, for example `org:<orgId>#notion`. To send an importer's pages to another scope, such as a team or customer scope, set it up with the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp).
+Pages show up after the first run finishes. An importer you add in Studio writes under a page named after its source in your organization's scope, for example `org:<orgId>#notion`. Organization members can read those pages in Studio. An agent can read them only when its run holds `org:<orgId>`, and a coding agent connected through MCP only when its agent scope is granted access. To send an importer's pages to another scope, such as a team or customer scope, set it up with the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp).
 
 PostHog also needs the IDs of the projects to import. Find each one in the project's PostHog URL, after `/project/`.
+
+Google Drive can import Docs, Sheets, Slides, PDFs, text files, and Office documents, limited by the importer's `fileTypes` setting. If a file can't be read, the importer may create a metadata-only page that records why it was skipped.
+
+Before a run starts, the platform checks that the importer's Connect connection is usable and still linked to the project. A connection that needs reconnecting or was unlinked fails the run without importing.
 
 ## Schedule runs
 
 An importer can run manually, hourly, daily, weekly, or on a custom cron schedule. Schedules use UTC, and an importer can run at most every 5 minutes. On the Free plan, an importer can run at most hourly. See [plan limits](/docs/mastra-platform/knowledge/overview#plan-limits).
 
-Pausing stops scheduled runs. Manual runs still work while an importer is paused.
+Pausing refuses both scheduled and manual runs until you resume the importer. An active run can finish. Resuming doesn't replay runs skipped while paused.
 
 ## Watch and stop runs
 
-An importer's run history lists each run with the pages it created, updated, and removed. Each run has a log.
+An importer's run history lists each run with the pages it created, updated, and removed. Each run has a log. Long histories can be read in pages, and an importer's page list shows the pages currently mapped to it.
 
-Start a run manually or stop a run in progress. Stopping a run also pauses the importer's schedule.
+Start a run manually or stop a run in progress. By default, stopping a run also pauses the importer's schedule. The setup MCP can stop a run without changing the schedule.
 
 ## Change or remove an importer
 

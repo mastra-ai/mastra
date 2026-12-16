@@ -88,7 +88,7 @@ The agent reads a setup playbook from the MCP, then works through it with you:
 
 The agent writes what you decided and why to the reserved `knowledge:setup` scope, so a later setup session picks up where this one ended.
 
-Every applied config is a new version, recorded with who applied it. Only organization admins can change scopes and access rules. Members can add and change importers and curators.
+Every applied config is a new version, recorded with who applied it. Only organization admins can change scopes and access rules, delete scopes, grant agents access, or manage Knowledge MCP tokens. Only an admin signed in as a person can create or revoke Knowledge MCP app tokens. Members can add and change importers and curators, write pages, notes, and pins, and pause or stop runs. Viewers can only read.
 
 ## Keep customers separate
 
@@ -101,13 +101,17 @@ Use a separate agent and a separate curator for each customer. [Keep scopes apar
 The setup MCP isn't only for setup. Ask the agent to:
 
 - Explain who can read or write a scope, and why.
-- Search, read, create, update, and move pages, and read recent activity.
-- Add importers that write to a team or customer scope, run them, change their schedules, and check their status.
-- Add curators, run them with a one-off note to try out their instructions, read their runs, and revert a run.
+- Read the configuration history and see who changed each applied version.
+- Manage agent connections: register agent IDs, grant an agent access to concrete scopes, and create or revoke app tokens for one agent scope.
+- Search, read, create, update, move, merge, and delete pages, delete scopes, add and remove notes and pins, and read recent activity.
+- Add importers that write to a team or customer scope, change their schedules, run, pause, or resume them, stop a run, check their status, and read their run history and changes.
+- Add curators and change their settings, run them with a one-off note to try out their instructions, read their runs and changes, revert a run, and clear an idle curator's memory.
+
+Clearing a curator's memory can't be undone. It doesn't delete pages, import progress, or run history.
 
 To change where an importer writes, the agent removes it and adds a new one. The new importer imports everything again, the old pages remain in place, and removing the importer deletes its run history. See [Change or remove an importer](/docs/mastra-platform/knowledge/importers#change-or-remove-an-importer).
 
-What it can change follows your organization role. A viewer's agent can only read.
+What it can change follows your organization role. A viewer's agent can only read, and admin-only actions still need an organization admin.
 
 ## Related
 

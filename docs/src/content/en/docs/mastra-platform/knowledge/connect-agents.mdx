@@ -77,12 +77,18 @@ Pinned context needs [Memory](/docs/memory/overview) on the agent. [Pinned conte
 
 ## Connect coding agents through MCP
 
-Coding agents like Claude Code, Codex, or Cursor can read and write Knowledge through MCP, acting as one of the instance's `agent:` scopes, for example `agent:claude-code`. They get the same Knowledge tools as a Mastra agent, with the access that scope declares.
+Coding agents like Claude Code, Codex, or Cursor can read and write Knowledge through the instance's agent Knowledge MCP, acting as one of its `agent:` scopes, for example `agent:claude-code`. This MCP is separate from the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp) and offers no setup, account, importer, or config tools. It provides the same Knowledge tools as a Mastra agent, with the access that the agent scope declares.
 
-1. Ask the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp) to declare an `agent:` scope for the coding agent and grant it access to the scopes it should read or write.
-1. In the project's Knowledge area, open the coding-agent connection flow for your client, choose the agent scope, and copy the generated connection command.
+Declaring an `agent:` scope grants nothing by itself. The agent needs access rules for each concrete scope it should read or write.
 
-The scope is part of the server URL, so to act as another scope, add the server again with that scope. Each connection signs in with your Mastra account in the browser, and what the agent can write also follows your organization role.
+1. Ask the [setup MCP](/docs/mastra-platform/knowledge/setup-mcp) to declare an `agent:` scope for the coding agent and grant it access to the scopes it should read or write. Only an organization admin can change these grants.
+1. In the project's Knowledge area, open the coding-agent connection flow for your client, choose the agent scope, and generate the connection settings.
+
+With browser sign-in, the scope is part of the connection URL, so to act as another scope, add the server again with that scope. A connection can also use a Knowledge MCP app token (`mkt_…`) for one agent scope on one instance. App tokens don't use browser sign-in and can't be used for another instance or agent scope. Access comes from the agent scope's current grants, not from the token, so changing the grants affects every token for that agent.
+
+The token secret is shown once. Only an organization admin signed in as a person can create or revoke these tokens. Generated client settings refer to an environment variable for the token instead of embedding the secret; Codex setup can save it to a restricted token file.
+
+The agent Knowledge MCP accepts browser sign-in or an app token. It doesn't accept session cookies, organization API keys, or project tokens. Organization members and admins can read and write as the agent scope's grants allow; viewers can only read.
 
 ## Environment variables
 

@@ -273,6 +273,8 @@ The address `project:p1` has no `$orgId`, so the `org:$orgId` rule binds it from
 
 Runs that only read create and place nothing. Until a writing run places `project:p1`, the `org:$orgId` rule gives nothing on it. A run that holds several `org:` scopes logs a warning and leaves the placement unchanged. A run that holds a different `org:` scope from the stored placement also logs a warning, and the placement stays.
 
+Host writes place scopes too. `upsertPage()`, `movePage()` and note stamps place a new scope whose address binds every param of its `belongsTo` pattern, such as `docs:acme` under `org:$orgId`, under that parent, and create the parent scope if it doesn't exist yet. A `none` rule naming that parent doesn't refuse the host's write. `project:p1` can't bind `$orgId`. A host write leaves it unplaced until a writing run places it.
+
 ## Child scopes and keyed pages
 
 `children` declares scopes created with each scope of the type, at `<address>/<name>`. `pages` declares template pages, keyed pages every scope of the type has. A template can list its own `pages` to nest them:
