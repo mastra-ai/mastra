@@ -100,6 +100,8 @@ export interface KnowledgePageToolHost {
   maxTokens?: number;
   /** Host-supplied principals that replace the call's run scopes (see `createTools({ principals })`). */
   principals?: readonly string[];
+  /** List readable scopes instead of only held scopes at the root of knowledge_list. Does not change access. */
+  listReadableScopes?: boolean;
   /** Author recorded on writes; overrides the run's agent id. */
   author?: string;
   /** Refuse edits, moves, merges and deletes without `expectedVersion` (see `createTools({ requireExpectedVersion })`). */
@@ -185,6 +187,43 @@ async function start(host: KnowledgePageToolHost, context: unknown, write = fals
 /** Full refs and scope addresses for pages a response shows. */
 function pageRefs(run: KnowledgeRun, pages: KnowledgePage[]): Promise<KnowledgePageRefs> {
   return knowledgePageRefs(run.storage, run.read, pages);
+}
+
+/** Exact grants can be empty. Pattern grants need a filtered scan, including scopes under unreadable parents. */
+async function readableRoots(run: KnowledgeRun, limit: number, cursor?: string) {
+  const exact = new Set([...run.principals, ...run.read.addresses]);
+  const roots: HeldScope[] = [];
+  if (!cursor?.startsWith('r')) {
+    const offset = Number(cursor?.slice(1)) || 0;
+    const visible = (await describeScopes(run, [...exact])).filter(scope => scope.role);
+    roots.push(...visible.slice(offset, offset + limit));
+    if (offset + limit < visible.length) return { roots, nextCursor: `s${offset + limit}` };
+  }
+  if (!run.read.prefixes.length && !run.read.children.length) return { roots };
+  let after = cursor?.startsWith('r') ? cursor.slice(1) || undefined : undefined;
+  do {
+    const batch = await run.storage.listChildScopes({
+      parentId: null,
+      allParents: true,
+      read: run.read,
+      cursor: after,
+      limit: Math.max(1, limit - roots.length),
+    });
+    for (const page of batch.pages) {
+      if (!page.address || exact.has(page.address) || !knowledgeScopeReadable(page, run.read)) continue;
+      const role = await run.roleOn(page);
+      if (!role) continue;
+      if (roots.length === limit) return { roots, nextCursor: `r${after ?? ''}` };
+      roots.push({
+        page,
+        address: page.address,
+        role,
+        can: knowledgeRoleAtLeast(role, 'contributor') ? 'write' : 'read',
+      });
+    }
+    after = batch.nextCursor;
+  } while (after);
+  return { roots };
 }
 
 /** A page as tools show it; `ref` is the full ref `knowledge_read` takes (scope address, `<scope>#<key>/<key>…`, or id). */
@@ -495,9 +534,13 @@ type HeldScope = { address: string; page?: KnowledgePage; role: KnowledgeRole | 
  * has nowhere to write. A stored scope it can't read keeps only its address.
  */
 export async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
-  const stored = await run.storage.getScopesByAddress(run.principals);
+  return describeScopes(run, run.principals);
+}
+
+async function describeScopes(run: KnowledgeRun, addresses: readonly string[]): Promise<HeldScope[]> {
+  const stored = await run.storage.getScopesByAddress([...addresses]);
   return Promise.all(
-    run.principals.map(async address => {
+    addresses.map(async address => {
       const found = stored.find(scope => scope.address === address);
       const page = found && knowledgeScopeReadable(found, run.read) ? found : undefined;
       const role = found
@@ -1671,7 +1714,15 @@ export async function listKnowledgeTree(
     limit,
     cursor,
     descriptions,
-  }: { origin?: KnowledgePage; depth: number; limit: number; cursor?: string; descriptions?: boolean },
+    listReadableScopes,
+  }: {
+    listReadableScopes?: boolean;
+    origin?: KnowledgePage;
+    depth: number;
+    limit: number;
+    cursor?: string;
+    descriptions?: boolean;
+  },
 ): Promise<KnowledgeTreeListing> {
   /**
    * Readable scopes directly under a scope page, up to `max`. The store leaves out unreadable
@@ -1712,15 +1763,24 @@ export async function listKnowledgeTree(
 
   // Cursors are ours: `s<n>` continues the scopes at this level from the n-th, `p<store cursor>`
   // continues the child pages (`p` alone starts them).
-  if (cursor && !/^[sp]/.test(cursor)) throw new Error('knowledge_list: that cursor did not come from knowledge_list.');
-  const scopeOffset = cursor?.startsWith('s') ? Number(cursor.slice(1)) || 0 : 0;
+  if (cursor && !/^[sp]/.test(cursor) && !(listReadableScopes && !origin && cursor.startsWith('r')))
+    throw new Error('knowledge_list: that cursor did not come from knowledge_list.');
+  let scopeOffset = cursor?.startsWith('s') ? Number(cursor.slice(1)) || 0 : 0;
   const pageCursor = cursor?.startsWith('p') ? cursor.slice(1) || undefined : undefined;
   let originRef: string | undefined;
-  // Without `from`: every scope the run holds, those without a readable page yet included.
+  let nextCursor: string | undefined;
   let scopes: Array<{ page?: KnowledgePage; held?: HeldScope }> = [];
   if (!origin) {
     if (cursor?.startsWith('p')) throw new Error('knowledge_list: a page cursor needs the `from` it came from.');
-    scopes = (await heldScopes(run)).map(held => ({ ...(held.page ? { page: held.page } : {}), held }));
+    const readable = listReadableScopes ? await readableRoots(run, limit, cursor) : undefined;
+    if (readable) {
+      scopeOffset = 0;
+      nextCursor = readable.nextCursor;
+    }
+    scopes = (readable?.roots ?? (await heldScopes(run))).map(held => ({
+      ...(held.page ? { page: held.page } : {}),
+      held,
+    }));
   } else {
     originRef = (await pageRefs(run, [origin])).refs.get(origin.id) ?? origin.id;
     if (origin.isScope && !cursor?.startsWith('p')) scopes = (await childScopes(origin.id)).map(page => ({ page }));
@@ -1728,7 +1788,6 @@ export async function listKnowledgeTree(
   // A scope's readable child scopes come first, then its child pages; both count against `limit`.
   const shownScopes = scopes.slice(scopeOffset, scopeOffset + limit);
   let roots: Array<{ page?: KnowledgePage; held?: HeldScope }> = shownScopes;
-  let nextCursor: string | undefined;
   if (scopeOffset + shownScopes.length < scopes.length) {
     nextCursor = `s${scopeOffset + shownScopes.length}`;
   } else if (origin) {
@@ -1825,7 +1884,10 @@ function listTool(host: KnowledgePageToolHost) {
     id: 'knowledge_list',
     description:
       'List the page tree under a starting point: each child with its ref (pass it to knowledge_read or knowledge_list), name and how many children it has. Pass `descriptions: true` to include page descriptions too. ' +
-      'Without `from`, lists every scope this run holds, with its role and whether it can read or write there, including scopes with no page this run can read yet (`empty`). Use it to find your way around a scope before searching or reading. ' +
+      (host.listReadableScopes
+        ? 'Without `from`, lists every scope this run can read,'
+        : 'Without `from`, lists every scope this run holds,') +
+      ' with its role and whether it can read or write there, including scopes with no page this run can read yet (`empty`). Use it to find your way around a scope before searching or reading. ' +
       "An entry's `children` counts its readable child pages and child scopes; at the last level listed they are not in the result, so list again with `from` set to its ref, or raise `depth`. That is separate from `more`, which means this result itself stopped early. " +
       `One result holds at most \`limit\` entries and about ${maxTokens.toLocaleString('en-US')} tokens of them; when it stops early, \`more\` says how many entries were left out and gives the \`cursor\` to list the rest (pass the same \`from\`).`,
     inputSchema: {
@@ -1889,6 +1951,7 @@ function listTool(host: KnowledgePageToolHost) {
       const run = await start(host, context);
       const origin = from ? await run.pageOrCloseMatches(from) : undefined;
       const { originRef, entries, nextCursor, truncated } = await listKnowledgeTree(run, {
+        listReadableScopes: host.listReadableScopes,
         origin,
         depth,
         limit,

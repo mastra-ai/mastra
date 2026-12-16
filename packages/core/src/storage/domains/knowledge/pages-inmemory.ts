@@ -488,7 +488,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
         page =>
           page.isScope &&
           !page.deletedAt &&
-          page.parentId === input.parentId &&
+          (input.allParents || page.parentId === input.parentId) &&
           (!input.read || this.#pageReadable(page, input.read)),
       )
       .sort(byPosition);

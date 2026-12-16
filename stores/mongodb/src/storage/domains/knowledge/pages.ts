@@ -780,6 +780,8 @@ export class MongoKnowledgePages implements KnowledgePageStore {
 
   async listChildScopes(input: {
     parentId: string | null;
+    /** Include scopes at every depth instead of filtering by parentId. */
+    allParents?: boolean;
     read?: KnowledgeReadScope;
     cursor?: string;
     limit?: number;
@@ -789,7 +791,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const readable = input.read ? await this.#readable(input.read) : null;
     const filter: Filter<Document> = {
       isScope: true,
-      parentId: input.parentId,
+      ...(input.allParents ? {} : { parentId: input.parentId }),
       ...live,
       ...this.#inScopes('id', readable),
     };

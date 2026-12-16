@@ -23,6 +23,22 @@ const call = (tools: ToolMap, name: string, input: unknown, context: unknown = {
   tools[name]!.execute!(input, context);
 
 describe('createTools({ principals }) for hosts acting outside an agent run', () => {
+  it('optionally pages through readable scopes without adding them as principals', async () => {
+    const knowledge = await setup();
+    const options = { read: true, principals: ['agent:claude-code'], listReadableScopes: true };
+    const tools = knowledge.createTools(options) as ToolMap;
+    const first = await call(tools, 'knowledge_list', { limit: 1 });
+    expect(first.entries).toMatchObject([{ ref: 'agent:claude-code', can: 'write' }]);
+    expect(first.nextCursor).toBeDefined();
+    const second = await call(tools, 'knowledge_list', { limit: 1, cursor: first.nextCursor });
+    expect(second.entries).toMatchObject([{ ref: 'shared:acme', can: 'read', children: 1 }]);
+    expect(second.nextCursor).toBeUndefined();
+    const held = await call(tools, 'knowledge_read', {});
+    expect(held.scopes).toMatchObject([{ address: 'agent:claude-code' }]);
+    const defaults = knowledge.createTools({ ...options, listReadableScopes: false }) as ToolMap;
+    expect((await call(defaults, 'knowledge_list', {})).entries).toMatchObject([{ ref: 'agent:claude-code' }]);
+  });
+
   it('runs with no agent run context, under the host-supplied principals', async () => {
     const knowledge = await setup();
     const tools = knowledge.createTools({ read: true, write: true, principals: ['agent:claude-code'] }) as ToolMap;
