@@ -1,7 +1,6 @@
-import type { ReactNode } from 'react';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
-import { Spinner } from '@/ds/components/Spinner';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 import { useInView } from '@/hooks/use-in-view';
 
 interface LoadMoreSentinelProps {
@@ -12,15 +11,15 @@ interface LoadMoreSentinelProps {
   loaded: number;
   /** Accessible label, e.g. "Load more issues". */
   label: string;
-  /** Optional list-shaped placeholder for surfaces where a spinner would shift the layout. Pass null to hide it. */
-  loadingIndicator?: ReactNode;
+  /** Announced while the page loads, e.g. "Loading more issues". */
+  loadingLabel?: string;
 }
 
 /**
  * Loads a page when it comes into view, and the next one each time a page adds rows while it stays
  * in view. A page that adds nothing, or fails, stops there and leaves the button to ask again.
  */
-export function LoadMoreSentinel({ hasNextPage, onLoadMore, loaded, label, loadingIndicator }: LoadMoreSentinelProps) {
+export function LoadMoreSentinel({ hasNextPage, onLoadMore, loaded, label, loadingLabel }: LoadMoreSentinelProps) {
   const { inView, setRef } = useInView();
   const [reading, setReading] = useState(false);
   // Held in a ref as well: the end coming into view and a click can land in the same render.
@@ -64,17 +63,11 @@ export function LoadMoreSentinel({ hasNextPage, onLoadMore, loaded, label, loadi
   if (!hasNextPage) return null;
 
   return (
-    <div ref={setRef} className="py-2">
+    <div ref={setRef}>
       {reading ? (
-        loadingIndicator === undefined ? (
-          <div className="flex justify-center">
-            <Spinner size="sm" aria-label="Loading more" />
-          </div>
-        ) : (
-          loadingIndicator
-        )
+        <LoadingMore label={loadingLabel} />
       ) : (
-        <div className="flex justify-center">
+        <div className="flex justify-center py-2">
           <Button variant="ghost" size="sm" onClick={loadMore}>
             {label}
           </Button>

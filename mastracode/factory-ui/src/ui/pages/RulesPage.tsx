@@ -191,6 +191,7 @@ function RulesContent({ factoryProjectId }: { factoryProjectId: string | undefin
               onLoadMore={() => decisionsQuery.fetchNextPage()}
               loaded={decisions.length}
               label="Load more effects"
+              loadingLabel="Loading more effects"
             />
           </div>
         </ScrollArea>

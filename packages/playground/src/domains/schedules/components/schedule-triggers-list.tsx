@@ -158,6 +158,7 @@ export function ScheduleTriggersList({
       <DataList.NextPageLoading
         isLoading={isFetchingNextPage}
         hasMore={hasNextPage}
+        label="Loading more triggers"
         setEndOfListElement={setEndOfListElement}
       />
     </DataList>

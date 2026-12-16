@@ -263,7 +263,7 @@ export function BoardContentRoot(props: BoardContentProps | BoardContentSkeleton
             onLoadMore={() => actions.loadMore(stage.id, shown.listed)}
             loaded={shown.listed}
             label="Load more cards"
-            loadingIndicator={<BoardItemsSkeleton label="Loading more cards" rows={1} layout={layout} />}
+            loadingLabel="Loading more cards"
           />
         </BoardStageCards>
       ),

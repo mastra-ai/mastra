@@ -160,6 +160,7 @@ export function ScoresList({
           <ScoresDataList.NextPageLoading
             isLoading={isFetchingNextPage}
             hasMore={hasNextPage}
+            label="Loading more scores"
             setEndOfListElement={setEndOfListElement}
           />
         </ScoresDataList>

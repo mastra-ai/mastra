@@ -3,8 +3,8 @@ import type { ReactNode } from 'react';
 
 import { TaskList } from '@/ds/components/ai/task-list';
 import { ChatShell } from '@/ds/components/ChatShell';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
-import { Spinner } from '@/ds/components/Spinner';
 import { Sizes } from '@/ds/tokens/sizes';
 import { cn } from '@/utils/cn';
 
@@ -118,11 +118,7 @@ export function TaskPanel({ tasks }: { tasks: AgentControllerTaskSnapshot[] }) {
 export function TranscriptHistoryLoader({ loading }: { loading: boolean }) {
   if (!loading) return null;
 
-  return (
-    <div className="flex w-full justify-center py-2">
-      <Spinner size="sm" tone="muted" aria-label="Loading older messages" />
-    </div>
-  );
+  return <LoadingMore label="Loading older messages" />;
 }
 
 /** Placeholder turns while a thread's first message window loads. */

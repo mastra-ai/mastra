@@ -7,7 +7,7 @@ export interface TracesListLoadMoreProps {
 
 /**
  * The end of the list, while the host has another page: it asks for the next page once it scrolls into
- * view. Render `TracesListLoadingMore` in its place while that page loads.
+ * view. Render `TracesList.LoadingMore` in its place while that page loads.
  */
 export function TracesListLoadMore({ onLoadMore }: TracesListLoadMoreProps) {
   const [sentinel, setSentinel] = useState<HTMLDivElement>();

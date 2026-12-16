@@ -7,7 +7,6 @@ import { TracesErrorContent } from '../../../traces/components/traces-error-cont
 import { spanListColumns } from '../../../traces/components/traces-list/trace-list-column-sets';
 import { TracesListLoadMore } from '../../../traces/components/traces-list/traces-list-load-more';
 import type { TracesListLoadMoreProps } from '../../../traces/components/traces-list/traces-list-load-more';
-import { TracesListLoadingMore } from '../../../traces/components/traces-list/traces-list-loading-more';
 import { TracesListSkeleton } from '../../../traces/components/traces-list/traces-list-skeleton';
 import { SpansFilterBar } from '../spans-filter-bar';
 import type { SpansFilterBarProps } from '../spans-filter-bar';
@@ -21,6 +20,7 @@ import {
 } from '@/domains/observability/components/observability-histogram';
 import { ObservabilityListBody } from '@/domains/observability/components/observability-list-body';
 import { bucketCountRows, zoomWindow } from '@/domains/observability/lib/histogram-buckets';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 
 const HISTOGRAM_LABEL = 'Spans over time';
 
@@ -161,5 +161,5 @@ export function SpansExplorerLoadMore(props: TracesListLoadMoreProps) {
 
 /** Under the rows while the host loads the next page. */
 export function SpansExplorerLoadingMore() {
-  return <TracesListLoadingMore label="Loading more spans" />;
+  return <LoadingMore label="Loading more spans" />;
 }

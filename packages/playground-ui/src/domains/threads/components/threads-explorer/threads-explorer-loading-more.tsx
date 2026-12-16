@@ -1,6 +1,6 @@
-import { TracesListLoadingMore } from '@/domains/traces/components/traces-list/traces-list-loading-more';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 
 /** Under the rows while the host loads the next page. */
 export function ThreadsExplorerLoadingMore() {
-  return <TracesListLoadingMore label="Loading more threads" />;
+  return <LoadingMore label="Loading more threads" />;
 }

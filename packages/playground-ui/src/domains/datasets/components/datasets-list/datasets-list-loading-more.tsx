@@ -1,6 +1,6 @@
-import { TracesListLoadingMore } from '@/domains/traces/components/traces-list/traces-list-loading-more';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 
 /** Under the rows while the host loads the next page. */
 export function DatasetsListLoadingMore() {
-  return <TracesListLoadingMore label="Loading more datasets" />;
+  return <LoadingMore label="Loading more datasets" />;
 }

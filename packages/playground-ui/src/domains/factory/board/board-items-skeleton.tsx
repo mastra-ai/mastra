@@ -5,10 +5,10 @@ import { SkeletonRows } from './skeleton-rows';
 import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
 import { cn } from '@/utils/cn';
 
-export function BoardItemsSkeleton({ label, layout, rows = 3 }: { label: string; layout: BoardLayout; rows?: number }) {
+export function BoardItemsSkeleton({ label, layout }: { label: string; layout: BoardLayout }) {
   if (layout === 'list') {
     return (
-      <SkeletonRows label={label} rows={rows} className="gap-px">
+      <SkeletonRows label={label} className="gap-px">
         <div aria-hidden className={cn(BOARD_LIST_ROW_LAYOUT_CLASS, 'max-sm:min-h-13')}>
           <Skeleton className="size-3.5 shrink-0" />
           <div className="flex min-w-0 items-center justify-between gap-3">
@@ -23,7 +23,7 @@ export function BoardItemsSkeleton({ label, layout, rows = 3 }: { label: string;
   }
 
   return (
-    <SkeletonRows label={label} rows={rows} className="gap-3">
+    <SkeletonRows label={label} className="gap-3">
       <div aria-hidden className={BOARD_CARD_LAYOUT_CLASS}>
         <div className="flex flex-col gap-1.5">
           <SkeletonText line="meta" className="h-3 w-20" />

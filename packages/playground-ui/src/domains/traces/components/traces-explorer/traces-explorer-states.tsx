@@ -4,7 +4,6 @@ import { traceListColumns } from '../traces-list/trace-list-column-sets';
 import { TracesListLoadMore } from '../traces-list/traces-list-load-more';
 import type { TracesListLoadMoreProps } from '../traces-list/traces-list-load-more';
 import { TracesListLoadMoreError } from '../traces-list/traces-list-load-more-error';
-import { TracesListLoadingMore } from '../traces-list/traces-list-loading-more';
 import { TracesListSkeleton } from '../traces-list/traces-list-skeleton';
 import { TracesPageSkeleton } from '../traces-page-skeleton';
 import { useTraceUsageColumns, useTracesConfig } from './traces-explorer-context';
@@ -14,6 +13,7 @@ import {
   ObservabilityHistogramSkeleton,
 } from '@/domains/observability/components/observability-histogram';
 import { Button } from '@/ds/components/Button';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 
 /*
  * What the host renders in a part's place while it loads that part's records, or when they failed. The
@@ -85,7 +85,7 @@ export function TracesExplorerLoadMoreError({ onRetry }: { onRetry: () => void }
 
 /** Under the rows while the host loads the next page. */
 export function TracesExplorerLoadingMore() {
-  return <TracesListLoadingMore label="Loading more traces" />;
+  return <LoadingMore label="Loading more traces" />;
 }
 
 /** The histogram strip while the host loads the counts. */

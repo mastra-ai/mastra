@@ -241,7 +241,7 @@ describe('WorkflowRecentRuns', () => {
       const runs = screen.getByRole('navigation', { name: 'Workflow runs' });
       const end = endOfList.mock.calls[0]?.[0];
       expect(end && runs.contains(end)).toBe(true);
-      expect(within(runs).getByRole('status', { name: 'Loading' })).not.toBeNull();
+      expect(within(runs).getByRole('status', { name: 'Loading more runs' })).not.toBeNull();
     });
   });
 
