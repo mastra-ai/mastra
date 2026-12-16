@@ -1,6 +1,5 @@
 import { createServer } from 'node:http';
-import type { KnowledgeStorage } from '@mastra/core/storage';
-import { InMemoryStore } from '@mastra/core/storage';
+import { InMemoryStore, KnowledgeStorage } from '@mastra/core/storage';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { PlatformKnowledge } from './index';
@@ -116,5 +115,37 @@ describe('inherited storage helpers on PlatformKnowledge', () => {
     calls.length = 0;
     await expect(storage.lockSubtree(readme.page.id)).resolves.toHaveLength(1);
     expect(calls).toEqual(['listChildPages', 'listChildPages']);
+  });
+
+  it('reaches the service from any inherited helper that calls a forwarded operation on this', async () => {
+    const { knowledge, readme, calls } = await setup();
+    const storage = await knowledge.getStorage();
+    // A helper the client has never heard of, as a future Core release could add one.
+    const proto = KnowledgeStorage.prototype as unknown as Record<string, unknown>;
+    proto.pageNameForTest = async function (this: KnowledgeStorage, id: string) {
+      return (await this.getPage({ id, read: 'all' }))?.name;
+    };
+    try {
+      calls.length = 0;
+      const helper = (storage as unknown as { pageNameForTest(id: string): Promise<string | undefined> })
+        .pageNameForTest;
+      await expect(helper.call(storage, readme.page.id)).resolves.toBe('Readme');
+      expect(calls).toEqual(['getPage']);
+    } finally {
+      delete proto.pageNameForTest;
+    }
+  });
+
+  it('keeps methods working when taken off the store', async () => {
+    const { knowledge, readme, calls } = await setup();
+    const storage = await knowledge.getStorage();
+    const { getPage, getPageParents, listItemLinksTo, getSchemas, listPageActivity } = storage;
+    calls.length = 0;
+    expect((await getPage({ id: readme.page.id, read: 'all' }))?.name).toBe('Readme');
+    expect(await getPageParents({ parentId: readme.page.id, read: 'all' })).toHaveLength(2);
+    await expect(getSchemas()).resolves.toEqual(expect.any(Object));
+    await expect(listPageActivity({ read: 'all', limit: 1 } as never)).resolves.toBeDefined();
+    await expect(listItemLinksTo({ pageId: readme.page.id, read: 'all' } as never)).resolves.toBeDefined();
+    expect(calls).toEqual(['getPage', 'getPage', 'getPage', 'getSchemas', 'listPageActivity', 'listItemLinksTo']);
   });
 });
