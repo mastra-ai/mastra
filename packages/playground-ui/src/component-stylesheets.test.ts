@@ -12,7 +12,7 @@ const themeFiles = ['theme.css', ...readdirSync(join(themeRoot, 'theme')).map(fi
 const inlineThemeAliases = () =>
   themeFiles.flatMap(file =>
     [...readFileSync(join(themeRoot, file), 'utf8').matchAll(/@theme inline\s*\{([^}]*)\}/g)].flatMap(([, body]) =>
-      [...body!.matchAll(/(--[\w-]+)\s*:/g)].map(([, name]) => name!),
+      [...body.matchAll(/(--[\w-]+)\s*:/g)].map(([, name]) => name),
     ),
   );
 
