@@ -70,19 +70,19 @@
     "zai-org/GLM-5.3"
   ],
   "reasoning": {
-    "zai-org/GLM-5.1-TEE": [
+    "thinkingmachines/Inkling-2-Mini-TEE": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "zai-org/GLM-5.2-Fast": [
+    "deepseek-ai/DeepSeek-V4-Pro-0813": [
       {
         "type": "toggle"
-      }
-    ],
-    "zai-org/GLM-5.2-TEE": [
+      },
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
@@ -103,13 +103,9 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4-Pro-0813": [
+    "moonshotai/Kimi-K3-TEE": [
       {
         "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ],
     "dealignai/GLM-5.3-Flash-UNCENSORED-TEE": [
@@ -127,12 +123,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "Qwen/Qwen3.6-27B-TEE": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "Qwen/Qwen3.5-27B-TEE": [
+    "coder3101/gemma-4-31B-it-heretic-TEE": [
       {
         "type": "toggle"
       }
@@ -146,6 +137,16 @@
         "values": ["low", "high", "xhigh"]
       }
     ],
+    "Qwen/Qwen3.5-27B-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen/Qwen3.6-27B-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
     "orcarouter/Qwen3.8-27B-Uncensored-TEE": [
       {
         "type": "toggle"
@@ -155,7 +156,17 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "google/gemma-4-26B-A4B-it-TEE": [
+    "zai-org/GLM-5.2-TEE": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "zai-org/GLM-5.2-Fast": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "zai-org/GLM-5.1-TEE": [
       {
         "type": "toggle"
       }
@@ -165,18 +176,7 @@
         "type": "toggle"
       }
     ],
-    "coder3101/gemma-4-31B-it-heretic-TEE": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "thinkingmachines/Inkling-2-Mini-TEE": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "moonshotai/Kimi-K3-TEE": [
+    "google/gemma-4-26B-A4B-it-TEE": [
       {
         "type": "toggle"
       }
