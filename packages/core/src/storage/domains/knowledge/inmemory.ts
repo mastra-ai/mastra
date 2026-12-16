@@ -352,7 +352,9 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
           return <T>(operation: (tx: KnowledgeStorage) => Promise<T>) => target.#savepoint(() => operation(receiver));
         }
         const value = Reflect.get(target, property, target);
-        if (typeof value !== 'function' || !(property in target.#pageStore)) return value;
+        if (typeof value !== 'function') return value;
+        if (property === 'readIndexRecords' || property === 'listIndexRecords') return value.bind(target);
+        if (property !== 'commitIndexRecords' && !(property in target.#pageStore)) return value;
         // A read changes nothing, so it needs no snapshot to roll back.
         if (typeof property === 'string' && READ_ONLY.test(property)) return value.bind(target);
         return (...args: unknown[]) => target.#savepoint(() => value.apply(target, args));

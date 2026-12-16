@@ -3494,6 +3494,9 @@ export function createKnowledgeManifestTests(getStore: () => KnowledgeStorage) {
       if (!store.getCapabilities().supportsTransactions) return;
       const commit = store.transaction(async tx => {
         expect(await tx.commitIndexRecords({ namespace, changes: [hit] })).toBe(true);
+        const rows = await tx.readIndexRecords({ namespace, keys: [hit.key] });
+        expect(rows).toHaveLength(1);
+        expect(await tx.listIndexRecords({ namespace, prefix: 'hit:', limit: 1 })).toEqual(rows);
         if (rollback) throw new Error('rollback index');
       });
       if (rollback) await expect(commit).rejects.toThrow('rollback index');
