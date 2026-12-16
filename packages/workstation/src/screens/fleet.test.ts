@@ -490,10 +490,14 @@ describe('diagnosing a failing agent from the fleet', { timeout: 30_000 }, () =>
     await press(app, '\r', '1 with failed runs in 24h');
     expect(line(app, 'Support')).toContain(`${FAILURE_SCAN}+ failed`);
 
+    // Fleet's scan stopped short of Publisher's failure; Operator reads Publisher's own runs and finds it.
     await press(app, keys.down, '▸ Publisher');
     await press(app, 'f', `Publisher has none of the project's ${FAILURE_SCAN} newest failed runs`);
-    expect(frame(app)).toContain("older failures in the last 24 hours weren't read");
+    expect(frame(app)).toContain('Diagnose agent publisher: why have its runs failed in the last 24 hours?');
     expect(server!.gatewayCalls).toHaveLength(0);
+    await press(app, '\r', /Diagnosis: .*Publisher failed at/);
+    expect(server!.gatewayCalls).toHaveLength(3);
+    expect(server!.gatewayCalls.at(-1)!.wire).toContain('trace-publisher-fail');
   });
 
   it('marks an agent whose runs failed and hands it to Operator, which finds and reads the failure', async () => {

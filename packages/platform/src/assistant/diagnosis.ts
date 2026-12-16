@@ -12,7 +12,10 @@ import { redactForModel } from './redact';
 
 /** How much evidence one diagnosis carries, whatever the size of the trace. */
 export const DIAGNOSIS_LIMITS = {
-  /** Erroring spans described in full: where the run's failure leads first, then the others in start order. */
+  /**
+   * Erroring spans described in full: where the run's failure leads, then failures off that path in
+   * start order, then the cause's failed ancestors, nearest first (they mostly repeat its error).
+   */
   errors: 3,
   /** Tool calls listed beside each erroring span. */
   around: 5,
@@ -34,6 +37,8 @@ export const DIAGNOSIS_LIMITS = {
 
 /** Parents followed at most, so a malformed parent chain can't loop. */
 const MAX_DEPTH = 256;
+/** Longest error quoted in a finding, so the sentence keeps its last clause under the text cap. */
+const FINDING_ERROR = 400;
 
 export interface StepView {
   spanId: string;
@@ -99,6 +104,14 @@ export function errorText(error: unknown): string {
   return asText(error);
 }
 
+/** What an error says, without category or details: what a parent wrapping it would repeat. */
+function messageOf(error: unknown): string {
+  if (error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string') {
+    return (error as { message: string }).message;
+  }
+  return errorText(error);
+}
+
 /** The run's root: the earliest span without a parent, or the earliest span when every one has a parent. */
 export function rootOf(spans: readonly PlatformSpanSummary[]): PlatformSpanSummary | undefined {
   const sorted = [...spans].sort(byStart);
@@ -133,10 +146,12 @@ export interface FailureEvidence {
   errorCount: number;
   /** The span the run's failure leads to; undefined when the root did not fail. */
   cause: StepView | undefined;
-  /** Erroring spans: the cause first, then the others in start order. */
+  /** Erroring spans: the cause, failures off its path in start order, then its failed ancestors. */
   errors: ErrorEvidence[];
   /** Failed spans off the failure path: failures the run went on past. */
   offPathErrors: number;
+  /** Whether the failure path was cut at its depth limit with failed spans still below. */
+  pathCut: boolean;
   /** The slowest spans that do the work (no children), with their share of the run's duration. */
   slowest: Array<StepView & { shareOfRun: number | null }>;
   /** Model spans to read details for, in start order. */
@@ -146,46 +161,53 @@ export interface FailureEvidence {
 }
 
 /**
- * The chain of failures from the root down. At each failed span, the failed child that carries the
- * same error wins (failures propagate up unchanged); without one, the last failed child does, since a
- * run that went on after an earlier failure recovered from it.
+ * The chain of failures from the root down. At each failed span, the failed child whose error it
+ * repeats wins (failures propagate up, often wrapped: "Error executing tool X: <the tool's error>");
+ * without one, the last failed child does, since a run that went on after an earlier failure
+ * recovered from it.
  */
 function failurePath(spans: readonly PlatformSpanSummary[], root: PlatformSpanSummary | undefined) {
-  if (!root || root.status !== 'error') return [];
+  if (!root || root.status !== 'error') return { path: [], cut: false };
   const children = new Map<string, PlatformSpanSummary[]>();
   for (const span of spans) {
     if (!span.parentSpanId) continue;
-    children.set(span.parentSpanId, [...(children.get(span.parentSpanId) ?? []), span]);
+    const siblings = children.get(span.parentSpanId);
+    if (siblings) siblings.push(span);
+    else children.set(span.parentSpanId, [span]);
   }
   const path = [root];
   const seen = new Set([root.spanId]);
+  const failedUnder = (span: PlatformSpanSummary) =>
+    (children.get(span.spanId) ?? []).filter(child => child.status === 'error' && !seen.has(child.spanId));
   let current = root;
   while (path.length < MAX_DEPTH) {
-    const failed = (children.get(current.spanId) ?? []).filter(
-      child => child.status === 'error' && !seen.has(child.spanId),
-    );
-    if (failed.length === 0) break;
+    const failed = failedUnder(current);
+    if (failed.length === 0) return { path, cut: false };
     const said = errorText(current.error);
-    const same = said ? failed.filter(child => errorText(child.error) === said) : [];
-    const next = (same.length > 0 ? same : failed).sort(byStart).at(-1)!;
+    const repeated = failed.filter(child => {
+      const message = messageOf(child.error);
+      return message !== '' && said.includes(message);
+    });
+    const next = (repeated.length > 0 ? repeated : failed).sort(byStart).at(-1)!;
     path.push(next);
     seen.add(next.spanId);
     current = next;
   }
-  return path;
+  return { path, cut: failedUnder(current).length > 0 };
 }
 
 /** What a trace's spans show about how it failed. */
 export function failureEvidence(spans: readonly PlatformSpanSummary[]): FailureEvidence {
   const root = rootOf(spans);
   const chain = ancestry(spans);
-  const onPath = failurePath(spans, root);
+  const { path: onPath, cut } = failurePath(spans, root);
   const cause = onPath.at(-1);
   const pathIds = new Set(onPath.map(span => span.spanId));
-  const erroring = spans
-    .filter(span => span.status === 'error')
-    .sort((a, b) => (b === cause ? 1 : 0) - (a === cause ? 1 : 0) || byStart(a, b));
-  const errors = erroring.slice(0, DIAGNOSIS_LIMITS.errors).map(span => {
+  const erroring = spans.filter(span => span.status === 'error');
+  const offPath = erroring.filter(span => !pathIds.has(span.spanId)).sort(byStart);
+  const ancestors = onPath.slice(0, -1).reverse();
+  const ordered = cause ? [cause, ...offPath, ...ancestors] : offPath;
+  const errors = ordered.slice(0, DIAGNOSIS_LIMITS.errors).map(span => {
     const around = spans
       .filter(
         other =>
@@ -223,7 +245,8 @@ export function failureEvidence(spans: readonly PlatformSpanSummary[]): FailureE
     errorCount: erroring.length,
     cause: cause ? view(cause) : undefined,
     errors,
-    offPathErrors: erroring.filter(span => !pathIds.has(span.spanId)).length,
+    offPathErrors: offPath.length,
+    pathCut: cut,
     slowest,
     modelSpanIds: modelSpans.slice(0, DIAGNOSIS_LIMITS.models).map(span => span.spanId),
     modelCallCount: modelSpans.length,
@@ -267,6 +290,8 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 export function findingFor(trace: { name: string; status: string }, evidence: FailureEvidence): string {
   const name = clip(trace.name);
   const first = evidence.errors[0];
+  const error =
+    first && first.error.length > FINDING_ERROR ? `${first.error.slice(0, FINDING_ERROR - 1)}…` : first?.error;
   if (!first) {
     return trace.status === 'running'
       ? `${name} is still running; no span has failed yet.`
@@ -275,8 +300,8 @@ export function findingFor(trace: { name: string; status: string }, evidence: Fa
   const failed = plural(evidence.errorCount, 'span', 'spans');
   if (!evidence.cause) {
     return trace.status === 'running'
-      ? `${name} is still running, and ${failed} failed so far; the earliest was ${first.name}: ${first.error}.`
-      : `${name} ended ${trace.status}, but ${failed} failed and the run went on past ${evidence.errorCount === 1 ? 'it' : 'them'}; the earliest was ${first.name}: ${first.error}.`;
+      ? `${name} is still running, and ${failed} failed so far; the earliest was ${first.name}: ${error}.`
+      : `${name} ended ${trace.status}, but ${failed} failed and the run went on past ${evidence.errorCount === 1 ? 'it' : 'them'}; the earliest was ${first.name}: ${error}.`;
   }
   const via = first.path.length > 2 ? ` via ${first.path.slice(1, -1).join(' → ')}` : '';
   const at = first.spanId === evidence.root?.spanId ? ' with no failed span under it' : ` at ${first.name}${via}`;
@@ -284,7 +309,10 @@ export function findingFor(trace: { name: string; status: string }, evidence: Fa
     evidence.offPathErrors > 0
       ? ` ${plural(evidence.offPathErrors, 'other span', 'other spans')} also failed, off that path.`
       : '';
-  return `${name} failed${at}: ${first.error}.${off}`;
+  const cut = evidence.pathCut
+    ? ` The failure path was followed ${MAX_DEPTH} spans down and stops there; failed spans go deeper.`
+    : '';
+  return `${name} failed${at}: ${error}.${off}${cut}`;
 }
 
 /**
@@ -382,7 +410,8 @@ export const failingRun = (trace: PlatformTraceSummary): FailingRun => ({
   agent: trace.entityName,
   startedAt: trace.startedAt,
   durationMs: trace.durationMs,
-  error: trace.errorPreview ?? (trace.error != null ? errorText(trace.error) : null),
+  // The structured error is redacted by key before it becomes text; a preview was serialized upstream.
+  error: trace.error != null ? errorText(trace.error) : trace.errorPreview,
 });
 
 export const scoreView = (score: PlatformScoreRecord) => ({

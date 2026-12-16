@@ -131,9 +131,11 @@ const DIAGNOSIS_INSTRUCTIONS = `Debugging: to find out why an agent or workflow 
 low-scored runs, inspect_failure reads one trace's evidence (failing spans and their errors, the
 tool calls around them, slow spans, model usage, error logs, scores) with a one-line finding, and
 compare_runs sets a failing run against a passing one to show the first step where they part.
-The first error inspect_failure lists is where the run's failure leads; a failed span off that path
-(onFailurePath false) is one the run went on past, not its cause. Build the diagnosis only from what these return: cite span names and IDs, quote errors, and say
-plainly when the evidence doesn't explain the failure instead of guessing at a cause.`;
+When the person names a time window, such as the last 24 hours, pass it to list_failing_runs as
+withinHours. The first error inspect_failure lists is where the run's failure leads; a failed span
+off that path (onFailurePath false) is one the run went on past, not its cause. Build the
+diagnosis only from what these return: cite span names and IDs, quote errors, and say plainly when
+the evidence doesn't explain the failure instead of guessing at a cause.`;
 
 /**
  * A prompt-driven assistant over this project's SDK surface. Its model runs through the project's
@@ -822,7 +824,7 @@ function diagnosisTools(project: MastraProject) {
     list_failing_runs: createTool({
       id: 'list_failing_runs',
       description:
-        'Runs that failed, newest first, optionally for one managed agent or one deploy environment and within the last few hours. With scoreBelow, also the runs a scorer rated under that value, from the latest scores. Read-only.',
+        'Runs that failed, newest first, optionally for one managed agent or one deploy environment and within the last few hours. With scoreBelow, also the runs a scorer rated under that value, from the latest scores; scores are matched to an agent by its name, so a renamed agent’s older scores are missed. Read-only.',
       inputSchema: z.object({
         agentId: id
           .optional()
@@ -1003,6 +1005,7 @@ function diagnosisTools(project: MastraProject) {
           const usedModels = async (traceId: string, spans: typeof failing.spans) => {
             const ids = spans
               .filter(span => span.spanType === 'model_generation')
+              .sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? ''))
               .slice(0, COMPARE_MODELS)
               .map(span => span.spanId);
             const details = await Promise.all(

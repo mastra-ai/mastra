@@ -25,7 +25,7 @@ import type { AssistantGatewayOptions } from './screens/assistant.js';
 import { Connections } from './screens/connections.js';
 import { Development } from './screens/development.js';
 import { EditorView } from './screens/editor.js';
-import { FleetView } from './screens/fleet.js';
+import { FAILURE_SCAN, FleetView } from './screens/fleet.js';
 import { Infrastructure } from './screens/infrastructure.js';
 import { Knowledge } from './screens/knowledge.js';
 import { Memory } from './screens/memory.js';
@@ -354,7 +354,9 @@ export class ProjectWorkspace extends Screen {
         onDiagnose: agent =>
           this.#diagnose(
             `Diagnose agent ${agent.id}: why have its runs failed in the last 24 hours?`,
-            `Enter asks Operator to diagnose ${agent.name}; its diagnosis tools only read.`,
+            agent.uncounted
+              ? `${agent.name} has none of the project's ${FAILURE_SCAN} newest failed runs; Enter asks Operator to read its own. Its diagnosis tools only read.`
+              : `Enter asks Operator to diagnose ${agent.name}; its diagnosis tools only read.`,
           ),
         openDialog: options => this.handlers.openDialog(options),
         codingRuns: () => this.#assistant?.codingRuns ?? [],

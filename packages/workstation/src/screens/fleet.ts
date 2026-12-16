@@ -44,7 +44,8 @@ export interface FleetHandlers {
   /** The Operator row: the Workstation section, where coding runs report. */
   onOpenOperator: () => void;
   /** Hands an agent with recent failed runs to Operator to diagnose. */
-  onDiagnose: (agent: { id: string; name: string }) => void;
+  /** `uncounted` when Fleet's capped scan found none of the agent's failures, so Operator looks past it. */
+  onDiagnose: (agent: { id: string; name: string; uncounted?: boolean }) => void;
   openDialog: (options: Omit<DialogOptions, 'onCancel' | 'onChange'>) => () => void;
   /** This session's coding runs, newest first. */
   codingRuns: () => readonly CodingRunRecord[];
@@ -518,12 +519,13 @@ export class FleetView extends Screen {
       const agent = agents.find(row => row.id === agentId);
       if (!agent || agent.id === OPERATOR) return true;
       if (agent.failed) this.handlers.onDiagnose({ id: agent.id, name: agent.name });
+      // The scan stopped at the project's newest failures; Operator reads this agent's own.
+      else if (agent.failed === 0 && this.#fleet?.failuresCapped)
+        this.handlers.onDiagnose({ id: agent.id, name: agent.name, uncounted: true });
       else {
         this.#notice =
           agent.failed === 0
-            ? this.#fleet?.failuresCapped
-              ? `${agent.name} has none of the project's ${FAILURE_SCAN} newest failed runs; older failures in the last 24 hours weren't read.`
-              : `${agent.name} has no failed runs in the last 24 hours.`
+            ? `${agent.name} has no failed runs in the last 24 hours.`
             : `Failed runs couldn't be read: ${this.#fleet?.failuresError ?? 'no traces yet'}`;
         this.changed();
       }

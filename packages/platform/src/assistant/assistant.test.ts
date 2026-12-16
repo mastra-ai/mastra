@@ -2,7 +2,7 @@ import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import type { ServerType } from '@hono/node-server';
 import { Hono } from 'hono';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MastraProject, PlatformAssistantSetupError, redactForModel } from '../index';
 import type { WorkstationAssistantAction } from '../index';
 import { errorText } from './diagnosis';
@@ -108,6 +108,7 @@ const PLANTED = [
   'hunter2',
   'sk-cfg-secret',
   'sk-hdr-secret',
+  'sk-preview-secret',
 ];
 /** Spans and error-span count in the oversized trace. */
 const HUGE_SPANS = 2000;
@@ -139,6 +140,49 @@ function obsSpan(traceId: string, spanId: string, parentSpanId: string | null, f
     metadata: null,
     ...fields,
   };
+}
+
+function nestedRun(): Row[] {
+  const fields = (name: string, spanType: string, start: number, error: string | null) => ({
+    name,
+    spanType,
+    entityType: 'agent',
+    entityId: 'agent_nested',
+    entityName: 'Nested',
+    startedAt: at(50 + start),
+    endedAt: at(51 + start),
+    error: error ? { message: error } : null,
+  });
+  const failed = 'Model call failed: rate limited';
+  return [
+    obsSpan('trace-nested', 'nest-root', null, fields('agent run: Nested', 'agent_run', 0, failed)),
+    obsSpan('trace-nested', 'nest-step', 'nest-root', fields('step: answer', 'workflow_step', 1, failed)),
+    obsSpan('trace-nested', 'nest-search', 'nest-step', fields('tool: search', 'tool_call', 2, 'search returned 500')),
+    obsSpan('trace-nested', 'nest-llm', 'nest-step', fields('llm: gpt-5-mini', 'model_generation', 3, failed)),
+  ];
+}
+
+function wrappedRun(): Row[] {
+  const fields = (name: string, spanType: string, start: number, error: string) => ({
+    name,
+    spanType,
+    entityType: 'agent',
+    entityId: 'agent_wrapped',
+    entityName: 'Wrapped',
+    startedAt: at(55 + start),
+    endedAt: at(56 + start),
+    error: { message: error },
+  });
+  return [
+    obsSpan(
+      'trace-wrapped',
+      'wrap-root',
+      null,
+      fields('agent run: Wrapped', 'agent_run', 0, 'Error executing tool lookup: lookup timed out'),
+    ),
+    obsSpan('trace-wrapped', 'wrap-lookup', 'wrap-root', fields('tool: lookup', 'tool_call', 1, 'lookup timed out')),
+    obsSpan('trace-wrapped', 'wrap-llm', 'wrap-root', fields('llm: gpt-5-mini', 'model_generation', 2, 'rate limited')),
+  ];
 }
 
 /**
@@ -205,7 +249,11 @@ function observabilityRows() {
       error: { message: 'Release blocked' },
     }),
     // The tool failed and the agent went on; a later model call failed the run.
-    agentRoot('trace-recovered', { message: 'Model call failed: context length exceeded' }, 30, 40),
+    {
+      ...agentRoot('trace-recovered', { message: 'Model call failed: context length exceeded' }, 30, 40),
+      // A preview cut short upstream; the error itself says more and is redacted by key.
+      errorPreview: 'Model call failed: context len…',
+    },
     obsSpan('trace-recovered', 'rec-docs', 'trace-recovered-root', {
       name: 'tool: fetch-docs',
       startedAt: at(31),
@@ -229,6 +277,21 @@ function observabilityRows() {
       endedAt: at(39),
       error: { message: 'Model call failed: context length exceeded' },
     }),
+    // A list row as the Platform serves it: a status and an error preview serialized upstream, no error object.
+    obsSpan('trace-preview', 'trace-preview-root', null, {
+      name: 'agent run: Support',
+      spanType: 'agent_run',
+      entityType: 'agent',
+      entityId: 'agent_support',
+      startedAt: at(8),
+      endedAt: at(9),
+      status: 'error',
+      errorPreview: '{"name":"GatewayError","apiKey":"sk-preview-secret","note":"upstream 502"}',
+    }),
+    // Nested: a step whose search tool failed and was recovered from, then whose model call failed it.
+    ...nestedRun(),
+    // The root wraps its tool's error; the later failed model call is not what it repeats.
+    ...wrappedRun(),
     ...Array.from({ length: BULK_RUNS }, (_, n) =>
       obsSpan(`trace-bulk-${n}`, `trace-bulk-${n}-root`, null, {
         name: `agent run: Bulk ${LONG}`,
@@ -372,7 +435,7 @@ function observabilityRows() {
 /** The Platform's regional query service, reduced to what the assistant reads: bearer and project scoped, flat filters, status derived from each span. */
 function mountObservability(app: Hono, observed: Array<{ path: string; query: Record<string, string> }>) {
   const { spans, logs, scores } = observabilityRows();
-  const statusOf = (row: Row) => (row.error != null ? 'error' : row.endedAt ? 'success' : 'running');
+  const statusOf = (row: Row) => row.status ?? (row.error != null ? 'error' : row.endedAt ? 'success' : 'running');
   app.get(`/v1/projects/${PROJECT_ID}/environments`, c => c.json({ environments: [] }));
   app.use('/api/observability/*', async (c, next) => {
     observed.push({ path: c.req.path, query: Object.fromEntries(new URL(c.req.url).searchParams) });
@@ -388,7 +451,15 @@ function mountObservability(app: Hono, observed: Array<{ path: string; query: Re
       ...filters
     } = Object.fromEntries(new URL(url).searchParams);
     const match = (row: Row) =>
-      Object.entries(filters).every(([key, value]) => (key === 'status' ? statusOf(row) : row[key]) === value);
+      Object.entries(filters).every(([key, value]) => {
+        if (value.startsWith('{')) {
+          // A date range, as the client sends startedAt and timestamp windows.
+          const range = JSON.parse(value) as { start?: string; end?: string };
+          const at = Date.parse(String(row[key]));
+          return (!range.start || at >= Date.parse(range.start)) && (!range.end || at <= Date.parse(range.end));
+        }
+        return (key === 'status' ? statusOf(row) : row[key]) === value;
+      });
     const slice = (rows: Row[]) => ({
       pagination: {
         total: rows.length,
@@ -628,7 +699,17 @@ describe('workstation assistant', () => {
     );
     expect(redactForModel('Basic dXNlcjpwYXNzd29yZA==')).toBe('Basic [redacted]');
     expect(redactForModel('GET /hook?id=7&access_token=tok-1&x=2')).toBe('GET /hook?id=7&access_token=[redacted]&x=2');
+    expect(redactForModel('rejected: authorization=sk-plain-secret; retrying')).toBe(
+      'rejected: authorization=[redacted]; retrying',
+    );
+    expect(redactForModel('Cookie: session=abc')).toBe('Cookie: [redacted]');
+    expect(redactForModel('{"name":"E","config":{"apiKey":"sk-\\"q","url":"https://a"}}')).toBe(
+      '{"name":"E","config":{"apiKey":"[redacted]","url":"https://a"}}',
+    );
     for (const prose of [
+      'Basic read-only access for every agent.',
+      'Bearer token-based auth is configured per environment.',
+      '## Basic responsibilities',
       'Answer basic questions about billing.',
       'Use Bearer tokens for the API.',
       'Basic plan customers get email support.',
@@ -919,6 +1000,15 @@ describe('workstation assistant', () => {
           durationMs: 35_000,
           error: 'Tool lookup-order failed',
         },
+        {
+          traceId: 'trace-preview',
+          name: 'agent run: Support',
+          agent: 'Support',
+          startedAt: at(8),
+          durationMs: 1_000,
+          // A preview serialized upstream is masked by its JSON member names.
+          error: '{"name":"GatewayError","apiKey":"[redacted]","note":"upstream 502"}',
+        },
       ]);
       expect(result.lowScores).toMatchObject({ below: 0.5, scanned: 2, moreLow: false });
       expect(result.lowScores.rows).toEqual([
@@ -934,22 +1024,29 @@ describe('workstation assistant', () => {
     });
 
     it('windows failed runs and scores by time, and says a managed agent’s runs ignore the environment', async () => {
-      const { result } = await toolResult('list_failing_runs', {
-        agentId: 'agent_support',
-        environmentId: 'env_prod',
-        withinHours: 24,
-        scoreBelow: 0.5,
-      });
+      // Pinned between the fixture's Support runs (09:00:08 to 09:00:30 UTC) so a window can split them.
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-14T09:30:20Z') });
+      try {
+        const { result } = await toolResult('list_failing_runs', {
+          agentId: 'agent_support',
+          environmentId: 'env_prod',
+          withinHours: 0.5,
+          scoreBelow: 0.5,
+        });
 
-      // The fixture's runs are from 2026-12-14 09:00 UTC; the window ends now.
-      const since = Date.parse(result.since);
-      expect(Date.now() - since).toBeGreaterThan(23.9 * 3_600_000);
-      expect(Date.now() - since).toBeLessThan(24.1 * 3_600_000);
-      expect(result.environmentIgnored).toMatch(/carry no environment/);
-      const [traces, scores] = platform.observed.filter(request => !/environments/.test(request.path));
-      expect(traces!.query).toHaveProperty('startedAt');
-      expect(traces!.query).not.toHaveProperty('environment');
-      expect(scores!.query).toHaveProperty('timestamp');
+        expect(result.since).toBe('2026-12-14T09:00:20.000Z');
+        expect(result.runs.rows.map((row: { traceId: string }) => row.traceId)).toEqual(['trace-recovered']);
+        // trace-fail's low score was written at 09:00:46, inside the window; trace-ok's, at 09:00:07, isn't scanned.
+        expect(result.lowScores).toMatchObject({ scanned: 1 });
+        expect(result.lowScores.rows).toEqual([expect.objectContaining({ traceId: 'trace-fail', score: 0.1 })]);
+        expect(result.environmentIgnored).toMatch(/carry no environment/);
+        const [traces, scores] = platform.observed.filter(request => !/environments/.test(request.path));
+        expect(traces!.query).not.toHaveProperty('environment');
+        expect(JSON.parse(traces!.query.startedAt!)).toMatchObject({ start: '2026-12-14T09:00:20.000Z' });
+        expect(JSON.parse(scores!.query.timestamp!)).toMatchObject({ start: '2026-12-14T09:00:20.000Z' });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('pages failed runs and low scores, capping each and clipping long names', async () => {
@@ -1032,21 +1129,55 @@ describe('workstation assistant', () => {
       expect(result.finding).toBe(
         'agent run: Support failed at llm: gpt-5-mini: Model call failed: context length exceeded. 2 other spans also failed, off that path.',
       );
+      // The cause, then the failures off its path; the root only repeats the cause's error.
       expect(result.errors.map((error: { spanId: string }) => error.spanId)).toEqual([
         'rec-llm',
-        'trace-recovered-root',
         'rec-docs',
+        'rec-http',
       ]);
-      expect(result.errors[2]).toMatchObject({
+      expect(result.errors[1]).toMatchObject({
         onFailurePath: false,
         path: ['agent run: Support', 'tool: fetch-docs'],
       });
       // An error object without a message is redacted by key before it becomes text.
-      expect(result.errors[2].error).toContain('"apiKey":"[redacted]"');
-      expect(result.errors[2].error).toContain('https://docs.example/a');
+      expect(result.errors[1].error).toContain('"apiKey":"[redacted]"');
+      expect(result.errors[1].error).toContain('https://docs.example/a');
       // Slowest lists the spans doing the work, not the wrappers around them.
       expect(result.slowest.map((span: { spanId: string }) => span.spanId)).toEqual(['rec-llm', 'rec-http']);
       expectNoSecrets(wire);
+    });
+
+    it('keeps a nested failure the run went on past ahead of the ancestors that repeat the cause', async () => {
+      const { result } = await toolResult('inspect_failure', { traceId: 'trace-nested' });
+
+      expect(result.finding).toBe(
+        'agent run: Nested failed at llm: gpt-5-mini via step: answer: Model call failed: rate limited. 1 other span also failed, off that path.',
+      );
+      expect(result.errors).toEqual([
+        expect.objectContaining({ spanId: 'nest-llm', onFailurePath: true }),
+        expect.objectContaining({
+          spanId: 'nest-search',
+          onFailurePath: false,
+          error: 'search returned 500',
+          path: ['agent run: Nested', 'step: answer', 'tool: search'],
+        }),
+        expect.objectContaining({ spanId: 'nest-step', onFailurePath: true }),
+      ]);
+    });
+
+    it('follows the failed child whose error the parent wraps, not just the last one to fail', async () => {
+      const { result } = await toolResult('inspect_failure', { traceId: 'trace-wrapped' });
+
+      expect(result.finding).toBe(
+        'agent run: Wrapped failed at tool: lookup: lookup timed out. 1 other span also failed, off that path.',
+      );
+      expect(
+        result.errors.map((error: { spanId: string; onFailurePath: boolean }) => [error.spanId, error.onFailurePath]),
+      ).toEqual([
+        ['wrap-lookup', true],
+        ['wrap-llm', false],
+        ['wrap-root', true],
+      ]);
     });
 
     it('carries an error’s details, redacted by key, beside its message', () => {
@@ -1064,8 +1195,12 @@ describe('workstation assistant', () => {
       expect(result.spanCount).toBe(HUGE_SPANS + DEEP_CHAIN + 2 + 1);
       expect(result.errorCount).toBe(HUGE_ERRORS + DEEP_CHAIN + 2 + 1);
       expect(result.errors).toHaveLength(3);
-      // The failure is followed down the chain that carries the root's error, as deep as the cap allows.
+      // The failure is followed down the chain that carries the root's error, as deep as the cap allows,
+      // and the finding says where it stopped without losing its last clause to a long error.
       expect(result.errors[0]).toMatchObject({ onFailurePath: true });
+      expect(result.finding).toMatch(
+        /other spans also failed, off that path\. The failure path was followed 256 spans down and stops there; failed spans go deeper\.$/,
+      );
       expect(result.errors[0].name).toMatch(/^deep step \d+ n+…$/);
       expect(result.errors[0].path[0]).toBe('workflow run: backfill');
       expect(result.errors[0].path[1]).toBe('…');

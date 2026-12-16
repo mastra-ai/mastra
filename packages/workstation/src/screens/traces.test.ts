@@ -344,7 +344,7 @@ describe('Diagnose from Traces', () => {
     for (const call of calls) {
       for (const secret of ['hunter2', 'abc123', 'sk-live-secret']) expect(call.wire).not.toContain(secret);
     }
-    // The tool read the trace, its spans, logs and scores; nothing else.
+    // The tool read the trace, its spans, logs and scores; the platform suite proves every diagnosis read is a GET.
     const reads = requests().map(request => request.path);
     expect(reads).toContain('/api/observability/traces/trace-nightly/light');
     expect(reads).toContain('/api/observability/logs');
