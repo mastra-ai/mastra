@@ -393,6 +393,15 @@ describe('Project workspace navigation', () => {
     const { app } = await openProject();
     await press(app, keys.ctrlK, 'Go to');
     await press(app, 'agent: ', /Agent: Support\s+agents[\s\S]*Agent: Publisher\s+agents/);
+    // Hints share a column, so a shorter label doesn't run into its hint.
+    const hintColumn = (label: string) => {
+      const line =
+        frame(app)
+          .split('\n')
+          .find(row => row.includes(label)) ?? '';
+      return line.indexOf('agents', line.indexOf(label));
+    };
+    expect(hintColumn('Agent: Support')).toBe(hintColumn('Agent: Publisher'));
     await press(app, 'Pub', /▸ Agent: Publisher/);
     await press(app, '\r', '● Ready');
     expect(frame(app)).toContain('Publisher');

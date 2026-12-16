@@ -65,7 +65,6 @@ const maxLines = 2_000;
 
 const INTRO =
   'Ask in plain language: agents, traces, infrastructure, knowledge, memory, connections.\n' +
-  'Operator reads freely and asks before every change.\n' +
   'Coding tasks run Mastra Code in a sandbox; it asks before each edit and command.';
 
 /** Marks a notice that reports setup finishing, shown in the success color. */
@@ -83,7 +82,7 @@ export function welcomeLine(welcome: AssistantWelcome): string {
   const organization = welcome.organization();
   const where = `${organization ? `${organization} › ` : ''}${welcome.project()}`;
   const hello = welcome.userName ? `Hi ${welcome.userName}. ` : '';
-  return `${hello}Operator works in ${where} with your credentials.`;
+  return `${hello}Operator works in ${where}.`;
 }
 
 /** How Operator's fleet tools reach the person's threads with managed agents. */

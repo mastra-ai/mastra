@@ -74,12 +74,12 @@ async function ask(app: TestApp, prompt: string, expected: string | RegExp) {
 describe('Assistant', () => {
   it('welcomes the signed-in person by name, with the organization and project it works in', async () => {
     const { app } = await openAssistant({ userName: 'Ada' });
-    await press(app, '', /Hi Ada\. Operator works in .+ › Local project with your credentials\./);
+    await press(app, '', /Hi Ada\. Operator works in .+› Local project\.\s*$/m);
   });
 
   it('welcomes without a name when the launcher has none', async () => {
     const { app } = await openAssistant();
-    await press(app, '', /│\s+Operator works in .*Local project with your credentials\./);
+    await press(app, '', /│\s+Operator works in .*Local project\.\s*$/m);
     expect(frame(app)).not.toContain('Hi ');
   });
 
