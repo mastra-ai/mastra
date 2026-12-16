@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RebasePendingError } from '../../capabilities/version-control.js';
 import { SourceControlStorageInMemory } from '../../storage/domains/source-control/inmemory.js';
@@ -839,6 +839,14 @@ describe('buildGitLabVersionControl', () => {
 describe('rebasing a merge request that fell behind its target branch', () => {
   const BEHIND = mergeRequest({ sha: 'a'.repeat(40), detailed_merge_status: 'need_rebase' });
 
+  const polling = { intervalMs: 1_000, timeoutMs: 3_000, pendingTimeoutMs: 5_000 };
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   function gitlab(
     reads: Array<Partial<GitLabMergeRequest>>,
     rebase: () => Response = () => json({ rebase_in_progress: true }, 202),
@@ -859,7 +867,7 @@ describe('rebasing a merge request that fell behind its target branch', () => {
     const api = new GitLabApiClient({ baseUrl: 'https://gitlab.example.com', accessToken: 'glpat-secret', fetchImpl });
     const versionControl = buildGitLabVersionControl({
       contextForConnection: async () => ({ api, connection: CONNECTION, host: 'gitlab.example.com' }),
-      rebasePolling: { intervalMs: 1, timeoutMs: 40, pendingTimeoutMs: 400 },
+      rebasePolling: polling,
     });
     const rebasePullRequest = () =>
       versionControl.rebasePullRequest!({ connection: CONNECTION, sourceId: 'acme/app', pullRequestId: '17' });
@@ -886,7 +894,9 @@ describe('rebasing a merge request that fell behind its target branch', () => {
       { rebase_in_progress: false, sha: rebased, detailed_merge_status: 'mergeable', merge_error: null },
     ]);
 
-    await expect(rebasePullRequest()).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: rebased });
+    const outcome = rebasePullRequest();
+    await vi.advanceTimersByTimeAsync(2 * polling.intervalMs);
+    await expect(outcome).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: rebased });
 
     expect(requests).toEqual([
       'GET /api/v4/projects/acme%2Fapp/merge_requests/17',
@@ -963,10 +973,15 @@ describe('rebasing a merge request that fell behind its target branch', () => {
 
   it('says the rebase is still pending when GitLab has not finished, and lets the caller keep waiting', async () => {
     const rebased = 'd'.repeat(40);
-    const stillRunning = Array.from({ length: 80 }, () => ({ rebase_in_progress: true }));
+    // One immediate read, then one at each tick through the foreground deadline.
+    const stillRunning = Array.from({ length: 1 + polling.timeoutMs / polling.intervalMs }, () => ({
+      rebase_in_progress: true,
+    }));
     const { rebasePullRequest } = gitlab([{}, ...stillRunning, { rebase_in_progress: false, sha: rebased }]);
 
-    const pending = await rebasePullRequest().catch(error => error);
+    const attempt = rebasePullRequest().catch(error => error);
+    await vi.advanceTimersByTimeAsync(polling.timeoutMs);
+    const pending = await attempt;
 
     expect(pending).toBeInstanceOf(RebasePendingError);
     expect(pending.message).toMatch(/still rebasing/);
@@ -991,7 +1006,7 @@ describe('rebasing a merge request that fell behind its target branch', () => {
     const api = new GitLabApiClient({ baseUrl: 'https://gitlab.example.com', accessToken: 'glpat-secret', fetchImpl });
     const versionControl = buildGitLabVersionControl({
       contextForConnection: async () => ({ api, connection: CONNECTION, host: 'gitlab.example.com' }),
-      rebasePolling: { intervalMs: 1, timeoutMs: 40 },
+      rebasePolling: polling,
     });
 
     const pending = await versionControl.rebasePullRequest!({
@@ -1001,16 +1016,22 @@ describe('rebasing a merge request that fell behind its target branch', () => {
     }).catch(error => error);
 
     expect(pending).toBeInstanceOf(RebasePendingError);
-    await expect(pending.waitForOutcome()).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: rebased });
+    const outcome = pending.waitForOutcome();
+    await vi.advanceTimersByTimeAsync(polling.intervalMs);
+    await expect(outcome).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: rebased });
     expect(requests.filter(request => request.startsWith('PUT'))).toHaveLength(1);
   });
 
   it('gives up on a pending rebase GitLab never finishes', async () => {
     const { rebasePullRequest } = gitlab([{}, { rebase_in_progress: true }]);
 
-    const pending = await rebasePullRequest().catch(error => error);
+    const attempt = rebasePullRequest().catch(error => error);
+    await vi.advanceTimersByTimeAsync(polling.timeoutMs);
+    const pending = await attempt;
 
-    await expect(pending.waitForOutcome()).rejects.toThrow(/did not finish rebasing/);
+    const failure = expect(pending.waitForOutcome()).rejects.toThrow(/did not finish rebasing/);
+    await vi.advanceTimersByTimeAsync(polling.pendingTimeoutMs);
+    await failure;
   });
 
   it('refuses a merge request that is already merged or closed', async () => {
