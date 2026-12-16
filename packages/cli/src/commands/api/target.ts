@@ -90,7 +90,7 @@ export async function resolveTarget(
   }
 
   if (isLearningPath(path)) {
-    return resolvePlatformServiceTarget(LEARNING_URL, customHeaders, timeoutMs, { includeOrganization: true });
+    return resolvePlatformServiceTarget(LEARNING_URL, customHeaders, timeoutMs);
   }
 
   if (await canReachLocal(timeoutMs, fetchFn, apiPrefix)) {
@@ -146,7 +146,6 @@ async function resolvePlatformServiceTarget(
   customHeaders: Record<string, string>,
   timeoutMs: number,
   options: {
-    includeOrganization?: boolean;
     /** Pick the observability host for the project's region, using this fetch for the lookup. */
     resolveObservabilityRegion?: typeof fetch;
     /** Already-loaded project config, to avoid reading it twice. */
@@ -179,9 +178,12 @@ async function resolvePlatformServiceTarget(
     headers[PROJECT_ID_HEADER] = projectId;
   }
 
-  // The learning endpoint binds tenant scope from the organization header.
-  if (options.includeOrganization && !explicitOrganizationId) {
-    const organizationId = envOrganizationId || projectConfig?.organizationId;
+  // Hosted services bind tenant scope from the organization header. Without it, a user token resolves to the
+  // user's default organization, which can differ from the project's and fail the project check. The linked
+  // project's organization only applies when the request targets that project.
+  if (!explicitOrganizationId) {
+    const organizationId =
+      envOrganizationId || (projectId === projectConfig?.projectId ? projectConfig?.organizationId : undefined);
     if (organizationId) {
       headers[ORGANIZATION_ID_HEADER] = organizationId;
     }
