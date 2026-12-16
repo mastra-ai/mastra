@@ -133,6 +133,7 @@ describe('scenario: a tool call approved while the session checkout is being reb
       stopped = true;
       for (const session of sessions) session.thread.detachFromCurrent();
       await code.controller.destroy();
+      await code.controller.getMastra()!.shutdown();
     };
     stops.push(stop);
     const openSession = async (sessionId: string) => {
@@ -161,7 +162,9 @@ describe('scenario: a tool call approved while the session checkout is being reb
     session.subscribe(event => {
       if (event.type === 'error') errors.push(event.error.message);
     });
-    void session.sendMessage({ content: 'Commit the follow-up.', requestContext: ownerContext() }).catch(() => {});
+    const run = session
+      .sendMessage({ content: 'Commit the follow-up.', requestContext: ownerContext() })
+      .catch(() => {});
     await vi.waitFor(
       () => {
         expect(errors).toEqual([]);
@@ -169,7 +172,7 @@ describe('scenario: a tool call approved while the session checkout is being reb
       },
       { timeout: 30_000 },
     );
-    return { ...server, session, errors };
+    return { ...server, session, errors, run };
   }
 
   /** The rebase route's part: take the checkout, move it to the rebased head, give it back. */
@@ -268,6 +271,9 @@ describe('scenario: a tool call approved while the session checkout is being reb
     const committedOn: string[] = [];
     const first = await sessionWaitingForApproval(sessionId, committedOn, checkout);
     await first.stop();
+    await first.run;
+    expect(first.session.run.isRunning()).toBe(false);
+    expect(committedOn).toEqual([]);
 
     const { openSession } = await factoryServer(committedOn, checkout);
     const session = await openSession(sessionId);
