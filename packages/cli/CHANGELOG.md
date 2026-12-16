@@ -1,5 +1,37 @@
 # mastra
 
+## 1.44.0-alpha.14
+
+### Minor Changes
+
+- Added `mastra api factory memory get|model|thresholds|attachments` to read and change Factory memory settings, and the selected organization is now sent with them. ([#33564](https://github.com/mastra-ai/mastra/pull/33564))
+
+  ```bash
+  mastra api factory memory thresholds '{"observationThreshold":30000}'
+  mastra api factory memory get '{"factoryId":"<project-id>"}'
+  ```
+
+- Added `mastra api factory models` and `mastra api factory providers` to list the models and model providers you can use in a Factory, and send the selected organization with them. ([#33515](https://github.com/mastra-ai/mastra/pull/33515))
+
+  ```bash
+  mastra api factory models
+  mastra api factory models '{"factoryId":"<project-id>"}'
+  mastra api factory providers
+  ```
+
+### Patch Changes
+
+- Factory now reads your Mastra Gateway credits while it checks your sign-in, instead of waiting for the page to open first. ([#33554](https://github.com/mastra-ai/mastra/pull/33554))
+
+- Factory's new session page now looks like any other session: the heading, starters and activity sit in the empty thread, and the composer sits at the bottom of the page. When no model or provider credential is set up, the setup message takes the whole page. ([#33517](https://github.com/mastra-ai/mastra/pull/33517))
+
+- The counts on Factory's new session starter cards now use the same display text as the rest of the design system. ([#33524](https://github.com/mastra-ai/mastra/pull/33524))
+
+- Updated dependencies [[`78e6ad5`](https://github.com/mastra-ai/mastra/commit/78e6ad57ad9baebb571a4c12467b4e19e79e0364), [`f4d8afc`](https://github.com/mastra-ai/mastra/commit/f4d8afc5dd9693dd0bd220fc7b660693187fced3), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`bd4396f`](https://github.com/mastra-ai/mastra/commit/bd4396f60bf3d7f7cbef7756ad0df406f762cc8f), [`0fb9194`](https://github.com/mastra-ai/mastra/commit/0fb91944367aff3a2782357d215c329cbe1fc837), [`acba03f`](https://github.com/mastra-ai/mastra/commit/acba03f06907c5d7c90d2d8ad68d4825c6733ce8), [`79b4bc3`](https://github.com/mastra-ai/mastra/commit/79b4bc3619950443573652ecff8fdbaf8bcd3544), [`9eae6ba`](https://github.com/mastra-ai/mastra/commit/9eae6ba4ab313969aa4e04cafb135e39364c1488), [`daa53f8`](https://github.com/mastra-ai/mastra/commit/daa53f83f48a2e6a76961502422bc79c1be63bc5), [`56bc54c`](https://github.com/mastra-ai/mastra/commit/56bc54ca440a4f08a71b0615c2345b4a48087c0a), [`89f6a00`](https://github.com/mastra-ai/mastra/commit/89f6a00a6fe41f553b74431454a762e5edce8018), [`56bc54c`](https://github.com/mastra-ai/mastra/commit/56bc54ca440a4f08a71b0615c2345b4a48087c0a), [`c403457`](https://github.com/mastra-ai/mastra/commit/c403457f6bc2011145da4b6b5f7f3a58aea5094d), [`3c71fbe`](https://github.com/mastra-ai/mastra/commit/3c71fbeaab11f1575e6ff67f00ec4a7db31bcc2a)]:
+  - @mastra/core@1.90.0-alpha.13
+  - @mastra/platform@0.5.0-alpha.14
+  - @mastra/deployer@1.90.0-alpha.13
+
 ## 1.44.0-alpha.13
 
 ### Minor Changes
