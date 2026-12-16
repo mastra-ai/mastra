@@ -476,7 +476,7 @@ const session = await orderController.createSession({
 let suspendedToolCallId: string | undefined
 
 session.subscribe(event => {
-  if (event.type === 'tool_suspended' && event.toolName === 'ask_user') {
+  if (event.type === 'tool_suspended' && event.toolName === 'agent-addressAgent') {
     suspendedToolCallId = event.toolCallId
   }
 })
