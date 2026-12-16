@@ -323,10 +323,7 @@ describe('OpenAI schema rules: keyword matrix', () => {
     });
     expect(sentProperty(structuredClone(prop), false, 'ft:gpt-4.1-mini:acme::abc123')).toEqual(prop);
     const num = { type: 'number', minimum: 1, maximum: 5, multipleOf: 1 } as JSONSchema7;
-    expect(sentProperty(structuredClone(num), true, 'ft:gpt-4.1-mini:acme::abc123')).toEqual({
-      type: 'number',
-      description: 'Must be a multiple of 1.',
-    });
+    expect(sentProperty(structuredClone(num), true, 'ft:gpt-4.1-mini:acme::abc123')).toEqual({ type: 'number' });
     const arr = { type: 'array', items: S, minItems: 1, maxItems: 3 } as JSONSchema7;
     expect(sentProperty(structuredClone(arr), true, 'ft:gpt-4.1-mini:acme::abc123')).toEqual({
       type: 'array',
@@ -561,9 +558,9 @@ describe('OpenAI schema rules: validation still checks the original schema', () 
 // Paired live runs (gpt-5.4-mini and gpt-6-luna on Responses, gpt-5.4-mini and gpt-4.1-mini on Chat Completions,
 // strict, 5 calls each, 20 per side): arguments valid against the original schema without and with the note.
 // uri format 12→20, lookahead pattern 0→11, uniqueItems 3→10, not 0→15, contains 0→4, if/then/else 0→15;
-// for fine-tuned models (same keywords removed on a base model): pattern 0→18, multipleOf 0→14, maxLength 0→13,
-// maxItems 0→12, minLength 2→9. No note where it did not help: maximum 0→1, dependentRequired 20→20. maxItems
-// gets no note either: with an auto tool choice the note made models silently drop requested items (see below).
+// for fine-tuned models (same keywords removed on a base model): pattern 0→18, maxLength 0→13,
+// minLength 2→9. No note where it did not help: maximum 0→1, dependentRequired 20→20. maxItems and multipleOf get no
+// note either: with an auto tool choice those notes made models silently change what the user asked for (see below).
 describe('OpenAI schema rules: a note for a constraint strict mode removes', () => {
   it.each<[string, JSONSchema7, string | undefined, string?]>([
     [
@@ -614,16 +611,28 @@ describe('OpenAI schema rules: a note for a constraint strict mode removes', () 
     expect(sent({ type: 'string', pattern: '^[A-Z]{3}$' }).description).toBe(
       'Must match the regular expression ^[A-Z]{3}$.',
     );
-    expect(sent({ type: 'integer', multipleOf: 5, minimum: 0, maximum: 10 })).toEqual({
-      type: 'integer',
-      description: 'Must be a multiple of 5.',
-    });
+    expect(sent({ type: 'integer', multipleOf: 5, minimum: 0, maximum: 10 })).toEqual({ type: 'integer' });
     expect(sent({ type: 'array', items: S, minItems: 1, maxItems: 2 }).description).toBe('At least 1 item.');
   });
 
   // With an auto tool choice, a maxItems note made models drop an item the user asked for (4 invitees, at most 3:
   // 14 of 20 calls sent 3 and said nothing) where without it they sent all 4 and Mastra's validation rejected the
   // call. So a fine-tuned model gets maxItems as removed, with no note, and validation still enforces it.
+  // The same happened with multipleOf: asked for 10 bottles that ship in packs of 6, models given the note ordered 12
+  // in 8 of 20 calls; without it they sent 10 and validation rejected the call.
+  it('sends multipleOf to a fine-tuned model without a note, as if no note were written', () => {
+    const ft = 'ft:gpt-4.1-mini:acme::abc123';
+    const prop = { type: 'integer', multipleOf: 6, description: 'Number of bottles' } as JSONSchema7;
+    expect(sentProperty(structuredClone(prop), true, ft)).toEqual({
+      type: 'integer',
+      description: 'Number of bottles',
+    });
+    const compat = layer(true, ft).processToCompatSchema(rootFor(prop) as any);
+    expect((compat['~standard'].validate({ v: 10 }) as any).issues?.length).toBeGreaterThan(0);
+    expect((compat['~standard'].validate({ v: 12 }) as any).issues).toBeUndefined();
+    expect(sentProperty(structuredClone(prop), true)).toEqual(prop);
+  });
+
   it('sends maxItems to a fine-tuned model without a note, as if no note were written', () => {
     const ft = 'ft:gpt-4.1-mini:acme::abc123';
     const prop = { type: 'array', items: S, maxItems: 3, description: 'Addresses to invite' } as JSONSchema7;
