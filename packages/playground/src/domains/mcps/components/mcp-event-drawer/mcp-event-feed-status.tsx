@@ -51,7 +51,7 @@ export function McpEventFeedStatus({ status, canStream, cursor }: McpEventFeedSt
           <Txt as="span" variant="caption" font="mono" truncate className="min-w-0">
             {cursor}
           </Txt>
-          <CopyButton tooltip="Copy cursor" content={cursor} />
+          <CopyButton label="cursor" content={cursor} />
         </span>
       )}
     </div>

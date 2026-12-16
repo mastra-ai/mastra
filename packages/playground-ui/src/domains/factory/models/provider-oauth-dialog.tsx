@@ -206,7 +206,7 @@ function DeviceCodeDialog({ provider, session, actions, onClose, onComplete, sco
               <Txt as="span" variant="title" font="mono" wrap="anywhere" className="min-w-0 flex-1 select-all">
                 {session.userCode}
               </Txt>
-              <CopyButton content={session.userCode} variant="ghost" size="icon-sm" tooltip="Copy code" />
+              <CopyButton content={session.userCode} variant="ghost" size="icon-sm" label="code" />
             </div>
           )}
           <Button

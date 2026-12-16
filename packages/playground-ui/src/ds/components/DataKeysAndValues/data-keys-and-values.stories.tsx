@@ -146,7 +146,7 @@ export const ValueWithCopyBtn: Story = {
       <DataKeysAndValues.Key>Span ID</DataKeysAndValues.Key>
       <DataKeysAndValues.ValueWithCopyBtn copyValue="span-001-xyz">span-001-xyz</DataKeysAndValues.ValueWithCopyBtn>
       <DataKeysAndValues.Key>API Key</DataKeysAndValues.Key>
-      <DataKeysAndValues.ValueWithCopyBtn copyValue="sk-1234" copyTooltip="Copy API key">
+      <DataKeysAndValues.ValueWithCopyBtn copyValue="sk-1234" copyLabel="API key">
         sk-1234
       </DataKeysAndValues.ValueWithCopyBtn>
     </DataKeysAndValues>

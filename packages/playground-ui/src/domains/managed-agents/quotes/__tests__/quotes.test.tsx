@@ -32,13 +32,35 @@ describe('quotes in the managed-agents chat', () => {
   describe('when the person copies selected text', () => {
     beforeEach(async () => {
       chat = renderChat({ quotes: true });
-      dragSelect([textNode(SECOND), 0], [textNode(SECOND), 'Soft rows'.length]);
+      dragSelect([textNode(SECOND), 'Soft '.length], [textNode(SECOND), 'Soft rows'.length]);
       fireEvent.click(await screen.findByRole('button', { name: 'Copy' }));
     });
 
-    it('puts the text on the clipboard and closes the toolbar', async () => {
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith('Soft rows'));
-      await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Selected text' })).toBeNull());
+    it('puts the text on the clipboard, says so, then closes the toolbar', async () => {
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('rows'));
+      expect(await screen.findByRole('button', { name: 'Selection copied' })).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Selected text' })).toBeNull(), {
+        timeout: 3000,
+      });
+    });
+
+    it('still copies when the page has lost its selection', async () => {
+      // The toolbar can outlive the document's selection (focus moved, the page cleared it).
+      document.getSelection()?.removeAllRanges();
+      writeText.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: /Copy|Selection copied/ }));
+
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('rows'));
+    });
+
+    it('stays open for the same words selected somewhere else meanwhile', async () => {
+      await screen.findByRole('button', { name: 'Selection copied' });
+      // "rows" in another paragraph: the same text as a copy of "rows" here would be, in a different place.
+      dragSelect([textNode(REPLY), 'Open '.length], [textNode(REPLY), 'Open rows'.length]);
+      await new Promise(resolve => setTimeout(resolve, 1500));
+
+      expect(screen.getByRole('toolbar', { name: 'Selected text' })).toBeTruthy();
+      expect(document.getSelection()?.toString()).toBe('rows');
     });
 
     it('adds nothing to the chat', () => {
@@ -114,7 +136,9 @@ describe('quotes in the managed-agents chat', () => {
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Copy' }));
       await user.keyboard('{Enter}');
 
-      await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Selected text' })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Selected text' })).toBeNull(), {
+        timeout: 3000,
+      });
       expect(document.activeElement).toBe(conversation);
     });
   });

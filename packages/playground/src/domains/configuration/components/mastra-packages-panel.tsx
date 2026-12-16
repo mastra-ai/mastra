@@ -61,10 +61,9 @@ export const MastraPackagesPanel = ({ version }: MastraPackagesPanelProps) => {
         <div className="flex items-center gap-0.5">
           <CopyButton
             content={installedPackages.map(pkg => `${pkg.name}@${pkg.version}`).join('\n')}
-            tooltip="Copy versions"
+            label="versions"
             variant="ghost"
             size="icon-sm"
-            showToast={false}
           />
           <Button
             variant="ghost"

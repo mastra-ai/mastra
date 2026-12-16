@@ -1,20 +1,16 @@
 import { Badge } from '@/ds/components/Badge';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
-import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
+import { CopyIcon, CopyTooltip } from '@/ds/components/CopyButton';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 
 /** The workflow's id as a badge that copies it, for use in code. */
 export function WorkflowIdCopyBadge({ workflowId }: { workflowId: string }) {
-  const { handleCopy } = useCopyToClipboard({ text: workflowId });
+  const { status, handleCopy } = useCopyToClipboard({ text: workflowId, label: 'workflow ID' });
 
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button type="button" onClick={handleCopy} className="h-badge-default shrink-0">
-          <Badge icon={<IconSquareBehindSquare1 />}>{workflowId}</Badge>
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>Copy workflow ID for use in code</TooltipContent>
-    </Tooltip>
+    <CopyTooltip status={status} label="workflow ID" tooltip="Copy workflow ID for use in code">
+      <button type="button" onClick={handleCopy} className="h-badge-default shrink-0">
+        <Badge icon={<CopyIcon status={status} />}>{workflowId}</Badge>
+      </button>
+    </CopyTooltip>
   );
 }

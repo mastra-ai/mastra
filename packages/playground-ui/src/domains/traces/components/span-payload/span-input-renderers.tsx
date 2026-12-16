@@ -33,7 +33,7 @@ function SpanAgentRunResumeRenderer({ value }: { value: AgentRunResumeInput }) {
             {toolCallId !== undefined && (
               <>
                 <DataKeysAndValues.Key>Tool call id</DataKeysAndValues.Key>
-                <DataKeysAndValues.ValueWithCopyBtn copyValue={String(toolCallId)}>
+                <DataKeysAndValues.ValueWithCopyBtn copyValue={String(toolCallId)} copyLabel="tool call ID">
                   {String(toolCallId)}
                 </DataKeysAndValues.ValueWithCopyBtn>
               </>

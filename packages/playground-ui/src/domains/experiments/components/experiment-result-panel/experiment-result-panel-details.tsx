@@ -25,7 +25,7 @@ export function ExperimentResultPanelDetails() {
               <span className="font-mono" title={result.itemId}>
                 {getShortId(result.itemId)}
               </span>
-              <CopyButton content={result.itemId} tooltip="Copy item ID to clipboard" variant="link" />
+              <CopyButton content={result.itemId} label="item ID" variant="link" />
             </span>
           ),
           delta: null,

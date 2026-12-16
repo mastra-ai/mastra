@@ -268,7 +268,7 @@ describe('JSONImportDialog', () => {
     renderDialog();
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
 
-    await screen.findByRole('button', { name: 'Copied' });
+    await screen.findByRole('button', { name: 'Example JSON copied' });
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"input": "How do I reset my password?"'));
   });
 });

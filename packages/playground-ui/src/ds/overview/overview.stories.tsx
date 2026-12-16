@@ -741,7 +741,7 @@ function InstallCard() {
               <Truncate variant="label" font="mono" charCount={18}>
                 sk_live_7f3a9c19e2b04d
               </Truncate>
-              <CopyButton content="sk_live_7f3a9c19e2b04d" tooltip="Copy key" />
+              <CopyButton content="sk_live_7f3a9c19e2b04d" label="key" />
             </div>
           </Steps.Step>
         </Steps>

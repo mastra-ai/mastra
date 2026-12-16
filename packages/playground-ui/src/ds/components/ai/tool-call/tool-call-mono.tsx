@@ -11,13 +11,22 @@ const monoTones = {
 
 export interface ToolCallMonoProps extends ComponentProps<'pre'> {
   copyText: string;
+  /** What the copy button copies, e.g. "command". */
+  copyLabel?: string;
   /** Ink of the text: `ink` for what the agent ran (a command), `destructive` for an error. Defaults to `muted`,
    * for arguments and output. */
   tone?: keyof typeof monoTones;
 }
 
 /** Monospace body block of an expanded call — arguments, command, output — with a hover copy. */
-export const ToolCallMono = ({ copyText, tone = 'muted', className, children, ...props }: ToolCallMonoProps) => (
+export const ToolCallMono = ({
+  copyText,
+  copyLabel,
+  tone = 'muted',
+  className,
+  children,
+  ...props
+}: ToolCallMonoProps) => (
   <div className="group/block relative max-w-full min-w-0">
     <pre
       className={cn(
@@ -31,6 +40,7 @@ export const ToolCallMono = ({ copyText, tone = 'muted', className, children, ..
     </pre>
     <CopyButton
       content={copyText}
+      label={copyLabel}
       variant="ghost"
       className="absolute top-1 right-1 opacity-0 transition-opacity group-hover/block:opacity-100 focus-visible:opacity-100"
     />
@@ -39,7 +49,7 @@ export const ToolCallMono = ({ copyText, tone = 'muted', className, children, ..
 
 /** A shell command as the body shows it: `$` in the margin, the copy takes the command alone. */
 export const ToolCallCommand = ({ command }: { command: string }) => (
-  <ToolCallMono copyText={command} tone="ink">
+  <ToolCallMono copyText={command} copyLabel="command" tone="ink">
     <span className="text-muted-foreground select-none">$ </span>
     {command}
   </ToolCallMono>

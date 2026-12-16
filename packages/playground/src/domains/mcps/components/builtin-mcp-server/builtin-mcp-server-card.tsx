@@ -116,7 +116,7 @@ function MissingPackageContent() {
         The built-in MCP server is enabled, but it needs the <InlineCode>@mastra/mcp</InlineCode> package. Install it
         and restart the server.
       </Txt>
-      <CodeBlock code="npm install @mastra/mcp" lang="bash" copyTooltip="Copy install command" />
+      <CodeBlock code="npm install @mastra/mcp" lang="bash" copyLabel="install command" />
       <DocsLink />
     </>
   );
@@ -141,7 +141,7 @@ function EnabledContent({ descriptor }: { descriptor: EnabledDescriptor }) {
           <Txt as="span" font="mono" wrap="anywhere" className="min-w-0">
             {url}
           </Txt>
-          <CopyButton tooltip="Copy MCP endpoint URL" content={url} />
+          <CopyButton label="MCP endpoint URL" content={url} />
         </div>
       </div>
 
@@ -178,7 +178,7 @@ function EnabledContent({ descriptor }: { descriptor: EnabledDescriptor }) {
           value={active}
           onValueChange={setActive}
           selector="tabs"
-          copyTooltip="Copy snippet"
+          copyLabel="snippet"
         />
         <Txt variant="body-sm" tone="muted">
           Tools are listed per caller, so connect a client to see the tools your token can use.

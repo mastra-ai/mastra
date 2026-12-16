@@ -70,7 +70,9 @@ export const WorkflowBadge = ({
 
   let suspendPayloadSlot =
     typeof suspendPayload === 'string' ? (
-      <ToolCallMono copyText={suspendPayload}>{suspendPayload}</ToolCallMono>
+      <ToolCallMono copyText={suspendPayload} copyLabel="suspend payload">
+        {suspendPayload}
+      </ToolCallMono>
     ) : (
       <CodeEditor data={suspendPayload} data-testid="tool-suspend-payload" />
     );

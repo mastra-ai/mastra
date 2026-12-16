@@ -79,7 +79,7 @@ export function LogDataPanel({
                           # {log.traceId}
                         </Txt>
                       </Button>
-                      <CopyButton content={log.traceId} tooltip="Copy trace ID to clipboard" />
+                      <CopyButton content={log.traceId} label="trace ID" />
                     </ButtonsGroup>
                   )}
                   {log.spanId && (
@@ -96,7 +96,7 @@ export function LogDataPanel({
                           # {log.spanId}
                         </Txt>
                       </Button>
-                      <CopyButton content={log.spanId} tooltip="Copy span ID to clipboard" />
+                      <CopyButton content={log.spanId} label="span ID" />
                     </ButtonsGroup>
                   )}
                 </div>

@@ -435,7 +435,7 @@ describe('TracePanel, fully composed — the header', () => {
     expect(copyId.querySelector('[data-slot="button-icon"] svg')).not.toBeNull();
 
     fireEvent.focus(copyId);
-    expect((await screen.findByRole('tooltip')).textContent).toBe('Copy to clipboard');
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Copy trace ID');
 
     // Header row, in reading order: previous/next, trace id, then what ran, how it ended and the numbers, close last.
     const headerRow = heading.parentElement?.parentElement;

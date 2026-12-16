@@ -145,7 +145,7 @@ export function AgentPlaygroundVersionBar({
           </Txt>
         )}
 
-        {currentValue && <CopyButton content={currentValue} tooltip="Copy version ID" />}
+        {currentValue && <CopyButton content={currentValue} label="version ID" />}
 
         <InfoTooltip aria-label="Version information" side="bottom" align="start" contentClassName="max-w-56">
           {versionInfoText}

@@ -16,7 +16,7 @@ export function ToolCallArguments({ 'data-testid': testId, showFullContent, ...i
   if (!text) return null;
 
   return (
-    <ToolCallMono copyText={text} data-testid={testId} className="text-foreground">
+    <ToolCallMono copyText={text} copyLabel="arguments" data-testid={testId} className="text-foreground">
       {text}
     </ToolCallMono>
   );

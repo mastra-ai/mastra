@@ -219,7 +219,7 @@ describe('Factory tool body', () => {
       const user = userEvent.setup();
       renderWithProviders(<ToolCard tool={longResultTool} />);
       await user.click(screen.getByRole('button', { name: /Read/ }));
-      await user.click(screen.getByRole('button', { name: 'Copy to clipboard' }));
+      await user.click(screen.getByRole('button', { name: 'Copy output' }));
 
       expect(await navigator.clipboard.readText()).toBe(longResultTool.result);
     });

@@ -14,7 +14,7 @@ function FixStep({ fix }: { fix: string }) {
         index % 2 === 1 ? (
           <span key={index} className="inline-flex items-center gap-0.5 align-middle">
             <InlineCode>{part}</InlineCode>
-            <CopyButton content={part} tooltip={`Copy ${part}`} />
+            <CopyButton content={part} label={part} />
           </span>
         ) : (
           part

@@ -41,7 +41,10 @@ export function DatasetItemDetails({ item, diff }: DatasetItemDetailsProps) {
               title={section.title}
               framed
               actions={
-                <CopyButton content={typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2)} />
+                <CopyButton
+                  content={typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2)}
+                  label={section.title.toLowerCase()}
+                />
               }
             >
               <ComparisonPayload value={payload} />
@@ -89,7 +92,7 @@ function metadataMetrics(item: DatasetItem): ComparisonMetric[] {
           <span className="font-mono" title={item.id}>
             {getShortId(item.id)}
           </span>
-          <CopyButton content={item.id} tooltip="Copy item ID to clipboard" variant="link" />
+          <CopyButton content={item.id} label="item ID" variant="link" />
         </span>
       ),
       delta: null,

@@ -5,8 +5,8 @@ import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
 import type { NewChatAnnotation } from '@/ds/components/ai/annotations/chat-annotations';
 import { useAnnotationSelection } from '@/ds/components/ai/annotations/use-annotation-selection';
 import { Button } from '@/ds/components/Button';
+import { CopyIcon, CopyLabel, copyLabels } from '@/ds/components/CopyButton';
 import { IconOpenQuote1 } from '@/ds/icons/central/IconOpenQuote1';
-import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
 import { FLOATING_POSITION_METHOD } from '@/ds/primitives/floating';
 import { usePortalContainer } from '@/ds/primitives/portal-container';
 import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
@@ -16,6 +16,19 @@ import { cn } from '@/lib/utils';
 export interface QuoteSelectionToolbarProps {
   containerRef: RefObject<HTMLElement | null>;
   onQuote: (quote: NewChatAnnotation) => void;
+}
+
+/** Long enough to see the checkmark and "Copied" before the toolbar goes, as a copy menu item does. */
+const CLOSE_AFTER_COPY_MS = 1000;
+const COPY_LABELS = copyLabels('selection');
+
+function isSameRange(range: Range, selection: Selection | null): boolean {
+  if (!selection || selection.rangeCount !== 1) return false;
+  const current = selection.getRangeAt(0);
+  return (
+    current.compareBoundaryPoints(Range.START_TO_START, range) === 0 &&
+    current.compareBoundaryPoints(Range.END_TO_END, range) === 0
+  );
 }
 
 const hasModifier = (event: KeyboardEvent | ReactKeyboardEvent) => event.altKey || event.ctrlKey || event.metaKey;
@@ -28,7 +41,7 @@ export function QuoteSelectionToolbar({ containerRef, onQuote }: QuoteSelectionT
   const addRef = useRef<HTMLElement>(null);
   const actionsRef = useRef<PopoverPrimitive.Root.Actions>(null);
   const originRef = useRef<HTMLElement>(undefined);
-  const { copyToClipboard } = useCopyToClipboard({ copyMessage: 'Copied' });
+  const { status: copyStatus, copyToClipboard } = useCopyToClipboard({ label: 'selection' });
 
   useEffect(() => {
     if (!open) return;
@@ -82,13 +95,23 @@ export function QuoteSelectionToolbar({ containerRef, onQuote }: QuoteSelectionT
     onQuote({ text: selection.text, source: selection.source });
   };
 
-  const copy = () => {
+  const copy = async () => {
     if (!selection) return;
     // Read before closing: closing clears it. Copy hands focus to nothing else, so it goes back where it came from.
     const origin = originRef.current;
-    copyToClipboard(selection.text);
-    finish();
-    origin?.focus();
+    const domSelection = document.getSelection();
+    const copiedRange = domSelection?.rangeCount ? domSelection.getRangeAt(0).cloneRange() : undefined;
+    // The toolbar stays long enough to show the copy, then closes. A failed copy keeps it open to say so.
+    if (!(await copyToClipboard(selection.text))) return;
+    setTimeout(() => {
+      // Moved on (typing in the composer, say): close without touching their focus or caret.
+      const active = document.activeElement;
+      if (active && active !== document.body && !toolbarRef.current?.contains(active)) return dismiss();
+      // Selected something else meanwhile, even the same words elsewhere: that's a new toolbar, not this one.
+      if (!copiedRange || !isSameRange(copiedRange, document.getSelection())) return;
+      finish();
+      origin?.focus();
+    }, CLOSE_AFTER_COPY_MS);
   };
 
   return (
@@ -141,11 +164,13 @@ export function QuoteSelectionToolbar({ containerRef, onQuote }: QuoteSelectionT
               type="button"
               variant="ghost"
               size="sm"
-              icon={<IconSquareBehindSquare1 />}
-              onClick={copy}
+              icon={<CopyIcon status={copyStatus} />}
+              onClick={() => void copy()}
               onKeyDown={event => returnFocus(event, 'last')}
             >
-              Copy
+              <CopyLabel status={copyStatus} copied={COPY_LABELS.copied} failed={COPY_LABELS.failed}>
+                Copy
+              </CopyLabel>
             </Button>
           </PopoverPrimitive.Popup>
         </PopoverPrimitive.Positioner>

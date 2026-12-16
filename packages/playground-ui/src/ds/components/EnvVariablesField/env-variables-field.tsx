@@ -1,11 +1,10 @@
 import type { ReactNode } from 'react';
+import { CopyIcon, CopyTooltip } from '../CopyButton';
 import { InputGroup, InputGroupAddon, InputGroupButton } from '../InputGroup/input-group';
 import { Txt } from '../Txt';
 import { maskSecret } from './mask-secret';
-import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconEyeOpen } from '@/ds/icons/central/IconEyeOpen';
 import { IconEyeSlash } from '@/ds/icons/central/IconEyeSlash';
-import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { cn } from '@/lib/utils';
 
@@ -49,7 +48,8 @@ export function EnvVariablesField({
   className,
 }: EnvVariablesFieldProps) {
   const text = variables.map(({ name, value }) => `${name}=${value ?? ''}`).join('\n');
-  const { isCopied, copyToClipboard } = useCopyToClipboard({ text, showToast: false });
+  const copyLabel = variables.length > 1 ? 'variables' : (variables[0]?.name ?? 'variable');
+  const { status, handleCopy } = useCopyToClipboard({ text, label: copyLabel });
   const hasSecret = variables.some(variable => variable.secret && variable.value);
   const block = variables.length > 1;
   return (
@@ -92,15 +92,11 @@ export function EnvVariablesField({
             {revealed ? <IconEyeSlash /> : <IconEyeOpen />}
           </InputGroupButton>
         ) : null}
-        <InputGroupButton
-          size="icon-sm"
-          variant="ghost"
-          tooltip={isCopied ? 'Copied' : 'Copy'}
-          aria-label={isCopied ? 'Copied' : block ? 'Copy variables' : `Copy ${variables[0]?.name ?? 'variable'}`}
-          onClick={() => copyToClipboard(text)}
-        >
-          {isCopied ? <IconCheckmark2Medium /> : <IconSquareBehindSquare1 />}
-        </InputGroupButton>
+        <CopyTooltip status={status} label={copyLabel}>
+          <InputGroupButton size="icon-sm" variant="ghost" aria-label={`Copy ${copyLabel}`} onClick={handleCopy}>
+            <CopyIcon status={status} />
+          </InputGroupButton>
+        </CopyTooltip>
         {actions}
       </InputGroupAddon>
     </InputGroup>

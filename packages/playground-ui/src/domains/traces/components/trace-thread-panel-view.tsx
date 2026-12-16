@@ -44,7 +44,7 @@ export function TraceThreadPanelView({
         <DataPanel.HeaderContent>
           <DataPanel.Heading>
             Thread
-            <DataPanel.CopyId id={threadId} />
+            <DataPanel.CopyId id={threadId} label="thread ID" />
           </DataPanel.Heading>
         </DataPanel.HeaderContent>
       </DataPanel.Header>

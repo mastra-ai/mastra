@@ -28,7 +28,7 @@ export function ResultOutputSection({ result, actions, expanded, onExpandedChang
         actions={
           <>
             {actions}
-            <CopyButton content={errorMessage} variant="ghost" />
+            <CopyButton content={errorMessage} label="error" variant="ghost" />
           </>
         }
         expanded={expanded}
@@ -51,7 +51,7 @@ export function ResultOutputSection({ result, actions, expanded, onExpandedChang
       actions={
         <>
           {actions}
-          <CopyButton content={formatPayload(result.output)} variant="ghost" />
+          <CopyButton content={formatPayload(result.output)} label="output" variant="ghost" />
         </>
       }
       expanded={expanded}

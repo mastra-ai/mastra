@@ -91,7 +91,7 @@ describe('ToolBadge MCP task chip', () => {
       Object.assign(navigator, { clipboard: { writeText } });
       render(badge({ result: [progress('working')], status: 'running' }));
 
-      fireEvent.click(within(screen.getByTestId('mcp-task-chip')).getByRole('button', { name: 'Copy MCP task id' }));
+      fireEvent.click(within(screen.getByTestId('mcp-task-chip')).getByRole('button', { name: 'Copy MCP task ID' }));
 
       expect(writeText).toHaveBeenCalledWith('mcp-task-KA3IW6mL');
     });
@@ -115,7 +115,7 @@ describe('ToolBadge MCP task chip', () => {
       expect(within(screen.getByTestId('mcp-task-chip')).getByText('task completed')).toBeTruthy();
       expect(within(screen.getByTestId('mcp-task-chip')).getByText('0:42')).toBeTruthy();
       expect(
-        within(screen.getByTestId('mcp-task-chip')).getByRole('button', { name: 'Copy MCP task id' }),
+        within(screen.getByTestId('mcp-task-chip')).getByRole('button', { name: 'Copy MCP task ID' }),
       ).toBeTruthy();
     });
   });

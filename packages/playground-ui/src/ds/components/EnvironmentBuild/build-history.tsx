@@ -104,7 +104,7 @@ function BuildHistoryRows({
                   {build.templateId ?? build.buildId}
                 </Txt>
               </button>
-              <CopyButton content={build.templateId ?? build.buildId} tooltip="Copy ID" />
+              <CopyButton content={build.templateId ?? build.buildId} label="build ID" />
             </div>
             {expanded && renderDetail(build)}
           </div>

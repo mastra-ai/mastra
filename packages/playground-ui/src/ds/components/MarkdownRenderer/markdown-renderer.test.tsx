@@ -122,7 +122,7 @@ describe('MarkdownRenderer', () => {
     expect(inline.tagName).toBe('CODE');
     expect(inline.closest('pre')).toBeNull();
     expect(inline.querySelector('[class^="syntax-"]')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Copy to clipboard' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
   });
 
   it('opens external links in a new tab without granting opener access', () => {

@@ -112,7 +112,9 @@ export const AgentBadge = ({
 
   let suspendPayloadSlot =
     typeof suspendPayload === 'string' ? (
-      <ToolCallMono copyText={suspendPayload}>{suspendPayload}</ToolCallMono>
+      <ToolCallMono copyText={suspendPayload} copyLabel="suspend payload">
+        {suspendPayload}
+      </ToolCallMono>
     ) : (
       <CodeEditor data={suspendPayload} data-testid="tool-suspend-payload" />
     );
@@ -189,7 +191,7 @@ export const AgentBadge = ({
           })}
 
           {shownError && (
-            <ToolCallMono copyText={shownError} data-testid="agent-error" tone="destructive">
+            <ToolCallMono copyText={shownError} copyLabel="error" data-testid="agent-error" tone="destructive">
               {shownError}
             </ToolCallMono>
           )}

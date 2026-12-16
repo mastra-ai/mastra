@@ -97,7 +97,7 @@ export function RunWorkflowHeader({
         <Txt as="span" variant="meta" font="mono" truncate className="min-w-0" title={runId}>
           {runId}
         </Txt>
-        <CopyButton content={runId} tooltip="Copy run ID" variant="ghost" size="icon-sm" className="shrink-0" />
+        <CopyButton content={runId} label="run ID" variant="ghost" size="icon-sm" className="shrink-0" />
         {timestamp !== undefined && Number.isFinite(timestamp) ? (
           <RelativeTimestamp value={timestamp} className="ml-auto shrink-0" />
         ) : null}

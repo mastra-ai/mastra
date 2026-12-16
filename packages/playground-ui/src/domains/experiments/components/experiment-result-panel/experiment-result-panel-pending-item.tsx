@@ -17,7 +17,7 @@ export function ExperimentResultPanelPendingItem({
       <DataPanel.Header>
         <DataPanel.Heading>
           Experiment item
-          <DataPanel.CopyId id={itemId} />
+          <DataPanel.CopyId id={itemId} label="item ID" />
         </DataPanel.Heading>
         <DataPanel.HeaderActions>
           <DataPanel.CloseButton icon="x" onClick={onClose} />

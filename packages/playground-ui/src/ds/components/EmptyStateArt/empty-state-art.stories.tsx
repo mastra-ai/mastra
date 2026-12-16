@@ -102,7 +102,7 @@ export const Failed: Story = {
           <Txt as="span" variant="caption" font="mono">
             kn_8f3a2c91
           </Txt>
-          <CopyButton content="kn_8f3a2c91" tooltip="Copy reference" />
+          <CopyButton content="kn_8f3a2c91" label="reference" />
         </>
       }
     />

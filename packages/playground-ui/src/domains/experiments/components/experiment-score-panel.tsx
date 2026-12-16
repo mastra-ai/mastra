@@ -56,7 +56,7 @@ function ExperimentScorePanelBody({
         <DataPanel.CloseButton onClick={onClose} tooltip="Close score panel" />
         <DataPanel.Heading>
           Score
-          <DataPanel.CopyId id={score.scorerId} />
+          <DataPanel.CopyId id={score.scorerId} label="scorer ID" />
         </DataPanel.Heading>
         <DataPanel.HeaderActions>
           {onShowTrace && score.traceId && (

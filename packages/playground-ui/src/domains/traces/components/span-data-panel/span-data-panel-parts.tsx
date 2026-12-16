@@ -526,7 +526,7 @@ function JsonSection({ title, value }: { title: string; value: unknown }) {
         <DataPanel.SectionHeading>{title}</DataPanel.SectionHeading>
         <CopyButton
           content={JSON.stringify(value, null, 2)}
-          copyMessage={`${title} copied`}
+          label={title.toLowerCase()}
           tooltip={`Copy ${title.toLowerCase()} as JSON`}
           variant="ghost"
         />
@@ -581,7 +581,7 @@ function Payload({
         )}
         <CopyButton
           content={JSON.stringify(raw, null, 2)}
-          copyMessage={`${label} copied`}
+          label={label.toLowerCase()}
           tooltip={`Copy ${label.toLowerCase()} as JSON`}
           variant="ghost"
         />
@@ -604,7 +604,7 @@ function IdRow({ label, value }: { label: string; value: string }) {
   return (
     <>
       <DataKeysAndValues.Key>{label}</DataKeysAndValues.Key>
-      <DataKeysAndValues.ValueWithCopyBtn copyTooltip={`Copy ${label} id`} copyValue={value}>
+      <DataKeysAndValues.ValueWithCopyBtn copyLabel={`${label.toLowerCase()} ID`} copyValue={value}>
         {value}
       </DataKeysAndValues.ValueWithCopyBtn>
     </>
