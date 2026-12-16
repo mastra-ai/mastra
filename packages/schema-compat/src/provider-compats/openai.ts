@@ -233,23 +233,33 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
 
 /**
  * Follows a local `$ref` (`#/$defs/...`, `#/definitions/...`, `#`) to the schema it points at. A single-entry
- * `allOf`, which zod emits around a `$ref` it marks optional, is unwrapped the same way.
+ * `allOf`, which zod emits around a `$ref` it marks optional, is merged with the node's own keywords, so its own
+ * properties are still read.
  */
-function derefLocal(schema: Record<string, unknown>, root: Record<string, unknown>): Record<string, unknown> {
-  let node = schema;
-  for (let hops = 0; node && hops < 32; hops++) {
-    if (Array.isArray(node.allOf) && node.allOf.length === 1 && node.allOf[0] && typeof node.allOf[0] === 'object') {
-      node = node.allOf[0] as Record<string, unknown>;
-      continue;
+function derefLocal(schema: Record<string, unknown>, root: Record<string, unknown>, hops = 0): Record<string, unknown> {
+  if (!schema || hops >= 32) return schema;
+  const { allOf } = schema;
+  if (Array.isArray(allOf) && allOf.length === 1 && allOf[0] && typeof allOf[0] === 'object') {
+    const { allOf: _, ...own } = schema;
+    const inner = derefLocal(allOf[0] as Record<string, unknown>, root, hops + 1);
+    const merged: Record<string, unknown> = { ...inner, ...own };
+    if (inner.properties || own.properties) {
+      merged.properties = {
+        ...(inner.properties as Record<string, unknown>),
+        ...(own.properties as Record<string, unknown>),
+      };
     }
-    if (typeof node.$ref !== 'string' || !node.$ref.startsWith('#')) break;
-    let target: unknown = root;
-    for (const part of node.$ref.slice(1).split('/').filter(Boolean)) {
-      const key = decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');
-      target = target && typeof target === 'object' ? (target as Record<string, unknown>)[key] : undefined;
+    if (inner.required || own.required) {
+      merged.required = [...new Set([...((inner.required as string[]) ?? []), ...((own.required as string[]) ?? [])])];
     }
-    if (!target || typeof target !== 'object') return node;
-    node = target as Record<string, unknown>;
+    return derefLocal(merged, root, hops + 1);
   }
-  return node;
+  if (typeof schema.$ref !== 'string' || !schema.$ref.startsWith('#')) return schema;
+  let target: unknown = root;
+  for (const part of schema.$ref.slice(1).split('/').filter(Boolean)) {
+    const key = decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');
+    target = target && typeof target === 'object' ? (target as Record<string, unknown>)[key] : undefined;
+  }
+  if (!target || typeof target !== 'object') return schema;
+  return derefLocal(target as Record<string, unknown>, root, hops + 1);
 }
