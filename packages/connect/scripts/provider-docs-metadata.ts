@@ -439,7 +439,7 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     summary: 'query and change table rows, call database functions, and manage storage buckets, files, and auth users',
     emit: true,
   },
-  'workday-cc': {
+  'workday-oauth': {
     name: 'Workday',
     logo: { src: 'https://app.nango.dev/images/template-logos/workday.svg' },
     canonicalPage: 'other/workday.mdx',
@@ -448,9 +448,13 @@ export const TOOL_PROVIDERS: Record<string, ToolProviderDocs> = {
     summary:
       'read workers, organizations, job requisitions, compensation, and time-off data, run WQL queries, and submit time-off requests',
     warning:
-      'The `workday_cc_submit_time_off_request` tool files a real time-off request that enters your Workday business process flow. The example below requires approval for every Workday tool so a person confirms each call before it runs. To let reads run without approval, list only `workday_cc_submit_time_off_request` by key in `requireApproval`.',
+      'The `workday_oauth_submit_time_off_request` tool files a real time-off request that enters your Workday business process flow. The example below requires approval for every Workday tool so a person confirms each call before it runs. To let reads run without approval, list only `workday_oauth_submit_time_off_request` by key in `requireApproval`.',
     requireApproval: true,
-    note: 'Connect Workday with OAuth 2.0 client credentials for an API client enabled for the REST API, and set the tenant ID as `tenant` in the connection config or in the connection metadata. Every tool reads the connection config first and falls back to metadata. WQL queries additionally require the WQL service to be enabled in the tenant.',
+    note: [
+      'Workday OAuth requires an administrator to register an API client for each customer tenant and configure its credentials and redirect URI with the integration operator. Users in that tenant then authorize access by signing in to Workday, without registering their own API clients. API client registration and per-customer credential configuration happen outside this toolset.',
+      'For `workday-oauth`, supply `authorizationDomain`, `tokenDomain`, and `tenant` in the connection config. Use the hostnames from your tenant’s authorization and token endpoints, without `https://` or paths. The API client scopes and the signed-in user’s Workday permissions must allow the requested operations. WQL queries require the WQL service to be enabled in the tenant.',
+      "Existing `workday-cc` connections also work with `providers: ['workday-oauth']` and the same `workday_oauth_*` tool keys. If both connection types exist, select a specific `connectionId`. Every tool reads `tenant` from the connection config first and falls back to metadata.",
+    ].join('\n\n'),
     emit: true,
   },
   workos: {
