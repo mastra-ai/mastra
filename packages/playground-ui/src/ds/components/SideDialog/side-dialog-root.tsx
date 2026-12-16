@@ -79,7 +79,7 @@ export function SideDialogRoot({
             <PortalContainerProvider container={portalHost}>
               <div
                 className={cn('grid h-full', {
-                  'grid-rows-[auto_1fr]': !isConfirmation,
+                  'grid-rows-[auto_1fr] *:first:pr-12': !isConfirmation,
                 })}
               >
                 {children}

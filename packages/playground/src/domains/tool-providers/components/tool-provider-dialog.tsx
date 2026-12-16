@@ -69,8 +69,8 @@ export function ToolProviderDialog({ provider, onClose, selectedToolIds, onSubmi
       dialogDescription={provider?.description ?? 'Browse tools from this provider'}
       level={1}
     >
-      {/* The header sits straight in the dialog, not in a SideDialog.Content, so it brings the inset itself and clears the dialog's X. */}
-      <div className="pt-2 pr-12 pl-8">
+      {/* The header sits straight in the dialog, not in a SideDialog.Content, so it brings the inset itself. */}
+      <div className="pt-2 pl-8">
         <SideDialog.Header>
           <SideDialog.Heading>{provider?.name}</SideDialog.Heading>
           {onSubmit && (
