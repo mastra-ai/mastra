@@ -371,6 +371,30 @@ describe('Command', () => {
     scrollIntoView.mockRestore();
   });
 
+  it('does not scroll a clicked row after a key that moved nothing', () => {
+    render(
+      <Command>
+        <CommandInput placeholder="Search commands" />
+        <CommandList>
+          <CommandItem value="first">first</CommandItem>
+          <CommandItem value="second">second</CommandItem>
+        </CommandList>
+      </Command>,
+    );
+    const input = screen.getByPlaceholderText('Search commands');
+    fireEvent.keyDown(input, { key: 'ArrowDown', code: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'ArrowDown', code: 'ArrowDown' });
+    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView');
+
+    const first = screen.getByRole('option', { name: 'first' });
+    fireEvent.pointerDown(first);
+    fireEvent.click(first);
+
+    expect(first.getAttribute('aria-selected')).toBe('true');
+    expect(scrollIntoView.mock.contexts).not.toContain(first);
+    scrollIntoView.mockRestore();
+  });
+
   it('keeps rows mounted while a search runs and remounts them only when it clears', async () => {
     const mounts: string[] = [];
     function Row({ name }: { name: string }) {

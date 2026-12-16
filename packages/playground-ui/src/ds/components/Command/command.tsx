@@ -87,59 +87,78 @@ const CommandRankSync = ({
 const Command = React.forwardRef<
   React.ElementRef<typeof CommandPrimitive>,
   React.ComponentPropsWithoutRef<typeof CommandPrimitive>
->(({ className, children, value, defaultValue, onValueChange, onKeyDown, onPointerMove, ...props }, ref) => {
-  // A list its host filters (`shouldFilter={false}`) keeps the host's order; cmdk moves nothing.
-  const ranked = props.shouldFilter !== false;
-  const rootRef = React.useRef<HTMLDivElement>(null);
-  // The selected row, held here unless the host holds it, so a re-rank can select the best match.
-  const [ownValue, setOwnValue] = React.useState(defaultValue ?? '');
-  const selected = value ?? ownValue;
-  const select = (next: string) => {
-    setOwnValue(next);
-    onValueChange?.(next);
-  };
+>(
+  (
+    {
+      className,
+      children,
+      value,
+      defaultValue,
+      onValueChange,
+      onKeyDown,
+      onPointerMove,
+      onPointerDownCapture,
+      ...props
+    },
+    ref,
+  ) => {
+    // A list its host filters (`shouldFilter={false}`) keeps the host's order; cmdk moves nothing.
+    const ranked = props.shouldFilter !== false;
+    const rootRef = React.useRef<HTMLDivElement>(null);
+    // The selected row, held here unless the host holds it, so a re-rank can select the best match.
+    const [ownValue, setOwnValue] = React.useState(defaultValue ?? '');
+    const selected = value ?? ownValue;
+    const select = (next: string) => {
+      setOwnValue(next);
+      onValueChange?.(next);
+    };
 
-  // cmdk scrolls its selected row into view before a held value comes back to it, so it scrolls the row a key
-  // moved away from. Once the value is back, the row the key moved to is scrolled in here, the way cmdk would.
-  // Only for keys: a row the pointer selects is already under it.
-  const revealOnSelect = React.useRef(false);
-  React.useLayoutEffect(() => {
-    if (!revealOnSelect.current) return;
-    revealOnSelect.current = false;
-    const row = rootRef.current?.querySelector(`[cmdk-item][data-value="${CSS.escape(selected)}"]`);
-    if (!row) return;
-    // The first row of a group brings its heading along.
-    if (row.parentElement?.firstElementChild === row) {
-      row.closest('[cmdk-group]')?.querySelector('[cmdk-group-heading]')?.scrollIntoView({ block: 'nearest' });
-    }
-    row.scrollIntoView({ block: 'nearest' });
-  }, [selected]);
+    // cmdk scrolls its selected row into view before a held value comes back to it, so it scrolls the row a key
+    // moved away from. Once the value is back, the row the key moved to is scrolled in here, the way cmdk would.
+    // Only for keys: a row the pointer hovers or clicks is already under it, so any pointer use drops a pending reveal.
+    const revealOnSelect = React.useRef(false);
+    React.useLayoutEffect(() => {
+      if (!revealOnSelect.current) return;
+      revealOnSelect.current = false;
+      const row = rootRef.current?.querySelector(`[cmdk-item][data-value="${CSS.escape(selected)}"]`);
+      if (!row) return;
+      // The first row of a group brings its heading along.
+      if (row.parentElement?.firstElementChild === row) {
+        row.closest('[cmdk-group]')?.querySelector('[cmdk-group-heading]')?.scrollIntoView({ block: 'nearest' });
+      }
+      row.scrollIntoView({ block: 'nearest' });
+    }, [selected]);
 
-  return (
-    <CommandPrimitive
-      ref={mergeRefs(ref, rootRef)}
-      className={cn(
-        'flex size-full flex-col overflow-hidden rounded-xl bg-card text-muted-foreground in-data-[slot=dialog-content]:bg-transparent',
-        className,
-      )}
-      filter={scoreSearch}
-      value={selected}
-      onValueChange={select}
-      onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
-        revealOnSelect.current = true;
-        onKeyDown?.(event);
-      }}
-      onPointerMove={(event: React.PointerEvent<HTMLDivElement>) => {
-        revealOnSelect.current = false;
-        onPointerMove?.(event);
-      }}
-      {...props}
-    >
-      <CommandRankedContext.Provider value={ranked}>{children}</CommandRankedContext.Provider>
-      {ranked && <CommandRankSync rowsRoot={rootRef} onSelect={select} />}
-    </CommandPrimitive>
-  );
-});
+    return (
+      <CommandPrimitive
+        ref={mergeRefs(ref, rootRef)}
+        className={cn(
+          'flex size-full flex-col overflow-hidden rounded-xl bg-card text-muted-foreground in-data-[slot=dialog-content]:bg-transparent',
+          className,
+        )}
+        filter={scoreSearch}
+        value={selected}
+        onValueChange={select}
+        onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
+          revealOnSelect.current = true;
+          onKeyDown?.(event);
+        }}
+        onPointerMove={(event: React.PointerEvent<HTMLDivElement>) => {
+          revealOnSelect.current = false;
+          onPointerMove?.(event);
+        }}
+        onPointerDownCapture={(event: React.PointerEvent<HTMLDivElement>) => {
+          revealOnSelect.current = false;
+          onPointerDownCapture?.(event);
+        }}
+        {...props}
+      >
+        <CommandRankedContext.Provider value={ranked}>{children}</CommandRankedContext.Provider>
+        {ranked && <CommandRankSync rowsRoot={rootRef} onSelect={select} />}
+      </CommandPrimitive>
+    );
+  },
+);
 Command.displayName = CommandPrimitive.displayName;
 
 type CommandDialogVariant = 'default' | 'inset';
