@@ -427,5 +427,10 @@ export function slackChannelTools(options?: SlackChannelToolsOptions) {
     slack_unpin_message: bind('slack_unpin_message', unpinMessageTool, post('channel_id')),
     slack_update_message: bind('slack_update_message', updateMessageTool, post('channel_id')),
   };
-  return applyToolFilter(tools, { allowTools, disallowTools });
+  // slack_invite_shared was removed; drop it from filters so existing configs that name it keep working.
+  const withoutRetired = (names?: string[]) => names?.filter(name => name !== 'slack_invite_shared');
+  return applyToolFilter(tools, {
+    allowTools: withoutRetired(allowTools),
+    disallowTools: withoutRetired(disallowTools),
+  });
 }

@@ -73,6 +73,12 @@ describe('slackChannelTools', () => {
       expect(slackChannelTools()).not.toHaveProperty('slack_invite_shared');
     });
 
+    it('still accepts slack_invite_shared in allowTools and disallowTools from older configs', () => {
+      const allowed = slackChannelTools({ allowTools: ['slack_post_message', 'slack_invite_shared'] });
+      expect(Object.keys(allowed)).toEqual(['slack_post_message']);
+      expect(Object.keys(slackChannelTools({ disallowTools: ['slack_invite_shared'] }))).toHaveLength(47);
+    });
+
     it('keeps the 47 channel-app tools of the generated 52', () => {
       const tools = slackChannelTools();
       expect(Object.keys(tools)).toHaveLength(47);
