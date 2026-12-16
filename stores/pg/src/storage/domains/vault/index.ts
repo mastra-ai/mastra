@@ -47,8 +47,8 @@ function rowToGrant(row: Record<string, any>): StorageVaultGrant {
     hosts: row.hosts,
     credential: row.credential,
     secretCiphertext: row.secretCiphertext ?? undefined,
-    createdAt: new Date(row.createdAt),
-    revokedAt: row.revokedAt ? new Date(row.revokedAt) : undefined,
+    createdAt: new Date(row.createdAtZ ?? row.createdAt),
+    revokedAt: (row.revokedAtZ ?? row.revokedAt) ? new Date(row.revokedAtZ ?? row.revokedAt) : undefined,
   };
 }
 
@@ -162,8 +162,8 @@ export class VaultPG extends VaultStorage {
 
   async insertGrant(g: StorageVaultGrant) {
     await this.#client.none(
-      `INSERT INTO ${this.#grants} ("id","orgId","ownerKind","ownerId","label","hosts","credential","secretCiphertext","createdAt","revokedAt","projectId","environmentId")
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      `INSERT INTO ${this.#grants} ("id","orgId","ownerKind","ownerId","label","hosts","credential","secretCiphertext","createdAt","revokedAt","projectId","environmentId","createdAtZ","revokedAtZ")
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [
         g.id,
         g.orgId,
@@ -177,13 +177,15 @@ export class VaultPG extends VaultStorage {
         g.revokedAt ?? null,
         g.projectId ?? null,
         g.environmentId ?? null,
+        g.createdAt.toISOString(),
+        g.revokedAt?.toISOString() ?? null,
       ],
     );
   }
 
   async listActiveGrants({ orgId, projectId, environmentId, ownerKind, ownerId }: StorageVaultOwnerKey) {
     const rows = await this.#client.manyOrNone(
-      `SELECT * FROM ${this.#grants} WHERE "orgId" = $1 AND "ownerKind" = $2 AND "ownerId" = $3 AND "projectId" IS NOT DISTINCT FROM $4 AND "environmentId" IS NOT DISTINCT FROM $5 AND ("revokedAt" IS NULL) ORDER BY "createdAt"`,
+      `SELECT * FROM ${this.#grants} WHERE "orgId" = $1 AND "ownerKind" = $2 AND "ownerId" = $3 AND "projectId" IS NOT DISTINCT FROM $4 AND "environmentId" IS NOT DISTINCT FROM $5 AND ("revokedAt" IS NULL) ORDER BY "createdAtZ"`,
       [orgId, ownerKind, ownerId, projectId ?? null, environmentId ?? null],
     );
     return rows.map(rowToGrant);
@@ -198,7 +200,7 @@ export class VaultPG extends VaultStorage {
     if (owners.length === 0) return [];
     const clause = owners.map((_, i) => `("ownerKind" = $${i * 2 + 4} AND "ownerId" = $${i * 2 + 5})`).join(' OR ');
     const rows = await this.#client.manyOrNone(
-      `SELECT * FROM ${this.#grants} WHERE "orgId" = $1 AND "projectId" IS NOT DISTINCT FROM $2 AND "environmentId" IS NOT DISTINCT FROM $3 AND ("revokedAt" IS NULL) AND (${clause}) ORDER BY "createdAt"`,
+      `SELECT * FROM ${this.#grants} WHERE "orgId" = $1 AND "projectId" IS NOT DISTINCT FROM $2 AND "environmentId" IS NOT DISTINCT FROM $3 AND ("revokedAt" IS NULL) AND (${clause}) ORDER BY "createdAtZ"`,
       [orgId, projectId ?? null, environmentId ?? null, ...owners.flatMap(o => [o.kind, o.id])],
     );
     const priority = (grant: StorageVaultGrant) =>
@@ -216,8 +218,8 @@ export class VaultPG extends VaultStorage {
     revokedAt,
   }: StorageVaultOwnerKey & { id: string; revokedAt: Date }) {
     const rows = await this.#client.manyOrNone(
-      `UPDATE ${this.#grants} SET "revokedAt" = $1 WHERE "id" = $2 AND "orgId" = $3 AND "ownerKind" = $4 AND "ownerId" = $5 AND "projectId" IS NOT DISTINCT FROM $6 AND "environmentId" IS NOT DISTINCT FROM $7 AND ("revokedAt" IS NULL) RETURNING "id"`,
-      [revokedAt, id, orgId, ownerKind, ownerId, projectId ?? null, environmentId ?? null],
+      `UPDATE ${this.#grants} SET "revokedAt" = $1, "revokedAtZ" = $8 WHERE "id" = $2 AND "orgId" = $3 AND "ownerKind" = $4 AND "ownerId" = $5 AND "projectId" IS NOT DISTINCT FROM $6 AND "environmentId" IS NOT DISTINCT FROM $7 AND ("revokedAt" IS NULL) RETURNING "id"`,
+      [revokedAt, id, orgId, ownerKind, ownerId, projectId ?? null, environmentId ?? null, revokedAt.toISOString()],
     );
     return rows.length > 0;
   }

@@ -1,5 +1,88 @@
 # mastra
 
+## 1.44.0-alpha.14
+
+### Minor Changes
+
+- Added `mastra api factory memory get|model|thresholds|attachments` to read and change Factory memory settings, and the selected organization is now sent with them. ([#33564](https://github.com/mastra-ai/mastra/pull/33564))
+
+  ```bash
+  mastra api factory memory thresholds '{"observationThreshold":30000}'
+  mastra api factory memory get '{"factoryId":"<project-id>"}'
+  ```
+
+- Added `mastra api factory models` and `mastra api factory providers` to list the models and model providers you can use in a Factory, and send the selected organization with them. ([#33515](https://github.com/mastra-ai/mastra/pull/33515))
+
+  ```bash
+  mastra api factory models
+  mastra api factory models '{"factoryId":"<project-id>"}'
+  mastra api factory providers
+  ```
+
+### Patch Changes
+
+- Factory now reads your Mastra Gateway credits while it checks your sign-in, instead of waiting for the page to open first. ([#33554](https://github.com/mastra-ai/mastra/pull/33554))
+
+- Factory's new session page now looks like any other session: the heading, starters and activity sit in the empty thread, and the composer sits at the bottom of the page. When no model or provider credential is set up, the setup message takes the whole page. ([#33517](https://github.com/mastra-ai/mastra/pull/33517))
+
+- The counts on Factory's new session starter cards now use the same display text as the rest of the design system. ([#33524](https://github.com/mastra-ai/mastra/pull/33524))
+
+- Updated dependencies [[`78e6ad5`](https://github.com/mastra-ai/mastra/commit/78e6ad57ad9baebb571a4c12467b4e19e79e0364), [`f4d8afc`](https://github.com/mastra-ai/mastra/commit/f4d8afc5dd9693dd0bd220fc7b660693187fced3), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`bd4396f`](https://github.com/mastra-ai/mastra/commit/bd4396f60bf3d7f7cbef7756ad0df406f762cc8f), [`0fb9194`](https://github.com/mastra-ai/mastra/commit/0fb91944367aff3a2782357d215c329cbe1fc837), [`acba03f`](https://github.com/mastra-ai/mastra/commit/acba03f06907c5d7c90d2d8ad68d4825c6733ce8), [`79b4bc3`](https://github.com/mastra-ai/mastra/commit/79b4bc3619950443573652ecff8fdbaf8bcd3544), [`9eae6ba`](https://github.com/mastra-ai/mastra/commit/9eae6ba4ab313969aa4e04cafb135e39364c1488), [`daa53f8`](https://github.com/mastra-ai/mastra/commit/daa53f83f48a2e6a76961502422bc79c1be63bc5), [`56bc54c`](https://github.com/mastra-ai/mastra/commit/56bc54ca440a4f08a71b0615c2345b4a48087c0a), [`89f6a00`](https://github.com/mastra-ai/mastra/commit/89f6a00a6fe41f553b74431454a762e5edce8018), [`56bc54c`](https://github.com/mastra-ai/mastra/commit/56bc54ca440a4f08a71b0615c2345b4a48087c0a), [`c403457`](https://github.com/mastra-ai/mastra/commit/c403457f6bc2011145da4b6b5f7f3a58aea5094d), [`3c71fbe`](https://github.com/mastra-ai/mastra/commit/3c71fbeaab11f1575e6ff67f00ec4a7db31bcc2a)]:
+  - @mastra/core@1.90.0-alpha.13
+  - @mastra/platform@0.5.0-alpha.14
+  - @mastra/deployer@1.90.0-alpha.13
+
+## 1.44.0-alpha.13
+
+### Minor Changes
+
+- Added `mastra api factory tools`, which lists the tools Factory sessions get, with the ids board phases use to grant them. ([#33327](https://github.com/mastra-ai/mastra/pull/33327))
+
+  ```bash
+  mastra api factory tools
+  ```
+
+- Added `mastra api factory default-model get`, `mastra api factory default-model update` and `mastra api factory model-packs update`, to read and change the model your own new Factory sessions start on. ([#33332](https://github.com/mastra-ai/mastra/pull/33332))
+
+  ```bash
+  mastra api factory default-model update '{"modelId":"openai/gpt-6.2-sol"}'
+  mastra api factory default-model get
+  ```
+
+- Added `mastra api factory session` commands to manage Factory sessions: `list`, `get`, `rename`, `generate-title`, `visibility`, `delete`, `sandbox-start`, `sandbox-restart`, `sandbox-recreate` and `answer-approval`. ([#33488](https://github.com/mastra-ai/mastra/pull/33488))
+
+  ```bash
+  mastra api factory session list <project-id>
+  mastra api factory session rename <session-id> '{"title":"Fix the login redirect"}'
+  ```
+
+### Patch Changes
+
+- Improved startup speed and made version and help requests faster. Template creation no longer starts an extra package runner process. Numeric options are validated consistently, and diagnostics no longer pass through terminal control sequences. ([#33420](https://github.com/mastra-ai/mastra/pull/33420))
+
+- `create-mastra` now says where your project will appear while it is being set up. The project is prepared in a temporary folder and moved to `./<name>` only after dependencies install, so tools and coding agents that check `./<name>` mid-install no longer find an empty directory without explanation: ([#33416](https://github.com/mastra-ai/mastra/pull/33416))
+
+  ```
+  ●  Preparing files in a temporary folder. Your project will appear at ./demo when setup finishes.
+  ```
+
+- `mastra api` now describes the Factory run queue's new entry `id`, and a `decisionId` that is `null` for a run a host starts itself. ([#33498](https://github.com/mastra-ai/mastra/pull/33498))
+
+- Deploy commands (`mastra deploy`, `mastra studio deploy`, `mastra server deploy`) no longer pick up `.env.test` or files ending in `.local` (like `.env.local` or `.env.production.local`) when looking for an env file to upload. These files usually hold test or personal machine settings, and they no longer show up in the env file prompt or cause "Multiple env files found" errors with `--yes`. Pass `--env-file` to deploy one of them on purpose: ([#33456](https://github.com/mastra-ai/mastra/pull/33456))
+
+  ```sh
+  mastra deploy --env-file .env.local
+  ```
+
+  When no other env file is left, the deploy notice names the skipped files.
+
+- Studio's trace **Scores** popover, its count, the score drawer and a thread turn's Scores view now list every score of the trace. A live scorer on an agent that runs inside a workflow step or as a sub-agent saves its score on that agent's span, and Studio showed **Scores (0)** for it. Against a server older than this read, Studio still lists the root span's scores. Fixes [#32336](https://github.com/mastra-ai/mastra/issues/32336). ([#33230](https://github.com/mastra-ai/mastra/pull/33230))
+
+- Updated dependencies [[`3e275c2`](https://github.com/mastra-ai/mastra/commit/3e275c22ef94c6fc5e2ec13c6bc6310dea7c98c9), [`5af1621`](https://github.com/mastra-ai/mastra/commit/5af1621eb0d99f8f026e6a0c197206feff9425c9), [`f09c626`](https://github.com/mastra-ai/mastra/commit/f09c626c5bf7c3441c799ff80cb0822de2da70b4), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`56a67b0`](https://github.com/mastra-ai/mastra/commit/56a67b0871e1d5d6af4eb122476343120d22bd48), [`8102b70`](https://github.com/mastra-ai/mastra/commit/8102b70ea624ec9bb4abd1263c3b599da6298662), [`30f7747`](https://github.com/mastra-ai/mastra/commit/30f774728632ff87f1f8dd68e1a3b5f6171afe1f), [`0c8d472`](https://github.com/mastra-ai/mastra/commit/0c8d4725cbf57ee239fa157e448170ad8b470d64), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`95deece`](https://github.com/mastra-ai/mastra/commit/95deece3b282a96184786bf29f89129b0fc146a2), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a)]:
+  - @mastra/core@1.90.0-alpha.12
+  - @mastra/deployer@1.90.0-alpha.12
+  - @mastra/platform@0.5.0-alpha.13
+
 ## 1.43.1-alpha.12
 
 ### Patch Changes

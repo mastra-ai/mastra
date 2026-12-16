@@ -104,14 +104,15 @@ export interface CloudflareRestConfig extends CloudflareBaseConfig {
   namespacePrefix?: string;
 }
 
+type VaultTable = 'mastra_vault_sessions' | 'mastra_vault_grants';
+type WorkersBindings = Record<Exclude<TABLE_NAMES, VaultTable>, KVNamespace> & Partial<Record<VaultTable, KVNamespace>>;
+
 /**
  * Configuration for Cloudflare KV using Workers Binding API
  */
 export interface CloudflareWorkersConfig extends CloudflareBaseConfig {
   /** KV namespace bindings from Workers environment */
-  bindings: {
-    [key in TABLE_NAMES]: KVNamespace;
-  };
+  bindings: WorkersBindings;
   /** Optional prefix for keys within namespaces */
   keyPrefix?: string;
 }
@@ -219,9 +220,7 @@ export interface CloudflareDomainClientConfig {
  * Pass existing KV bindings (Workers Binding API)
  */
 export interface CloudflareDomainBindingsConfig {
-  bindings: {
-    [key in TABLE_NAMES]: KVNamespace;
-  };
+  bindings: WorkersBindings;
   keyPrefix?: string;
 }
 

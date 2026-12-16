@@ -2016,6 +2016,37 @@ describe('ModelSpanTracker', () => {
       expect(inferenceSpan!.attributes.usage).toBeDefined();
     });
 
+    it('puts the cost the provider reported for each call on its MODEL_INFERENCE span', async () => {
+      const modelSpan = tracing.startSpan({
+        type: SpanType.MODEL_GENERATION,
+        name: 'test-generation',
+        attributes: { model: 'gpt-test', provider: 'gateway', streaming: true },
+      });
+
+      const tracker = new ModelSpanTracker(modelSpan);
+      const step = (cost: string) => [
+        { type: 'step-start', payload: { messageId: 'msg-1' } },
+        {
+          type: 'step-finish',
+          payload: {
+            output: { usage: { promptTokens: 4, completionTokens: 6, totalTokens: 10 } },
+            stepResult: { reason: 'stop', warnings: [], isContinued: false },
+            metadata: { providerMetadata: { gateway: { cost } } },
+          },
+        },
+      ];
+
+      await consumeStream(tracker.wrapStream(createMockStream([...step('0.0012'), ...step('0.0008')])));
+      modelSpan.end();
+
+      const costs = testExporter.getSpansByType(SpanType.MODEL_INFERENCE).map(span => span.attributes.costContext);
+
+      expect(costs).toMatchObject([
+        { estimatedCost: 0.0012, costUnit: 'USD', costMetadata: { source: 'provider_reported' } },
+        { estimatedCost: 0.0008, costUnit: 'USD', costMetadata: { source: 'provider_reported' } },
+      ]);
+    });
+
     it('strips step-finish step history from MODEL_STEP and MODEL_INFERENCE outputs', async () => {
       const modelSpan = tracing.startSpan({
         type: SpanType.MODEL_GENERATION,

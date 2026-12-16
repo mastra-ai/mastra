@@ -1777,7 +1777,7 @@ describe('default model routes with a tenant', () => {
     defaultModelPackId: 'default',
   });
 
-  function buildApp(user: { workosId: string; organizationId?: string } | null, includeStorage = true) {
+  function buildApp(user: { workosId: string; organizationId?: string } | null, includeStorage = true, signIn = true) {
     const app = new Hono();
     app.use('*', async (c, next) => {
       if (user) c.set('factoryAuthUser' as never, user as never);
@@ -1786,7 +1786,7 @@ describe('default model routes with a tenant', () => {
     mountApiRoutes(
       app as any,
       new ConfigRoutes({
-        auth: fakeRouteAuth(),
+        auth: fakeRouteAuth({ enabled: signIn }),
         controller,
         modelDefaults: includeStorage ? seed.modelDefaults : undefined,
       }).routes(),
@@ -1812,6 +1812,16 @@ describe('default model routes with a tenant', () => {
   it('rejects unauthenticated access when web auth is enabled', async () => {
     const res = await buildApp(null).request('/web/config/default-model');
     expect(res.status).toBe(401);
+  });
+
+  it('keeps one local default model when sign-in is off', async () => {
+    const saved = await putDefault(buildApp(null, true, false), { modelId: 'openai/gpt-5.6' });
+    expect(saved.status).toBe(200);
+    expect(await seed.modelDefaults.get({ orgId: 'local', userId: 'local' })).toMatchObject({
+      modelId: 'openai/gpt-5.6',
+    });
+    const read = await buildApp(null, true, false).request('/web/config/default-model');
+    expect(await read.json()).toEqual(singleModelDefaults('openai/gpt-5.6', 'medium'));
   });
 
   it('returns 503 when default-model storage is unavailable', async () => {
@@ -1995,6 +2005,7 @@ describe('OM routes with a tenant', () => {
       sourceSessions?: Record<string, Record<string, unknown>>;
       /** A run binding for any thread, mirroring a work-item thread's durable scope. */
       runBinding?: Record<string, unknown> | null;
+      isOrganizationAdmin?: (organizationId: string, userId: string) => Promise<boolean>;
     } = {},
   ) {
     const controller = {
@@ -2013,7 +2024,10 @@ describe('OM routes with a tenant', () => {
     mountApiRoutes(
       app as any,
       new ConfigRoutes({
-        auth: fakeRouteAuth({ enabled: opts.authEnabled !== false }),
+        auth: fakeRouteAuth({
+          enabled: opts.authEnabled !== false,
+          ...(opts.isOrganizationAdmin ? { isOrganizationAdmin: opts.isOrganizationAdmin } : {}),
+        }),
         controller,
         modelCredentials: seed.credentials,
         ...(opts.withStorage === false ? {} : { memorySettings: seed.memorySettings, factoryProjects: seed.projects }),
@@ -2257,6 +2271,22 @@ describe('OM routes with a tenant', () => {
     });
   });
 
+  it('rejects a reflection threshold that rounds to no tokens', async () => {
+    const app = buildApp(makeOmSession());
+
+    const rejected = await putJson(app, '/web/config/om/thresholds', { sessionId: 'r1', reflectionThreshold: 0.4 });
+    expect(rejected.status).toBe(400);
+    expect((await rejected.json()).error).toBe('reflectionThreshold must be at least 1 token');
+    await expect(seed.memorySettings.get({ orgId: 'org1', userId: 'user-a' })).resolves.toBeNull();
+
+    expect(
+      (await putJson(app, '/web/config/om/thresholds', { sessionId: 'r1', reflectionThreshold: 0.6 })).status,
+    ).toBe(200);
+    await expect(seed.memorySettings.get({ orgId: 'org1', userId: 'user-a' })).resolves.toMatchObject({
+      reflectionThreshold: 1,
+    });
+  });
+
   it('reports a stored threshold below the floor as the one the observer runs with', async () => {
     // Rows written before the route enforced the floor still exist. Showing the
     // stored number would name a value that takes the process down on the next
@@ -2367,6 +2397,44 @@ describe('OM routes with a tenant', () => {
       model: 'acme/fast-1',
       effectiveModelId: 'acme/fast-1',
       providerStatus: 'available',
+    });
+  });
+
+  it("lets only organization admins change a Factory's memory settings, and everyone change their own", async () => {
+    const factory = await seed.projects.create({ orgId: 'org1', userId: 'user-a', input: { name: 'Shared' } });
+    const factoryRow = { orgId: 'org1', userId: factoryProjectSettingsUserId(factory.id) };
+    const member = buildApp(makeOmSession(), { isOrganizationAdmin: async () => false });
+    const factoryWrites = [
+      ['/web/config/om/observer/model', { modelId: 'anthropic/claude-fable-5' }],
+      ['/web/config/om/thresholds', { observationThreshold: 40_000 }],
+      ['/web/config/om/observe-attachments', { value: false }],
+    ] as const;
+
+    for (const [path, body] of factoryWrites) {
+      const refused = await putJson(member, path, { ...body, factoryId: factory.id });
+      expect(refused.status, path).toBe(403);
+      await expect(refused.json()).resolves.toMatchObject({ error: 'organization_admin_required' });
+    }
+    await expect(seed.memorySettings.get(factoryRow)).resolves.toBeNull();
+    // A member still reads the Factory's settings, and changes their own.
+    expect((await member.request(`/web/config/om?factoryId=${factory.id}`)).status).toBe(200);
+    for (const [path, body] of factoryWrites) {
+      expect((await putJson(member, path, body)).status, path).toBe(200);
+    }
+    await expect(seed.memorySettings.get({ orgId: 'org1', userId: 'user-a' })).resolves.toMatchObject({
+      observerModelId: 'anthropic/claude-fable-5',
+      observationThreshold: 40_000,
+      observeAttachments: false,
+    });
+
+    const admin = buildApp(makeOmSession(), { isOrganizationAdmin: async () => true });
+    for (const [path, body] of factoryWrites) {
+      expect((await putJson(admin, path, { ...body, factoryId: factory.id })).status, path).toBe(200);
+    }
+    await expect(seed.memorySettings.get(factoryRow)).resolves.toMatchObject({
+      observerModelId: 'anthropic/claude-fable-5',
+      observationThreshold: 40_000,
+      observeAttachments: false,
     });
   });
 

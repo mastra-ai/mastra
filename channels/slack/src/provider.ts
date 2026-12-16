@@ -19,7 +19,9 @@ import { createSlackAdapter, type SlackAdapter } from '@chat-adapter/slack';
 
 import { SlackManifestClient, slackApiUrl } from './client';
 import { verifySlackRequest, parseSlackFormBody, encrypt, decrypt } from './crypto';
-import { buildManifest } from './manifest';
+import { buildManifest, DEFAULT_BOT_SCOPES } from './manifest';
+import type { ApprovalCardStore } from './block-kit';
+import { withNativeCards } from './native-cards';
 import {
   SlackInstallationDataSchema,
   SlackPendingDataSchema,
@@ -125,18 +127,22 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
 /**
  * Create a hash of the agent config for change detection.
  * Uses the resolved app name (config.name ?? agentName) to detect renames.
+ * Includes the default bot scope set so scope additions in a new @mastra/slack
+ * version trigger a manifest drift update for existing apps.
  */
 export function hashConfig(
   opts: { description?: string; slashCommands?: SlackConnectOptions['slashCommands'] },
   baseUrl: string,
   resolvedAppName: string,
   resolvedDescription: string,
+  scopes: readonly string[] = DEFAULT_BOT_SCOPES,
 ): string {
   const normalized = JSON.stringify({
     name: resolvedAppName,
     description: resolvedDescription,
     slashCommands: opts.slashCommands,
     baseUrl,
+    scopes: [...scopes],
   });
   return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 16);
 }
@@ -542,6 +548,7 @@ export class SlackProvider implements ChannelProvider {
         name: installation.name,
         description: installation.description,
         slashCommands: installation.slashCommands,
+        approvalCard: installation.approvalCard,
       },
       createdAt: installation.installedAt,
       updatedAt: new Date(),
@@ -796,13 +803,7 @@ export class SlackProvider implements ChannelProvider {
     // Resolve display name: override > agent name > owner id
     const displayName = installation.name || agent?.name || installation.agentId;
 
-    const adapter = createSlackAdapter({
-      ...this.#forwardedAdapterOptions(),
-      botToken: installation.botToken,
-      botUserId: installation.botUserId,
-      signingSecret: installation.signingSecret,
-      userName: displayName,
-    });
+    const adapter = this.#createAdapter(installation, displayName);
 
     this.#adapters.set(installation.id, adapter);
 
@@ -886,13 +887,35 @@ export class SlackProvider implements ChannelProvider {
   }
 
   /**
-   * Extract the SlackAdapter fields the provider forwards to every
-   * `createSlackAdapter()` call. Installation-managed credentials/identity are
-   * applied separately.
+   * The installation's saved approval card, read from storage on every approval
+   * so a card saved on one server shows on all of them.
    */
-  #forwardedAdapterOptions() {
-    const { logger } = this.#channelConfig;
-    return { logger };
+  #approvalCardStore(installationId: string): ApprovalCardStore {
+    const load = async () => {
+      const record = await (await this.#getStorage()).getInstallation(installationId);
+      return record?.status === 'active' && record.platform === PLATFORM ? this.#parseInstallation(record) : null;
+    };
+    return {
+      get: async () => (await load())?.approvalCard,
+      set: async approvalCard => {
+        const installation = await load();
+        if (!installation) throw new Error('This Slack app is no longer installed.');
+        // Stored as it is: the record is already encrypted.
+        await this.#saveInstallation({ ...installation, approvalCard });
+      },
+    };
+  }
+
+  /** Create the SlackAdapter for an installation with the provider's forwarded options. */
+  #createAdapter(installation: SlackInstallation, userName: string): SlackAdapter {
+    const adapter = createSlackAdapter({
+      logger: this.#channelConfig.logger,
+      botToken: installation.botToken,
+      botUserId: installation.botUserId,
+      signingSecret: installation.signingSecret,
+      userName,
+    });
+    return withNativeCards(adapter, this.#channelConfig.nativeCards ?? true, this.#approvalCardStore(installation.id));
   }
 
   /**
@@ -1383,6 +1406,19 @@ export class SlackProvider implements ChannelProvider {
   }
 
   /**
+   * Get the decrypted bot token of an agent's active Slack installation.
+   *
+   * Returns null when the agent has no active installation (none, pending, or
+   * error). The token is a live credential: callers must never log it,
+   * serialize it, or embed it in error messages.
+   */
+  async getAgentBotToken(agentId: string): Promise<string | null> {
+    const installationEncrypted = await this.#getInstallation(agentId);
+    if (!installationEncrypted) return null;
+    return this.#decryptInstallation(installationEncrypted).botToken;
+  }
+
+  /**
    * List all Slack installations (public info only).
    * Includes both active and pending installations.
    *
@@ -1630,13 +1666,7 @@ export class SlackProvider implements ChannelProvider {
       }
 
       const displayName = installation.name || agent?.name || pending.agentId;
-      const adapter = createSlackAdapter({
-        ...this.#forwardedAdapterOptions(),
-        botToken: installation.botToken,
-        botUserId: installation.botUserId,
-        signingSecret: installation.signingSecret,
-        userName: displayName,
-      });
+      const adapter = this.#createAdapter(installation, displayName);
       this.#adapters.set(installation.id, adapter);
 
       // Notify callback
@@ -1726,15 +1756,7 @@ export class SlackProvider implements ChannelProvider {
 
     // Resolve the current adapter for this installation
     const displayName = installation.name || installation.agentId;
-    const currentAdapter =
-      this.#adapters.get(installation.id) ??
-      createSlackAdapter({
-        ...this.#forwardedAdapterOptions(),
-        botToken: installation.botToken,
-        botUserId: installation.botUserId,
-        signingSecret: installation.signingSecret,
-        userName: displayName,
-      });
+    const currentAdapter = this.#adapters.get(installation.id) ?? this.#createAdapter(installation, displayName);
 
     // Resolve the channels instance (agent or controller) for this installation.
     const agentChannels = await this.#resolveChannelsForInstallation(installation, currentAdapter);

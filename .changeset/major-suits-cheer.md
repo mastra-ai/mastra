@@ -2,4 +2,4 @@
 '@mastra/code-sdk': patch
 ---
 
-Aligned the minimum core peer version with the PostgreSQL adapter.
+The Code SDK now requires a version of `@mastra/core` that exports the Vault table schemas used by its PostgreSQL dependency.

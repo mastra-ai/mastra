@@ -44,9 +44,16 @@ it('preserves retired sessions, grant isolation and binding fences across Postgr
       hosts: ['example.org'],
       credential: { type: 'static' as const, header: 'authorization' },
       secretCiphertext: 'opaque',
-      createdAt: new Date(),
+      createdAt: new Date('2026-03-08T01:59:59.123-08:00'),
     };
     await first.insertGrant(grant);
+    const timestamps = async () =>
+      (
+        await admin.query(`SELECT "createdAtZ", "revokedAtZ" FROM "${schemaName}".mastra_vault_grants WHERE id = $1`, [
+          grant.id,
+        ])
+      ).rows[0];
+    expect(await timestamps()).toEqual({ createdAtZ: grant.createdAt, revokedAtZ: null });
     await expect(first.insertGrant({ ...grant, projectId: 'other' })).rejects.toThrow();
     const owners = [
       { kind: 'agent' as const, id: 'agent' },
@@ -77,6 +84,7 @@ it('preserves retired sessions, grant isolation and binding fences across Postgr
     const revoke = { ...owner, id: grant.id, revokedAt: new Date() };
     expect(await peer.revokeGrant({ ...revoke, orgId: 'other' })).toBe(false);
     expect(await peer.revokeGrant(revoke)).toBe(true);
+    expect(await timestamps()).toEqual({ createdAtZ: grant.createdAt, revokedAtZ: revoke.revokedAt });
     expect(await reader.listActiveGrantsForOwners({ ...scope, owners: [{ kind: 'user', id: 'alice' }] })).toEqual([]);
     expect(await peer.compareAndSetBinding({ id, expected: 'active', value: 'revoked' })).toBe(true);
     expect(await reader.compareAndSetBinding({ id, expected: 'active', value: 'renewed' })).toBe(false);

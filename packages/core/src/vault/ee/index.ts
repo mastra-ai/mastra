@@ -164,9 +164,15 @@ export type VaultBindingOptions = VaultPrincipal &
   (
     | {
         target: Extract<VaultTarget, { type: 'server' }>;
+        session?: never;
         delivery?: { type: 'local' | 'remote' } | { type: 'identity'; subject: string };
       }
-    | { target: Extract<VaultTarget, { type: 'sandbox' }>; delivery: SandboxDelivery }
+    | {
+        target: Extract<VaultTarget, { type: 'sandbox' }>;
+        delivery: SandboxDelivery;
+        /** Only for trusted provider injection with authorization checked on every request. Defaults to five minutes. */
+        session?: { lifetime: 'binding' };
+      }
   );
 
 export interface VaultBinding {
@@ -231,6 +237,7 @@ export interface VaultOptions {
   store?: VaultStore;
   /** Defaults to persisted grants. The broker must still enforce scope, binding and host restrictions. */
   authorization?: VaultAuthorizationResolver;
+  serverId?: string;
   toolScope?: { projectId: string; environmentId: string };
   signer?: GrantSigner;
   sources?: CredentialSource[];
@@ -244,7 +251,7 @@ export interface VaultOptions {
 type PersonalScope = VaultScope & { userId: string };
 
 /** Trusted broker interface. Only the broker should see resolved credential headers. */
-export interface Vault {
+export interface VaultBroker {
   readonly grants: {
     create(input: PersonalScope & Pick<NewVaultGrant, 'hosts' | 'label' | 'credential'>): Promise<VaultGrant>;
     list(input: PersonalScope): Promise<VaultGrant[]>;

@@ -12,6 +12,7 @@ import { IconColumns3 } from '@/ds/icons/central/IconColumns3';
 
 const RUN_METRICS: { key: CompareMetricKey; label: string; usage?: boolean }[] = [
   { key: 'cost', label: 'Cost', usage: true },
+  { key: 'judgeCost', label: 'Judge cost', usage: true },
   { key: 'duration', label: 'Duration' },
   { key: 'average', label: 'Avg score' },
   { key: 'tokens', label: 'Tokens', usage: true },

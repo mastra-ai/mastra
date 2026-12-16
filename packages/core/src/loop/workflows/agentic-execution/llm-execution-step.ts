@@ -3,7 +3,9 @@ import { isAbortError } from '@ai-sdk/provider-utils-v6';
 import type { LanguageModelV2Usage } from '@ai-sdk/provider-v5';
 import { APICallError } from '@internal/ai-sdk-v5';
 import type { StepResult, ToolChoice, ToolSet } from '@internal/ai-sdk-v5';
+import { wrapSchemaWithNullTransform } from '@mastra/schema-compat';
 import type { Agent, StructuredOutputOptions } from '../../../agent';
+import { needsNullToUndefined } from '../../../agent/durable/structured-output-null-transform';
 import type { MessageList } from '../../../agent/message-list';
 import { isDownloadAssetsError } from '../../../agent/message-list/prompt/download-assets';
 import { startRunStep } from '../../../agent/run-lease-fence';
@@ -49,10 +51,10 @@ import {
 } from '../../../processors/trailing-assistant-guard';
 import { RequestContext } from '../../../request-context';
 import { getToolDefinitionsForTracing } from '../../../stream/aisdk/v5/compat/prepare-tools';
-import { execute, sendsNativeResponseFormat } from '../../../stream/aisdk/v5/execute';
+import { execute, sendsNativeResponseFormat, sendsStrictJsonSchema } from '../../../stream/aisdk/v5/execute';
 import { DefaultStepResult } from '../../../stream/aisdk/v5/output-helpers';
 import { safeEnqueue } from '../../../stream/base';
-import { MastraModelOutput } from '../../../stream/base/output';
+import { MastraModelOutput, persistProcessorDataChunk } from '../../../stream/base/output';
 import { isStructuredOutputError } from '../../../stream/base/output-format-handlers';
 import type {
   ChunkType,
@@ -89,14 +91,15 @@ import {
   MEMORY_KEY,
   RESOURCE_ID_KEY,
   SKIP_BG_TASK_WAIT_KEY,
-  SUBSCRIBE_PENDING_SIGNALS_KEY,
   STEP_ACTIVE_TOOLS_KEY,
   STEP_MODEL_MESSAGES_KEY,
   STEP_RESPONSE_MESSAGE_ID_KEY,
   STEP_TOOLS_KEY,
   STEP_WORKSPACE_KEY,
+  SUBSCRIBE_PENDING_SIGNALS_KEY,
   THREAD_ID_KEY,
   TOOL_PAYLOAD_TRANSFORM_KEY,
+  TOOL_SCHEMA_COMPAT_KEY,
   TRANSPORT_REF_KEY,
   UPSTREAM_ERROR_MODEL_KEY,
 } from '../../run-scope-keys';
@@ -1411,6 +1414,8 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
 
   let currentIteration = 0;
   let eagerAbortListenerRegistered = false;
+  // Built the first time a model needs it, then shared by every step and fallback of the run.
+  let nullConvertingSchema: StructuredOutputOptions<OUTPUT>['schema'] | undefined;
   // Where each accepted step's content sits in the response, by step index. A queued
   // signal can rotate the response message mid-run, so counting step-start markers
   // would read the wrong parts.
@@ -1883,6 +1888,21 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // of that fresh id cannot take the committed record with it.
         await commitCarriedEagerWork(currentMessageId);
 
+        const primary = models[0];
+        const primaryConvertsNulls =
+          !!primary &&
+          needsNullToUndefined(primary.model, mergeProviderOptions(providerOptions, primary.providerOptions));
+        const convertsNulls = (
+          answering: MastraLanguageModel,
+          answeringOptions: SharedProviderOptions | undefined,
+          answeringOutput: StructuredOutputOptions<OUTPUT> | undefined,
+        ) =>
+          // The primary keeps the provider-name check agents have always applied to it. Any other model
+          // converts when that check does, as it did for the whole run before, or when its own request
+          // is actually sent as strict json_schema.
+          answering === primary?.model
+            ? needsNullToUndefined(answering, answeringOptions)
+            : primaryConvertsNulls || sendsStrictJsonSchema(answeringOutput, answering, answeringOptions);
         const currentStep: {
           messageId: string;
           model: MastraLanguageModel;
@@ -2104,6 +2124,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                       outputWriter,
                       workspace: currentStep.workspace,
                       model: currentStep.model,
+                      toolSchemaCompat: readScoped(scopeCtx, TOOL_SCHEMA_COMPAT_KEY, 'toolSchemaCompat'),
                       requireApproval: (tool as any).requireApproval,
                       backgroundConfig: (tool as any).background,
                       agentBackgroundConfig: readScoped(scopeCtx, AGENT_BACKGROUND_CONFIG_KEY, 'agentBackgroundConfig'),
@@ -2144,6 +2165,21 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             if (isLastModel) terminalInputStepFailure = { error, attemptMessageId: inputStepAttemptMessageId };
             throw error;
           }
+        }
+
+        // OpenAI strict mode answers optional fields with null, which schemas like Zod's .optional()
+        // reject, so the nulls of a model that needs it become undefined before validation. Decided
+        // once prepareStep and the input processors have settled the model; a schema they set
+        // themselves stays as it is. Skipped with structuredOutput.model, whose own agent call applies it.
+        const settledOutput = currentStep.structuredOutput;
+        if (
+          structuredOutput?.schema &&
+          !structuredOutput.model &&
+          settledOutput?.schema === structuredOutput.schema &&
+          convertsNulls(currentStep.model, currentStep.providerOptions, settledOutput)
+        ) {
+          nullConvertingSchema ??= wrapSchemaWithNullTransform(structuredOutput.schema);
+          currentStep.structuredOutput = { ...settledOutput, schema: nullConvertingSchema };
         }
 
         // Publish activeTools to the run scope so toolCallStep can enforce them.
@@ -3551,6 +3587,41 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             retryCount: currentRetryCount,
             writer: processorWriter,
           });
+
+          // A processor may hold data the hook wrote (a processDataParts batcher). The model stream's
+          // last release ran before the hook, so release it here, before this step's tools run.
+          if (processorStates && !options?.abortSignal?.aborted) {
+            const persistAndEmit = (part: ChunkType) => {
+              persistProcessorDataChunk(messageList, outputStream.messageId, part);
+              safeEnqueue(controller, part as ChunkType<OUTPUT>);
+            };
+            const released = await processorRunner.flushHeldParts(
+              processorStates,
+              createObservabilityContext(outputStepTracingContext),
+              requestContext,
+              messageList,
+              currentRetryCount,
+              { custom: async data => persistAndEmit(data as ChunkType) },
+              options?.abortSignal,
+            );
+            for (const r of released) {
+              if (r.blocked) {
+                safeEnqueue(controller, {
+                  type: 'tripwire',
+                  runId,
+                  from: ChunkFrom.AGENT,
+                  payload: {
+                    reason: r.reason || 'Output processor blocked content',
+                    retry: r.tripwireOptions?.retry,
+                    metadata: r.tripwireOptions?.metadata,
+                    processorId: r.processorId,
+                  },
+                });
+                break;
+              }
+              if (r.part != null) persistAndEmit(r.part);
+            }
+          }
         } catch (error) {
           if (error instanceof TripWire) {
             processOutputStepTripwire = error;
