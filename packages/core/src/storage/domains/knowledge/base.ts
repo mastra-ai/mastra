@@ -968,6 +968,13 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   ): ReturnType<KnowledgePageStore['listPageActivity']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('listPageActivity'));
   }
+  /**
+   * @experimental Last visible position of `listPageActivity({ read, order: 'asc' })`, or
+   * `undefined` for an empty feed. Pass the opaque position as `after` on the same feed.
+   * When absent, walk the ascending feed to its last event instead.
+   */
+  getPageActivityBoundary?(input: { read: KnowledgeReadScope }): Promise<string | undefined>;
+
   addPinAudience(
     _input: Parameters<KnowledgePageStore['addPinAudience']>[0],
   ): ReturnType<KnowledgePageStore['addPinAudience']> {
