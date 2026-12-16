@@ -643,9 +643,9 @@ function errorMessage(error: unknown): string {
  */
 type BackgroundRebase = { id: string } & (
   | { status: 'pending' }
-  | { status: 'synced'; headSha: string; settledAt: number }
-  | { status: 'unsynced'; headSha: string; error: string; settledAt: number }
-  | { status: 'failed'; error: string; settledAt: number }
+  | { status: 'synced'; headSha: string }
+  | { status: 'unsynced'; headSha: string; error: string }
+  | { status: 'failed'; error: string }
 );
 
 /** How long a finished background rebase stays readable, so a panel opened a little later still learns of it. */
@@ -668,15 +668,12 @@ async function newestOwnThread(
 export function buildSourceControlSessionRoutes(options: SourceControlSessionRoutesOptions): ApiRoute[] {
   const nameSession = createSessionNaming();
   const backgroundRebases = new Map<string, BackgroundRebase>();
-  /** The session's background rebase as the panel reads it; a result older than the retention is dropped. */
-  const readBackgroundRebase = (sessionId: string) => {
-    const attempt = backgroundRebases.get(sessionId);
-    if (!attempt) return undefined;
-    if (attempt.status === 'pending') return attempt;
-    const { settledAt, ...result } = attempt;
-    if (Date.now() - settledAt < BACKGROUND_REBASE_RETENTION_MS) return result;
-    backgroundRebases.delete(sessionId);
-    return undefined;
+  const rememberResult = (sessionId: string, result: BackgroundRebase) => {
+    backgroundRebases.set(sessionId, result);
+    // The panel may never open again. An old timer must not evict a later attempt.
+    setTimeout(() => {
+      if (backgroundRebases.get(sessionId)?.id === result.id) backgroundRebases.delete(sessionId);
+    }, BACKGROUND_REBASE_RETENTION_MS).unref();
   };
   const resolveOwnerProfiles = createSessionOwnerProfileResolver(options.users);
   const op = (operation: FactoryOperation) => operationRoute(operation, { auth: options.auth });
@@ -963,7 +960,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
           const canRebase =
             canRebaseChangeRequest(options, readable.sourceControl) &&
             (await sessionManagePermission(resolved, resolved.tenant, readable.session)) === 'allowed';
-          const rebase = readBackgroundRebase(readable.session.sessionId);
+          const rebase = backgroundRebases.get(readable.session.id);
           return c.json({
             changeRequest: toSessionChangeRequest(readable.sourceControl.integrationId, found.pullRequest),
             canRebase,
@@ -1133,32 +1130,32 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
             // checkout follows whenever the code host finishes; the agent waits until then.
             handedOff = true;
             const id = randomUUID();
-            backgroundRebases.set(session.sessionId, { id, status: 'pending' });
+            backgroundRebases.set(session.id, { id, status: 'pending' });
             void error
               .waitForOutcome()
               .then(outcome => followRebase(outcome.headSha))
               .then(
                 (result): BackgroundRebase =>
                   result.checkoutSynced
-                    ? { id, status: 'synced', headSha: result.headSha, settledAt: Date.now() }
-                    : { id, status: 'unsynced', headSha: result.headSha, error: result.error, settledAt: Date.now() },
+                    ? { id, status: 'synced', headSha: result.headSha }
+                    : { id, status: 'unsynced', headSha: result.headSha, error: result.error },
                 (outcomeError): BackgroundRebase => {
                   console.error('[Factory Sessions] A change request rebase did not finish', {
                     sessionId: session.sessionId,
                     error: outcomeError,
                   });
-                  return { id, status: 'failed', error: errorMessage(outcomeError), settledAt: Date.now() };
+                  return { id, status: 'failed', error: errorMessage(outcomeError) };
                 },
               )
               .then(settled => {
-                backgroundRebases.set(session.sessionId, settled);
+                rememberResult(session.id, settled);
               })
               .finally(release);
             return c.json({ rebased: false, pending: true }, 202);
           }
           // A refused retry must leave the previous checkout recovery instructions available.
           const result = await followRebase(headSha);
-          backgroundRebases.delete(session.sessionId);
+          backgroundRebases.delete(session.id);
           return c.json(result);
         } finally {
           if (!handedOff) release();

@@ -542,6 +542,25 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     expect((await (await request('')).json()).rebase).toEqual(result);
   });
 
+  it('expires a settled rebase even when nobody reads the panel for fifteen minutes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // Hand off immediately, then let the queued job finish on the next poll.
+      slowGitLabJob = true;
+      failedReadsAfterRebase = 1;
+      expect((await rebase()).status).toBe(202);
+      finishGitLabJob!();
+      await vi.advanceTimersByTimeAsync(1);
+      await agentReachesItsNextStep();
+      expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead());
+
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect((await (await request('')).json()).rebase).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('runs one rebase when the button is pressed twice', async () => {
     const responses = await Promise.all([rebase(), rebase()]);
 
