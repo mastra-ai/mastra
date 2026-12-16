@@ -52,7 +52,10 @@ export abstract class VaultStorage extends MastraBase {
     },
   ): Promise<StorageVaultGrant[]>;
 
-  /** Marks the grant revoked. Returns false when no active grant matched. */
+  /**
+   * Atomically set `revokedAt`, `keyId`, and `mac` only if the active grant matches
+   * the owner, scope, ID, and `expectedMac`. Otherwise return false without writing.
+   */
   abstract revokeGrant(
     input: StorageVaultOwnerKey & VaultAuthority & { id: string; revokedAt: Date; expectedMac: string },
   ): Promise<boolean>;

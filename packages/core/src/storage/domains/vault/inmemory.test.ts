@@ -1,7 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import type { VaultSession } from '../../../vault/ee/index';
 import { InMemoryStore } from '../../mock';
+import { InMemoryDB } from '../inmemory-db';
 import type { StorageVaultGrant, StorageVaultOwnerKey } from './base';
+import { InMemoryVaultStorage } from './inmemory';
 
 async function setup() {
   const store = new InMemoryStore();
@@ -56,11 +58,15 @@ const grant: StorageVaultGrant = {
 
 const revocation = { id: grant.id, revokedAt: new Date(), expectedMac: grant.mac, keyId: 'new', mac: 'retired' };
 
-it('rejects revocation based on stale grant authority', async () => {
-  const vault = await setup();
+it('replaces grant authority only when revocation matches the current MAC', async () => {
+  const db = new InMemoryDB();
+  const vault = new InMemoryVaultStorage({ db });
   await vault.insertGrant(grant);
   expect(await vault.revokeGrant({ ...owner, ...revocation, expectedMac: 'stale' })).toBe(false);
   expect(await vault.listActiveGrants(owner)).toEqual([grant]);
+  expect(await vault.revokeGrant({ ...owner, ...revocation })).toBe(true);
+  const { revokedAt, keyId, mac } = revocation;
+  expect(db.vaultGrants.get(grant.id)).toEqual({ ...grant, revokedAt, keyId, mac });
 });
 
 it('rejects duplicate IDs across organizations and after revocation', async () => {
