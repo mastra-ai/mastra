@@ -540,9 +540,7 @@ describe('ConnectPromptTool', () => {
       const { approveToolcall } = renderConnectPrompt({ connectOptions: { connect } });
       fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
 
-      await waitFor(() =>
-        expect((screen.getByRole('button', { name: 'Connect' }) as HTMLButtonElement).disabled).toBe(false),
-      );
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Connect' }).hasAttribute('disabled')).toBe(false));
       expect(approveToolcall).not.toHaveBeenCalled();
     });
   });
