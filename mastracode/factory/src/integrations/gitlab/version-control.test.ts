@@ -980,6 +980,36 @@ describe('rebasing a merge request that fell behind its target branch', () => {
     await expect(rebasePullRequest()).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: BEHIND.sha });
   });
 
+  it('follows a queued rebase even if the accepted response body is truncated', async () => {
+    const sha = 'b'.repeat(40);
+    const { rebasePullRequest } = gitlab([{}, { sha, rebase_in_progress: false }], () =>
+      new Response('{"rebase_in_progress":', { status: 202 }),
+    );
+
+    await expect(rebasePullRequest()).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: sha });
+  });
+
+  it('keeps waiting after a lost acknowledgement when a previous error clears before the job starts', async () => {
+    const sha = 'b'.repeat(40);
+    const { requests, rebasePullRequest } = gitlab(
+      [
+        { merge_error: 'Rebase failed earlier' },
+        { rebase_in_progress: false, merge_error: null },
+        { rebase_in_progress: true },
+        { rebase_in_progress: false, sha },
+      ],
+      () => json({ message: 'Gateway Timeout' }, 504),
+    );
+
+    const pending = await rebasePullRequest().catch(error => error);
+    expect(pending).toBeInstanceOf(RebasePendingError);
+    await Promise.all([
+      expect(pending.waitForOutcome()).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: sha }),
+      vi.advanceTimersByTimeAsync(2 * polling.intervalMs),
+    ]);
+    expect(requests.filter(request => request.startsWith('PUT'))).toHaveLength(1);
+  });
+
   it('passes on a refusal such as a source branch protected from force push', async () => {
     const { rebasePullRequest } = gitlab([{}], () =>
       json({ message: '403 Forbidden - Source branch is protected from force push' }, 403),

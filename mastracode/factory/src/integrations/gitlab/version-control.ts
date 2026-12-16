@@ -183,7 +183,11 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
           'The source branch changed, but its history does not confirm a rebase. Review the branch before retrying.',
         );
       }
-      if (awaitingAcknowledgement && current.merge_error === before.merge_error) return null;
+      // An earlier error can disappear before GitLab starts the new job. Only a new
+      // failure is a reason to stop waiting while the submission is still uncertain.
+      if (awaitingAcknowledgement && (!current.merge_error?.trim() || current.merge_error === before.merge_error)) {
+        return null;
+      }
       if (current.diverged_commits_count === 0 && (await context.api.isAncestor(sourceProject, targetSha, headSha))) {
         return { previousHeadSha, headSha };
       }
