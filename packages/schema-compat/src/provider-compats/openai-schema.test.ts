@@ -636,9 +636,8 @@ describe('OpenAI schema rules: a note for a constraint strict mode removes', () 
       type: 'array',
       items: S,
     });
-    const v = layer(true, ft)
-      .processToCompatSchema(rootFor(prop) as any)
-      ['~standard'].validate({ v: ['a', 'b', 'c', 'd'] });
+    const compat = layer(true, ft).processToCompatSchema(rootFor(prop) as any);
+    const v = compat['~standard'].validate({ v: ['a', 'b', 'c', 'd'] });
     expect((v as any).issues?.length).toBeGreaterThan(0);
   });
 

@@ -450,7 +450,7 @@ function describeRemovedConstraints(node: JSONSchema7 & Record<string, unknown>,
     if (typeof node.format === 'string') notes.push(formatNote(node.format));
     if (typeof node.multipleOf === 'number') notes.push(`Must be a multiple of ${node.multipleOf}.`);
     if (typeof node.minItems === 'number') notes.push(`At least ${count(node.minItems, 'item')}.`);
-    if (typeof node.maxItems === 'number') notes.push(`At most ${count(node.maxItems, 'item')}.`);
+    // No maxItems note: models given one dropped items the user asked for rather than send a list validation rejects.
   }
   return notes;
 }
