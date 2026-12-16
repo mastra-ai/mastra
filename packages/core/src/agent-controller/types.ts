@@ -10,6 +10,7 @@ import type { MastraModelConfig } from '../llm/model/shared.types';
 import type { LoopOptions } from '../loop/types';
 import type { MastraMemory } from '../memory/memory';
 import type { ObservabilityEntrypoint } from '../observability/types/core';
+import type { InputProcessorOrWorkflow } from '../processors';
 import type { RequestContext } from '../request-context';
 import type { PublicSchema } from '../schema';
 import type { MastraCompositeStore } from '../storage/base';
@@ -164,6 +165,12 @@ export interface AgentControllerSubagent {
 
   /** Tools this subagent has direct access to */
   tools?: ToolsInput;
+
+  /**
+   * Input processors for this subagent's Agent, for example a cache processor. None by default.
+   * Ignored when a run is forked: the parent agent runs with its own processors.
+   */
+  inputProcessors?: InputProcessorOrWorkflow[];
 
   /**
    * Tool IDs to pull from the controller's shared `tools` config.

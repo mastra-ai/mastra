@@ -57,6 +57,7 @@ export class KnowledgeMySQL extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      supportsExpectedParent: true,
     } as const;
   }
 

@@ -15,15 +15,30 @@ ClickHouse is most commonly used as the dedicated observability backend in a [co
 
 Production observability for traces, logs, metrics, scores, and feedback.
 
-For local development, use a composite store that combines [LibSQL](/integrations/databases/libsql) (for memory and workflows) and `@mastra/duckdb` (for observability). Neither alone covers a development setup: LibSQL doesn't implement the observability domain, and DuckDB doesn't implement the other domains. See the [observability overview](/docs/observability/overview) for an example.
+For local development, use a composite store that combines [LibSQL](/integrations/databases/libsql) (for memory and workflows) and `@mastra/duckdb` (for observability). LibSQL stores traces, but metrics need an analytics-capable store such as DuckDB, and DuckDB doesn't implement the other domains. See the [observability overview](/docs/observability/overview) for an example.
 
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/clickhouse@latest
+npm install @mastra/clickhouse@latest @mastra/observability@latest
 ```
 
-You will also need a running ClickHouse server. See [Hosting options](#hosting-options) for managed and self-hosted choices.
+The composite examples below use PostgreSQL for the other domains, so they also need `@mastra/pg`:
+
+```bash npm2yarn
+npm install @mastra/pg@latest
+```
+
+You will also need a running ClickHouse server. See [Hosting options](#hosting-options) for managed and self-hosted choices. Add its connection details, and the PostgreSQL connection string for the default store, to `.env`:
+
+```bash title=".env"
+CLICKHOUSE_URL=https://your-instance.clickhouse.cloud:8443
+CLICKHOUSE_USERNAME=default
+CLICKHOUSE_PASSWORD=your-password
+DATABASE_URL=postgresql://user:password@localhost:5432/mastra
+```
+
+The ClickHouse classes read only the options you pass, so read these variables in the constructor.
 
 ## Usage
 
@@ -175,6 +190,97 @@ const storage = new ClickhouseStore({ id: 'clickhouse-storage', client })
 
 The same `client` form is accepted by `ObservabilityStorageClickhouse` and `ObservabilityStorageClickhouseVNext`.
 
+## Verify the setup
+
+Start the development server and send a message to any agent in Studio:
+
+```bash
+npx mastra dev
+```
+
+Open **Traces** in Studio and select the run. It's listed once the run finishes, because the insert-only strategy writes each span when it ends. To confirm ClickHouse stored the spans, query the vNext span table:
+
+```sql
+SELECT count() FROM mastra_span_events;
+```
+
+A count above zero means ClickHouse is storing traces. If the run is missing, check `CLICKHOUSE_URL`, the credentials, and that `observability` on the Mastra instance includes `MastraStorageExporter`.
+
+## Hosting options
+
+ClickHouse runs anywhere you can reach it over HTTP. Common choices include:
+
+- **[ClickHouse Cloud](https://clickhouse.com/cloud)**: Managed service with a free trial tier. Provides connection details directly compatible with `url`, `username`, and `password`.
+- **Self-hosted**: Run the official [`clickhouse/clickhouse-server`](https://hub.docker.com/r/clickhouse/clickhouse-server) container or install from the [official packages](https://clickhouse.com/docs/en/install). Suitable for VPS, dedicated hardware, or Kubernetes.
+
+For local development:
+
+```bash
+docker run -d --name mastra-clickhouse \
+  -p 8123:8123 -p 9000:9000 \
+  -e CLICKHOUSE_USER=default \
+  -e CLICKHOUSE_PASSWORD=password \
+  clickhouse/clickhouse-server
+```
+
+```typescript
+new ObservabilityStorageClickhouseVNext({
+  url: 'http://localhost:8123',
+  username: 'default',
+  password: 'password',
+})
+```
+
+## Deploying with Railway and similar platforms
+
+Platforms like [Railway](https://railway.com), [Fly.io](https://fly.io), [Render](https://render.com), and Heroku run application containers on ephemeral filesystems. Embedded observability backends such as DuckDB require a writable, persistent local file, so they either lose data on restart or fail to deploy entirely on these platforms.
+
+Use ClickHouse instead. Because ClickHouse is reached over HTTP, the same connection works from any host:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { MastraCompositeStore } from '@mastra/core/storage'
+import { PostgresStore } from '@mastra/pg'
+import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
+
+export const mastra = new Mastra({
+  storage: new MastraCompositeStore({
+    id: 'composite-storage',
+    default: new PostgresStore({
+      id: 'pg',
+      connectionString: process.env.DATABASE_URL!,
+    }),
+    domains: {
+      observability: new ObservabilityStorageClickhouseVNext({
+        url: process.env.CLICKHOUSE_URL!,
+        username: process.env.CLICKHOUSE_USERNAME!,
+        password: process.env.CLICKHOUSE_PASSWORD!,
+      }),
+    },
+  }),
+  observability: new Observability({
+    configs: {
+      default: {
+        serviceName: 'mastra',
+        exporters: [new MastraStorageExporter()],
+      },
+    },
+  }),
+})
+```
+
+Provision the database with either option:
+
+- **Managed**: Use ClickHouse Cloud. Set `CLICKHOUSE_URL`, `CLICKHOUSE_USERNAME`, and `CLICKHOUSE_PASSWORD` as environment variables in your hosting platform.
+- **Self-hosted on Railway**: Add a ClickHouse service to your Railway project from the official Docker image, then reference it in the application service through Railway's private networking.
+
+The same approach applies to other hosts with ephemeral filesystems. For application data that should also live off-host, pair this setup with a managed PostgreSQL or LibSQL/Turso instance for the `default` storage.
+
+:::warning
+Don't point an embedded backend like DuckDB at a path inside an ephemeral container filesystem. Data written there is lost when the container restarts, and on some platforms the path is read-only.
+:::
+
 ## Configuration
 
 ### `ClickhouseStore` options
@@ -301,84 +407,9 @@ Don't set `replication` on ClickHouse Cloud. Cloud rewrites `MergeTree` to `Shar
 
 `ObservabilityStorageClickhouse` and `ObservabilityStorageClickhouseVNext` accept the same connection options as `ClickhouseStore` (`url`, `username`, `password`, or a pre-configured `client`). `ObservabilityStorageClickhouseVNext` also accepts `retention`, the per-signal TTL in days described in [ClickHouse native TTL](/reference/storage/retention#clickhouse-native-ttl), and `traceQuery`, the execution limits for [trace queries](/reference/observability/tracing/advanced-queries).
 
-## Hosting options
-
-ClickHouse runs anywhere you can reach it over HTTP. Common choices include:
-
-- **[ClickHouse Cloud](https://clickhouse.com/cloud)**: Managed service with a free trial tier. Provides connection details directly compatible with `url`, `username`, and `password`.
-- **Self-hosted**: Run the official [`clickhouse/clickhouse-server`](https://hub.docker.com/r/clickhouse/clickhouse-server) container or install from the [official packages](https://clickhouse.com/docs/en/install). Suitable for VPS, dedicated hardware, or Kubernetes.
-
-For local development:
-
-```bash
-docker run -d --name mastra-clickhouse \
-  -p 8123:8123 -p 9000:9000 \
-  -e CLICKHOUSE_USER=default \
-  -e CLICKHOUSE_PASSWORD=password \
-  clickhouse/clickhouse-server
-```
-
-```typescript
-new ObservabilityStorageClickhouseVNext({
-  url: 'http://localhost:8123',
-  username: 'default',
-  password: 'password',
-})
-```
-
-## Deploying with Railway and similar platforms
-
-Platforms like [Railway](https://railway.com), [Fly.io](https://fly.io), [Render](https://render.com), and Heroku run application containers on ephemeral filesystems. Embedded observability backends such as DuckDB require a writable, persistent local file, so they either lose data on restart or fail to deploy entirely on these platforms.
-
-Use ClickHouse instead. Because ClickHouse is reached over HTTP, the same connection works from any host:
-
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-import { MastraCompositeStore } from '@mastra/core/storage'
-import { PostgresStore } from '@mastra/pg'
-import { ObservabilityStorageClickhouseVNext } from '@mastra/clickhouse'
-import { Observability, MastraStorageExporter } from '@mastra/observability'
-
-export const mastra = new Mastra({
-  storage: new MastraCompositeStore({
-    id: 'composite-storage',
-    default: new PostgresStore({
-      id: 'pg',
-      connectionString: process.env.DATABASE_URL!,
-    }),
-    domains: {
-      observability: new ObservabilityStorageClickhouseVNext({
-        url: process.env.CLICKHOUSE_URL!,
-        username: process.env.CLICKHOUSE_USERNAME!,
-        password: process.env.CLICKHOUSE_PASSWORD!,
-      }),
-    },
-  }),
-  observability: new Observability({
-    configs: {
-      default: {
-        serviceName: 'mastra',
-        exporters: [new MastraStorageExporter()],
-      },
-    },
-  }),
-})
-```
-
-Provision the database with either option:
-
-- **Managed**: Use ClickHouse Cloud. Set `CLICKHOUSE_URL`, `CLICKHOUSE_USERNAME`, and `CLICKHOUSE_PASSWORD` as environment variables in your hosting platform.
-- **Self-hosted on Railway**: Add a ClickHouse service to your Railway project from the official Docker image, then reference it in the application service through Railway's private networking.
-
-The same approach applies to other hosts with ephemeral filesystems. For application data that should also live off-host, pair this setup with a managed PostgreSQL or LibSQL/Turso instance for the `default` storage.
-
-:::warning
-Don't point an embedded backend like DuckDB at a path inside an ephemeral container filesystem. Data written there is lost when the container restarts, and on some platforms the path is read-only.
-:::
-
 ## Initialization
 
-When passed to the `Mastra` class, `ClickhouseStore` calls `init()` automatically to create the schema and run any pending migrations. The same applies to `ObservabilityStorageClickhouseVNext` when used through `MastraCompositeStore`.
+When `ClickhouseStore` is passed to the `Mastra` class, Mastra calls `init()` before it uses the store. `init()` creates the schema and runs any pending migrations. The same applies to `ObservabilityStorageClickhouseVNext` when used through `MastraCompositeStore`.
 
 If you manage storage outside of `Mastra`, call `init()` explicitly:
 

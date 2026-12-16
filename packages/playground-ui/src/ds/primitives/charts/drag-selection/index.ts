@@ -7,6 +7,7 @@
  * <div className={selection.className}>
  *   <LineChart
  *     data={data}
+ *     throttledEvents={selection.throttledEvents}
  *     onMouseDown={selection.onMouseDown}
  *     onMouseMove={selection.onMouseMove}
  *     onClick={state => {
@@ -31,6 +32,7 @@ export {
 } from './drag-selection-range';
 export {
   DRAG_SELECTION_SURFACE_CLASS,
+  DRAG_SELECTION_THROTTLED_EVENTS,
   useDragSelection,
   type DragSelection,
   type UseDragSelectionOptions,

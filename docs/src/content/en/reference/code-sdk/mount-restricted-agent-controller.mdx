@@ -34,7 +34,7 @@ const { mastra, controller } = await mountRestrictedAgentControllerOnMastra({
     rootPath: project.workspacePath,
     gitBranch: project.branch,
   },
-  model: openai('__AI_SDK_OPENAI_MODEL_BASE__'),
+  model: openai('__AI_SDK_OPENAI_MODEL__'),
   instructions: 'Work only through the tools and workspace provided by this server.',
   modes: [
     {
@@ -188,7 +188,7 @@ The factory also skips gateway synchronization, local thread locks, model usage 
   },
   {
     name: 'buildServerConfig',
-    type: '(deps: { controller: AgentController }) => ServerConfig',
+    type: "(deps: { controller: AgentController }) => Omit<ServerConfig, 'apiRoutes'>",
     description:
       'Builds additional server configuration from the restricted controller. Ignored when `mastra` is provided.',
     isOptional: true,

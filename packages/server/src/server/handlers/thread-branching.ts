@@ -429,12 +429,15 @@ export async function filterThreadsByBranchAccess({
   memory,
   threads,
   effectiveResourceId,
+  branchedThreadIds,
 }: {
   mastra: any;
   requestContext?: RequestContext;
   memory: MastraMemory;
   threads: StorageThreadType[];
   effectiveResourceId?: string;
+  /** Threads known to carry branch lineage; the rest have no ancestors to authorize. Undefined: treat all as branched. */
+  branchedThreadIds?: ReadonlySet<string>;
 }): Promise<StorageThreadType[]> {
   if (!memory.supportsThreadBranching) {
     return threads;
@@ -442,6 +445,19 @@ export async function filterThreadsByBranchAccess({
 
   const accessible: StorageThreadType[] = [];
   for (const thread of threads) {
+    if (branchedThreadIds && !branchedThreadIds.has(thread.id)) {
+      // An ordinary thread is its own whole lineage, so the thread check is the full authorization.
+      await enforceThreadAccess({
+        mastra,
+        requestContext,
+        threadId: thread.id,
+        thread,
+        effectiveResourceId,
+        permission: MastraFGAPermissions.MEMORY_READ,
+      });
+      accessible.push(thread);
+      continue;
+    }
     try {
       await authorizeMemoryThreadAccess({
         mastra,

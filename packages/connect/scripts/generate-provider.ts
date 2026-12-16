@@ -192,6 +192,24 @@ function normalizeSupportedRuntimeImports(source: SourceFile): void {
   }
 }
 
+/**
+ * `z.looseObject(shape)` and `.loose()` only exist in zod 4, and the package
+ * also supports zod 3. `z.object(shape).passthrough()` validates the same in both.
+ */
+function replaceLooseObjects(source: SourceFile): void {
+  // Innermost first, so replacing a nested call doesn't forget its parent.
+  for (const callee of source.getDescendantsOfKind(SyntaxKind.PropertyAccessExpression).reverse()) {
+    const call = callee.getParentIfKind(SyntaxKind.CallExpression);
+    if (call?.getExpression() !== callee) continue;
+    if (callee.getName() === 'loose' && call.getArguments().length === 0) {
+      callee.getNameNode().replaceWithText('passthrough');
+    } else if (callee.getName() === 'looseObject' && callee.getExpression().getText() === 'z') {
+      const shape = call.getArguments().map(argument => argument.getText());
+      call.replaceWithText(`z.object(${shape.join(', ')}).passthrough()`);
+    }
+  }
+}
+
 function unsupportedImportReason(source: SourceFile): string | undefined {
   for (const declaration of source.getImportDeclarations()) {
     const moduleName = declaration.getModuleSpecifierValue();
@@ -516,6 +534,7 @@ function extractAction(
 ): { kind: 'ok'; value: ExtractedAction } | { kind: 'skip'; reason: string } {
   const source = project.addSourceFileAtPath(candidate.file);
   normalizeSupportedRuntimeImports(source);
+  replaceLooseObjects(source);
   const importReason = unsupportedImportReason(source);
   if (importReason) return { kind: 'skip', reason: importReason };
 

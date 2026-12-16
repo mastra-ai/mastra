@@ -2,6 +2,7 @@ import {
   createKnowledgeImporterHostTests,
   createKnowledgeHostedImporterHostTests,
   createKnowledgeHeldScopeTests,
+  createKnowledgeKeepApartTests,
   createKnowledgeItemTypeTests,
   createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
@@ -28,7 +29,7 @@ import type { DbClient } from '../../db';
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
-import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from '.';
+import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -290,6 +291,7 @@ beforeAll(async () => {
 createKnowledgePageStoreTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHostWriteTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHeldScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
+createKnowledgeKeepApartTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeItemTypeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgePersonaScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeUnicodeCaseSearchTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));

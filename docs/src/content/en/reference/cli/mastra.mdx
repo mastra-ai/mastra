@@ -423,6 +423,25 @@ Skip the build step and deploy the existing `.mastra/output` directory. The CLI 
 
 Skip the pre-upload validation of the built output.
 
+#### `--workers`
+
+Where background workers run. Applies only when the build enables workers, for example with `backgroundTasks.enabled: true`. Accepts:
+
+- `dedicated`: Provision or update a separate worker service. Requires Redis for coordination. The deploy fails if the deploy env has no usable `REDIS_URL`.
+- `in-process`: Run background tasks inside the API server container. Spins down an existing worker service in the environment.
+
+When omitted, the CLI picks the mode:
+
+- Without a usable `REDIS_URL`, background tasks run in-process, including with `--yes` or headless deploys.
+- With Redis available, the CLI uses a dedicated worker service when the environment already has one, when you pass `--yes`, or when the deploy runs headless (`MASTRA_API_TOKEN` set).
+- Otherwise the CLI asks whether to provision a dedicated worker service.
+
+```bash
+mastra deploy --env staging --yes --workers in-process
+```
+
+See [Your first deploy](/docs/mastra-platform/deploy/overview#your-first-deploy) for how the worker manifest is deployed and rollout availability.
+
 #### `--debug`
 
 Enable debug logs during the build step.
@@ -745,7 +764,7 @@ The command runs `mastra build` and zips the output. It reads an env file from t
 
 The deploy command auto-loads the project's `.env` file. If `MASTRA_PROJECT_ID` points to a project that was provisioned for Observability, the deploy links to that project instead of creating a new one. Deploying Studio to an observability-only project converts it into a Studio project on the platform side.
 
-The CLI requires at least one `.env` or `.env.*` file (excluding `.env.example`) in the project directory and fails with `Error: No env file found for deploy.` if none exists. When multiple env files are present, the CLI prompts you to pick one (defaulting to `.env.production`). Pass `--env-file` to choose explicitly. With `--yes` and multiple env files, you must pass `--env-file` or the deploy errors.
+The CLI uploads the variables from one `.env` or `.env.*` file in the project directory. `.env.example`, `.env.test`, and files ending in `.local` aren't offered for upload, though `.env.local` is still loaded to resolve `MASTRA_PROJECT_ID` and `MASTRA_ORG_ID`. If no eligible file exists, the deploy skips the local env-var upload and uses the variables stored on the project. When multiple env files are present, the CLI prompts you to pick one (defaulting to `.env.production`). Pass `--env-file` to choose explicitly. With `--yes` and multiple env files, you must pass `--env-file` or the deploy errors.
 
 Organization and project are resolved in order from: Environment variable flag, `.mastra-project.json` config file, current org from credentials, and lastly interactive prompt. On first deploy, the CLI saves the resolved IDs to `.mastra-project.json` so subsequent deploys skip the prompts.
 
@@ -1182,7 +1201,7 @@ mastra agents setup
 Creates a managed agent and prints its ID.
 
 ```bash
-mastra agents create --name Support --instructions "Answer billing questions." --model __MASTRA_GATEWAY_ANTHROPIC_MODEL_SONNET__
+mastra agents create --name Support --instructions "Answer billing questions." --model __GATEWAY_API_ANTHROPIC_MODEL_SONNET__
 ```
 
 #### `--name`
@@ -1399,7 +1418,7 @@ mastra datasets experiments delete <experimentId> [--yes]
 Manages the project's Mastra Gateway keys and shows its usage.
 
 ```bash
-mastra gateway keys create ci --model __MASTRA_GATEWAY_ANTHROPIC_MODEL_SONNET__ --spend-limit 25 --spend-reset month
+mastra gateway keys create ci --model __GATEWAY_API_ANTHROPIC_MODEL_SONNET__ --spend-limit 25 --spend-reset month
 mastra gateway keys list
 mastra gateway keys budget <keyId>
 mastra gateway keys update <keyId> --label nightly --no-spend-limit
@@ -1432,7 +1451,7 @@ Providing both the project name and `--llm` skips the interactive setup prompts.
 npx mastra@latest create my-app --template mastra-ai/mastra/templates/template-agent-harness#main
 ```
 
-The command installs Mastra skills for detected coding assistants and initializes Git when appropriate. Use `--no-skills` or `--no-git` to opt out.
+The command installs Mastra skills for detected coding assistants and initializes Git when appropriate. Skills give coding agents current Mastra APIs and model IDs, so skip them only when you manage skills another way or no coding agent works in the project, for example in CI. Use `--no-skills` or `--no-git` to opt out.
 
 See the [`create-mastra` reference](/reference/cli/create-mastra) for mode behavior, conflicts, validation, and complete flag descriptions.
 
@@ -1645,14 +1664,20 @@ For runtime commands, the command resolves the target server in this order:
 
 Automatic Platform authentication is used when the CLI resolves a project from `.mastra-project.json` or recognizes an explicit Mastra-hosted Studio, Factory, or observability URL. Localhost and arbitrary explicit `--url` targets don't receive automatic credentials. Headers passed with `--header` are sent to any target, including localhost.
 
-For observability commands (`trace`, `log`, `score`, and `metric`), the CLI targets the United States endpoint at `https://observability.mastra.ai` by default instead of a project deployment URL. Trace Intelligence commands (`learning`) work the same way but target `https://output.signals.mastra.ai`. When the CLI selects either hosted target automatically, it resolves credentials in this order:
+For observability commands (`trace`, `span`, `log`, `score`, `metric`, and `feedback`), the CLI resolves the target in this order:
+
+1. `--url <url>` for an explicit server.
+1. `http://localhost:4111` when a local `mastra dev` server is reachable and the project isn't connected to the Mastra platform. A project counts as connected when it has a `.mastra-project.json` file, when `MASTRA_PROJECT_ID`, `MASTRA_PLATFORM_ACCESS_TOKEN`, or `MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT` is set in your environment or `.env` file, or when you pass an `X-Mastra-Project-Id` header.
+1. The hosted United States endpoint at `https://observability.mastra.ai`, or the European Union endpoint when the project's region is in the EU.
+
+Trace Intelligence commands (`learning`) target `https://output.signals.mastra.ai`. When the CLI selects either hosted target automatically, it resolves credentials in this order:
 
 1. Explicit `Authorization` and `X-Mastra-Project-Id` headers passed with `--header`.
 1. `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PROJECT_ID` from your environment.
 1. Project metadata from `.mastra-project.json` for the project ID.
 1. Your Mastra CLI login token as an auth fallback.
 
-Learning commands also send `X-Mastra-Organization-Id`, resolved from an explicit `--header`, `MASTRA_ORGANIZATION_ID` in your environment, or `.mastra-project.json`, in that order.
+Observability and learning commands also send `X-Mastra-Organization-Id`, resolved from an explicit `--header`, `MASTRA_ORGANIZATION_ID` in your environment, or `.mastra-project.json`, in that order. The organization from `.mastra-project.json` is only used when the request targets that file's project. This keeps requests scoped to the project's organization when you belong to several organizations.
 
 European Union observability data is stored at `https://observability.eu.mastra.ai`. Pass that trusted host with `--url`; it uses the same Platform credential resolution as the default United States endpoint:
 
@@ -1662,14 +1687,45 @@ mastra api --url https://observability.eu.mastra.ai trace list
 
 Use `--url` and `--header` when you need to override another target or its credentials.
 
+If hosted observability returns `401` or `403`, the error's `details.hint` suggests retrying against your local server with `--url http://localhost:4111`, or logging in and linking the project to read hosted traces.
+
 ### Factory commands
 
-Use `mastra api factory` to manage Factory projects, work items, decisions, attention items, and queue health. These commands use the same JSON input, output, authentication, headers, timeout, and target resolution as other `mastra api` commands.
+Use `mastra api factory` to manage Factory projects, work items, decisions, attention items, sessions, and queue health. These commands use the same JSON input, output, authentication, headers, timeout, and target resolution as other `mastra api` commands.
 
 List the Factory projects available to the current organization:
 
 ```bash
 mastra api factory project list
+```
+
+List a project's sessions, then rename one you own:
+
+```bash
+mastra api factory session list <project-id>
+mastra api factory session rename <session-id> '{"title":"Fix the login redirect"}'
+```
+
+List the tools Factory sessions get. Board phases grant tools by the `id` shown here:
+
+```bash
+mastra api factory tools
+```
+
+List the models you can run to find the id to set, then set the model your own new Factory sessions start on and read back your default model and model packs:
+
+```bash
+mastra api factory models
+mastra api factory default-model update '{"modelId":"__ROUTER_OPENAI_MODEL__"}'
+mastra api factory default-model get
+```
+
+Read and change your own memory settings. Add the Factory's project id as `factoryId` to read its shared memory settings, which only organization admins can change:
+
+```bash
+mastra api factory memory thresholds '{"observationThreshold":30000}'
+mastra api factory memory model observer '{"modelId":"auto"}'
+mastra api factory memory get '{"factoryId":"<project-id>"}'
 ```
 
 Inspect the generated request schema before sending a governed work-item transition:

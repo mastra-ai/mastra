@@ -46,7 +46,8 @@ export interface ChatChannelRenderContext {
   generativeUI?: boolean;
   /** Buffered-text behavior on abort. Absent means `'flush'` (driver-level default). */
   onAbort?: 'flush' | 'discard';
-  approvalContext?: { toolCallId: string; messageId: string };
+  /** Set on the run an Approve click resumes: the card, and who pressed Approve. */
+  approvalContext?: { toolCallId: string; messageId: string; byUser?: string };
 }
 
 /** Chunks that carry reply text, kept out of the channel by `textDisplay: 'hidden'`. */
@@ -290,6 +291,7 @@ export class ChatChannelOutputProcessor {
       render.onApprovalPosted(render.approvalContext.toolCallId, {
         ...existing,
         messageId: render.approvalContext.messageId,
+        approval: { byUser: render.approvalContext.byUser },
         displayName: existing?.displayName ?? '',
         argsSummary: existing?.argsSummary ?? '',
         startedAt: existing?.startedAt ?? Date.now(),

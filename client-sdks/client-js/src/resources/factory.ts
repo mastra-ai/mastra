@@ -1,5 +1,6 @@
 import { fromWireWorkItem, isWireAuditPage, toWireCreateInput } from '@internal/factory-contract';
 import type {
+  AuditAction,
   BoardCatalogResponse,
   CreateBoardBody,
   IntakeRouteInput,
@@ -471,12 +472,16 @@ export class Factory extends BaseResource {
     return this.request(`${this.project}/run-queue`, { signal });
   }
 
-  /** Audit events of the project, newest first; `before` takes the previous page's `nextCursor`. */
+  /**
+   * Audit events of the project, newest first; `before` takes the previous page's `nextCursor`.
+   * `actions` keeps only the events of those actions, and `actorIds` adds the profiles of those people to the page.
+   */
   async auditEvents(
-    options: { actorIds?: string[]; before?: string; limit?: number } = {},
+    options: { actions?: AuditAction[]; actorIds?: string[]; before?: string; limit?: number } = {},
     { signal }: Read = {},
   ): Promise<WireAuditPage> {
     const query = new URLSearchParams();
+    if (options.actions?.length) query.set('actions', options.actions.join(','));
     if (options.actorIds?.length) query.set('actorIds', options.actorIds.join(','));
     if (options.before) query.set('before', options.before);
     if (options.limit) query.set('limit', String(options.limit));

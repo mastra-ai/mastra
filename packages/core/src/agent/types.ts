@@ -401,6 +401,12 @@ export type SendAgentNotificationSignalResult<OUTPUT = unknown> = {
    * See {@link SendAgentSignalResult.accepted}.
    */
   accepted?: Promise<SendAgentSignalAccepted<OUTPUT>>;
+  /**
+   * Set when an earlier send with the same `idempotencyKey` already stored this notification.
+   * `record` is the stored row; nothing was written or delivered, and `decision` is
+   * `{ action: 'persist', reason: 'duplicate' }`.
+   */
+  duplicate?: true;
 };
 
 export interface AgentThreadRun<OUTPUT = unknown> {
@@ -612,6 +618,11 @@ export interface GoalConfig {
    * budget). When omitted the judge uses the model loop's default (5).
    */
   maxSteps?: number;
+  /**
+   * Input processors for the default goal judge's Agent, for example a cache
+   * processor. None by default. Ignored when a custom `scorer` is supplied.
+   */
+  inputProcessors?: InputProcessorOrWorkflow[];
   /**
    * Custom goal scorer (a {@link MastraScorer} or a registered scorer id). When
    * omitted, a default rubric scorer judges the objective with the judge model.
@@ -972,6 +983,15 @@ interface AgentConfigBase<
    * runs no error processors. Defaults to `true` (defaults on).
    */
   errorProcessorDefaults?: boolean;
+  /**
+   * Set to `false` to send every tool's input schema as written, without the provider-specific
+   * schema compat rewrites Mastra applies for the agent's model. This turns off the rewrites for
+   * every provider: for OpenAI models they list every optional field as required and nullable, and
+   * for Gemini, Anthropic, DeepSeek and Llama models they remove keywords those providers do not
+   * support. With `false`, those providers may reject a schema that uses such keywords.
+   * Defaults to `true`. A single tool opts out with `strict: false`.
+   */
+  toolSchemaCompat?: boolean;
   /**
    * Options to pass to the agent upon creation.
    */

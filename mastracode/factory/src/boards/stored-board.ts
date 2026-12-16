@@ -1,14 +1,15 @@
-import {
-  FACTORY_PHASE_TOOLS,
-  storedBoardFields,
-  storedPhaseInputSchema,
-  storedBoardDefinitionSchema,
-} from '@internal/factory-contract';
-import type { FactoryPhaseTool } from '@internal/factory-contract';
+import { storedBoardFields, storedPhaseInputSchema, storedBoardDefinitionSchema } from '@internal/factory-contract';
 
+import type { StoredIcon } from '@internal/icons';
 import { z } from 'zod';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
-import { BoardDefinitionError, compileBoardDefinition, declarationOf, FACTORY_AGENT_ID } from './define-board.js';
+import {
+  BoardDefinitionError,
+  compileBoardDefinition,
+  declarationOf,
+  FACTORY_AGENT_ID,
+  RETIRED_PHASE_TOOLS,
+} from './define-board.js';
 import type { AnyBoardConfig, BoardPhase, BoardPhaseDefinition } from './define-board.js';
 import type { InstalledBoard } from './registry.js';
 
@@ -159,7 +160,7 @@ function codeDeclaration(code: InstalledBoard): AnyBoardConfig {
 function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour): AnyBoardConfig {
   const [initial] = board.phases;
   if (!initial) throw new BoardDefinitionError('A board must define at least one phase.');
-  const phases: Record<string, BoardPhaseDefinition<string>> = {};
+  const phases: Record<string, BoardPhaseDefinition<string, StoredIcon>> = {};
   for (const phase of board.phases) {
     if (Object.hasOwn(phases, phase.key)) {
       throw new BoardDefinitionError(`Board "${board.key}" declares phase "${phase.key}" more than once.`);
@@ -169,6 +170,7 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
     phases[phase.key] = withoutUndefined({
       name: phase.name,
       description: phase.description ?? undefined,
+      icon: phase.icon ?? undefined,
       kind: phase.kind,
       nextPhases: storedNextPhases(phase, board.phases),
       runner,
@@ -177,12 +179,13 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
       exitTool,
       tools: grantedTools(phase.tools),
       outcomes: phase.outcomes?.length ? phase.outcomes : undefined,
-    }) as BoardPhaseDefinition<string>;
+    }) as BoardPhaseDefinition<string, StoredIcon>;
   }
   return {
     id: board.key,
     name: board.name,
     ...(board.description != null ? { description: board.description } : {}),
+    ...(board.icon ? { icon: board.icon } : {}),
     initialPhase: initial.key,
     phases,
     ...(behaviour?.tools ? { tools: behaviour.tools } : {}),
@@ -268,7 +271,32 @@ export function boardDefinitionOf(board: InstalledBoard): StoredBoardInput {
     key: board.id,
     name: board.name,
     ...(board.description !== undefined ? { description: board.description } : {}),
+    ...(board.icon ? { icon: { ...board.icon } } : {}),
     phases: order.map(key => storedPhase(key, board.phases[key]!)),
+  };
+}
+
+/** The icon fields of a board, stored or sent: the board's own, and each phase's. */
+interface IconFields<Phase extends { key: string; icon?: StoredIcon | null }> {
+  icon?: StoredIcon | null;
+  phases: Phase[];
+}
+
+/**
+ * A replace's definition with every icon it leaves out taken from the stored board, matching phases by key:
+ * only `null` clears an icon. A client from before icons leaves them all out, and its edit must not erase them.
+ */
+export function withStoredIcons<
+  Phase extends { key: string; icon?: StoredIcon | null },
+  Board extends IconFields<Phase>,
+>(definition: Board, stored: IconFields<{ key: string; icon?: StoredIcon | null }>): Board {
+  const storedIcons = new Map(stored.phases.map(phase => [phase.key, phase.icon ?? null]));
+  return {
+    ...definition,
+    icon: definition.icon === undefined ? (stored.icon ?? null) : definition.icon,
+    phases: definition.phases.map(phase =>
+      phase.icon === undefined ? { ...phase, icon: storedIcons.get(phase.key) ?? null } : phase,
+    ),
   };
 }
 
@@ -294,6 +322,7 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
     key,
     name: phase.name,
     description: phase.description,
+    icon: phase.icon ? { ...phase.icon } : undefined,
     kind: phase.kind,
     nextPhases: [...phase.nextPhases],
     ...(phase.kind === 'working'
@@ -324,15 +353,12 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
   });
 }
 
-/** The review tools phases granted before reviews ended with outcomes; board migrations drop them. */
-const grantable: ReadonlySet<string> = new Set(FACTORY_PHASE_TOOLS);
-
 /**
- * A stored phase's tools that a phase can still grant, or undefined when none remain, so a row
- * that still names the retired review tools compiles before the migrations rewrite it.
+ * A stored phase's tools without the retired review tools, once each, or undefined when none remain,
+ * so a row that still names them compiles before the migrations rewrite it.
  */
-export function grantedTools(tools: readonly string[] | null | undefined): FactoryPhaseTool[] | undefined {
-  const granted = tools?.filter((tool): tool is FactoryPhaseTool => grantable.has(tool));
+export function grantedTools(tools: readonly string[] | null | undefined): string[] | undefined {
+  const granted = tools ? [...new Set(tools.filter(tool => !RETIRED_PHASE_TOOLS.has(tool)))] : undefined;
   return granted?.length ? granted : undefined;
 }
 

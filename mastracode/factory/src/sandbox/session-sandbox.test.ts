@@ -35,6 +35,44 @@ import { repositoryDirectoryName } from './workdir.js';
 afterEach(() => {
   __clearSessionSandboxesForTests();
 });
+type CommandsFactory = NonNullable<PlatformFactorySandboxOptions['e2bCommandsFactory']>;
+
+/** A commands API that completes each command with `run`'s result, as E2B would. */
+function commandsFromRuns(
+  run: (
+    lease: Parameters<CommandsFactory>[0],
+    options: { command: string; env?: Record<string, string> },
+  ) => Promise<{ exitCode: number; stdout: string; stderr: string }>,
+): CommandsFactory {
+  let nextPid = 100;
+  return lease => ({
+    async run(command, opts) {
+      const env = opts.envs && Object.keys(opts.envs).length > 0 ? opts.envs : undefined;
+      const result = run(lease, { command, ...(env && { env }) });
+      let exitCode: number | undefined;
+      return {
+        pid: nextPid++,
+        get exitCode() {
+          return exitCode;
+        },
+        async wait() {
+          const r = await result;
+          if (r.stdout) opts.onStdout?.(r.stdout);
+          if (r.stderr) opts.onStderr?.(r.stderr);
+          exitCode = r.exitCode;
+          if (r.exitCode !== 0) throw Object.assign(new Error(`exit status ${r.exitCode}`), { exitCode: r.exitCode });
+          return { exitCode: 0 };
+        },
+      };
+    },
+    list: async () => [],
+    connect: async pid => {
+      throw new Error(`process ${pid} not found`);
+    },
+    kill: async () => false,
+    sendStdin: async () => {},
+  });
+}
 
 describe('session sandbox memo', () => {
   const construct = (id: string) => ({ id, provider: 'test' }) as unknown as WorkspaceSandbox;
@@ -877,19 +915,17 @@ describe('read-only session sandbox attach', () => {
       }
       return json({ error: { message: 'unexpected', type: 'unexpected' } }, 500);
     });
-    const e2bExecRunner: PlatformFactorySandboxOptions['e2bExecRunner'] = async (_lease, options) => ({
+    const e2bCommandsFactory = commandsFromRuns(async (_lease, options) => ({
       exitCode: 0,
       stdout: options.command === 'pwd' ? '/home/user\n' : '',
       stderr: '',
-      truncated: false,
-      timedOut: false,
-    });
+    }));
     const sandbox = new PlatformFactorySandbox({
       accessToken: 'sk_test',
       projectId: 'proj_1',
       environmentId: 'env_1',
       fetch: fetch as never,
-      e2bExecRunner,
+      e2bCommandsFactory,
       ...host,
     });
     return { sandbox, requests };

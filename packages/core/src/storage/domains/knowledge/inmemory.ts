@@ -99,7 +99,8 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   override applyPageWrites(
     input: Parameters<NonNullable<KnowledgeStorage['applyPageWrites']>>[0],
   ): ReturnType<NonNullable<KnowledgeStorage['applyPageWrites']>> {
-    return this.#pageStore.applyPageWrites(input);
+    // The batch's sequence placements roll back with its pages.
+    return this.#savepoint(() => this.#pageStore.applyPageWrites(input));
   }
   override listScopeDeclarations(): ReturnType<KnowledgePageStore['listScopeDeclarations']> {
     return this.#pageStore.listScopeDeclarations();
@@ -164,6 +165,12 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   ): ReturnType<KnowledgePageStore['mergePages']> {
     return this.#pageStore.mergePages(input);
   }
+  override async lockScopeDeletion(_input: { address: string; scopeId: string }): Promise<void> {}
+
+  override retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]) {
+    return this.#pageStore.retireScope(input);
+  }
+
   override deletePage(
     input: Parameters<KnowledgePageStore['deletePage']>[0],
   ): ReturnType<KnowledgePageStore['deletePage']> {
@@ -322,6 +329,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,

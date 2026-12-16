@@ -153,6 +153,12 @@ function getOpenRouterCostContext({ providerMetadata, stepProviderMetadata }: En
   };
 }
 
+/** Cost the provider reported for one model call. */
+function getCallCostContext(providerMetadata: EndGenerationOptions['providerMetadata'], model?: string) {
+  const stepProviderMetadata = [providerMetadata];
+  return getOpenRouterCostContext({ stepProviderMetadata }, model) ?? getGatewayCostContext({ stepProviderMetadata });
+}
+
 function formatPreviewLabel(label: unknown, fallback: string): string {
   return typeof label === 'string' && label.length > 0 ? label : fallback;
 }
@@ -791,6 +797,7 @@ export class ModelSpanTracker {
 
     const usage = extractUsageMetrics(finish.output?.usage, finish.metadata?.providerMetadata);
     const responseModel = typeof finish.metadata?.modelId === 'string' ? finish.metadata.modelId : undefined;
+    const costContext = getCallCostContext(finish.metadata?.providerMetadata, responseModel ?? span.attributes?.model);
     const endOptions: EndSpanOptionsWithTime<SpanType.MODEL_INFERENCE> = {
       // This is the provider stream's completion boundary, before tool work
       // or a later continuation decision can change the enclosing run's result.
@@ -805,6 +812,7 @@ export class ModelSpanTracker {
       ...(options.endTime ? { endTime: options.endTime } : {}),
       attributes: {
         usage,
+        ...(costContext ? { costContext } : {}),
         finishReason: finish.stepResult.reason,
         warnings: finish.stepResult.warnings,
         ...(options.streamAttributes ?? this.#inferenceStreamAttributes()),

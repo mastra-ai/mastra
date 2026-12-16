@@ -7,6 +7,7 @@ import { getCurrentOrgId, getToken } from '../auth/credentials.js';
 import type { LoginOptions } from '../auth/credentials.js';
 import { fetchServerProjects } from '../server/platform-api.js';
 import { loadProjectConfig } from '../studio/project-config.js';
+import type { ProjectConfig } from '../studio/project-config.js';
 import { ApiCliError } from './errors.js';
 import { parseHeaders } from './headers.js';
 
@@ -73,13 +74,23 @@ export async function resolveTarget(
   }
 
   if (isObservabilityPath(path)) {
+    // An unlinked project with a running `mastra dev` server reads its own local traces;
+    // hosted observability would reject it or return another project's data.
+    const projectConfig = await loadProjectConfig(process.cwd());
+    if (
+      !hasHostedObservabilityConfig(customHeaders, projectConfig) &&
+      (await canReachLocal(timeoutMs, fetchFn, apiPrefix))
+    ) {
+      return { baseUrl: LOCAL_URL, headers: customHeaders, timeoutMs, apiPrefix };
+    }
     return resolvePlatformServiceTarget(OBSERVABILITY_URL, customHeaders, timeoutMs, {
       resolveObservabilityRegion: fetchFn,
+      projectConfig,
     });
   }
 
   if (isLearningPath(path)) {
-    return resolvePlatformServiceTarget(LEARNING_URL, customHeaders, timeoutMs, { includeOrganization: true });
+    return resolvePlatformServiceTarget(LEARNING_URL, customHeaders, timeoutMs);
   }
 
   if (await canReachLocal(timeoutMs, fetchFn, apiPrefix)) {
@@ -135,9 +146,10 @@ async function resolvePlatformServiceTarget(
   customHeaders: Record<string, string>,
   timeoutMs: number,
   options: {
-    includeOrganization?: boolean;
     /** Pick the observability host for the project's region, using this fetch for the lookup. */
     resolveObservabilityRegion?: typeof fetch;
+    /** Already-loaded project config, to avoid reading it twice. */
+    projectConfig?: ProjectConfig | null;
   } = {},
 ): Promise<ResolvedTarget> {
   const env = loadDotenv(process.cwd());
@@ -150,9 +162,12 @@ async function resolvePlatformServiceTarget(
     : await getOptionalToken(envToken ? { allowLogin: false } : undefined);
   const envProjectId = process.env.MASTRA_PROJECT_ID || env.MASTRA_PROJECT_ID;
   const envOrganizationId = process.env.MASTRA_ORGANIZATION_ID || env.MASTRA_ORGANIZATION_ID;
-  const projectConfig = await loadProjectConfig(process.cwd());
+  const projectConfig =
+    options.projectConfig !== undefined ? options.projectConfig : await loadProjectConfig(process.cwd());
   const configProjectId = explicitProjectId || envProjectId ? undefined : projectConfig?.projectId;
   const projectId = explicitProjectId || envProjectId || configProjectId;
+  // The linked project's organization only applies when the request targets that project.
+  const linkedOrganizationId = projectId === projectConfig?.projectId ? projectConfig?.organizationId : undefined;
   const headers = { ...customHeaders };
 
   if (!explicitAuthorization && envToken) {
@@ -165,9 +180,10 @@ async function resolvePlatformServiceTarget(
     headers[PROJECT_ID_HEADER] = projectId;
   }
 
-  // The learning endpoint binds tenant scope from the organization header.
-  if (options.includeOrganization && !explicitOrganizationId) {
-    const organizationId = envOrganizationId || projectConfig?.organizationId;
+  // Hosted services bind tenant scope from the organization header. Without it, a user token resolves to the
+  // user's default organization, which can differ from the project's and fail the project check.
+  if (!explicitOrganizationId) {
+    const organizationId = envOrganizationId || linkedOrganizationId;
     if (organizationId) {
       headers[ORGANIZATION_ID_HEADER] = organizationId;
     }
@@ -188,11 +204,7 @@ async function resolvePlatformServiceTarget(
     } else if (authorization && projectId) {
       // User tokens need the org header to read the project; API keys are bound to their org and ignore it.
       const organizationId =
-        explicitOrganizationId ||
-        envOrganizationId ||
-        projectConfig?.organizationId ||
-        (await getCurrentOrgId()) ||
-        undefined;
+        explicitOrganizationId || envOrganizationId || linkedOrganizationId || (await getCurrentOrgId()) || undefined;
       baseUrl = await lookupObservabilityUrl(options.resolveObservabilityRegion, {
         authorization,
         projectId,
@@ -264,6 +276,36 @@ function warnRegionFallback(reason: string): void {
   );
 }
 
+/**
+ * True when the user has pointed observability at the hosted service: a linked
+ * project, platform credentials or project ID in the environment, an explicit
+ * hosted endpoint, or an explicit project ID header.
+ */
+function hasHostedObservabilityConfig(
+  customHeaders: Record<string, string>,
+  projectConfig: ProjectConfig | null,
+): boolean {
+  if (projectConfig) return true;
+  if (getHeader(customHeaders, PROJECT_ID_HEADER)) return true;
+  const env = loadDotenv(process.cwd());
+  for (const name of ['MASTRA_PROJECT_ID', 'MASTRA_PLATFORM_ACCESS_TOKEN', 'MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT']) {
+    if (process.env[name] || env[name]) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns a hint for authorization failures from hosted observability, where an
+ * unlinked project most likely meant to read traces from its local dev server.
+ */
+export function hostedObservabilityAuthHint(baseUrl: string, status: unknown): string | undefined {
+  if ((status !== 401 && status !== 403) || !isTrustedObservabilityUrl(baseUrl)) return undefined;
+  return (
+    `Hosted observability rejected the request. To read traces from a local \`mastra dev\` server, retry with --url ${LOCAL_URL}. ` +
+    'To read hosted traces, run `mastra auth login` and link the project (deploy it with `mastra deploy`, or set MASTRA_PROJECT_ID).'
+  );
+}
+
 function trustedObservabilityOrigin(url?: string): string | undefined {
   if (!url) return undefined;
   try {
@@ -322,8 +364,25 @@ function isLearningPath(path?: string): boolean {
   return path?.startsWith('/learning/') || path === '/learning';
 }
 
+// Factory routes outside `/web/factory` that still read or write per-organization data.
+const FACTORY_ORGANIZATION_PATHS = [
+  '/web/config/default-model',
+  '/web/config/model-packs',
+  '/web/config/models',
+  '/web/config/providers',
+];
+
 function isFactoryPath(path?: string): boolean {
-  return path?.startsWith('/web/factory/') || path === '/web/factory';
+  if (!path) return false;
+  // Session routes live outside `/web/factory` but still belong to one organization.
+  return (
+    path.startsWith('/web/factory/') ||
+    path === '/web/factory' ||
+    FACTORY_ORGANIZATION_PATHS.includes(path) ||
+    path === '/web/config/om' ||
+    path.startsWith('/web/config/om/') ||
+    path.startsWith('/web/user-sessions/')
+  );
 }
 
 function loadDotenv(cwd: string): Record<string, string> {

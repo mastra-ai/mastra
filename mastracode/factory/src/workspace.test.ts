@@ -3,12 +3,18 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
+import {
+  setCredentialStoreProvider,
+  withCredentialTenantPreparation,
+} from '@mastra/code-sdk/agents/credential-resolver';
 import { loadSessionInstructions } from '@mastra/code-sdk/agents/prompts/agent-instructions';
 import { createSubmitPlanTool } from '@mastra/code-sdk/tools/submit-plan';
 import { Agent } from '@mastra/core/agent';
+import { prepareForDurableExecution } from '@mastra/core/agent/durable';
 import { AgentController } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
+import { MockMemory } from '@mastra/core/memory';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { FactorySandbox, LocalSandbox, WORKSPACE_TOOLS } from '@mastra/core/workspace';
@@ -32,9 +38,6 @@ const mocks = vi.hoisted(() => ({
   updates: [] as Array<{ set: Record<string, unknown>; where: unknown }>,
   /** When set, the stub models a local-provider callback rooted at <localRoot>/<sessionId>. */
   localRoot: null as string | null,
-  vault: 'absent' as boolean | undefined | 'absent',
-  /** What the platform's sandbox record reports when a vault-capable stub re-asks for its mode. */
-  vaultOnRefresh: undefined as boolean | Error | undefined,
   /** How the stub reports its start: a fresh sandbox, or a reattach to an existing one. */
   startOutcome: 'created' as 'created' | 'connected',
   /** When false, the stub models a provider with no separate physical id (undefined `sandboxId`). */
@@ -98,17 +101,6 @@ const mocks = vi.hoisted(() => ({
       }),
       executeCommand: (...args: [string, ...unknown[]]) => sandbox.exec(...args),
       setEnv: mocks.setEnv,
-      // Credential-vault mode as the platform reported it; absent for providers without vault support.
-      ...(mocks.vault === 'absent'
-        ? {}
-        : {
-            vault: mocks.vault,
-            refreshVault: vi.fn(async () => {
-              if (mocks.vaultOnRefresh instanceof Error) throw mocks.vaultOnRefresh;
-              if (mocks.vaultOnRefresh !== undefined) sandbox.vault = mocks.vaultOnRefresh;
-              return sandbox.vault;
-            }),
-          }),
     };
     return sandbox;
   }),
@@ -132,8 +124,6 @@ const mocks = vi.hoisted(() => ({
   setEnv: vi.fn(),
   /** Org GitHub PATs surfaced via integration settings; null = not configured. */
   githubPat: null as string | null,
-  settingsHold: null as Promise<void> | null,
-  settingsHoldSkip: 0,
   githubReviewerPat: null as string | null,
   /** Run-binding role resolved for the session; null = no binding found. */
   runBindingRole: null as string | null,
@@ -171,7 +161,7 @@ vi.mock('./integrations/github/sandbox', async importOriginal => ({
 
 import { MaterializeError, SetupCommandError } from './integrations/github/sandbox.js';
 import { createGithubSubscriptionTools } from './integrations/github/session-subscriptions.js';
-import { requireGithubTokenInjector } from './integrations/github/token-refresh.js';
+import { getGithubRefreshTarget, requireGithubTokenInjector } from './integrations/github/token-refresh.js';
 import { CallbackFactorySandbox } from './sandbox/callback-factory-sandbox.js';
 import { SessionRetirementCoordinator } from './sandbox/session-retirement.js';
 import {
@@ -233,8 +223,6 @@ afterEach(async () => {
   mocks.updates.splice(0);
   mocks.createSandbox.mockClear();
   mocks.localRoot = null;
-  mocks.vault = 'absent';
-  mocks.vaultOnRefresh = undefined;
   mocks.startOutcome = 'created';
   mocks.markerPresent = false;
   __clearSessionSandboxesForTests();
@@ -250,8 +238,6 @@ afterEach(async () => {
   mocks.mintInstallationToken.mockClear();
   mocks.setEnv.mockClear();
   mocks.githubPat = null;
-  mocks.settingsHold = null;
-  mocks.settingsHoldSkip = 0;
   mocks.githubReviewerPat = null;
   mocks.runBindingRole = null;
   mocks.runBindingStatus = 'active';
@@ -358,9 +344,8 @@ function addSession(overrides: Record<string, unknown> = {}) {
 }
 
 function fakeGithubIntegration() {
-  const setSandbox = vi.fn(async ({ id, sandboxId, sandboxWorkdir, expectedUserId }) => {
+  const setSandbox = vi.fn(async ({ id, sandboxId, sandboxWorkdir }) => {
     const session = mocks.sessions.find(row => row.id === id);
-    if (session && expectedUserId !== undefined && session.userId !== expectedUserId) return;
     if (session) Object.assign(session, { sandboxId, sandboxWorkdir, updatedAt: new Date() });
     mocks.updates.push({ set: { sandboxId, sandboxWorkdir }, where: { id } });
   });
@@ -374,17 +359,14 @@ function fakeGithubIntegration() {
     getInstallationOctokit: vi.fn(),
     integrationStorage: {
       settings: {
-        get: vi.fn(async () => {
-          const hold = mocks.settingsHoldSkip-- > 0 ? null : mocks.settingsHold;
-          if (hold) mocks.settingsHold = null;
-          if (hold) await hold;
-          return mocks.githubPat || mocks.githubReviewerPat
+        get: vi.fn(async () =>
+          mocks.githubPat || mocks.githubReviewerPat
             ? {
                 ...(mocks.githubPat ? { pat: mocks.githubPat } : {}),
                 ...(mocks.githubReviewerPat ? { reviewerPat: mocks.githubReviewerPat } : {}),
               }
-            : null;
-        }),
+            : null,
+        ),
       },
     },
     sourceControlStorage: {
@@ -1291,10 +1273,7 @@ describe('GitHub session workspace preparation', () => {
       input: { path },
       context: {
         requestContext: {
-          get: (key: string) =>
-            key === 'controller'
-              ? { session: { modeId: 'plan', state: { get: () => ({ projectPath: '/tmp/factory-plans' }) } } }
-              : requestContext.get(key),
+          controller: { session: { modeId: 'plan', state: { get: () => ({ projectPath: '/tmp/factory-plans' }) } } },
         },
       },
     });
@@ -1313,6 +1292,15 @@ describe('GitHub session workspace preparation', () => {
     const reused = await workspace({ requestContext });
     expect(reused).toBe(created);
     expectFactoryPlansGuard(reused);
+  });
+
+  it("leaves the session's own restart_sandbox as the only restart tool", async () => {
+    const { workspace } = await createLocalFactory();
+    addProject();
+    addSession({ id: 'session-a', branch: 'feature-a' });
+    const resolved = await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+
+    expect(resolved.getToolsConfig()?.[WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]).toEqual({ enabled: false });
   });
 
   it('prepares distinct local session checkouts and branches through the factory', async () => {
@@ -1442,16 +1430,6 @@ describe('GitHub session workspace preparation', () => {
     // The persisted physical id must reach the host callback so a physical-id
     // reattach provider (e.g. Railway) resumes the original VM.
     expect(mocks.createSandbox).toHaveBeenCalledWith(expect.objectContaining({ sandboxId: 'vm-original' }));
-  });
-
-  it('passes the session owner to the sandbox callback so the host can act as that user', async () => {
-    const { workspace } = await createLocalFactory();
-    addProject();
-    addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org' });
-
-    await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
-
-    expect(mocks.createSandbox).toHaveBeenCalledWith(expect.objectContaining({ userId: 'owner-1' }));
   });
 
   it('skips the setup command on a VM that already carries the marker, but still materializes and checks out', async () => {
@@ -3208,475 +3186,6 @@ describe('GitHub session workspace preparation', () => {
     expect(mocks.materializeRepo).toHaveBeenCalledWith(expect.objectContaining({ token: 'repo-token-repository-1' }));
   });
 
-  describe('credential-vault sandboxes', () => {
-    const placeholder = 'ghp_placeholder' + '0'.repeat(25);
-    /** The provider env a vault sandbox boots with (SANDBOX_VAULT left unset on purpose). */
-    const vaultProviderEnv = { GH_TOKEN: placeholder, GH_ENTERPRISE_TOKEN: placeholder };
-
-    /** Every env value Factory wrote into the sandbox, across all setEnv calls. */
-    function writtenEnvValues(): string[] {
-      return mocks.setEnv.mock.calls.flatMap(([update]) =>
-        Object.values((update as (env: Record<string, string>) => Record<string, string>)({ ...vaultProviderEnv })),
-      ) as string[];
-    }
-
-    it('leaves only the placeholder GitHub token when the platform reports vault mode, even without SANDBOX_VAULT', async () => {
-      mocks.vault = true;
-      mocks.githubPat = 'ghp_org_pat';
-      const { workspace } = await createLocalFactory();
-      addProject();
-      addSession({ id: 'session-a' });
-      const requestContext = createGithubRequestContext('project-1', 'session-a');
-
-      await workspace({ requestContext });
-
-      const env = lastSandboxEnv() as Record<string, string | undefined>;
-      const merged = {
-        ...vaultProviderEnv,
-        ...(mocks.setEnv.mock.calls.at(-1)?.[0] as any)?.({ ...vaultProviderEnv }),
-      };
-      expect(env.GH_TOKEN).toBeUndefined();
-      expect(merged.GH_TOKEN).toBe(placeholder);
-      expect(merged.SANDBOX_VAULT).toBeUndefined();
-      expect(Object.keys(merged).filter(key => /^GH_TOKEN_\d+$/.test(key))).toEqual([]);
-      expect(writtenEnvValues().filter(value => /pat|token-/.test(value))).toEqual([]);
-      expect(mocks.mintInstallationToken).not.toHaveBeenCalled();
-    });
-
-    it('asks the platform when the start left the mode unset, and withholds tokens from a vault sandbox', async () => {
-      mocks.vault = undefined;
-      mocks.vaultOnRefresh = true;
-      mocks.githubPat = 'ghp_org_pat';
-      const { workspace } = await createLocalFactory();
-      addProject();
-      addSession({ id: 'session-a' });
-
-      await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
-
-      expect(lastGhToken()).toBeUndefined();
-      expect(writtenEnvValues().filter(value => /pat|token-/.test(value))).toEqual([]);
-    });
-
-    it('fails the start instead of installing tokens when the platform cannot be asked for the mode', async () => {
-      mocks.vault = undefined;
-      mocks.vaultOnRefresh = new Error('proxy unavailable');
-      mocks.githubPat = 'ghp_org_pat';
-      const { workspace } = await createLocalFactory();
-      addProject();
-      addSession({ id: 'session-a' });
-
-      await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
-      expect(lastGhToken()).toBe('ghp_org_pat');
-    });
-
-    it('asks the platform when the start left the mode unset, and installs tokens for a non-vault sandbox', async () => {
-      mocks.vault = undefined;
-      mocks.vaultOnRefresh = false;
-      mocks.githubPat = 'ghp_org_pat';
-      const { workspace } = await createLocalFactory();
-      addProject();
-      addSession({ id: 'session-a' });
-
-      await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
-
-      expect(lastGhToken()).toBe('ghp_org_pat');
-    });
-
-    it('installs the org PAT when a sandbox that withheld tokens reconnects as non-vault', async () => {
-      mocks.vault = true;
-      mocks.githubPat = 'ghp_org_pat';
-      const { workspace } = await createLocalFactory();
-      addProject();
-      addSession({ id: 'session-a' });
-      await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
-      expect(lastGhToken()).toBeUndefined();
-
-      const sandbox = mocks.createSandbox.mock.results[0]!.value;
-      sandbox.vault = false;
-      mocks.setEnv.mockClear();
-      await sandbox.start();
-
-      expect(lastGhToken()).toBe('ghp_org_pat');
-      expect(mocks.mintInstallationToken).not.toHaveBeenCalled();
-    });
-
-    it('never reinstalls a PAT that was withheld while the sandbox was in vault mode', async () => {
-      mocks.vault = true;
-      mocks.githubReviewerPat = 'ghp_reviewer';
-      const { workspace } = await createLocalFactory();
-      addProject();
-      addSession({ id: 'session-a' });
-      const reuse = () =>
-        workspace({
-          requestContext: createGithubRequestContext('project-1', 'session-a'),
-          mastra: { getWorkspaceById: vi.fn(() => ({ setToolsConfig: vi.fn() })) } as any,
-        });
-      await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
-      mocks.runBindingRole = 'review';
-      await reuse();
-      mocks.runBindingRole = 'work';
-      await reuse().catch(() => {});
-
-      const sandbox = mocks.createSandbox.mock.results[0]!.value;
-      sandbox.vault = false;
-      mocks.setEnv.mockClear();
-      await sandbox.start();
-
-      expect(lastGhToken()).not.toBe('ghp_reviewer');
-    });
-
-    it('drops a withheld PAT lookup that a role change overtook during reconnect', async () => {
-      mocks.vault = true;
-      mocks.githubPat = 'ghp_org_pat';
-      mocks.githubReviewerPat = 'ghp_reviewer';
-      const { workspace } = await createLocalFactory();
-      addProject();
-      addSession({ id: 'session-a' });
-      const reuse = () =>
-        workspace({
-          requestContext: createGithubRequestContext('project-1', 'session-a'),
-          mastra: { getWorkspaceById: vi.fn(() => ({ setToolsConfig: vi.fn() })) } as any,
-        });
-      await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
-      mocks.runBindingRole = 'review';
-      await reuse();
-
-      // Setup reads the PAT first; hold the reconnect's reviewer PAT lookup while the role changes back.
-      mocks.settingsHoldSkip = 1;
-      let release!: () => void;
-      mocks.settingsHold = new Promise<void>(resolve => (release = resolve));
-      const sandbox = mocks.createSandbox.mock.results[0]!.value;
-      sandbox.vault = false;
-      const reconnect = sandbox.start();
-      await vi.waitFor(() => expect(mocks.settingsHold).toBeNull());
-      mocks.runBindingRole = 'work';
-      await reuse();
-      expect(lastGhToken()).toBe('ghp_org_pat');
-      release();
-      await reconnect;
-
-      expect(lastGhToken()).toBe('ghp_org_pat');
-    });
-
-    it('re-mints on the next command after a failed mint left a reconnected sandbox without a token', async () => {
-      mocks.vault = true;
-      const { workspace } = await createLocalFactory();
-      addProject();
-      addSession({ id: 'session-a' });
-      const resolved = await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
-
-      // Setup mints for the clone; the reconnect's own mint then fails.
-      const sandbox = mocks.createSandbox.mock.results[0]!.value;
-      sandbox.vault = false;
-      let calls = 0;
-      const mint = mocks.getRepositoryAccess.getMockImplementation()!;
-      mocks.getRepositoryAccess.mockImplementation(async (args: { repositoryId: string }) => {
-        if (calls++ === 1) throw new Error('mint unavailable');
-        return mint(args);
-      });
-      await sandbox.start();
-      mocks.getRepositoryAccess.mockImplementation(mint);
-      mocks.setEnv.mockClear();
-
-      await (resolved as any).sandbox.executeCommand('echo', ['hi']);
-
-      expect(lastGhToken()).toBe('repo-token-repository-1');
-    });
-
-    it('clears a token left by an earlier token-mode start before setup runs a command', async () => {
-      mocks.githubPat = 'ghp_org_pat';
-      mocks.vault = false;
-      const { workspace } = await createLocalFactory();
-      // A setup command makes the start probe its marker with a sandbox command.
-      addProject({ setupCommand: 'pnpm i' });
-      addSession({ id: 'session-a' });
-      await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
-      expect(lastGhToken()).toBe('ghp_org_pat');
-
-      const sandbox = mocks.createSandbox.mock.results[0]!.value;
-      sandbox.vault = true;
-      mocks.setEnv.mockClear();
-      sandbox.exec.mockClear();
-      await sandbox.start();
-
-      const firstClear = mocks.setEnv.mock.invocationCallOrder[0];
-      expect(firstClear).toBeDefined();
-      expect(sandbox.exec).toHaveBeenCalled();
-      expect(firstClear!).toBeLessThan(sandbox.exec.mock.invocationCallOrder[0]!);
-      expect(lastGhToken()).toBeUndefined();
-    });
-
-    it('installs tokens as before when the platform reports a non-vault sandbox', async () => {
-      mocks.vault = false;
-      mocks.githubPat = 'ghp_org_pat';
-      const { workspace } = await createLocalFactory();
-      addProject();
-      addSession({ id: 'session-a' });
-
-      await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
-
-      expect(lastGhToken()).toBe('ghp_org_pat');
-    });
-
-    describe('owner-only vault sessions', () => {
-      const owner = { organizationId: 'org-1', workosId: 'owner-1' };
-      const member = { organizationId: 'org-1', workosId: 'member-2' };
-      const notAvailable = /uses its owner's credential vault and is not available to the current user/;
-
-      it('refuses a non-owner who opens an org-visible vault session first', async () => {
-        mocks.vault = true;
-        const { workspace } = await createLocalFactory();
-        addProject();
-        addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org' });
-
-        await expect(
-          workspace({ requestContext: createGithubRequestContext('project-1', 'session-a', member) }),
-        ).rejects.toThrow(notAvailable);
-      });
-
-      it('refuses a non-owner the vault workspace the owner already opened', async () => {
-        mocks.vault = true;
-        const { workspace } = await createLocalFactory();
-        addProject();
-        addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org' });
-        const opened = await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a', owner) });
-        expect(opened).toBeDefined();
-
-        await expect(
-          workspace({ requestContext: createGithubRequestContext('project-1', 'session-a', member) }),
-        ).rejects.toThrow(notAvailable);
-        // The owner keeps reusing it.
-        await expect(
-          workspace({ requestContext: createGithubRequestContext('project-1', 'session-a', owner) }),
-        ).resolves.toBe(opened);
-      });
-
-      // A workspace tool call as `caller`, through the hook the workspace installs.
-      const toolCall = (resolved: Awaited<ReturnType<typeof workspace>>, caller: Record<string, unknown>) =>
-        resolved.getToolsConfig()!.hooks!.beforeToolCall!({
-          toolName: 'execute_command',
-          workspaceToolName: WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND,
-          input: { command: 'echo hi' },
-          context: { requestContext: createGithubRequestContext('project-1', 'session-a', caller) },
-        } as never);
-
-      it('lets a non-owner view and use an unconfirmed session, but refuses after a positive vault report', async () => {
-        // A real PlatformSandbox reports no mode until it starts or is asked.
-        mocks.vault = undefined;
-        const { resolver } = await createLocalFactory();
-        addProject({ setupCommand: 'pnpm i' });
-        addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org' });
-
-        const viewed = await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a', member) });
-        const sandbox = mocks.createSandbox.mock.results[0]!.value;
-        expect(sandbox.start).not.toHaveBeenCalled();
-        expect(mocks.runSetupCommand).not.toHaveBeenCalled();
-        // An unknown mode alone does not add vault-only restrictions.
-        expect(await toolCall(viewed, member)).toBeUndefined();
-        expect(sandbox.start).not.toHaveBeenCalled();
-        // Once the owner's start reports vault, the non-owner's resolution refuses too.
-        await (viewed as any).sandbox.getInfo();
-        sandbox.vault = true;
-        await expect(
-          resolver({ requestContext: createGithubRequestContext('project-1', 'session-a', member) }),
-        ).rejects.toThrow(notAvailable);
-        expect(await toolCall(viewed, owner)).toBeUndefined();
-      });
-
-      it('asks the platform, without starting, for the mode of a reopened session', async () => {
-        mocks.vault = undefined;
-        mocks.vaultOnRefresh = true;
-        const { resolver } = await createLocalFactory();
-        addProject();
-        addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org' });
-
-        await expect(
-          resolver({ requestContext: createGithubRequestContext('project-1', 'session-a', member) }),
-        ).rejects.toThrow(notAvailable);
-        const sandbox = mocks.createSandbox.mock.results[0]!.value;
-        expect(sandbox.refreshVault).toHaveBeenCalled();
-        expect(sandbox.start).not.toHaveBeenCalled();
-      });
-
-      it('preserves non-owner tool access when optional mode discovery fails', async () => {
-        mocks.vault = undefined;
-        mocks.vaultOnRefresh = new Error('proxy unavailable');
-        const { resolver } = await createLocalFactory();
-        addProject();
-        addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org' });
-
-        const viewed = await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a', member) });
-        expect(await toolCall(viewed, member)).toBeUndefined();
-        expect(mocks.createSandbox.mock.results[0]!.value.start).not.toHaveBeenCalled();
-      });
-
-      it('does not eagerly start an unknown-mode sandbox for a non-owner', async () => {
-        mocks.vault = undefined;
-        const github = fakeGithubIntegration();
-        const resolver = createWorkspaceFactory({
-          sandbox: new CallbackFactorySandbox(mocks.createSandbox as any),
-          github: github as any,
-          sandboxStart: 'eager',
-        });
-        addProject();
-        addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org' });
-
-        await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a', member) });
-        await new Promise(resolve => setTimeout(resolve, 0));
-        expect(mocks.createSandbox.mock.results[0]!.value.start).not.toHaveBeenCalled();
-      });
-
-      it.each(['eager', 'lazy'] as const)(
-        'preserves non-owner custom sandbox access without a vault report (%s start)',
-        async sandboxStart => {
-          mocks.vault = 'absent';
-          const github = fakeGithubIntegration();
-          const resolver = createWorkspaceFactory({
-            sandbox: new CallbackFactorySandbox(mocks.createSandbox as any),
-            github: github as any,
-            sandboxStart,
-          });
-          addProject();
-          addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org' });
-
-          const viewed = await resolver({
-            requestContext: createGithubRequestContext('project-1', 'session-a', member),
-          });
-          await new Promise(resolve => setTimeout(resolve, 0));
-          const sandbox = mocks.createSandbox.mock.results[0]!.value;
-          expect(sandbox.start).not.toHaveBeenCalled();
-          expect(await toolCall(viewed, member)).toBeUndefined();
-          expect(sandbox.start).not.toHaveBeenCalled();
-          expect(await toolCall(viewed, owner)).toBeUndefined();
-        },
-      );
-
-      it('opens a vault session for its owner', async () => {
-        mocks.vault = true;
-        const { workspace } = await createLocalFactory();
-        addProject();
-        addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org' });
-
-        await expect(
-          workspace({ requestContext: createGithubRequestContext('project-1', 'session-a', owner) }),
-        ).resolves.toBeDefined();
-      });
-
-      it('opens a token-mode session to non-owners on create, on reuse and for tool calls', async () => {
-        mocks.vault = false;
-        const { workspace } = await createLocalFactory();
-        addProject();
-        addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org' });
-
-        const opened = await workspace({
-          requestContext: createGithubRequestContext('project-1', 'session-a', member),
-        });
-        expect(opened).toBeDefined();
-        await expect(
-          workspace({ requestContext: createGithubRequestContext('project-1', 'session-a', member) }),
-        ).resolves.toBe(opened);
-        expect(await toolCall(opened, member)).toBeUndefined();
-      });
-
-      it.each([
-        ['vault', true],
-        ['unknown', undefined],
-      ] as const)(
-        "applies owner restrictions only to the previous owner's positive vault report (%s)",
-        async (_mode, vault) => {
-          mocks.vault = vault;
-          const { workspace } = await createLocalFactory();
-          addProject();
-          const row = addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org' });
-          const opened = await workspace({
-            requestContext: createGithubRequestContext('project-1', 'session-a', owner),
-          });
-          const sandbox = mocks.createSandbox.mock.results[0]!.value;
-          sandbox.exec.mockClear();
-
-          // The takeover has committed the new owner but not yet released the sandbox.
-          row.userId = 'member-2';
-
-          if (vault === true) {
-            await expect(
-              workspace({ requestContext: createGithubRequestContext('project-1', 'session-a', member) }),
-            ).rejects.toThrow(notAvailable);
-          } else {
-            await expect(
-              workspace({ requestContext: createGithubRequestContext('project-1', 'session-a', member) }),
-            ).resolves.toBe(opened);
-          }
-          if (vault === true) await expect(toolCall(opened, member)).rejects.toThrow(notAvailable);
-          else expect(await toolCall(opened, member)).toBeUndefined();
-          expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
-          expect(sandbox.exec).not.toHaveBeenCalled();
-        },
-      );
-
-      it('does not delegate a transferred card session owner to the previous human starter', async () => {
-        mocks.vault = true;
-        const { workspace } = await createLocalFactory();
-        addProject();
-        const row = addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org', sandboxUserId: 'owner-1' });
-        const opened = await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a', owner) });
-        row.userId = 'member-2';
-        await expect(toolCall(opened, member)).rejects.toThrow(notAvailable);
-        await expect(
-          workspace({ requestContext: createGithubRequestContext('project-1', 'session-a', member) }),
-        ).rejects.toThrow(notAvailable);
-      });
-
-      it("gives the new owner a sandbox of their own once a takeover releases the old owner's", async () => {
-        mocks.vault = true;
-        const registry = new FactoryWorkspaceRegistry();
-        const { workspace, github } = await createLocalFactory('mastracode-web-local-vault-takeover-', registry);
-        addProject();
-        const row = addSession({ id: 'session-a', userId: 'owner-1', visibility: 'org' });
-        await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a', owner) });
-        expect(mocks.createSandbox).toHaveBeenLastCalledWith(expect.objectContaining({ userId: 'owner-1' }));
-        expect(row.sandboxId).toBe('vm-session-a');
-
-        const previous = mocks.createSandbox.mock.results[0]!.value as { exec: ReturnType<typeof vi.fn> };
-        const previousExecs = previous.exec.mock.calls.length;
-        // Hold the previous owner's VM mid-destroy, after the release has fenced and evicted it.
-        const memo = peekSessionSandbox('session-a')!.sandbox as unknown as { destroy: () => Promise<void> };
-        let finishDestroy!: () => void;
-        let destroying!: () => void;
-        const destroyStarted = new Promise<void>(resolve => (destroying = resolve));
-        memo.destroy = () => {
-          destroying();
-          return new Promise<void>(resolve => (finishDestroy = resolve));
-        };
-
-        // What the owner-transfer route does on a vault host: move the row and clear its VM id in one
-        // write, then release the previous owner's VM by the id the transfer cleared.
-        Object.assign(row, { userId: 'member-2', sandboxId: null, sandboxWorkdir: '' });
-        const release = new SessionRetirementCoordinator({
-          invalidateSession: sessionId => registry.invalidateSession(sessionId),
-        }).releasePreviousOwnerSandbox({
-          sourceControl: github.sourceControlStorage as never,
-          orgId: 'org-1',
-          sessionId: 'session-a',
-          previousOwnerId: 'owner-1',
-          sandboxId: 'vm-session-a',
-        });
-        await destroyStarted;
-
-        // Rebuilt while the previous owner's VM is still being destroyed: never reattached to it.
-        await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a', member) });
-        expect(mocks.createSandbox).toHaveBeenCalledTimes(2);
-        const created = mocks.createSandbox.mock.calls[1]![0] as { userId?: string; sandboxId?: string };
-        expect(created.userId).toBe('member-2');
-        expect(created.sandboxId).toBeUndefined();
-        expect(previous.exec.mock.calls.length).toBe(previousExecs);
-
-        finishDestroy();
-        await release;
-        expect((memo as unknown as { status: string }).status).toBe('destroyed');
-      });
-    });
-  });
-
   it('installs the reviewer PAT for review-board sessions', async () => {
     mocks.githubPat = 'ghp_worker';
     mocks.githubReviewerPat = 'ghp_reviewer';
@@ -3870,6 +3379,50 @@ describe('GitHub session workspace preparation', () => {
     await sandbox.start();
 
     expect(() => requireGithubTokenInjector(workerContext)('rotated-worker-token')).not.toThrow();
+  });
+
+  // Agent reuses a workspace or memory resolution only while the request context holds the same
+  // entries, so a resolution that rewrites equal GitHub entries made every later lookup run again.
+  it('leaves the request context unchanged when the same session resolves again', async () => {
+    mocks.githubPat = 'ghp_worker';
+    const { workspace } = await createLocalFactory();
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    await workspace({ requestContext });
+    const reuse = { getWorkspaceById: vi.fn(() => ({ setToolsConfig: vi.fn() })) } as any;
+    await workspace({ requestContext, mastra: reuse });
+    const entries = [...requestContext.entries()];
+    const writes = requestContext.__getWriteCount();
+
+    await workspace({ requestContext, mastra: reuse });
+
+    // Agent drops a resolution during which the context was written, even with the value it held.
+    expect(requestContext.__getWriteCount()).toBe(writes);
+    expect([...requestContext.entries()]).toHaveLength(entries.length);
+    for (const [key, value] of entries) expect(requestContext.get(key), key).toBe(value);
+    expect(() => requireGithubTokenInjector(requestContext)('rotated-worker-token')).not.toThrow();
+  });
+
+  it('fences the reviewer injector when the same request context resolves again as a worker', async () => {
+    mocks.githubPat = 'ghp_worker';
+    mocks.githubReviewerPat = 'ghp_reviewer';
+    mocks.runBindingRole = 'review';
+    const { workspace } = await createLocalFactory();
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const reuse = { getWorkspaceById: vi.fn(() => ({ setToolsConfig: vi.fn() })) } as any;
+    await workspace({ requestContext });
+    await workspace({ requestContext, mastra: reuse });
+    const reviewerInjector = requireGithubTokenInjector(requestContext);
+
+    mocks.runBindingRole = 'work';
+    await workspace({ requestContext, mastra: reuse });
+
+    expect(lastGhToken()).toBe('ghp_worker');
+    expect(() => reviewerInjector('stale-reviewer-token')).toThrow(/no longer matches/);
+    expect(() => requireGithubTokenInjector(requestContext)('rotated-worker-token')).not.toThrow();
   });
 
   describe('when the installed installation token ages', () => {
@@ -4341,6 +3894,121 @@ describe('GitHub session workspace preparation', () => {
     expect(await replacementTool.execute!({}, {} as never)).toEqual({ refreshed: true });
     expect(lastGhToken()).toBe('ghp_replaced');
   });
+
+  // A request that resolved a pending workspace gets a resolver that finds the injector once the
+  // sandbox starts. Each resolution of the same request keeps that resolver while the workspace
+  // generation is the same, so the cache key must change when the session's workspace is replaced.
+  it('gives the same request a resolver for the replacement workspace after the session was retired', async () => {
+    mocks.githubPat = 'ghp_original';
+    const registry = new FactoryWorkspaceRegistry();
+    const { resolver, github } = await createLocalFactory('mastracode-web-local-same-request-retired-', registry);
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const integration = github as unknown as Parameters<typeof createGithubSubscriptionTools>[1];
+
+    // Another request constructs each pending workspace; this one only resolves it.
+    await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+    await resolver({ requestContext });
+    await registry.invalidateSession('session-a');
+    const starting = createGithubRequestContext('project-1', 'session-a');
+    const replacement = await resolver({ requestContext: starting });
+    await resolver({ requestContext });
+    await replacement.sandbox.getInfo();
+    mocks.githubPat = 'ghp_replaced';
+
+    const tool = createGithubSubscriptionTools(requestContext, integration).github_refresh_token!;
+    expect(await tool.execute!({}, {} as never)).toEqual({ refreshed: true });
+    expect(lastGhToken()).toBe('ghp_replaced');
+  });
+
+  // A Mastra Code agent under Factory resolves its workspace with this resolver (a chain of
+  // database reads on each call) and prepares credential policy before each memory and model
+  // lookup. Durable preparation reuses a resolution only while the request context is unchanged,
+  // and every writer here used to change it, so a run start repeated each lookup (workspace 10,
+  // memory 10, policy lookups 11 before #32931). The memo's floor is 3 for the workspace and memory:
+  // before `MastraMemory` is installed, after it, and after input processors. The policy is reused
+  // only because Factory opts in to policy reuse; a host that does not is asked on every
+  // preparation.
+  it.each([
+    { reusePolicy: true, expected: { workspace: 3, memory: 3, policyLookups: 1 } },
+    // Each lookup installs a new policy token in the context, so the memo misses after it too.
+    { reusePolicy: false, expected: { workspace: 5, memory: 7, policyLookups: 8 } },
+  ])(
+    'resolves the workspace, memory and credential policy a bounded number of times per run start (policy reuse: $reusePolicy)',
+    async ({ reusePolicy, expected }) => {
+      mocks.githubPat = 'ghp_worker';
+      const { resolver } = await createLocalFactory('mastracode-web-local-run-start-counts-');
+      addProject();
+      addSession({ id: 'session-a' });
+      const calls = { workspace: 0, memory: 0, policyLookups: 0 };
+      const tenant = { orgId: 'org-1', userId: 'user-1', credentialScope: 'user' as const };
+      setCredentialStoreProvider(
+        () => undefined,
+        async () => {
+          calls.policyLookups++;
+          return tenant;
+        },
+        { reusePolicy },
+      );
+      onTestFinished(() => setCredentialStoreProvider(undefined));
+      const memory = new MockMemory();
+      const model = {
+        specificationVersion: 'v3' as const,
+        provider: 'test',
+        modelId: 'run-start-counts',
+        supportedUrls: {},
+        doGenerate: async () => {
+          throw new Error('not called during preparation');
+        },
+        doStream: async () => {
+          throw new Error('not called during preparation');
+        },
+      };
+      // Factory's processor-list callback reads the caller's memory settings row each time and
+      // records it when it changed; Mastra Code's own callback then resolves the workspace for its
+      // skills processor.
+      const storedSettings = { observerModelId: 'openai/observer' };
+      const agent: Agent = new Agent({
+        id: 'code-agent',
+        name: 'Code Agent',
+        instructions: 'You are a coding agent.',
+        model: withCredentialTenantPreparation(() => model as never),
+        memory: withCredentialTenantPreparation(() => {
+          calls.memory++;
+          return memory;
+        }),
+        workspace: async ({ requestContext, mastra }) => {
+          calls.workspace++;
+          return resolver({ requestContext, mastra });
+        },
+        inputProcessors: async ({ requestContext }) => {
+          const row = { ...storedSettings };
+          if (!isDeepStrictEqual(requestContext.get('mastra__factoryMemorySettings'), row)) {
+            requestContext.set('mastra__factoryMemorySettings', row);
+          }
+          await agent.getWorkspace({ requestContext });
+          return [];
+        },
+      });
+      const mastra = new Mastra({ logger: false, agents: { 'code-agent': agent }, storage: new InMemoryStore() });
+      // The session's workspace exists already, as on every run after the first.
+      await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a'), mastra });
+      calls.workspace = 0;
+      calls.memory = 0;
+      calls.policyLookups = 0;
+
+      await prepareForDurableExecution({
+        agent,
+        mastra,
+        messages: 'Hello',
+        requestContext: createGithubRequestContext('project-1', 'session-a'),
+        options: { memory: { thread: 'session-a', resource: 'project-1' } },
+      });
+
+      expect(calls).toEqual(expected);
+    },
+  );
 
   it('does not offer refresh to a chat-only session', async () => {
     const { resolver, github } = await createLocalFactory();
@@ -5452,14 +5120,16 @@ describe('factory environment sandbox context', () => {
       project: { sandboxSettings: { cpuCount: 2, idleTimeoutMinutes: 45 } },
     });
     addProject({ setupCommand: 'pnpm i' });
-    addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+    // The row id is the sandbox identity; the thread id is what the session's URL shows.
+    addSession({ id: 'session-row-a', sessionId: 'session-a', factoryProjectId: 'factory-1' });
 
     await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
 
     expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
     const ctx = mocks.createSandbox.mock.calls[0]![0] as any;
     expect(ctx).toMatchObject({
-      sessionId: 'session-a',
+      sessionId: 'session-row-a',
+      threadId: 'session-a',
       factoryId: 'factory-1',
       factoryName: 'Platform',
       repoFullName: 'octocat/hello',
@@ -5481,7 +5151,7 @@ describe('factory environment sandbox context', () => {
       'sandboxId',
       'sessionId',
       'setupCommand',
-      'userId',
+      'threadId',
       'workingDirectory',
       'workspaceSetupCommand',
     ]);
@@ -5687,7 +5357,14 @@ describe('factory environment sandbox context', () => {
     await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
     await resolver({ requestContext: createGithubRequestContext('project-1', 'session-b') });
 
-    const singleRepoKeys = ['getRepositoryAccess', 'repoFullName', 'sandboxId', 'sessionId', 'setupCommand', 'userId'];
+    const singleRepoKeys = [
+      'getRepositoryAccess',
+      'repoFullName',
+      'sandboxId',
+      'sessionId',
+      'setupCommand',
+      'threadId',
+    ];
     for (const call of mocks.createSandbox.mock.calls) {
       const ctx = call[0] as any;
       expect(ctx).toMatchObject({ repoFullName: 'octocat/hello', setupCommand: 'pnpm i' });
@@ -6153,6 +5830,92 @@ describe('factory environment sandbox context', () => {
       await resolver({ requestContext });
       const ctx = requestContext.get('controller') as { getState: () => { projectPath?: string } };
       expect(ctx.getState().projectPath).toBe('/home/user/hello');
+    });
+
+    // The refresh target a request keeps across resolutions mints for the repository set it was
+    // built for, so a changed set must replace it: a repository the environment dropped must not
+    // stay covered by the next refresh.
+    it('re-mints for the repositories the environment holds now when the same request resolves again', async () => {
+      const links = [
+        ...twoLinks.map(link => ({ ...link })),
+        { id: 'link-4', repositoryId: 'repository-4', slug: 'octocat/tools', position: 4, inEnvironment: true },
+      ];
+      const { resolver, github } = environmentFixture({ links });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      const workspace = await resolver({ requestContext });
+      await workspace.sandbox.getInfo();
+
+      links.find(link => link.repositoryId === 'repository-4')!.inEnvironment = false;
+      await resolver({ requestContext });
+      mocks.getRepositoriesAccess.mockClear();
+      const integration = github as unknown as Parameters<typeof createGithubSubscriptionTools>[1];
+      const refresh = createGithubSubscriptionTools(requestContext, integration).github_refresh_token!;
+      expect(await refresh.execute!({}, {} as never)).toEqual({ refreshed: true });
+
+      expect(mocks.getRepositoriesAccess).toHaveBeenLastCalledWith({
+        orgId: 'org-1',
+        repositoryIds: ['repository-1', 'repository-2'],
+      });
+    });
+
+    // A run snapshot keeps the target's fields but not its `mint`, so the target restored with the
+    // request context cannot re-mint the environment's token set and must be replaced.
+    it('replaces a refresh target restored from a run snapshot', async () => {
+      const { resolver } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      requestContext.set('factoryGithubRefreshTarget', { orgId: 'org-1', repositoryId: 'repository-1' });
+
+      await resolver({ requestContext });
+
+      expect(getGithubRefreshTarget(requestContext)?.mint).toBeTypeOf('function');
+    });
+
+    // `mint` writes the repositories' names into the credential note, and a renamed repository keeps
+    // its id, so a rename replaces the target too.
+    it('replaces the refresh target when an environment repository was renamed', async () => {
+      const { resolver, github } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      await resolver({ requestContext });
+      const first = getGithubRefreshTarget(requestContext);
+      await resolver({ requestContext });
+      expect(getGithubRefreshTarget(requestContext)).toBe(first);
+
+      const docs = await github.sourceControlStorage.repositories.get({ id: 'repository-2' } as never);
+      (docs as { slug: string }).slug = 'octocat/handbook';
+      await resolver({ requestContext });
+
+      expect(getGithubRefreshTarget(requestContext)).not.toBe(first);
+    });
+
+    // A resolution that fails before its minter exists must not leave the request a target whose
+    // `mint` calls it: the retry on the same request would keep that target.
+    it('re-mints after a resolution whose sandbox construction failed was retried on the same request', async () => {
+      const { resolver, github } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      mocks.createSandbox.mockImplementationOnce(() => {
+        throw new Error('sandbox provider unavailable');
+      });
+      await expect(resolver({ requestContext })).rejects.toThrow('sandbox provider unavailable');
+
+      const workspace = await resolver({ requestContext });
+      await workspace.sandbox.getInfo();
+      mocks.getRepositoriesAccess.mockClear();
+      const integration = github as unknown as Parameters<typeof createGithubSubscriptionTools>[1];
+      const refresh = createGithubSubscriptionTools(requestContext, integration).github_refresh_token!;
+      expect(await refresh.execute!({}, {} as never)).toEqual({ refreshed: true });
+
+      expect(mocks.getRepositoriesAccess).toHaveBeenLastCalledWith({
+        orgId: 'org-1',
+        repositoryIds: ['repository-1', 'repository-2'],
+      });
     });
 
     it('installs one GH_TOKEN covering every environment repository and re-mints it the same way on refresh', async () => {

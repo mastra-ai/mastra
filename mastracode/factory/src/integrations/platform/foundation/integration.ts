@@ -9,7 +9,7 @@ import {
   scopeIntegrationContextToProject,
 } from '../../intake-refresh.js';
 import type { IntakeRefreshScope, IntakeRefreshSummary } from '../../intake-refresh.js';
-import { IssueReconcileWorker } from '../../issue-reconcile-worker.js';
+import type { IssueReconcileWorker } from '../../issue-reconcile-worker.js';
 import type { IssueReconciler } from '../../issue-reconciler.js';
 import type { PlatformConnectProviderRegistration, PlatformConnectProviderSource } from '../connect/routes.js';
 import type { PlatformConnectOption } from '../platform-connect.js';
@@ -20,6 +20,8 @@ import type {
   NeedsLinkingEntry,
   PlatformConnection,
 } from './connect-binding.js';
+import { connectEventRoute, connectReconcileWorkers } from './connect-source.js';
+import type { ConnectSource } from './connect-source.js';
 import type {
   PlatformConnectEventDelivery,
   PlatformConnectEventRoute,
@@ -71,7 +73,7 @@ export interface PlatformConnectIntegrationOptions {
  * Capabilities (`intake`, `versionControl`) are composed in by subclasses.
  */
 export abstract class PlatformConnectIntegration
-  implements FactoryIntegration, PlatformConnectProviderSource, PlatformConnectEventSource
+  implements FactoryIntegration, ConnectSource, PlatformConnectProviderSource, PlatformConnectEventSource
 {
   readonly id: string;
   readonly binding: PlatformConnectBinding;
@@ -168,17 +170,15 @@ export abstract class PlatformConnectIntegration
    */
   workers(ctx: IntegrationContext): MastraWorker[] {
     this.workerContext = ctx;
-    void this.binding.ensureBootLinked(ctx.storage.generic);
-    const reconcile = this.reconcile(ctx);
-    if (!reconcile) return [];
-    const worker = new IssueReconcileWorker({
+    const workers = connectReconcileWorkers({
+      binding: this.binding,
+      ctx,
       integrationId: this.id,
-      reconcile,
+      reconcile: this.reconcile(ctx),
       intervalMs: this.#reconcileIntervalMs,
     });
-    this.#reconcileWorker = worker;
-    this.binding.onConnectionsLinked(() => worker.requestRun());
-    return [worker];
+    this.#reconcileWorker = workers[0];
+    return workers;
   }
 
   /** Runs the reconcile now, if the integration has one running. */
@@ -243,11 +243,11 @@ export abstract class PlatformConnectIntegration
   connectEventRoute(ctx: IntegrationContext): PlatformConnectEventRoute | null {
     const handle = this.handleConnectEvent;
     if (!handle) return null;
-    return {
+    return connectEventRoute({
       binding: this.binding,
       handle: event => handle.call(this, event, ctx),
       reconcile: () => this.requestReconcile(),
-    };
+    });
   }
 
   abstract routes(ctx: IntegrationContext): ApiRoute[];

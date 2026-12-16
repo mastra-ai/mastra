@@ -1,5 +1,98 @@
 # @mastra/platform
 
+## 2.1.0-alpha.4
+
+### Patch Changes
+
+- Commands that fail because the sandbox stopped responding, was shut down, or lost its connection now say so, so the agent gets a clear reason instead of a raw timeout. A command with a time limit on a sandbox that stops responding now fails 10 seconds after its limit instead of waiting up to a minute. `SandboxDestroyedError` is now a `SandboxError` with code `SANDBOX_GONE`, and an unresponsive sandbox throws a `SandboxError` named `SandboxUnresponsiveError` with code `SANDBOX_UNRESPONSIVE`. ([#33506](https://github.com/mastra-ai/mastra/pull/33506))
+
+- Updated dependencies [[`78e6ad5`](https://github.com/mastra-ai/mastra/commit/78e6ad57ad9baebb571a4c12467b4e19e79e0364), [`f4d8afc`](https://github.com/mastra-ai/mastra/commit/f4d8afc5dd9693dd0bd220fc7b660693187fced3), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`bd4396f`](https://github.com/mastra-ai/mastra/commit/bd4396f60bf3d7f7cbef7756ad0df406f762cc8f), [`79b4bc3`](https://github.com/mastra-ai/mastra/commit/79b4bc3619950443573652ecff8fdbaf8bcd3544), [`9eae6ba`](https://github.com/mastra-ai/mastra/commit/9eae6ba4ab313969aa4e04cafb135e39364c1488), [`daa53f8`](https://github.com/mastra-ai/mastra/commit/daa53f83f48a2e6a76961502422bc79c1be63bc5), [`c403457`](https://github.com/mastra-ai/mastra/commit/c403457f6bc2011145da4b6b5f7f3a58aea5094d), [`3c71fbe`](https://github.com/mastra-ai/mastra/commit/3c71fbeaab11f1575e6ff67f00ec4a7db31bcc2a)]:
+  - @mastra/core@1.90.0-alpha.13
+
+## 2.1.0-alpha.3
+
+### Patch Changes
+
+- Fixed long commands being cut off when a Platform sandbox went to sleep. A command or background process whose `timeout` runs past the sandbox's idle timeout now keeps the sandbox running until that limit, plus one idle timeout. Commands without a `timeout`, like dev servers, still let the sandbox sleep when idle. ([#32943](https://github.com/mastra-ai/mastra/pull/32943))
+
+- Updated dependencies [[`3e8793c`](https://github.com/mastra-ai/mastra/commit/3e8793c95ea4c9a4938732bde9247ff98cf5fddd), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`754a8b2`](https://github.com/mastra-ai/mastra/commit/754a8b209369805b488373fac5124fad7a4e1d2c), [`134c9e8`](https://github.com/mastra-ai/mastra/commit/134c9e89c81ead194be5ed0e81c4f8c488dc3ce5), [`c004905`](https://github.com/mastra-ai/mastra/commit/c0049055e2aaa4e14e49fe6acb620447894ebb6e), [`a5dbc7d`](https://github.com/mastra-ai/mastra/commit/a5dbc7d1068583370aa36dfabdbddf7ef93426de), [`be033b1`](https://github.com/mastra-ai/mastra/commit/be033b155fdd73daef0a7d7745a77443744af699), [`9c6d7f3`](https://github.com/mastra-ai/mastra/commit/9c6d7f33312ffe8b69a2bd42133a5b23bcb066fa), [`fe42ae2`](https://github.com/mastra-ai/mastra/commit/fe42ae285d037a9e41e5744a78fc823121ba1e7e)]:
+  - @mastra/core@1.90.0-alpha.8
+
+## 2.1.0-alpha.2
+
+### Patch Changes
+
+- `PlatformFactorySandbox` now passes the session's thread ID to the Platform sandbox it creates, so a newly created session sandbox can be found from the ID in the session's URL. Existing sandboxes aren't tagged. ([#33129](https://github.com/mastra-ai/mastra/pull/33129))
+
+- Updated dependencies [[`8f200bc`](https://github.com/mastra-ai/mastra/commit/8f200bc7fdd3eac3f3097f496654b52fac2c6536), [`118f940`](https://github.com/mastra-ai/mastra/commit/118f940963a8d17439fe9cdd40b801f27f36eb1e), [`03feec1`](https://github.com/mastra-ai/mastra/commit/03feec19ddfabcbcf44a5863b3b24440dfa9f3d4), [`9ab762d`](https://github.com/mastra-ai/mastra/commit/9ab762da1b497085b17f5b382bc77d114efaf4ac), [`f211f27`](https://github.com/mastra-ai/mastra/commit/f211f27d4086ee1f13d3c48ab16534fbff33c872), [`558f920`](https://github.com/mastra-ai/mastra/commit/558f9202ec78fa472e40fe59ff18baaa5b3ad05d), [`3401756`](https://github.com/mastra-ai/mastra/commit/34017564f9336c89c490d764220686a407c90c98)]:
+  - @mastra/core@1.90.0-alpha.4
+
+## 2.1.0-alpha.1
+
+### Minor Changes
+
+- Fixed commands on a Platform sandbox failing with exit code 124 when the sandbox went to sleep while they ran. The command kept running, but the agent saw a timeout and often ran it again. ([#32944](https://github.com/mastra-ai/mastra/pull/32944))
+
+  If the sandbox sleeps while an `executeCommand` call is waiting on a command, that call now wakes the sandbox, keeps waiting on the command that was already running (it isn't run again), and returns its real result. This works however many times the sandbox sleeps. A background process with no timeout lets the sandbox sleep: its wait fails with a `SandboxError` coded `SANDBOX_ASLEEP` saying it's paused, not ended, and the next wait (such as `get_process_output`) wakes the sandbox and picks it up again.
+
+  When a process's timeout runs out, the process and its children are now stopped, and it's reported as exit code 124 with `timedOut: true`.
+
+  A connection that drops and can't be restored throws `SandboxExecTransportError` instead of reporting a made-up exit code. `PlatformSandbox` now runs commands through its process manager, so the test-only `e2bExecRunner` option is gone.
+
+### Patch Changes
+
+- Updated dependencies [[`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`181631c`](https://github.com/mastra-ai/mastra/commit/181631cc843c9ce8d6a4d2166bd30fe9fb26f975), [`0ab4f50`](https://github.com/mastra-ai/mastra/commit/0ab4f5096a8220158beaf2949786fbece2ea7616), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69), [`adf34eb`](https://github.com/mastra-ai/mastra/commit/adf34eb2a1eb13eace24db7ebcd70e1dc820c978), [`24f761d`](https://github.com/mastra-ai/mastra/commit/24f761d318be3bf4667a5d28361aa3a38a60ae90), [`56b7cb1`](https://github.com/mastra-ai/mastra/commit/56b7cb1ae09a1288d8e992d02910511ce84dee69)]:
+  - @mastra/core@1.90.0-alpha.2
+
+## 2.1.0-alpha.0
+
+### Minor Changes
+
+- Added `restart()` to `PlatformSandbox`. It reboots the sandbox and keeps its files, so agents get the workspace's restart tool and can recover a sandbox that stopped answering commands. Background processes started before the restart now read as stopped instead of still running. A `PlatformSandbox` that hasn't started yet, like one built on a new server process, finds its sandbox through the proxy by its `id` before restarting it. ([#32914](https://github.com/mastra-ai/mastra/pull/32914))
+
+  ```ts
+  await sandbox.restart();
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`7e2ff1e`](https://github.com/mastra-ai/mastra/commit/7e2ff1e17b83d7cd5370c82db711d6a82dc13fb3), [`284926d`](https://github.com/mastra-ai/mastra/commit/284926d9dc600f0fffbf0f2f419fa9f6822c1911), [`73f7a65`](https://github.com/mastra-ai/mastra/commit/73f7a65043848a50298f55a0405648cc8985ac84), [`cebd085`](https://github.com/mastra-ai/mastra/commit/cebd0853c05b7c2d450f72660336795d700d3682), [`17e4a4a`](https://github.com/mastra-ai/mastra/commit/17e4a4a5aaef5eb19d28e376693baf9cfd2d7f59), [`aa5aa68`](https://github.com/mastra-ai/mastra/commit/aa5aa68c48f75f9dfef983bc0f731168511548be), [`bb7db14`](https://github.com/mastra-ai/mastra/commit/bb7db1443e884479d2a500770f33817216338715), [`863d020`](https://github.com/mastra-ai/mastra/commit/863d020ab23456d692bb27f219b390a3df05105a), [`0258a84`](https://github.com/mastra-ai/mastra/commit/0258a84c9caf11eb5ec484ab66eff546439b3799), [`e68f1e4`](https://github.com/mastra-ai/mastra/commit/e68f1e4fded15b0f66038a38e75f2ce81d31993b), [`8790526`](https://github.com/mastra-ai/mastra/commit/8790526bbe5abb86215f3b10a78072859919ea6b), [`ca8ed55`](https://github.com/mastra-ai/mastra/commit/ca8ed55d505e93ca6196a149b6073c7836672d17), [`73f7a65`](https://github.com/mastra-ai/mastra/commit/73f7a65043848a50298f55a0405648cc8985ac84), [`9fd6cb2`](https://github.com/mastra-ai/mastra/commit/9fd6cb280edbac7804e203b0bc41c11918e598cd), [`326e7f2`](https://github.com/mastra-ai/mastra/commit/326e7f2a251be730e1de67def2ee07519b8cd6c4), [`d26d0ef`](https://github.com/mastra-ai/mastra/commit/d26d0efa440007b89516fe17d716cd2ddeb654b8), [`753fa72`](https://github.com/mastra-ai/mastra/commit/753fa728a7ae8fe2f066d87bd57eb37a6e942862), [`c7ed506`](https://github.com/mastra-ai/mastra/commit/c7ed50626e261d542fb0b75a3d4cce03c46f5fbf), [`2bd4222`](https://github.com/mastra-ai/mastra/commit/2bd4222279081408137efb219c5495934ab1aad6), [`436ce1f`](https://github.com/mastra-ai/mastra/commit/436ce1fab4f03bdec6884ac8b46d3219ac84a1f0), [`720f226`](https://github.com/mastra-ai/mastra/commit/720f2266a6a15a18896bd17d44e4591cb4e334f8), [`195eb99`](https://github.com/mastra-ai/mastra/commit/195eb99712c03b57a315024dc7fc9f3f993e7273)]:
+  - @mastra/core@1.90.0-alpha.0
+
+## 2.0.1
+
+### Patch Changes
+
+- Added `Template.getBuildStatus(build, { logsOffset })`, matching E2B's. It reads a template build's status, failure reason and the step that failed, and with `logsOffset` its log lines from that entry on, with secrets masked. Factory environment build reads on Platform sandboxes now return the build's log too when asked. Each log line keeps its timestamp, in the same `[time] [level] message` form as E2B's. ([#32033](https://github.com/mastra-ai/mastra/pull/32033))
+
+- Repository templates no longer add separate build steps to mark each repository and the workspace setup as done. The repository's last step writes the marker, so build logs are shorter. ([#32824](https://github.com/mastra-ai/mastra/pull/32824))
+
+- Repository templates built with `continueOnSetupFailure` now print one line per repository step to the build log, such as `::mastra-repo-result {"repo":"widgets","step":"clone","status":"ok","path":"/home/user/widgets","url":"https://github.com/acme/widgets"}`. A failed setup step's line also carries the command's `exitCode`. Read the build log to learn which repositories cloned and set up instead of inspecting the image. Each step is now a short call to a helper the template installs first, such as `sh .mastra-sandbox/mastra-repo clone widgets 'https://github.com/acme/widgets'`, so build logs show what each step does. ([#32763](https://github.com/mastra-ai/mastra/pull/32763))
+
+  Templates now clone every repository, then check out each pinned commit, then run the setup commands. A push no longer clones again, editing a setup command no longer checks anything out again, and setup commands can use the other repositories. Existing repository templates rebuild once after upgrading.
+
+- Updated dependencies [[`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`7b0c0ec`](https://github.com/mastra-ai/mastra/commit/7b0c0ecfb235f059113349a3de2503bb5d2a662e), [`7679b75`](https://github.com/mastra-ai/mastra/commit/7679b75d00396875e2ace96d520b8ef293d6b77e), [`ef4fcbe`](https://github.com/mastra-ai/mastra/commit/ef4fcbe86982da021710dc28976eb50059413ef3), [`c0a0df9`](https://github.com/mastra-ai/mastra/commit/c0a0df9a1a2f1febc55b48e203eb97967c752149), [`bc8c7c3`](https://github.com/mastra-ai/mastra/commit/bc8c7c3adacbaa9525d1b0e9e4ee3af241a26190), [`fc7f124`](https://github.com/mastra-ai/mastra/commit/fc7f1243d234399bbca39bf65ee56c21b7cdeae0), [`47875d6`](https://github.com/mastra-ai/mastra/commit/47875d6562b3e18cf258965f163ab9789e80727a), [`d51fe2b`](https://github.com/mastra-ai/mastra/commit/d51fe2b40998e06c00606d2df6910c0764e0185b), [`14a6df2`](https://github.com/mastra-ai/mastra/commit/14a6df23e134c0de7f3d2eee54551c676e7d6ceb), [`932c523`](https://github.com/mastra-ai/mastra/commit/932c5230018b39469600d7579472f325f122af52), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`e62016a`](https://github.com/mastra-ai/mastra/commit/e62016af1f52f82a511247f0694f77fc15182833)]:
+  - @mastra/core@1.89.0
+
+## 2.0.1-alpha.1
+
+### Patch Changes
+
+- Repository templates no longer add separate build steps to mark each repository and the workspace setup as done. The repository's last step writes the marker, so build logs are shorter. ([#32824](https://github.com/mastra-ai/mastra/pull/32824))
+
+## 2.0.1-alpha.0
+
+### Patch Changes
+
+- Added `Template.getBuildStatus(build, { logsOffset })`, matching E2B's. It reads a template build's status, failure reason and the step that failed, and with `logsOffset` its log lines from that entry on, with secrets masked. Factory environment build reads on Platform sandboxes now return the build's log too when asked. Each log line keeps its timestamp, in the same `[time] [level] message` form as E2B's. ([#32033](https://github.com/mastra-ai/mastra/pull/32033))
+
+- Repository templates built with `continueOnSetupFailure` now print one line per repository step to the build log, such as `::mastra-repo-result {"repo":"widgets","step":"clone","status":"ok","path":"/home/user/widgets","url":"https://github.com/acme/widgets"}`. A failed setup step's line also carries the command's `exitCode`. Read the build log to learn which repositories cloned and set up instead of inspecting the image. Each step is now a short call to a helper the template installs first, such as `sh .mastra-sandbox/mastra-repo clone widgets 'https://github.com/acme/widgets'`, so build logs show what each step does. ([#32763](https://github.com/mastra-ai/mastra/pull/32763))
+
+  Templates now clone every repository, then check out each pinned commit, then run the setup commands. A push no longer clones again, editing a setup command no longer checks anything out again, and setup commands can use the other repositories. Existing repository templates rebuild once after upgrading.
+
+- Updated dependencies [[`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`7b0c0ec`](https://github.com/mastra-ai/mastra/commit/7b0c0ecfb235f059113349a3de2503bb5d2a662e), [`7679b75`](https://github.com/mastra-ai/mastra/commit/7679b75d00396875e2ace96d520b8ef293d6b77e), [`ef4fcbe`](https://github.com/mastra-ai/mastra/commit/ef4fcbe86982da021710dc28976eb50059413ef3), [`c0a0df9`](https://github.com/mastra-ai/mastra/commit/c0a0df9a1a2f1febc55b48e203eb97967c752149), [`bc8c7c3`](https://github.com/mastra-ai/mastra/commit/bc8c7c3adacbaa9525d1b0e9e4ee3af241a26190), [`fc7f124`](https://github.com/mastra-ai/mastra/commit/fc7f1243d234399bbca39bf65ee56c21b7cdeae0), [`47875d6`](https://github.com/mastra-ai/mastra/commit/47875d6562b3e18cf258965f163ab9789e80727a), [`d51fe2b`](https://github.com/mastra-ai/mastra/commit/d51fe2b40998e06c00606d2df6910c0764e0185b), [`14a6df2`](https://github.com/mastra-ai/mastra/commit/14a6df23e134c0de7f3d2eee54551c676e7d6ceb), [`932c523`](https://github.com/mastra-ai/mastra/commit/932c5230018b39469600d7579472f325f122af52), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`e62016a`](https://github.com/mastra-ai/mastra/commit/e62016af1f52f82a511247f0694f77fc15182833)]:
+  - @mastra/core@1.89.0-alpha.0
+
 ## 2.0.0
 
 ### Major Changes

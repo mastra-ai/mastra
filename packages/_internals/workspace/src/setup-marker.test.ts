@@ -179,7 +179,7 @@ const allSteps = (options: Parameters<typeof guardedRepoSteps>[0]) => {
 };
 
 describe('guardedRepoSteps', () => {
-  it('puts the clone, the checkout, and the setup and marker in their own phases', () => {
+  it('puts the clone, the checkout, and the setup in their own phases, the last one writing the marker', () => {
     const { clone, checkout, setup } = guardedRepoSteps({
       repoDir: 'x',
       cloneUrl: 'https://github.com/acme/x',
@@ -188,9 +188,10 @@ describe('guardedRepoSteps', () => {
       marker: { path: repoSetupMarkerPath('x'), content: 'sha256:x' },
       continueOnFailure: true,
     });
-    expect(clone.map(step => step.split(' ')[2])).toEqual(['clone']);
-    expect(checkout.map(step => step.split(' ')[2])).toEqual(['checkout']);
-    expect(setup.map(step => step.split(' ')[2])).toEqual(['setup', 'done']);
+    const action = (step: string) => step.split(`${REPO_HELPER_PATH} `)[1]?.split(' ')[0];
+    expect(clone.map(action)).toEqual(['clone']);
+    expect(checkout.map(action)).toEqual(['checkout']);
+    expect(setup.map(action)).toEqual(['setup']);
   });
 
   const steps = (continueOnFailure: boolean, overrides: Partial<Parameters<typeof guardedRepoSteps>[0]> = {}) =>
@@ -218,8 +219,7 @@ describe('guardedRepoSteps', () => {
     expect(steps(true, { tokenEnv: 'X_TOKEN', setupCommands: ["echo 'hi'"] })).toEqual([
       `sh ${REPO_HELPER_PATH} clone x 'https://github.com/acme/x' X_TOKEN`,
       `sh ${REPO_HELPER_PATH} checkout x 'https://github.com/acme/x' 'abc' X_TOKEN`,
-      `sh ${REPO_HELPER_PATH} setup x 'echo '\\''hi'\\'''`,
-      `sh ${REPO_HELPER_PATH} done x "${repoSetupMarkerPath('x')}" 'sha256:x'`,
+      `MASTRA_REPO_MARKER_PATH="${repoSetupMarkerPath('x')}" MASTRA_REPO_MARKER='sha256:x' sh ${REPO_HELPER_PATH} setup x 'echo '\\''hi'\\'''`,
     ]);
   });
 
@@ -261,12 +261,17 @@ describe('guardedRepoSteps', () => {
           .split('\n')
           .flatMap(line => parseRepoResult(line) ?? []),
       );
-    const repoSteps = (repoDir: string, url: string, sha: string | undefined = head) =>
+    const repoSteps = (
+      repoDir: string,
+      url: string,
+      sha: string | undefined = head,
+      setupCommands: string[] = ['touch setup-ran'],
+    ) =>
       allSteps({
         repoDir,
         cloneUrl: url,
         ...(sha ? { sha } : {}),
-        setupCommands: ['touch setup-ran'],
+        setupCommands,
         marker: { path: repoSetupMarkerPath(repoDir), content: 'sha256:x' },
         continueOnFailure: true,
         retryDelaySeconds: 0,
@@ -287,6 +292,14 @@ describe('guardedRepoSteps', () => {
       git(origin, '-c', 'user.email=a@b.c', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'one');
       head = git(origin, 'rev-parse', 'HEAD');
     }
+
+    it('marks a repository without a setup command from its checkout, or its clone when nothing is pinned', () => {
+      setup();
+      expect(runAll(repoSteps('pinned', `file://${origin}`, head, [])).map(r => r.step)).toEqual(['clone', 'checkout']);
+      expect(readFileSync(join(build, repoSetupMarkerPath('pinned')), 'utf8')).toBe('sha256:x');
+      expect(runAll(repoSteps('unpinned', `file://${origin}`, '', [])).map(r => r.step)).toEqual(['clone']);
+      expect(readFileSync(join(build, repoSetupMarkerPath('unpinned')), 'utf8')).toBe('sha256:x');
+    });
 
     it('clones, checks out the commit, sets up and marks a reachable repository, recording no failure', () => {
       setup();

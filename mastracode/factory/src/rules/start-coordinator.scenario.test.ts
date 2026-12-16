@@ -37,10 +37,7 @@ function sourceControl() {
   });
   return {
     integrationId: 'github',
-    sessions: {
-      getBySessionId: vi.fn(async (sessionId: string) => row(sessionId)),
-      setSandboxUser: vi.fn(async () => {}),
-    },
+    sessions: { getBySessionId: vi.fn(async (sessionId: string) => row(sessionId)) },
     projectRepositories: {
       get: vi.fn(async ({ id }: { id: string }) => ({
         id,

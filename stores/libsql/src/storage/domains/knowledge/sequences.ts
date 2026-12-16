@@ -10,6 +10,7 @@ import type {
   KnowledgeSequenceItemLinkSource,
   KnowledgeSequenceItemUpsertResult,
   KnowledgePageBodyLink,
+  KnowledgePropertySchema,
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
   KnowledgeSequenceRecord,
@@ -32,6 +33,7 @@ export const LIBSQL_KNOWLEDGE_SEQUENCE_TABLES = {
   sequences: 'mastra_knowledge_sequences',
   items: 'mastra_knowledge_sequence_items',
   itemLinks: 'mastra_knowledge_sequence_item_links',
+  schemas: 'mastra_knowledge_sequence_schemas',
 } as const;
 
 const T = LIBSQL_KNOWLEDGE_SEQUENCE_TABLES;
@@ -90,6 +92,13 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
   // Both lookups carry (sequenceId, itemId), so a repair's cursor seeks inside them instead of after a full read.
   `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_ref_item ON "${T.itemLinks}" (ref, sequenceId, itemId)`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_to_item_order ON "${T.itemLinks}" (toPageId, sequenceId, itemId)`,
+  // Property schemas importers declared, by `<importer id>/<name>`; `schema` is JSON text.
+  `CREATE TABLE IF NOT EXISTS "${T.schemas}" (
+    name TEXT PRIMARY KEY,
+    importer TEXT NOT NULL,
+    schema TEXT NOT NULL,
+    savedAt INTEGER NOT NULL
+  )`,
   // Replaced by the two above.
   `DROP INDEX IF EXISTS idx_kseq_item_links_by_ref`,
   `DROP INDEX IF EXISTS idx_kseq_item_links_to`,
@@ -265,14 +274,23 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   readonly #read: Executor;
   readonly #transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
 
-  constructor(config: { read: Executor; transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R> }) {
+  /** Whether the sequence tables exist; shared by a store and its transaction views, cleared on reset. */
+  readonly #provisioned: { sequences: boolean };
+
+  constructor(config: {
+    read: Executor;
+    transaction: <R>(operation: (tx: Executor) => Promise<R>) => Promise<R>;
+    provisioned?: { sequences: boolean };
+  }) {
     this.#read = config.read;
     this.#transaction = config.transaction;
+    this.#provisioned = config.provisioned ?? { sequences: false };
   }
 
   /** Statements for the Knowledge store's reset batch: drop the sequence tables. */
   static resetStatements(): string[] {
     return [
+      `DROP TABLE IF EXISTS "${T.schemas}"`,
       `DROP TABLE IF EXISTS "${T.itemLinks}"`,
       `DROP TABLE IF EXISTS "${T.items}"`,
       `DROP TABLE IF EXISTS "${T.sequences}"`,
@@ -280,7 +298,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   /** Tables a clear-all empties in the same transaction as the page tables. */
-  readonly clearTables: string[] = [`"${T.itemLinks}"`, `"${T.items}"`, `"${T.sequences}"`];
+  readonly clearTables: string[] = [`"${T.schemas}"`, `"${T.itemLinks}"`, `"${T.items}"`, `"${T.sequences}"`];
 
   /**
    * Replaces the body-link rows of each item in `entries`: at most one delete and one insert. An item
@@ -461,6 +479,27 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     });
   }
 
+  /** Whether any page a batch wrote is, or was, under a sequence page, so a sequence would place it. */
+  async pagesPlaced(tx: Executor, placements: { pageId: string; from: string | null }[]): Promise<boolean> {
+    if (!placements.length) return false;
+    // Sequence tables, once there, stay; until then (init disabled) no page is placed.
+    if (!this.#provisioned.sequences) {
+      const tables = await tx.execute({
+        sql: `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`,
+        args: [T.sequences],
+      });
+      if (tables.rows.length === 0) return false;
+      this.#provisioned.sequences = true;
+    }
+    const placed = await tx.execute({
+      sql: `SELECT 1 FROM json_each(?) AS v JOIN "${PAGES}" p ON p.id = json_extract(v.value, '$.id')
+        WHERE EXISTS (SELECT 1 FROM "${T.sequences}" s WHERE s.pageId = p.parentId OR s.pageId = json_extract(v.value, '$.from'))
+        LIMIT 1`,
+      args: [JSON.stringify(placements.map(each => ({ id: each.pageId, from: each.from })))],
+    });
+    return placed.rows.length > 0;
+  }
+
   /**
    * Brings page items in line with page `pageId` after the page store wrote it in `tx`: created,
    * renamed, moved from `from`, merged away or deleted. Tombstones its item in a sequence it left and
@@ -527,7 +566,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const externalId = knowledgeSequencePageItemId(pageId);
     const page = (
       await tx.execute({
-        sql: `SELECT name, position, createdAt, updatedBy FROM "${PAGES}" WHERE id = ?`,
+        // `*`: a pages table from before page times has no `occurredAt`.
+        sql: `SELECT * FROM "${PAGES}" WHERE id = ?`,
         args: [pageId],
       })
     ).rows[0]!;
@@ -553,7 +593,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         if (taken.rows.length > 0) refuseKnowledgeSequencePagePosition(position);
       }
     }
-    const occurredAt = orderBy === 'timeline' ? Date.parse(String(page.createdAt)) : null;
+    const occurredAt = orderBy === 'timeline' ? Date.parse(String(page.occurredAt ?? page.createdAt)) : null;
     const title = String(page.name);
     // A page item is found by its page's name, like any item by its title.
     const searchText = knowledgeSequenceItemSearchText({ title, body: null, links: [], properties: null });
@@ -969,6 +1009,38 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       args: [...args, ...likes, input.limit],
     });
     return rows.map(toItem);
+  }
+
+  async listImporterSchemas(): Promise<Record<string, unknown>> {
+    const rows = await withoutSequenceTables(
+      async () => (await this.#read.execute(`SELECT name, schema FROM "${T.schemas}"`)).rows,
+      [],
+    );
+    return Object.fromEntries(rows.map(row => [String(row.name), JSON.parse(String(row.schema))]));
+  }
+
+  /** A LibSQL write transaction holds the database's one write lock, so saves already serialize. */
+  async saveImporterSchemas(input: {
+    importer: string;
+    plan: (stored: Record<string, unknown>) => Record<string, KnowledgePropertySchema>;
+  }): Promise<void> {
+    await this.#transaction(async tx => {
+      const { rows } = await tx.execute({
+        sql: `SELECT name, schema FROM "${T.schemas}" WHERE importer = ?`,
+        args: [input.importer],
+      });
+      const prefix = `${input.importer}/`;
+      const stored = Object.fromEntries(
+        rows.map(row => [String(row.name).slice(prefix.length), JSON.parse(String(row.schema))]),
+      );
+      const savedAt = Date.now();
+      for (const [name, schema] of Object.entries(input.plan(stored))) {
+        await tx.execute({
+          sql: `INSERT INTO "${T.schemas}" (name, importer, schema, savedAt) VALUES (?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET schema = excluded.schema, savedAt = excluded.savedAt`,
+          args: [`${prefix}${name}`, input.importer, JSON.stringify(schema), savedAt],
+        });
+      }
+    });
   }
 
   async purgeItems(input: {

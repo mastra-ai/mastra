@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ExperimentsPG } from '.';
+import { ExperimentsPG } from './index';
 
 // Every timestamp column has a timezone-aware `"<column>Z"` mirror created with
 // `DEFAULT NOW()` (see db/index.ts). Reads prefer the mirror, so a write that

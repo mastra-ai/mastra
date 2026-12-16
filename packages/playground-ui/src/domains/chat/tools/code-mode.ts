@@ -18,40 +18,42 @@ export interface CodeModeToolCall {
 export interface CodeModeResult {
   success: boolean;
   result?: unknown;
+  /** The program's console output; it arrives with the result only. */
   logs?: string[];
   error?: { message: string; name?: string; line?: number };
   /** Only Code Mode implementations that report their nested calls set it; core's does not. */
   toolCalls?: CodeModeToolCall[];
-  /** Nested calls left out of `toolCalls` by its size cap. */
-  toolCallsOmitted?: number;
 }
 
 export interface CodeModeCallStartEvent {
-  type: 'code-mode-call';
-  key: string;
-  tool: string;
-  status: 'running';
-  input?: unknown;
-  startedAt: number;
+  type: 'data-code-mode-call';
+  data: {
+    toolCallId?: string;
+    key: string;
+    tool: string;
+    status: 'running';
+    input?: unknown;
+    startedAt: number;
+  };
+  transient?: boolean;
 }
 
 export interface CodeModeCallEndEvent {
-  type: 'code-mode-call';
-  key: string;
-  tool: string;
-  status: 'success' | 'error' | 'suspended';
-  output?: unknown;
-  error?: CodeModeCallError;
-  durationMs: number;
+  type: 'data-code-mode-call';
+  data: {
+    toolCallId?: string;
+    key: string;
+    tool: string;
+    status: 'success' | 'error' | 'suspended';
+    output?: unknown;
+    error?: CodeModeCallError;
+    durationMs: number;
+  };
+  transient?: boolean;
 }
 
-export interface CodeModeLogEvent {
-  type: 'code-mode-log';
-  message: string;
-}
-
-/** What a running program writes per nested call and log line; arrives as `tool-output` chunks. */
-export type CodeModeProgressEvent = CodeModeCallStartEvent | CodeModeCallEndEvent | CodeModeLogEvent;
+/** What a running program writes per nested call start and end; arrives as `tool-output` chunks. */
+export type CodeModeProgressEvent = CodeModeCallStartEvent | CodeModeCallEndEvent;
 
 export type CodeModeCallStatus = 'running' | 'success' | 'error' | 'suspended';
 
@@ -86,10 +88,10 @@ const callError = (value: unknown): CodeModeCallError | undefined =>
   isObject(value) && typeof value.message === 'string' ? (value as unknown as CodeModeCallError) : undefined;
 
 function isProgressEvent(value: unknown): value is CodeModeProgressEvent {
-  if (!isObject(value)) return false;
-  if (value.type === 'code-mode-log') return typeof value.message === 'string';
-  if (value.type !== 'code-mode-call' || typeof value.key !== 'string' || typeof value.tool !== 'string') return false;
-  return value.status === 'running' || END_STATUSES.has(value.status);
+  if (!isObject(value) || value.type !== 'data-code-mode-call' || !isObject(value.data)) return false;
+  const { data } = value;
+  if (typeof data.key !== 'string' || typeof data.tool !== 'string') return false;
+  return data.status === 'running' || END_STATUSES.has(data.status);
 }
 
 /** The program, when the args are an object whose only key is a string `code`. */
@@ -133,22 +135,15 @@ export const getCodeModeCall = (args: unknown, result: unknown): CodeModeCall | 
   return null;
 };
 
-/** Folds progress events into one row per nested call, in the order the calls started, plus the logs so far. */
-export function reduceCodeModeProgress(events: ReadonlyArray<unknown>): {
-  calls: CodeModeCallRow[];
-  logs: string[];
-} {
+/** Folds progress events into one row per nested call, in the order the calls started. */
+export function reduceCodeModeProgress(events: ReadonlyArray<unknown>): { calls: CodeModeCallRow[] } {
   const rows = new Map<string, CodeModeCallRow>();
-  const logs: string[] = [];
 
-  for (const event of events) {
+  for (const chunk of events) {
     // Other `tool-output` chunks can share the array; skipping them here filters it only once.
-    if (!isProgressEvent(event)) continue;
-    if (event.type === 'code-mode-log') {
-      logs.push(event.message);
-      continue;
-    }
+    if (!isProgressEvent(chunk)) continue;
 
+    const event = chunk.data;
     const current = rows.get(event.key);
     if (event.status === 'running') {
       // A late start must not reopen a call that already finished; a suspended one may run again after resume.
@@ -179,7 +174,7 @@ export function reduceCodeModeProgress(events: ReadonlyArray<unknown>): {
     });
   }
 
-  return { calls: [...rows.values()], logs };
+  return { calls: [...rows.values()] };
 }
 
 /** The suspend payload of a Code Mode call paused by a nested `suspend()` (`CodeModeSuspendPayload` in `@mastra/psychoscript`). */
@@ -192,7 +187,6 @@ export interface CodeModeSuspension {
   suspendPayload?: unknown;
   /** Nested calls made before it, as in the final result. */
   toolCalls?: CodeModeToolCall[];
-  toolCallsOmitted?: number;
   /** The nested tool's resume schema (a JSON Schema object); it wins over the suspension record's. */
   resumeSchema?: unknown;
 }
@@ -209,12 +203,16 @@ export function getCodeModeSuspension(payload: unknown): CodeModeSuspension | un
 export interface CodeModePendingApproval {
   tool: string;
   args?: unknown;
+  /** The program's suspend payload, which a stored approval record keeps. */
+  suspendPayload?: unknown;
 }
 
 /** Core's approval record for a call, as the card receives it. */
 export interface CodeModeApprovalRecord {
   toolName: string;
   args?: unknown;
+  /** What the tool passed to `suspend()` with its approval request. Only on a stored record, not a live one. */
+  suspendPayload?: unknown;
   /** Set by core when the approval names a call other than the suspended tool call (here, a nested one). */
   parentToolName?: unknown;
 }
@@ -234,19 +232,13 @@ export function nestedApproval(
     typeof approval.parentToolName === 'string'
       ? true
       : approval.toolName !== call.toolName || codeModeProgram(approval.args) !== call.code;
-  return nested ? { tool: approval.toolName, args: approval.args } : undefined;
+  return nested ? { tool: approval.toolName, args: approval.args, suspendPayload: approval.suspendPayload } : undefined;
 }
 
 export interface CodeModeCallRows {
   calls: CodeModeCallRow[];
   logs: string[];
-  /** Calls the program ran but left out of `toolCalls`. */
-  omitted?: number;
 }
-
-/** Only a positive whole count of left-out calls is shown. */
-const omittedCount = (value: unknown) =>
-  typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 
 function isToolCall(value: unknown): value is CodeModeToolCall {
   return (
@@ -273,7 +265,11 @@ function toolCallRows(toolCalls: unknown): CodeModeCallRow[] {
  * suspension, and those a resumed program writes. Once resumed, the parked call runs again
  * until an event says how it ended.
  */
-function suspendedRows(suspension: CodeModeSuspension, live: CodeModeCallRows, resumed: boolean): CodeModeCallRows {
+function suspendedRows(
+  suspension: CodeModeSuspension,
+  live: { calls: CodeModeCallRow[] },
+  resumed: boolean,
+): CodeModeCallRows {
   const calls = toolCallRows(suspension.toolCalls);
   const indexByKey = new Map(calls.map((row, index) => [row.key, index]));
   for (const row of live.calls) {
@@ -297,7 +293,7 @@ function suspendedRows(suspension: CodeModeSuspension, live: CodeModeCallRows, r
   const row: CodeModeCallRow = { ...current, key, tool, status };
   if (index === undefined) calls.push(row);
   else calls[index] = row;
-  return { calls, logs: live.logs, omitted: omittedCount(suspension.toolCallsOmitted) };
+  return { calls, logs: [] };
 }
 
 /** Marks the call waiting for approval as suspended, or adds a row for it when no row shows it (e.g. after a reload). */
@@ -330,7 +326,7 @@ export interface CodeModeCallRowsInput extends Pick<CodeModeCall, 'result' | 'pr
  * The nested-call rows and logs to draw: from the final result once the program has finished;
  * while it is suspended, from its suspend payload (which outlives a reload, unlike progress
  * events) or the approval it waits for; from the progress events while it runs. A finished
- * result without `toolCalls` has no rows.
+ * result without `toolCalls` has no rows. Logs come only with the final result.
  */
 export function codeModeCallRows({
   result,
@@ -340,15 +336,11 @@ export function codeModeCallRows({
   pendingApproval,
 }: CodeModeCallRowsInput): CodeModeCallRows {
   if (result) {
-    return {
-      calls: toolCallRows(result.toolCalls),
-      logs: Array.isArray(result.logs) ? result.logs : [],
-      omitted: omittedCount(result.toolCallsOmitted),
-    };
+    return { calls: toolCallRows(result.toolCalls), logs: Array.isArray(result.logs) ? result.logs : [] };
   }
   const live = reduceCodeModeProgress(progress ?? []);
-  const suspension = getCodeModeSuspension(suspendPayload);
-  const rows = suspension ? suspendedRows(suspension, live, resumed) : live;
+  const suspension = getCodeModeSuspension(suspendPayload ?? pendingApproval?.suspendPayload);
+  const rows = suspension ? suspendedRows(suspension, live, resumed) : { ...live, logs: [] };
   return pendingApproval ? withPendingApproval(rows, pendingApproval) : rows;
 }
 

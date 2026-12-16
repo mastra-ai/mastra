@@ -56,7 +56,10 @@ export type ConnectEventHandlers<H = Record<string, unknown>, U extends boolean 
 export interface ConnectEventRetry {
   /** Times a handler is called for one event before it's logged and skipped. Defaults to 3. */
   attempts?: number;
-  /** Delay before the first retry, in milliseconds, doubling for each one after. Defaults to 1000. */
+  /**
+   * Delay before the first retry, in milliseconds, doubling for each one after. Defaults to 1000.
+   * A delay is capped at 2,147,483,647 ms (about 24.8 days), the longest Node's timers support.
+   */
   delayMs?: number;
 }
 
@@ -142,13 +145,17 @@ export class Dispatcher {
   /**
    * Queues `handle` behind the connection's earlier events. Waits while too
    * many events are pending, and gives up without queueing it once `signal`
-   * aborts. When `handle` resolves `false`, the event stays unhandled, so the
-   * cursor is never saved past it.
+   * aborts. An event given up on, or whose `handle` resolves `false`, stays
+   * unhandled, so the cursor is never saved past it.
    */
   async dispatch(connectionId: string, handle: () => Promise<boolean | void>, signal?: AbortSignal): Promise<void> {
     while (this.#pending.size >= MAX_PENDING_EVENTS) {
       // Events left unhandled by a stop stay pending, so only the abort can end this wait.
-      if (signal?.aborted) return;
+      if (signal?.aborted) {
+        // The subscription saves this event once dispatch returns; holding it pending keeps that save back.
+        this.#pending.add(this.#read++);
+        return;
+      }
       await new Promise<void>(resolve => {
         const wake = () => {
           signal?.removeEventListener('abort', wake);
@@ -239,12 +246,19 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
 
   readonly #handlers: Record<string, AnyHandler | Record<string, AnyHandler>>;
   readonly #options: ConnectEventWorkerOptions<U>;
-  /** The last event that it and every event before it were handled, kept across subscriptions. */
+  /**
+   * Where the next subscription resumes, kept across subscriptions: the last event that it and every
+   * event before it were handled, else the cursor loaded from `cursorStore`, else the first stream's start.
+   */
   #cursor?: EventCursor;
   /** Set once the service rejected the stored cursor: start at the newest event instead of loading it again. */
   #atTail = false;
   #abort?: AbortController;
+  /** The signal of the newest run started, kept after it stops so no older run regains the cursor. */
+  #latest?: AbortSignal;
   #delivery?: Promise<void>;
+  /** Cursor writes to `cursorStore`, in order across runs, so a stopped run's write never lands after a newer run's. */
+  #storeWrites: Promise<unknown> = Promise.resolve();
 
   constructor(handlers: ConnectEventHandlers<H, U>, options: ConnectEventWorkerOptions<U> = {}) {
     super();
@@ -286,6 +300,7 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
     }
     const abort = new AbortController();
     this.#abort = abort;
+    this.#latest = abort.signal;
     this.#delivery = this.#run(events, { mastra, logger, connect }, abort.signal);
   }
 
@@ -347,7 +362,7 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
           return true;
         }
         context.logger.warn('Connect event handler failed; retrying', { error, ...about, attempt });
-        await sleep(delayMs * 2 ** (attempt - 1), signal);
+        await sleep(delayMs === 0 ? 0 : delayMs * 2 ** (attempt - 1), signal);
         if (signal.aborted) return false;
       }
     }
@@ -364,7 +379,11 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
     const max = this.#options.maxReconnectDelayMs ?? DEFAULT_MAX_RESUBSCRIBE_DELAY_MS;
     let failures = 0;
     while (!signal.aborted) {
-      const dispatcher = new Dispatcher(this.#cursorStore(), logger);
+      let loaded: EventCursor | undefined;
+      const dispatcher = new Dispatcher(
+        this.#cursorStore(signal, cursor => (loaded = cursor)),
+        logger,
+      );
       let read = false;
       try {
         // `after` and `afterTimestamp` only place the first subscription; later ones resume from the cursor.
@@ -376,6 +395,20 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
           events,
           signal,
         });
+        // With no cursor to resume from, the stream's start is the safe place to resume from, so a quiet
+        // subscription that ends doesn't make the next one start at the newest event and skip any. A loaded
+        // cursor is kept instead: it holds the timestamp a rejected id falls back to, and it is where to
+        // resume when the stream started after a rejected id and `onGap` has not resynced the gap yet.
+        subscription.ready.then(
+          eventId => {
+            if (eventId && !this.#cursor && this.#owns(signal)) {
+              // Only kept once the stream started, so a store that returned an invalid cursor is read again.
+              this.#cursor = loaded ?? { eventId };
+              this.#atTail = false;
+            }
+          },
+          () => {},
+        );
         for await (const event of subscription as AsyncIterable<ConnectEvent>) {
           read = true;
           await dispatcher.dispatch(event.connectionId, () => this.#handle(event, context, signal), signal);
@@ -386,7 +419,7 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
           const retryInMs = Math.min(max, base * 2 ** Math.min(failures++, 20));
           logger.error('Connect event worker subscription ended; subscribing again', { error, retryInMs });
           await dispatcher.drain();
-          if (error instanceof MastraConnectError && error.code === 'invalid_cursor') {
+          if (error instanceof MastraConnectError && error.code === 'invalid_cursor' && this.#owns(signal)) {
             // Nothing to resume from: start at the newest event. Events since the rejected cursor are missed.
             // Cleared after the drain, since a save it releases can be the rejected cursor.
             this.#cursor = undefined;
@@ -406,28 +439,46 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
     }
   }
 
+  /**
+   * Whether the run with `signal` may change the cursor: only the newest run started, even after
+   * it stops, so an older run never moves or clears a newer run's cursor.
+   */
+  #owns(signal: AbortSignal): boolean {
+    return signal === this.#latest;
+  }
+
   /** The cursor kept in memory, backed by `cursorStore` when given. */
-  #cursorStore(): EventCursorStore {
+  #cursorStore(signal: AbortSignal, onLoad: (cursor: EventCursor) => void): EventCursorStore {
     const store = this.#options.cursorStore;
     return {
       load: async () => {
         if (this.#cursor) return this.#cursor;
         if (this.#atTail || !store) return null;
-        return store.load();
+        await this.#storeWrites;
+        const stored = await store.load();
+        if (stored) onLoad(stored);
+        return stored;
       },
+      // A stopped run's save is dropped once a newer run started: that run resumed from before it, so nothing is skipped.
       save: async cursor => {
+        if (!this.#owns(signal)) return;
         this.#cursor = cursor;
         this.#atTail = false;
-        await store?.save(cursor);
+        const write = this.#storeWrites.then(() => (this.#owns(signal) ? store?.save(cursor) : undefined));
+        this.#storeWrites = write.catch(() => {});
+        await write;
       },
     };
   }
 }
 
+/** The longest delay Node's timers support; a longer one fires after 1 ms instead. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise(resolve => {
     if (signal.aborted) return resolve();
-    const timer = setTimeout(done, ms);
+    const timer = setTimeout(done, Math.min(ms, MAX_TIMER_DELAY_MS));
     function done() {
       clearTimeout(timer);
       signal.removeEventListener('abort', done);

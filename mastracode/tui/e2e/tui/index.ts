@@ -13,6 +13,7 @@ import { agentConnectionsExpectedReplyWatchdogScenario } from './agent-connectio
 import { agentConnectionsNotificationSignalScenario } from './agent-connections-notification-signal.js';
 import { agentConnectionsToolFlowScenario } from './agent-connections-tool-flow.js';
 import { agentsMdAutoloadScenario } from './agents-md-autoload.js';
+import { alwaysAllowRevokeScenario } from './always-allow-revoke.js';
 import { apiKeyDeleteEnvScenario } from './api-key-delete-env.js';
 import { apiKeyMultiProviderDeleteScenario } from './api-key-multi-provider-delete.js';
 import { apiKeyPromptScenario } from './api-key-prompt.js';
@@ -274,6 +275,7 @@ import { workspaceToolOutputRenderingScenario } from './workspace-tool-output-re
 import { worktreeCrossThreadResumeScenario } from './worktree-cross-thread-resume.js';
 import { worktreeThreadScopingScenario } from './worktree-thread-scoping.js';
 
+import { yoloOffSaveFailureScenario } from './yolo-off-save-failure.js';
 export type { McE2eScenario, McE2eScenarioRuntime, ScenarioName } from './types.js';
 
 export const scenarios: Record<ScenarioName, McE2eScenario> = {
@@ -368,6 +370,8 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'github-signals-unsubscribe-reload': githubSignalsUnsubscribeReloadScenario,
   'goal-api-error-stops-loop': goalApiErrorStopsLoopScenario,
   'goal-duration-tool-approval': goalDurationToolApprovalScenario,
+  'always-allow-revoke': alwaysAllowRevokeScenario,
+  'yolo-off-save-failure': yoloOffSaveFailureScenario,
   'goal-fresh-thread-persistence': goalFreshThreadPersistenceScenario,
   'goal-judge-om-model-isolation': goalJudgeOmModelIsolationScenario,
   'goal-judge-single-render': goalJudgeSingleRenderScenario,

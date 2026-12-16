@@ -75,7 +75,8 @@ export function ChatSessionActionsProvider({ children }: { children: ReactNode }
           messages,
         ),
       switchingThread,
-      followUp: followUp.mutateAsync,
+      // Not `followUp.mutateAsync` itself: its second parameter is the mutation's options.
+      followUp: text => followUp.mutateAsync(text),
       model: { setSelection: setSessionModel.mutateAsync },
       threads: { list: threadsQuery.data },
       goal: {

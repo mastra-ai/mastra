@@ -22,8 +22,8 @@ export const SETUP_MARKER_PATH = '.mastra-sandbox/setup';
 /**
  * Marker for the workspace-level setup of a multi-repository template: the
  * commands that ran at the working directory after every repository was set
- * up. Written even when there were no such commands, so a consumer can tell
- * "ran nothing" from "never built".
+ * up. Written by the last of those commands, so a template without any has no
+ * workspace marker.
  */
 export const WORKSPACE_SETUP_MARKER_PATH = '.mastra-sandbox/workspace-setup';
 
@@ -55,6 +55,18 @@ export function setupMarkerContent(setupCommand: string | readonly string[] | un
 /** Shell step that writes the marker relative to the cwd. `content` is a digest, so it is shell-safe. */
 export function setupMarkerCommand(content: string, markerPath: string = SETUP_MARKER_PATH): string {
   return `mkdir -p "$(dirname "${markerPath}")" && printf '%s' '${content}' > "${markerPath}"`;
+}
+
+/**
+ * The workspace setup commands as build steps, the last one writing the
+ * workspace marker before it runs. A failing command fails the build, so the
+ * marker is only kept once every command ran. No commands, no steps: sessions
+ * only look for the marker when there is a workspace setup command.
+ */
+export function workspaceSetupSteps(setupCommand: string | readonly string[] | undefined): string[] {
+  const commands = normalizeSetupCommands(setupCommand);
+  const marker = setupMarkerCommand(setupMarkerContent(commands), WORKSPACE_SETUP_MARKER_PATH);
+  return commands.map((command, index) => (index === commands.length - 1 ? `${marker} && ${command}` : command));
 }
 
 /** A clone directory name is one path segment of word characters, dots and dashes, so it never needs quoting. */
@@ -221,13 +233,14 @@ case "$action" in
       result setup failed
       grep -qxF -- "$dir" "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || printf '%s\\n' "$dir" >> "${SETUP_FAILED_MARKER_PATH}"
     fi ;;
-  done)
-    [ -e "$failed" ] && exit 0
-    mkdir -p "$(dirname "$1")" && printf '%s' "$2" > "$1" ;;
   *)
     echo "mastra-repo: unknown step $action" >&2
     exit 2 ;;
 esac
+# The repository's last step writes its setup marker, unless the repository failed to clone.
+if [ -n "\${MASTRA_REPO_MARKER_PATH:-}" ] && [ ! -e "$failed" ]; then
+  mkdir -p "$(dirname "$MASTRA_REPO_MARKER_PATH")" && printf '%s' "$MASTRA_REPO_MARKER" > "$MASTRA_REPO_MARKER_PATH"
+fi
 `;
 }
 
@@ -259,16 +272,20 @@ export interface GuardedRepoSteps {
   clone: string[];
   /** Fetch and check out the commit. Empty when no commit is pinned. */
   checkout: string[];
-  /** Each setup command, then the step that writes the setup marker. */
+  /**
+   * Each setup command. Without the guard a last step writes the setup
+   * marker; with it, the repository's last step writes the marker itself.
+   */
   setup: string[];
 }
 
 /**
  * Every build step of one repository: clone, checkout of the
- * commit, setup, marker.
+ * commit, setup, and the setup marker.
  *
  * Without the guard these are the plain steps and any failure fails the
- * build. With it, each step is a call to the build helper and a repository
+ * build. With it, each step is a call to the build helper, the repository's
+ * last step also writes its setup marker, and a repository
  * that can't be cloned (no access, deleted, a bad commit) fails on its own.
  * The checkout step clones again when the cached clone step failed, so access
  * granted later is picked up by the next build of a new commit; an unpinned
@@ -301,15 +318,29 @@ export function guardedRepoSteps({
     };
   }
   const delay = retryDelaySeconds === 5 ? '' : `MASTRA_REPO_RETRY_DELAY=${retryDelaySeconds} `;
-  const helper = (...args: string[]) => `${delay}sh ${REPO_HELPER_PATH} ${args.join(' ')}`;
+  const helper = (env: string, ...args: string[]) => `${env}${delay}sh ${REPO_HELPER_PATH} ${args.join(' ')}`;
   const token = tokenEnv ? [tokenEnv] : [];
+  // The repository's last step also writes its setup marker, so the marker costs no build step of its own.
+  const markerEnv = `MASTRA_REPO_MARKER_PATH="${marker.path}" MASTRA_REPO_MARKER='${marker.content}' `;
+  const lastSetup = setupCommands.length - 1;
+  const lastPhase = setupCommands.length > 0 ? 'setup' : sha ? 'checkout' : 'clone';
   return {
-    clone: [helper('clone', repoDir, shellQuote(cloneUrl), ...token)],
-    checkout: [...(sha ? [helper('checkout', repoDir, shellQuote(cloneUrl), shellQuote(sha), ...token)] : [])],
-    setup: [
-      ...setupCommands.map(command => helper('setup', repoDir, shellQuote(command))),
-      helper('done', repoDir, `"${marker.path}"`, `'${marker.content}'`),
-    ],
+    clone: [helper(lastPhase === 'clone' ? markerEnv : '', 'clone', repoDir, shellQuote(cloneUrl), ...token)],
+    checkout: sha
+      ? [
+          helper(
+            lastPhase === 'checkout' ? markerEnv : '',
+            'checkout',
+            repoDir,
+            shellQuote(cloneUrl),
+            shellQuote(sha),
+            ...token,
+          ),
+        ]
+      : [],
+    setup: setupCommands.map((command, index) =>
+      helper(index === lastSetup ? markerEnv : '', 'setup', repoDir, shellQuote(command)),
+    ),
   };
 }
 

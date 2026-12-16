@@ -80,9 +80,9 @@ export const knowledge = new Knowledge({
   },
   {
     name: 'tools',
-    type: 'boolean | { read?: boolean | { maxTokens?: number }; write?: boolean }',
+    type: 'boolean | { read?: boolean | { maxTokens?: number }; write?: boolean | { allowBulkEdits?: boolean } }',
     description:
-      'Tools an attached agent gets. `true` gives all six: `knowledge_list`, `knowledge_search`, `knowledge_read`, `knowledge_activity`, `knowledge_page` and `knowledge_note`. `{ read: true }` gives the first four. `{ write: true }` gives the last two. `{ read: { maxTokens } }` turns on read and caps each `knowledge_read` body or `match` result, each `knowledge_list` result, and each `knowledge_activity` result, at `maxTokens`: 1,000 by default, at least 100. See [Read pages](/docs/knowledge/agents-and-tools#read-pages).',
+      'Tools an attached agent gets. `true` gives all six: `knowledge_list`, `knowledge_search`, `knowledge_read`, `knowledge_activity`, `knowledge_page` and `knowledge_note`. `{ read: true }` gives the first four. `{ write: true }` gives the last two. `{ read: { maxTokens } }` turns on read and caps each `knowledge_read` body or `match` result, each `knowledge_list` result, and each `knowledge_activity` result, at `maxTokens`: 1,000 by default, at least 100. See [Read pages](/docs/knowledge/agents-and-tools#read-pages). `{ write: { allowBulkEdits: true } }` turns on write and lets `knowledge_page` delete a page with every page under it, up to 10,000 pages, in one call. See [`knowledge_page`](/reference/knowledge/knowledge-tools#knowledge_page).',
     isOptional: true,
     defaultValue: 'false',
   },
@@ -131,6 +131,26 @@ Knowledge needs `scopes`: declare the scopes its runs hold, e.g. `scopes: { ...k
 ```
 
 ## Methods
+
+### Host search
+
+#### `searchPages()`
+
+Searches pages and notes from host code. Sequence items aren't included.
+
+```typescript
+const hits = await knowledge.searchPages({
+  query: 'reimbursement policy',
+  read: { addresses: ['org:acme'], prefixes: [], children: [] },
+  limit: 20,
+})
+```
+
+Pass `read` from the host's authenticated access policy, not from request input. Use `'all'` only for trusted host operations. Optional `scopeIds` narrows the search to stored scope IDs. An empty array returns no results. `limit` defaults to 20 and accepts positive integers, capped at 100.
+
+Returns `KnowledgePageSearchHit[]`: each hit contains a `page`. Note hits also contain a `note`. Without `vector` and `embedder`, this method uses keyword search, like `searchKnowledgeExplorerPages()`. With both configured, it runs keyword and semantic searches concurrently and combines their ranks. It reads semantic candidates from storage under `read` before returning them. Deleted or inaccessible candidates are excluded.
+
+If semantic search fails, the method logs a warning and returns keyword results. Keyword search errors still propagate to the caller. To enable hybrid search in an HTTP or MCP handler, update the handler to call this method explicitly.
 
 ### Tools
 
@@ -212,11 +232,12 @@ await knowledge.explainAccess(['org:acme'], { page: 'team:acme:support#refunds' 
 // {
 //   role: 'viewer',
 //   reasons: [{ principal: 'org:acme', role: 'viewer', rule: 'team:$orgId:$teamId', via: 'rule' }],
+//   denials: [],
 //   page: { id: '…', scope: 'team:acme:support' },
 // }
 
 await knowledge.explainAccess(['org:globex'], { page: 'team:acme:support#refunds' })
-// { role: null, reasons: [], page: { id: '…', scope: 'team:acme:support' }, reason: 'hidden' }
+// { role: null, reasons: [], denials: [], page: { id: '…', scope: 'team:acme:support' }, reason: 'hidden' }
 ```
 
 <PropertiesTable
@@ -233,6 +254,12 @@ await knowledge.explainAccess(['org:globex'], { page: 'team:acme:support#refunds
       "Every rule that gives one of the run's scopes a role there: the held scope, the role, the declaration key or concrete address, and how the rule bound.",
   },
   {
+    name: 'denials',
+    type: 'Array<{ principal: string; rule: string; declaredOn: string }>',
+    description:
+      "Every `none` rule that hides the target scope from one of the run's scopes: the held scope, the rule's principal as declared, and the declaration it sits on (the parent's, for an inherited rule). When it isn't empty, `role` is `null`.",
+  },
+  {
     name: 'page',
     type: '{ id: string; scope: string }',
     description: 'The resolved page and its home scope, for page targets that exist.',
@@ -240,15 +267,15 @@ await knowledge.explainAccess(['org:globex'], { page: 'team:acme:support#refunds
   },
   {
     name: 'reason',
-    type: "'missing' | 'hidden' | 'no-rule'",
+    type: "'missing' | 'hidden' | 'no-rule' | 'denied'",
     description:
-      "`missing`: no such page. `hidden`: the page exists but the run can't read its scope. `no-rule`: no rule gives the run a role on the scope.",
+      "`missing`: no such page. `hidden`: the page exists but the run can't read its scope. `no-rule`: no rule gives the run a role on the scope. `denied`: a `none` rule hides the scope from the run.",
     isOptional: true,
   },
 ]}
 />
 
-A run scope with no declaration throws, as it does at run start:
+Run scopes that reach two scopes of one [exclusive group](/reference/knowledge/scope-declarations#exclusive-scopes) throw `KnowledgeExclusiveScopeError`, as they do at run start. A run scope with no declaration also throws:
 
 ```text
 Knowledge run scope "project:x" does not match a declared scope type. Declare it in Knowledge `scopes` (for Memory's resource:/thread: scopes, spread `...knowledgeMemoryScopes()`).
@@ -278,6 +305,14 @@ scopeGrants(scope: { address: string; parentAddress?: string | null }): Knowledg
 
 The roles the declarations give other scopes on this one, as `{ principal, role }` with the strongest role per principal and `self` rules left out. It reads no storage. `parentAddress` supplies the tree parent that rules binding through `belongsTo` need. Use it for a browsing UI that draws access between scopes. Use `explainAccess()` for one run's view.
 
+#### `scopeDenials()`
+
+```typescript oxfmt:false
+scopeDenials(scope: { address: string; parentAddress?: string | null }): KnowledgeScopeDenial[]
+```
+
+The `none` rules on this scope, as `{ principal, declaredOn }`. `principal` is bound for this scope's params, and a param the rule leaves open stays as `$name`, such as `agent:$agentId`. `declaredOn` is the scope's own declaration, or its parent's for a rule a child inherits. It reads no storage. Use it with `scopeGrants()` for a browsing UI.
+
 #### `scopeDeclaration()`
 
 ```typescript oxfmt:false
@@ -296,7 +331,7 @@ Returns the `displayLabel` for a scope address with its `$params` filled in: `'$
 
 ### Host writes
 
-`upsertPage()`, `removePage()`, `movePage()`, `relinkPage()`, `addNote()`, `updateNote()` and `removeNote()` are host-only: they check no run scopes or access rules. Don't expose them through an agent tool, or through a server route without admin-level auth.
+`upsertPage()`, `removePage()`, `deleteScope()`, `movePage()`, `relinkPage()`, `addNote()`, `updateNote()` and `removeNote()` are host-only: they check no run scopes or access rules. Don't expose them through an agent tool, or through a server route without admin-level auth.
 
 #### `upsertPage()`
 
@@ -327,6 +362,39 @@ removePage(input: {
 Removes the page at `path` and resolves to it, or to `null` when no page is there. Throws `"<scope>#<path>" has child pages; remove them first.` for a page with children, and `"<scope>#<path>" is declared in config; change the scope's pages to remove it.` for a template page. Throws without retrying when another write changed the page first.
 
 Pass `expected`, the page's `id` and `version` as you read it, to remove only that page. If the page at `path` is a different page or another version, or nothing is there, the call throws `KnowledgeConflictError` and removes nothing. The same applies when another write changes or removes the page during the call.
+
+#### `deleteScope()`
+
+```typescript oxfmt:false
+deleteScope(input: {
+  scope: string
+  expectedScopeId?: string
+  expectedPages: number
+  author?: string
+}): Promise<
+  | { status: 'completed'; scope: string; scopeId: string; deletedBy: string; deleted: number; kept: number }
+  | { status: 'refused'; reason: 'scope_missing' | 'scope_changed'; expectedPages: number }
+  | { status: 'refused'; reason: 'count_changed'; expectedPages: number; actualPages: number }
+>
+```
+
+Deletes the scope at the address `scope`, with all of its pages and their notes. `expectedPages` is the number of pages you expect the call to delete, the scope page itself included. A scope with two pages and nothing nested under it needs `expectedPages: 3`. `author` defaults to `'host'` and is recorded as the writer of the deletion.
+
+The delete is a soft delete. Each page row stays in storage with `deletedAt` set, and the scope's activity history stays readable to the host. The call deletes pages in batches of up to 500, deepest pages first, one transaction per batch. A nested scope stays, with its pages and every page above it up to the deleted scope. If anything stays, the scope page stays too, and `completed` counts the pages that stay in `kept`. The same applies to a child page or scope that another writer adds while the delete runs.
+
+When the scope page itself is deleted, its address is free again. The next write to that address creates a new scope with a new ID. If the scope's declaration has template `pages` or child scopes, that write creates them again as fresh pages with their configured content. The deleted pages, their notes and the old scope's history don't come back, and runs that hold the new scope can't read the old scope's activity.
+
+Before it writes anything, the call returns `status: 'refused'` with one of these reasons:
+
+- `scope_missing`: no scope has the address `scope`.
+- `scope_changed`: you passed `expectedScopeId` and the scope at that address has another ID. Pass the ID you read when the user confirmed the delete, so the call can't delete a newer scope at the same address.
+- `count_changed`: the number of pages the call would delete isn't `expectedPages`. `actualPages` gives the current number. Confirm the new number before you call again. An `expectedPages` that isn't a whole number of 0 or more throws.
+
+Once deletion starts, failures throw instead of returning a refusal. Batches that committed before the failure stay deleted, so call again with a new `expectedPages` to delete the rest. The call throws `KnowledgeConflictError` when another write changed, moved or removed a page it was about to delete. It also throws when the scope and the scopes nested in it hold more than 10,000 pages. On a store without scope deletion, it throws `KnowledgeUnsupportedCapabilityError` before it deletes anything. PostgreSQL, libSQL and in-memory storage support it.
+
+Removing the deleted content from the vector store is best effort. When it fails, the call logs a warning and still completes. Search reads each hit from storage, so deleted content never shows in results.
+
+`deleteScope()` is host-only, like the other host writes. No Knowledge tool deletes a scope, even for a run that owns it.
 
 #### `movePage()`
 

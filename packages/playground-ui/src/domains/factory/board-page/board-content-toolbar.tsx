@@ -1,5 +1,5 @@
 import type { InstalledBoardInfo, IntakeRefreshResponse, ProviderPerson } from '@mastra/client-js';
-import { ConfigureBoardButton, RefreshIntakeButton, RunQueueIndicator, boardLoop } from '..';
+import { ConfigureBoardButton, RefreshIntakeButton, RunQueueIndicator, boardLoop } from '../index';
 
 import type { BoardChromeData, BoardHost } from './board-content-types';
 import { boardParticipants } from './board-people';

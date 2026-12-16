@@ -134,5 +134,6 @@ export {
 export {
   AnthropicCacheProcessor,
   type AnthropicCacheProcessorOptions,
+  type AnthropicCacheScope,
   type AnthropicCacheTTL,
 } from './anthropic-cache';

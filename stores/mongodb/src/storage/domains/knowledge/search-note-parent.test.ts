@@ -2,7 +2,7 @@ import { Collection, MongoClient } from 'mongodb';
 import type { AggregationCursor, Document } from 'mongodb';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 
-import { KnowledgeMongoDB } from '.';
+import { KnowledgeMongoDB } from './index';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 

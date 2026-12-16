@@ -1,6 +1,6 @@
 import type { PhaseModel } from '@internal/factory-contract';
 import type { LucideIcon } from 'lucide-react';
-import type { BoardPhaseKind } from '../../board/board-icons';
+import type { BoardPhaseKind, PhaseLook } from '../../board/board-icons';
 import type { ModelPackModel } from '../../models/model-packs';
 
 /** A condition group a phase or rule holds; the panels only count its conditions. */
@@ -34,7 +34,7 @@ export interface PanelPhaseOutcome {
 }
 
 /** A board phase as the phase panel reads it. */
-export interface PanelPhase {
+export interface PanelPhase extends PhaseLook {
   key: string;
   name: string;
   kind: BoardPhaseKind;
@@ -50,14 +50,8 @@ export interface PanelPhase {
     refused?: string;
   } | null;
   outcomes?: readonly PanelPhaseOutcome[] | null;
-  /** Restricted tools the phase grants. */
+  /** Session tools the phase grants, by id. */
   tools?: readonly string[] | null;
-}
-
-/** A restricted tool a phase can grant. */
-export interface PanelPhaseTool {
-  id: string;
-  label: string;
 }
 
 /** A phase rule a half-filled condition row can hold. */
@@ -93,7 +87,7 @@ export type PanelModelPacks =
   | { status: 'ready'; packs: readonly PanelModelPack[]; defaultPackId: string | undefined };
 
 /** A phase a rule can send to, its name resolved. */
-export interface RuleTargetPhase {
+export interface RuleTargetPhase extends PhaseLook {
   id: string;
   name: string;
   kind: BoardPhaseKind;

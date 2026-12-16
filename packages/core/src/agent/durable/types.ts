@@ -1246,6 +1246,11 @@ export interface RunRegistryEntry {
    */
   structuredOutput?: StructuredOutputOptions;
   /**
+   * The schema object the caller passed, before preparation converted it. A step that sets this
+   * exact object (prepareStep or an input processor) keeps the run's schema handling, as on plain.
+   */
+  callerStructuredOutputSchema?: unknown;
+  /**
    * Set by preparation when the call passed `outputProcessors`: this process holds those
    * processors. `outputProcessors` alone cannot tell, because an entry rebuilt on a worker holds
    * the agent's own list there.
@@ -1577,8 +1582,8 @@ export interface DurableAgentConfig<
  * DurableAgent extends Agent, delegating most methods to the wrapped agent.
  * It overrides stream() to use durable execution with the agentic workflow.
  *
- * Subclasses (EventedAgent, InngestAgent) override executeWorkflow() to
- * customize how the workflow is executed.
+ * Its execution engine decides how the workflow is executed; EventedAgent
+ * selects the evented engine.
  *
  * @example
  * ```typescript

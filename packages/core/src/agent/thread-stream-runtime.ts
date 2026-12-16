@@ -3011,6 +3011,30 @@ export class AgentThreadStreamRuntime {
     state.acceptedIdleMessagesByIdentity.set(identity, { runId, terminalReason: CANCELLED_BEFORE_RUN });
   }
 
+  /**
+   * The accepted identity stops a retry from running the same turn twice. A run
+   * that failed before any model step finished ran no turn, so let a retry of
+   * the message start a new run instead of being answered with this one.
+   */
+  #releaseIdentityIfRunFailsBeforeModelStep(
+    state: AgentThreadRuntimeState,
+    identity: string,
+    runId: string,
+    output: MastraModelOutput<any>,
+  ): void {
+    if (typeof output._waitUntilFinished !== 'function') return;
+    void output
+      ._waitUntilFinished()
+      .then(() => {
+        if (output.status !== 'failed' || output._hasFinishedModelStep()) return;
+        const acceptedMessage = state.acceptedIdleMessagesByIdentity.get(identity);
+        if (acceptedMessage?.runId === runId && !acceptedMessage.admission) {
+          state.acceptedIdleMessagesByIdentity.delete(identity);
+        }
+      })
+      .catch(() => {});
+  }
+
   #isApprovalSuspendedRun(state: AgentThreadRuntimeState, runId: string) {
     return state.approvalSuspendedRunIds.has(runId);
   }
@@ -3999,6 +4023,7 @@ export class AgentThreadStreamRuntime {
         );
         // The run started, so the admission a duplicate is waiting on succeeded.
         settleMessageIdentity?.({ runId });
+        if (messageIdentity) this.#releaseIdentityIfRunFailsBeforeModelStep(state, messageIdentity, runId, output);
         return { runId, output };
       } catch (error) {
         const message = getErrorFromUnknown(error).message;
@@ -5496,6 +5521,18 @@ export class AgentThreadStreamRuntime {
         return parkedProduced.agent.abortRunStream(runId);
       }
       if (state.threadKeysByRunId.get(runId) === key) {
+        // A durable run that already started, from a wake the session did not send (an agent-level signal or
+        // notification), reads no recorded abort: its agent's stop ends it here or on the worker executing it.
+        // A local teardown leaves it running.
+        const startedDurable = state.threadRunsById.get(runId);
+        if (
+          !options.localOnly &&
+          startedDurable?.agent.__hasDurableExecution?.() &&
+          startedDurable.agent.abortRunStream
+        ) {
+          startedDurable.agent.abortRunStream(runId);
+          return true;
+        }
         // Reserved locally (a sendSignal wake that has not prepared its run yet):
         // record the abort intent so preparation aborts the run before it starts.
         this.abortRun(runId, resolvedPubSub, abortOptions);
@@ -9591,9 +9628,10 @@ export class AgentThreadStreamRuntime {
           const sweptAt = state.sweptLeasedRunIds.get(data.runId)!;
           if (registeredAt !== undefined && registeredAt > sweptAt) state.sweptLeasedRunIds.delete(data.runId);
         }
-        // A history subscriber reads registrations published before its
-        // history load as backlog: only a held lease makes those runs live.
-        const backlog = historyReadAt !== undefined && registeredAt !== undefined && registeredAt <= historyReadAt;
+        // Backlog can arrive inside subscribe(), before the history load starts.
+        // Use the subscription boundary until the history read establishes its cutoff.
+        const backlogCutoff = historyReadAt ?? (options.withInitialHistory ? subscribedAt : undefined);
+        const backlog = backlogCutoff !== undefined && registeredAt !== undefined && registeredAt <= backlogCutoff;
         // A registration published by this very runtime instance is always a
         // live delivery — a restarted process gets a fresh source id, so a
         // matching id can never be a stale replay of a dead run. This also
@@ -10072,7 +10110,10 @@ export class AgentThreadStreamRuntime {
     control.observers++;
     try {
       await control.ready;
-      await resolvedPubSub.subscribe(topic, onEvent);
+      // Initial history can't cover a remote run's unsaved output, so read it
+      // back from the event cache; history filtering drops what storage holds.
+      if (options.withInitialHistory) await resolvedPubSub.subscribeWithReplay(topic, onEvent);
+      else await resolvedPubSub.subscribe(topic, onEvent);
     } catch (error) {
       control.references--;
       control.observers--;

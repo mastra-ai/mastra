@@ -3,8 +3,8 @@ import type { DatasetItem } from '@mastra/client-js';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { DatasetItems, DatasetItemsLayout } from '..';
-import type { DatasetItemsSelectionMenuProps } from '..';
+import { DatasetItems, DatasetItemsLayout } from '../index';
+import type { DatasetItemsSelectionMenuProps } from '../index';
 import { twoItems } from './fixtures/dataset-items';
 import { useItemSelection } from '@/domains/datasets/hooks/use-item-selection';
 import { TestLinkProvider } from '@/test/link-provider';
