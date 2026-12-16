@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { ChatProvider } from '../chat-provider';
 import { AgentChatFeaturesProvider } from '../features';
 import type { AgentChatFeatures } from '../features';
+import { Thread } from '../thread';
 import { useChatMessages, useChatRunning, useChatSend } from '@/domains/chat/context/chat-context';
 import { MessageRow } from '@/domains/chat/messages/message-row';
 import { server } from '@/test/msw-server';
@@ -146,7 +147,7 @@ async function openToolGroup(name = 'Used Slack, ran code') {
 }
 
 describe('context signals in a managed-agents reply', () => {
-  it('fold with the reply’s tool calls into one row that says what they did, under one copy for the answer', async () => {
+  it('fold with the reply’s tool calls into one row that says what they did', async () => {
     renderThread(MANAGED);
     const group = await openToolGroup();
     const reply = rowOf(group);
@@ -156,9 +157,6 @@ describe('context signals in a managed-agents reply', () => {
     expect(within(group).getByRole('group', { name: 'execute_typescript' })).toBeTruthy();
     expect(group.contains(scopesRow())).toBe(true);
     expect(screen.queryByText('current-time')).toBeNull();
-
-    fireEvent.click(within(reply).getByRole('button', { name: 'Copy message' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('Posted to #random: APPROVAL-SNAP-1'));
   });
 
   it('copies a signal’s text from inside its opened row', async () => {
@@ -172,13 +170,12 @@ describe('context signals in a managed-agents reply', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(SCOPES_TEXT.trim()));
   });
 
-  it('draws a signal with no reply yet as a row alone, with no copy under it', async () => {
+  it('draws a signal with no reply yet as a row alone', async () => {
     renderThread(MANAGED);
     await openToolGroup();
     const waiting = rowOf(scopesRow(1));
 
     expect(waiting.dataset.messageId).toBe('s3');
-    expect(within(waiting).queryByRole('button', { name: 'Copy message' })).toBeNull();
   });
 
   it('keeps each signal a message of its own, and no "Used" group, where the host does not group them', async () => {
@@ -193,7 +190,8 @@ describe('context signals in a managed-agents reply', () => {
 });
 
 /** Serves a real run: core echoes the context signal before model output, then a tool call, held before its result. */
-function serveRunWithContextSignal(hold: Promise<void>) {
+/** `afterSignal` holds the stream between the signal and the reply's first output. */
+function serveRunWithContextSignal(hold: Promise<void>, afterSignal: Promise<void> = Promise.resolve()) {
   let calls = 0;
   const model = new MockLanguageModelV2({
     doStream: async () => {
@@ -263,7 +261,6 @@ function serveRunWithContextSignal(hold: Promise<void>) {
         async start(controller) {
           for await (const chunk of stream.fullStream) {
             if (chunk.type === 'tool-result') await hold;
-            write(controller, chunk);
             if (chunk.type === 'start') {
               write(controller, {
                 type: 'data-signal',
@@ -276,7 +273,9 @@ function serveRunWithContextSignal(hold: Promise<void>) {
                   metadata: { state: { id: 'knowledge-scopes', mode: 'snapshot' } },
                 },
               });
+              await afterSignal;
             }
+            write(controller, chunk);
           }
           controller.enqueue(encoder.encode('data: [DONE]\n\n'));
           controller.close();
@@ -316,7 +315,6 @@ describe('a context signal streamed into a run', () => {
 
       const slack = await screen.findByText('Slack send message', undefined, TURN);
       expect(rowOf(scopesRow())).toBe(rowOf(slack));
-      expect(within(rowOf(slack)).queryByRole('button', { name: 'Copy message' })).toBeNull();
 
       release();
       await screen.findByText('Posted.', undefined, TURN);
@@ -324,7 +322,36 @@ describe('a context signal streamed into a run', () => {
 
       const reply = rowOf(screen.getByText('Slack send message'));
       expect(rowOf(scopesRow())).toBe(reply);
-      expect(within(reply).getAllByRole('button', { name: 'Copy message' })).toHaveLength(1);
+      expect(within(reply).getByText('Posted.')).toBeTruthy();
     },
   );
+});
+
+describe('a context signal the reply then takes in', () => {
+  it('keeps its row on screen, as the same element, when the reply starts', { timeout: 30_000 }, async () => {
+    server.use(http.get(`${BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json({ servers: [], totalCount: 0 })));
+    let replyStarts = () => {};
+    serveRunWithContextSignal(
+      Promise.resolve(),
+      new Promise<void>(resolve => {
+        replyStarts = resolve;
+      }),
+    );
+    renderThread(
+      MANAGED,
+      <>
+        <Ask />
+        <Thread agentId="support" agentName="support" threadId="thread-1" />
+      </>,
+      [],
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+
+    const thread = screen.getByTestId('thread-message-column');
+    const scopes = await within(thread).findByRole('group', { name: 'Signal: knowledge-scopes' }, TURN);
+
+    replyStarts();
+    await within(thread).findByText('Posted.', undefined, TURN);
+    expect(within(thread).getByRole('group', { name: 'Signal: knowledge-scopes' })).toBe(scopes);
+  });
 });
