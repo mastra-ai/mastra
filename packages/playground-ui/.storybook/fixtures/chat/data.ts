@@ -1,5 +1,5 @@
 import type { FilePart } from '@mastra/react/ui';
-import type { ToolCallGroupStep } from '@/ds/components/ai/tool-call';
+import type { ActivityCallState } from '@/domains/chat/activity/model/activity-members';
 
 export type ChatFile = FilePart & { filename: string };
 export type Phase = 'complete' | 'streaming' | 'stopped' | 'question' | 'approval' | 'declined' | 'error';
@@ -48,17 +48,17 @@ export const reviewTools = [
   {
     toolName: 'read_file',
     args: { path: 'src/chat/composer.tsx' },
-    status: 'idle',
+    status: 'done',
     output: 'Enter currently adds a newline.',
   },
   {
     toolName: 'grep',
     args: { pattern: 'onKeyDown', path: 'src/chat' },
-    status: 'idle',
+    status: 'done',
     output: 'composer.tsx:42: onKeyDown',
   },
-  { toolName: 'execute_command', args: { command: 'pnpm test composer' }, status: 'idle', output: '6 tests passed.' },
-] satisfies (ToolCallGroupStep & { output: string })[];
+  { toolName: 'execute_command', args: { command: 'pnpm test composer' }, status: 'done', output: '6 tests passed.' },
+] satisfies (ActivityCallState & { output: string })[];
 
 export const editArgs = {
   path: 'src/chat/composer.tsx',

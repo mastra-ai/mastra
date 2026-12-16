@@ -17,6 +17,7 @@ import { useApiConfig } from '../../../../api/config';
 import { INITIAL_THREAD_MESSAGE_LIMIT, queryKeys } from '../../../../api/keys';
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
+import { toolSourceFromCatalog, useToolCatalogQuery } from '../../../../hooks/useToolCatalog';
 import {
   addCachedSession,
   invalidateSessionQueries,
@@ -73,6 +74,8 @@ export function useFactorySessionData({ factoryProjectId, routeKind, routedSessi
   const workspacePath = sessionUnavailableError(userSessionQuery) ? undefined : routedSessionId;
   const readPlanFile = usePlanFileReader(workspacePath);
   const { onWorkspaceRunCompleted, onWorkspaceFilesChanged } = useWorkspaceRefresh();
+  const catalogTools = useToolCatalogQuery().data?.tools;
+  const toolSource = useMemo(() => toolSourceFromCatalog(catalogTools), [catalogTools]);
 
   const takeSessionOwnership = useCallback<NonNullable<SessionHostData['takeSessionOwnership']>>(
     async ({ sessionId, expectedOwnerId }) => {
@@ -167,7 +170,7 @@ export function useFactorySessionData({ factoryProjectId, routeKind, routedSessi
       onWorkspaceFilesChanged,
     ],
   );
-  return { data, workspacePath };
+  return { data, workspacePath, toolSource };
 }
 
 /** Fills the session host from Factory's router. Mounted once, above every session page. */
@@ -200,7 +203,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
   const draftSessionId = (userDraftMatch ?? cardDraftMatch)?.params.draftSessionId;
   const workItemId = cardDraftMatch?.params.workItemId;
 
-  const { data, workspacePath } = useFactorySessionData({
+  const { data, workspacePath, toolSource } = useFactorySessionData({
     factoryProjectId,
     routeKind,
     routedSessionId: routeKind === 'user-thread' ? threadId : sessionId,
@@ -237,6 +240,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
       },
       data,
       workspacePath,
+      toolSource,
       slots: FACTORY_SESSION_SLOTS,
     };
   }, [
@@ -250,6 +254,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
     navigate,
     data,
     workspacePath,
+    toolSource,
   ]);
 
   // Run errors the gateway's credits caused offer to add them. The app layout's loader already sent this read, and a

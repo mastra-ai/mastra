@@ -26,6 +26,23 @@ const tool = (toolCallId: string, toolName = 'view', settled = true): MessagePar
     : { state: 'call', toolCallId, toolName, args: { path: `${toolCallId}.ts` } },
 });
 
+const contextSignal = (id: string, stateId = 'knowledge-scopes', createdAt = new Date(0)): MessageEntry => ({
+  kind: 'message',
+  id,
+  message: {
+    id,
+    role: 'signal',
+    createdAt,
+    content: {
+      format: 2,
+      parts: [text('<knowledge-scopes>...</knowledge-scopes>')],
+      metadata: {
+        signal: { id, type: 'state', tagName: stateId, metadata: { state: { id: stateId, mode: 'snapshot' } } },
+      },
+    },
+  },
+});
+
 const text = (value: string): MessagePart => ({ type: 'text', text: value });
 const reasoning = (value: string): MessagePart => ({ type: 'reasoning', reasoning: value, details: [] });
 const notice = (id: string): NoticeEntry => ({ kind: 'notice', id, level: 'info', text: 'Compacted' });
@@ -91,6 +108,66 @@ describe('planTurnActivity', () => {
       false,
     );
     expect(stretches(plan)).toEqual([['a', 'b']]);
+  });
+
+  it('carries a context state signal ahead of the tool run into one stretch, hosted where the signal stood', () => {
+    const entries = [contextSignal('sig'), assistant('s1', [tool('a')]), assistant('s2', [tool('b')])];
+    const plan = planTurnActivity(entries, NO_SUSPENSIONS, false);
+
+    expect(stretches(plan)).toEqual([['sig', 'a', 'b']]);
+    expect([...(plan.get('sig')?.hosts.keys() ?? [])]).toEqual(['sig']);
+    expect(plan.get('s1')?.hidden.has('a')).toBe(true);
+    expect(plan.get('s2')?.hidden.has('b')).toBe(true);
+    expect(plan.get('sig')?.hosts.get('sig')?.live).toBe(false);
+    expect(planTurnActivity(entries, NO_SUSPENSIONS, true).get('sig')?.hosts.get('sig')?.live).toBe(true);
+  });
+
+  it('leaves a context signal standing until a tool run follows it', () => {
+    const plan = planTurnActivity(
+      [contextSignal('sig'), assistant('s1', [text('Found it.'), tool('a')])],
+      NO_SUSPENSIONS,
+      false,
+    );
+
+    expect(stretches(plan)).toEqual([['a']]);
+    expect(plan.get('sig')).toBeUndefined();
+  });
+
+  it('does not carry a context signal across a question or approval boundary', () => {
+    const plan = planTurnActivity(
+      [contextSignal('sig'), assistant('s1', [tool('ask', 'ask_user', false)]), assistant('s2', [tool('a')])],
+      NO_SUSPENSIONS,
+      false,
+    );
+
+    expect(stretches(plan)).toEqual([['a']]);
+    expect(plan.get('sig')).toBeUndefined();
+  });
+
+  it('keeps a context signal that arrives after a call out of the run', () => {
+    const plan = planTurnActivity(
+      [assistant('s1', [tool('a')]), contextSignal('sig'), assistant('s2', [tool('b')])],
+      NO_SUSPENSIONS,
+      false,
+    );
+
+    expect(stretches(plan)).toEqual([['a'], ['b']]);
+    expect(plan.get('sig')).toBeUndefined();
+  });
+
+  it('measures elapsed time from the first call, not the context signal that announced it', () => {
+    const at = (part: MessagePart, createdAt: number): MessagePart => ({ ...part, createdAt });
+    const plan = planTurnActivity(
+      [
+        contextSignal('sig', 'knowledge-scopes', new Date(1_000)),
+        assistant('s1', [at(tool('a'), 5_000)]),
+        assistant('s2', [at(text('Done.'), 17_000)]),
+      ],
+      NO_SUSPENSIONS,
+      false,
+    );
+
+    expect([...(plan.get('sig')?.hosts.values() ?? [])][0]?.elapsedMs).toBe(12_000);
   });
 
   it('keeps a stretch together across empty settled reasoning', () => {

@@ -54,24 +54,24 @@ function withToolCalls(groups: ConsecutiveGroups<ToolGroupMember>, min: number):
 }
 
 /**
- * Runs of plain calls fold under their first member's key. A part that draws nothing neither joins nor breaks a run.
- * `min` is how many calls fold, `TOOL_GROUP_MIN` by default. With `withContextSignals`, context signals join a run
- * beside the calls too, without counting toward `min`.
+ * Runs of plain calls and context signals fold under their first member's key. A part that draws nothing neither joins
+ * nor breaks a run. `min` is how many calls fold, `TOOL_GROUP_MIN` by default; context signals join a run without
+ * counting toward it.
  */
 export function collectToolGroups(
   parts: readonly MessageFactoryPart[],
   context: ToolCardContext,
-  { withContextSignals = false, min = TOOL_GROUP_MIN }: { withContextSignals?: boolean; min?: number } = {},
+  { min = TOOL_GROUP_MIN }: { min?: number } = {},
 ): ConsecutiveGroups<ToolGroupMember> {
   const groups = groupConsecutive(
     parts.filter(part => !drawsNothing(part, context)),
     {
       key: toolGroupKey,
       joins: (part): part is ToolGroupMember =>
-        (isToolPart(part) && foldsIntoGroup(part, context)) || (withContextSignals && isContextSignalPart(part)),
+        (isToolPart(part) && foldsIntoGroup(part, context)) || isContextSignalPart(part),
       // Signals don't count, so every run is kept here and the ones with too few calls dropped below.
-      min: withContextSignals ? 1 : min,
+      min: 1,
     },
   );
-  return withContextSignals ? withToolCalls(groups, min) : groups;
+  return withToolCalls(groups, min);
 }

@@ -2,11 +2,14 @@ import type { ReasoningPart } from '@mastra/react/ui';
 import type { MessageEntry, SuspensionPrompt, TimelineEntry, ToolCall } from '../../services/transcript';
 
 import { messageEntryView } from '../message-entry-view';
+import type { SignalRowView } from '../signals';
 import { draws, hasVisibleText, renderableParts, toolFromInvocationPart } from '../transcript-parts';
 import type { DrawsDataPart, MessagePart, ToolPart } from '../transcript-parts';
 import { groupConsecutive } from '@/ds/components/ai/tool-call';
 
 const TOOLS_DRAWN_AS_MESSAGES = new Set(['ask_user', 'submit_plan', 'skill', 'reply_in_thread']);
+
+export type StretchSignal = Extract<SignalRowView, { kind: 'state' }>;
 
 export type StretchMember =
   | {
@@ -17,7 +20,8 @@ export type StretchMember =
       runtime: ToolCall | undefined;
       messageCreatedAt: Date | string | undefined;
     }
-  | { kind: 'reasoning'; key: string; entryId: string; part: ReasoningPart; entryStreaming: boolean };
+  | { kind: 'reasoning'; key: string; entryId: string; part: ReasoningPart; entryStreaming: boolean }
+  | { kind: 'signal'; key: string; entryId: string; signal: StretchSignal };
 
 /** One uninterrupted run of tool calls and reasoning, drawn as a single activity line. */
 export interface ActivityStretch {
@@ -44,6 +48,8 @@ interface PlanItem {
   at?: number;
   /** Set when the item joins a stretch; anything else ends one. */
   member?: StretchMember;
+  /** A visible context state signal, carried ahead of a tool run only when one follows. */
+  contextSignal?: StretchSignal;
 }
 
 type JoinItem = PlanItem & { member: StretchMember };
@@ -112,6 +118,16 @@ function entryItems(
   const view = messageEntryView(entry, parts);
   if (view.kind === 'hidden') return [];
   const at = messageTime(entry);
+  if (view.kind === 'signal') {
+    return [
+      {
+        key: entry.id,
+        entryId: entry.id,
+        at,
+        contextSignal: view.row.kind === 'state' ? view.row : undefined,
+      },
+    ];
+  }
   if (view.kind !== 'parts') return [{ key: entry.id, entryId: entry.id, at }];
   if (entry.message.role !== 'assistant') {
     const drawsAny = parts.some(part => draws(part, entry, suspensions, drawsData));
@@ -150,6 +166,38 @@ function activityOf(plan: Map<string, MutableEntryActivity>, entryId: string): M
 }
 
 /**
+ * Context state signals lead the run they announce, so they join only a following tool stretch.
+ * A signal after a call, before prose, or before a stretch with no calls stays where it was.
+ */
+function adoptContextSignals(items: PlanItem[]): void {
+  for (let index = 0; index < items.length; index++) {
+    const first = items[index];
+    if (!first?.contextSignal) continue;
+    let end = index;
+    while (items[end + 1]?.contextSignal) end++;
+    const start = index;
+    index = end;
+
+    if (items[start - 1]?.member) continue;
+    let next = end + 1;
+    let joinsRun = false;
+    let hasTool = false;
+    while (items[next]?.member) {
+      joinsRun = true;
+      if (items[next]?.member?.kind === 'tool') hasTool = true;
+      next++;
+    }
+    if (!joinsRun || !hasTool) continue;
+
+    for (const item of items.slice(start, end + 1)) {
+      const signal = item.contextSignal;
+      if (!signal) continue;
+      item.member = { kind: 'signal', key: item.key, entryId: item.entryId, signal };
+    }
+  }
+}
+
+/**
  * Cuts a turn into stretches of tool work, across however many entries the server split it into.
  * Each stretch is hosted by the entry holding its first member; later members draw nothing of their own.
  */
@@ -160,6 +208,7 @@ export function planTurnActivity(
   drawsData?: DrawsDataPart,
 ): ReadonlyMap<string, EntryActivity> {
   const items = entries.flatMap(entry => entryItems(entry, suspensions, drawsData));
+  adoptContextSignals(items);
   const runs = groupConsecutive<PlanItem, JoinItem>(items, {
     key: item => item.key,
     joins: (item): item is JoinItem => item.member !== undefined,
@@ -173,11 +222,12 @@ export function planTurnActivity(
     if (!first) continue;
     const endedBy = itemAfter.get(rest.at(-1) ?? first);
     const live = runningTurn && (endedBy === undefined || run.some(isRunningCall));
+    const durationFrom = run.find(item => item.member?.kind !== 'signal') ?? first;
     activityOf(plan, first.entryId).hosts.set(key, {
       key,
       members: run.map(item => item.member),
       live,
-      elapsedMs: live ? undefined : elapsedBetween(first.at, endedBy?.at),
+      elapsedMs: live ? undefined : elapsedBetween(durationFrom.at, endedBy?.at),
     });
     for (const item of rest) activityOf(plan, item.entryId).hidden.add(item.key);
   }
@@ -190,7 +240,16 @@ export function hasLiveStretch(plan: ReadonlyMap<string, EntryActivity>): boolea
 }
 
 function sameMember(a: StretchMember, b: StretchMember): boolean {
-  if (a.key !== b.key || a.part !== b.part) return false;
+  if (a.key !== b.key) return false;
+  if (a.kind === 'signal') {
+    return (
+      b.kind === 'signal' &&
+      a.signal.stateId === b.signal.stateId &&
+      a.signal.mode === b.signal.mode &&
+      a.signal.text === b.signal.text
+    );
+  }
+  if (b.kind === 'signal' || a.part !== b.part) return false;
   if (a.kind === 'tool') return b.kind === 'tool' && a.runtime === b.runtime;
   return b.kind === 'reasoning' && a.entryStreaming === b.entryStreaming;
 }

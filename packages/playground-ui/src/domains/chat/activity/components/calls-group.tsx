@@ -1,10 +1,19 @@
 import type { ActivityCall } from '../model/activity-members';
+import type { ToolSource } from '../model/activity-words';
 import { useDisclosureStore, useIsOpen } from '../use-activity-disclosure';
 import { ActivityFold } from './activity-fold';
 import { CallsPanel } from './calls-panel';
 
 /** Calls made between two thoughts, folded into one line that reads live only while one of them runs. */
-export function CallsGroup({ calls, live }: { calls: readonly ActivityCall[]; live: boolean }) {
+export function CallsGroup({
+  calls,
+  live,
+  source,
+}: {
+  calls: readonly ActivityCall[];
+  live: boolean;
+  source?: ToolSource;
+}) {
   const store = useDisclosureStore();
   const keys = calls.map(call => call.key);
   const open = useIsOpen(store, 'group', keys);
@@ -15,7 +24,7 @@ export function CallsGroup({ calls, live }: { calls: readonly ActivityCall[]; li
   }
 
   return (
-    <ActivityFold calls={calls} live={running} open={open} onOpenChange={toggle} foldable>
+    <ActivityFold calls={calls} live={running} open={open} onOpenChange={toggle} foldable source={source}>
       <CallsPanel calls={calls} live={running} />
     </ActivityFold>
   );

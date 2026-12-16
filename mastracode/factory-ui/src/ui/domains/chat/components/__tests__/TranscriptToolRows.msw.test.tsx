@@ -306,6 +306,25 @@ describe('TranscriptEntries tool rows', () => {
     expect(screen.getAllByRole('group', { name: 'Tool: view' })).toHaveLength(2);
   });
 
+  it('carries a context signal into the line it announces, ahead of the calls that followed it', async () => {
+    renderEntries([
+      environmentSignal('/sandboxes/7b45/mastra'),
+      assistantMessage('msg-1', [doneTool('call-1', 'view'), doneTool('call-2', 'search_content')]),
+    ]);
+
+    const line = screen.getByRole('group', { name: 'Read a file, searched code' });
+    expect(screen.queryByRole('group', { name: 'Signal: Factory environment' })).not.toBeInTheDocument();
+
+    await expand(line);
+    const signal = within(line).getByRole('group', { name: 'Signal: Factory environment' });
+    expect(screen.getAllByRole('group', { name: 'Signal: Factory environment' })).toHaveLength(1);
+    expect(
+      within(line)
+        .getAllByRole('group')
+        .map(row => row.getAttribute('aria-label')),
+    ).toEqual(['Signal: Factory environment', 'Read a file, searched code']);
+  });
+
   it('opens a stretch onto its thoughts as prose, folding the calls made between two thoughts into a group', async () => {
     renderEntries([
       assistantMessage('step-1', [

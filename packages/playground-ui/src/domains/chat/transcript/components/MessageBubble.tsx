@@ -23,7 +23,6 @@ import { DefaultNotification, DefaultRunError, useTranscriptSlots } from './slot
 import { SuspensionResumeForm } from './SuspensionResumeForm';
 import { ToolCard } from './tool/ToolCard';
 import { ToolFactory } from './ToolFactory';
-
 import {
   draws,
   hasVisibleText,
@@ -32,8 +31,10 @@ import {
   renderableParts,
   toolFromInvocationPart,
 } from './transcript-parts';
+
 import type { MessagePart } from './transcript-parts';
 import { useTurnLanded } from './TurnReveal';
+import type { ToolSource } from '@/domains/chat/activity';
 import { MessageAttachments } from '@/domains/chat/attachments/message-attachments';
 import { splitMessageAttachments } from '@/domains/chat/attachments/split-message-attachments';
 import { PinnedKnowledgeActivity } from '@/domains/chat/knowledge';
@@ -85,6 +86,7 @@ export function MessageBubble({
   viewerId,
   owner,
   activity = NO_ACTIVITY,
+  toolSource,
 }: {
   entry: MessageEntry;
   suspensions: ReadonlyMap<string, SuspensionPrompt>;
@@ -95,6 +97,8 @@ export function MessageBubble({
   owner?: ThreadOwner;
   /** The stretches of tool work this entry hosts, and the parts an earlier entry's stretch draws instead. */
   activity?: EntryActivity;
+  /** Names each tool call by the integration that provides it, when the host knows one. */
+  toolSource?: ToolSource;
 }) {
   const slots = useTranscriptSlots();
   const RunError = slots.RunError ?? DefaultRunError;
@@ -206,11 +210,7 @@ export function MessageBubble({
       if (!hasVisibleText(part.text)) return null;
       if (entry.message.role === 'user') {
         const activation = parseSkillActivation(part.text);
-        return activation ? (
-          <SkillMessage activation={activation} appearance="inline" />
-        ) : (
-          <MarkdownRenderer>{part.text}</MarkdownRenderer>
-        );
+        return activation ? <SkillMessage activation={activation} /> : <MarkdownRenderer>{part.text}</MarkdownRenderer>;
       }
 
       return (
@@ -222,14 +222,18 @@ export function MessageBubble({
     Reasoning: (part: ReasoningPart) => {
       const key = keyOfPart.get(part);
       const stretch = key === undefined ? undefined : activity.hosts.get(key);
-      if (stretch) return <HostedStretch stretch={stretch} hostEntryId={entry.id} revealed={revealed} />;
+      if (stretch) {
+        return <HostedStretch stretch={stretch} hostEntryId={entry.id} revealed={revealed} source={toolSource} />;
+      }
       if (key !== undefined && activity.hidden.has(key)) return null;
       return <ReasoningPartRenderer part={reasoningWithState(part, Boolean(entry.streaming))} defaultOpen={false} />;
     },
     ToolInvocation: (part: ToolInvocationPart) => {
       const toolCallId = part.toolInvocation.toolCallId;
       const stretch = activity.hosts.get(toolCallId);
-      if (stretch) return <HostedStretch stretch={stretch} hostEntryId={entry.id} revealed={revealed} />;
+      if (stretch) {
+        return <HostedStretch stretch={stretch} hostEntryId={entry.id} revealed={revealed} source={toolSource} />;
+      }
       if (activity.hidden.has(toolCallId)) return null;
 
       const runtime = entry.runtimeTools?.[toolCallId];
@@ -277,9 +281,16 @@ export function MessageBubble({
   };
 
   const view = messageEntryView(entry, parts);
+  if (entry.message.role === 'signal') {
+    if (activity.hidden.has(entry.id)) return null;
+    const hosted = activity.hosts.get(entry.id);
+    if (hosted) {
+      return <HostedStretch stretch={hosted} hostEntryId={entry.id} revealed={revealed} source={toolSource} />;
+    }
+  }
   switch (view.kind) {
     case 'skill':
-      return <SkillMessage activation={view.activation} appearance="inline" />;
+      return <SkillMessage activation={view.activation} />;
     case 'hidden':
       return null;
     case 'notifications':
@@ -301,9 +312,7 @@ export function MessageBubble({
       const { row } = view;
       if (row.kind === 'pinned') return <PinnedKnowledgeActivity pinned={row.pinned} />;
       if (row.kind === 'state') {
-        return (
-          <SignalActivity kind="state" label={row.stateId} mode={row.mode} message={row.text} appearance="inline" />
-        );
+        return <SignalActivity kind="state" label={row.stateId} mode={row.mode} message={row.text} copyable />;
       }
       if (row.kind === 'divider') return <TranscriptDivider label={row.label} />;
       if (row.kind === 'reminder') {
@@ -313,11 +322,10 @@ export function MessageBubble({
             label={row.loadedFile ? 'Project instructions' : 'System reminder'}
             detail={row.loadedFile}
             message={row.text}
-            appearance="inline"
           />
         );
       }
-      return <SignalActivity kind="reactive" label={row.tagName} message={row.text} appearance="inline" />;
+      return <SignalActivity kind="reactive" label={row.tagName} message={row.text} />;
     }
     case 'status':
       return <StatusMetadataCard status={view.status} />;

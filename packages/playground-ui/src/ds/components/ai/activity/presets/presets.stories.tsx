@@ -108,25 +108,24 @@ function iconWidth(group: HTMLElement) {
   return icon.getBoundingClientRect().width;
 }
 
-export const InlineNotification: Story = {
+export const TranscriptSizes: Story = {
   parameters: {
     docs: {
       description: {
         story:
-          'Inline, as a transcript draws them, a notification reads at the size of the signal and thought lines around it.',
+          'As a transcript draws them, a notification reads at the size of the signal and thought lines around it.',
       },
     },
   },
   render: () => (
     <div className="flex flex-col items-start">
-      <SignalActivity kind="reactive" label="factory-phase" message="snapshot" appearance="inline" />
+      <SignalActivity kind="reactive" label="factory-phase" message="snapshot" />
       <NotificationActivity
-        appearance="inline"
         label="github"
         message="A reviewer submitted a review on the pull request."
         link={{ href: 'https://github.com/mastra-ai/mastra/pull/24263', label: 'Open on GitHub' }}
       />
-      <SignalActivity kind="reactive" label="factory-work-item" message="snapshot" appearance="inline" />
+      <SignalActivity kind="reactive" label="factory-work-item" message="snapshot" />
     </div>
   ),
   play: async ({ canvasElement }) => {

@@ -4,6 +4,7 @@ import type { AnchorHTMLAttributes, ComponentType, ForwardRefExoticComponent, Re
 
 import type { ModelDefaultsAnchor, SettingsSection, VOICE_INPUT_ANCHOR } from '../services/sessionSettings';
 
+import type { ToolSource } from '@/domains/chat/activity';
 import type { TranscriptSubmitPlanProps } from '@/domains/chat/transcript/components/slots';
 
 export { VOICE_INPUT_ANCHOR } from '../services/sessionSettings';
@@ -47,6 +48,8 @@ export interface SessionHost {
   data: SessionHostData;
   /** Parts of the session view the host draws because they read its own backend. */
   slots?: SessionSlots;
+  /** Names each tool call by the integration that provides it, from the host's tool catalog when loaded. */
+  toolSource?: ToolSource;
   /**
    * The open session's workspace, once the host has read the session and it can be opened.
    * Absent on hosts without workspaces.
