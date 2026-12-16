@@ -3473,6 +3473,15 @@ export function createKnowledgeManifestTests(getStore: () => KnowledgeStorage) {
       ).toBe(false);
     });
 
+    it('preserves four-byte Unicode in index values', async () => {
+      if (store.getCapabilities().supportsIndexRecords !== true) return;
+      const value = '東京 \u{20000}';
+      expect(await store.commitIndexRecords({ namespace, changes: [{ ...hit, value }] })).toBe(true);
+      expect(await store.readIndexRecords({ namespace, keys: [hit.key] })).toEqual([
+        { key: hit.key, value, version: expect.any(String) },
+      ]);
+    });
+
     it('allows exactly one concurrent insert of an absent key', async () => {
       if (store.getCapabilities().supportsIndexRecords !== true) return;
       const results = await Promise.all(
