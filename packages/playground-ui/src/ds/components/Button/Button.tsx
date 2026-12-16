@@ -52,8 +52,7 @@ const LINK_LABEL = cn(
   'relative inline-flex items-center gap-1',
   iconSizeClasses.sm,
   '[&>svg]:shrink-0',
-  'after:absolute after:inset-x-0 after:bottom-0 after:h-px after:origin-left after:scale-x-0 after:bg-current',
-  'after:transition-transform after:duration-fast after:ease-out-custom motion-reduce:after:transition-none',
+  'after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-current after:opacity-0',
 );
 
 // eslint-disable-next-line react-refresh/only-export-components -- exported variant helper is part of Button's public API
@@ -114,7 +113,7 @@ export const buttonVariants = cva(
         ),
         link: cn(
           'border-0 bg-transparent text-muted-foreground not-disabled:hover:text-foreground',
-          'not-disabled:hover:[&>[data-slot=button-label]]:after:scale-x-100 not-disabled:hover:[&>[data-slot=button-label]]:after:duration-normal',
+          'not-disabled:hover:[&>[data-slot=button-label]]:after:opacity-100',
           focusRingOffset,
           'disabled:text-placeholder aria-disabled:text-placeholder',
         ),
