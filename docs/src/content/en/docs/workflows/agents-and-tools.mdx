@@ -225,12 +225,13 @@ Visit [Input Data Mapping](/docs/workflows/control-flow#input-data-mapping) for 
 
 Add a tool directly with `.tool()` instead of wrapping it in `createStep()`. It accepts a tool instance or a registered tool ID string, plus step-level `retries` and `metadata`:
 
-```typescript {6} title="src/mastra/workflows/test-workflow.ts" oxfmt:false
+```typescript title="src/mastra/workflows/test-workflow.ts"
 import { testTool } from '../tools/test-tool'
 import { createWorkflow } from '@mastra/core/workflows'
 
 export const testWorkflow = createWorkflow({})
   .then(step1)
+  // highlight-next-line
   .tool(testTool)
   .commit()
 ```
