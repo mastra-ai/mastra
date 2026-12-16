@@ -5,7 +5,8 @@ import { Hono } from 'hono';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MastraProject, PlatformAssistantSetupError, redactForModel } from '../index';
 import type { WorkstationAssistantAction } from '../index';
-import { errorText } from './diagnosis';
+import type { FailureEvidence } from './diagnosis';
+import { errorText, findingFor } from './diagnosis';
 
 const PROJECT_ID = 'proj_assist';
 const TOKEN = 'assist-token';
@@ -703,6 +704,24 @@ describe('workstation assistant', () => {
       'rejected: authorization=[redacted]; retrying',
     );
     expect(redactForModel('Cookie: session=abc')).toBe('Cookie: [redacted]');
+    // A cookie header carries several credentials; all of them go.
+    expect(redactForModel('Cookie: _ga=GA1.2.3; session=SECRET-1\nnext line')).toBe('Cookie: [redacted]\nnext line');
+    expect(redactForModel('upstream said Authorization: Token abcdef')).toBe(
+      'upstream said Authorization: Token [redacted]',
+    );
+    expect(redactForModel('X-Api-Key: k3y-0123456789')).toBe('X-Api-Key: [redacted]');
+    expect(redactForModel('Bearer eyJhbGciOi.eyJzdWIi.c2lnbmF0dXJl')).toBe('Bearer [redacted]');
+    // A preview cut short upstream leaves a member with no closing quote.
+    expect(
+      redactForModel('{"name":"HTTPError","config":{"url":"https://docs.example/a","apiKey":"sk-proj-abcdefghijklmn…'),
+    ).toBe('{"name":"HTTPError","config":{"url":"https://docs.example/a","apiKey":"[redacted]');
+    // JSON serialized again inside another string escapes its quotes.
+    expect(redactForModel('{"body":"{\\"apiKey\\":\\"sk-esc-secret\\",\\"ok\\":1}","status":502}')).toBe(
+      '{"body":"{\\"apiKey\\":\\"[redacted]\\",\\"ok\\":1}","status":502}',
+    );
+    expect(redactForModel('GET /hook?sig=abc&author=ann&design=v2&X-Amz-Signature=f00')).toBe(
+      'GET /hook?sig=[redacted]&author=ann&design=v2&X-Amz-Signature=[redacted]',
+    );
     expect(redactForModel('{"name":"E","config":{"apiKey":"sk-\\"q","url":"https://a"}}')).toBe(
       '{"name":"E","config":{"apiKey":"[redacted]","url":"https://a"}}',
     );
@@ -715,9 +734,22 @@ describe('workstation assistant', () => {
       'Basic plan customers get email support.',
       'Bearer authentication is configured per environment.',
       'Answer basic follow-up questions yourself.',
+      'Escalate anything beyond Basic troubleshooting.',
+      'We offer Basic support. Bearer authentication.',
+      'Authorization: only managers approve refunds.',
+      '**Authorization:** a lead signs off.',
+      'Visit /docs?author=ann&design=v2 for more.',
     ]) {
       expect(redactForModel(prose)).toBe(prose);
     }
+  });
+
+  it('masks long text in bounded time', () => {
+    const hostile = `?${'auth;'.repeat(50_000)}${'Bearer '.repeat(10_000)}${'a'.repeat(100_000)}`;
+    const started = performance.now();
+    const masked = String(redactForModel(hostile));
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(masked.length).toBeLessThanOrEqual(2000);
   });
 
   it('cuts off nesting too deep to describe instead of overflowing', () => {
@@ -756,6 +788,34 @@ describe('workstation assistant', () => {
     // The declined result reached the model so it can say so instead of retrying.
     const followUp = gateway.calls.find(sawToolResult);
     expect(JSON.stringify(followUp!.messages)).toContain('declined');
+  });
+
+  it('refuses to save instructions that carry a masked secret, without asking', async () => {
+    const actions: WorkstationAssistantAction[] = [];
+    gateway.setScript(messages =>
+      messages.some(message => message.role === 'tool')
+        ? { text: 'I left the instructions alone.' }
+        : {
+            toolCall: {
+              name: 'update_agent_config',
+              arguments: {
+                agentId: 'agent_support',
+                changes: { instructions: 'Call the API with Authorization: Bearer [redacted]. Be terse.' },
+              },
+            },
+          },
+    );
+    await run(
+      assistant(action => {
+        actions.push(action);
+        return Promise.resolve(true);
+      }),
+      'Make Support terse.',
+    );
+
+    expect(actions).toHaveLength(0);
+    expect(platform.patches).toHaveLength(0);
+    expect(JSON.stringify(gateway.calls.find(sawToolResult)!.messages)).toContain('configuration editor');
   });
 
   it('makes an approved change and the stored value reads back through the SDK', async () => {
@@ -1187,6 +1247,22 @@ describe('workstation assistant', () => {
           details: { status: 404, headers: { authorization: 'Bearer sk-hdr-secret' } },
         }),
       ).toBe('GET /a failed · details {"status":404,"headers":{"authorization":"[redacted]"}}');
+    });
+
+    it('masks a secret in the finding before quoting a long error short', () => {
+      // Clipped first, the token would be cut below the length that marks it as a credential.
+      const error = `${'x'.repeat(385)} Bearer sk-abcdefgh123 and more`;
+      const step = { spanId: 's', name: 'tool: t', spanType: 'tool_call', status: 'error', durationMs: 1 };
+      const finding = findingFor({ name: 'agent run: A', status: 'error' }, {
+        root: step,
+        cause: step,
+        errors: [{ ...step, error, path: ['tool: t'], startedAt: null, onFailurePath: true, around: [] }],
+        errorCount: 1,
+        offPathErrors: 0,
+        pathCut: false,
+      } as unknown as FailureEvidence);
+      expect(finding).not.toContain('sk-a');
+      expect(finding).toContain('Bearer [redac');
     });
 
     it('keeps the evidence bounded on an oversized trace, reading few span details', async () => {

@@ -73,7 +73,7 @@ const view = (span: PlatformSpanSummary): StepView => ({
 const byStart = (a: PlatformSpanSummary, b: PlatformSpanSummary) =>
   (a.startedAt ?? '').localeCompare(b.startedAt ?? '') || a.spanId.localeCompare(b.spanId);
 
-/** Redacts structure before it becomes text, so secret-named fields are masked by key. */
+/** Redacts structure by key before it becomes text; the text is masked again wherever it's returned. */
 const asText = (value: unknown) => {
   try {
     return JSON.stringify(redactForModel(value)) ?? String(value);
@@ -290,8 +290,9 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 export function findingFor(trace: { name: string; status: string }, evidence: FailureEvidence): string {
   const name = clip(trace.name);
   const first = evidence.errors[0];
-  const error =
-    first && first.error.length > FINDING_ERROR ? `${first.error.slice(0, FINDING_ERROR - 1)}…` : first?.error;
+  // Redacted before it's clipped, so a clip can't cut a secret short of the shape that masks it.
+  const whole = first && String(redactForModel(first.error));
+  const error = whole && whole.length > FINDING_ERROR ? `${whole.slice(0, FINDING_ERROR - 1)}…` : whole;
   if (!first) {
     return trace.status === 'running'
       ? `${name} is still running; no span has failed yet.`

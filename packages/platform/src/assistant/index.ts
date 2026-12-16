@@ -14,7 +14,7 @@ import {
   rootOf,
   scoreView,
 } from './diagnosis';
-import { MAX_ROWS, redactForModel } from './redact';
+import { MAX_ROWS, REDACTED, redactForModel } from './redact';
 
 export { redactForModel };
 
@@ -276,6 +276,13 @@ export class WorkstationAssistant {
             return failure(
               new Error(
                 `${baseline.name}'s instructions are stored as blocks; replacing them with plain text would lose prompt references. Edit them in the configuration editor.`,
+              ),
+            );
+          }
+          if (input.changes.instructions?.includes(REDACTED) && !String(baseline.instructions).includes(REDACTED)) {
+            return failure(
+              new Error(
+                `These instructions carry ${REDACTED}, which read_agent_config puts where it masked a secret; saving them would overwrite the stored text. Leave instructions out of the change, or have the person edit them in the configuration editor.`,
               ),
             );
           }
