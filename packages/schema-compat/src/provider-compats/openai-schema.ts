@@ -87,7 +87,12 @@ export interface OpenAIJSONSchemaOptions {
   responsesApi?: boolean;
 }
 
-/** Thrown when a strict schema is larger or deeper than OpenAI strict mode allows. */
+/** Marks an array of `{ key, value }` entries that strict mode sends in place of a map. */
+const ENTRIES_MARKER = 'x-entries';
+/** Marks a root object that strict mode sends in place of a root map, holding its entries in `entries`. */
+const ROOT_MAP_MARKER = 'x-root-map';
+
+/** Thrown when a strict schema is larger or deeper than OpenAI strict mode allows, or has a map it cannot express. */
 export class OpenAISchemaLimitError extends Error {
   constructor(message: string) {
     super(message);
@@ -152,7 +157,7 @@ export function toOpenAIJSONSchema(schema: JSONSchema7, options: OpenAIJSONSchem
     return copy;
   }
 
-  const result = toStrictNode(copy, 'root', options) as JSONSchema7;
+  const result = toStrictNode(wrapRootMap(copy), 'root', options) as JSONSchema7;
   if (options.enforceLimits) {
     checkStrictLimits(result, options);
   }
@@ -213,10 +218,10 @@ const SUBSCHEMA_KEYWORDS = [
 const SUBSCHEMA_LIST_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems', 'items'] as const;
 
 /**
- * Mastra's own markers, used to read the model's arguments: `x-optional` (added by {@link toOpenAIJSONSchema}) and
- * `x-date` (added when a date schema is converted). They are not part of the user's schema, so they are not sent.
+ * Mastra's own markers, used to read the model's arguments: `x-optional`, `x-entries` and `x-root-map` (added by
+ * {@link toOpenAIJSONSchema}) and `x-date` (added when a date schema is converted). They are not part of the user's schema, so they are not sent.
  */
-const MASTRA_MARKERS = ['x-optional', 'x-date'] as const;
+const MASTRA_MARKERS = ['x-optional', 'x-date', ENTRIES_MARKER, ROOT_MAP_MARKER] as const;
 
 /** Returns a copy of `schema` without Mastra's validation markers, ready to send. */
 export function withoutMastraMarkers(schema: JSONSchema7): JSONSchema7 {
@@ -301,6 +306,10 @@ function toStrictNode(
     if (!node.anyOf) node.anyOf = node.oneOf;
     delete node.oneOf;
   }
+  // A root map is wrapped first (see wrapRootMap), so only maps below the root reach here.
+  const map = position === 'root' ? undefined : mapParts(node);
+  if (map) return toEntriesNode(node, map, options);
+
   const notes = describeRemovedConstraints(node, options);
   for (const keyword of STRICT_UNSUPPORTED_KEYWORDS) delete node[keyword];
   if (options.fineTuned) {
@@ -467,6 +476,108 @@ const formatNote = (format: string) =>
   ['uri', 'url', 'uri-reference', 'iri', 'iri-reference'].includes(format)
     ? 'Must be a URI, for example https://example.com/page.'
     : `Must be a valid ${format}.`;
+
+interface MapParts {
+  key: JSONSchema7;
+  value: JSONSchema7Definition;
+}
+
+/**
+ * The key and value schemas of a map: an object whose keys are not listed (`z.record()`, `additionalProperties` or a
+ * single `patternProperties` entry with no `properties`). Strict mode needs every object to list its keys, so a map
+ * is sent as `{ key, value }` entries. Throws for a map that has no single value schema to send that way.
+ */
+function mapParts(node: JSONSchema7): MapParts | undefined {
+  if (!hasType(node, 'object')) return undefined;
+  const hasProperties = isSchemaObject(node.properties) && Object.keys(node.properties).length > 0;
+  const additional = isSchemaObject(node.additionalProperties) ? node.additionalProperties : undefined;
+  const patterns = isSchemaObject(node.patternProperties) ? Object.entries(node.patternProperties) : [];
+  if (!additional && (!patterns.length || hasProperties)) return undefined;
+
+  const refuse = (what: string) =>
+    new OpenAISchemaLimitError(
+      `OpenAI strict mode cannot express an object with ${what}. Send the map as its own property, or send the tool without strict mode.`,
+    );
+  if (hasProperties) throw refuse('both fixed keys and a map of other keys');
+  if (additional && patterns.length) throw refuse('both additionalProperties and patternProperties');
+  if (patterns.length > 1) throw refuse('more than one patternProperties entry');
+
+  const keyRules = isSchemaObject(node.propertyNames) ? node.propertyNames : {};
+  const keyPattern = patterns[0]?.[0];
+  if (keyPattern !== undefined && typeof keyRules.pattern === 'string' && keyRules.pattern !== keyPattern) {
+    throw refuse('two key patterns');
+  }
+  const key: JSONSchema7 = {
+    ...keyRules,
+    type: 'string',
+    ...(keyPattern !== undefined ? { pattern: keyPattern } : {}),
+  };
+  return { key, value: additional ?? patterns[0]![1] };
+}
+
+/**
+ * OpenAI needs the root to be an object with fixed keys, so a root map (a tool whose input is a `z.record()`) is sent
+ * as `{ entries: [{ key, value }] }`. Reading the arguments unwraps it.
+ */
+function wrapRootMap(root: JSONSchema7): JSONSchema7 {
+  if (!mapParts(root)) return root;
+  const { description, title, ...map } = root;
+  return {
+    ...(title !== undefined ? { title } : {}),
+    ...(description !== undefined ? { description } : {}),
+    type: 'object',
+    properties: { entries: { ...map, type: 'object' } },
+    required: ['entries'],
+    additionalProperties: false,
+    [ROOT_MAP_MARKER]: true,
+  } as JSONSchema7;
+}
+
+/** The entries schema of a root map wrapped by {@link toOpenAIJSONSchema}, when `value` is that wrapper. */
+export function rootMapEntriesSchema(node: JSONSchema7, value: unknown): JSONSchema7 | undefined {
+  if ((node as Record<string, unknown>)[ROOT_MAP_MARKER] !== true || !isSchemaObject(value)) return undefined;
+  if (!Array.isArray((value as { entries?: unknown }).entries)) return undefined;
+  return (node.properties as Record<string, JSONSchema7>).entries;
+}
+
+function toEntriesNode(node: JSONSchema7, map: MapParts, options: OpenAIJSONSchemaOptions): JSONSchema7 {
+  const entries: JSONSchema7 & Record<string, unknown> = {
+    type: hasType(node, 'null') ? ['array', 'null'] : 'array',
+    items: {
+      type: 'object',
+      properties: {
+        key: toStrictNode(map.key, 'other', options),
+        value: toStrictNode(map.value, 'property', options),
+      },
+      required: ['key', 'value'],
+      additionalProperties: false,
+    },
+    [ENTRIES_MARKER]: true,
+  };
+  if (node.title !== undefined) entries.title = node.title;
+  if (node.description !== undefined) entries.description = node.description;
+  return entries;
+}
+
+/**
+ * The value schema of a map, when `value` is a list of `{ key, value }` entries to read back into it: a strict entries
+ * array, or a map schema (a tool built without strict mode still gets entries when an AI SDK v5 request is strict).
+ */
+export function entriesValueSchema(node: JSONSchema7, value: unknown): JSONSchema7Definition | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const isEntry = (entry: unknown) =>
+    isSchemaObject(entry) && typeof (entry as { key?: unknown }).key === 'string' && 'value' in entry;
+  if (!value.every(isEntry)) return undefined;
+  if ((node as Record<string, unknown>)[ENTRIES_MARKER] === true) {
+    const items = node.items as JSONSchema7;
+    return (items.properties as Record<string, JSONSchema7Definition>).value;
+  }
+  try {
+    return mapParts(node)?.value;
+  } catch {
+    return undefined;
+  }
+}
 
 function addNote(node: JSONSchema7, note: string): void {
   node.description = node.description ? `${node.description} ${note}` : note;

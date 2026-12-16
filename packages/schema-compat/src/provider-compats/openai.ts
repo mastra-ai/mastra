@@ -9,7 +9,18 @@ import type { PublicSchema, ZodType } from '../schema.types';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
 import type { ModelInformation } from '../types';
-import { toOpenAIJSONSchema, withoutMastraMarkers } from './openai-schema';
+import { entriesValueSchema, rootMapEntriesSchema, toOpenAIJSONSchema, withoutMastraMarkers } from './openai-schema';
+
+/** A map sent as `{ key, value }` entries named the same key twice; keeping either value would drop the other. */
+class DuplicateMapKeyError extends Error {
+  constructor(
+    readonly path: PropertyKey[],
+    key: string,
+  ) {
+    super(`The key ${JSON.stringify(key)} appears more than once in this map.`);
+    this.name = 'DuplicateMapKeyError';
+  }
+}
 
 export function isOpenAICompatibleModel(model: { provider?: string; modelId?: string }): boolean {
   const provider = model.provider ?? '';
@@ -102,7 +113,13 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     return jsonSchema(withoutMastraMarkers(markedJsonSchema), {
       validate: (value: unknown) => {
         const root = markedJsonSchema as Record<string, unknown>;
-        const transformed = this.#traverse(value, root, root);
+        let transformed: unknown;
+        try {
+          transformed = this.#traverse(value, root, root);
+        } catch (error) {
+          if (error instanceof DuplicateMapKeyError) return { success: false, error };
+          throw error;
+        }
         const result = zodSchema.safeParse(transformed);
         return result.success ? { success: true, value: result.data } : { success: false, error: result.error };
       },
@@ -119,7 +136,15 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
         validate: (value: unknown) => {
           const transformedJsonSchema = this.#markedJSONSchema(schema, 'input') as Record<string, unknown>;
           // null for a left-out optional field becomes undefined, date strings become Dates
-          const transformed = this.#traverse(value, transformedJsonSchema, transformedJsonSchema);
+          let transformed: unknown;
+          try {
+            transformed = this.#traverse(value, transformedJsonSchema, transformedJsonSchema);
+          } catch (error) {
+            if (error instanceof DuplicateMapKeyError) {
+              return { issues: [{ message: error.message, path: error.path }] };
+            }
+            throw error;
+          }
 
           // Then validate against the original schema
           return originalStandardSchema['~standard'].validate(transformed);
@@ -136,12 +161,43 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     };
   }
 
-  #traverse(value: unknown, schema: Record<string, unknown>, root: Record<string, unknown>): unknown {
+  #traverse(
+    value: unknown,
+    schema: Record<string, unknown>,
+    root: Record<string, unknown>,
+    path: PropertyKey[] = [],
+  ): unknown {
     // If schema uses anyOf, find the variant matching the value for traversal
     const resolved = this.#resolveAnyOf(derefLocal(schema, root), value, root);
 
     if (resolved['x-date'] === true && typeof value === 'string') {
       return new Date(value);
+    }
+
+    const rootEntries = rootMapEntriesSchema(resolved as JSONSchema7, value);
+    if (rootEntries) {
+      return this.#traverse(
+        (value as { entries: unknown }).entries,
+        rootEntries as Record<string, unknown>,
+        root,
+        path,
+      );
+    }
+
+    // A map sent as `{ key, value }` entries is read back into the map.
+    const entryValue = entriesValueSchema(resolved as JSONSchema7, value);
+    if (entryValue !== undefined) {
+      const map = new Map<string, unknown>();
+      for (const entry of value as { key: string; value: unknown }[]) {
+        if (map.has(entry.key)) throw new DuplicateMapKeyError(path, entry.key);
+        map.set(
+          entry.key,
+          typeof entryValue === 'object'
+            ? this.#traverse(entry.value, entryValue as Record<string, unknown>, root, [...path, entry.key])
+            : entry.value,
+        );
+      }
+      return Object.fromEntries(map);
     }
 
     const isArrayType =
@@ -155,7 +211,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (!items || typeof items !== 'object' || Array.isArray(items)) {
         return value;
       }
-      return value.map(item => this.#traverse(item, items as Record<string, unknown>, root));
+      return value.map((item, index) => this.#traverse(item, items as Record<string, unknown>, root, [...path, index]));
     }
 
     const isObjectType =
@@ -179,7 +235,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (optionalProperties.includes(key) && obj[key] === null) {
         obj[key] = undefined;
       } else if (properties[key]) {
-        obj[key] = this.#traverse(obj[key], properties[key], root);
+        obj[key] = this.#traverse(obj[key], properties[key], root, [...path, key]);
       }
     }
 

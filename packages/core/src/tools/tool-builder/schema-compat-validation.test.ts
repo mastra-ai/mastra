@@ -725,6 +725,65 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
     });
   });
 
+  describe('maps sent as key/value entries', () => {
+    const responsesModel = {
+      provider: 'openai.responses',
+      modelId: 'gpt-5.4-mini',
+      specificationVersion: 'v2' as const,
+    } as const;
+    const runLabel = async (strict: boolean | undefined, input: unknown) => {
+      const execute = vi.fn(async (args: unknown) => args);
+      const tool = createTool({
+        id: 'label',
+        description: 'Labels an item',
+        inputSchema: z.object({ item: z.number(), tags: z.record(z.string(), z.string()) }),
+        ...(strict === undefined ? {} : { strict }),
+        execute,
+      });
+      const result = await buildCoreTool(tool, 'label', responsesModel).execute?.(input, {
+        abortSignal: new AbortController().signal,
+        toolCallId: 'label-1',
+        messages: [],
+      });
+      return { execute, result };
+    };
+    const entries = { item: 7, tags: [{ key: 'color', value: 'red' }] };
+
+    // A strict request sends the map as entries (a strict: true tool, or another tool making an AI SDK v5 request strict).
+    it.each([
+      ['a tool that does not set strict', undefined],
+      ['a strict: true tool', true],
+    ])('passes the map, not the entries, to execute for %s', async (_, strict) => {
+      const { execute, result } = await runLabel(strict, entries);
+      expect(result).not.toHaveProperty('error');
+      expect(execute).toHaveBeenCalledWith({ item: 7, tags: { color: 'red' } }, expect.any(Object));
+    });
+
+    it('still passes a map sent as written to execute', async () => {
+      const { execute } = await runLabel(undefined, { item: 7, tags: { color: 'red' } });
+      expect(execute).toHaveBeenCalledWith({ item: 7, tags: { color: 'red' } }, expect.any(Object));
+    });
+
+    it('rejects a key sent twice instead of keeping one value', async () => {
+      const { execute, result } = await runLabel(undefined, {
+        item: 7,
+        tags: [
+          { key: 'color', value: 'red' },
+          { key: 'color', value: 'blue' },
+        ],
+      });
+      expect(execute).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).toContain('appears more than once');
+    });
+
+    // A strict: false tool opts out of every rewrite, so its arguments are checked against the schema as written.
+    it('rejects entries for a strict: false tool instead of passing an empty map', async () => {
+      const { execute, result } = await runLabel(false, entries);
+      expect(execute).not.toHaveBeenCalled();
+      expect(result).toHaveProperty('error', true);
+    });
+  });
+
   describe('strict: false opts out of strict-mode schema rewriting', () => {
     const openaiModelConfig = {
       provider: 'openai',

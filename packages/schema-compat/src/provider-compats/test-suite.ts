@@ -1003,14 +1003,16 @@ export function createOpenAISuite(layer: SchemaCompatLayer) {
 
       const json = layer.processToJSONSchema(schema);
 
-      // Strict mode cannot express an open-ended map, so the value schema is not kept either.
-      // OpenAI strict mode rejects a closed object without `properties`, so an empty map is sent.
-      // Assert the whole node, so that record support must update this expectation on purpose.
+      // Strict mode cannot express an open-ended map, so it is sent as a list of key/value entries,
+      // which validation reads back into the map. Assert the whole node.
       expect(json.properties!['flags']).toEqual({
-        type: 'object',
-        properties: {},
-        additionalProperties: false,
-        required: [],
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { key: { type: 'string' }, value: { type: 'string' } },
+          required: ['key', 'value'],
+          additionalProperties: false,
+        },
       });
     });
   });

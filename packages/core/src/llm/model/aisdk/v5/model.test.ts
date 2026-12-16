@@ -221,7 +221,7 @@ describe('AISDKV5LanguageModel', () => {
 
     // A tool sent without strict keeps its open map, so a strict request must close it like the strict layer does.
     it.each(['openai.responses', 'azure.responses'])(
-      'closes a record field of a strict: false tool when another tool makes a %s request strict',
+      'sends a record field of a strict: false tool as key/value entries when another tool makes a %s request strict',
       async provider => {
         const model = Object.assign(createMockV2Model(), { provider, modelId: 'gpt-5.4-mini' });
         const recordSchema = {
@@ -245,8 +245,16 @@ describe('AISDKV5LanguageModel', () => {
         expect(call.providerOptions.openai.strictJsonSchema).toBe(true);
         const sent = call.tools[0].inputSchema;
         expect(sent.required).toEqual(['tags', 'note']);
-        expect(sent.properties.tags).toMatchObject({ type: 'object', properties: {}, additionalProperties: false });
-        expect(sent.properties.tags).not.toHaveProperty('propertyNames');
+        // Strict mode cannot express a map; closing it would leave the model no key to send.
+        expect(sent.properties.tags).toEqual({
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { key: { type: 'string' }, value: { type: 'string' } },
+            required: ['key', 'value'],
+            additionalProperties: false,
+          },
+        });
         expect(sent.properties.note).toEqual({ type: ['string', 'null'] });
       },
     );

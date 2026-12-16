@@ -112,7 +112,16 @@ const matrix: Array<{ keyword: string; input: JSONSchema7 | boolean; strict: Exp
   {
     keyword: 'additionalProperties schema',
     input: { type: 'object', additionalProperties: S },
-    strict: { type: 'object', properties: {}, required: [], additionalProperties: false },
+    // A map is sent as key/value entries; closing it would leave the model no key to send.
+    strict: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { key: S, value: S },
+        required: ['key', 'value'],
+        additionalProperties: false,
+      },
+    } as JSONSchema7,
     nonStrict: SAME,
   },
   {
@@ -153,7 +162,15 @@ const matrix: Array<{ keyword: string; input: JSONSchema7 | boolean; strict: Exp
   {
     keyword: 'propertyNames',
     input: { type: 'object', propertyNames: { pattern: '^[a-z]+$' }, additionalProperties: S },
-    strict: { type: 'object', properties: {}, required: [], additionalProperties: false },
+    strict: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { key: { type: 'string', pattern: '^[a-z]+$' }, value: S },
+        required: ['key', 'value'],
+        additionalProperties: false,
+      },
+    } as JSONSchema7,
     nonStrict: SAME,
   },
   {
@@ -862,9 +879,19 @@ describe('OpenAI schema rules: a map in strict mode is sent as key/value entries
   it('refuses a map strict mode cannot express as entries, instead of sending it closed', () => {
     const mixed = { type: 'object', properties: { a: S }, required: ['a'], additionalProperties: { type: 'number' } };
     expect(() => sentProperty(mixed as JSONSchema7, true)).toThrow(OpenAISchemaLimitError);
-    expect(() => sentRoot(z.record(z.string(), z.string()), true)).toThrow(OpenAISchemaLimitError);
     const twoPatterns = { type: 'object', patternProperties: { '^a': S, '^b': { type: 'number' } } } as JSONSchema7;
     expect(() => sentProperty(twoPatterns, true)).toThrow(OpenAISchemaLimitError);
+  });
+
+  it('sends a tool whose input is a map as { entries }, and reads it back', () => {
+    const schema = z.record(z.string(), z.number());
+    expect(sentRoot(schema, true)).toEqual({
+      type: 'object',
+      properties: { entries: entries({ type: 'number' }) },
+      required: ['entries'],
+      additionalProperties: false,
+    });
+    expect(read(true, schema, { entries: [{ key: 'a', value: 1 }] }).value).toEqual({ a: 1 });
   });
 
   it('still closes an object that only allows extra keys, since it declares no map', () => {
