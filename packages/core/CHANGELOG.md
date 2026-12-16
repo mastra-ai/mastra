@@ -1,5 +1,45 @@
 # @mastra/core
 
+## 1.90.0-alpha.13
+
+### Minor Changes
+
+- Added `toolSchemaCompat` to `Agent`. Set it to `false` to send every tool's input schema as written, without the provider-specific rewrites Mastra applies for the agent's model. This helps when a model fills optional tool fields with placeholder values: for OpenAI models those rewrites list every optional field as required and nullable. The setting turns off the rewrites for every provider. For Gemini, Anthropic, DeepSeek and Llama models the rewrites remove schema keywords those providers don't support, so with `toolSchemaCompat: false` they may reject a schema that uses such keywords. Tools that processors add during a step follow the same setting. To turn the rewrites off for a single tool, set `strict: false` on that tool. ([#33543](https://github.com/mastra-ai/mastra/pull/33543))
+
+  ```ts
+  const agent = new Agent({
+    id: 'knowledge-agent',
+    model: 'openai/gpt-6-luna',
+    tools: { searchPages },
+    toolSchemaCompat: false,
+  });
+  ```
+
+### Patch Changes
+
+- Fixed durable agents ignoring the structured output schema that `prepareStep` or an input processor sets for a step. Durable agents now validate and build the step's answer with that schema, as regular agents do: ([#33529](https://github.com/mastra-ai/mastra/pull/33529))
+
+  - The caller gets the object the step's schema builds. Before, durable agents validated it against the run's schema, failing answers the step's schema accepts and returning fields it doesn't define.
+  - When the model hit its output limit partway through a tool call, the run now fails with the truncation error and runs, publishes and saves no tool call. Before, durable agents ran the tool with empty arguments.
+
+- A failed `execute_command` now records why it failed. The command's exit record gets a `reason` (`timed_out`, `aborted`, `sandbox_unresponsive`, `sandbox_gone`, `connection_lost`, `sandbox_asleep`, `sandbox_start_failed` or `unknown`), and for sandbox failures the agent is told what to do next, for example to run fewer jobs at once or restart the sandbox. The command's trace span carries the same `reason` along with `timedOut` and `killed`, and a command that fails to run now marks its span as an error with the error message. A command that simply exits with a non-zero code has no reason. Sandbox providers report a reason by throwing an error whose `code` is one of `TIMEOUT`, `ABORTED`, `SANDBOX_ASLEEP`, `SANDBOX_UNRESPONSIVE`, `SANDBOX_GONE`, `SANDBOX_CONNECTION_LOST` or `START_FAILED`. A failed `onStart` hook now throws a `SandboxError` with code `START_FAILED`. ([#33506](https://github.com/mastra-ai/mastra/pull/33506))
+
+- Fixed evented workflows continuing to the next step after a step called `bail()`. If the same step event was delivered twice and the second copy arrived just after the bail was saved, it could run the steps after the bail. The run now ends with the bail result. ([#33520](https://github.com/mastra-ai/mastra/pull/33520))
+
+- Knowledge scope deletion now works on stores that can't hold a transaction for the caller. `KnowledgeStorage` adds `deleteScopeChunk`, which deletes one chunk of a scope's pages and notes under the scope deletion lock and rechecks each page first. A scope over the 10,000-page limit now fails with `KnowledgeScopeDeleteTooLargeError`. Stores with transactions run it as before; a hosted store runs it where its data lives. ([#33550](https://github.com/mastra-ai/mastra/pull/33550))
+
+- Knowledge stores can now run sequence writes themselves. `KnowledgeStorage` adds `createSequencePage` and `writeSequenceItems`, and the `knowledge_page` and `knowledge_sequence` tools use them to create sequence pages and append, edit and remove items. Stores with transactions get both from their transactions and behave as before. A store without caller-side transactions, such as a hosted one, can report `supportsSequenceWrites` and run the two writes where its data lives, so agents using it can write sequences. ([#33536](https://github.com/mastra-ai/mastra/pull/33536))
+
+- Fixed resuming a suspended durable or evented agent run in a different process when the resume passes only some request context values. The agent is now rebuilt with the values the run started with (for example `tenant`) filling in anything the caller didn't pass, so dynamic instructions, models, and tools no longer fail with missing values. Values passed to the resume still take priority. ([#33512](https://github.com/mastra-ai/mastra/pull/33512))
+
+- Fixed regular agents not saving custom `data-*` parts that an output processor with `processDataParts: true` held and released later. Parts released at the next step, at the start of the reply, or when the reply ends (including parts written in `processOutputStep`) are now saved to the thread, matching what was streamed and what durable and evented agents already save. ([#33516](https://github.com/mastra-ai/mastra/pull/33516))
+
+- Fixed MCP process hooks preempting graceful shutdown when used with Mastra server. ([#33605](https://github.com/mastra-ai/mastra/pull/33605))
+
+  `MCPClient.toMCPServerProxies()` now delegates lifecycle ownership to the Mastra instance: process-exit hooks are disabled so MCP cannot call `process.exit()` during the host's HTTP drain and core teardown. Each proxy's `close()` disconnects the underlying MCP connection, and `Mastra.shutdown()` calls it as part of its managed teardown sequence.
+
+  Standalone `MCPClient` usage (without Mastra) keeps the default `registerProcessHooks: true` behavior unchanged.
+
 ## 1.90.0-alpha.12
 
 ### Minor Changes

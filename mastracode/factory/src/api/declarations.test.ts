@@ -54,7 +54,7 @@ describe('operation declarations', () => {
   const keys = Object.keys(FACTORY_ROUTE_CONTRACTS) as FactoryRouteContractKey[];
 
   it('serves every contract by exactly one operation', () => {
-    expect(keys).toHaveLength(83);
+    expect(keys).toHaveLength(87);
     for (const key of keys) {
       expect(
         operations.filter(operation => operation.key === key),

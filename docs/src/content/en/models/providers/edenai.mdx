@@ -7,7 +7,7 @@ description: "Browse Eden AI model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/edenai.svg" alt="Eden AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Eden AI
 
-Access 266 Eden AI models through Mastra's model router. Authentication is handled automatically using the `EDENAI_API_KEY` environment variable.
+Access 270 Eden AI models through Mastra's model router. Authentication is handled automatically using the `EDENAI_API_KEY` environment variable.
 
 Learn more in the [Eden AI documentation](https://docs.edenai.co).
 
@@ -102,8 +102,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.045,
-    "outputCost": 0.27
+    "inputCost": 0.098,
+    "outputCost": 0.294
   },
   {
     "model": "edenai/~deepseek-pro-latest",
@@ -130,6 +130,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.18
   },
   {
+    "model": "edenai/~gemini-carbon-latest",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 4,
+    "outputCost": 20
+  },
+  {
     "model": "edenai/~gemini-flash-latest",
     "imageInput": true,
     "audioInput": true,
@@ -140,6 +152,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 65536,
     "inputCost": 1.5,
     "outputCost": 7.5
+  },
+  {
+    "model": "edenai/~gemini-hydrogen-latest",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 1.5,
+    "outputCost": 7.5
+  },
+  {
+    "model": "edenai/~gemini-neon-latest",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 3,
+    "outputCost": 15
   },
   {
     "model": "edenai/~gemini-pro-latest",
@@ -167,27 +203,27 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "edenai/~glm-latest",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.2,
-    "outputCost": 0.64
+    "inputCost": 1.3,
+    "outputCost": 4
   },
   {
     "model": "edenai/~gpt-astra-latest",
     "imageInput": true,
-    "audioInput": false,
+    "audioInput": true,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 10,
-    "outputCost": 50
+    "inputCost": 8,
+    "outputCost": 40
   },
   {
     "model": "edenai/~gpt-luna-latest",
@@ -260,6 +296,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 2.85,
     "outputCost": 14.25
+  },
+  {
+    "model": "edenai/~kimi-pro-latest",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 1.837,
+    "outputCost": 9.611
   },
   {
     "model": "edenai/beam",
@@ -1643,12 +1691,12 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "edenai/gpt-6-luna-healthcare",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
-    "toolUsage": false,
+    "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1050000,
+    "contextWindow": 922000,
     "maxOutput": 128000,
     "inputCost": 0.1,
     "outputCost": 0.5
@@ -1703,12 +1751,12 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "edenai/gpt-6.1-terra-healthcare",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
-    "toolUsage": false,
+    "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1050000,
+    "contextWindow": 922000,
     "maxOutput": 128000,
     "inputCost": 1,
     "outputCost": 5
@@ -1775,12 +1823,12 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "edenai/gpt-6.3-astra-healthcare",
-    "imageInput": false,
-    "audioInput": false,
+    "imageInput": true,
+    "audioInput": true,
     "videoInput": false,
-    "toolUsage": false,
+    "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1050000,
+    "contextWindow": 922000,
     "maxOutput": 128000,
     "inputCost": 8,
     "outputCost": 40
@@ -2082,8 +2130,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.64524,
-    "outputCost": 3.226198
+    "inputCost": 0.64398,
+    "outputCost": 3.2199
   },
   {
     "model": "edenai/kimi-k2.7-code",
@@ -2418,8 +2466,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 100000,
     "maxOutput": 100000,
-    "inputCost": 0.32262,
-    "outputCost": 0.43016
+    "inputCost": 0.32199,
+    "outputCost": 0.42932
   },
   {
     "model": "edenai/ministral-3b-2512",
@@ -2934,8 +2982,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.16131,
-    "outputCost": 0.86032
+    "inputCost": 0.160995,
+    "outputCost": 0.85864
   },
   {
     "model": "edenai/qwen3-max",
@@ -3276,7 +3324,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "edenai/~kimi-latest"
+      ? "edenai/~kimi-pro-latest"
       : "edenai/beam";
   }
 });

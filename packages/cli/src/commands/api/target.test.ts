@@ -178,6 +178,7 @@ describe('resolveTarget', () => {
         headers: {
           Authorization: 'Bearer platform-token',
           'X-Mastra-Project-Id': 'project-1',
+          'X-Mastra-Organization-Id': 'org-1',
         },
         timeoutMs: 30_000,
       });
@@ -285,6 +286,7 @@ describe('resolveTarget', () => {
       headers: {
         Authorization: 'Bearer platform-token',
         'X-Mastra-Project-Id': 'project-1',
+        'X-Mastra-Organization-Id': 'org-1',
       },
       timeoutMs: 30_000,
     });
@@ -355,7 +357,9 @@ describe('resolveTarget', () => {
     expect(mocks.fetchServerProjects).not.toHaveBeenCalled();
   });
 
-  it('does not send the organization header for observability routes', async () => {
+  // Without the header, Platform scopes a user token to the user's default organization, which can differ
+  // from the project's and fail the project check (#33660).
+  it('sends the project config organization for observability routes', async () => {
     mocks.loadProjectConfig.mockResolvedValueOnce(linkedProject);
 
     await expect(resolveTarget(options(), fetchMock as typeof fetch, '/observability/v1/traces')).resolves.toEqual({
@@ -363,11 +367,77 @@ describe('resolveTarget', () => {
       headers: {
         Authorization: 'Bearer platform-token',
         'X-Mastra-Project-Id': 'project-1',
+        'X-Mastra-Organization-Id': 'org-1',
       },
       timeoutMs: 30_000,
     });
 
     expect(mocks.fetchServerProjects).not.toHaveBeenCalled();
+  });
+
+  it('prefers the env organization ID over project config for observability routes', async () => {
+    process.env.MASTRA_ORGANIZATION_ID = 'env-org';
+    mocks.loadProjectConfig.mockResolvedValueOnce(linkedProject);
+
+    const target = await resolveTarget(options(), fetchMock as typeof fetch, '/observability/traces');
+
+    expect(target.headers).toMatchObject({ 'X-Mastra-Organization-Id': 'env-org' });
+  });
+
+  it('preserves an explicit organization header for observability routes', async () => {
+    process.env.MASTRA_ORGANIZATION_ID = 'env-org';
+    mocks.loadProjectConfig.mockResolvedValueOnce(linkedProject);
+
+    const target = await resolveTarget(
+      options({ header: ['x-mastra-organization-id: org-explicit'] }),
+      fetchMock as typeof fetch,
+      '/observability/traces',
+    );
+
+    expect(target.headers).toEqual({
+      Authorization: 'Bearer platform-token',
+      'X-Mastra-Project-Id': 'project-1',
+      'x-mastra-organization-id': 'org-explicit',
+    });
+  });
+
+  it('does not send an organization header when none is configured for observability routes', async () => {
+    process.env.MASTRA_PROJECT_ID = 'env-project';
+
+    const target = await resolveTarget(options(), fetchMock as typeof fetch, '/observability/traces');
+
+    expect(target.headers).not.toHaveProperty('X-Mastra-Organization-Id');
+  });
+
+  it('does not send the project config organization when another project is targeted', async () => {
+    process.env.MASTRA_PLATFORM_ACCESS_TOKEN = 'env-token';
+    process.env.MASTRA_PROJECT_ID = 'env-project';
+    mocks.loadProjectConfig.mockResolvedValueOnce(linkedProject);
+
+    const target = await resolveTarget(options(), fetchMock as typeof fetch, '/observability/traces');
+
+    expect(target.headers).toEqual({ Authorization: 'Bearer env-token', 'X-Mastra-Project-Id': 'env-project' });
+  });
+
+  it('sends the project config organization for a trusted observability --url', async () => {
+    mocks.loadProjectConfig.mockResolvedValueOnce(linkedProject);
+
+    await expect(
+      resolveTarget(
+        options({ url: 'https://observability.eu.mastra.ai' }),
+        fetchMock as typeof fetch,
+        '/observability/traces',
+      ),
+    ).resolves.toEqual({
+      baseUrl: 'https://observability.eu.mastra.ai',
+      headers: {
+        Authorization: 'Bearer platform-token',
+        'X-Mastra-Project-Id': 'project-1',
+        'X-Mastra-Organization-Id': 'org-1',
+      },
+      timeoutMs: 30_000,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   describe('observability region', () => {
@@ -438,9 +508,31 @@ describe('resolveTarget', () => {
       await expect(resolveTarget(options(), fetchMock as typeof fetch, '/observability/traces/query')).resolves.toEqual(
         {
           baseUrl: 'https://observability.eu.mastra.ai',
-          headers: { Authorization: 'Bearer platform-token', 'X-Mastra-Project-Id': 'project-1' },
+          headers: {
+            Authorization: 'Bearer platform-token',
+            'X-Mastra-Project-Id': 'project-1',
+            'X-Mastra-Organization-Id': 'org-1',
+          },
           timeoutMs: 30_000,
         },
+      );
+    });
+
+    it.each([
+      ['MASTRA_PROJECT_ID', options()],
+      ['an X-Mastra-Project-Id header', options({ header: ['X-Mastra-Project-Id: other-project'] })],
+    ])('looks up the region with the active organization when %s targets another project', async (name, opts) => {
+      if (name === 'MASTRA_PROJECT_ID') process.env.MASTRA_PROJECT_ID = 'other-project';
+      mocks.loadProjectConfig.mockResolvedValueOnce(linkedProject);
+      fetchMock.mockResolvedValueOnce(environmentsResponse([{ type: 'production', region: 'ams' }]));
+
+      const target = await resolveTarget(opts, fetchMock as typeof fetch, '/observability/traces');
+
+      expect(target.baseUrl).toBe('https://observability.eu.mastra.ai');
+      expect(target.headers).not.toHaveProperty('X-Mastra-Organization-Id');
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('other-project'),
+        expect.objectContaining({ headers: expect.objectContaining({ 'x-organization-id': 'org-current' }) }),
       );
     });
 
@@ -796,6 +888,10 @@ describe('resolveTarget', () => {
       '/web/config/model-packs',
       '/web/config/models',
       '/web/config/providers',
+      '/web/config/om',
+      '/web/config/om/:role/model',
+      '/web/config/om/thresholds',
+      '/web/config/om/observe-attachments',
       '/web/user-sessions/:sessionId',
       '/web/user-sessions/:sessionId/title',
     ])('sends the selected organization for Factory routes outside /web/factory at %s', async path => {

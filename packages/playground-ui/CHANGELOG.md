@@ -1,5 +1,35 @@
 # @mastra/playground-ui
 
+## 75.0.0-alpha.13
+
+### Minor Changes
+
+- Added `NewSessionStart`, the empty thread of a new Factory session, so any host can show it. It lays out a heading, notices, the starters a person can begin from, and what the project did lately. The host reads the data with the `@mastra/react` Factory hooks and passes it in. ([#33524](https://github.com/mastra-ai/mastra/pull/33524))
+
+  ```tsx
+  import { NewSessionStart, activityDepth, DEFAULT_ACTIVITY_PERIOD } from '@mastra/playground-ui/domains/factory';
+  import { useFactoryActivity, useNewSessionStarters } from '@mastra/react/hooks/factory';
+
+  const starters = useNewSessionStarters(factoryId);
+  const [period, setPeriod] = useState(DEFAULT_ACTIVITY_PERIOD);
+  const activity = useFactoryActivity(factoryId, activityDepth(period));
+
+  <NewSessionStart
+    heading="What should we ship?"
+    starters={starters && <NewSessionStart.Starters {...starters} />}
+    activity={<NewSessionStart.Activity period={period} onPeriodChange={setPeriod} activity={activity} />}
+  />;
+  ```
+
+### Patch Changes
+
+- Improved managed Factory sessions so signed-in users can read recent messages as soon as the thread confirms access. Sending and approvals still wait for live history. ([#33552](https://github.com/mastra-ai/mastra/pull/33552))
+
+- Updated dependencies [[`78e6ad5`](https://github.com/mastra-ai/mastra/commit/78e6ad57ad9baebb571a4c12467b4e19e79e0364), [`f4d8afc`](https://github.com/mastra-ai/mastra/commit/f4d8afc5dd9693dd0bd220fc7b660693187fced3), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`bd4396f`](https://github.com/mastra-ai/mastra/commit/bd4396f60bf3d7f7cbef7756ad0df406f762cc8f), [`7028861`](https://github.com/mastra-ai/mastra/commit/7028861e6309c6122e3081cdbf5a3e9e6021a0bc), [`79b4bc3`](https://github.com/mastra-ai/mastra/commit/79b4bc3619950443573652ecff8fdbaf8bcd3544), [`9eae6ba`](https://github.com/mastra-ai/mastra/commit/9eae6ba4ab313969aa4e04cafb135e39364c1488), [`daa53f8`](https://github.com/mastra-ai/mastra/commit/daa53f83f48a2e6a76961502422bc79c1be63bc5), [`7028861`](https://github.com/mastra-ai/mastra/commit/7028861e6309c6122e3081cdbf5a3e9e6021a0bc), [`c403457`](https://github.com/mastra-ai/mastra/commit/c403457f6bc2011145da4b6b5f7f3a58aea5094d), [`3c71fbe`](https://github.com/mastra-ai/mastra/commit/3c71fbeaab11f1575e6ff67f00ec4a7db31bcc2a)]:
+  - @mastra/core@1.90.0-alpha.13
+  - @mastra/client-js@1.66.0-alpha.13
+  - @mastra/react@1.19.0-alpha.13
+
 ## 75.0.0-alpha.12
 
 ### Minor Changes

@@ -20,7 +20,6 @@ import type {
   AnyExportedSpan,
   ModelGenerationAttributes,
   ModelInferenceAttributes,
-  ModelStepAttributes,
   ObservabilityBridge,
   CreateSpanOptions,
   ScoreEvent,
@@ -652,8 +651,8 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
     // the feature is enabled, MODEL_STEP on legacy paired packages.
     const usageSpanType = isModelInferenceEnabled() ? SpanTypeEnum.MODEL_INFERENCE : SpanTypeEnum.MODEL_STEP;
     if (span.type === usageSpanType) {
-      const usage = (span.attributes as ModelStepAttributes | ModelInferenceAttributes | undefined)?.usage;
-      const metrics = formatUsageMetrics(usage);
+      const attrs = span.attributes as ModelInferenceAttributes | undefined;
+      const metrics = formatUsageMetrics(attrs?.usage, attrs?.costContext);
       if (metrics) {
         annotations.metrics = metrics;
       }

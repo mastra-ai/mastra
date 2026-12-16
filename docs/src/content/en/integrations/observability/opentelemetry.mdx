@@ -13,13 +13,13 @@ Mastra supports OpenTelemetry (OTEL) through an exporter for sending traces and 
 
 ## Exporter
 
-The OpenTelemetry exporter sends your traces and logs using standardized [OpenTelemetry Semantic Conventions for GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/). Traces stay compatible with platforms such as Agnost AI, Dash0, Datadog, evalship, Laminar, Latitude, MLflow, New Relic, Sazabi, Sentry, SigNoz, telemetry.dev, and Traceloop.
+The OpenTelemetry exporter sends your traces and logs using standardized [OpenTelemetry Semantic Conventions for GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/). Traces stay compatible with platforms such as Agnost AI, Dash0, Datadog, Laminar, Latitude, MLflow, New Relic, Sazabi, Sentry, SigNoz, telemetry.dev, and Traceloop.
 
 ### Installation
 
 Each provider requires specific protocol packages. Install the base exporter plus the protocol package for your provider:
 
-#### For HTTP/Protobuf providers (Agnost AI, evalship, Laminar, Latitude, MLflow, New Relic, Sentry, SigNoz, telemetry.dev)
+#### For HTTP/Protobuf providers (Agnost AI, Laminar, Latitude, MLflow, New Relic, Sentry, SigNoz, telemetry.dev)
 
 ```bash npm2yarn
 npm install @mastra/otel-exporter@latest @opentelemetry/exporter-trace-otlp-proto @mastra/observability@latest
@@ -216,31 +216,6 @@ The explicit imports of `@grpc/grpc-js` and `@opentelemetry/exporter-trace-otlp-
 For Datadog-specific features like automatic span type mapping, LLM span categorization, and simplified setup without gRPC configuration, consider using the dedicated [`@mastra/datadog`](/integrations/observability/datadog) exporter instead. It provides optimized integration with Datadog's APM platform.
 
 :::
-
-#### evalship
-
-[evalship](https://evalship.com) checks the model calls your agents make in production and flags the ones that went wrong. It ingests OTLP/HTTP protobuf traces. Use the `custom` provider with your repository's production key:
-
-```bash title=".env"
-EVALSHIP_PRODUCTION_KEY=your-production-key
-```
-
-```typescript title="src/mastra/index.ts"
-new OtelExporter({
-  provider: {
-    custom: {
-      endpoint: 'https://evalship.com/api/v1/otlp/v1/traces',
-      protocol: 'http/protobuf',
-      headers: {
-        Authorization: `Bearer ${process.env.EVALSHIP_PRODUCTION_KEY}`,
-      },
-    },
-  },
-  signals: { logs: false },
-})
-```
-
-evalship names each model call after its agent. It reads the session and user from the memory thread and resource, or from `threadId` and `userId` in `tracingOptions.metadata`. It stores traces only, so `signals: { logs: false }` skips the log export. See [evalship's Mastra guide](https://evalship.com/docs/monitor#already-tracing-with-mastra) for the full setup.
 
 #### Laminar
 
@@ -611,6 +586,8 @@ Each agent turn calls the model once. The `chat` span is that call and is the on
 - `gen_ai.usage.output_tokens` - Number of output tokens
 - `gen_ai.request.temperature` - Sampling temperature
 - `gen_ai.response.finish_reasons` - Completion reasons
+- `mastra.model_inference.provider_options` - The call's `providerOptions` as JSON, for example the reasoning effort
+- `mastra.model_inference.parameters` - Model settings with no `gen_ai.request.*` attribute as JSON, for example `maxRetries`. Request headers aren't exported.
 
 ### Protocol selection guide
 

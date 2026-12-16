@@ -54,7 +54,7 @@ import { getToolDefinitionsForTracing } from '../../../stream/aisdk/v5/compat/pr
 import { execute, sendsNativeResponseFormat, sendsStrictJsonSchema } from '../../../stream/aisdk/v5/execute';
 import { DefaultStepResult } from '../../../stream/aisdk/v5/output-helpers';
 import { safeEnqueue } from '../../../stream/base';
-import { MastraModelOutput } from '../../../stream/base/output';
+import { MastraModelOutput, persistProcessorDataChunk } from '../../../stream/base/output';
 import { isStructuredOutputError } from '../../../stream/base/output-format-handlers';
 import type {
   ChunkType,
@@ -91,14 +91,15 @@ import {
   MEMORY_KEY,
   RESOURCE_ID_KEY,
   SKIP_BG_TASK_WAIT_KEY,
-  SUBSCRIBE_PENDING_SIGNALS_KEY,
   STEP_ACTIVE_TOOLS_KEY,
   STEP_MODEL_MESSAGES_KEY,
   STEP_RESPONSE_MESSAGE_ID_KEY,
   STEP_TOOLS_KEY,
   STEP_WORKSPACE_KEY,
+  SUBSCRIBE_PENDING_SIGNALS_KEY,
   THREAD_ID_KEY,
   TOOL_PAYLOAD_TRANSFORM_KEY,
+  TOOL_SCHEMA_COMPAT_KEY,
   TRANSPORT_REF_KEY,
   UPSTREAM_ERROR_MODEL_KEY,
 } from '../../run-scope-keys';
@@ -2123,6 +2124,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                       outputWriter,
                       workspace: currentStep.workspace,
                       model: currentStep.model,
+                      toolSchemaCompat: readScoped(scopeCtx, TOOL_SCHEMA_COMPAT_KEY, 'toolSchemaCompat'),
                       requireApproval: (tool as any).requireApproval,
                       backgroundConfig: (tool as any).background,
                       agentBackgroundConfig: readScoped(scopeCtx, AGENT_BACKGROUND_CONFIG_KEY, 'agentBackgroundConfig'),
@@ -3585,6 +3587,41 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             retryCount: currentRetryCount,
             writer: processorWriter,
           });
+
+          // A processor may hold data the hook wrote (a processDataParts batcher). The model stream's
+          // last release ran before the hook, so release it here, before this step's tools run.
+          if (processorStates && !options?.abortSignal?.aborted) {
+            const persistAndEmit = (part: ChunkType) => {
+              persistProcessorDataChunk(messageList, outputStream.messageId, part);
+              safeEnqueue(controller, part as ChunkType<OUTPUT>);
+            };
+            const released = await processorRunner.flushHeldParts(
+              processorStates,
+              createObservabilityContext(outputStepTracingContext),
+              requestContext,
+              messageList,
+              currentRetryCount,
+              { custom: async data => persistAndEmit(data as ChunkType) },
+              options?.abortSignal,
+            );
+            for (const r of released) {
+              if (r.blocked) {
+                safeEnqueue(controller, {
+                  type: 'tripwire',
+                  runId,
+                  from: ChunkFrom.AGENT,
+                  payload: {
+                    reason: r.reason || 'Output processor blocked content',
+                    retry: r.tripwireOptions?.retry,
+                    metadata: r.tripwireOptions?.metadata,
+                    processorId: r.processorId,
+                  },
+                });
+                break;
+              }
+              if (r.part != null) persistAndEmit(r.part);
+            }
+          }
         } catch (error) {
           if (error instanceof TripWire) {
             processOutputStepTripwire = error;

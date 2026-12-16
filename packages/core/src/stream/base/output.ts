@@ -1064,6 +1064,7 @@ export class MastraModelOutput<OUTPUT = undefined, INPUT = OUTPUT> extends Mastr
                   return;
                 }
                 if (r.part != null) {
+                  persistProcessorDataChunk(self.messageList, self.messageId, r.part);
                   controller.enqueue(r.part as ChunkType<OUTPUT, INPUT>);
                 }
               }
@@ -1113,6 +1114,7 @@ export class MastraModelOutput<OUTPUT = undefined, INPUT = OUTPUT> extends Mastr
                 break;
               }
               if (r.part != null) {
+                persistProcessorDataChunk(self.messageList, self.messageId, r.part);
                 controller.enqueue(r.part as ChunkType<OUTPUT, INPUT>);
               }
             }

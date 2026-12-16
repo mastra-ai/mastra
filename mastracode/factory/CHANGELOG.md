@@ -1,5 +1,63 @@
 # @mastra/factory
 
+## 0.35.0-alpha.14
+
+### Minor Changes
+
+- Added memory settings to the Factory MCP server: `factory_memory_settings_get`, `factory_memory_model_update`, `factory_memory_thresholds_update` and `factory_memory_attachments_update`. They answer the same as the `/web/config/om` routes. Leave out `factoryId` to read or change your own settings; pass the project id from `factory_project_get` for the Factory's shared settings, which only organization admins can change. ([#33564](https://github.com/mastra-ai/mastra/pull/33564))
+
+  ```json
+  {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": { "name": "factory_memory_thresholds_update", "arguments": { "body": { "observationThreshold": 30000 } } }
+  }
+  ```
+
+- Added model discovery to the Factory MCP server. `factory_model_list` lists the models you can run, by the id a default model or model pack takes, and `factory_provider_list` lists model providers and which credential each runs on for you. Name a Factory project with `factoryId` to list what its sessions can run. Both are read-only and answer the same as `GET /web/config/models` and `GET /web/config/providers`, so an MCP client can now pick a valid model before calling `factory_default_model_update` or `factory_model_packs_update`. ([#33515](https://github.com/mastra-ai/mastra/pull/33515))
+
+  Call it from an MCP client connected to `https://<your-factory>/api/mcp`:
+
+  ```json
+  {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {
+      "name": "factory_model_list",
+      "arguments": { "query": { "factoryId": "<project-id>" } }
+    }
+  }
+  ```
+
+### Patch Changes
+
+- `AuditDomain` now takes a project lookup with just `ensureReady` and `get`, like the route classes, so a host can serve the audit trail for one project only. Mastra Platform uses this to serve a Factory's run starts, which the new session page's activity band counts, without exposing other projects in the same database. ([#33547](https://github.com/mastra-ai/mastra/pull/33547))
+
+  ```ts
+  const audit = new AuditDomain({
+    auth,
+    audit: environment.audit,
+    projects: {
+      ensureReady: () => environment.projects.ensureReady(),
+      get: async args => (args.id === factoryProjectId ? environment.projects.get(args) : null),
+    },
+  });
+  ```
+
+- Factory sessions on Mastra Platform can now push commits that change files under `.github/workflows/`. GitHub rejected these pushes with "refusing to allow a GitHub App to create or update workflow … without `workflows` permission", even when the GitHub App had that permission, because Factory didn't include it when requesting repository tokens. Factory now requests `workflows: write` along with its other repository permissions. If an installation hasn't accepted the `workflows` permission yet, Factory requests the token again without it, so repository access keeps working there. ([#33461](https://github.com/mastra-ai/mastra/pull/33461))
+
+- Hosts that mount only the board routes now serve a new session's starters and activity band. `BoardLiveStateRoutes` answers `GET /web/factory/projects/:id/work-items/starters` and `GET /web/factory/projects/:id/work-items/activity`, which before only `WorkItemRoutes` served. On Mastra Platform, which mounts the board routes alone, both reads answered 404, so a new session showed no starters and no activity. ([#33518](https://github.com/mastra-ai/mastra/pull/33518))
+
+- Updated dependencies [[`78e6ad5`](https://github.com/mastra-ai/mastra/commit/78e6ad57ad9baebb571a4c12467b4e19e79e0364), [`f4d8afc`](https://github.com/mastra-ai/mastra/commit/f4d8afc5dd9693dd0bd220fc7b660693187fced3), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`bd4396f`](https://github.com/mastra-ai/mastra/commit/bd4396f60bf3d7f7cbef7756ad0df406f762cc8f), [`79b4bc3`](https://github.com/mastra-ai/mastra/commit/79b4bc3619950443573652ecff8fdbaf8bcd3544), [`9eae6ba`](https://github.com/mastra-ai/mastra/commit/9eae6ba4ab313969aa4e04cafb135e39364c1488), [`daa53f8`](https://github.com/mastra-ai/mastra/commit/daa53f83f48a2e6a76961502422bc79c1be63bc5), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`c403457`](https://github.com/mastra-ai/mastra/commit/c403457f6bc2011145da4b6b5f7f3a58aea5094d), [`3c71fbe`](https://github.com/mastra-ai/mastra/commit/3c71fbeaab11f1575e6ff67f00ec4a7db31bcc2a)]:
+  - @mastra/core@1.90.0-alpha.13
+  - @mastra/platform-workspace@2.1.0-alpha.4
+  - @mastra/mcp@2.13.1-alpha.3
+  - @mastra/auth-workos@1.8.0-alpha.0
+  - @mastra/code-sdk@1.24.0-alpha.14
+  - @mastra/server@1.90.0-alpha.13
+
 ## 0.35.0-alpha.13
 
 ### Minor Changes

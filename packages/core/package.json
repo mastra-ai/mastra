@@ -1,6 +1,6 @@
 {
   "name": "@mastra/core",
-  "version": "1.90.0-alpha.12",
+  "version": "1.90.0-alpha.13",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
@@ -130,6 +130,16 @@
       "require": {
         "types": "./dist/identity/ee/index.d.ts",
         "default": "./dist/identity/ee/index.cjs"
+      }
+    },
+    "./vault/ee": {
+      "import": {
+        "types": "./dist/vault/ee/index.d.ts",
+        "default": "./dist/vault/ee/index.js"
+      },
+      "require": {
+        "types": "./dist/vault/ee/index.d.ts",
+        "default": "./dist/vault/ee/index.cjs"
       }
     },
     "./background-tasks": {
