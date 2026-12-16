@@ -73,12 +73,14 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
             return;
           }
           if (getChunkProducedAt(chunk) === undefined) stampChunkProducedAt(chunk, Date.now());
-          streamController.enqueue(chunk);
+          // Trace before enqueueing: a waiting reader can handle a tripwire synchronously and end the
+          // run's span tree, which would close the open model step before it records its outcome.
           try {
             rest.modelSpanTracker?.recordChunk?.(chunk);
           } catch {
             // Optional tracing must not prevent accepted output from reaching the caller.
           }
+          streamController.enqueue(chunk);
           streamPublisher?.publish(chunk, messageList);
         },
         close: () => {
