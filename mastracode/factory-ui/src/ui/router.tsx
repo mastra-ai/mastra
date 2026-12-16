@@ -33,6 +33,7 @@ import type { LazyPageComponent } from './layouts/PageSuspense';
 import { AppRouteErrorPage, RouteErrorPage } from './layouts/RouteErrorPage';
 import { NavigatingAwayContext } from './navigatingAway';
 import {
+  awaitDraftStart,
   createLoadOnEntry,
   prefetchAppLayout,
   prefetchBoard,
@@ -308,7 +309,8 @@ export function createAppRoutes(services?: RouteLoaderServices, router?: () => D
                         { path: 'workspaces/:sessionId', ...lazyRoute(NewPage, prefetchComposer) },
                         {
                           path: 'user/new/:draftSessionId',
-                          ...lazyRoute(NewPage, prefetchDraft, reloadOnAnotherDraft),
+                          element: <NewPage />,
+                          ...loadOnEntry(prefetchDraft, NewPage, reloadOnAnotherDraft, awaitDraftStart),
                         },
                         {
                           path: 'cards/:workItemId',

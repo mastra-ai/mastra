@@ -1,9 +1,10 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { startPromptHandoff } from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useHandoffPrompt';
 import userEvent from '@testing-library/user-event';
+import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider } from 'react-router';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_API, TEST_BASE_URL, waitForMutationsIdle } from '../../../../e2e/ui/render';
@@ -21,6 +22,50 @@ import {
 
 if (typeof globalThis.Element !== 'undefined' && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
+}
+
+async function pickModelWithHighThinking(user: UserEvent) {
+  const modelPicker = await screen.findByLabelText('Session model');
+  await waitFor(() => expect(modelPicker).toHaveTextContent('GPT-4o Mini'));
+  await user.click(modelPicker);
+  await user.click(await screen.findByRole('option', { name: /GPT-5\.4 Mini/ }));
+  await waitFor(() => expect(modelPicker).toBeEnabled());
+  if (modelPicker.getAttribute('aria-expanded') !== 'true') await user.click(modelPicker);
+  await screen.findByRole('group', { name: /^Thinking: Medium/ });
+  const ramp = screen.getByRole('slider', { name: 'Thinking' });
+  fireEvent.change(ramp, { target: { value: '3' } });
+  fireEvent.keyUp(ramp);
+}
+
+async function openDraftWithPendingCreate(failedCreates = 0) {
+  const create = deferred();
+  const route = stubDraftRoute({ createGate: create.promise, failedCreates, defaultModelId: 'openai/gpt-4o-mini' });
+  const user = userEvent.setup();
+  const client = createQueryClient();
+  const router = createAppRouter({ queryClient: client, api: TEST_API }, routes =>
+    createMemoryRouter(routes, { initialEntries: [`/factories/${FACTORY_ID}/user/new/${DRAFT_SESSION_ID}`] }),
+  );
+  const { container } = renderWithProviders(<RouterProvider router={router} />, client);
+  const message = await screen.findByRole('textbox', { name: 'Message' });
+  await waitFor(() => expect(message).toBeEnabled());
+  return { user, route, client, router, create, message, container };
+}
+
+async function sendAndLeaveForBoard(user: UserEvent, message: HTMLElement, router: ReturnType<typeof createAppRouter>) {
+  await user.type(message, 'fix the login bug');
+  await user.keyboard('{Enter}');
+  expect(await screen.findByText('fix the login bug', { selector: 'main p' }, { timeout: 5000 })).toBeInTheDocument();
+  await act(() => router.navigate(`/factories/${FACTORY_ID}/work`));
+  await waitFor(() => expect(screen.queryByText('fix the login bug', { selector: 'main p' })).not.toBeInTheDocument());
+}
+
+async function returnToPendingDraft(router: ReturnType<typeof createAppRouter>) {
+  await act(async () => {
+    void router.navigate(-1);
+  });
+  await waitFor(() =>
+    expect(router.state.navigation.location?.pathname).toBe(`/factories/${FACTORY_ID}/user/new/${DRAFT_SESSION_ID}`),
+  );
 }
 
 describe('a user session draft on the real thread route', () => {
@@ -246,44 +291,84 @@ describe('a user session draft on the real thread route', () => {
     await waitForMutationsIdle(client);
   });
 
-  it('sends the first prompt once when history returns to a draft left for the board while its session started', async () => {
-    let finishCreate = () => {};
-    const createGate = new Promise<void>(resolve => {
-      finishCreate = resolve;
-    });
-    const route = stubDraftRoute({ createGate, defaultModelId: 'openai/gpt-4o-mini' });
-    const user = userEvent.setup();
-    // The draft route's loader is what sends a started draft on to its thread.
-    const loaderClient = createQueryClient();
-    const router = createMemoryRouter(createAppRoutes({ queryClient: loaderClient, api: TEST_API }), {
-      initialEntries: [`/factories/${FACTORY_ID}/user/new/${DRAFT_SESSION_ID}`],
-    });
-    const { client } = renderWithProviders(<RouterProvider router={router} />, loaderClient);
+  it.each(['before', 'after'])(
+    'sends the first prompt once when Back returns %s session creation finishes',
+    async timing => {
+      const { user, route, client, router, create, message } = await openDraftWithPendingCreate();
+      await sendAndLeaveForBoard(user, message, router);
 
-    const message = await screen.findByRole('textbox', { name: 'Message' });
-    await waitFor(() => expect(message).toBeEnabled());
-    await user.type(message, 'fix the login bug');
-    await user.keyboard('{Enter}');
-    expect(await screen.findByText('fix the login bug', { selector: 'main p' }, { timeout: 5000 })).toBeInTheDocument();
+      if (timing === 'before') {
+        await returnToPendingDraft(router);
+        create.resolve();
+      } else {
+        create.resolve();
+        await waitFor(() => expect(client.getQueryData(queryKeys.userSession(DRAFT_SESSION_ID))).toBeDefined());
+        await waitForMutationsIdle(client);
+        expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/work`);
+        await act(() => router.navigate(-1));
+      }
 
-    await router.navigate(`/factories/${FACTORY_ID}/work`);
-    await waitFor(() =>
-      expect(screen.queryByText('fix the login bug', { selector: 'main p' })).not.toBeInTheDocument(),
-    );
-    finishCreate();
-    await waitFor(() => expect(client.getQueryData(queryKeys.userSession(DRAFT_SESSION_ID))).toBeDefined());
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`),
+      );
+      await waitFor(() => expect(route.posted).toEqual(['fix the login bug']));
+      expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('');
+      expect(screen.queryByText(/The previous message may not have been sent/)).not.toBeInTheDocument();
+      expect(route.createBodies).toHaveLength(1);
+
+      route.finishWorkspace();
+      await waitForMutationsIdle(client);
+    },
+  );
+
+  it('keeps a second draft open if someone leaves again while Back waits for the first session', async () => {
+    const { user, route, client, router, create, message } = await openDraftWithPendingCreate();
+    await sendAndLeaveForBoard(user, message, router);
+    await returnToPendingDraft(router);
+
+    const otherDraft = `/factories/${FACTORY_ID}/user/new/${OTHER_DRAFT_SESSION_ID}`;
+    await act(() => router.navigate(otherDraft));
+    const otherMessage = await screen.findByRole('textbox', { name: 'Message' });
+    await user.type(otherMessage, 'another task');
+    create.resolve();
     await waitForMutationsIdle(client);
-    expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/work`);
+    expect(router.state.location.pathname).toBe(otherDraft);
+    expect(otherMessage).toHaveValue('another task');
+    expect(route.posted).toEqual([]);
 
-    await router.navigate(-1);
-
-    await waitFor(() =>
-      expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`),
-    );
+    await act(() => router.navigate(`/factories/${FACTORY_ID}/user/threads/${DRAFT_SESSION_ID}`));
     await waitFor(() => expect(route.posted).toEqual(['fix the login bug']));
-    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('');
-    expect(screen.queryByText(/The previous message may not have been sent/)).not.toBeInTheDocument();
     expect(route.createBodies).toHaveLength(1);
+    route.finishWorkspace();
+    await waitForMutationsIdle(client);
+  });
+
+  it('restores the prompt, image and model for retry when creation fails after Back', async () => {
+    const { user, route, client, router, create, message, container } = await openDraftWithPendingCreate(1);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach images' })).toBeEnabled());
+    await pickModelWithHighThinking(user);
+    const form = container.querySelector('form');
+    assert(form);
+    fireEvent.drop(form, { dataTransfer: { files: [new File(['png'], 'shot.png', { type: 'image/png' })] } });
+    expect(await screen.findByRole('button', { name: 'Remove shot.png' })).toBeInTheDocument();
+    await sendAndLeaveForBoard(user, message, router);
+    await returnToPendingDraft(router);
+    create.resolve();
+
+    expect(await screen.findByText(/Could not create the session/, undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/user/new/${DRAFT_SESSION_ID}`);
+    expect(screen.getAllByText(/Could not create the session/)).toHaveLength(1);
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('fix the login bug');
+    expect(screen.getByRole('button', { name: 'Remove shot.png' })).toBeInTheDocument();
+    expect(screen.queryByText('fix the login bug', { selector: 'main p' })).not.toBeInTheDocument();
+    expect(route.createBodies).toHaveLength(1);
+
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus());
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(route.posted).toEqual(['fix the login bug']));
+    expect(route.bindingsBeforePrompt).toEqual(['model:openai/gpt-5.4-mini thinking:high']);
+    expect(route.createBodies).toHaveLength(2);
+    expect(screen.queryByText(/Could not create the session/)).not.toBeInTheDocument();
 
     route.finishWorkspace();
     await waitForMutationsIdle(client);
@@ -434,16 +519,7 @@ describe('a user session draft on the real thread route', () => {
 
     const message = await screen.findByRole('textbox', { name: 'Message' });
     await waitFor(() => expect(message).toBeEnabled());
-    const modelPicker = await screen.findByLabelText('Session model');
-    await waitFor(() => expect(modelPicker).toHaveTextContent('GPT-4o Mini'));
-    await user.click(modelPicker);
-    await user.click(await screen.findByRole('option', { name: /GPT-5\.4 Mini/ }));
-    await waitFor(() => expect(modelPicker).toBeEnabled());
-    if (modelPicker.getAttribute('aria-expanded') !== 'true') await user.click(modelPicker);
-    await screen.findByRole('group', { name: /^Thinking: Medium/ });
-    const ramp = screen.getByRole('slider', { name: 'Thinking' });
-    fireEvent.change(ramp, { target: { value: '3' } });
-    fireEvent.keyUp(ramp);
+    await pickModelWithHighThinking(user);
     await user.type(message, 'fix the login bug');
     await user.keyboard('{Enter}');
 
@@ -480,16 +556,7 @@ describe('a user session draft on the real thread route', () => {
 
     const message = await screen.findByRole('textbox', { name: 'Message' });
     await waitFor(() => expect(message).toBeEnabled());
-    const modelPicker = await screen.findByLabelText('Session model');
-    await waitFor(() => expect(modelPicker).toHaveTextContent('GPT-4o Mini'));
-    await user.click(modelPicker);
-    await user.click(await screen.findByRole('option', { name: /GPT-5\.4 Mini/ }));
-    await waitFor(() => expect(modelPicker).toBeEnabled());
-    if (modelPicker.getAttribute('aria-expanded') !== 'true') await user.click(modelPicker);
-    await screen.findByRole('group', { name: /^Thinking: Medium/ });
-    const ramp = screen.getByRole('slider', { name: 'Thinking' });
-    fireEvent.change(ramp, { target: { value: '3' } });
-    fireEvent.keyUp(ramp);
+    await pickModelWithHighThinking(user);
     await user.type(message, 'fix the login bug');
     await user.keyboard('{Enter}');
     expect(await screen.findByText('fix the login bug', { selector: 'main p' }, { timeout: 5000 })).toBeInTheDocument();

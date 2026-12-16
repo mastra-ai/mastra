@@ -5,6 +5,7 @@ import type { CreateUserSessionInput } from '@mastra/playground-ui/domains/facto
 import { useChatModels } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModels';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 import { useDraftSessionStart } from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useDraftSessionStart';
+import { takeFailedDraftStart } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/draftSessionStarts';
 import { useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 
@@ -44,11 +45,11 @@ export async function createCachedUserSession(
 export function useStartUserSessionFromDraft(): DraftSessionStart {
   const { baseUrl, factorySessionState } = useChatSessionContext();
   const { activeModelId } = useChatModels();
-  const { factoryProjectId } = useSessionHost();
+  const { factoryProjectId, draftSessionId } = useSessionHost();
   const queryClient = useQueryClient();
   const projectRepositoryId = factorySessionState?.projectRepositoryId;
 
-  return useDraftSessionStart({
+  const start = useDraftSessionStart({
     ready: factoryProjectId !== undefined && projectRepositoryId !== undefined,
     createSession: async ({ draftId, prompt }) => {
       if (!factoryProjectId || !projectRepositoryId) throw new Error("the session's repository is not known");
@@ -65,4 +66,9 @@ export function useStartUserSessionFromDraft(): DraftSessionStart {
       return { sessionId: draftId, threadId: draftId };
     },
   });
+
+  return {
+    ...start,
+    takeFailedStart: () => (draftSessionId ? takeFailedDraftStart(queryClient, draftSessionId) : undefined),
+  };
 }

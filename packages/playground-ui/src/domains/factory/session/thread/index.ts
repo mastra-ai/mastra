@@ -14,6 +14,11 @@ export * from './chat/context/ComposerImagesContext';
 export * from './chat/context/DraftSessionStartContext';
 export * from './chat/context/transcriptKey';
 export * from './chat/hooks/useDraftSessionStart';
+export {
+  awaitDraftSessionStart,
+  takeFailedDraftStart,
+  type DraftStartFailure,
+} from './chat/services/draftSessionStarts';
 export * from './chat/context/ChatCommandsProvider';
 export * from './chat/context/ChatCommandsContext';
 export * from './chat/context/ChatMessageBoundary';

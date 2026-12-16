@@ -26,6 +26,7 @@ import {
   pullRequestSubscriptionsQueryOptions,
   voiceSettingsQueryOptions,
 } from '@mastra/react/hooks/factory';
+import { awaitDraftSessionStart } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/draftSessionStarts';
 import { factoryProjectQueryOptions } from '../hooks/useFactoryDefaultModel';
 import { gitLabStatusQueryOptions } from '../hooks/useGitLabData';
 import { githubStatusQueryOptions } from '../hooks/useGithubStatus';
@@ -67,24 +68,36 @@ export interface RouteLoaderServices {
 /** Starts a page's reads. A prefetch may return the reads a held navigation waits for. */
 export type Prefetch = (services: RouteLoaderServices, args: LoaderFunctionArgs) => void | Promise<unknown>;
 
+/** A prerequisite for entering a route, even when its reads can finish in the background. */
+export type EntryWait = (services: RouteLoaderServices, args: LoaderFunctionArgs) => Promise<unknown> | undefined;
+
 /**
  * Route loaders start a page's code and reads as the navigation begins, and a click never waits
  * for them: the page opens at once and shows its own loading states while the reads it shares
  * with the loader answer. Only a navigation that keeps the page on screen (`holdsNavigation`),
- * such as a draft continuing into its thread, waits for the reads its prefetch returns.
+ * such as a draft continuing into its thread, waits for the reads its prefetch returns. A page
+ * that can't open before some work ends names it as `waitFor`, which runs before its prefetch.
  */
 export function createLoadOnEntry(services: RouteLoaderServices | undefined, holdsNavigation?: () => boolean) {
   return function loadOnEntry(
     prefetch?: Prefetch,
     page?: Pick<LazyPageComponent, 'preload'>,
     shouldRevalidate: ShouldRevalidateFunction = () => false,
+    waitFor?: EntryWait,
   ) {
     if (!services) return {};
+    const enter = (args: LoaderFunctionArgs) => {
+      const reads = prefetch?.(services, args);
+      return holdsNavigation?.() ? reads : undefined;
+    };
     return {
       loader: (args: LoaderFunctionArgs) => {
         page?.preload().catch(noop);
-        const reads = prefetch?.(services, args);
-        return holdsNavigation?.() ? reads : undefined;
+        const waiting = waitFor?.(services, args);
+        if (!waiting) return enter(args);
+        return waiting.then(() => {
+          if (!args.request.signal.aborted) return enter(args);
+        });
       },
       shouldRevalidate,
     };
@@ -248,6 +261,10 @@ export const prefetchDraft: Prefetch = (services, args) => {
 /** Each draft is its own: returning to one may find its session started, which sends it on to the thread. */
 export const reloadOnAnotherDraft: ShouldRevalidateFunction = ({ currentParams, nextParams }) =>
   currentParams.draftSessionId !== nextParams.draftSessionId;
+
+/** Wait for the first send before deciding whether Back should show the draft or its thread. */
+export const awaitDraftStart: EntryWait = ({ queryClient }, { params, request }) =>
+  params.draftSessionId ? awaitDraftSessionStart(queryClient, params.draftSessionId, request.signal) : undefined;
 
 /**
  * A card's draft offers the card's own actions under the composer, and its panel names the

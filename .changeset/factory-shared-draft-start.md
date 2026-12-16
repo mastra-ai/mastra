@@ -18,6 +18,8 @@ return <SessionView start={start} emptyState={<MyDraftHeading />} />;
 
 For a card's draft, pass the card too: `useDraftSessionStart({ ready, createSession, card: { item, bindSession } })`. The hook needs a `QueryClientProvider` above it and `SessionHost.draftSessionId` set on the draft, and is mounted once per draft, e.g. `<Draft key={draftId} />`.
 
+If someone leaves a draft and presses Back while the session is starting, the draft route can wait for `awaitDraftSessionStart(queryClient, draftId, signal)` before opening the thread. If creation fails while the draft is closed, supply `takeFailedStart: () => takeFailedDraftStart(queryClient, draftId)` on `start` to restore the prompt, images, model and thinking setting for retry.
+
 `ChatTranscriptApi.pushNotice` takes an optional `id`, and the new optional `dismissNotice(id)` removes that notice and leaves the others.
 
 Fixed a failed start's error staying under the message after a retry worked: a start that rejects shows its error's message in the transcript, and the next attempt takes that notice back. This holds for any `start` a host provides, on a transcript with `dismissNotice`, which `ManagedAgentSessionProvider` now has.

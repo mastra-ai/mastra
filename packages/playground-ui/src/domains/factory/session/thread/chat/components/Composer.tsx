@@ -1,5 +1,5 @@
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
-import { useContext, useEffect, useEffectEvent, useId, useState } from 'react';
+import { useContext, useEffect, useEffectEvent, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { useChatCommands } from '../context/ChatCommandsContext';
 import { isEndedPrompt } from '../context/ChatSessionActionsContext';
@@ -15,6 +15,7 @@ import { useChatTranscript } from '../context/useChatTranscript';
 import { useSessionNavigate } from '../context/useSessionNavigate';
 import { useComposerConnectionNotice } from '../hooks/useComposerConnectionNotice';
 import { useCreateUserSessionFromDraft } from '../hooks/useCreateUserSessionFromDraft';
+import { useDraftStartFailure } from '../hooks/useDraftStartFailure';
 import { clearPendingHandoff } from '../hooks/useHandoffPrompt';
 import { usePendingPlanFeedback } from '../hooks/usePendingPlanFeedback';
 import { usePreparingThreadId } from '../hooks/usePreparingThreadId';
@@ -66,10 +67,8 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
   const { status } = useChatConnection();
   const connectionNotice = useComposerConnectionNotice(status);
   const connectionLost = connectionNotice !== undefined;
-  const { busy, phase, localUser, failLocalUser, reset, clearPending, pushNotice, dismissNotice } = useChatTranscript();
-  // A failed start's notice belongs to that attempt: the next one takes it back, so it can't read the run
-  // that start sends as failed.
-  const startFailureNoticeId = useId();
+  const { busy, phase, localUser, failLocalUser, reset, clearPending, pushNotice } = useChatTranscript();
+  const startFailure = useDraftStartFailure(draftStart);
   const chatPreparing = phase === 'initializing';
   const scroller = useOptionalMessageScroller();
   const { isLoading: modelLoading, error: modelError } = useChatModels();
@@ -276,18 +275,14 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
       return;
     }
     if (draftStart) {
-      dismissNotice?.(startFailureNoticeId);
+      startFailure.dismiss();
       try {
         await withPendingImages(async files => draftStart.start({ prompt: message, files }));
       } catch (error) {
         updateDraft(text);
         restoreAnnotations(sentAnnotations);
         clearPending();
-        pushNotice(
-          error instanceof Error ? error.message : 'Could not create the session. Try again.',
-          'error',
-          startFailureNoticeId,
-        );
+        startFailure.show(error);
       }
       return;
     }

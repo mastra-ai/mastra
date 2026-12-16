@@ -6,12 +6,13 @@ import { useState } from 'react';
 import { itemSessionSpec } from '../../../../card/board-items';
 import type { CardDraftStart } from '../../../../card-session/card-draft-view';
 import type { CardDraftSession } from '../../../../card-session/use-card-draft-start';
-import type { PendingImage } from '../context/ComposerImagesContext';
 import { useSessionHost } from '../context/SessionHostContext';
 import { useContinueIntoThread } from '../context/transcriptKey';
 import { useChatModels } from '../context/useChatModels';
 import { useChatTranscript } from '../context/useChatTranscript';
 import { useSessionNavigate } from '../context/useSessionNavigate';
+import { draftSessionStartKey, DraftStartFailure, takeFailedDraftStart } from '../services/draftSessionStarts';
+import type { DraftFirstPrompt } from '../services/draftSessionStarts';
 import { stashHandoffFiles } from '../services/handoffFiles';
 import { startPromptHandoff } from './useHandoffPrompt';
 
@@ -37,20 +38,15 @@ export interface DraftSessionStartOptions {
   };
 }
 
-interface FirstPrompt {
-  draftId: string;
-  prompt: string;
-  files: PendingImage[];
-  shownMessageId: string;
-}
-
 /**
  * Starts a draft's session from its first prompt, for `SessionView`'s `start`. The prompt shows in the
  * draft's transcript at once; the host's `createSession` creates the session, a card's `bindSession`
  * records it on the card, and the thread opens in place with the prompt handed off to it, sent once.
  * A failed start takes the prompt back off the transcript and rejects with why, which the composer
  * shows while it gets the prompt back. Someone who left the draft while its session started stays
- * where they went, and the thread sends the prompt once when they open it in this tab.
+ * where they went, and the thread sends the prompt once when they open it in this tab. A host's draft
+ * route returning to the draft mid-start waits for it with `awaitDraftSessionStart`; a start that failed
+ * meanwhile can be recovered with `takeFailedDraftStart`.
  *
  * Mount it once per draft, keyed by the draft's id: one mount's starts open one draft's thread.
  */
@@ -65,29 +61,51 @@ export function useDraftSessionStart({ ready, createSession, card }: DraftSessio
   const own = (sessionId: string) =>
     setOwnedSessionIds(owned => (owned.includes(sessionId) ? owned : [...owned, sessionId]));
 
+  async function createDraftSession(draft: DraftFirstPrompt, draftId: string) {
+    const session = await createSession({ draftId, prompt: draft.prompt, created: created => own(created.sessionId) });
+    own(session.sessionId);
+    if (card) {
+      await card.bindSession?.({
+        workItemId: card.item.id,
+        sessionId: session.sessionId,
+        threadId: session.threadId,
+        branch: itemSessionSpec(card.item).branch,
+      });
+    }
+    return session;
+  }
+
+  async function startSession({
+    draftId,
+    draft,
+    shownMessageId,
+  }: {
+    draftId: string;
+    draft: DraftFirstPrompt;
+    shownMessageId: string;
+  }) {
+    try {
+      const session = await createDraftSession(draft, draftId);
+      // A thread opened after the draft unmounts still needs the original prompt in this tab.
+      stashHandoffFiles(session.sessionId, draft.files);
+      const handoff = startPromptHandoff(session.sessionId, draft.prompt, {
+        shownMessageId,
+        modelSelection: draft.modelSelection,
+      });
+      return { session, handoff };
+    } catch (cause) {
+      throw new DraftStartFailure(draft, cause);
+    }
+  }
+
   const creation = useMutation({
-    mutationFn: async ({ draftId, prompt, files, shownMessageId }: FirstPrompt) => {
-      const session = await createSession({ draftId, prompt, created: created => own(created.sessionId) });
-      own(session.sessionId);
-      if (card) {
-        await card.bindSession?.({
-          workItemId: card.item.id,
-          sessionId: session.sessionId,
-          threadId: session.threadId,
-          branch: itemSessionSpec(card.item).branch,
-        });
-      }
-      // Handed off even when the draft is gone, so opening the thread later in this tab still sends the prompt.
-      stashHandoffFiles(session.sessionId, files);
-      return {
-        session,
-        handoff: startPromptHandoff(session.sessionId, prompt, { shownMessageId, modelSelection: selection }),
-      };
-    },
+    mutationKey: draftSessionId === undefined ? undefined : draftSessionStartKey(draftSessionId),
+    mutationFn: startSession,
   });
 
   const start: CardDraftStart['start'] = async ({ prompt, files }) => {
     if (!draftSessionId || !ready) throw new Error('Could not create the session. Reload the page and try again.');
+    const draft = { prompt, files, modelSelection: selection };
     const shownMessageId = localUser(prompt, false, files);
     try {
       // Whoever left stays where they went: `mutateAsync`'s own callbacks don't run once this draft unmounts
@@ -95,18 +113,21 @@ export function useDraftSessionStart({ ready, createSession, card }: DraftSessio
       // `MutationObserver` calls them only `if (this.#mutateOptions && this.hasListeners())`), and while the
       // draft is still on screen, `useSessionNavigate` skips opening the thread once they are headed elsewhere.
       await creation.mutateAsync(
-        { draftId: draftSessionId, prompt, files, shownMessageId },
+        { draftId: draftSessionId, draft, shownMessageId },
         {
           onSuccess: ({ session, handoff }) => {
             if (card) continueIntoThread(session, handoff);
             else navigate(links.userThread(session.threadId), { replace: true, state: handoff });
           },
+          // Shown by this mount, so a later one doesn't give the prompt back again.
+          onError: (_error, { draftId }, _result, { client }) => {
+            takeFailedDraftStart(client, draftId);
+          },
         },
       );
     } catch (error) {
       failLocalUser(shownMessageId);
-      const message = error instanceof Error ? error.message : 'Session creation failed';
-      throw new Error(`Could not create the session: ${message}. Try again.`, { cause: error });
+      throw error;
     }
   };
 
