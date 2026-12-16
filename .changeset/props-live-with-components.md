@@ -5,9 +5,9 @@
 Moved component prop types into the files of the components that use them, so there are no more props-only files.
 
 - `ComboboxPickerProps` (exported with `Combobox`) replaces `PickerTriggerProps` for the dataset, agent and workflow pickers and their loading and error states.
-- `CostCellProps` and `TokensCellProps` replace `UsageCellProps`.
+- `CostCellProps` and `TokensCellProps` replace `UsageCellProps`: type a cost cell's props as `CostCellProps` and a tokens cell's as `TokensCellProps`.
 - `listSearchProps` is still exported from `SearchInput`, unchanged.
-- `boardPropertiesMenuProps` is no longer exported.
+- `boardPropertiesMenuProps` is no longer exported. Render `FactoryBoardViewControls`, which builds the properties menu from the board view itself, instead of spreading `boardPropertiesMenuProps(view, fields, currentUserId)` into `BoardViewControls`.
 
 ```ts
 // Before
