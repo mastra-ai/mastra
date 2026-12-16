@@ -1,5 +1,37 @@
 # @mastra/platform
 
+## 0.5.0-alpha.14
+
+### Patch Changes
+
+- Enable Knowledge activity date ranges and oldest-first pagination on compatible hosted services. Refuse unsupported ranges instead of returning unfiltered activity. ([#33546](https://github.com/mastra-ai/mastra/pull/33546))
+
+- Allow hosted Knowledge scopes with parent-dependent access rules to check placement atomically. Guarded placement stays unavailable until the service supports the parent check. ([#33542](https://github.com/mastra-ai/mastra/pull/33542))
+
+- PlatformKnowledge now reads item links and the instance's property schemas from the hosted Knowledge service. Pages show the sequence items that link to them, and agents resolve property schemas from the instance config, not only the ones importers saved. Against a service that doesn't have these operations yet, item links read as none and schemas come from importers, as before. ([#33537](https://github.com/mastra-ai/mastra/pull/33537))
+
+- `PlatformKnowledge` can delete Knowledge scopes. Each deletion chunk goes to the Knowledge service as one operation, which runs it in its own transaction. A service that doesn't serve it reports scope deletion as unsupported, and an over-limit scope fails with `KnowledgeScopeDeleteTooLargeError`. ([#33562](https://github.com/mastra-ai/mastra/pull/33562))
+
+- `PlatformKnowledge` now supports Knowledge sequences. Agents connected through it can create sequence pages and append, edit, remove and read sequence items. Sequence reads go to the Knowledge service. Sequence page creation and item writes go as one service operation each, and the service runs them in its own transaction. Raw sequence writes and locks are never sent. Against a service that doesn't offer sequence operations yet, reads list no items as before, and writes are refused as unsupported. ([#33537](https://github.com/mastra-ai/mastra/pull/33537))
+
+- Updated dependencies [[`78e6ad5`](https://github.com/mastra-ai/mastra/commit/78e6ad57ad9baebb571a4c12467b4e19e79e0364), [`f4d8afc`](https://github.com/mastra-ai/mastra/commit/f4d8afc5dd9693dd0bd220fc7b660693187fced3), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`bd4396f`](https://github.com/mastra-ai/mastra/commit/bd4396f60bf3d7f7cbef7756ad0df406f762cc8f), [`7028861`](https://github.com/mastra-ai/mastra/commit/7028861e6309c6122e3081cdbf5a3e9e6021a0bc), [`79b4bc3`](https://github.com/mastra-ai/mastra/commit/79b4bc3619950443573652ecff8fdbaf8bcd3544), [`9eae6ba`](https://github.com/mastra-ai/mastra/commit/9eae6ba4ab313969aa4e04cafb135e39364c1488), [`daa53f8`](https://github.com/mastra-ai/mastra/commit/daa53f83f48a2e6a76961502422bc79c1be63bc5), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`c403457`](https://github.com/mastra-ai/mastra/commit/c403457f6bc2011145da4b6b5f7f3a58aea5094d), [`3c71fbe`](https://github.com/mastra-ai/mastra/commit/3c71fbeaab11f1575e6ff67f00ec4a7db31bcc2a)]:
+  - @mastra/core@1.90.0-alpha.13
+  - @mastra/client-js@1.66.0-alpha.13
+  - @mastra/platform-workspace@2.1.0-alpha.4
+
+## 0.5.0-alpha.13
+
+### Patch Changes
+
+- Updated dependencies [[`3e275c2`](https://github.com/mastra-ai/mastra/commit/3e275c22ef94c6fc5e2ec13c6bc6310dea7c98c9), [`5af1621`](https://github.com/mastra-ai/mastra/commit/5af1621eb0d99f8f026e6a0c197206feff9425c9), [`2c25762`](https://github.com/mastra-ai/mastra/commit/2c25762d15fb7e8ccdccc6a97a1837d0f56283f1), [`f09c626`](https://github.com/mastra-ai/mastra/commit/f09c626c5bf7c3441c799ff80cb0822de2da70b4), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`aa2174e`](https://github.com/mastra-ai/mastra/commit/aa2174e7148f7b03777f1e0037488481cac379a8), [`56a67b0`](https://github.com/mastra-ai/mastra/commit/56a67b0871e1d5d6af4eb122476343120d22bd48), [`8102b70`](https://github.com/mastra-ai/mastra/commit/8102b70ea624ec9bb4abd1263c3b599da6298662), [`30f7747`](https://github.com/mastra-ai/mastra/commit/30f774728632ff87f1f8dd68e1a3b5f6171afe1f), [`0c8d472`](https://github.com/mastra-ai/mastra/commit/0c8d4725cbf57ee239fa157e448170ad8b470d64), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`802da3f`](https://github.com/mastra-ai/mastra/commit/802da3f09cb874bd80a139b92de2092977f6cf05), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`95deece`](https://github.com/mastra-ai/mastra/commit/95deece3b282a96184786bf29f89129b0fc146a2), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a)]:
+  - @mastra/agent-browser@0.8.1-alpha.0
+  - @mastra/core@1.90.0-alpha.12
+  - @mastra/client-js@1.66.0-alpha.12
+  - @mastra/redis@1.5.0-alpha.1
+  - @mastra/libsql@1.35.0-alpha.6
+  - @mastra/pg@1.41.0-alpha.7
+  - @mastra/connect@1.7.0-alpha.4
+
 ## 0.5.0-alpha.12
 
 ### Patch Changes

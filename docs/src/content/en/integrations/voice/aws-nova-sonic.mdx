@@ -278,7 +278,8 @@ The voice provider never logs your secret access key or session token. When `deb
   {
     name: 'knowledgeBaseConfig',
     type: '{ knowledgeBaseId?: string; dataSourceId?: string }',
-    description: 'Knowledge base used when knowledge grounding is enabled.',
+    description:
+      'Accepted for compatibility but not currently sent to Nova 2 Sonic, which does not support knowledge base grounding in its bidirectional API.',
     isOptional: true,
   },
 ]}

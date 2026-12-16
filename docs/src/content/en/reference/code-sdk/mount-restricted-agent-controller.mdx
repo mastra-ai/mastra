@@ -188,7 +188,7 @@ The factory also skips gateway synchronization, local thread locks, model usage 
   },
   {
     name: 'buildServerConfig',
-    type: '(deps: { controller: AgentController }) => ServerConfig',
+    type: "(deps: { controller: AgentController }) => Omit<ServerConfig, 'apiRoutes'>",
     description:
       'Builds additional server configuration from the restricted controller. Ignored when `mastra` is provided.',
     isOptional: true,

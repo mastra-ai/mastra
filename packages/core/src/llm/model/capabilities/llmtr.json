@@ -50,14 +50,30 @@
     "upstage/solar-pro4"
   ],
   "reasoning": {
+    "qwen3-6-35b": [
+      {
+        "type": "toggle"
+      }
+    ],
     "gemma-4": [
       {
         "type": "toggle"
       }
     ],
-    "qwen3-6-35b": [
+    "qwen/qwen3-vl-plus": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen/qwen3.6-plus": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
       }
     ],
     "qwen/qwen3.7-plus": [
@@ -76,15 +92,7 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen3.6-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen/qwen3-vl-plus": [
+    "qwen/qwen-flash": [
       {
         "type": "toggle"
       },
@@ -100,22 +108,6 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen/qwen3.6-plus": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
     "qwen/qwen3.5-plus": [
       {
         "type": "toggle"
@@ -124,10 +116,12 @@
         "type": "budget_tokens"
       }
     ],
-    "meta/muse-spark-1.2-contributor": [
+    "qwen/qwen3.6-flash": [
       {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh"]
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
       }
     ],
     "sakana/fugu-ultra": [
@@ -136,19 +130,25 @@
         "values": ["high", "xhigh"]
       }
     ],
+    "meta/muse-spark-1.2-contributor": [
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high", "xhigh"]
+      }
+    ],
     "upstage/solar-pro4": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "thinkingmachines/inkling-small": [
+    "thinkingmachines/inkling": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
       }
     ],
-    "thinkingmachines/inkling": [
+    "thinkingmachines/inkling-small": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh"]

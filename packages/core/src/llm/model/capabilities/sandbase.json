@@ -71,6 +71,15 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "moonshotai/kimi-k3": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "z-ai/glm-5.3": [
       {
         "type": "effort",
@@ -78,15 +87,6 @@
       }
     ],
     "z-ai/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "moonshotai/kimi-k3": [
-      {
-        "type": "toggle"
-      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]

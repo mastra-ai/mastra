@@ -9,14 +9,20 @@ import { getTraceRootSpan, getTraceThreadId } from '../trace-thread-context';
 import type { TracesListViewTrace } from '../traces-list/traces-list-types';
 import { useTracesList, useTracesSelection } from './traces-explorer-context';
 import { TracesExplorerPanelContext, useTracesExplorerPanel } from './traces-explorer-panel-context';
-import type { PanelSize, TracesExplorerPanelContextValue } from './traces-explorer-panel-context';
+import type { TracesExplorerPanelContextValue } from './traces-explorer-panel-context';
 import { ScoreDataPanelView } from '@/domains/scores/components/score-data-panel-view';
 import type { ScoreDataPanelDatasetDialogArgs } from '@/domains/scores/components/score-data-panel-view';
 
 const NO_ROWS: TracesListViewTrace[] = [];
 
-/** The drawer widens while a span is open, so the main and span columns both fit. */
-const panelSizeFor = (hasOpenSpan: boolean): PanelSize => (hasOpenSpan ? 'wide' : 'half');
+// Wide enough for the header to show the trace's metadata (what ran, how it ended, its stats) on one row.
+const TRACE_WIDTH = '56rem';
+// Half the page, but never less than the trace's own width plus the span column at its default 30rem
+// (`TracePanel.Body`), so the span tree keeps its width as a span opens beside it.
+const OPEN_SPAN_WIDTH = 'max(50%, 86rem)';
+
+/** The drawer widens while a span is open, so the span column comes in beside the span tree. */
+const panelWidthFor = (hasOpenSpan: boolean) => (hasOpenSpan ? OPEN_SPAN_WIDTH : TRACE_WIDTH);
 
 type DatasetDialogTarget = { traceId: string; rootSpanId: string | undefined };
 
@@ -80,7 +86,7 @@ export function TracesExplorerPanel({
       onClose: () => setDatasetTarget(undefined),
     },
     openDatasetDialog: setDatasetTarget,
-    size: panelSizeFor(keepSpan || !!selection.spanId),
+    width: panelWidthFor(keepSpan || !!selection.spanId),
     scoreDepth: isThreadOpen ? 3 : 2,
   };
 
@@ -110,12 +116,15 @@ export function TracesExplorerPanel({
   );
 }
 
-export type TracesExplorerPanelFrameProps = Omit<TracePanelFrameProps, 'variant' | 'size' | 'depth' | 'title'>;
+export type TracesExplorerPanelFrameProps = Omit<
+  TracePanelFrameProps,
+  'variant' | 'size' | 'width' | 'depth' | 'title'
+>;
 
 /** The trace drawer, sized for the open trace and named "Trace details". Takes the `TracePanel.Frame` slots. */
 export function TracesExplorerPanelFrame(props: TracesExplorerPanelFrameProps) {
-  const { size } = useTracesExplorerPanel();
-  return <TracePanel.Frame {...props} title="Trace details" size={size} />;
+  const { width } = useTracesExplorerPanel();
+  return <TracePanel.Frame {...props} title="Trace details" width={width} />;
 }
 
 /** Steps to the previous or next trace of the list. */

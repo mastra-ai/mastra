@@ -1,5 +1,41 @@
 # @mastra/react
 
+## 1.19.0-alpha.13
+
+### Minor Changes
+
+- Added hooks that read what a Factory new session shows, so any host can show its starters and activity band. ([#33521](https://github.com/mastra-ai/mastra/pull/33521))
+
+  - `useNewSessionStarters(factoryProjectId)` reads the project's default board and what it counts for the starters.
+  - `useFactoryActivity(factoryProjectId, depth)` reads when cards came in and shipped, when automated runs started, and how many cards have a session working or waiting, over the last `'week'` or `'month'`.
+
+  ```tsx
+  const starters = useNewSessionStarters(factoryId); // { board, counts, countedAt } once read
+  const { cardTimes, runStarts, runsStatus, live } = useFactoryActivity(factoryId, 'week');
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`78e6ad5`](https://github.com/mastra-ai/mastra/commit/78e6ad57ad9baebb571a4c12467b4e19e79e0364), [`f4d8afc`](https://github.com/mastra-ai/mastra/commit/f4d8afc5dd9693dd0bd220fc7b660693187fced3), [`ea1d441`](https://github.com/mastra-ai/mastra/commit/ea1d441622cdb25234e842c49c2a658c9f8a5d99), [`bd4396f`](https://github.com/mastra-ai/mastra/commit/bd4396f60bf3d7f7cbef7756ad0df406f762cc8f), [`7028861`](https://github.com/mastra-ai/mastra/commit/7028861e6309c6122e3081cdbf5a3e9e6021a0bc), [`79b4bc3`](https://github.com/mastra-ai/mastra/commit/79b4bc3619950443573652ecff8fdbaf8bcd3544), [`9eae6ba`](https://github.com/mastra-ai/mastra/commit/9eae6ba4ab313969aa4e04cafb135e39364c1488), [`daa53f8`](https://github.com/mastra-ai/mastra/commit/daa53f83f48a2e6a76961502422bc79c1be63bc5), [`c403457`](https://github.com/mastra-ai/mastra/commit/c403457f6bc2011145da4b6b5f7f3a58aea5094d), [`3c71fbe`](https://github.com/mastra-ai/mastra/commit/3c71fbeaab11f1575e6ff67f00ec4a7db31bcc2a)]:
+  - @mastra/core@1.90.0-alpha.13
+  - @mastra/client-js@1.66.0-alpha.13
+
+## 1.19.0-alpha.12
+
+### Minor Changes
+
+- Added `useTraceScores()` to `@mastra/react/hooks/scores`: a trace's scores whichever of its spans they were saved on, polled like `useTraceSpanScores()`. Fixes [#32336](https://github.com/mastra-ai/mastra/issues/32336). ([#33230](https://github.com/mastra-ai/mastra/pull/33230))
+
+  ```tsx
+  const { data } = useTraceScores({ traceId, page });
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`3e275c2`](https://github.com/mastra-ai/mastra/commit/3e275c22ef94c6fc5e2ec13c6bc6310dea7c98c9), [`5af1621`](https://github.com/mastra-ai/mastra/commit/5af1621eb0d99f8f026e6a0c197206feff9425c9), [`2c25762`](https://github.com/mastra-ai/mastra/commit/2c25762d15fb7e8ccdccc6a97a1837d0f56283f1), [`f09c626`](https://github.com/mastra-ai/mastra/commit/f09c626c5bf7c3441c799ff80cb0822de2da70b4), [`0f39af2`](https://github.com/mastra-ai/mastra/commit/0f39af2e4640fb86a03e05b9eae733a85d79e127), [`56a67b0`](https://github.com/mastra-ai/mastra/commit/56a67b0871e1d5d6af4eb122476343120d22bd48), [`8102b70`](https://github.com/mastra-ai/mastra/commit/8102b70ea624ec9bb4abd1263c3b599da6298662), [`30f7747`](https://github.com/mastra-ai/mastra/commit/30f774728632ff87f1f8dd68e1a3b5f6171afe1f), [`0c8d472`](https://github.com/mastra-ai/mastra/commit/0c8d4725cbf57ee239fa157e448170ad8b470d64), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`12a2c1a`](https://github.com/mastra-ai/mastra/commit/12a2c1ae2ff6d59b1fffae9127f98a5c9d497099), [`95deece`](https://github.com/mastra-ai/mastra/commit/95deece3b282a96184786bf29f89129b0fc146a2), [`c326605`](https://github.com/mastra-ai/mastra/commit/c326605e05b85b6a258b35fe70d34439b8fe885a)]:
+  - @mastra/core@1.90.0-alpha.12
+  - @mastra/client-js@1.66.0-alpha.12
+
 ## 1.19.0-alpha.11
 
 ### Patch Changes

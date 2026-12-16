@@ -611,6 +611,8 @@ Each agent turn calls the model once. The `chat` span is that call and is the on
 - `gen_ai.usage.output_tokens` - Number of output tokens
 - `gen_ai.request.temperature` - Sampling temperature
 - `gen_ai.response.finish_reasons` - Completion reasons
+- `mastra.model_inference.provider_options` - The call's `providerOptions` as JSON, for example the reasoning effort
+- `mastra.model_inference.parameters` - Model settings with no `gen_ai.request.*` attribute as JSON, for example `maxRetries`. Request headers aren't exported.
 
 ### Protocol selection guide
 
@@ -686,7 +688,7 @@ The `OtelBridge` provides two-way integration:
 
 - Reads from OTEL ambient context (AsyncLocalStorage) automatically
 - Inherits trace ID and parent span ID from active OTEL spans
-- Respects OTEL sampling decisions: if a trace isn't sampled, Mastra won't create spans for it
+- Respects OTEL sampling decisions: Mastra still creates its OTEL spans, and the configured sampler decides whether they record and export
 - No manual trace ID passing required when OTEL auto-instrumentation is active
 
 **From Mastra to OTEL:**

@@ -45,7 +45,7 @@ const processor = new BatchPartsProcessor({
             name: 'maxWaitTime',
             type: 'number',
             description:
-              "Maximum time to wait before emitting a batch (in milliseconds). If set, will emit the current batch even if it hasn't reached batchSize",
+              "Maximum time to wait before emitting a batch (in milliseconds). When the time limit is reached, the batch is marked for flushing and emits with the next stream part, even if it hasn't reached batchSize",
             isOptional: true,
             default: 'undefined (no timeout)',
           },

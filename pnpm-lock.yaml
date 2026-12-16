@@ -74,6 +74,7 @@ catalogs:
 overrides:
   yaml@>=1.0.0 <1.10.3: 1.10.3
   cross-spawn@>=7.0.0 <7.1.0: 7.1.2
+  websocket-driver@<0.8.3: 0.8.3
   hono@<4.13.27: 4.13.27
   '@lancedb/lancedb>@huggingface/transformers': '-'
   '@lancedb/lancedb>openai': '-'
@@ -33302,10 +33303,6 @@ packages:
     resolution: {integrity: sha512-CHbl2ZQbxx164IgWRgzJno4hWtM4tFbRam1QfI3Yxhs3w/DvqluVxVWeXs3oL5/fbGkSNLKo0Ty5MgUWceNhog==}
     engines: {node: '>=6.0.0', npm: '>=3.10.0'}
 
-  websocket-driver@0.7.5:
-    resolution: {integrity: sha512-ZL2+3c7kMBdIRCMz6l8jQMHyGVxj+UL+xVk74Ombiciboca8rHa15L86B19E5oh1pL9Ii/uj54gtsIrZGMo6zA==}
-    engines: {node: '>=0.8.0'}
-
   websocket-driver@0.8.3:
     resolution: {integrity: sha512-p8+UX0d2H+gKfbaHOhr201sNQ/+vmkCULSGqRJp5pOxzOG8KKGnbuzqDuhoPqnKNC/vgM1c0COdMKSTjasDNpA==}
     engines: {node: '>=0.10.0'}
@@ -58661,7 +58658,7 @@ snapshots:
     dependencies:
       faye-websocket: 0.11.4
       uuid: 11.1.1
-      websocket-driver: 0.7.5
+      websocket-driver: 0.8.3
 
   socks-proxy-agent@8.0.5(supports-color@10.2.2):
     dependencies:
@@ -60708,12 +60705,6 @@ snapshots:
   webrtc-adapter@9.0.6:
     dependencies:
       sdp: 3.2.2
-
-  websocket-driver@0.7.5:
-    dependencies:
-      http-parser-js: 0.5.10
-      safe-buffer: '@socketregistry/safe-buffer@1.0.9'
-      websocket-extensions: 0.3.0
 
   websocket-driver@0.8.3:
     dependencies:

@@ -122,8 +122,8 @@ The script prints `Voice works:` followed by the transcript. For another format,
           {
             name: 'apiKey',
             type: 'string',
-            description: 'Gladia API key. Falls back to the GLADIA_API_KEY environment variable.',
-            isOptional: true,
+            description:
+              'Gladia API key. Required when you pass `listeningModel`; omit `listeningModel` to read it from the `GLADIA_API_KEY` environment variable.',
           },
         ],
       },

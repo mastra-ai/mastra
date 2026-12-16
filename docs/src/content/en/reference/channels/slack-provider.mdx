@@ -56,7 +56,7 @@ await slack.configure({
     type: 'string',
     isOptional: true,
     description:
-      'Slack App Configuration access token for programmatic app creation. Optional, because the provider rotates to a fresh token on startup using `refreshToken`.',
+      'Slack App Configuration access token for programmatic app creation. Optional, because the provider rotates to a fresh token using `refreshToken` before each app-management API call.',
   },
   {
     name: 'baseUrl',
@@ -140,6 +140,14 @@ await slack.configure({
     defaultValue: 'false',
     description:
       '**Experimental.** Gives the agent a `render_card` tool that posts structured cards to Slack as Block Kit. Requires the optional `@json-render/chat` package. With Mastra Connect, pass it through `providerOptions`. See [Generative UI cards](/reference/agents/channels#generative-ui-cards).',
+  },
+  {
+    name: 'nativeCards',
+    type: 'boolean',
+    isOptional: true,
+    defaultValue: 'true',
+    description:
+      "Posts cards that fit as Slack's native [card block](https://docs.slack.dev/reference/block-kit/blocks/card-block): a bordered card with a title, subtitle, body, and up to three buttons, like tool approval cards and cards from `render_card`. Other cards, and native cards Slack refuses, are posted as header and section blocks. Button action IDs and notification text stay the same. Set `false` to post every card as header and section blocks. An approval card saved with [`setApprovalCard`](#slack-tools) is used either way.",
   },
   {
     name: 'waitUntil',
@@ -319,6 +327,16 @@ const installation = await slack.getInstallation('example-agent')
 
 Returns: `Promise<SlackInstallation | null>`
 
+#### `getAgentBotToken(agentId)`
+
+Returns the decrypted bot token of the agent's active installation, or `null` when the agent has no active installation. The token is a live credential, so never log it. [`slackChannelTools()`](/reference/connect/slack-channel-tools) uses this method to call the Slack Web API as the agent's app.
+
+```typescript
+const token = await slack.getAgentBotToken('example-agent')
+```
+
+Returns: `Promise<string | null>`
+
 #### `listInstallations()`
 
 Lists all Slack installations (public info only), including active and pending.
@@ -367,6 +385,8 @@ Returns: `Promise<void>`
 
 When `connect()` builds a Slack app, the generated manifest requests a default set of bot scopes and event subscriptions. Configuring slash commands also adds the `commands` scope. Override the defaults with the `manifest` option on `connect()`.
 
+The default scopes cover agent chat plus the [`slackChannelTools()`](/reference/connect/slack-channel-tools) toolset. When the default scope set grows in a new release, existing apps receive the updated manifest automatically, but Slack only grants the new scopes after a workspace admin reinstalls the app.
+
 | Default bot scopes | Default bot events |
 | - | - |
 | `chat:write` | `app_mention` |
@@ -386,6 +406,20 @@ When `connect()` builds a Slack app, the generated manifest requests a default s
 | `files:read` | |
 | `files:write` | |
 | `assistant:write` | |
+| `channels:manage` | |
+| `channels:join` | |
+| `groups:write` | |
+| `mpim:write` | |
+| `reactions:read` | |
+| `pins:read` | |
+| `pins:write` | |
+| `users:read.email` | |
+| `users:write` | |
+| `team:read` | |
+| `usergroups:read` | |
+| `emoji:read` | |
+| `dnd:read` | |
+| `conversations.connect:write` | |
 
 ## Accessing the provider
 
@@ -421,6 +455,27 @@ const agent = new Agent({
   tools: { ...(await createChannelTools(limits)), ...createSlackTools(limits) },
 })
 ```
+
+### Tools that post
+
+`createSlackBlockKitTools()` returns two tools that post to Slack, so you add them on purpose: `postBlocks` (post a message built from [Block Kit](https://docs.slack.dev/reference/block-kit/blocks) blocks) and `setApprovalCard` (change how tool approval cards look). They take the same options as `createChannelTools()`, and `postBlocks` only posts where those options allow.
+
+```typescript title="src/mastra/agents/slack-block-kit.ts"
+import { Agent } from '@mastra/core/agent'
+import { createSlackBlockKitTools, createSlackTools } from '@mastra/slack'
+
+const agent = new Agent({
+  id: 'slack-block-kit-agent',
+  name: 'Slack Block Kit Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  tools: { ...createSlackTools(), ...createSlackBlockKitTools() },
+})
+```
+
+With `postBlocks`, the agent writes the blocks itself, such as a container with a code block or a carousel of cards. If Slack rejects them, the tool returns Slack's error so the agent can fix the blocks and try again.
+
+With `setApprovalCard`, someone can ask the agent to change its tool approval cards, for example "show approvals as one line with the amount first". The agent saves Block Kit blocks where `{{tool}}` is the tool name, `{{args}}` its arguments, and buttons with the action IDs `approve` and `deny` answer the approval. Mastra adds a plain text line with the tool and its arguments below every saved card, so the approver always sees what they're approving. Mastra rebuilds the Approve and Deny buttons with their own labels, so a template's accessibility label, confirm dialog, or link on them is dropped. The tool posts a preview in the thread and saves the card only if Slack accepts it. The card applies to every approval this Slack app posts. It's saved with the app's installation in your Mastra storage, so it survives restarts and every server sees it. Saving a card needs a Slack app connected through `SlackProvider`. If Slack later rejects it, the approval posts with the default card. Ask the agent to go back to the default card to remove it. Anyone who can message the agent can change the card, and a card can include misleading text or links, so give `setApprovalCard` only to agents whose users you trust.
 
 A call made outside a Slack conversation fails with an error. `findChannel` and `findUser` use the `channels:read`, `groups:read` and `users:read` scopes, which are in the [default manifest](#default-manifest).
 

@@ -791,6 +791,34 @@ describe('resolveTarget', () => {
       });
     });
 
+    it.each([
+      '/web/config/default-model',
+      '/web/config/model-packs',
+      '/web/config/models',
+      '/web/config/providers',
+      '/web/config/om',
+      '/web/config/om/:role/model',
+      '/web/config/om/thresholds',
+      '/web/config/om/observe-attachments',
+      '/web/user-sessions/:sessionId',
+      '/web/user-sessions/:sessionId/title',
+    ])('sends the selected organization for Factory routes outside /web/factory at %s', async path => {
+      await expect(
+        resolveTarget(options({ url: 'https://shipyard.factory.mastra.cloud' }), undefined, path),
+      ).resolves.toMatchObject({
+        headers: { 'X-Mastra-Organization-Id': 'org-current' },
+      });
+    });
+
+    it('does not send the organization for other config routes', async () => {
+      const target = await resolveTarget(
+        options({ url: 'https://shipyard.factory.mastra.cloud' }),
+        undefined,
+        '/web/config/features',
+      );
+      expect(target.headers).not.toHaveProperty('X-Mastra-Organization-Id');
+    });
+
     it('preserves an explicit organization header for an explicit hosted Factory route', async () => {
       await expect(
         resolveTarget(

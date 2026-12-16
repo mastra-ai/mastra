@@ -1,5 +1,19 @@
 # create-mastra
 
+## 1.44.0-alpha.14
+
+## 1.44.0-alpha.13
+
+### Patch Changes
+
+- Improved startup speed and made version checks faster. ([#33420](https://github.com/mastra-ai/mastra/pull/33420))
+
+- `create-mastra` now says where your project will appear while it is being set up. The project is prepared in a temporary folder and moved to `./<name>` only after dependencies install, so tools and coding agents that check `./<name>` mid-install no longer find an empty directory without explanation: ([#33416](https://github.com/mastra-ai/mastra/pull/33416))
+
+  ```
+  ●  Preparing files in a temporary folder. Your project will appear at ./demo when setup finishes.
+  ```
+
 ## 1.43.1-alpha.12
 
 ## 1.43.1-alpha.11
