@@ -254,6 +254,8 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
   declare replaceItemLinks: KnowledgeSequencesStorage['replaceItemLinks'];
 }
 
+const inheritedThroughProxy = new Set(['getPageParents', 'lockSubtree']);
+
 class RemoteKnowledgeStorage extends KnowledgeStorage {
   readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
   readonly #sequences = new RemoteKnowledgeSequences(this);
@@ -270,7 +272,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   ) {
     super({ storageIsolationKey: endpoint });
     return new Proxy(this, {
-      get(target, key) {
+      get(target, key, receiver) {
         if (key === 'listPageActivity') return target.#listPageActivity.bind(target);
         if (key === 'materializeScope') return target.#materializeScope.bind(target);
         if (typeof key === 'string' && operations.includes(key as (typeof operations)[number])) {
@@ -288,7 +290,10 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
           return (input: never) => target.#batch(operation, input);
         }
         const value: unknown = Reflect.get(target, key, target);
-        return typeof value === 'function' ? value.bind(target) : value;
+        if (typeof value !== 'function') return value;
+        // These inherited helpers call forwarded operations on `this`; bound to the proxy, those calls
+        // reach the service. The rest stay bound to the store, whose private fields a proxy can't read.
+        return value.bind(inheritedThroughProxy.has(key as string) ? receiver : target);
       },
     });
   }
