@@ -2209,10 +2209,24 @@ describe('ChatChannelOutputProcessor', () => {
         expect(calls.filter(c => c.kind === 'postEphemeral').map(c => c.arg)).toEqual(['PRIVATE approval']);
       });
 
+      it.each([true, false])(
+        'never edits a card everyone sees with a private result (streaming: %s)',
+        async streaming => {
+          const toolDisplay = (event: any) =>
+            event.kind === 'running' ? { kind: 'post', message: 'RUNNING' } : privately(event);
+          const { channels, calls, chatThread } = makeChannels({ streaming, toolDisplay });
+          (channels as any).pendingApprovalCards.set('t1', { messageId: 'm-public' });
+          await drive(channels, [resultChunks[1]], chatThread, undefined, new Map(), 'U1');
+
+          expect(calls.filter(c => c.kind === 'editMessage')).toEqual([]);
+          expect(calls.filter(c => c.kind === 'postEphemeral').map(c => c.arg)).toEqual(['PRIVATE result']);
+        },
+      );
+
       it('edits the private card a click came from', async () => {
         const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: privately });
         // The click stores the card's id that edits it for the clicker (Slack: its response_url).
-        (channels as any).pendingApprovalCards.set('t1', { messageId: 'ephemeral:1' });
+        (channels as any).pendingApprovalCards.set('t1', { messageId: 'ephemeral:1', private: true });
         await drive(channels, [resultChunks[1]], chatThread, undefined, new Map(), 'U1');
 
         expect(calls.filter(c => c.kind === 'post' || c.kind === 'postEphemeral')).toEqual([]);

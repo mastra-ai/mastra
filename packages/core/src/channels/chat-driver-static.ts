@@ -11,6 +11,7 @@ import {
   postFileAttachment,
   postStreamError,
   postTripwire,
+  privateEditTarget,
   privateRecipient,
   renderBuiltInToolEvent,
   settledApprovalCard,
@@ -149,8 +150,20 @@ export async function runStaticDriver({
     textBuffer = '';
   };
 
-  const editOrPost = (messageId: string | undefined, content: PostableMessage, privateTo?: string) =>
-    editOrPostMessage({ adapter, chatThread, messageId, message: content, privateTo, logger });
+  // Messages shown only to the requester; a private message edits only one of these.
+  const privateIds = new Set<string>();
+  const editOrPost = async (
+    messageId: string | undefined,
+    content: PostableMessage,
+    privateTo?: string,
+    knownPrivate = false,
+  ) => {
+    if (knownPrivate && messageId) privateIds.add(messageId);
+    const target = privateEditTarget(messageId, privateTo, privateIds);
+    const id = await editOrPostMessage({ adapter, chatThread, messageId: target, message: content, privateTo, logger });
+    if (privateTo && id) privateIds.add(id);
+    return id;
+  };
 
   const resetRunState = () => {
     textBuffer = '';
@@ -293,7 +306,7 @@ export async function runStaticDriver({
         isError: !!chunk.payload.isError,
       });
       if (result != null) {
-        await editOrPost(messageId, result.message, result.privateTo);
+        await editOrPost(messageId, result.message, result.privateTo, approvalStash?.private);
       }
       continue;
     }
@@ -328,7 +341,7 @@ export async function runStaticDriver({
         durationMs: enr.durationMs ?? 0,
       });
       if (errored != null) {
-        await editOrPost(messageId, errored.message, errored.privateTo);
+        await editOrPost(messageId, errored.message, errored.privateTo, approvalStash?.private);
       }
       continue;
     }
@@ -348,14 +361,9 @@ export async function runStaticDriver({
         toolCallId: enr.toolCallId,
       });
       const existingMessageId = toolMessageIds.get(enr.toolCallId) ?? getPendingApproval(enr.toolCallId)?.messageId;
-      // A private card is always a fresh post: editing a card everyone sees would show it to them.
       const finalMessageId =
         approvalMessage != null
-          ? await editOrPost(
-              approvalMessage.privateTo ? undefined : existingMessageId,
-              approvalMessage.message,
-              approvalMessage.privateTo,
-            )
+          ? await editOrPost(existingMessageId, approvalMessage.message, approvalMessage.privateTo)
           : existingMessageId;
       // Stash by toolCallId so the click handler can resume the correct
       // run directly. The persisted-metadata path keys by toolName and
@@ -368,6 +376,7 @@ export async function runStaticDriver({
         runId: chunk.runId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
+        ...(approvalMessage?.privateTo && { private: true }),
       });
       continue;
     }

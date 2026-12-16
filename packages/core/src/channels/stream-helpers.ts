@@ -31,6 +31,8 @@ export interface PendingApprovalRecord {
   requesterId?: string;
   /** Set once the card's Approve was pressed: who pressed it, for the settled card. */
   approval?: { byUser?: string };
+  /** The card shows only to the requester (`visibility: 'requester'`). */
+  private?: boolean;
 }
 
 /**
@@ -376,6 +378,19 @@ export function privateRecipient(
   requesterId: string | undefined,
 ): string | undefined {
   return result?.kind === 'post' && result.visibility === 'requester' && !chatThread.isDM ? requesterId : undefined;
+}
+
+/**
+ * The message a private tool message may replace: one already shown to the
+ * requester alone, so editing never shows a card everyone sees the private
+ * content. `undefined` makes it a new post.
+ */
+export function privateEditTarget(
+  messageId: string | undefined,
+  privateTo: string | undefined,
+  privateIds: ReadonlySet<string>,
+): string | undefined {
+  return !privateTo || (messageId !== undefined && privateIds.has(messageId)) ? messageId : undefined;
 }
 
 /** Posts a tool message to everyone, or ephemerally to `privateTo` (a DM where the platform can't). */

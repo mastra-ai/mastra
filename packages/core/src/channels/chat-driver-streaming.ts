@@ -14,6 +14,7 @@ import {
   postStreamError,
   postToolMessage,
   postTripwire,
+  privateEditTarget,
   privateRecipient,
   renderBuiltInToolEvent,
   settledApprovalCard,
@@ -348,10 +349,15 @@ export async function runStreamingDriver({
     return 'markdown' in message && message.markdown.trim().length === 0;
   };
 
+  // Messages shown only to the requester; a private message edits only one of these.
+  const privateIds = new Set<string>();
+
   const postOutOfBand = async (message: PostableMessage, privateTo?: string): Promise<string | undefined> => {
     await closeSession();
     try {
-      return await postToolMessage(chatThread, message, privateTo);
+      const id = await postToolMessage(chatThread, message, privateTo);
+      if (privateTo && id) privateIds.add(id);
+      return id;
     } catch (e) {
       logger?.debug?.('[CHANNEL] streaming out-of-band post failed', { error: e });
       return undefined;
@@ -402,9 +408,17 @@ export async function runStreamingDriver({
   // or fn returning `{ kind: 'post' }`).
   const toolMessageIds = new Map<string, string | undefined>();
 
-  const editOrPost = async (messageId: string | undefined, message: PostableMessage, privateTo?: string) => {
+  const editOrPost = async (
+    messageId: string | undefined,
+    message: PostableMessage,
+    privateTo?: string,
+    knownPrivate = false,
+  ) => {
     await closeSession();
-    await editOrPostMessage({ adapter, chatThread, messageId, message, privateTo, logger });
+    if (knownPrivate && messageId) privateIds.add(messageId);
+    const target = privateEditTarget(messageId, privateTo, privateIds);
+    const id = await editOrPostMessage({ adapter, chatThread, messageId: target, message, privateTo, logger });
+    if (privateTo && id) privateIds.add(id);
   };
 
   for await (const chunk of stream) {
@@ -639,7 +653,12 @@ export async function runStreamingDriver({
             continue;
           }
           if (result.message != null && !isBlankToolMessage(result.message))
-            await editOrPost(messageId, result.message, privateRecipient(result, chatThread, requesterId));
+            await editOrPost(
+              messageId,
+              result.message,
+              privateRecipient(result, chatThread, requesterId),
+              approvalStash?.private,
+            );
           continue;
         }
         const message = renderBuiltInToolEvent(
@@ -715,7 +734,12 @@ export async function runStreamingDriver({
             continue;
           }
           if (result.message != null && !isBlankToolMessage(result.message))
-            await editOrPost(messageId, result.message, privateRecipient(result, chatThread, requesterId));
+            await editOrPost(
+              messageId,
+              result.message,
+              privateRecipient(result, chatThread, requesterId),
+              approvalStash?.private,
+            );
           continue;
         }
         const message = renderBuiltInToolEvent(
@@ -799,19 +823,19 @@ export async function runStreamingDriver({
       // Prefer editing the running tool-card posted by `tool-call` (cards
       // mode stashes it in `toolMessageIds`) so the approval buttons replace
       // the running card in-place. Fall back to a re-posted approval message
-      // and finally to a fresh post when neither exists. A private card is
-      // always a fresh post: editing a card everyone sees would show it to them.
+      // and finally to a fresh post when neither exists.
       const runningCardMessageId = toolMessageIds.get(enr.toolCallId);
       const existing = getPendingApproval(enr.toolCallId);
-      let messageId: string | undefined = privateTo ? undefined : (runningCardMessageId ?? existing?.messageId);
+      let messageId = privateEditTarget(runningCardMessageId ?? existing?.messageId, privateTo, privateIds);
       if (messageId) {
         try {
           await adapter.editMessage(chatThread.id, messageId, approvalMessage);
         } catch {
-          messageId = await postToolMessage(chatThread, approvalMessage, undefined);
+          messageId = await postToolMessage(chatThread, approvalMessage, privateTo);
         }
       } else {
         messageId = await postToolMessage(chatThread, approvalMessage, privateTo);
+        if (privateTo && messageId) privateIds.add(messageId);
       }
       // Keep `toolMessageIds` in sync so the eventual `tool-result` edits the
       // same message (whether we edited the existing card or had to repost).
@@ -824,6 +848,7 @@ export async function runStreamingDriver({
         runId: (chunk as { runId?: string }).runId,
         toolName: enr.toolName,
         args: (enr.args ?? {}) as Record<string, unknown>,
+        ...(privateTo && { private: true }),
       });
       continue;
     }
