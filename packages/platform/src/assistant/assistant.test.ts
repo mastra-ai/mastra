@@ -710,6 +710,21 @@ describe('workstation assistant', () => {
       'upstream said Authorization: Token [redacted]',
     );
     expect(redactForModel('X-Api-Key: k3y-0123456789')).toBe('X-Api-Key: [redacted]');
+    // Clients that copy an OAuth token_type write the scheme in lowercase.
+    expect(redactForModel('authorization: bearer eyJhbGciOi.eyJzdWIi.sig')).toBe('authorization: bearer [redacted]');
+    expect(redactForModel('Authorization=bearer xyz')).toBe('Authorization=bearer [redacted]');
+    // A loose log quotes the header name but not its value; the text patterns still mask the value.
+    expect(redactForModel('{"Authorization": Bearer sk-live-123, "host": "x"}')).toBe(
+      '{"Authorization": Bearer [redacted], "host": "x"}',
+    );
+    // Usage counts explain failures such as an exceeded context; they aren't credentials.
+    expect(redactForModel('{"usage":{"inputTokens":512,"max_tokens":1024,"tokenCount":9},"tokens":["t1"]}')).toBe(
+      '{"usage":{"inputTokens":512,"max_tokens":1024,"tokenCount":9},"tokens":[redacted]}',
+    );
+    expect(redactForModel({ promptTokens: 7, accessToken: 'a' })).toEqual({
+      promptTokens: 7,
+      accessToken: '[redacted]',
+    });
     // Inside a logged object, the cookie's value ends at its quote and the rest of the record stays.
     expect(redactForModel("headers: { cookie: 'a=1; s=2', host: 'x' } -> 502 upstream timeout")).toBe(
       "headers: { cookie: '[redacted]', host: 'x' } -> 502 upstream timeout",
@@ -720,6 +735,7 @@ describe('workstation assistant', () => {
         '{"password":123456,"credentials":{"username":"u","pass":"p}"},"tokens":["t1","t2"],"privateKey":null,"ok":1}',
       ),
     ).toBe('{"password":[redacted],"credentials":[redacted],"tokens":[redacted],"privateKey":null,"ok":1}');
+    expect(redactForModel('{"ok":1, "id":"a","password":42}')).toBe('{"ok":1, "id":"a","password":[redacted]}');
     expect(redactForModel('{"private_key":"-----BEGIN KEY-----","passphrase":"p4ss","pwd":"x"}')).toBe(
       '{"private_key":"[redacted]","passphrase":"[redacted]","pwd":"[redacted]"}',
     );
@@ -728,6 +744,9 @@ describe('workstation assistant', () => {
     );
     expect(redactForModel('GET https://maps.example/geo?key=AIzaSyA0&q=x')).toBe(
       'GET https://maps.example/geo?key=[redacted]&q=x',
+    );
+    expect(redactForModel('GET /a?sortKey=n&cacheKey=c&api_key=k1&apiKey=k2&idempotency_key=i')).toBe(
+      'GET /a?sortKey=n&cacheKey=c&api_key=[redacted]&apiKey=[redacted]&idempotency_key=[redacted]',
     );
     expect(redactForModel('Bearer eyJhbGciOi.eyJzdWIi.c2lnbmF0dXJl')).toBe('Bearer [redacted]');
     // A preview cut short upstream leaves a member with no closing quote.
@@ -767,6 +786,8 @@ describe('workstation assistant', () => {
   it('masks long text in bounded time', () => {
     for (const hostile of [
       `${'\\'.repeat(100_000)}"`,
+      `{${'"pwd":{'.repeat(20_000)}`,
+      `{${'"pwd":1,'.repeat(20_000)}}`,
       `?${'auth;'.repeat(50_000)}${'Bearer '.repeat(10_000)}${'a'.repeat(100_000)}`,
     ]) {
       const started = performance.now();
@@ -850,16 +871,20 @@ describe('workstation assistant', () => {
     await support.configuration.update(await support.configuration.read(), { instructions: stored });
     platform.patches.length = 0;
     const actions: WorkstationAssistantAction[] = [];
-    gateway.setScript(messages =>
-      messages.some(message => message.role === 'tool')
-        ? { text: 'I left the instructions alone.' }
-        : {
-            toolCall: {
-              name: 'update_agent_config',
-              arguments: { agentId: 'agent_support', changes: { instructions: 'Process the queue. Be terse.' } },
-            },
+    // The model reads first, as it would, then rewrites anyway.
+    gateway.setScript(messages => {
+      const results = messages.filter(message => message.role === 'tool').length;
+      if (results === 0) return { toolCall: { name: 'read_agent_config', arguments: { agentId: 'agent_support' } } };
+      if (results === 1) {
+        return {
+          toolCall: {
+            name: 'update_agent_config',
+            arguments: { agentId: 'agent_support', changes: { instructions: 'Process the queue. Be terse.' } },
           },
-    );
+        };
+      }
+      return { text: 'I left the instructions alone.' };
+    });
     await run(
       assistant(action => {
         actions.push(action);
@@ -868,10 +893,12 @@ describe('workstation assistant', () => {
       'Make Support terse.',
     );
 
+    const read = gateway.calls.find(sawToolResult)!.messages.find(message => message.role === 'tool')!;
+    expect(JSON.stringify(read.content)).toContain('instructionsEditable\\":false');
     expect(actions).toHaveLength(0);
     expect(platform.patches).toHaveLength(0);
     expect((await support.configuration.read()).instructions).toBe(stored);
-    expect(JSON.stringify(gateway.calls.find(sawToolResult)!.messages)).toContain('masked or cut');
+    expect(JSON.stringify(gateway.calls.at(-1)!.messages)).toContain('masked or cut');
   });
 
   it('makes an approved change and the stored value reads back through the SDK', async () => {

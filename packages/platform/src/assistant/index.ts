@@ -225,6 +225,8 @@ export class WorkstationAssistant {
               typeof config.instructions === 'string'
                 ? String(redactForModel(config.instructions))
                 : `${config.instructions.length} stored blocks (edited block by block in the configuration editor)`;
+            // Text masked or cut on its way here can't be rewritten without losing what was hidden.
+            const whole = typeof config.instructions === 'string' && instructions === config.instructions;
             return {
               ...(redactForModel({
                 name: config.name,
@@ -238,6 +240,12 @@ export class WorkstationAssistant {
               }) as Record<string, unknown>),
               instructions,
               instructionsReadOnly: config.instructionsReadOnly === true,
+              ...(typeof config.instructions === 'string' && !whole
+                ? {
+                    instructionsEditable: false,
+                    instructionsNote: `Secrets in them are masked or they run past ${MAX_TEXT} characters, so update_agent_config won't rewrite them; the person edits them in the configuration editor.`,
+                  }
+                : {}),
             };
           } catch (error) {
             return failure(error);
