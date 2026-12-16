@@ -935,11 +935,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
       // Preparation leaves the input signals to echo on its own process's registry entry. A process that claimed
       // the run's first step without preparing it rebuilds them from the serialized list, before this step adds
-      // signals of its own, so subscribers still see the signal that started the run.
+      // signals of its own, so subscribers still see the signal that started the run. A request replacing a preempted
+      // first request is not the first: that request already echoed them.
+      const isFirstRequest = (inputData.stepIndex ?? 0) === 0 && !inputData.signalPreempted;
       const preparedEchoes = signalRegistry?.initialSignalEchoes;
       const initialEchoes = preparedEchoes
         ? preparedEchoes.splice(0)
-        : (inputData.stepIndex ?? 0) === 0
+        : isFirstRequest
           ? getInitialSignalEchoes(messageList)
           : [];
       if (signalRegistry && !preparedEchoes) signalRegistry.initialSignalEchoes = [];
@@ -964,7 +966,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       // Pre-run signals join the first request. Later requests also take signals
       // queued since the loop's last drain: they arrived before this step subscribed, so they
       // could not interrupt it, and this is the request they would restart.
-      const isFirstRequest = (inputData.stepIndex ?? 0) === 0 && !inputData.signalPreempted;
       // A run that keeps its signals in storage takes every signal waiting for it, whatever the request.
       const storedRead = executionAbortSignalEarly?.aborted
         ? undefined

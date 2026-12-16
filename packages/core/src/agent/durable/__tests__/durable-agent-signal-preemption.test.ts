@@ -11,6 +11,7 @@ import { InMemoryStore } from '../../../storage';
 import type { ChunkType } from '../../../stream/types';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
+import { createSignal } from '../../signals';
 import { createDurableAgent } from '../create-durable-agent';
 import { createEventedAgent } from '../create-evented-agent';
 import { globalRunRegistry } from '../run-registry';
@@ -1520,4 +1521,62 @@ describe.each(['durable', 'evented', 'evented-split', 'evented-json'] as const)(
       }
     },
   );
+});
+
+describe.each(['durable', 'evented', 'evented-split', 'evented-json'] as const)('%s initial signal echoes', engine => {
+  it('echoes the starting signal once when a process without it replaces a preempted first request', async () => {
+    let started = false;
+    const prompts: unknown[] = [];
+    const memory = new MockMemory();
+    const { agent, customPubsub } = createOwner(engine, {
+      id: crypto.randomUUID(),
+      name: 'Cold replacement',
+      instructions: 'Test',
+      memory,
+      model: new MockLanguageModelV2({
+        doStream: async ({ prompt, abortSignal }) => {
+          prompts.push(prompt);
+          if (prompts.length > 1) return { stream: convertArrayToReadableStream(answer()), warnings: [] };
+          started = true;
+          await rejectOnAbort(abortSignal!);
+          throw new Error('Unreachable');
+        },
+      }),
+    });
+    // Every request runs on a process that did not prepare the run, so none has the prepared echoes.
+    const originalGet = globalRunRegistry.get.bind(globalRunRegistry);
+    const getSpy = vi.spyOn(globalRunRegistry, 'get').mockImplementation((runId: string) => {
+      const entry = originalGet(runId);
+      if (entry) delete entry.initialSignalEchoes;
+      return entry;
+    });
+    const scope = { threadId: crypto.randomUUID(), resourceId: crypto.randomUUID() };
+    const kickoff = createSignal({ type: 'user', contents: 'KICKOFF_MARKER' });
+    const stream = await agent.stream([kickoff.toDBMessage()], {
+      memory: { thread: scope.threadId, resource: scope.resourceId },
+      maxSteps: 1,
+    });
+    const chunks: ChunkType[] = [];
+    const consumption = collect(stream.fullStream, chunks);
+    try {
+      await vi.waitFor(() => expect(started).toBe(true));
+      const admission = await agent.sendSignal({ type: 'user', contents: 'PREEMPT_MARKER' }, scope);
+      await expect(admission.accepted).resolves.toMatchObject({ action: 'deliver', runId: stream.runId });
+      await within(consumption);
+      await within(originalGet(stream.runId)?.workflowExecution);
+      expect(prompts).toHaveLength(2);
+      const echoed = chunks
+        .filter(chunk => chunk.type === 'data-signal' || chunk.type === 'data-user-message')
+        .map(chunk => (chunk as { data: { contents?: unknown } }).data.contents);
+      expect(echoed.filter(contents => contents === 'KICKOFF_MARKER')).toHaveLength(1);
+      expect(echoed.filter(contents => contents === 'PREEMPT_MARKER')).toHaveLength(1);
+    } finally {
+      getSpy.mockRestore();
+      stream.abort();
+      await settle(consumption);
+      await settle(globalRunRegistry.get(stream.runId)?.workflowExecution);
+      stream.cleanup();
+      await customPubsub?.close();
+    }
+  }, 15_000);
 });
