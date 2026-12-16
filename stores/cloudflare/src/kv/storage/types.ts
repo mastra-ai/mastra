@@ -173,6 +173,8 @@ export type RecordTypes = {
   [TABLE_SKILL_BLOBS]: StorageBlobEntry;
   [TABLE_FAVORITES]: StorageFavoriteType;
   [TABLE_TOOL_PROVIDER_CONNECTIONS]: StorageToolProviderConnection;
+  mastra_vault_sessions: Record<string, any>;
+  mastra_vault_grants: Record<string, any>;
   mastra_background_tasks: Record<string, any>;
   [TABLE_SCHEDULES]: Record<string, any>;
   [TABLE_SCHEDULE_TRIGGERS]: Record<string, any>;
