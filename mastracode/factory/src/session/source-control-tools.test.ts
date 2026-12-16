@@ -1370,6 +1370,16 @@ describe('createSourceControlTools', () => {
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ commitId: head }));
     });
 
+    it('posts no verdict whose commitId is not the current head', async () => {
+      const { setup, run } = await submit({
+        event: 'request-changes',
+        commitId: 'b'.repeat(40),
+        body: 'Verdict: request changes\nFix it.\n',
+      });
+      await expect(run).rejects.toThrow(/current change-request head is cd1e5903/);
+      expect(setup.createReview).not.toHaveBeenCalled();
+    });
+
     it('pins a verdict that names no head to the head it read, and reports that head', async () => {
       const { setup, run } = await submit({ event: 'request-changes', body: 'Verdict: request changes\nFix it.\n' });
       await expect(run).resolves.toMatchObject({ headSha: head });

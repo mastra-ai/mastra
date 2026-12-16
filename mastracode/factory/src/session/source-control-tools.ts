@@ -1003,6 +1003,12 @@ export async function createSourceControlTools({
               `Review body says "Reviewed head: ${reviewedHead}" but the current change-request head is ${pullRequest.headSha}. Nothing was posted. Re-review the current head and regenerate the body before publishing.`,
             );
           }
+        } else if (verdict && input.commitId && pullRequest?.headSha) {
+          if (pullRequest.headSha.toLowerCase() !== input.commitId.toLowerCase()) {
+            throw new Error(
+              `commitId is ${input.commitId} but the current change-request head is ${pullRequest.headSha}. Nothing was posted. Re-review the current head before publishing a verdict.`,
+            );
+          }
         }
         // GitHub only: an active Review session signs its verdict with the
         // configured reviewer credential, resolved after the head check so a
