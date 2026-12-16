@@ -299,5 +299,8 @@ describe.skipIf(process.platform === 'win32')('toMCPServerProxies() managed life
     expect(result.stdout).toContain('host: cleanup finished');
     expect(result.code).toBe(0);
     expect(result.signal).toBeNull();
+    // Verify connections were live before shutdown and torn down after.
+    expect(result.stdout).toContain('host: stderr-before live,live');
+    expect(result.stdout).toContain('host: stderr-after null,null');
   }, 25000);
 });

@@ -38,10 +38,16 @@ report('connected');
 // The host's own shutdown handler models the deployer: drain then Mastra.shutdown().
 process.once(signal, async () => {
   console.log('host: starting cleanup');
+  // Verify connections are live before shutdown.
+  const stderrBefore = [mcp.getServerStderr('first'), mcp.getServerStderr('second')];
+  console.log(`host: stderr-before ${stderrBefore.map(s => (s != null ? 'live' : 'null')).join(',')}`);
   // Model HTTP drain.
   await new Promise(resolve => setTimeout(resolve, 500));
   // Real Mastra.shutdown() — this is the owner path that closes MCP servers.
   await mastra.shutdown();
+  // Verify connections were torn down by shutdown.
+  const stderrAfter = [mcp.getServerStderr('first'), mcp.getServerStderr('second')];
+  console.log(`host: stderr-after ${stderrAfter.map(s => (s != null ? 'live' : 'null')).join(',')}`);
   console.log('host: cleanup finished');
   process.exit(0);
 });
