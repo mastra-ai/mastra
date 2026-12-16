@@ -203,3 +203,73 @@ describe.skipIf(process.platform === 'win32')('MCPClient process hooks shared ac
     expect(hostCounts(stdout, 'after-second-disconnect')).toEqual(before);
   }, 40000);
 });
+
+// --- Managed lifecycle (toMCPServerProxies) regression tests ---
+
+const managedHostScript = fileURLToPath(new URL('../__fixtures__/managed-lifecycle-host.ts', import.meta.url));
+
+/** Runs a host that uses toMCPServerProxies() to delegate lifecycle to Mastra, then sends a signal. */
+async function signalManagedHost(signal: NodeJS.Signals = 'SIGTERM') {
+  const host = spawn(process.execPath, ['--import', 'tsx', managedHostScript, signal], {
+    cwd: packageRoot,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  host.stderr.on('data', chunk => {
+    stderr += String(chunk);
+  });
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+    host.once('error', reject);
+    host.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  const run = async () => {
+    await new Promise<void>((resolve, reject) => {
+      host.stdout.on('data', chunk => {
+        stdout += String(chunk);
+        if (stdout.includes('host: READY')) resolve();
+      });
+      void exited.then(() => reject(new Error(`Host exited before READY: ${stdout}\n${stderr}`)), reject);
+    });
+    host.kill(signal);
+    return { ...(await exited), stdout, stderr };
+  };
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      run(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Managed host timed out: ${stdout}\n${stderr}`)), 15000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    host.kill('SIGKILL');
+    await exited;
+  }
+}
+
+describe.skipIf(process.platform === 'win32')('toMCPServerProxies() managed lifecycle', () => {
+  it.each(['SIGTERM', 'SIGINT'] satisfies NodeJS.Signals[])(
+    'lets the host finish cleanup on %s when lifecycle is delegated via toMCPServerProxies()',
+    async signal => {
+      const result = await signalManagedHost(signal);
+      // The host's async cleanup must run to completion — the MCP process hooks
+      // must not call process.exit(128+signal) and preempt it.
+      expect(result.stdout).toContain('host: starting cleanup');
+      expect(result.stdout).toContain('host: cleanup finished');
+      expect(result.code).toBe(0);
+      expect(result.signal).toBeNull();
+    },
+    20000,
+  );
+
+  it('installs no MCP process listeners when lifecycle is delegated', async () => {
+    const result = await signalManagedHost('SIGTERM');
+    const before = hostCounts(result.stdout, 'before');
+    const connected = hostCounts(result.stdout, 'connected');
+    // toMCPServerProxies() disables process hooks, so connecting MCP servers
+    // must not add any listeners to the process.
+    expect(connected).toEqual(before);
+  }, 20000);
+});
