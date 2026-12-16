@@ -53,6 +53,48 @@ describe('Knowledge semantic search', () => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
   });
 
+  it('checks each denied source revision once across refill rounds', async () => {
+    const index = new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store);
+    for (let i = 0; i < 5; i++)
+      await knowledge.upsertPage({ scope: 'org:acme', path: `p${i}`, name: `Policy ${i}`, body: 'refund' });
+    const checked: string[] = [];
+    await index.search('refund', 1, async hit => {
+      checked.push(hit.id);
+      return null;
+    });
+    expect(checked).toHaveLength(5);
+    expect(new Set(checked).size).toBe(5);
+  });
+
+  it('reclaims a full generation without ID deletion and keeps source writes available', async () => {
+    const manifest = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+    const { indexName } = await manifest.open(4);
+    vector.failDeletes = true;
+    const prefix = `debt:${indexName}:`;
+    await manifest.commit(
+      Array.from({ length: 10 }, (_, n) => ({
+        key: prefix + n,
+        expected: null,
+        value: JSON.stringify({
+          indexName,
+          ids: Array.from({ length: 100 }, (_, i) => String(100 * n + i).padStart(64, '0')),
+        }),
+      })),
+    );
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'fresh', name: 'Fresh', body: 'refund' });
+    expect(titles(await acme()('knowledge_search', { query: 'fresh' }))).toEqual(['Fresh']);
+    expect(vector.ids()).toHaveLength(0);
+    let cursor: string | undefined;
+    do {
+      const result = await knowledge.reembed({ cursor, limit: 1 });
+      expect(result.failed).toEqual([]);
+      cursor = result.nextCursor;
+    } while (cursor);
+    expect(vector.indexes.has(indexName)).toBe(false);
+    expect(await manifest.list(prefix, 1)).toEqual([]);
+    expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual(['Fresh']);
+  });
+
   it('rejects an outranking stale chunk when the new embedding fails', async () => {
     const page = { scope: 'org:acme', path: 'policy', name: 'Policy' };
     await knowledge.upsertPage({ ...page, body: 'refund' });
