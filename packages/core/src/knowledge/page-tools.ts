@@ -18,6 +18,7 @@ import {
   createKnowledgeUlid,
   KNOWLEDGE_SCHEMA_REF,
   KNOWLEDGE_SEQUENCE_ITEM_TYPE,
+  KnowledgeConflictError,
   KnowledgePageHasChildrenError,
   knowledgeScopeReadable,
   knowledgeLinkRefKey,
@@ -2242,6 +2243,13 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
                 if (args.name !== undefined || args.description !== undefined || occurredAt !== undefined) {
                   throw configOwned();
                 }
+                // The page doesn't exist yet, so no version the caller expects can match it.
+                if (args.expectedVersion !== undefined) {
+                  throw new KnowledgeConflictError(
+                    args.page!,
+                    `Knowledge page "${args.page}" has not been written yet, so it has no version ${args.expectedVersion}.`,
+                  );
+                }
                 return run.page(args.page!, 'editor').catch(() => Promise.reject(error));
               })
             : await run.page(args.page, 'editor');
@@ -2251,12 +2259,13 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           if (
             (args.scope !== undefined && args.scope !== home.address) ||
             (args.key !== undefined && args.key !== page.key) ||
+            // A top-level scope page has no parent, so any parent on it is a move; a scope page that belongs to
+            // another scope has that scope's page as its parent.
             (args.parent !== undefined &&
-              (page.isScope ||
-                (await run.page(args.parent, undefined, { createsNothing: true }).then(
-                  parent => parent.id !== page.parentId,
-                  () => true,
-                ))))
+              (await run.page(args.parent, undefined, { createsNothing: true }).then(
+                parent => parent.id !== page.parentId,
+                () => true,
+              )))
           ) {
             throw moved();
           }
