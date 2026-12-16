@@ -370,6 +370,22 @@ describe('Button', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
       expect(onSubmit).not.toHaveBeenCalled();
     });
+
+    it('does not submit from a link-styled button without a type', () => {
+      const onSubmit = vi.fn(e => e.preventDefault());
+      render(
+        <Form onSubmit={onSubmit}>
+          <Button variant="link">Try again</Button>
+          <Button variant="link" type="submit">
+            Save
+          </Button>
+        </Form>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(onSubmit).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
   });
   describe('link renders', () => {
     it('renders an anchor without a Base UI button warning', () => {
