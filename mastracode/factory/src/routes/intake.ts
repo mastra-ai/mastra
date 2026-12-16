@@ -242,6 +242,15 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
     return { orgId: tenant.orgId, userId: tenant.userId };
   }
 
+  /** Intake decides what work reaches every board in the org, so only its admins change it. */
+  async #adminRefusal(c: Context, orgId: string): Promise<Response | null> {
+    if (!this.deps.auth.enabled() || (await this.deps.auth.isOrganizationAdmin(c, orgId))) return null;
+    return c.json(
+      { error: 'organization_admin_required', message: 'Only organization admins can change intake settings.' },
+      403,
+    );
+  }
+
   routes(): ApiRoute[] {
     const { audit, intake, projects, integrations = [] } = this.deps;
     const integrationIds = integrations.map(integration => integration.id);
@@ -264,6 +273,8 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
         handler: async c => {
           const tenant = await this.#resolveTenant(loose(c));
           if ('response' in tenant) return tenant.response;
+          const refusal = await this.#adminRefusal(loose(c), tenant.orgId);
+          if (refusal) return refusal;
 
           let body: unknown;
           try {
@@ -329,6 +340,8 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
         handler: async c => {
           const tenant = await this.#resolveTenant(loose(c));
           if ('response' in tenant) return tenant.response;
+          const refusal = await this.#adminRefusal(loose(c), tenant.orgId);
+          if (refusal) return refusal;
 
           let body: unknown;
           try {
@@ -357,20 +370,6 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
                   "Remove one factory's binding with DELETE /web/intake/bindings?integrationId=…&sourceId=…&factoryProjectId=….",
               },
               400,
-            );
-          }
-          if (
-            binding.factoryProjectId &&
-            integration?.intake.bindingRequiresAdmin &&
-            this.deps.auth.enabled() &&
-            !(await this.deps.auth.isOrganizationAdmin(loose(c), tenant.orgId))
-          ) {
-            return c.json(
-              {
-                error: 'organization_admin_required',
-                message: `Organization administrator access is required to bind a project to ${binding.integrationId}.`,
-              },
-              403,
             );
           }
           if (binding.factoryProjectId && projects) {
@@ -445,6 +444,8 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
         handler: async c => {
           const tenant = await this.#resolveTenant(loose(c));
           if ('response' in tenant) return tenant.response;
+          const refusal = await this.#adminRefusal(loose(c), tenant.orgId);
+          if (refusal) return refusal;
 
           const parsed = bindingDeleteQuerySchema.safeParse({
             integrationId: c.req.query('integrationId'),

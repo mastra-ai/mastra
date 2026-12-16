@@ -288,6 +288,68 @@ describe('intake configuration', () => {
     });
   });
 
+  describe('changes by a member who is not an organization admin', () => {
+    const admin = { workosId: 'admin', organizationId: 'org1' };
+    const app = (user: typeof orgUser) =>
+      buildApp(
+        user,
+        integrations,
+        undefined,
+        fakeRouteAuth({ isOrganizationAdmin: async (_org, userId) => userId === admin.workosId }),
+      );
+    const send = (user: typeof orgUser, method: 'PUT' | 'DELETE', path: string, body?: unknown) =>
+      app(user).request(path, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+
+    it('are refused, leaving intake as it was, while the member still reads it', async () => {
+      const project = await seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name: 'app' } });
+      const binding = { integrationId: 'linear', sourceId: 'team-1', factoryProjectId: project.id };
+      expect((await send(admin, 'PUT', '/web/intake/bindings', binding)).status).toBe(200);
+      const config = await (await app(orgUser).request('/web/intake/config')).json();
+      auditEvents.length = 0;
+
+      const writes = [
+        send(orgUser, 'PUT', '/web/intake/config', { github: { enabled: true, sourceIds: ['repo-1'] } }),
+        send(orgUser, 'PUT', '/web/intake/bindings', { ...binding, sourceId: 'team-2' }),
+        send(orgUser, 'PUT', '/web/intake/bindings', { ...binding, factoryProjectId: null }),
+        send(orgUser, 'DELETE', `/web/intake/bindings?${new URLSearchParams(binding)}`),
+      ];
+      for (const response of await Promise.all(writes)) {
+        expect(response.status).toBe(403);
+        expect(await response.json()).toEqual({
+          error: 'organization_admin_required',
+          message: 'Only organization admins can change intake settings.',
+        });
+      }
+      expect(auditEvents).toEqual([]);
+
+      expect(await (await app(orgUser).request('/web/intake/config')).json()).toEqual(config);
+      const listed = await app(orgUser).request('/web/intake/bindings');
+      expect(listed.status).toBe(200);
+      expect(
+        ((await listed.json()) as { bindings: Array<{ sourceId: string }> }).bindings.map(b => b.sourceId),
+      ).toEqual(['team-1']);
+      expect((await app(orgUser).request('/web/intake/sources')).status).toBe(200);
+    });
+
+    it('go through for an organization admin', async () => {
+      const project = await seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name: 'app' } });
+      const binding = { integrationId: 'linear', sourceId: 'team-1', factoryProjectId: project.id };
+
+      expect(
+        (await send(admin, 'PUT', '/web/intake/config', { github: { enabled: true, sourceIds: ['repo-1'] } })).status,
+      ).toBe(200);
+      expect((await send(admin, 'PUT', '/web/intake/bindings', binding)).status).toBe(200);
+      expect((await send(admin, 'PUT', '/web/intake/bindings', { ...binding, factoryProjectId: null })).status).toBe(
+        200,
+      );
+      expect(await seed.intake.listBindings({ orgId: 'org1' })).toEqual([]);
+    });
+  });
+
   describe("bindings that change the project's boards", () => {
     const alerts: Pick<Intake, 'listSources' | 'listItems' | 'bindingRequiresAdmin'> = {
       bindingRequiresAdmin: true,
@@ -313,16 +375,9 @@ describe('intake configuration', () => {
       expect(await refused.json()).toMatchObject({ error: 'organization_admin_required' });
       expect(await seed.intake.listBindings({ orgId: 'org1' })).toEqual([]);
       expect(auditEvents).toEqual([]);
-      // A member still binds sources that leave the boards alone.
-      expect(
-        (await put(orgUser, { integrationId: 'linear', sourceId: 'team-1', factoryProjectId: project.id })).status,
-      ).toBe(200);
 
       expect((await put(admin, binding)).status).toBe(200);
-      expect((await seed.intake.listBindings({ orgId: 'org1' })).map(b => b.integrationId).sort()).toEqual([
-        'linear',
-        'mastra-alerts',
-      ]);
+      expect((await seed.intake.listBindings({ orgId: 'org1' })).map(b => b.integrationId)).toEqual(['mastra-alerts']);
     });
 
     it('reports a stored binding no admin saved as unapproved, and approves it when an admin saves it', async () => {
