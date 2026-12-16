@@ -5,6 +5,7 @@ import { Agent } from '../../agent';
 import { AgentController } from '../../agent-controller';
 import { MockMemory } from '../../memory/mock';
 import { MockStore } from '../../storage';
+import { MastraLanguageModelV2Mock } from '../../test-utils/llm-mock';
 import { askUserTool } from '../../tools/builtin/ask-user';
 import { createMockWorkspace } from '../test-utils';
 
@@ -216,6 +217,154 @@ describe('AgentController native background delegation', () => {
       );
     } finally {
       await controller.getMastra()?.backgroundTaskManager?.shutdown();
+      await controller.getMastra()?.stopWorkers();
+    }
+  });
+});
+
+describe('AgentController foreground delegation', () => {
+  it('keeps a sibling running while one child suspends, then resumes the exact child and joins both results', async () => {
+    const storage = new MockStore();
+    let addressModelCalls = 0;
+    let inventoryCompleted = false;
+    let parentFinalReplies = 0;
+
+    const address = new Agent({
+      id: 'foreground-address-check',
+      name: 'Address check',
+      description: 'Checks an order delivery address.',
+      instructions: 'Ask for a postcode, then validate the address.',
+      tools: { ask_user: askUserTool },
+      model: new MastraLanguageModelV2Mock({
+        provider: 'mock',
+        modelId: 'foreground-address',
+        doStream: async () => {
+          addressModelCalls++;
+          if (addressModelCalls === 1) {
+            return {
+              stream: convertArrayToReadableStream([
+                { type: 'stream-start', warnings: [] },
+                {
+                  type: 'tool-call',
+                  toolCallId: 'foreground-postcode-question',
+                  toolName: 'ask_user',
+                  input: JSON.stringify({ question: 'What is the delivery postcode?' }),
+                  providerExecuted: false,
+                },
+                {
+                  type: 'finish',
+                  finishReason: 'tool-calls',
+                  usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                },
+              ]),
+            };
+          }
+          return { stream: textStream('Address valid for SW1A 1AA.') };
+        },
+      }),
+    });
+
+    const inventory = new Agent({
+      id: 'foreground-inventory-check',
+      name: 'Inventory check',
+      description: 'Checks inventory for an order.',
+      instructions: 'Check inventory.',
+      model: new MastraLanguageModelV2Mock({
+        provider: 'mock',
+        modelId: 'foreground-inventory',
+        doStream: async () => {
+          await new Promise(resolve => setTimeout(resolve, 200));
+          inventoryCompleted = true;
+          return { stream: textStream('Inventory reserved.') };
+        },
+      }),
+    });
+
+    let supervisorCalls = 0;
+    const supervisor = new Agent({
+      id: 'foreground-order-supervisor',
+      name: 'Order supervisor',
+      instructions: 'Delegate address and inventory checks in parallel. Reply only when both finish.',
+      agents: { address, inventory },
+      memory: new MockMemory({ storage }),
+      model: new MastraLanguageModelV2Mock({
+        provider: 'mock',
+        modelId: 'foreground-supervisor',
+        doStream: async ({ prompt }) => {
+          supervisorCalls++;
+          if (supervisorCalls === 1) {
+            return {
+              stream: convertArrayToReadableStream([
+                { type: 'stream-start', warnings: [] },
+                {
+                  type: 'tool-call',
+                  toolCallId: 'foreground-address-delegation',
+                  toolName: 'agent-address',
+                  input: JSON.stringify({ prompt: 'Validate the delivery address for order 123.' }),
+                  providerExecuted: false,
+                },
+                {
+                  type: 'tool-call',
+                  toolCallId: 'foreground-inventory-delegation',
+                  toolName: 'agent-inventory',
+                  input: JSON.stringify({ prompt: 'Reserve inventory for order 123.' }),
+                  providerExecuted: false,
+                },
+                {
+                  type: 'finish',
+                  finishReason: 'tool-calls',
+                  usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                },
+              ]),
+            };
+          }
+
+          const visibleContext = JSON.stringify(prompt);
+          if (!visibleContext.includes('Address valid') || !visibleContext.includes('Inventory reserved')) {
+            return { stream: textStream('') };
+          }
+          parentFinalReplies++;
+          return { stream: textStream('Order confirmed: address valid and inventory reserved.') };
+        },
+      }),
+    });
+
+    const controller = new AgentController({
+      id: 'foreground-delegation-controller',
+      storage,
+      modes: [{ id: 'default', name: 'Default', default: true, agent: supervisor }],
+      initialState: { yolo: true } as any,
+    });
+
+    try {
+      await controller.init();
+      const session = await controller.createSession({ id: 'foreground-order-session', ownerId: 'customer' });
+      await session.thread.create();
+
+      let suspension: { toolCallId?: string } | undefined;
+      const eventTypes: string[] = [];
+      session.subscribe((event: any) => {
+        eventTypes.push(event.type);
+        if (event.type === 'tool_suspended') suspension = event;
+      });
+
+      await session.sendMessage({ content: 'Process order 123.' });
+      await vi.waitFor(() => expect(suspension?.toolCallId, `events: ${eventTypes.join(', ')}`).toBeDefined(), {
+        timeout: 2_000,
+      });
+      expect(parentFinalReplies).toBe(0);
+
+      await vi.waitFor(() => expect(inventoryCompleted).toBe(true), { timeout: 2_000 });
+      expect(addressModelCalls).toBe(1);
+
+      const addressOfSuspension = session.suspensions.resolveAddress({ toolCallId: suspension!.toolCallId! });
+      expect(addressOfSuspension).toBeDefined();
+      await session.respondToToolSuspension({ address: addressOfSuspension!, resumeData: 'SW1A 1AA' });
+
+      expect(addressModelCalls).toBe(2);
+      expect(supervisorCalls).toBe(2);
+      expect(parentFinalReplies).toBe(1);
+    } finally {
       await controller.getMastra()?.stopWorkers();
     }
   });
