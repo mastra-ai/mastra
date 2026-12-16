@@ -1554,6 +1554,14 @@ const intakeSelectionSchema = z.object({
 });
 const intakeConfigSchema = z.record(z.string(), intakeSelectionSchema);
 const intakeConfigResponseSchema = z.object({ config: intakeConfigSchema });
+const intakeConfigUpdateSchema = z.record(
+  z.string(),
+  intakeSelectionSchema.extend({
+    sourceIds: intakeSelectionSchema.shape.sourceIds
+      .optional()
+      .describe('The source ids to sync, from factory_intake_source_list; null or left out selects none'),
+  }),
+);
 
 const intakeFactoryProjectIdSchema = z
   .string()
@@ -2310,7 +2318,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
     path: '/web/intake/config',
     description:
       'Choose which sources each named service syncs: a service you name syncs exactly the sources you list, and services you leave out keep theirs. Organization admins only',
-    bodySchema: intakeConfigSchema,
+    bodySchema: intakeConfigUpdateSchema,
     responseSchema: intakeConfigResponseSchema,
   },
   intakeBindingList: {

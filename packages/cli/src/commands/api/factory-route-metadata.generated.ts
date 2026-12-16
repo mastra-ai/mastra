@@ -17283,40 +17283,43 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "description": "Whether the service brings issues in"
           },
           "sourceIds": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/__schema0"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The source ids to sync, from factory_intake_source_list; null selects none"
+            "description": "The source ids to sync, from factory_intake_source_list; null or left out selects none",
+            "$ref": "#/$defs/__schema0"
           },
           "repositoryByLinearProject": {
             "description": "Linear only: the repository (owner/name) each Linear project works in",
-            "$ref": "#/$defs/__schema2"
+            "$ref": "#/$defs/__schema3"
           }
         },
         "required": [
-          "enabled",
-          "sourceIds"
+          "enabled"
         ]
       },
       "$defs": {
         "__schema0": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/__schema1"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The source ids to sync, from factory_intake_source_list; null selects none"
+        },
+        "__schema1": {
           "maxItems": 200,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema1"
+            "$ref": "#/$defs/__schema2"
           }
         },
-        "__schema1": {
+        "__schema2": {
           "type": "string",
           "minLength": 1,
           "maxLength": 1024
         },
-        "__schema2": {
+        "__schema3": {
           "type": "object",
           "propertyNames": {
             "type": "string"

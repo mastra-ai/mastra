@@ -840,6 +840,13 @@ describe('intake settings over MCP', () => {
     expect(unbound).toEqual({ bindings: [] });
   });
 
+  it('takes a selection without sourceIds over MCP, as the route does', async () => {
+    const tools = toolsFor(admin.workosId, 'admin');
+    const synced = await call(tools, 'factory_intake_config_update', { body: { linear: { enabled: true } } });
+    expect(synced.config.linear).toEqual({ enabled: true, sourceIds: null });
+    expect(synced).toEqual(await served(orgUser, '/web/intake/config'));
+  });
+
   it('refuses an admin tool for a caller who is no longer an admin', async () => {
     // Offered while they were an admin; the handler checks again when called.
     const tools = toolsFor('u1', 'admin');
