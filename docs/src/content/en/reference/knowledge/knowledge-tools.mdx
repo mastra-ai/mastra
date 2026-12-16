@@ -428,7 +428,7 @@ A `write` returns `{ page, createdParents?, rewrittenLinks?, unresolvedLinks?, u
 
 Template pages, declared in a scope's `pages`, can be edited, annotated with notes and merged into, but not moved, merged away or deleted, whatever the run's role.
 
-An edit (`write` with `page`) takes no `scope`, `parent` or `key`, except ones that name where the page already is: those change nothing. Any other value is refused, and nothing is written; use `move` to relocate a page.
+An edit (`write` with `page`) takes no `scope`, `parent` or `key`, except ones that name where the page already is: those change nothing. Any other value is refused, and nothing is written. Use `move` to relocate a page.
 
 A scope page's name and description come from config, so `write` on a scope page changes only its body. The scope page can't be moved, merged or deleted.
 
