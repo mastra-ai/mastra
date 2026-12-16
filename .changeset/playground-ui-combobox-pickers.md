@@ -2,7 +2,7 @@
 '@mastra/playground-ui': minor
 ---
 
-The model picker is now built on the Combobox parts, like every other picker with a search box, so its search row, rows, group labels and empty state match them. The picked model now shows a check, as in other comboboxes.
+The model picker is now built on the Combobox parts, like every other picker with a search box, so its search row, rows, group labels and empty state match them.
 
 The Combobox parts also work as an inline list, without a popup (`<ComboboxRoot inline open>`), for lists inside a dialog or panel:
 

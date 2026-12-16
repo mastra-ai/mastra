@@ -126,7 +126,7 @@ describe('ModelPicker', () => {
 
     expect(optionNames(list)).toEqual(['Claude Opus 4.7', 'Claude Sonnet 4.6', 'GPT-6 Sol', 'Show all 13 models']);
     fireEvent.click(within(list).getByRole('option', { name: 'Show all 13 models' }));
-    expect(within(list).getByRole('option', { name: 'GPT-5 Mini' }).getAttribute('aria-selected')).toBe('true');
+    expect(within(list).getByRole('option', { name: 'GPT-5 Mini' }).getAttribute('aria-current')).toBe('true');
   });
 
   it('given a featured lab with none of its families, features its newest few so it stays in the list', () => {
@@ -213,7 +213,7 @@ describe('ModelPicker', () => {
     const list = openPicker([gateway], { value: alias }, { trigger: /Claude Opus Latest/ });
     fireEvent.click(within(list).getByRole('option', { name: /^Show all/ }));
 
-    expect(within(list).getByRole('option', { name: 'Claude Opus Latest' }).getAttribute('aria-selected')).toBe('true');
+    expect(within(list).getByRole('option', { name: 'Claude Opus Latest' }).getAttribute('aria-current')).toBe('true');
     cleanup();
 
     const unpicked = openPicker([gateway]);

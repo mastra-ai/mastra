@@ -153,6 +153,7 @@ export function ModelPickerPanel({
       value={modelValue(entry.model.id)}
       providerId={providerId}
       entry={entry}
+      selected={isSameModel(value, providerId, entry.model.id)}
       isDefault={isSameModel(defaultModel, providerId, entry.model.id)}
       onSelect={() => onSelect({ provider: providerId, model: entry.model.id })}
       sheet={sheet}
@@ -215,8 +216,8 @@ export function ModelPickerPanel({
         items={items}
         filter={null}
         autoHighlight
-        value={value ? `${value.provider}/${value.model}` : null}
-        // Rows act on their own click; the host owns the picked model, so a pick never changes the search.
+        // The host owns the picked model and rows act on their own click, so the list holds no value of its own.
+        value={null}
         onValueChange={(_, details) => details.cancel()}
         inputValue={query}
         onInputValueChange={setQuery}
