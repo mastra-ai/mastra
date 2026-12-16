@@ -256,6 +256,36 @@ describe('ConnectionsPage', () => {
       expect(within(dialog).getByRole('option', { name: /Linear/ })).not.toBeNull();
     });
 
+    it('finds a provider by words typed out of order', async () => {
+      const googleAnalytics = {
+        id: 'google-analytics',
+        displayName: 'Google Analytics',
+        logoUrl: null,
+        authType: 'OAUTH2',
+        authFields: null,
+      } as const;
+      server.use(
+        http.get(`${BASE_URL}/connect/providers`, () =>
+          HttpResponse.json({ providers: [...providersResponse.providers, googleAnalytics] }),
+        ),
+        http.get(`${BASE_URL}/connect/connections`, () => HttpResponse.json(mixedConnectionsResponse)),
+      );
+
+      renderPage();
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Add connection' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Add connection' });
+      await within(dialog).findByRole('option', { name: /Google Analytics/ });
+
+      fireEvent.change(within(dialog).getByPlaceholderText('Search providers'), { target: { value: 'ana goog' } });
+
+      expect(
+        within(dialog)
+          .getAllByRole('option')
+          .map(option => option.textContent),
+      ).toEqual(['Google Analytics']);
+    });
+
     it('creates a session, drives the popup, and closes the dialog once the connection is active', async () => {
       const popup = { location: { href: '' }, close: vi.fn() };
       const openSpy = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);

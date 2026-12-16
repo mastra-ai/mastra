@@ -19,6 +19,7 @@ import { passwordManagerOptOutProps } from '@/ds/primitives/password-manager-aut
 import { usePopupAnchor } from '@/ds/primitives/popup-anchor';
 import { usePortalContainer } from '@/ds/primitives/portal-container';
 import type { PortalContainer } from '@/ds/primitives/portal-container';
+import { scoreSearch } from '@/lib/search';
 import { cn } from '@/lib/utils';
 
 /**
@@ -32,7 +33,21 @@ import { cn } from '@/lib/utils';
 function ComboboxRoot<Value, Multiple extends boolean | undefined = false>(
   props: BaseCombobox.Root.Props<Value, Multiple>,
 ) {
-  return <BaseCombobox.Root {...props} />;
+  return <BaseCombobox.Root {...props} filter={props.filter === undefined ? matchesSearch : props.filter} />;
+}
+
+/** The default filter: every typed word must appear in the item's label, in any order (`goog ana` finds Google Analytics). */
+function matchesSearch<Item>(item: Item, query: string, itemToString?: (item: Item) => string) {
+  return scoreSearch(itemToString ? itemToString(item) : itemLabel(item), query) > 0;
+}
+
+/** An item's label as Base UI reads it when no `itemToStringLabel` is given. */
+function itemLabel(item: unknown): string {
+  if (item && typeof item === 'object') {
+    if ('label' in item && item.label != null) return String(item.label);
+    if ('value' in item) return String(item.value);
+  }
+  return String(item ?? '');
 }
 
 /**

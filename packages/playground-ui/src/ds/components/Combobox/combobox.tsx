@@ -24,6 +24,7 @@ import { fieldErrorId } from '@/ds/components/FormFieldBlocks/block/field-error-
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { deprecatedErrorAria } from '@/ds/primitives/form-element';
 import type { PortalContainer } from '@/ds/primitives/portal-container';
+import { scoreSearch } from '@/lib/search';
 import { cn } from '@/lib/utils';
 
 export type { ComboboxPopupWidth, ComboboxVariant } from './combobox-styles';
@@ -185,15 +186,14 @@ function isSameOption(item: ComboboxOption, selected: ComboboxOption): boolean {
 }
 
 /**
- * Matches the label like Base UI's default filter, the text a field shows, and any keywords. With
+ * Matches every typed word, in any order, in the label, the text a field shows, or a keyword. With
  * `matchValue`, an option whose value is exactly the typed value matches too: `getCustomOption` holds back
  * typed text that is an existing value, so without this, typing a value whose label differs shows nothing.
  */
-function useOptionFilter({ matchValue }: { matchValue: boolean }) {
-  const { contains } = BaseCombobox.useFilter();
+function optionFilter({ matchValue }: { matchValue: boolean }) {
   return (option: ComboboxOption, query: string) =>
     (matchValue && option.value === typedValue(query)) ||
-    [option.label, optionText(option), ...(option.keywords ?? [])].some(text => contains(text, query));
+    scoreSearch(option.label, query, [optionText(option), ...(option.keywords ?? [])]) > 0;
 }
 
 /** Names the control when nothing else does: an `id` or a `Field` links a label to it instead. */
@@ -422,7 +422,7 @@ function SingleCombobox({
 }: ComboboxSingleProps & ShapeProps) {
   // The search text: a field's own text, or the compact trigger's popup search.
   const [inputValue, setInputValue] = React.useState('');
-  const filter = useOptionFilter({ matchValue: allowCustomValue });
+  const filter = optionFilter({ matchValue: allowCustomValue });
   const inField = shape === 'field';
   const selectedOption = options.find(option => option.value === value);
   const customOption = allowCustomValue ? getCustomOption(options, inputValue) : undefined;
@@ -505,7 +505,7 @@ function MultipleCombobox({
 }: ComboboxMultipleProps & ShapeProps) {
   // Mirrors the search text, which Base UI owns here, so the typed value can be offered as an option.
   const [inputValue, setInputValue] = React.useState('');
-  const filter = useOptionFilter({ matchValue: allowCustomValue });
+  const filter = optionFilter({ matchValue: allowCustomValue });
   const unlistedOptions = getUnlistedOptions(options, value);
   const selectedOptions = getSelectedOptions(options, value, unlistedOptions);
   // A typed value that is already picked is listed checked in the popup; offering it again would unpick it.

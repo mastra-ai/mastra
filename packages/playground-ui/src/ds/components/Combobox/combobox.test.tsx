@@ -140,6 +140,15 @@ describe('Combobox', () => {
       await waitFor(() => expect(optionNames()).toEqual(['Google']));
     });
 
+    it('matches every typed word, in any order', async () => {
+      render(<SingleField />);
+      const user = await openField();
+
+      await user.keyboard('ai open');
+
+      await waitFor(() => expect(optionNames()).toEqual(['OpenAI']));
+    });
+
     it('selects the first match with Enter after typing', async () => {
       const onValueChange = vi.fn();
       render(<SingleField onValueChange={onValueChange} />);
