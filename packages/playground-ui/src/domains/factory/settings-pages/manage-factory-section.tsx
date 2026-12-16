@@ -85,7 +85,6 @@ function FactoryNameRow({
               className="w-55 max-w-full"
               value={current}
               maxLength={200}
-              placeholder="Factory name"
               disabled={rename.pending}
               onChange={event => {
                 setDraft(event.target.value);
