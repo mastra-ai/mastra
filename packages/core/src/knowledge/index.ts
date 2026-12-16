@@ -596,12 +596,12 @@ export class Knowledge extends MastraBase {
         !position ||
         rest.length ||
         generation !== (current?.state.generation ?? 'empty') ||
-        !['first', 'ok', 'failed'].includes(status!)
+        !['first', 'ok', 'failed', 'failed-first'].includes(status!)
       )
         throw new Error('Invalid Knowledge reembed cursor. Restart knowledge.reembed().');
       cursor = position;
-      failed = status === 'failed';
-      first = status === 'first';
+      failed = status === 'failed' || status === 'failed-first';
+      first = status === 'first' || status === 'failed-first';
     }
     if (full) manifest.beginScan(current?.state.generation, first);
     if (full && !cursor && current && (await manifest.reconcile(current.state.indexName)) >= 1000) {
@@ -613,7 +613,8 @@ export class Knowledge extends MastraBase {
     manifest.checkScan(state);
     failed ||= result.failed.length > 0;
     if (result.nextCursor) {
-      const status = failed ? 'failed' : manifest.awaitingFirstPublication ? 'first' : 'ok';
+      // A failed scan cannot activate, but it can still select its first dimension.
+      const status = manifest.awaitingFirstPublication ? (failed ? 'failed-first' : 'first') : failed ? 'failed' : 'ok';
       result.nextCursor = `${state?.generation ?? 'empty'}.${status}.${result.nextCursor}`;
     } else if (state && !failed) await manifest.activate(state.indexName);
     return result;
