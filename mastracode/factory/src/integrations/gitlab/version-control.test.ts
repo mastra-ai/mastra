@@ -856,6 +856,10 @@ describe('rebasing a merge request that fell behind its target branch', () => {
     const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
       const { pathname, search } = new URL(String(url));
       requests.push(`${init?.method} ${pathname}${search}`);
+      if (pathname.endsWith('/repository/branches')) {
+        const head = reads[Math.min(read - 1, reads.length - 1)]?.sha ?? BEHIND.sha;
+        return json([{ name: BEHIND.source_branch, commit: { id: head } }]);
+      }
       if (init?.method === 'PUT' && pathname.endsWith('/merge_requests/17/rebase')) return rebase();
       if (init?.method === 'GET' && pathname.endsWith('/merge_requests/17')) {
         const next = reads[Math.min(read, reads.length - 1)]!;
@@ -898,7 +902,7 @@ describe('rebasing a merge request that fell behind its target branch', () => {
     await vi.advanceTimersByTimeAsync(2 * polling.intervalMs);
     await expect(outcome).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: rebased });
 
-    expect(requests).toEqual([
+    expect(requests.filter(request => request.includes('/merge_requests/'))).toEqual([
       'GET /api/v4/projects/acme%2Fapp/merge_requests/17',
       'PUT /api/v4/projects/acme%2Fapp/merge_requests/17/rebase',
       'GET /api/v4/projects/acme%2Fapp/merge_requests/17?include_rebase_in_progress=true&include_diverged_commits_count=true',
@@ -997,6 +1001,9 @@ describe('rebasing a merge request that fell behind its target branch', () => {
     const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
       const { pathname } = new URL(String(url));
       requests.push(`${init?.method} ${pathname}`);
+      if (pathname.endsWith('/repository/branches')) {
+        return json([{ name: BEHIND.source_branch, commit: { id: reads === 1 ? BEHIND.sha : rebased } }]);
+      }
       if (init?.method === 'PUT') return json({ rebase_in_progress: true }, 202);
       reads += 1;
       if (reads === 1) return json(BEHIND);

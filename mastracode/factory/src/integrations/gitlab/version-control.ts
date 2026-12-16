@@ -143,7 +143,10 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     const mergeRequestIid = requirePositiveId(input.pullRequestId, 'merge request');
     const before = await context.api.getMergeRequest(input.sourceId, mergeRequestIid);
     if (before.state !== 'opened') throw new Error('Only an open merge request can be rebased.');
-    if (input.expectedHeadSha !== undefined && before.sha !== input.expectedHeadSha) {
+    const sourceProject = before.source_project_id == null ? input.sourceId : String(before.source_project_id);
+    const readHead = () => context.api.getBranchHead(sourceProject, before.source_branch);
+    const previousHeadSha = await readHead();
+    if (previousHeadSha !== before.sha || (input.expectedHeadSha !== undefined && previousHeadSha !== input.expectedHeadSha)) {
       throw new Error('The merge request changed while checking the session branch. Review the latest push and try again.');
     }
 
@@ -161,11 +164,10 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
         awaitingAcknowledgement = false;
         return null;
       }
-      // A moved head is the proof of a rebase; `merge_error` can be left over from an earlier attempt.
-      // An unmoved head is fine only when GitLab counts no commits between the branch and its target:
-      // a status other than `need_rebase` proves nothing, since a failed rebase leaves `conflict` too.
-      if (current.sha !== before.sha || current.diverged_commits_count === 0) {
-        return { previousHeadSha: before.sha, headSha: current.sha };
+      // The merge request SHA belongs to its saved diff, which can lag the source branch.
+      const headSha = await readHead();
+      if (headSha !== previousHeadSha || current.diverged_commits_count === 0) {
+        return { previousHeadSha, headSha };
       }
       if (awaitingAcknowledgement && current.merge_error === before.merge_error) return null;
       throw new RebaseFailed(
@@ -192,7 +194,7 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     };
     const pending = (cause?: unknown) =>
       new RebasePendingError('GitLab is still rebasing this merge request. Check it again in a moment.', {
-        previousHeadSha: before.sha,
+        previousHeadSha,
         waitForOutcome,
         cause,
       });

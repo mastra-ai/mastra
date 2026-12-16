@@ -337,6 +337,19 @@ export class GitLabApiClient {
     );
   }
 
+  /** Look up the exact ref in the query so a proxy decoding slashes cannot split the branch name. */
+  async getBranchHead(projectId: string, branch: string): Promise<string> {
+    const escaped = branch.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&');
+    const branches = await this.#request<Array<{ name: string; commit: { id: string } }>>(
+      'GET',
+      `/api/v4/projects/${encodeURIComponent(projectId)}/repository/branches`,
+      { query: { regex: `^${escaped}$` } },
+    );
+    const head = branches.find(candidate => candidate.name === branch)?.commit.id;
+    if (!head) throw new GitLabApiError(`GitLab did not return a head for branch '${branch}'.`, 404);
+    return head;
+  }
+
   async getMergeRequest(
     projectId: string,
     mergeRequestIid: number,

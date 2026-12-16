@@ -32,6 +32,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
   let checkout: string;
   let pushedHead: string;
   let source: { source_branch: string; source_project_id: number | null };
+  let staleDiff: boolean;
   let afterPreflight: (() => void) | undefined;
   let agentWorking: boolean;
   let gitlabRequests: string[];
@@ -86,8 +87,13 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     let mergeError: string | null = null;
     let accepted = false;
     return async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const { pathname } = new URL(String(url));
+      const { pathname, searchParams } = new URL(String(url));
       gitlabRequests.push(`${init?.method} ${pathname}`);
+      if (pathname.endsWith('/repository/branches')) {
+        const pattern = new RegExp(searchParams.get('regex')!);
+        const branches = [BRANCH, 'main'].filter(name => pattern.test(name));
+        return json(branches.map(name => ({ name, commit: { id: git(origin, 'rev-parse', `refs/heads/${name}`) } })));
+      }
       if (!pathname.includes('/merge_requests/17')) return json({ message: '404 Not Found' }, 404);
       if (init?.method === 'PUT' && pathname.endsWith('/rebase')) {
         const job = () => {
@@ -125,7 +131,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
         web_url: 'https://gitlab.example.com/acme/app/-/merge_requests/17',
         ...source,
         target_branch: 'main',
-        sha: remoteHead(),
+        sha: staleDiff ? pushedHead : remoteHead(),
         merge_status: 'can_be_merged',
         detailed_merge_status: behind ? 'need_rebase' : 'mergeable',
         diverged_commits_count: Number(git(origin, 'rev-list', '--count', `refs/heads/${BRANCH}..refs/heads/main`)),
@@ -151,6 +157,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     // A repository `acme/app` checks out into `<sandbox home>/app`.
     checkout = path.join(root, 'app');
     source = { source_branch: BRANCH, source_project_id: 101 };
+    staleDiff = false;
     afterPreflight = undefined;
     agentWorking = false;
     gitlabRequests = [];
@@ -366,7 +373,19 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     expect(remoteHead()).toBe(pushedHead);
   });
 
-  it('does not rebase a new push made after the checkout fetched the approved head', async () => {
+  it('syncs the live branch even when GitLab still shows the previous diff after a rebase', async () => {
+    staleDiff = true;
+
+    const result = await rebase();
+
+    expect(remoteHead()).not.toBe(pushedHead);
+    expect(await result.json()).toEqual({ rebased: true, headSha: remoteHead(), checkoutSynced: true });
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead());
+    expect(audited[0]?.metadata?.headSha).toBe(remoteHead());
+  });
+
+  it.each([false, true])('refuses a new push after preflight (stale diff: %s)', async stale => {
+    staleDiff = stale;
     afterPreflight = () => {
       git(host, 'fetch', 'origin');
       git(host, 'checkout', '-B', BRANCH, `origin/${BRANCH}`);
