@@ -1,8 +1,8 @@
 import { AgentComboboxReloadError } from './agent-combobox-reload-error';
-import type { AgentComboboxTriggerProps } from './agent-combobox-trigger-props';
 import { Combobox } from '@/ds/components/Combobox';
+import type { ComboboxPickerProps } from '@/ds/components/Combobox';
 
-export interface AgentComboboxErrorProps extends AgentComboboxTriggerProps {
+export interface AgentComboboxErrorProps extends ComboboxPickerProps {
   /** Why the host has no agents to offer. */
   error: Error;
 }

@@ -4,7 +4,6 @@ export * from './board-filters';
 export * from './board-people';
 export * from './board-phases-request';
 export * from './board-phases';
-export * from './board-properties-menu-props';
 export * from './board-saved-views';
 export * from './board-sort';
 export * from './board-source-filters';

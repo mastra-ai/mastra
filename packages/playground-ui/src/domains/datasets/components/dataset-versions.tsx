@@ -1,11 +1,11 @@
 'use client';
 
 import type { DatasetVersion } from '@mastra/react/hooks/datasets';
-import type { PickerTriggerProps } from './picker-trigger-props';
 import { Combobox } from '@/ds/components/Combobox';
+import type { ComboboxPickerProps } from '@/ds/components/Combobox';
 import { formatDate } from '@/utils/date-format';
 
-export interface DatasetVersionsProps extends PickerTriggerProps {
+export interface DatasetVersionsProps extends ComboboxPickerProps {
   /** The dataset's versions, newest first, as the host loaded them (e.g. with `useAllDatasetVersions` from `@mastra/react/hooks/datasets`). */
   versions: DatasetVersion[];
   /** The pinned version; undefined means the latest. */

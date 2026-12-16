@@ -112,3 +112,12 @@ Splitting also narrows re-render scope: typing in the filter no longer re-render
 Smells that trigger a split: multiple unrelated `useState`/`useQuery` clusters, comment headers separating "sections", a component you can't name without "And".
 
 The page/container component's single responsibility is composition — wiring hooks and children together is fine.
+
+### Props live with the component that owns them
+
+A component's props type, and any prop values its callers share, are exported from the component's own file. Never put them in a separate props-only file (`*-props.ts`): reading the component should not mean opening a second file.
+
+- A picker, its skeleton and its error state that share trigger props import them from the picker (`import type { DatasetComboboxProps } from './dataset-combobox'`), or from the design-system component they all render when the props are that component's (`ComboboxPickerProps` from `@/ds/components/Combobox`).
+- Sibling components that need different fields each declare their own props instead of sharing one props type.
+- A shared prop object (like `listSearchProps`, spread into every list page's `SearchInput`) is exported next to its component with a `// eslint-disable-next-line react-refresh/only-export-components -- <who shares it>` comment, as `BUTTON_LOADING_PROPS` is in `Button.tsx`.
+- A helper that only builds one caller's props lives in that caller's file.

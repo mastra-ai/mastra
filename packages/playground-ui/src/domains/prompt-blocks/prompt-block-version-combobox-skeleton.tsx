@@ -1,4 +1,4 @@
-import type { PromptBlockVersionTriggerProps } from './prompt-block-version-trigger-props';
+import type { PromptBlockVersionTriggerProps } from './prompt-block-version-combobox';
 import { Combobox } from '@/ds/components/Combobox';
 
 /** The version menu while the versions load. */

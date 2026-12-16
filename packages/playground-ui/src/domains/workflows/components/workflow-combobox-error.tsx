@@ -1,9 +1,9 @@
 import { useEffect } from 'react';
-import type { WorkflowComboboxTriggerProps } from './workflow-combobox-trigger-props';
 import { Combobox } from '@/ds/components/Combobox';
+import type { ComboboxPickerProps } from '@/ds/components/Combobox';
 import { toast } from '@/utils/toast';
 
-export interface WorkflowComboboxErrorProps extends WorkflowComboboxTriggerProps {
+export interface WorkflowComboboxErrorProps extends ComboboxPickerProps {
   /** Why the host has no workflows to offer. */
   error: Error;
 }

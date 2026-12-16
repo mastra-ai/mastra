@@ -1,9 +1,9 @@
 import type { GetWorkflowResponse } from '@mastra/client-js';
-import type { WorkflowComboboxTriggerProps } from './workflow-combobox-trigger-props';
 import { Combobox } from '@/ds/components/Combobox';
+import type { ComboboxPickerProps } from '@/ds/components/Combobox';
 import { useLinkComponent } from '@/lib/framework';
 
-export interface WorkflowComboboxProps extends WorkflowComboboxTriggerProps {
+export interface WorkflowComboboxProps extends ComboboxPickerProps {
   /** The workflows to pick from, by registry key, as the host loaded them. */
   workflows: Record<string, Pick<GetWorkflowResponse, 'name'>>;
   value?: string;

@@ -1,8 +1,11 @@
 import type { PromptBlockVersionResponse } from '@mastra/client-js';
-import type { PromptBlockVersionTriggerProps } from './prompt-block-version-trigger-props';
 import { Badge } from '@/ds/components/Badge';
 import { Combobox } from '@/ds/components/Combobox';
+import type { ComboboxPickerProps } from '@/ds/components/Combobox';
 import { formatDate } from '@/utils/date-format';
+
+/** How the version menu's trigger looks; shared by the menu and its loading and error states. */
+export type PromptBlockVersionTriggerProps = Pick<ComboboxPickerProps, 'className' | 'variant'>;
 
 export interface PromptBlockVersionComboboxProps extends PromptBlockVersionTriggerProps {
   /** The block's versions, newest first. */

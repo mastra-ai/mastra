@@ -90,6 +90,12 @@ export type ComboboxMultipleProps = ComboboxSharedProps & {
 
 export type ComboboxProps = ComboboxSingleProps | ComboboxMultipleProps;
 
+/** What a picker built on `Combobox` takes from its caller: how its trigger looks and where its popup opens. Its loading and error states take the same props, so all three look alike. */
+export type ComboboxPickerProps = Pick<
+  ComboboxProps,
+  'className' | 'container' | 'variant' | 'size' | 'popupWidth' | 'align' | 'aria-label'
+>;
+
 const EMPTY_VALUES: readonly string[] = [];
 
 function isMultipleCombobox(props: ComboboxProps): props is ComboboxMultipleProps {

@@ -1,11 +1,11 @@
 'use client';
 
 import type { DatasetRecord } from '@mastra/client-js';
-import type { PickerTriggerProps } from './picker-trigger-props';
 import { Combobox } from '@/ds/components/Combobox';
+import type { ComboboxPickerProps } from '@/ds/components/Combobox';
 import { useLinkComponent } from '@/lib/framework';
 
-export interface DatasetComboboxProps extends PickerTriggerProps {
+export interface DatasetComboboxProps extends ComboboxPickerProps {
   /** The datasets to pick from, as the host loaded them. */
   datasets: Pick<DatasetRecord, 'id' | 'name'>[];
   value?: string;

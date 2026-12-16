@@ -37,6 +37,14 @@ export type SearchInputProps = SearchInputBaseProps &
     debounceMs?: number;
   };
 
+/** A list page's search: the toolbar size, typing reported after a pause, and Cmd/Ctrl+Shift+F. */
+// eslint-disable-next-line react-refresh/only-export-components -- spread into every list page's search
+export const listSearchProps = {
+  size: 'sm',
+  debounceMs: 300,
+  shortcut: true,
+} as const satisfies Pick<SearchInputProps, 'size' | 'debounceMs' | 'shortcut'>;
+
 /**
  * Typed text, the parent's value it was typed over, and the search this field had already sent
  * then (the parent may still be applying it, e.g. through the URL).

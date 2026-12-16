@@ -68,7 +68,7 @@ Rules are prioritized by impact:
 **Component Structure:**
 
 - Domain components (`playground-ui/src/domains`) MUST be compound components built on a pure layout and MUST NEVER fetch: parts take resolved data as props and expose callbacks (`onCreate`, `onEdit`, …); hosts (Studio, Platform, MCP apps) call data hooks from `@mastra/react/hooks/<domain>` — never from `@mastra/playground-ui` — and compose the parts they need (`structure-domain-components-no-fetch`)
-- One domain component/hook per file, one responsibility each — split bloated components (`structure-single-responsibility`)
+- One domain component/hook per file, one responsibility each — split bloated components; a component's props (types and shared prop values) live in its own file, never in a separate props-only file (`structure-single-responsibility`)
 - Keep component, hook, function, and utility APIs narrow: split oversized props, arguments, and return objects into focused units composed at the component level; wrapping the same values in one object is not a fix (`structure-narrow-apis`)
 - Use PascalCase components for JSX-returning helpers; keep lowercase helpers for non-JSX values (`structure-component-naming`)
 - Derive props/params instead of accepting a value computable from another arg (`structure-derive-dont-duplicate`)

@@ -49,7 +49,6 @@ export type { DatasetVersionsProps } from './dataset-versions';
 export { DatasetVersions } from './dataset-versions';
 export { DatasetVersionsError } from './dataset-versions-error';
 export { DatasetVersionsSkeleton } from './dataset-versions-skeleton';
-export type { PickerTriggerProps } from './picker-trigger-props';
 export { EditDatasetPageLayout } from './edit-dataset-page-layout';
 export type { EditDatasetPageLayoutProps } from './edit-dataset-page-layout';
 export * from './versions';

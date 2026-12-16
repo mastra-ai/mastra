@@ -1,9 +1,9 @@
 import type { GetAgentResponse } from '@mastra/client-js';
-import type { AgentComboboxTriggerProps } from './agent-combobox-trigger-props';
 import { Combobox } from '@/ds/components/Combobox';
+import type { ComboboxPickerProps } from '@/ds/components/Combobox';
 import { useLinkComponent } from '@/lib/framework';
 
-export interface AgentComboboxProps extends AgentComboboxTriggerProps {
+export interface AgentComboboxProps extends ComboboxPickerProps {
   /** The agents to pick from, by registry key, as the host loaded them. */
   agents: Record<string, Pick<GetAgentResponse, 'name'>>;
   value?: string;

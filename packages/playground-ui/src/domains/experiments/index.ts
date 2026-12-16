@@ -92,6 +92,7 @@ export {
   useExperimentResultsList,
 } from './components/experiment-results-list';
 export type {
+  CostCellProps,
   ExperimentResultsListColumn,
   ExperimentResultsListContextValue,
   ExperimentResultsListItem,
@@ -100,7 +101,7 @@ export type {
   ExperimentResultsListRowsProps,
   ExperimentResultsListSelection,
   ExperimentResultsListSkeletonProps,
-  UsageCellProps,
+  TokensCellProps,
 } from './components/experiment-results-list';
 export { ExperimentResultsBulkActions } from './components/experiment-results-bulk-actions';
 export type { ExperimentResultsBulkActionsProps } from './components/experiment-results-bulk-actions';

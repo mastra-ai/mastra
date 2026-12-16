@@ -55,7 +55,8 @@ export {
   tagsColumn,
   tokensColumn,
 } from './experiment-results-list-columns';
-export type { UsageCellProps } from './usage-cell-props';
+export type { CostCellProps } from './cost-cell';
+export type { TokensCellProps } from './tokens-cell';
 export { useExperimentResultsList } from './experiment-results-list-context';
 export type { ExperimentResultsListContextValue } from './experiment-results-list-context';
 export type { ExperimentResultsListProps } from './experiment-results-list-root';
