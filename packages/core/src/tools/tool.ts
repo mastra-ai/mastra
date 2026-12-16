@@ -7,6 +7,7 @@ import { RequestContext } from '../request-context';
 import { getRequestContextInputSource, REQUEST_CONTEXT_INPUT_SOURCE } from '../request-context/input-source';
 import { toStandardSchema } from '../schema';
 import type { PublicSchema, StandardSchemaWithJSON, InferPublicSchema } from '../schema';
+import { toolVaultScope } from '../vault/ee/client';
 import type { SuspendOptions } from '../workflows';
 import { consumeBuilderValidatedInput } from './builder-validation-context';
 import { createToolObserve } from './observe';
@@ -654,7 +655,25 @@ export class Tool<
         }
 
         // Call the original execute with validated input and organized context
-        const output = await originalExecute(data as any, organizedContext);
+        const runtime = organizedContext.mastra;
+        const vault = !organizedContext.vault && runtime && 'getVault' in runtime ? runtime.getVault() : undefined;
+        const scope = vault && toolVaultScope(vault, organizedContext.requestContext, organizedContext.agent?.agentId);
+        const client =
+          scope?.client ??
+          (!organizedContext.vault && runtime && 'getVaultClient' in runtime ? runtime.getVaultClient() : undefined);
+        if (client) organizedContext = { ...organizedContext, vault: client };
+        let output;
+        try {
+          output = await originalExecute(data as any, organizedContext);
+        } finally {
+          if (scope) {
+            try {
+              await scope.close();
+            } catch {
+              runtime?.getLogger?.()?.warn('Vault tool session cleanup failed');
+            }
+          }
+        }
 
         if (suspendData) {
           const suspendValidation = validateToolSuspendData(this.suspendSchema, suspendData, this.id);

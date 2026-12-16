@@ -10,6 +10,7 @@ export default defineConfig({
     'src/ee/index.ts',
     'src/ee/capabilities.ts',
     'src/identity/index.ts',
+    'src/vault/index.ts',
   ],
   format: ['esm', 'cjs'],
   fixedExtension: false,

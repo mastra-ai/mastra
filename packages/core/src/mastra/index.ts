@@ -103,6 +103,8 @@ import type { MastraTTS } from '../tts';
 import type { MastraIdGenerator, IdGeneratorContext } from '../types';
 import { readPositiveIntEnv } from '../utils';
 import { waitMs } from '../utils/test-waits';
+import type { Vault, VaultClient } from '../vault/ee';
+import { StorageVaultStore } from '../vault/ee/storage-store';
 import type { MastraVector } from '../vector';
 import { OrchestrationWorker, SchedulerWorker, BackgroundTaskWorker } from '../worker';
 import type { MastraWorker, WorkerDeps, WorkerStopOptions } from '../worker';
@@ -609,6 +611,12 @@ export interface Config<
    * for outbound and agent-to-agent authentication.
    */
   identity?: AgentIdentity;
+
+  /**
+   * Credential vault (Enterprise). Tools and sandboxes call external APIs
+   * through it without ever seeing the underlying secrets.
+   */
+  vault?: Vault | VaultClient;
 
   /**
    * Global version overrides for primitives.
@@ -1380,6 +1388,8 @@ export class Mastra<
   // Editor instance for handling agent instantiation and configuration
   #editor?: IMastraEditor;
   #identity?: AgentIdentity;
+  #vault?: Vault;
+  #vaultClient?: VaultClient;
   #datasets?: DatasetsManager;
   // Global version overrides for primitives (agents, etc.)
   #versions?: VersionOverrides;
@@ -1578,6 +1588,15 @@ export class Mastra<
   /** Gets the configured agent identity provider (Enterprise). */
   public getIdentity() {
     return this.#identity;
+  }
+
+  /** Gets the configured credential vault (Enterprise). */
+  public getVaultClient() {
+    return this.#vaultClient;
+  }
+
+  public getVault() {
+    return this.#vault;
   }
 
   /**
@@ -1941,6 +1960,11 @@ export class Mastra<
     this.#editor = config?.editor;
     if (config?.identity) assertAgentIdentityLicensed();
     this.#identity = config?.identity;
+    const vault = config?.vault;
+    if (vault) {
+      if ('startSession' in vault) this.#vault = vault;
+      else this.#vaultClient = vault;
+    }
 
     // Store global version overrides
     this.#versions = config?.versions;
@@ -2145,6 +2169,11 @@ export class Mastra<
     this.#gateways = {} as Record<string, MastraModelGatewayInterface>;
 
     this.#storage = storage;
+    if (config?.storage) {
+      this.#vault?.__registerDefaultStore(
+        () => new StorageVaultStore({ storage: async () => this.#storage?.getStore('vault') }),
+      );
+    }
 
     // Give storage adapters a back-pointer to this Mastra instance so they
     // can look up code-defined agents, editor config, etc. when needed

@@ -19,6 +19,7 @@ import type { Mastra } from '../mastra';
 import type { ObservabilityContext } from '../observability';
 import type { RequestContext } from '../request-context';
 import type { PublicSchema } from '../schema';
+import type { VaultClient } from '../vault/ee/client';
 import type { SuspendOptions, OutputWriter } from '../workflows';
 import type { Workspace } from '../workspace/workspace';
 import type { ElicitRequest, ElicitResult, ServerContext } from './mcp-types';
@@ -671,6 +672,14 @@ export interface ToolExecutionContext<
    * The browser is lazily initialized - it will be launched on first use.
    */
   browser?: MastraBrowser;
+
+  /**
+   * Credential vault client (Enterprise), present when `Mastra` has a `vault`.
+   * `vault.fetch()` attaches the granted credential for the run's session
+   * without exposing the secret. Supply `mastra__vaultToken` in request context
+   * or let the tool open a temporary session for the trusted organization and user or agent.
+   */
+  vault?: VaultClient;
 
   // Writer is created by Mastra for ALL contexts (agent, workflow, direct execution)
   // Wraps chunks with metadata (toolCallId, toolName, runId) before passing to underlying stream

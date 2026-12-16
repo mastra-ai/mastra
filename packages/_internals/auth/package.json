@@ -80,7 +80,17 @@
         "default": "./dist/identity/index.cjs"
       }
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./vault": {
+      "import": {
+        "types": "./dist/vault/index.d.ts",
+        "default": "./dist/vault/index.js"
+      },
+      "require": {
+        "types": "./dist/vault/index.d.ts",
+        "default": "./dist/vault/index.cjs"
+      }
+    }
   },
   "scripts": {
     "build": "tsdown --silent --config tsdown.config.ts",

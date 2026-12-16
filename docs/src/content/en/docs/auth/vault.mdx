@@ -1,0 +1,73 @@
+---
+title: 'Vault | Auth'
+description: 'Authorize tool and sandbox requests with scoped Enterprise Vault grants.'
+packages:
+  - '@mastra/core'
+---
+
+# Vault
+
+Enterprise Vault lets tools call upstream APIs without putting credentials in model input. Each grant identifies an owner, organization, allowed hosts, and credential.
+
+```ts
+import { createTool } from '@mastra/core/tools'
+import { z } from 'zod'
+
+const githubUser = createTool({
+  id: 'github-user',
+  description: 'Get the signed-in GitHub login',
+  inputSchema: z.object({}),
+  execute: async (_, context) => {
+    if (!context?.vault) throw new Error('Vault is not configured')
+    const response = await context.vault.fetch('https://api.github.com/user')
+    if (!response.ok) throw new Error(`GitHub request failed: ${response.status}`)
+    return (await response.json()).login
+  },
+})
+```
+
+Keep the destination fixed and return only the fields the agent needs. A host grant doesn't limit which operations the upstream token permits. Use a token with the narrowest permissions the tool needs.
+
+## Run locally
+
+Set `MASTRA_VAULT_KEY` to a stable, random secret of at least 32 bytes before starting your server. Keep it outside the database. Without a stable key, ephemeral signing keys invalidate session tokens on restart.
+
+Set `MASTRA_VAULT_ENCRYPTION_KEY` to a different secret of at least 32 characters. Persistent stores use that key to encrypt static secrets before writing them. Inserting a static grant throws if the key is missing.
+
+```ts
+import { Mastra } from '@mastra/core/mastra'
+import { Vault } from '@mastra/core/vault/ee'
+
+const vault = new Vault()
+const mastra = new Mastra({
+  vault,
+  tools: { githubUser },
+})
+```
+
+Without storage, grants live in memory. A storage-backed Vault encrypts static secrets before writing them.
+
+Create a grant once in trusted server code, not on every tool call:
+
+```ts
+const grant = await vault.addGrant({
+  orgId: 'org_1',
+  owner: { kind: 'user', id: 'user_1' },
+  label: 'GitHub',
+  hosts: ['api.github.com'],
+  credential: { type: 'static', secret: process.env.GITHUB_TOKEN!, prefix: 'Bearer ' },
+})
+```
+
+For a local test, supply the same identity when you run the tool. In production, derive both values from verified authentication and membership, never from tool arguments or client-supplied IDs.
+
+```ts
+import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '@mastra/core/request-context'
+
+const requestContext = new RequestContext()
+requestContext.set(MASTRA_NORMALIZED_USER_KEY, { id: 'user_1' })
+requestContext.set('organizationId', 'org_1')
+await mastra.getTool('githubUser').execute!({}, { requestContext, mastra })
+```
+
+Mastra opens a session on the first Vault request and closes it when the tool finishes, including on failure. Missing `organizationId` prevents automatic access. For personal grants, set `const scope = { organizationId: 'org_1', userId: 'user_1' }`. Use `await vault.grants.list(scope)` to list grants and `await vault.grants.revoke({ ...scope, grantId: grant.id })` to remove access.
