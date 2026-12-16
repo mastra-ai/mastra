@@ -588,12 +588,12 @@ export async function startTestPlatform({
         }
       });
       const last = results.at(-1)!;
-      const failed = (last.failed as { rows?: { traceId?: string }[] } | undefined)?.rows;
+      const failed = (last.runs as { rows?: { traceId?: string }[] } | undefined)?.rows;
       turn =
         failed && failed[0]?.traceId
           ? { tool: 'inspect_failure', args: { traceId: failed[0].traceId } }
           : failed
-            ? { text: 'No failed runs for that agent in its recent traces.' }
+            ? { text: 'No failed runs for that agent in that window.' }
             : typeof last.finding === 'string'
               ? { text: `Diagnosis: ${last.finding}` }
               : { text: `I couldn't read that trace: ${String(last.message ?? 'no evidence came back')}` };
@@ -622,7 +622,10 @@ export async function startTestPlatform({
       turn =
         kind!.toLowerCase() === 'trace'
           ? { tool: 'inspect_failure', args: { traceId: target } }
-          : { tool: 'list_failing_runs', args: { agentId: target } };
+          : {
+              tool: 'list_failing_runs',
+              args: { agentId: target, ...(/24 hours/.test(asked) ? { withinHours: 24 } : {}) },
+            };
     } else if (/^code:/i.test(asked)) {
       // Operator hands coding to Mastra Code: `code: <task> [repo <url>] [autonomously]`.
       // A bare name is a repository this fixture serves.

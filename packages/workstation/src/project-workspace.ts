@@ -328,7 +328,7 @@ export class ProjectWorkspace extends Screen {
       this.#traces = new Traces(this.env, this.project, this.#scope, trace =>
         this.#diagnose(
           `Diagnose trace ${trace.traceId} (${trace.name}): why did it fail?`,
-          `Enter asks Operator to diagnose ${trace.traceId}; it only reads.`,
+          `Enter asks Operator to diagnose ${trace.traceId}; its diagnosis tools only read.`,
         ),
       );
     if (next === 'infrastructure' && !this.#infrastructure) {
@@ -353,8 +353,8 @@ export class ProjectWorkspace extends Screen {
         onOpenOperator: () => this.#choose('assistant'),
         onDiagnose: agent =>
           this.#diagnose(
-            `Diagnose agent ${agent.id}: why are its recent runs failing?`,
-            `Enter asks Operator to diagnose ${agent.name}; it only reads.`,
+            `Diagnose agent ${agent.id}: why have its runs failed in the last 24 hours?`,
+            `Enter asks Operator to diagnose ${agent.name}; its diagnosis tools only read.`,
           ),
         openDialog: options => this.handlers.openDialog(options),
         codingRuns: () => this.#assistant?.codingRuns ?? [],

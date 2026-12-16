@@ -1,3 +1,4 @@
+import { visibleWidth } from '@earendil-works/pi-tui';
 import type {
   ListPlatformTracesInput,
   MastraProject,
@@ -684,7 +685,7 @@ export class Traces extends Screen {
     const diagnose = this.#failed() ? 'f diagnose' : '';
     const notice = this.#notice ? `${this.#notice} · ` : '';
     this.#diagnoseAt = diagnose
-      ? { row: 1 + bodyHeight, start: notice.length, end: notice.length + diagnose.length }
+      ? { row: 1 + bodyHeight, start: visibleWidth(notice), end: visibleWidth(notice) + diagnose.length }
       : undefined;
     return [
       fitLine(paint(safeText(status), { color: theme.muted }), width),

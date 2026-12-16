@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { MastraProject, PlatformAssistantSetupError, redactForModel } from '../index';
 import type { WorkstationAssistantAction } from '../index';
+import { errorText } from './diagnosis';
 
 const PROJECT_ID = 'proj_assist';
 const TOKEN = 'assist-token';
@@ -99,10 +100,24 @@ async function startGateway() {
 type Row = Record<string, unknown>;
 
 /** Secrets planted in span payloads, errors, logs and scores; none may reach the model. */
-const PLANTED = ['sk-live-123', 'tok-999', 'sk-log-secret', 'sk-huge-secret', 'hunter2'];
+const PLANTED = [
+  'sk-live-123',
+  'tok-999',
+  'sk-log-secret',
+  'sk-huge-secret',
+  'hunter2',
+  'sk-cfg-secret',
+  'sk-hdr-secret',
+];
 /** Spans and error-span count in the oversized trace. */
 const HUGE_SPANS = 2000;
 const HUGE_ERRORS = 500;
+/** A chain of failed spans under the oversized trace's root, deeper than any path is followed. */
+const DEEP_CHAIN = 300;
+/** Failed Bulk runs and low Bulk scores: more than one page of either. */
+const BULK_RUNS = 25;
+const BULK_SCORES = 150;
+const LONG = 'n'.repeat(5000);
 
 const at = (second: number) => new Date(Date.UTC(2026, 11, 14, 9, 0, second)).toISOString();
 
@@ -127,7 +142,8 @@ function obsSpan(traceId: string, spanId: string, parentSpanId: string | null, f
 }
 
 /**
- * Two Support runs (one failing, one passing), a Publisher run and an oversized workflow trace,
+ * Two Support runs (one failing, one passing), a Support run that went on past a tool failure and
+ * failed later, a Publisher run, a page and more of failing Bulk runs, and an oversized workflow trace,
  * with the logs and scores the Platform's query service would return for them.
  */
 function observabilityRows() {
@@ -188,6 +204,43 @@ function observabilityRows() {
       endedAt: at(21),
       error: { message: 'Release blocked' },
     }),
+    // The tool failed and the agent went on; a later model call failed the run.
+    agentRoot('trace-recovered', { message: 'Model call failed: context length exceeded' }, 30, 40),
+    obsSpan('trace-recovered', 'rec-docs', 'trace-recovered-root', {
+      name: 'tool: fetch-docs',
+      startedAt: at(31),
+      endedAt: at(32),
+      error: { name: 'HTTPError', config: { url: 'https://docs.example/a', apiKey: 'sk-cfg-secret' } },
+    }),
+    obsSpan('trace-recovered', 'rec-http', 'rec-docs', {
+      name: 'http: GET /a',
+      spanType: 'generic',
+      startedAt: at(31),
+      endedAt: at(32),
+      error: {
+        message: 'GET /a failed',
+        details: { status: 404, headers: { authorization: 'Bearer sk-hdr-secret' } },
+      },
+    }),
+    obsSpan('trace-recovered', 'rec-llm', 'trace-recovered-root', {
+      name: 'llm: gpt-5-mini',
+      spanType: 'model_generation',
+      startedAt: at(33),
+      endedAt: at(39),
+      error: { message: 'Model call failed: context length exceeded' },
+    }),
+    ...Array.from({ length: BULK_RUNS }, (_, n) =>
+      obsSpan(`trace-bulk-${n}`, `trace-bulk-${n}-root`, null, {
+        name: `agent run: Bulk ${LONG}`,
+        spanType: 'agent_run',
+        entityType: 'agent',
+        entityId: 'agent_bulk',
+        entityName: 'Bulk',
+        startedAt: at(n),
+        endedAt: at(n + 1),
+        error: { message: `bulk ${n} failed` },
+      }),
+    ),
     obsSpan('trace-huge', 'huge-root', null, {
       name: 'workflow run: backfill',
       spanType: 'workflow_run',
@@ -214,6 +267,31 @@ function observabilityRows() {
             : null,
         input: n < HUGE_ERRORS ? wide : null,
         attributes: { model: 'gpt-5-mini', provider: 'openai', usage: { inputTokens: n, outputTokens: 1 } },
+      }),
+    );
+  }
+  for (let n = 0; n < DEEP_CHAIN; n++) {
+    spans.push(
+      obsSpan('trace-huge', `deep-${n}`, n === 0 ? 'huge-root' : `deep-${n - 1}`, {
+        name: `deep step ${n} ${LONG}`,
+        spanType: 'workflow_step',
+        startedAt: at(0),
+        endedAt: at(59),
+        error: { message: 'x'.repeat(10_000) },
+      }),
+    );
+  }
+  // A malformed parent cycle, reachable from no root.
+  for (const [spanId, parentSpanId] of [
+    ['cycle-a', 'cycle-b'],
+    ['cycle-b', 'cycle-a'],
+  ] as const) {
+    spans.push(
+      obsSpan('trace-huge', spanId, parentSpanId, {
+        name: spanId,
+        startedAt: at(1),
+        endedAt: at(2),
+        error: { message: 'cycle' },
       }),
     );
   }
@@ -276,6 +354,18 @@ function observabilityRows() {
       entityName: 'Publisher',
     },
   ];
+  for (let n = 0; n < BULK_SCORES; n++) {
+    scores.push({
+      scoreId: `bulk-score-${n}`,
+      timestamp: at(n % 59),
+      traceId: `trace-bulk-${n % BULK_RUNS}`,
+      scorerId: 'relevancy',
+      score: 0.05,
+      reason: `Off ${LONG}`,
+      entityType: 'agent',
+      entityName: 'Bulk',
+    });
+  }
   return { spans, logs, scores };
 }
 
@@ -360,15 +450,27 @@ async function startPlatform() {
       modelId: 'openai/gpt-5-mini',
       metadata: {} as Record<string, unknown>,
     },
+    agent_bulk: {
+      name: 'Bulk',
+      description: 'Fails a lot.',
+      instructions: 'Process the queue.',
+      storedInstructions: 'Process the queue.',
+      provider: 'mastra',
+      modelId: 'openai/gpt-5-mini',
+      metadata: {} as Record<string, unknown>,
+    },
   });
   let agents = seedAgents();
   const patches: Array<{ agentId: string; body: Record<string, unknown> }> = [];
   const reads: string[] = [];
   const sends: Array<{ route: 'send-message' | 'signals'; agentId: string; body: Record<string, unknown> }> = [];
   const observed: Array<{ path: string; query: Record<string, string> }> = [];
+  /** Every request's method and path, to prove a tool only read. */
+  const requests: string[] = [];
   const app = new Hono();
 
   app.use('*', async (c, next) => {
+    requests.push(`${c.req.method} ${c.req.path}`);
     if (c.req.header('authorization') !== `Bearer ${TOKEN}`) return c.json({ error: 'unauthorized' }, 401);
     await next();
   });
@@ -424,12 +526,14 @@ async function startPlatform() {
     reads,
     sends,
     observed,
+    requests,
     seed() {
       agents = seedAgents();
       patches.length = 0;
       reads.length = 0;
       sends.length = 0;
       observed.length = 0;
+      requests.length = 0;
     },
     close: () => server.close(),
   };
@@ -516,6 +620,31 @@ describe('workstation assistant', () => {
       connectionString: '[redacted]',
       name: 'ok',
     });
+  });
+
+  it('masks auth header values and credential parameters in text, and leaves prose alone', () => {
+    expect(redactForModel('upstream said Authorization: Bearer sk-abc123def456')).toBe(
+      'upstream said Authorization: Bearer [redacted]',
+    );
+    expect(redactForModel('Basic dXNlcjpwYXNzd29yZA==')).toBe('Basic [redacted]');
+    expect(redactForModel('GET /hook?id=7&access_token=tok-1&x=2')).toBe('GET /hook?id=7&access_token=[redacted]&x=2');
+    for (const prose of [
+      'Answer basic questions about billing.',
+      'Use Bearer tokens for the API.',
+      'Basic plan customers get email support.',
+      'Bearer authentication is configured per environment.',
+      'Answer basic follow-up questions yourself.',
+    ]) {
+      expect(redactForModel(prose)).toBe(prose);
+    }
+  });
+
+  it('cuts off nesting too deep to describe instead of overflowing', () => {
+    let nested: Record<string, unknown> = { leaf: 'Bearer sk-deep-secret-123' };
+    for (let n = 0; n < 10_000; n++) nested = { next: nested };
+    const text = JSON.stringify(redactForModel(nested));
+    expect(text).toContain('[nested too deep]');
+    expect(text).not.toContain('sk-deep-secret');
   });
 
   it('asks before a change and writes nothing when the person declines', async () => {
@@ -761,6 +890,11 @@ describe('workstation assistant', () => {
     const expectNoSecrets = (wire: string) => {
       for (const secret of PLANTED) expect(wire).not.toContain(secret);
     };
+    /** Every request the tool made was a read. */
+    const expectReadsOnly = () => {
+      expect(platform.requests.length).toBeGreaterThan(0);
+      expect(platform.requests.filter(request => !request.startsWith('GET '))).toEqual([]);
+    };
 
     it('lists an agent’s failed runs and its low scores, reading nothing else', async () => {
       const { result, wire, asked } = await toolResult('list_failing_runs', {
@@ -768,7 +902,15 @@ describe('workstation assistant', () => {
         scoreBelow: 0.5,
       });
 
-      expect(result.failed.rows).toEqual([
+      expect(result.runs.rows).toEqual([
+        {
+          traceId: 'trace-recovered',
+          name: 'agent run: Support',
+          agent: 'Support',
+          startedAt: at(30),
+          durationMs: 10_000,
+          error: 'Model call failed: context length exceeded',
+        },
         {
           traceId: 'trace-fail',
           name: 'agent run: Support',
@@ -784,10 +926,47 @@ describe('workstation assistant', () => {
       ]);
       const [traces, scores] = platform.observed;
       expect(traces!.query).toMatchObject({ status: 'error', entityType: 'agent', entityId: 'agent_support' });
+      expect(traces!.query).not.toHaveProperty('environment');
       expect(scores!.query).toMatchObject({ entityName: 'Support' });
       expect(asked).toEqual([]);
-      expect(platform.patches).toEqual([]);
+      expectReadsOnly();
       expectNoSecrets(wire);
+    });
+
+    it('windows failed runs and scores by time, and says a managed agent’s runs ignore the environment', async () => {
+      const { result } = await toolResult('list_failing_runs', {
+        agentId: 'agent_support',
+        environmentId: 'env_prod',
+        withinHours: 24,
+        scoreBelow: 0.5,
+      });
+
+      // The fixture's runs are from 2026-12-14 09:00 UTC; the window ends now.
+      const since = Date.parse(result.since);
+      expect(Date.now() - since).toBeGreaterThan(23.9 * 3_600_000);
+      expect(Date.now() - since).toBeLessThan(24.1 * 3_600_000);
+      expect(result.environmentIgnored).toMatch(/carry no environment/);
+      const [traces, scores] = platform.observed.filter(request => !/environments/.test(request.path));
+      expect(traces!.query).toHaveProperty('startedAt');
+      expect(traces!.query).not.toHaveProperty('environment');
+      expect(scores!.query).toHaveProperty('timestamp');
+    });
+
+    it('pages failed runs and low scores, capping each and clipping long names', async () => {
+      const { result, wire } = await toolResult('list_failing_runs', { agentId: 'agent_bulk', scoreBelow: 0.5 });
+
+      expect(result.runs.rows).toHaveLength(20);
+      expect(result.runs.hasMore).toBe(true);
+      expect(result.lowScores).toMatchObject({ scanned: 100, moreLow: true, hasMore: true });
+      expect(result.lowScores.rows).toHaveLength(20);
+      for (const row of result.runs.rows) expect(row.name.length).toBeLessThanOrEqual(160);
+      for (const row of result.lowScores.rows) expect(row.reason.length).toBeLessThanOrEqual(2000);
+      expect(wire.length).toBeLessThan(60_000);
+
+      const next = await toolResult('list_failing_runs', { agentId: 'agent_bulk', scoreBelow: 0.5, page: 1 });
+      expect(next.result.runs).toMatchObject({ page: 1, hasMore: false });
+      expect(next.result.runs.rows).toHaveLength(BULK_RUNS - 20);
+      expect(next.result.lowScores).toMatchObject({ scanned: BULK_SCORES - 100, hasMore: false });
     });
 
     it('says an unknown agent is unknown before reading any traces', async () => {
@@ -797,25 +976,31 @@ describe('workstation assistant', () => {
         failed: true,
         message: 'No agent agent_nobody in this project; list_agents names them',
       });
+      expect(result).not.toHaveProperty('runs');
       expect(platform.observed).toEqual([]);
     });
 
-    it('finds where a run failed first, with the calls around it, its model usage, logs and score', async () => {
+    it('follows a run’s failure down to its span, with the calls around it, its model usage, logs and score', async () => {
       const { result, wire, asked } = await toolResult('inspect_failure', { traceId: 'trace-fail' });
 
       expect(result.finding).toBe(
-        'tool: lookup-order failed first under agent run: Support: Order service timed out after 30000ms (THIRD_PARTY). 2 spans failed in all.',
+        'agent run: Support failed at tool: lookup-order: Order service timed out after 30000ms (THIRD_PARTY).',
       );
       expect(result).toMatchObject({ status: 'error', agent: 'Support', spanCount: 4, errorCount: 2 });
       expect(result.errors[0]).toMatchObject({
         spanId: 'fail-lookup',
         path: ['agent run: Support', 'tool: lookup-order'],
+        onFailurePath: true,
         durationMs: 30_000,
         around: [expect.objectContaining({ spanId: 'fail-customer', status: 'success' })],
       });
       expect(result.errors[0].input).toContain('"apiKey":"[redacted]"');
       expect(result.errors[0].input).toContain('hook?token=[redacted]');
-      expect(result.errors[1]).toMatchObject({ spanId: 'trace-fail-root', error: 'Tool lookup-order failed' });
+      expect(result.errors[1]).toMatchObject({
+        spanId: 'trace-fail-root',
+        error: 'Tool lookup-order failed',
+        onFailurePath: true,
+      });
       expect(result.slowest[0]).toMatchObject({ spanId: 'fail-lookup', shareOfRun: 0.86 });
       expect(result.models).toEqual([
         {
@@ -826,6 +1011,7 @@ describe('workstation assistant', () => {
         },
       ]);
       expect(result.heaviestModelCall).toBe('fail-llm');
+      expect(result.modelCalls).toBe(1);
       expect(result.logs).toEqual([
         {
           at: at(41),
@@ -836,27 +1022,84 @@ describe('workstation assistant', () => {
       ]);
       expect(result.scores).toEqual([expect.objectContaining({ scorer: 'Answer relevancy', score: 0.1 })]);
       expect(asked).toEqual([]);
+      expectReadsOnly();
       expectNoSecrets(wire);
+    });
+
+    it('blames the failure the run ended on, not a deeper one it went on past', async () => {
+      const { result, wire } = await toolResult('inspect_failure', { traceId: 'trace-recovered' });
+
+      expect(result.finding).toBe(
+        'agent run: Support failed at llm: gpt-5-mini: Model call failed: context length exceeded. 2 other spans also failed, off that path.',
+      );
+      expect(result.errors.map((error: { spanId: string }) => error.spanId)).toEqual([
+        'rec-llm',
+        'trace-recovered-root',
+        'rec-docs',
+      ]);
+      expect(result.errors[2]).toMatchObject({
+        onFailurePath: false,
+        path: ['agent run: Support', 'tool: fetch-docs'],
+      });
+      // An error object without a message is redacted by key before it becomes text.
+      expect(result.errors[2].error).toContain('"apiKey":"[redacted]"');
+      expect(result.errors[2].error).toContain('https://docs.example/a');
+      // Slowest lists the spans doing the work, not the wrappers around them.
+      expect(result.slowest.map((span: { spanId: string }) => span.spanId)).toEqual(['rec-llm', 'rec-http']);
+      expectNoSecrets(wire);
+    });
+
+    it('carries an error’s details, redacted by key, beside its message', () => {
+      expect(
+        errorText({
+          message: 'GET /a failed',
+          details: { status: 404, headers: { authorization: 'Bearer sk-hdr-secret' } },
+        }),
+      ).toBe('GET /a failed · details {"status":404,"headers":{"authorization":"[redacted]"}}');
     });
 
     it('keeps the evidence bounded on an oversized trace, reading few span details', async () => {
       const { result, wire } = await toolResult('inspect_failure', { traceId: 'trace-huge' });
 
-      expect(result.spanCount).toBe(HUGE_SPANS + 1);
-      expect(result.errorCount).toBe(HUGE_ERRORS + 1);
+      expect(result.spanCount).toBe(HUGE_SPANS + DEEP_CHAIN + 2 + 1);
+      expect(result.errorCount).toBe(HUGE_ERRORS + DEEP_CHAIN + 2 + 1);
       expect(result.errors).toHaveLength(3);
+      // The failure is followed down the chain that carries the root's error, as deep as the cap allows.
+      expect(result.errors[0]).toMatchObject({ onFailurePath: true });
+      expect(result.errors[0].name).toMatch(/^deep step \d+ n+…$/);
+      expect(result.errors[0].path[0]).toBe('workflow run: backfill');
+      expect(result.errors[0].path[1]).toBe('…');
       for (const error of result.errors) {
+        expect(error.name.length).toBeLessThanOrEqual(160);
         expect(error.error.length).toBeLessThanOrEqual(2000);
-        expect(error.input.length).toBeLessThanOrEqual(2000);
+        expect(error.input?.length ?? 0).toBeLessThanOrEqual(2000);
         expect(error.around.length).toBeLessThanOrEqual(5);
         expect(error.path.length).toBeLessThanOrEqual(6);
+        for (const name of error.path) expect(name.length).toBeLessThanOrEqual(160);
       }
+      expect(result.finding.length).toBeLessThanOrEqual(2000);
       expect(result.slowest).toHaveLength(3);
       expect(result.models.length).toBeLessThanOrEqual(5);
       expect(result.logs).toHaveLength(5);
       const details = platform.observed.filter(request => /\/spans\//.test(request.path));
       expect(details.length).toBeLessThanOrEqual(8);
       expect(wire.length).toBeLessThan(60_000);
+      expectReadsOnly();
+      expectNoSecrets(wire);
+    });
+
+    it('keeps a comparison bounded against an oversized trace', async () => {
+      const { result, wire } = await toolResult('compare_runs', {
+        failingTraceId: 'trace-huge',
+        passingTraceId: 'trace-ok',
+      });
+
+      expect(result.compared).toBe(true);
+      expect(result.steps.failing).toBe(HUGE_SPANS + DEEP_CHAIN + 2);
+      expect(result.onlyInFailing).toHaveLength(10);
+      for (const name of result.onlyInFailing) expect(name.length).toBeLessThanOrEqual(160);
+      expect(wire.length).toBeLessThan(60_000);
+      expectReadsOnly();
       expectNoSecrets(wire);
     });
 
@@ -881,7 +1124,7 @@ describe('workstation assistant', () => {
           index: 1,
           failing: { spanId: 'fail-lookup', status: 'error' },
           passing: { spanId: 'ok-lookup', status: 'success' },
-          why: 'The same step ended error in the failing run and success in the passing one.',
+          why: 'The same step failed in the failing run and succeeded in the passing one.',
         },
         onlyInFailing: [],
         onlyInPassing: [],

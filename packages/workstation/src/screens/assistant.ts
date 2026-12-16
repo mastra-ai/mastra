@@ -285,11 +285,19 @@ export class Assistant extends Screen {
    * aside rather than lost, and comes back after the prompt is sent.
    */
   prefill(prompt: string, notice: string): void {
-    // An earlier prompt still unsent is replaced; only the person's own draft is kept.
+    // An earlier prompt still unsent is replaced; only the person's own draft is kept, and only one is.
     const draft = this.#field.value;
-    if (draft.trim() && draft !== this.#prefilled) this.#setAside ??= draft;
-    this.#field.value = prompt;
-    this.#prefilled = prompt;
+    const own = draft.trim() !== '' && draft !== this.#prefilled;
+    if (own && this.#setAside !== undefined) {
+      this.#notice = 'Send or clear the prompt in the field first; a draft of yours is already set aside.';
+      this.changed();
+      return;
+    }
+    if (own) this.#setAside = draft;
+    // Names in the prompt come from telemetry: one line, no terminal control sequences.
+    const line = safeText(prompt).replace(/\s+/g, ' ').trim();
+    this.#field.value = line;
+    this.#prefilled = line;
     this.env.dirty.set('assistant', 'an assistant prompt');
     this.#notice = this.#setAside ? `${notice} Your draft comes back after it's sent.` : notice;
     this.changed();

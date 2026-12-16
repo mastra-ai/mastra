@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
-import { FLEET_AGENTS, FLEET_THREAD_PAGES, FLEET_THREADS, POLL_MS } from './fleet.js';
+import { FAILURE_SCAN, FLEET_AGENTS, FLEET_THREAD_PAGES, FLEET_THREADS, POLL_MS } from './fleet.js';
 
 const keys = { escape: '\x1b', tab: '\t', down: '\x1b[B', ctrlK: '\x0b', ctrlR: '\x12' };
 
@@ -471,6 +471,31 @@ describe('fleet overview', { timeout: 30_000 }, () => {
 });
 
 describe('diagnosing a failing agent from the fleet', { timeout: 30_000 }, () => {
+  it('says a count is incomplete rather than claiming no failures when more failed than it read', async () => {
+    await seedFleet();
+    // Publisher's failure is older than the newest FAILURE_SCAN, all Support's.
+    server!.indexFailure({ agentId: 'publisher', agentName: 'Publisher', traceId: 'trace-publisher-fail' });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    for (let n = 0; n < FAILURE_SCAN; n++) {
+      server!.indexFailure({ agentId: 'support', agentName: 'Support', traceId: `trace-support-fail-${n}` });
+    }
+    const app = renderApp(
+      { platform: server!.platform, resourceId, assistant: server!.assistantGateway },
+      { columns: 140, rows: 40 },
+    );
+    apps.push(app);
+    await press(app, '', 'Ask in plain language');
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, 'Fleet', 'Fleet');
+    await press(app, '\r', '1 with failed runs in 24h');
+    expect(line(app, 'Support')).toContain(`${FAILURE_SCAN}+ failed`);
+
+    await press(app, keys.down, '▸ Publisher');
+    await press(app, 'f', `Publisher has none of the project's ${FAILURE_SCAN} newest failed runs`);
+    expect(frame(app)).toContain("older failures in the last 24 hours weren't read");
+    expect(server!.gatewayCalls).toHaveLength(0);
+  });
+
   it('marks an agent whose runs failed and hands it to Operator, which finds and reads the failure', async () => {
     await seedFleet();
     server!.indexFailure({ agentId: 'support', agentName: 'Support', traceId: 'trace-support-fail' });
@@ -501,8 +526,8 @@ describe('diagnosing a failing agent from the fleet', { timeout: 30_000 }, () =>
     expect(server!.gatewayCalls).toHaveLength(0);
 
     app.stdin.write('\x1b[A');
-    await press(app, 'f', 'Diagnose agent support: why are its recent runs failing?');
-    expect(frame(app)).toContain('Enter asks Operator to diagnose Support; it only reads.');
+    await press(app, 'f', 'Diagnose agent support: why have its runs failed in the last 24 hours?');
+    expect(frame(app)).toContain('Enter asks Operator to diagnose Support; its diagnosis tools only read.');
     await press(app, '\r', /Diagnosis: /, 10_000);
     const flat = frame(app).replace(/[\s│]+/g, '');
     expect(flat).toContain('tool:lookup-order');
@@ -512,6 +537,8 @@ describe('diagnosing a failing agent from the fleet', { timeout: 30_000 }, () =>
     expect(frame(app)).not.toContain('Allow?');
     expect(server!.gatewayCalls).toHaveLength(3);
     for (const call of server!.gatewayCalls) expect(call.wire).not.toContain('sk-fixture-secret');
+    // Operator looks in the same 24 hours Fleet counted.
+    expect(server!.gatewayCalls.some(call => call.wire.includes('withinHours'))).toBe(true);
   });
 
   it('says why failures are not counted when traces cannot be read, and keeps the rest of the fleet', async () => {

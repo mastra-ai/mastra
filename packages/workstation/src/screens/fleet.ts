@@ -521,7 +521,9 @@ export class FleetView extends Screen {
       else {
         this.#notice =
           agent.failed === 0
-            ? `${agent.name} has no failed runs in the last 24 hours.`
+            ? this.#fleet?.failuresCapped
+              ? `${agent.name} has none of the project's ${FAILURE_SCAN} newest failed runs; older failures in the last 24 hours weren't read.`
+              : `${agent.name} has no failed runs in the last 24 hours.`
             : `Failed runs couldn't be read: ${this.#fleet?.failuresError ?? 'no traces yet'}`;
         this.changed();
       }

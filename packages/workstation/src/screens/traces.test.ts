@@ -326,7 +326,7 @@ describe('Diagnose from Traces', () => {
     await see(app, () => expect(frame(app)).toContain('f diagnose · ↑↓ select'));
 
     await press(app, 'f', 'Diagnose trace trace-nightly (workflow run: nightly-sync): why did it fail?');
-    expect(frame(app)).toContain('Enter asks Operator to diagnose trace-nightly; it only reads.');
+    expect(frame(app)).toContain('Enter asks Operator to diagnose trace-nightly; its diagnosis tools only read.');
     expect(frame(app)).toContain('Your draft comes back after it');
     const before = server!.gatewayCalls.length;
 
@@ -349,6 +349,26 @@ describe('Diagnose from Traces', () => {
     expect(reads).toContain('/api/observability/traces/trace-nightly/light');
     expect(reads).toContain('/api/observability/logs');
     expect(reads).toContain('/api/observability/scores');
+  });
+
+  it('puts a telemetry name on one clean line, and keeps a prompt you edited when asked again', async () => {
+    const app = await openWithOperator();
+    server!.indexFailure({ agentId: 'rogue', agentName: 'Rogue\x1b[31m\n\x07bot', traceId: 'trace-rogue' });
+    await press(app, 'half a thought', 'half a thought');
+    await failedTraces(app);
+    // The newest failure, Rogue's, is selected.
+    await press(app, 'f', 'Diagnose trace trace-rogue (agent run: Rogue bot): why did it fail?');
+    await press(app, ' Look at retries.', 'why did it fail? Look at retries.');
+
+    await press(app, keys.escape, '↑↓ move');
+    await press(app, '2', '│ Traces');
+    await press(app, '\r', 'f diagnose');
+    await press(app, 'f', 'Send or clear the prompt in the field first; a draft of yours is already set aside.');
+    expect(frame(app)).toContain('why did it fail? Look at retries.');
+
+    await press(app, '\r', /Diagnosis: /);
+    // The first draft comes back after the edited prompt is sent.
+    await see(app, () => expect(frame(app)).toContain('half a thought'));
   });
 
   it('offers f only on a failed trace, and a click on it diagnoses', async () => {
