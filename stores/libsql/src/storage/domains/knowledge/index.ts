@@ -171,10 +171,20 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return this.#importers;
   }
 
+  override readIndexRecords(input: Parameters<KnowledgeStorage['readIndexRecords']>[0]) {
+    return this.#pages.readIndexRecords(input);
+  }
+  override listIndexRecords(input: Parameters<KnowledgeStorage['listIndexRecords']>[0]) {
+    return this.#pages.listIndexRecords(input);
+  }
+  override commitIndexRecords(input: Parameters<KnowledgeStorage['commitIndexRecords']>[0]) {
+    return this.#pages.commitIndexRecords(input);
+  }
   override getCapabilities() {
     return {
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,
       schemaVersion: KNOWLEDGE_STORAGE_SCHEMA_VERSION,
+      supportsIndexRecords: true,
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,

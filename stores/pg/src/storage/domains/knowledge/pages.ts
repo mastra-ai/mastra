@@ -1,4 +1,9 @@
 import {
+  INDEX_MANIFEST,
+  checkIndexRequest,
+  commitIndexBatch,
+  indexRecords,
+  orderIndexRecords,
   assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
   knowledgePageWriteActivity,
@@ -16,7 +21,12 @@ import {
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
 } from '@internal/core/knowledge-compat';
-import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
+import type {
+  KnowledgeIndexCommit,
+  KnowledgeIndexList,
+  KnowledgeIndexRead,
+  KnowledgeSearchRank,
+} from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -94,6 +104,13 @@ export function pgKnowledgePagesDDL(schemaName?: string): string[] {
   const index = (name: string, table: string, columns: string, where = '', unique = false) =>
     `CREATE ${unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS "${name}" ON ${q(table)} (${columns})${where ? ` WHERE ${where}` : ''}`;
   return [
+    `CREATE TABLE IF NOT EXISTS ${q(INDEX_MANIFEST)} (
+      ns TEXT COLLATE "C" NOT NULL,
+      record_key TEXT COLLATE "C" NOT NULL,
+      payload TEXT NOT NULL,
+      revision TEXT COLLATE "C" NOT NULL,
+      PRIMARY KEY(ns,record_key)
+    )`,
     `CREATE TABLE IF NOT EXISTS ${q(t.pages)} (
       "id" text PRIMARY KEY,
       "scopeId" text NOT NULL,
@@ -3178,13 +3195,68 @@ export class PgKnowledgePages implements KnowledgePageStore {
     });
   }
 
+  #manifest(client: Pick<DbClient, 'query'>) {
+    const table = this.#q(INDEX_MANIFEST);
+    const run = async (sql: string, args: string[]) => (await client.query(sql, args)).rows;
+    const select = `SELECT record_key,payload,revision FROM ${table} WHERE ns=$1 AND`;
+    const read = async ({ namespace, keys }: KnowledgeIndexRead) => {
+      if (!keys.length) return [];
+      const placeholders = keys.map((_, i) => `$${i + 2}`).join(',');
+      const rows = await run(`${select} record_key IN (${placeholders})`, [namespace, ...keys]);
+      return orderIndexRecords(keys, indexRecords(rows));
+    };
+    return {
+      async read(input: KnowledgeIndexRead) {
+        checkIndexRequest(input);
+        return read(input);
+      },
+      async list(input: KnowledgeIndexList) {
+        checkIndexRequest(input);
+        return indexRecords(
+          await run(
+            `${select} record_key >= $2 AND record_key < $3 AND record_key > $4 ORDER BY record_key LIMIT ${input.limit}`,
+            [input.namespace, input.prefix, input.prefix + '~', input.after ?? ''],
+          ),
+        );
+      },
+      commit(input: KnowledgeIndexCommit) {
+        const { namespace } = input;
+        const put = async (key: string, value: string, version: string) => {
+          await run(
+            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES ($1,$2,$3,$4)
+            ON CONFLICT(ns,record_key) DO UPDATE SET payload=excluded.payload, revision=excluded.revision`,
+            [namespace, key, value, version],
+          );
+        };
+        return commitIndexBatch(input, {
+          lock: () => put('', '', ''),
+          read: keys => read({ namespace, keys }),
+          put: row => put(row.key, row.value, row.version),
+          async remove(key) {
+            await run(`DELETE FROM ${table} WHERE ns=$1 AND record_key=$2`, [namespace, key]);
+          },
+        });
+      },
+    };
+  }
+  readIndexRecords(input: KnowledgeIndexRead) {
+    return this.#manifest(this.#client).read(input);
+  }
+  listIndexRecords(input: KnowledgeIndexList) {
+    return this.#manifest(this.#client).list(input);
+  }
+  commitIndexRecords(input: KnowledgeIndexCommit) {
+    return this.#client.tx(tx => this.#manifest(tx).commit(input));
+  }
   /** Deletes every row but keeps the tables and the schema-version marker. */
   /** `alsoClear` (qualified names) go in the same `TRUNCATE`, so either every table clears or none does. */
   async clearAll(alsoClear: string[] = []): Promise<void> {
     const t = PG_KNOWLEDGE_PAGES_TABLES;
     const tables = [
       ...alsoClear,
-      ...[t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages].map(name => this.#q(name)),
+      ...[INDEX_MANIFEST, t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages].map(name =>
+        this.#q(name),
+      ),
     ].join(', ');
     await this.#client.query(`TRUNCATE ${tables}`);
   }
