@@ -448,9 +448,9 @@ function describeRemovedConstraints(node: JSONSchema7 & Record<string, unknown>,
     if (typeof node.maxLength === 'number') notes.push(`At most ${count(node.maxLength, 'character')} long.`);
     if (typeof node.pattern === 'string') notes.push(patternNote(node.pattern));
     if (typeof node.format === 'string') notes.push(formatNote(node.format));
-    if (typeof node.multipleOf === 'number') notes.push(`Must be a multiple of ${node.multipleOf}.`);
     if (typeof node.minItems === 'number') notes.push(`At least ${count(node.minItems, 'item')}.`);
-    // No maxItems note: models given one dropped items the user asked for rather than send a list validation rejects.
+    // No maxItems or multipleOf note: models given one changed what the user asked for (dropped an item, rounded a
+    // count) rather than send arguments validation rejects.
   }
   return notes;
 }
