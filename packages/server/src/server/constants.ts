@@ -100,6 +100,9 @@ export const RESERVED_REQUEST_CONTEXT_KEYS = [
   'mastra__durableSegments',
   // Only the server may bind a durable run to a controller session.
   'mastra__controllerRunBinding',
+  // A durable run carries ModelSelectionProcessor's decision here. A
+  // body-supplied value, sent on resume, would pick the run's model.
+  'mastra__modelSelection',
   // Tenant scope must be established server-side, never self-asserted by a
   // client. The trusted-actor FGA gate keys off `organizationId`, so a
   // body-supplied value must not be merged into the request context.

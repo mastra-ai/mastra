@@ -59,8 +59,17 @@ describe('isReservedRequestContextKey', () => {
     expect(requestContext.getRaw(key)).toBe('server value');
   });
 
+  it("reserves the run's model selection so a request body cannot choose a durable run's model", () => {
+    const requestContext = new RequestContext();
+    mergeBodyRequestContext(requestContext, {
+      mastra__modelSelection: { 'model-selection': { model: 'openai/gpt-4o' } },
+    });
+
+    expect(requestContext.get('mastra__modelSelection')).toBeUndefined();
+  });
+
   it('reserves every key in the shared reserved-key list', () => {
-    expect(RESERVED_REQUEST_CONTEXT_KEYS).toHaveLength(16);
+    expect(RESERVED_REQUEST_CONTEXT_KEYS).toHaveLength(17);
     expect(new Set(RESERVED_REQUEST_CONTEXT_KEYS).size).toBe(RESERVED_REQUEST_CONTEXT_KEYS.length);
     expect(RESERVED_REQUEST_CONTEXT_KEYS).toEqual(
       expect.arrayContaining([

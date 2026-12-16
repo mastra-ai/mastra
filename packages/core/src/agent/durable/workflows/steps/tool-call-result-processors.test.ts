@@ -157,8 +157,8 @@ describe('durable tool-call: processToolResult hook (Option B)', () => {
         getToolsForExecution: vi.fn().mockResolvedValue({ [TOOL_NAME]: { execute } }),
         getMemory: vi.fn().mockResolvedValue(registryState === 'persistence-only' ? {} : undefined),
         getWorkspace: vi.fn().mockResolvedValue(undefined),
-        listInputProcessors: vi.fn().mockResolvedValue([]),
-        listOutputProcessors: vi.fn().mockResolvedValue([outputProcessor]),
+        __listInputProcessors: vi.fn().mockResolvedValue([]),
+        __listOutputProcessors: vi.fn().mockResolvedValue([outputProcessor]),
         __resolveRunErrorProcessors: vi.fn().mockResolvedValue({ errorProcessors: [] }),
         __listLLMRequestProcessors: vi.fn().mockResolvedValue([]),
       };
@@ -184,7 +184,7 @@ describe('durable tool-call: processToolResult hook (Option B)', () => {
         });
         expect(globalRunRegistry.get(RUN_ID)?.tools?.[TOOL_NAME]).toBeDefined();
         expect(globalRunRegistry.get(RUN_ID)?.saveQueueManager).toBeDefined();
-        expect(agent.listOutputProcessors).not.toHaveBeenCalled();
+        expect(agent.__listOutputProcessors).not.toHaveBeenCalled();
       }
 
       const output = await runToolCallStep(mastra, { tenantId: 'redacted-tenant' });
@@ -216,7 +216,7 @@ describe('durable tool-call: processToolResult hook (Option B)', () => {
       } as any);
       const agent = {
         getToolsForExecution: vi.fn().mockResolvedValue({ [TOOL_NAME]: { execute } }),
-        listOutputProcessors: vi.fn().mockResolvedValue([]),
+        __listOutputProcessors: vi.fn().mockResolvedValue([]),
       };
       const mastra = { getAgentById: () => agent, getLogger: () => noopLogger, listTools: () => ({}) };
 
@@ -239,7 +239,7 @@ describe('durable tool-call: processToolResult hook (Option B)', () => {
     const execute = vi.fn().mockResolvedValue(RAW_RESULT);
     const agent = {
       getToolsForExecution: vi.fn().mockResolvedValue({ [TOOL_NAME]: { execute } }),
-      listOutputProcessors: vi.fn().mockRejectedValue(new Error('processor rebuild failed')),
+      __listOutputProcessors: vi.fn().mockRejectedValue(new Error('processor rebuild failed')),
     };
 
     await expect(
@@ -264,7 +264,7 @@ describe('durable tool-call: processToolResult hook (Option B)', () => {
         getToolsForExecution: vi.fn().mockResolvedValue({ [TOOL_NAME]: { execute } }),
         getMemory: vi.fn().mockResolvedValue(undefined),
         getWorkspace: vi.fn().mockResolvedValue(undefined),
-        listOutputProcessors: vi.fn().mockResolvedValue([{ id: 'redactor' }]),
+        __listOutputProcessors: vi.fn().mockResolvedValue([{ id: 'redactor' }]),
       };
       agent[failingMethod].mockRejectedValue(new Error('runtime resolution failed'));
 
@@ -272,7 +272,7 @@ describe('durable tool-call: processToolResult hook (Option B)', () => {
         'runtime resolution failed',
       );
       expect(execute).not.toHaveBeenCalled();
-      expect(agent.listOutputProcessors).not.toHaveBeenCalled();
+      expect(agent.__listOutputProcessors).not.toHaveBeenCalled();
       expect(emittedChunksOfType('tool-result')).toHaveLength(0);
     },
   );
@@ -290,7 +290,7 @@ describe('durable tool-call: processToolResult hook (Option B)', () => {
       getLogger: () => noopLogger,
       getAgentById: () => ({
         getToolsForExecution: vi.fn().mockResolvedValue({}),
-        listOutputProcessors,
+        __listOutputProcessors: listOutputProcessors,
       }),
     });
 

@@ -235,6 +235,7 @@ export {
   fireDurableStepFinishHooks,
   recordCompletedStepsUsage,
 } from './utils/fire-run-hooks';
+export { restoreRunDefaults, type RunOptionSources } from './utils/run-defaults';
 
 // Workflow creation
 export {

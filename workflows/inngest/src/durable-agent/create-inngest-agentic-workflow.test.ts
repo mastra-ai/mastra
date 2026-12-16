@@ -1,3 +1,4 @@
+import { Agent } from '@mastra/core/agent';
 import { DURABLE_STOP_WHEN_ERROR_ID, DurableAgentDefaults, globalRunRegistry } from '@mastra/core/agent/durable';
 
 import { MessageList } from '@mastra/core/agent/message-list';
@@ -222,6 +223,46 @@ describe('createInngestDurableAgenticWorkflow step-finish emission', () => {
 
     expect(published).toEqual([]);
   });
+
+  it.each([
+    { source: 'defaults', stops: true },
+    { source: 'call', stops: false },
+  ] as const)(
+    "applies the Agent's defaultOptions stopWhen on a worker that did not prepare the run, when the run took it from them: $source",
+    async ({ source, stops }) => {
+      const stopWhen = vi.fn(() => true);
+      const mastra = new Mastra({
+        logger: false,
+        agents: {
+          defaultsAgent: new Agent({
+            id: 'defaults-agent',
+            name: 'Defaults agent',
+            instructions: 'Answer.',
+            model: {} as any,
+            defaultOptions: { stopWhen },
+          }),
+        },
+      });
+
+      const result = await conditionFor(5)({
+        inputData: {
+          runId: `run-defaults-stop-when-${source}`,
+          agentId: 'defaults-agent',
+          iterationCount: 1,
+          options: { optionSources: { stopWhen: source } },
+          accumulatedSteps: [{ text: '', toolCalls: [], toolResults: [] }],
+          lastStepResult: { reason: 'tool-calls', isContinued: true, warnings: [] },
+        },
+        mastra,
+        getInitData: () => ({}),
+        engine: { step: { run: async (_id: string, fn: () => Promise<boolean>) => fn() } },
+        [PUBSUB_SYMBOL]: { publish: vi.fn(async () => {}) },
+      });
+
+      expect(stopWhen).toHaveBeenCalledTimes(stops ? 1 : 0);
+      expect(result).toBe(!stops);
+    },
+  );
 });
 
 describe('createInngestDurableAgenticWorkflow tool-call concurrency', () => {

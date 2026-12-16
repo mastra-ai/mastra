@@ -129,6 +129,7 @@ import {
   resolveModelFromListEntry,
   restoreRequestContext,
 } from '../../utils/resolve-runtime';
+import { restoreRunDefaults } from '../../utils/run-defaults';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { carriedSpanClocks } from '../shared/iteration-state';
@@ -427,6 +428,23 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       );
       stepLifetime.processorState = () =>
         readCarriedProcessorState(getRunRegistryEntry(runId, mastra as Mastra | undefined));
+      // Kept on the run's registry entry too, where this step reads the tool payload transform.
+      const runDefaults = await restoreRunDefaults({
+        mastra: mastra as Mastra | undefined,
+        runId,
+        agentId,
+        agentVersionId: typedInput.agentVersionId,
+        options: execOptions,
+        requestContext: () =>
+          restoreRequestContext(
+            typedInput.requestContextEntries,
+            params.requestContext,
+            liveRequestContext,
+            scopeGrant,
+          ),
+        stepContext: params.requestContext,
+        logger,
+      });
 
       const {
         messageList,
@@ -1363,8 +1381,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             const effectiveOutputProcessors = leavesOutputToCaller
               ? []
               : (registryEntry?.outputProcessors ?? resolvedOutputProcessors ?? []);
-            const stepInputProcessors = registryEntry?.prepareStep
-              ? [...baseInputProcessors, new PrepareStepProcessor({ prepareStep: registryEntry.prepareStep })]
+            const prepareStep = registryEntry?.prepareStep ?? runDefaults.prepareStep;
+            const stepInputProcessors = prepareStep
+              ? [...baseInputProcessors, new PrepareStepProcessor({ prepareStep })]
               : baseInputProcessors;
             // Whether this step can make its chunks final. Processors without their states happen only
             // when the entry was evicted mid-step; the reader then runs them on unmarked chunks.
