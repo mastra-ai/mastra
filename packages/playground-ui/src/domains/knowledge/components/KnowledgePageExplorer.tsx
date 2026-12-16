@@ -832,6 +832,7 @@ function SelectedPage({
         error={detail.error}
         resource="this page"
         art="knowledge"
+        variant={compact ? 'inline' : 'fill'}
       />
     );
   }

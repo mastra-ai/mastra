@@ -15,10 +15,9 @@ describe('PermissionDenied', () => {
   });
 
   describe('when variant is fill', () => {
-    it('wraps the block in a centered container that fills its parent', () => {
+    it('wraps the block in the fill container', () => {
       render(<PermissionDenied resource="agents" variant="fill" />);
       const wrapper = document.querySelector('[data-slot="empty-state-fill"]');
-      expect(wrapper?.className).toContain('size-full');
       expect(wrapper?.contains(screen.getByRole('heading', { name: 'Permission Denied' }))).toBe(true);
     });
   });

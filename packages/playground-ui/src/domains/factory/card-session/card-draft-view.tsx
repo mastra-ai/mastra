@@ -112,10 +112,12 @@ export interface CardDraftViewErrorProps {
   /** What reading the card failed with. */
   error: unknown;
   onRetry: () => void;
+  /** Shown instead when the session expired (a 401), with the host's way to log in again. */
+  sessionExpired?: ReactNode;
 }
 
 /** Shown when the host couldn't read the card. */
-function CardDraftViewError({ error, onRetry }: CardDraftViewErrorProps) {
+function CardDraftViewError({ error, onRetry, sessionExpired }: CardDraftViewErrorProps) {
   return (
     <div className={draftPageClass}>
       <LoadErrorState
@@ -124,6 +126,7 @@ function CardDraftViewError({ error, onRetry }: CardDraftViewErrorProps) {
         resource="this card"
         error={error}
         onRetry={onRetry}
+        sessionExpired={sessionExpired}
       />
     </div>
   );

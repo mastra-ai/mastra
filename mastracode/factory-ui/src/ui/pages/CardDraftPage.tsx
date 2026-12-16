@@ -4,6 +4,7 @@ import { CardDraftView, useDraftedCardView } from '@mastra/playground-ui/domains
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { useCardControls, useDraftCard, useWorkItemSessionRepositoryQuery } from '@mastra/react/hooks/factory';
 import { Link, useParams } from 'react-router';
+import { SessionExpiredState } from '../domains/auth/components/SessionExpiredState';
 import { ConfigurationErrorNotice, DraftModelGuard } from '../domains/chat/components/DraftStart';
 import { EmptyThreadState } from '../domains/chat/components/EmptyThreadState';
 import { RouteThreadSync } from '../../hooks/useRouteThreadSync';
@@ -31,7 +32,8 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
   const controls = useCardControls(board ? factoryId : undefined, viewerId, { runQueue: true });
   const view = useDraftedCardView(draft);
 
-  if (view.kind === 'error') return <CardDraftView.Error error={view.error} onRetry={view.retry} />;
+  if (view.kind === 'error')
+    return <CardDraftView.Error error={view.error} onRetry={view.retry} sessionExpired={<SessionExpiredState />} />;
   if (view.kind === 'not-found') {
     return (
       <CardDraftView.NotFound

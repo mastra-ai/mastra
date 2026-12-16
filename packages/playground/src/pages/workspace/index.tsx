@@ -67,9 +67,9 @@ export default function Workspace() {
   const { data: workspaceInfo, isLoading: isLoadingInfo, error: workspaceInfoError } = workspaceInfoQuery;
 
   // An ended session or a missing permission comes first: the person must act on it.
-  const accessError = [workspacesError, workspaceInfoError].find(
-    error => is401UnauthorizedError(error) || is403ForbiddenError(error),
-  );
+  const accessError =
+    [workspacesError, workspaceInfoError].find(is401UnauthorizedError) ??
+    [workspacesError, workspaceInfoError].find(is403ForbiddenError);
 
   // Check if workspaces are not supported (501 error from server)
   const isWorkspaceNotSupported =

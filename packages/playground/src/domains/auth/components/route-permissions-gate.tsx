@@ -3,8 +3,10 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
 import { IconArrowRotateCounterClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateCounterClockwise';
+import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { usePermissionPatterns } from '@mastra/react/hooks/auth';
 import { ALL_SIDEBAR_PERMISSIONS } from '../route-permissions';
+import { StudioLoadErrorState } from './studio-load-error-state';
 import { MASTRA_STUDIO_CONFIG_LOCAL_STORAGE_KEY } from '@/domains/configuration/context/studio-config-context';
 
 /**
@@ -44,6 +46,14 @@ export function RoutePermissionsGate({ children, baseUrl }: RoutePermissionsGate
 
   if (isLoading) {
     return <BrandLoader fill="screen" />;
+  }
+
+  if (is401UnauthorizedError(error) || is403ForbiddenError(error)) {
+    return (
+      <div className="h-screen w-full">
+        <StudioLoadErrorState title="Failed to load studio" error={error} resource="Studio" />
+      </div>
+    );
   }
 
   if (error) {

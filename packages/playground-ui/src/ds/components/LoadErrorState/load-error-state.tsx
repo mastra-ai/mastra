@@ -4,7 +4,7 @@ import { EmptyState } from '@/ds/components/EmptyState';
 import { EmptyStateArt } from '@/ds/components/EmptyStateArt';
 import type { EmptyStateArtName } from '@/ds/components/EmptyStateArt';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
-import { parseError } from '@/lib/errors';
+import { errorFallback, parseError } from '@/lib/errors';
 
 type LoadErrorCause =
   | 'offline'
@@ -67,8 +67,14 @@ function bodyReason(error: Error): string | undefined {
 /** The server's own reason, when it gave a readable one: never the client's "HTTP error! status: 502" or an HTML page. */
 function serverReason(error: unknown): string | undefined {
   if (!(error instanceof Error)) return undefined;
-  const reason = bodyReason(error) ?? parseError(error).error;
-  if (typeof reason !== 'string' || !reason.trim()) return undefined;
+  const fromBody = bodyReason(error);
+  if (fromBody) return fromBody;
+  // A parsed body without a reason has nothing more to say in the message.
+  if ('body' in error && typeof error.body === 'object' && error.body !== null) return undefined;
+  const text = error.message.replace(/^HTTP error! status:\s*\d+\s*(?:-\s*)?/, '').trim();
+  if (!text) return undefined;
+  const reason = parseError(new Error(text)).error;
+  if (typeof reason !== 'string' || !reason.trim() || reason === errorFallback) return undefined;
   if (/HTTP error!|^\s*<|^Request failed \(\d+\)$/i.test(reason)) return undefined;
   return reason;
 }

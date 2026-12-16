@@ -68,6 +68,30 @@ describe('LoadErrorState', () => {
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 
+  it('keeps a plain-text reason from an unsupported server', () => {
+    render(
+      <LoadErrorState
+        title="Couldn’t load Knowledge"
+        error={new MastraClientError(501, 'Not Implemented', 'HTTP error! status: 501 - Requires version 2')}
+        onRetry={() => {}}
+      />,
+    );
+
+    expect(screen.getByText('Requires version 2')).toBeTruthy();
+  });
+
+  it('says an unsupported server needs an upgrade when its body gives no reason', () => {
+    render(
+      <LoadErrorState
+        title="Couldn’t load Knowledge"
+        error={new MastraClientError(501, 'Not Implemented', 'HTTP error! status: 501 - {}', {})}
+        onRetry={() => {}}
+      />,
+    );
+
+    expect(screen.getByText('This server doesn’t support this yet. Upgrade it to use this page.')).toBeTruthy();
+  });
+
   it('names the resource a missing permission is for', () => {
     render(
       <LoadErrorState title="Couldn’t load agents" error={clientError(403)} resource="agents" onRetry={() => {}} />,

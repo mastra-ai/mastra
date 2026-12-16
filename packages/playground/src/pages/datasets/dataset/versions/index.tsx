@@ -77,7 +77,7 @@ function VersionsList({ datasetId, versionA, versionB }: { datasetId: string; ve
     return (
       <StudioLoadErrorState
         title="Failed to load items"
-        error={itemsA.error ?? itemsB.error}
+        error={itemsA.isLoadingError ? itemsA.error : itemsB.error}
         resource="datasets"
         art="datasets"
         onRetry={retry}
