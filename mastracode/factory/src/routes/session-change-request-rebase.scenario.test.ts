@@ -35,6 +35,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
   let checkout: string;
   let pushedHead: string;
   let source: { source_branch: string; source_project_id: number | null };
+  let targetBranch: string;
   let staleDiff: boolean;
   let afterPreflight: (() => void) | undefined;
   let agentWorking: boolean;
@@ -89,7 +90,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
   function fakeGitLab() {
     let mergeError: string | null = null;
     let accepted = false;
-    return async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    return async (url: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
       const { pathname, searchParams } = new URL(String(url));
       gitlabRequests.push(`${init?.method} ${pathname}`);
       if (pathname.endsWith('/repository/merge_base')) {
@@ -98,7 +99,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
       }
       if (pathname.endsWith('/repository/branches')) {
         const pattern = new RegExp(searchParams.get('regex')!);
-        const branches = [BRANCH, 'main'].filter(name => pattern.test(name));
+        const branches = [BRANCH, targetBranch].filter(name => pattern.test(name));
         return json(branches.map(name => ({ name, commit: { id: git(origin, 'rev-parse', `refs/heads/${name}`) } })));
       }
       if (!pathname.includes('/merge_requests/17')) return json({ message: '404 Not Found' }, 404);
@@ -106,7 +107,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
         const job = () => {
           git(host, 'fetch', 'origin');
           git(host, 'checkout', '-B', BRANCH, `origin/${BRANCH}`);
-          if (tryGit(host, 'rebase', 'origin/main').status === 0) {
+          if (tryGit(host, 'rebase', `origin/${targetBranch}`).status === 0) {
             git(host, 'push', '--force', 'origin', BRANCH);
             mergeError = null;
           } else {
@@ -137,7 +138,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
         state: 'opened',
         web_url: 'https://gitlab.example.com/acme/app/-/merge_requests/17',
         ...source,
-        target_branch: 'main',
+        target_branch: targetBranch,
         sha: staleDiff ? pushedHead : remoteHead(),
         merge_status: 'can_be_merged',
         detailed_merge_status: behind ? 'need_rebase' : 'mergeable',
@@ -164,6 +165,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     // A repository `acme/app` checks out into `<sandbox home>/app`.
     checkout = path.join(root, 'app');
     source = { source_branch: BRANCH, source_project_id: 101 };
+    targetBranch = 'main';
     staleDiff = false;
     afterPreflight = undefined;
     agentWorking = false;
@@ -331,6 +333,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
         state: 'open',
         merged: false,
         headSha: pushedHead,
+        baseBranch: 'main',
         needsRebase: true,
       },
       canRebase: true,
@@ -340,7 +343,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
   it('rebases on GitLab and leaves the session able to push its next commit', async () => {
     const response = await request('/rebase', {
       method: 'POST',
-      body: JSON.stringify({ expectedHeadSha: pushedHead }),
+      body: JSON.stringify({ expectedHeadSha: pushedHead, expectedChangeRequestId: '17', expectedBaseBranch: 'main' }),
     });
 
     expect(response.status).toBe(200);
@@ -395,7 +398,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
   });
 
   it('rejects a push between opening the confirmation and submitting it', async () => {
-    const { changeRequest } = await (await request('')).json();
+    await expect((await request('')).json()).resolves.toMatchObject({ changeRequest: { headSha: pushedHead } });
     git(host, 'fetch', 'origin');
     git(host, 'checkout', '-B', BRANCH, `origin/${BRANCH}`);
     git(host, 'commit', '--allow-empty', '-m', 'Push while the confirmation is open');
@@ -403,13 +406,56 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
 
     const response = await request('/rebase', {
       method: 'POST',
-      body: JSON.stringify({ expectedHeadSha: changeRequest.headSha }),
+      body: JSON.stringify({ expectedHeadSha: pushedHead }),
     });
 
     expect(response.status).toBe(409);
     expect(gitlabRequests.some(entry => entry.startsWith('PUT'))).toBe(false);
     expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
     expect(audited).toEqual([]);
+  });
+
+  it.each(['before submission', 'after preflight'] as const)(
+    'refuses a merge request retargeted %s even when the source commit is unchanged',
+    async timing => {
+      git(host, 'push', 'origin', 'main:refs/heads/release');
+      const retarget = () => {
+        targetBranch = 'release';
+      };
+      if (timing === 'before submission') retarget();
+      else afterPreflight = retarget;
+
+      const response = await request('/rebase', {
+        method: 'POST',
+        body: JSON.stringify({
+          expectedHeadSha: pushedHead,
+          expectedBaseBranch: 'main',
+          expectedChangeRequestId: '17',
+        }),
+      });
+
+      expect(response.status).toBe(409);
+      expect(gitlabRequests.some(entry => entry.startsWith('PUT'))).toBe(false);
+      expect(remoteHead()).toBe(pushedHead);
+    },
+  );
+
+  it('refuses a confirmation for a different merge request at the same commit', async () => {
+    const response = await request('/rebase', {
+      method: 'POST',
+      body: JSON.stringify({ expectedHeadSha: pushedHead, expectedChangeRequestId: '16', expectedBaseBranch: 'main' }),
+    });
+    expect(response.status).toBe(409);
+    expect(gitlabRequests.some(entry => entry.startsWith('PUT'))).toBe(false);
+  });
+
+  it('refuses a different source project at the same commit after preflight', async () => {
+    afterPreflight = () => {
+      source.source_project_id = 202;
+    };
+
+    expect((await rebase()).status).toBe(409);
+    expect(gitlabRequests.some(entry => entry.startsWith('PUT'))).toBe(false);
   });
 
   it('syncs the live branch even when GitLab still shows the previous diff after a rebase', async () => {
@@ -574,6 +620,32 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     }
   });
 
+  it('finishes updating the checkout before automatic cleanup unloads the session', async () => {
+    let headAtUnload: string | undefined;
+    const sessionRetirement = new SessionRetirementCoordinator({
+      unloadSession: () => {
+        headAtUnload = git(checkout, 'rev-parse', 'HEAD');
+      },
+    });
+    app = factoryServer({ sessionRetirement });
+    slowGitLabJob = true;
+    let cleanup: Promise<void> | undefined;
+    whileGitLabRebases = () => {
+      cleanup = sessionRetirement.stopSessionSandbox({
+        sourceControl,
+        orgId: session.orgId,
+        sessionId: session.sessionId,
+      });
+    };
+
+    expect((await rebase()).status).toBe(202);
+    finishGitLabJob!();
+    await Promise.all([agentReachesItsNextStep(), cleanup]);
+
+    expect(remoteHead()).not.toBe(pushedHead);
+    expect(headAtUnload).toBe(remoteHead());
+  });
+
   // Technical: GitLab's job outlives the request's wait. Releasing the hold then would leave the
   // checkout on the replaced head, and a retry would refuse it as "never pushed".
   it('follows a rebase GitLab only finishes after Factory stopped waiting on it', async () => {
@@ -684,16 +756,15 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     expect((await rebase()).status).toBe(202);
     finishGitLabJob!();
 
-    await vi.waitFor(
-      async () => expect((await (await request('')).json()).rebase).toMatchObject({ status: 'unsynced' }),
-      { timeout: 10_000 },
-    );
-    const { rebase: result } = await (await request('')).json();
-    expect(result).toEqual({
-      id: expect.any(String),
-      status: 'unsynced',
-      headSha: remoteHead(),
-      error: expect.stringMatching(/notes\.txt.*git checkout -B/s),
+    await agentReachesItsNextStep();
+    const result = await (await request('')).json();
+    expect(result).toMatchObject({
+      rebase: {
+        id: expect.any(String),
+        status: 'unsynced',
+        headSha: remoteHead(),
+        error: expect.stringMatching(/notes\.txt.*git checkout -B/s),
+      },
     });
     expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
     expect(await readFile(path.join(checkout, 'notes.txt'), 'utf8')).toBe('local scratch\n');
@@ -701,7 +772,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     const retry = await rebase();
     expect(retry.status).toBe(409);
     expect(gitlabRequests.filter(entry => entry.startsWith('PUT'))).toHaveLength(1);
-    expect((await (await request('')).json()).rebase).toEqual(result);
+    await expect((await request('')).json()).resolves.toEqual(result);
   });
 
   it('expires a settled rebase even when nobody reads the panel for fifteen minutes', async () => {
@@ -717,7 +788,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
       expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead());
 
       await vi.advanceTimersByTimeAsync(15 * 60_000);
-      expect((await (await request('')).json()).rebase).toBeUndefined();
+      await expect((await request('')).json()).resolves.not.toHaveProperty('rebase');
     } finally {
       vi.useRealTimers();
     }

@@ -157,12 +157,7 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
         sessionId && (canRecreateSandbox || canRebaseChangeRequest) ? (
           <>
             {rebaseTarget ? (
-              <RebaseChangeRequestAction
-                key={sessionId}
-                target={rebaseTarget}
-                state={rebaseState.data}
-                baseBranch={session.data?.baseBranch}
-              />
+              <RebaseChangeRequestAction key={sessionId} target={rebaseTarget} state={rebaseState.data} />
             ) : null}
             {canRecreateSandbox ? (
               <RecreateSandboxAction

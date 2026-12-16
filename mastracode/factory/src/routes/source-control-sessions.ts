@@ -581,6 +581,7 @@ interface SessionChangeRequest {
   state: PullRequest['state'];
   merged: boolean;
   headSha: string;
+  baseBranch: string;
   /** True when the code host says the branch must be rebased before it can merge. */
   needsRebase: boolean;
 }
@@ -628,6 +629,7 @@ function toSessionChangeRequest(provider: string, pullRequest: PullRequest): Ses
     state: pullRequest.state,
     merged: pullRequest.merged,
     headSha: pullRequest.headSha,
+    baseBranch: pullRequest.baseBranch,
     needsRebase: pullRequest.needsRebase === true,
   };
 }
@@ -652,6 +654,8 @@ type BackgroundRebase = { id: string } & (
 const BACKGROUND_REBASE_RETENTION_MS = 15 * 60_000;
 
 const rebaseConfirmation = z.object({
+  expectedChangeRequestId: z.string().min(1).optional(),
+  expectedBaseBranch: z.string().min(1).optional(),
   expectedHeadSha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i),
 });
 
@@ -1038,9 +1042,14 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
         // caller requests the current tip, still checked against the sandbox and GitLab.
         if (c.req.raw.body) {
           const confirmation = rebaseConfirmation.safeParse(await c.req.json().catch(() => null));
-          if (!confirmation.success) return c.json({ error: 'Expected a full commit SHA in expectedHeadSha.' }, 400);
-          if (confirmation.data.expectedHeadSha.toLowerCase() !== previousHeadSha.toLowerCase()) {
-            return c.json({ error: 'The branch changed. Review the latest commit and confirm the rebase again.' }, 409);
+          if (!confirmation.success) return c.json({ error: 'Invalid rebase confirmation.' }, 400);
+          const { expectedHeadSha, expectedBaseBranch, expectedChangeRequestId } = confirmation.data;
+          if (
+            expectedHeadSha.toLowerCase() !== previousHeadSha.toLowerCase() ||
+            (expectedBaseBranch !== undefined && expectedBaseBranch !== found.pullRequest.baseBranch) ||
+            (expectedChangeRequestId !== undefined && expectedChangeRequestId !== found.pullRequest.id)
+          ) {
+            return c.json({ error: 'Review the updated change request and confirm the rebase again.' }, 409);
           }
         }
 
@@ -1143,7 +1152,15 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
 
           let headSha: string;
           try {
-            ({ headSha } = await rebasePullRequest({ ...ref, expectedHeadSha: previousHeadSha }));
+            ({ headSha } = await rebasePullRequest({
+              ...ref,
+              expectedHeadSha: previousHeadSha,
+              expectedBranches: {
+                baseBranch: found.pullRequest.baseBranch,
+                headBranch: session.branch,
+                headRepositoryExternalId: repository.externalId,
+              },
+            }));
           } catch (error) {
             if (!(error instanceof RebasePendingError)) return c.json({ error: errorMessage(error) }, 409);
             // The code host may have queued the rebase and could still rewrite the branch after this request ends.

@@ -143,6 +143,16 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     const mergeRequestIid = requirePositiveId(input.pullRequestId, 'merge request');
     const before = await context.api.getMergeRequest(input.sourceId, mergeRequestIid);
     if (before.state !== 'opened') throw new Error('Only an open merge request can be rebased.');
+    const expected = input.expectedBranches;
+    if (
+      expected &&
+      (before.target_branch !== expected.baseBranch ||
+        before.source_branch !== expected.headBranch ||
+        (expected.headRepositoryExternalId !== undefined &&
+          before.source_project_id?.toString() !== expected.headRepositoryExternalId))
+    ) {
+      throw new Error('The merge request source or target changed. Review it and confirm the rebase again.');
+    }
     const sourceProject = before.source_project_id == null ? input.sourceId : String(before.source_project_id);
     const readHead = () => context.api.getBranchHead(sourceProject, before.source_branch);
     // Capture the target before the last source check. The target can advance again during the job.

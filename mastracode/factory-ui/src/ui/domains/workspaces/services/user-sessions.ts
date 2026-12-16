@@ -108,6 +108,7 @@ export interface SessionChangeRequestState {
     state: 'open' | 'closed';
     merged: boolean;
     headSha: string;
+    baseBranch: string;
     /** The code host says the branch must be rebased before it can merge. */
     needsRebase: boolean;
   } | null;
@@ -137,17 +138,26 @@ export type RebasedSessionChangeRequest =
       error?: string;
     };
 
-/** Rebase the session's change request on its code host and move the session's checkout onto the result. */
+/** The merge request, commit and destination the viewer reviewed. */
+export type RebaseConfirmation = Pick<
+  NonNullable<SessionChangeRequestState['changeRequest']>,
+  'id' | 'headSha' | 'baseBranch'
+>;
+
 export async function rebaseSessionChangeRequest(
   baseUrl: string,
   sessionId: string,
-  expectedHeadSha: string,
+  confirmation: RebaseConfirmation,
 ): Promise<RebasedSessionChangeRequest> {
   const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/change-request/rebase`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ expectedHeadSha }),
+    body: JSON.stringify({
+      expectedHeadSha: confirmation.headSha,
+      expectedBaseBranch: confirmation.baseBranch,
+      expectedChangeRequestId: confirmation.id,
+    }),
   });
   const body: { headSha?: string; checkoutSynced?: boolean; pending?: boolean; error?: string } = await res
     .json()

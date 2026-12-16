@@ -7,7 +7,7 @@ import { useApiConfig } from '../../../../api/config';
 import { queryKeys } from '../../../../api/keys';
 import { invalidateSessionQueries } from '../../../../hooks/useWorkspaces';
 import { getSessionChangeRequest, rebaseSessionChangeRequest } from '../services/user-sessions';
-import type { RebasedSessionChangeRequest } from '../services/user-sessions';
+import type { RebaseConfirmation, RebasedSessionChangeRequest } from '../services/user-sessions';
 
 /** How often an open panel asks the code host again: a change request falls behind without the session doing anything. */
 export const CHANGE_REQUEST_REFRESH_MS = 60_000;
@@ -61,7 +61,7 @@ export function useRebaseSessionChangeRequest(
   const queryClient = useQueryClient();
   return useMutation({
     mutationKey: ['rebase-session-change-request', sessionId],
-    mutationFn: (expectedHeadSha: string) => rebaseSessionChangeRequest(baseUrl, sessionId, expectedHeadSha),
+    mutationFn: (confirmation: RebaseConfirmation) => rebaseSessionChangeRequest(baseUrl, sessionId, confirmation),
     onError: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.sessionChangeRequest(sessionId) });
     },

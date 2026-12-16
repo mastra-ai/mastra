@@ -8,14 +8,16 @@ import { toast } from '@mastra/playground-ui/components/Toaster';
 import { useEffect, useRef, useState } from 'react';
 
 import { useRebaseSessionChangeRequest } from '../../workspaces/hooks/useSessionChangeRequest';
-import type { SessionBackgroundRebase, SessionChangeRequestState } from '../../workspaces/services/user-sessions';
+import type {
+  RebaseConfirmation,
+  SessionBackgroundRebase,
+  SessionChangeRequestState,
+} from '../../workspaces/services/user-sessions';
 import type { RebaseChangeRequestTarget } from '../../workspaces/hooks/useSessionChangeRequest';
 
 interface RebaseChangeRequestActionProps {
   target: RebaseChangeRequestTarget;
   state: SessionChangeRequestState | undefined;
-  /** The session's base branch, named in the confirmation. */
-  baseBranch?: string;
 }
 
 function changeRequestNoun(provider: string): string {
@@ -27,15 +29,15 @@ function changeRequestNoun(provider: string): string {
  * one. The code host rebases the branch; the session's checkout then follows,
  * so the agent's next push is not rejected.
  */
-export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseChangeRequestActionProps) {
-  const [confirmationHead, setConfirmationHead] = useState<string>();
+export function RebaseChangeRequestAction({ target, state }: RebaseChangeRequestActionProps) {
+  const [confirmation, setConfirmation] = useState<RebaseConfirmation>();
   const changeRequest = state?.changeRequest;
   const noun = changeRequestNoun(changeRequest?.provider ?? '');
   const mutation = useRebaseSessionChangeRequest(target, {
     noun,
     // A checkout that could not follow leaves the dialog open: it says what to do next.
     onSuccess: result => {
-      if (result.pending || result.checkoutSynced) setConfirmationHead(undefined);
+      if (result.pending || result.checkoutSynced) setConfirmation(undefined);
     },
   });
 
@@ -75,12 +77,19 @@ export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseC
   const offered =
     state?.canRebase === true &&
     changeRequest?.needsRebase === true &&
+    Boolean(changeRequest.headSha) &&
     changeRequest.state === 'open' &&
     !changeRequest.merged &&
     // Already rebasing: the result arrives through the change request.
     background?.status !== 'pending';
-  const open = confirmationHead !== undefined || settled !== undefined;
-  const changed = confirmationHead !== changeRequest?.headSha || !offered;
+  const open = confirmation !== undefined || settled !== undefined;
+  const changed =
+    confirmation !== undefined &&
+    (!offered ||
+      confirmation.id !== changeRequest?.id ||
+      confirmation.headSha !== changeRequest.headSha ||
+      confirmation.baseBranch !== changeRequest.baseBranch);
+  const displayed = confirmation ?? changeRequest;
   // Stay mounted while the dialog shows a result, even after the refetch says no rebase is needed.
   if (!offered && !open) return null;
 
@@ -88,7 +97,7 @@ export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseC
     if (mutation.isPending) return;
     if (next) mutation.reset();
     setSettled(undefined);
-    setConfirmationHead(next ? changeRequest?.headSha : undefined);
+    setConfirmation(next && changeRequest ? changeRequest : undefined);
   };
 
   return (
@@ -137,12 +146,12 @@ export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseC
             <AlertDialog.Header>
               <AlertDialog.Title>Rebase {noun}?</AlertDialog.Title>
               <AlertDialog.Description>
-                {`This rebases the ${noun}'s branch onto ${baseBranch ? `the latest ${baseBranch}` : 'its target branch'} and moves this session onto the rebased branch.`}
+                {`This rebases the ${noun}'s branch onto ${displayed?.baseBranch ? `the latest ${displayed.baseBranch}` : 'its target branch'} and moves this session onto the rebased branch.`}
               </AlertDialog.Description>
             </AlertDialog.Header>
             <AlertDialog.Body className="flex flex-col gap-2">
               <Txt variant="body-sm">
-                The current branch tip is <code>{confirmationHead?.slice(0, 8)}</code>. Ask teammates to pause pushes
+                The current branch tip is <code>{displayed?.headSha?.slice(0, 8)}</code>. Ask teammates to pause pushes
                 until the rebase finishes. GitLab may also rewrite commits pushed during the rebase.
               </Txt>
               <Txt variant="body-sm">
@@ -154,7 +163,7 @@ export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseC
                 </Txt>
               ) : changed && !mutation.isPending ? (
                 <Txt variant="body-sm" className="text-destructive-foreground" role="alert">
-                  This confirmation is out of date. Close the dialog and review the latest commit before rebasing.
+                  This confirmation is out of date. Close the dialog and review the source and target before rebasing.
                 </Txt>
               ) : null}
             </AlertDialog.Body>
@@ -162,9 +171,9 @@ export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseC
               <AlertDialog.Cancel disabled={mutation.isPending}>Cancel</AlertDialog.Cancel>
               <Button
                 size="md"
-                disabled={changed || !confirmationHead}
+                disabled={changed || !confirmation}
                 onClick={() => {
-                  if (confirmationHead && !changed) mutation.mutate(confirmationHead);
+                  if (confirmation && !changed) mutation.mutate(confirmation);
                 }}
                 loading={mutation.isPending}
               >
