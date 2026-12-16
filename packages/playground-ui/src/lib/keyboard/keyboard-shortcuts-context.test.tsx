@@ -100,6 +100,26 @@ describe('useKeydown inside KeyboardShortcutsProvider', () => {
     });
   });
 
+  describe('when a shallower scope binds a more specific combo for the same key', () => {
+    it('lets the deeper scope win', () => {
+      const onShallow = vi.fn();
+      const onDeep = vi.fn();
+      render(
+        <KeyboardShortcutsProvider>
+          <Shortcuts bindings={{ 'shift+?': onShallow }} />
+          <KeyboardScope>
+            <Shortcuts bindings={{ '?': onDeep }} />
+          </KeyboardScope>
+        </KeyboardShortcutsProvider>,
+      );
+
+      pressKey('?', { shiftKey: true });
+
+      expect(onDeep).toHaveBeenCalledTimes(1);
+      expect(onShallow).not.toHaveBeenCalled();
+    });
+  });
+
   describe('when a hook is disabled and re-enabled during a sequence', () => {
     it('does not resume the old prefix', () => {
       const onAgents = vi.fn();

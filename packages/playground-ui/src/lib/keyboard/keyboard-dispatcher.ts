@@ -236,8 +236,11 @@ export const createKeyboardDispatcher = (): KeyboardDispatcher => {
         if (!resolved.has(key)) resolved.set(key, { steps, handler, layer });
       }
     }
-    // A binding that names more modifiers is more specific: `ctrl+alt+[` wins over `[` typed with AltGr.
-    return [...resolved.values()].sort((a, b) => modifierCount(b.steps[0]) - modifierCount(a.steps[0]));
+    // Deeper layers still win; within a layer depth, a binding that names more modifiers is more
+    // specific: `ctrl+alt+[` wins over `[` typed with AltGr.
+    return [...resolved.values()].sort(
+      (a, b) => b.layer.depth - a.layer.depth || modifierCount(b.steps[0]) - modifierCount(a.steps[0]),
+    );
   };
 
   const accepts = (layer: KeyboardLayer, event: KeyboardEvent) =>
