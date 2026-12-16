@@ -710,6 +710,25 @@ describe('workstation assistant', () => {
       'upstream said Authorization: Token [redacted]',
     );
     expect(redactForModel('X-Api-Key: k3y-0123456789')).toBe('X-Api-Key: [redacted]');
+    // Inside a logged object, the cookie's value ends at its quote and the rest of the record stays.
+    expect(redactForModel("headers: { cookie: 'a=1; s=2', host: 'x' } -> 502 upstream timeout")).toBe(
+      "headers: { cookie: '[redacted]', host: 'x' } -> 502 upstream timeout",
+    );
+    // Non-string values under secret names are masked whole; a null says nothing and stays.
+    expect(
+      redactForModel(
+        '{"password":123456,"credentials":{"username":"u","pass":"p}"},"tokens":["t1","t2"],"privateKey":null,"ok":1}',
+      ),
+    ).toBe('{"password":[redacted],"credentials":[redacted],"tokens":[redacted],"privateKey":null,"ok":1}');
+    expect(redactForModel('{"private_key":"-----BEGIN KEY-----","passphrase":"p4ss","pwd":"x"}')).toBe(
+      '{"private_key":"[redacted]","passphrase":"[redacted]","pwd":"[redacted]"}',
+    );
+    expect(redactForModel('{"b":"{\\"accessKey\\":{\\"id\\":\\"AK\\"},\\"ok\\":1}"}')).toBe(
+      '{"b":"{\\"accessKey\\":[redacted],\\"ok\\":1}"}',
+    );
+    expect(redactForModel('GET https://maps.example/geo?key=AIzaSyA0&q=x')).toBe(
+      'GET https://maps.example/geo?key=[redacted]&q=x',
+    );
     expect(redactForModel('Bearer eyJhbGciOi.eyJzdWIi.c2lnbmF0dXJl')).toBe('Bearer [redacted]');
     // A preview cut short upstream leaves a member with no closing quote.
     expect(
@@ -739,17 +758,22 @@ describe('workstation assistant', () => {
       'Authorization: only managers approve refunds.',
       '**Authorization:** a lead signs off.',
       'Visit /docs?author=ann&design=v2 for more.',
+      'Authorization: basic users can only read.',
     ]) {
       expect(redactForModel(prose)).toBe(prose);
     }
   });
 
   it('masks long text in bounded time', () => {
-    const hostile = `?${'auth;'.repeat(50_000)}${'Bearer '.repeat(10_000)}${'a'.repeat(100_000)}`;
-    const started = performance.now();
-    const masked = String(redactForModel(hostile));
-    expect(performance.now() - started).toBeLessThan(500);
-    expect(masked.length).toBeLessThanOrEqual(2000);
+    for (const hostile of [
+      `${'\\'.repeat(100_000)}"`,
+      `?${'auth;'.repeat(50_000)}${'Bearer '.repeat(10_000)}${'a'.repeat(100_000)}`,
+    ]) {
+      const started = performance.now();
+      const masked = String(redactForModel(hostile));
+      expect(performance.now() - started).toBeLessThan(500);
+      expect(masked.length).toBeLessThanOrEqual(2000);
+    }
   });
 
   it('cuts off nesting too deep to describe instead of overflowing', () => {
@@ -816,6 +840,38 @@ describe('workstation assistant', () => {
     expect(actions).toHaveLength(0);
     expect(platform.patches).toHaveLength(0);
     expect(JSON.stringify(gateway.calls.find(sawToolResult)!.messages)).toContain('configuration editor');
+  });
+
+  it.each([
+    ['a secret it read masked', 'Call the queue API with Authorization: Bearer sk-queue-0123456.'],
+    ['text cut at the read limit', `Process the queue. ${'Keep going. '.repeat(200)}Never drop a job.`],
+  ])('refuses to rewrite instructions holding %s, even when the rewrite drops the marker', async (_, stored) => {
+    const support = await project().getAgent('agent_support');
+    await support.configuration.update(await support.configuration.read(), { instructions: stored });
+    platform.patches.length = 0;
+    const actions: WorkstationAssistantAction[] = [];
+    gateway.setScript(messages =>
+      messages.some(message => message.role === 'tool')
+        ? { text: 'I left the instructions alone.' }
+        : {
+            toolCall: {
+              name: 'update_agent_config',
+              arguments: { agentId: 'agent_support', changes: { instructions: 'Process the queue. Be terse.' } },
+            },
+          },
+    );
+    await run(
+      assistant(action => {
+        actions.push(action);
+        return Promise.resolve(true);
+      }),
+      'Make Support terse.',
+    );
+
+    expect(actions).toHaveLength(0);
+    expect(platform.patches).toHaveLength(0);
+    expect((await support.configuration.read()).instructions).toBe(stored);
+    expect(JSON.stringify(gateway.calls.find(sawToolResult)!.messages)).toContain('masked or cut');
   });
 
   it('makes an approved change and the stored value reads back through the SDK', async () => {

@@ -6,12 +6,15 @@ export const MAX_TEXT = 2000;
 export const REDACTED = '[redacted]';
 /** Deepest nesting a tool result keeps; anything below is replaced by a marker. */
 const MAX_NESTING = 24;
-/** Text scanned per string. The result keeps {@link MAX_TEXT}, so this only bounds the pattern work. */
+/** Text scanned per string. The result keeps {@link MAX_TEXT}, so this bounds the pattern work. */
 const MAX_SCAN = MAX_TEXT * 4;
 
-const SECRET_KEY = /secret|token|password|credential|api.?key|authorization|connection.?(string|url|uri)|cookie/i;
-/** Auth schemes as headers write them. */
+const SECRET_KEY =
+  /secret|token|password|passphrase|pwd|credential|(?:api|private|access|signing).?key|authorization|connection.?(string|url|uri)|cookie/i;
+/** Auth schemes as headers write them; case-sensitive, so prose like "basic users" isn't one. */
 const SCHEMES = 'Bearer|Basic|Token';
+/** A word matched in any case inside a case-sensitive pattern. */
+const anyCase = (word: string) => word.replace(/[a-z]/gi, letter => `[${letter.toUpperCase()}${letter.toLowerCase()}]`);
 /**
  * A value shaped like a credential: 8+ characters including a digit, one of `_ ~ + / =`, or a dot
  * inside it (as in a JWT). Prose such as "Basic read-only access" or "Basic troubleshooting." isn't.
@@ -24,19 +27,25 @@ const AUTH_VALUE = new RegExp(String.raw`\b(${SCHEMES})\s+${CREDENTIAL}`, 'g');
  * alone, only a credential-shaped one, so a heading like "Authorization: only managers approve" stays.
  */
 const AUTH_HEADER = new RegExp(
-  String.raw`\b((?:proxy-)?authorization|x-api-key)(?:(\s*[:=]\s*(?:${SCHEMES})\s+)[^\s,;"']+|(\s*=\s*)[^\s,;"'&]+|(\s*:\s*)${CREDENTIAL})`,
-  'gi',
+  String.raw`\b((?:${anyCase('proxy-')})?${anyCase('authorization')}|${anyCase('x-api-key')})(?:(\s*[:=]\s*(?:${SCHEMES})\s+)[^\s,;"']+|(\s*=\s*)[^\s,;"'&]+|(\s*:\s*)${CREDENTIAL})`,
+  'g',
 );
-/** A cookie header carries a bag of credentials, so everything after it on the line is masked. */
-const COOKIE_HEADER = /\b((?:set-)?cookie\s*:\s*)[^\r\n]+/gi;
+/**
+ * A cookie header carries a bag of credentials, so its value is masked to the end of the line or to
+ * the quote or brace that closes it when the header sits inside a logged object.
+ */
+const COOKIE_HEADER = /\b((?:set-)?cookie\s*:\s*['"]?)[^\r\n'"}]+/gi;
 /**
  * A query parameter whose name ends in a credential word (`access_token`, `X-Amz-Signature`, `sig`),
  * so `author` or `design` aren't.
  */
 const SECRET_PARAM =
-  /([?&;][^=&\s#]{0,40}?(?:secret|token|password|passwd|api.?key|signature|sig|auth)(?![a-z])[^=&\s#]{0,20}=)[^&\s#]+/gi;
-/** The start of a JSON member and its string value, at any escaping depth (`"k":"`, `\"k\":\"`). */
-const MEMBER_START = /(\\*)"([^"\\]{1,64})\1"\s*:\s*\1"/g;
+  /([?&;][^=&\s#]{0,40}?(?:secret|token|password|passwd|key|signature|sig|auth)(?![a-z])[^=&\s#]{0,20}=)[^&\s#]+/gi;
+/**
+ * The start of a JSON member and its value, at any escaping depth (`"k":`, `\"k\":`). Real escaping
+ * depths are 0, 1, 3, 7 and 15 backslashes; the bound keeps a long backslash run from backtracking.
+ */
+const MEMBER_START = /(\\{0,15})"([^"\\]{1,64})\1"\s*:\s*/g;
 
 /**
  * Masks secrets before a value reaches the model: structured secret-bearing fields, and inside text
@@ -84,21 +93,56 @@ function maskJsonMembers(text: string): string {
   let from = 0;
   for (const match of text.matchAll(MEMBER_START)) {
     if (match.index < from) continue;
-    const [start, escapes, key] = match as unknown as [string, string, string];
-    if (!SECRET_KEY.test(key)) continue;
-    const valueStart = match.index + start.length;
-    out += text.slice(from, valueStart) + REDACTED;
-    from = closingQuote(text, valueStart, escapes.length);
+    const depth = match[1]?.length ?? 0;
+    if (!SECRET_KEY.test(match[2] ?? '')) continue;
+    const at = match.index + match[0].length;
+    const quote = `${'\\'.repeat(depth)}"`;
+    if (text.startsWith(quote, at)) {
+      out += text.slice(from, at + quote.length) + REDACTED;
+      from = closingQuote(text, at + quote.length, depth);
+    } else if (!text.startsWith('null', at)) {
+      // A number, literal, object or array under a secret name is masked whole, as structured values are.
+      out += text.slice(from, at) + REDACTED;
+      from = valueEnd(text, at, depth);
+    }
   }
   return out + text.slice(from);
+}
+
+/** Whether the quote at `index` opens or closes a string at `depth` escapes, and where its escapes start. */
+function quoteAt(text: string, index: number, from: number, depth: number): number | undefined {
+  let run = 0;
+  while (index - run - 1 >= from && text[index - run - 1] === '\\') run++;
+  return (depth === 0 ? run % 2 === 0 : run === depth) ? index - run : undefined;
 }
 
 /** Where a string value opened at `depth` escapes closes: a quote behind exactly that many backslashes. */
 function closingQuote(text: string, at: number, depth: number): number {
   for (let index = text.indexOf('"', at); index !== -1; index = text.indexOf('"', index + 1)) {
-    let run = 0;
-    while (index - run - 1 >= at && text[index - run - 1] === '\\') run++;
-    if (depth === 0 ? run % 2 === 0 : run === depth) return index - run;
+    const start = quoteAt(text, index, at, depth);
+    if (start !== undefined) return start;
+  }
+  return text.length;
+}
+
+/**
+ * Where a non-string value ends: an object or array at its matching bracket, skipping brackets inside
+ * its strings; anything else at the next separator. A value cut short runs to the end of the text.
+ */
+function valueEnd(text: string, at: number, depth: number): number {
+  const open = text[at];
+  if (open !== '{' && open !== '[') {
+    const end = text.slice(at).search(/[,}\]\s\\]/);
+    return end === -1 ? text.length : at + end;
+  }
+  let nesting = 0;
+  let inString = false;
+  for (let index = at; index < text.length; index++) {
+    const char = text[index];
+    if (char === '"' && quoteAt(text, index, at, depth) !== undefined) inString = !inString;
+    else if (inString) continue;
+    else if (char === '{' || char === '[') nesting++;
+    else if ((char === '}' || char === ']') && --nesting === 0) return index + 1;
   }
   return text.length;
 }

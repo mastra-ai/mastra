@@ -14,7 +14,7 @@ import {
   rootOf,
   scoreView,
 } from './diagnosis';
-import { MAX_ROWS, REDACTED, redactForModel } from './redact';
+import { MAX_ROWS, MAX_TEXT, REDACTED, redactForModel } from './redact';
 
 export { redactForModel };
 
@@ -279,10 +279,19 @@ export class WorkstationAssistant {
               ),
             );
           }
-          if (input.changes.instructions?.includes(REDACTED) && !String(baseline.instructions).includes(REDACTED)) {
+          const stored = String(baseline.instructions);
+          if (input.changes.instructions !== undefined && redactForModel(stored) !== stored) {
+            // The model only ever saw these masked or cut short, so a rewrite would drop what it never read.
             return failure(
               new Error(
-                `These instructions carry ${REDACTED}, which read_agent_config puts where it masked a secret; saving them would overwrite the stored text. Leave instructions out of the change, or have the person edit them in the configuration editor.`,
+                `${baseline.name}'s instructions reach you with secrets masked or cut at ${MAX_TEXT} characters, so a rewrite would lose what was masked or cut. Leave instructions out of the change, or have the person edit them in the configuration editor.`,
+              ),
+            );
+          }
+          if (input.changes.instructions?.includes(REDACTED)) {
+            return failure(
+              new Error(
+                `These instructions carry ${REDACTED}, the marker read tools leave where they masked a secret. Write the instructions without it, or have the person edit them in the configuration editor.`,
               ),
             );
           }
