@@ -3483,6 +3483,13 @@ export function createKnowledgeManifestTests(getStore: () => KnowledgeStorage) {
         { key: hit.key, value: results[0] ? 'first' : 'second', version: expect.any(String) },
       ]);
     });
+    it('rejects embedded NUL in an index record value before writing any rows', async () => {
+      if (store.getCapabilities().supportsIndexRecords !== true) return;
+      await expect(
+        store.commitIndexRecords({ namespace, changes: [pending, { ...hit, value: 'a\u0000b' }] }),
+      ).rejects.toThrow(/value.*U\+0000/);
+      expect(await store.listIndexRecords({ namespace, prefix: '', limit: 1 })).toEqual([]);
+    });
     it('rejects values over 64 KiB before writing', async () => {
       if (store.getCapabilities().supportsIndexRecords !== true) return;
       await expect(
