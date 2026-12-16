@@ -403,6 +403,26 @@ describe('OpenAI schema rules: validation still checks the original schema', () 
     });
   });
 
+  it('reads null as left out for an optional field next to a single-entry allOf without strict mode', async () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        item: {
+          type: 'object',
+          allOf: [{ $ref: '#/$defs/base' }],
+          properties: { label: { type: 'string' } },
+        },
+      },
+      required: ['item'],
+      $defs: {
+        base: { type: 'object', properties: { id: { type: 'string' }, note: { type: 'string' } }, required: ['id'] },
+      },
+    } as JSONSchema7;
+    const compat = layer(false).processToCompatSchema(schema);
+    const result = await compat['~standard'].validate({ item: { id: 'a', note: null, label: null } });
+    expect(result).toEqual({ value: { item: { id: 'a', note: undefined, label: undefined } } });
+  });
+
   it('reads null as left out for an optional field inside a recursive schema in strict mode', async () => {
     type Node = { name: string; note?: string; children: Node[] };
     const node: z.ZodType<Node> = z.lazy(() =>
