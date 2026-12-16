@@ -535,10 +535,11 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     });
     expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
     expect(await readFile(path.join(checkout, 'notes.txt'), 'utf8')).toBe('local scratch\n');
-    // Starting another rebase clears what the panel was told about this one.
-    slowGitLabJob = false;
-    await rebase();
-    expect((await (await request('')).json()).rebase).toBeUndefined();
+    // The old checkout fails preflight on retry. The first attempt's recovery steps still apply.
+    const retry = await rebase();
+    expect(retry.status).toBe(409);
+    expect(gitlabRequests.filter(entry => entry.startsWith('PUT'))).toHaveLength(1);
+    expect((await (await request('')).json()).rebase).toEqual(result);
   });
 
   it('runs one rebase when the button is pressed twice', async () => {

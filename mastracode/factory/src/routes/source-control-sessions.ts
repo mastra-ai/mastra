@@ -1054,8 +1054,6 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
         if (!release) return c.json({ error: 'This session is already being rebased.' }, 409);
         // Set when a rebase the code host has not finished keeps the hold past this request.
         let handedOff = false;
-        // This attempt replaces what the panel was told about an earlier one.
-        backgroundRebases.delete(session.sessionId);
         try {
           let sandbox: ExecutableSandbox & { start?: () => Promise<void> };
           let workdir: string;
@@ -1158,7 +1156,10 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
               .finally(release);
             return c.json({ rebased: false, pending: true }, 202);
           }
-          return c.json(await followRebase(headSha));
+          // A refused retry must leave the previous checkout recovery instructions available.
+          const result = await followRebase(headSha);
+          backgroundRebases.delete(session.sessionId);
+          return c.json(result);
         } finally {
           if (!handedOff) release();
         }
