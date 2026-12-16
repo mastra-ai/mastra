@@ -39,6 +39,7 @@ describe('Knowledge storage base', () => {
     expect(store.getCapabilities()).toEqual({
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,
       schemaVersion: KNOWLEDGE_STORAGE_SCHEMA_VERSION,
+      supportsIndexRecords: true,
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
@@ -46,6 +47,7 @@ describe('Knowledge storage base', () => {
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
       supportsPageRekey: true,
+      supportsExpectedParent: true,
       serializedWriteTransactions: true,
     });
     expect(KNOWLEDGE_STORAGE_SCHEMA_VERSION).toBe(4);

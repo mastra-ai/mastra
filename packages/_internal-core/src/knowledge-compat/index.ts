@@ -1,4 +1,6 @@
-export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
+import { INDEX_MANIFEST } from './manifest';
+export * from './manifest';
+export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 5 as const;
 export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 
 const TABLE_KNOWLEDGE_NODES = 'mastra_knowledge_nodes';
@@ -85,7 +87,12 @@ export const KNOWLEDGE_PAGES_TABLE_NAMES = [
 
 /** Every Knowledge table any schema version created. Reset drops these and nothing else. */
 export const KNOWLEDGE_RESETTABLE_TABLE_NAMES: readonly string[] = [
-  ...new Set<string>([...KNOWLEDGE_PAGES_TABLE_NAMES, ...KNOWLEDGE_TABLE_NAMES, ...RETIRED_KNOWLEDGE_TABLE_NAMES]),
+  ...new Set<string>([
+    INDEX_MANIFEST,
+    ...KNOWLEDGE_PAGES_TABLE_NAMES,
+    ...KNOWLEDGE_TABLE_NAMES,
+    ...RETIRED_KNOWLEDGE_TABLE_NAMES,
+  ]),
 ];
 
 /** Schema-1/2 tables whose presence means the store needs a reset before schema 4 can run. */
@@ -591,6 +598,41 @@ export function knowledgePageWriteLastWriters<W extends KnowledgeBatchWrite>(
   return [...last(writes)]
     .filter(([id, write]) => ran.get(id) !== write)
     .map(([id, write]) => ({ id, provenance: write.provenance! }));
+}
+
+/**
+ * The pages a batch writes whose sequence page items the single writes would place, once each in
+ * input order: created, moved, deleted, and updated with a new name or time. A moved page comes with
+ * `from`, its parent before the batch from `formerParents`; the rest with null.
+ */
+export function knowledgePageWritePlacements(
+  writes: readonly (KnowledgeBatchWrite & { name?: string; occurredAt?: Date | null })[],
+  formerParents: ReadonlyMap<string, string | null>,
+): { pageId: string; from: string | null }[] {
+  const placements = new Map<string, string | null>();
+  for (const write of writes) {
+    const places =
+      write.op === 'create' ||
+      write.op === 'move' ||
+      write.op === 'delete' ||
+      (write.op === 'update' && (write.name !== undefined || write.occurredAt !== undefined));
+    if (!places) continue;
+    const from = write.op === 'move' ? (formerParents.get(write.id!) ?? null) : null;
+    placements.set(write.id!, placements.get(write.id!) ?? from);
+  }
+  return [...placements].map(([pageId, from]) => ({ pageId, from }));
+}
+
+/**
+ * Thrown by a store's page batch that would change a sequence's page items. Batches don't place
+ * pages on a timeline yet, so the batch is rolled back and its caller writes the pages one at a time,
+ * which places them.
+ */
+export class KnowledgePageBatchPlacementError extends Error {
+  constructor() {
+    super('A page batch that changes a sequence page item is written one page at a time');
+    this.name = 'KnowledgePageBatchPlacementError';
+  }
 }
 
 /** The activity row the single write would log for `write`, or null (`replace-links` logs none). */

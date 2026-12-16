@@ -37,7 +37,7 @@ export const voiceAgent = new Agent({
   id: 'voice-agent',
   name: 'Voice Agent',
   instructions: 'You are a helpful voice assistant. Keep answers short.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   voice: new ModelsLabVoice(),
 })
 ```
@@ -189,7 +189,7 @@ Converts text to speech. If ModelsLab returns a processing ID, the integration p
             name: 'speaker',
             type: 'ModelsLabVoiceId | string',
             description:
-              'Voice ID or OpenAI-style alias. Non-numeric values that are not aliases fall back to voice ID 1.',
+              'Voice ID or OpenAI-style alias. Other values are parsed as an integer (so `2abc` becomes voice ID 2); values that parse to 0 or no number fall back to voice ID 1.',
             isOptional: true,
           },
           {
@@ -261,5 +261,5 @@ ModelsLab doesn't support speech-to-text. Calling this method throws an error th
 - The completed audio is fully downloaded before the stream is returned. The stream isn't progressive.
 - The integration doesn't force an output format. It downloads the audio from the URL returned by ModelsLab.
 - `speed` doesn't have runtime range validation in this package.
-- Non-numeric speaker values that don't match an alias fall back to voice ID `1`.
+- Speaker values that don't match an alias are parsed as an integer, so `2abc` becomes voice ID `2`. Values with no leading number, or that parse to `0`, fall back to voice ID `1`.
 - Speech-to-text isn't supported.

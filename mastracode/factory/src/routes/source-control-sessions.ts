@@ -11,6 +11,9 @@ import { UniqueViolationError } from '@mastra/core/storage';
 import type { Context } from 'hono';
 
 import { z } from 'zod';
+import { operationRoute, requestCaller } from '../api/http.js';
+import { defineOperation, json, OperationError } from '../api/operation.js';
+import type { FactoryOperation, OperationContext, OperationInput } from '../api/operation.js';
 import { RebasePendingError } from '../capabilities/version-control.js';
 import type { PullRequest, VersionControl } from '../capabilities/version-control.js';
 import { reclaimDeletedSessionSandbox } from '../integrations/github/sandbox-release.js';
@@ -41,6 +44,7 @@ import type {
 } from '../storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { answerParkedCall } from '../tools/approval-tools.js';
+import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import { createSessionOwnerProfileResolver, withOwnerProfile } from './project-sessions.js';
 import type {
   ProjectSessionsReader,
@@ -97,8 +101,7 @@ type SessionManagePermission = 'allowed' | 'forbidden' | 'not-found';
  * session GET. The admin check is a provider call, so owners skip it.
  */
 async function sessionManagePermission(
-  c: RouteContext,
-  auth: RouteAuth,
+  ctx: Pick<OperationContext, 'isAdmin'>,
   tenant: { orgId: string; userId: string },
   session: SourceControlSession,
 ): Promise<SessionManagePermission> {
@@ -106,16 +109,8 @@ async function sessionManagePermission(
   const isOwner = session.userId === tenant.userId;
   if (session.visibility === 'private' && !isOwner) return 'not-found';
   if (isOwner) return 'allowed';
-  return (await auth.isOrganizationAdmin(c, session.orgId)) ? 'allowed' : 'forbidden';
+  return (await ctx.isAdmin(session.orgId)) ? 'allowed' : 'forbidden';
 }
-
-const parkedApprovalAnswerSchema = z
-  .object({
-    decision: z.enum(['approve', 'decline']),
-    reason: z.string().trim().min(1).max(1000).optional(),
-    toolCallId: z.string().trim().min(1).max(200).optional(),
-  })
-  .strict();
 
 /** Whether the viewer asked for the card's work: they filed it, or a session of theirs follows it. */
 async function followsCard(
@@ -262,25 +257,34 @@ interface ResolvedProjectRepository {
   defaultBranch: string;
 }
 
+/** The session a route addresses; the router always fills it in. */
+const sessionIdOf = (input: OperationInput) => input.param('sessionId') ?? '';
+
+/** The signed-in caller and their organization, which every session route needs. */
+function orgTenant(tenant: OperationContext['tenant']): { orgId: string; userId: string } {
+  if (!tenant) throw new OperationError(401, { error: 'unauthorized', reason: 'auth_required' });
+  if (!tenant.orgId) {
+    throw new OperationError(403, {
+      error: 'organization_required',
+      message: 'Source-control sessions require an organization.',
+    });
+  }
+  return { orgId: tenant.orgId, userId: tenant.userId };
+}
+
 async function resolveOrgTenant(
   c: RouteContext,
   auth: RouteAuth,
-): Promise<{ tenant: { orgId: string; userId: string } } | { response: Response }> {
-  await auth.ensureUser(c);
-  const tenant = auth.tenant(c);
-  if (!tenant) return { response: c.json({ error: 'unauthorized', reason: 'auth_required' }, 401) };
-  if (!tenant.orgId) {
-    return {
-      response: c.json(
-        {
-          error: 'organization_required',
-          message: 'Source-control sessions require an organization.',
-        },
-        403,
-      ),
-    };
+): Promise<
+  { tenant: { orgId: string; userId: string }; isAdmin: OperationContext['isAdmin'] } | { response: Response }
+> {
+  const caller = await requestCaller(c, auth);
+  try {
+    return { tenant: orgTenant(caller.tenant), isAdmin: caller.isAdmin };
+  } catch (error) {
+    if (!(error instanceof OperationError)) throw error;
+    return { response: c.json(error.body as object, error.status as never) };
   }
-  return { tenant: { orgId: tenant.orgId, userId: tenant.userId } };
 }
 
 async function resolveProjectRepository(
@@ -640,6 +644,20 @@ type BackgroundRebase = { id: string } & (
 /** How long a finished background rebase stays readable, so a panel opened a little later still learns of it. */
 const BACKGROUND_REBASE_RETENTION_MS = 15 * 60_000;
 
+/**
+ * The session's newest conversation. A session id is chosen by its creator, so threads found only
+ * because their resource matches it may be someone else's: only the session's own thread, or one
+ * stamped with its id, counts.
+ */
+async function newestOwnThread(
+  ...[controller, session, workItems]: Parameters<typeof listFactorySessionThreads>
+): Promise<Awaited<ReturnType<typeof listFactorySessionThreads>>[number] | undefined> {
+  const threads = (await listFactorySessionThreads(controller, session, workItems)).filter(
+    candidate => candidate.id === session.sessionId || candidate.metadata?.factorySessionId === session.sessionId,
+  );
+  return threads.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];
+}
+
 export function buildSourceControlSessionRoutes(options: SourceControlSessionRoutesOptions): ApiRoute[] {
   const nameSession = createSessionNaming();
   const backgroundRebases = new Map<string, BackgroundRebase>();
@@ -654,255 +672,272 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
     return undefined;
   };
   const resolveOwnerProfiles = createSessionOwnerProfileResolver(options.users);
+  const op = (operation: FactoryOperation) => operationRoute(operation, { auth: options.auth });
   return [
-    registerApiRoute('/web/factory/projects/:id/sessions', {
-      method: 'GET',
-      requiresAuth: false,
-      handler: async c => {
-        const resolved = await resolveOrgTenant(loose(c), options.auth);
-        if ('response' in resolved) return resolved.response;
-        const { orgId, userId } = resolved.tenant;
-        const factoryProjectId = c.req.param('id');
-        const project = factoryProjectId ? await options.projects.get({ orgId, id: factoryProjectId }) : null;
-        if (!project) return c.json({ error: 'Factory not found' }, 404);
-        const sessions = await options.projectSessions({ orgId, factoryProjectId: project.id });
-        return c.json({ sessions: sessions.seenBy(userId).sessions });
-      },
-    }),
+    op(
+      defineOperation('sessionList', {
+        access: 'read',
+        effect: 'read',
+        handle: async (input, ctx) => {
+          const { orgId, userId } = orgTenant(ctx.tenant);
+          const factoryProjectId = input.param('id');
+          const project = factoryProjectId ? await options.projects.get({ orgId, id: factoryProjectId }) : null;
+          if (!project) return json({ error: 'Factory not found' }, 404);
+          const sessions = await options.projectSessions({ orgId, factoryProjectId: project.id });
+          return json({ sessions: sessions.seenBy(userId).sessions });
+        },
+      }),
+    ),
     // Approve or decline the tool call a card's phase session waits on, from the card or a
     // session following it. The session's owner and org admins may; so may the person who
     // filed the card and anyone whose session follows it. The run carries on as its owner.
-    registerApiRoute('/web/user-sessions/:sessionId/parked-approval', {
-      method: 'POST',
-      requiresAuth: false,
-      handler: async c => {
-        const resolved = await resolveOrgTenant(loose(c), options.auth);
-        if ('response' in resolved) return resolved.response;
-        const body = parkedApprovalAnswerSchema.safeParse(await c.req.json().catch(() => null));
-        if (!body.success) {
-          return c.json(
-            { error: 'Send a decision of "approve" or "decline", and optionally a reason and toolCallId.' },
-            400,
+    op(
+      defineOperation('sessionApprovalAnswer', {
+        access: 'write',
+        effect: 'change',
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          const body = FACTORY_ROUTE_CONTRACTS.sessionApprovalAnswer.bodySchema.safeParse(
+            await input.json().catch(() => null),
           );
-        }
-        const match = await resolveSession(options.sourceControls, c.req.param('sessionId'));
-        const session = match?.session;
-        if (!session) return c.json({ error: 'Session not found' }, 404);
-        const permission = await sessionManagePermission(loose(c), options.auth, resolved.tenant, session);
-        if (permission === 'not-found') return c.json({ error: 'Session not found' }, 404);
-        const binding =
-          session.factoryProjectId && options.workItems?.findActiveRunBindingForSession
-            ? await options.workItems.findActiveRunBindingForSession({
-                orgId: session.orgId,
-                factoryProjectId: session.factoryProjectId,
-                sessionId: session.sessionId,
-              })
-            : null;
-        if (permission !== 'allowed' && !(await followsCard(options, binding?.workItemId, resolved.tenant))) {
-          return c.json(
-            { error: "Only the session's owner, an organization admin, or someone following its card can answer." },
-            403,
-          );
-        }
-        const controller = options.controller;
-        if (!controller) return c.json({ error: 'Sessions are not available on this server.' }, 503);
-        const { decision, reason } = body.data;
-        let answered: { toolCallId: string; toolName: string };
-        try {
-          answered = await answerParkedCall(
-            { messaging: async () => ({ controller }) as never },
-            {
-              session,
-              ...(body.data.toolCallId ? { toolCallId: body.data.toolCallId } : {}),
-              decision,
-              declineReason: reason ?? 'Declined from the card.',
-            },
-          );
-        } catch (error) {
-          return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
-        }
-        const { toolCallId, toolName } = answered;
-        await options.audit?.record({
-          orgId: session.orgId,
-          actorId: resolved.tenant.userId,
-          actorType: 'human',
-          action: decision === 'approve' ? 'factory.run.approved' : 'factory.run.dismissed',
-          ...(session.factoryProjectId ? { factoryProjectId: session.factoryProjectId } : {}),
-          targets: [
-            { type: 'session', id: session.sessionId },
-            ...(binding ? [{ type: 'work_item' as const, id: binding.workItemId }] : []),
-          ],
-          metadata: { toolCallId, toolName, sessionId: session.sessionId, decision, cause: 'web' },
-        });
-        return c.json({ answered: decision, sessionId: session.sessionId, toolCallId, toolName });
-      },
-    }),
+          if (!body.success) {
+            return json(
+              { error: 'Send a decision of "approve" or "decline", and optionally a reason and toolCallId.' },
+              400,
+            );
+          }
+          const match = await resolveSession(options.sourceControls, sessionIdOf(input));
+          const session = match?.session;
+          if (!session) return json({ error: 'Session not found' }, 404);
+          const permission = await sessionManagePermission(ctx, tenant, session);
+          if (permission === 'not-found') return json({ error: 'Session not found' }, 404);
+          const binding =
+            session.factoryProjectId && options.workItems?.findActiveRunBindingForSession
+              ? await options.workItems.findActiveRunBindingForSession({
+                  orgId: session.orgId,
+                  factoryProjectId: session.factoryProjectId,
+                  sessionId: session.sessionId,
+                })
+              : null;
+          if (permission !== 'allowed' && !(await followsCard(options, binding?.workItemId, tenant))) {
+            return json(
+              { error: "Only the session's owner, an organization admin, or someone following its card can answer." },
+              403,
+            );
+          }
+          const controller = options.controller;
+          if (!controller) return json({ error: 'Sessions are not available on this server.' }, 503);
+          const { decision, reason } = body.data;
+          let answered: { toolCallId: string; toolName: string };
+          try {
+            answered = await answerParkedCall(
+              { messaging: async () => ({ controller }) as never },
+              {
+                session,
+                ...(body.data.toolCallId ? { toolCallId: body.data.toolCallId } : {}),
+                decision,
+                declineReason: reason ?? (ctx.surface === 'mcp' ? 'Declined over MCP.' : 'Declined from the card.'),
+              },
+            );
+          } catch (error) {
+            return json({ error: error instanceof Error ? error.message : String(error) }, 409);
+          }
+          const { toolCallId, toolName } = answered;
+          const origin = ctx.origin();
+          await options.audit?.record({
+            orgId: session.orgId,
+            actorId: tenant.userId,
+            actorType: 'human',
+            ...(origin.actorProfile ? { actorProfile: origin.actorProfile } : {}),
+            context: origin.context,
+            action: decision === 'approve' ? 'factory.run.approved' : 'factory.run.dismissed',
+            ...(session.factoryProjectId ? { factoryProjectId: session.factoryProjectId } : {}),
+            targets: [
+              { type: 'session', id: session.sessionId },
+              ...(binding ? [{ type: 'work_item' as const, id: binding.workItemId }] : []),
+            ],
+            metadata: { toolCallId, toolName, sessionId: session.sessionId, decision, cause: ctx.surface },
+          });
+          return json({ answered: decision, sessionId: session.sessionId, toolCallId, toolName });
+        },
+      }),
+    ),
     ...projectSessionRoutes('/web/source-control/projects/:id/sessions', options, resolveOwnerProfiles),
     // Compatibility for existing clients; new code uses the provider-neutral path.
     ...projectSessionRoutes('/web/github/projects/:id/sessions', options, resolveOwnerProfiles),
-    registerApiRoute('/web/user-sessions/:sessionId', {
-      method: 'GET',
-      requiresAuth: false,
-      handler: async c => {
-        const resolved = await resolveOrgTenant(loose(c), options.auth);
-        if ('response' in resolved) return resolved.response;
-        const readable = await resolveReadableSession(options, c.req.param('sessionId'), resolved.tenant);
-        if (!readable) return c.json({ error: 'Session not found' }, 404);
-        const { session, resourceId } = readable;
-        const owners = await resolveOwnerProfiles([session.userId]);
-        const canRebase = canRebaseChangeRequest(options, readable.sourceControl);
-        const manages =
-          (canRecreateSandbox(options) || canRebase) &&
-          (await sessionManagePermission(loose(c), options.auth, resolved.tenant, session)) === 'allowed';
-        const recreateSandbox = canRecreateSandbox(options) && manages;
-        const refusal =
-          session.userId === resolved.tenant.userId ? undefined : await ownershipRefusal(session, options);
-        return c.json({
-          session: {
-            ...withCapabilities(withOwnerProfile(session, owners), {
-              recreateSandbox,
-              restartSandbox: recreateSandbox && canRestartSandbox(options),
-              takeOwnership: refusal === null,
-              switchModel: await canSwitchSessionModel(loose(c), options.auth, session, resolved.tenant),
-              ...(canRebase && manages ? { rebaseChangeRequest: true as const } : {}),
-              ...(refusal?.lock ? { ownershipLock: refusal.lock } : {}),
-            }),
-            // The client opens the session by its id and creates it under this resource.
-            resourceId,
-          },
-        });
-      },
-    }),
+    op(
+      defineOperation('sessionGet', {
+        access: 'read',
+        effect: 'read',
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          const readable = await resolveReadableSession(options, sessionIdOf(input), tenant);
+          if (!readable) return json({ error: 'Session not found' }, 404);
+          const { session, resourceId } = readable;
+          const owners = await resolveOwnerProfiles([session.userId]);
+          const canRebase = canRebaseChangeRequest(options, readable.sourceControl);
+          const manages =
+            (canRecreateSandbox(options) || canRebase) &&
+            (await sessionManagePermission(ctx, tenant, session)) === 'allowed';
+          const recreateSandbox = canRecreateSandbox(options) && manages;
+          const refusal = session.userId === tenant.userId ? undefined : await ownershipRefusal(session, options);
+          return json({
+            session: {
+              ...withCapabilities(withOwnerProfile(session, owners), {
+                recreateSandbox,
+                restartSandbox: recreateSandbox && canRestartSandbox(options),
+                takeOwnership: refusal === null,
+                switchModel: await canSwitchSessionModel(ctx.isAdmin, session, tenant),
+                ...(canRebase && manages ? { rebaseChangeRequest: true as const } : {}),
+                ...(refusal?.lock ? { ownershipLock: refusal.lock } : {}),
+              }),
+              // The client opens the session by its id and creates it under this resource.
+              resourceId,
+            },
+          });
+        },
+      }),
+    ),
     // Start a session's sandbox without sending it a message, for the Files tab.
     // Brings the controller session online as the row's owner, as a delivered
     // message would, then starts its sandbox; a running sandbox returns at once.
-    registerApiRoute('/web/user-sessions/:sessionId/sandbox/start', {
-      method: 'POST',
-      requiresAuth: false,
-      handler: async c => {
-        const resolved = await resolveOrgTenant(loose(c), options.auth);
-        if ('response' in resolved) return resolved.response;
-        const match = await resolveSession(options.sourceControls, c.req.param('sessionId'));
-        const session = match?.session;
-        if (!session) return c.json({ error: 'Session not found' }, 404);
-        const permission = await sessionManagePermission(loose(c), options.auth, resolved.tenant, session);
-        if (permission === 'not-found') return c.json({ error: 'Session not found' }, 404);
-        if (permission === 'forbidden') {
-          return c.json({ error: "Only the session's owner or an organization admin can start its sandbox." }, 403);
-        }
-        const controller = options.controller;
-        if (!controller) return c.json({ error: 'Sessions are not available on this server.' }, 503);
+    op(
+      defineOperation('sessionSandboxStart', {
+        access: 'write',
+        effect: 'change',
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          const match = await resolveSession(options.sourceControls, sessionIdOf(input));
+          const session = match?.session;
+          if (!session) return json({ error: 'Session not found' }, 404);
+          const permission = await sessionManagePermission(ctx, tenant, session);
+          if (permission === 'not-found') return json({ error: 'Session not found' }, 404);
+          if (permission === 'forbidden') {
+            return json({ error: "Only the session's owner or an organization admin can start its sandbox." }, 403);
+          }
+          const controller = options.controller;
+          if (!controller) return json({ error: 'Sessions are not available on this server.' }, 503);
 
-        try {
-          const live =
-            (await controller.getSession(session.sessionId)) ??
-            (await startUserSessionConversation(
-              controller,
-              session,
-              await sessionMemoryResourceId(controller, session, options.workItems),
-            ));
-          const sandbox = live?.getWorkspace()?.sandbox;
-          if (!sandbox?.start) return c.json({ error: 'This session has no sandbox to start.' }, 409);
-          await sandbox.start();
-          return c.json({ started: true });
-        } catch (error) {
-          console.error('[Factory Sessions] Failed to start session sandbox', { sessionId: session.sessionId, error });
-          return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-        }
-      },
-    }),
-    registerApiRoute('/web/user-sessions/:sessionId/sandbox/restart', {
-      method: 'POST',
-      requiresAuth: false,
-      handler: async c => {
-        const resolved = await resolveOrgTenant(loose(c), options.auth);
-        if ('response' in resolved) return resolved.response;
-        const match = await resolveSession(options.sourceControls, c.req.param('sessionId'));
-        const session = match?.session;
-        if (!match || !session) return c.json({ error: 'Session not found' }, 404);
-        const permission = await sessionManagePermission(loose(c), options.auth, resolved.tenant, session);
-        if (permission === 'not-found') return c.json({ error: 'Session not found' }, 404);
-        if (permission === 'forbidden') {
-          return c.json({ error: "Only the session's owner or an organization admin can restart its sandbox." }, 403);
-        }
-        const sessionRetirement = options.sessionRetirement;
-        if (!sessionRetirement || !canRestartSandbox(options)) {
-          return c.json({ error: 'Restarting sandboxes is not available on this server.' }, 503);
-        }
-
-        const aborted = await abortActiveRun(
-          options.controller,
-          session.sessionId,
-          options.abortSettleTimeoutMs ?? ABORT_SETTLE_TIMEOUT_MS,
-        );
-        const input = { sourceControl: match.sourceControl, orgId: session.orgId, sessionId: session.sessionId };
-        try {
-          let outcome: Awaited<ReturnType<typeof sessionRetirement.restartSessionSandbox>>;
           try {
-            outcome = await sessionRetirement.restartSessionSandbox(input);
+            const live =
+              (await controller.getSession(session.sessionId)) ??
+              (await startUserSessionConversation(
+                controller,
+                session,
+                await sessionMemoryResourceId(controller, session, options.workItems),
+              ));
+            const sandbox = live?.getWorkspace()?.sandbox;
+            if (!sandbox?.start) return json({ error: 'This session has no sandbox to start.' }, 409);
+            await sandbox.start();
+            return json({ started: true });
           } catch (error) {
-            if (!isSandboxGoneError(error)) throw error;
-            // Its files are gone with it, so a fresh sandbox loses nothing more.
-            if ((await sessionRetirement.recreateSessionSandbox(input)) === 'not-found') {
-              return c.json({ error: 'Session not found' }, 404);
-            }
-            return c.json({ restarted: false, recreated: true, aborted });
+            console.error('[Factory Sessions] Failed to start session sandbox', {
+              sessionId: session.sessionId,
+              error,
+            });
+            return json({ error: error instanceof Error ? error.message : String(error) }, 500);
           }
-          if (outcome === 'not-found') return c.json({ error: 'Session not found' }, 404);
-          if (outcome === 'not-here') {
-            return c.json({ error: 'This session has no sandbox running yet. Send a message to start one.' }, 409);
+        },
+      }),
+    ),
+    op(
+      defineOperation('sessionSandboxRestart', {
+        access: 'write',
+        effect: 'destructive',
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          const match = await resolveSession(options.sourceControls, sessionIdOf(input));
+          const session = match?.session;
+          if (!match || !session) return json({ error: 'Session not found' }, 404);
+          const permission = await sessionManagePermission(ctx, tenant, session);
+          if (permission === 'not-found') return json({ error: 'Session not found' }, 404);
+          if (permission === 'forbidden') {
+            return json({ error: "Only the session's owner or an organization admin can restart its sandbox." }, 403);
           }
-          return c.json({ restarted: true, recreated: false, aborted });
-        } catch (error) {
-          console.error('[Factory Sessions] Failed to restart session sandbox', {
-            sessionId: session.sessionId,
-            error,
-          });
-          return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-        }
-      },
-    }),
-    registerApiRoute('/web/user-sessions/:sessionId/sandbox/recreate', {
-      method: 'POST',
-      requiresAuth: false,
-      handler: async c => {
-        const resolved = await resolveOrgTenant(loose(c), options.auth);
-        if ('response' in resolved) return resolved.response;
-        const match = await resolveSession(options.sourceControls, c.req.param('sessionId'));
-        const session = match?.session;
-        if (!match || !session) return c.json({ error: 'Session not found' }, 404);
-        const permission = await sessionManagePermission(loose(c), options.auth, resolved.tenant, session);
-        if (permission === 'not-found') return c.json({ error: 'Session not found' }, 404);
-        if (permission === 'forbidden') {
-          return c.json({ error: "Only the session's owner or an organization admin can recreate its sandbox." }, 403);
-        }
-        const sessionRetirement = options.sessionRetirement;
-        if (!sessionRetirement || !canRecreateSandbox(options)) {
-          return c.json({ error: 'Recreating sandboxes is not available on this server.' }, 503);
-        }
+          const sessionRetirement = options.sessionRetirement;
+          if (!sessionRetirement || !canRestartSandbox(options)) {
+            return json({ error: 'Restarting sandboxes is not available on this server.' }, 503);
+          }
 
-        const aborted = await abortActiveRun(
-          options.controller,
-          session.sessionId,
-          options.abortSettleTimeoutMs ?? ABORT_SETTLE_TIMEOUT_MS,
-        );
-        try {
-          const outcome = await sessionRetirement.recreateSessionSandbox({
+          const aborted = await abortActiveRun(
+            options.controller,
+            session.sessionId,
+            options.abortSettleTimeoutMs ?? ABORT_SETTLE_TIMEOUT_MS,
+          );
+          const sandboxTarget = {
             sourceControl: match.sourceControl,
             orgId: session.orgId,
             sessionId: session.sessionId,
-          });
-          if (outcome === 'not-found') return c.json({ error: 'Session not found' }, 404);
-          return c.json({ recreated: true, aborted });
-        } catch (error) {
-          console.error('[Factory Sessions] Failed to recreate session sandbox', {
-            sessionId: session.sessionId,
-            error,
-          });
-          return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-        }
-      },
-    }),
+          };
+          try {
+            let outcome: Awaited<ReturnType<typeof sessionRetirement.restartSessionSandbox>>;
+            try {
+              outcome = await sessionRetirement.restartSessionSandbox(sandboxTarget);
+            } catch (error) {
+              if (!isSandboxGoneError(error)) throw error;
+              // Its files are gone with it, so a fresh sandbox loses nothing more.
+              if ((await sessionRetirement.recreateSessionSandbox(sandboxTarget)) === 'not-found') {
+                return json({ error: 'Session not found' }, 404);
+              }
+              return json({ restarted: false, recreated: true, aborted });
+            }
+            if (outcome === 'not-found') return json({ error: 'Session not found' }, 404);
+            if (outcome === 'not-here') {
+              return json({ error: 'This session has no sandbox running yet. Send a message to start one.' }, 409);
+            }
+            return json({ restarted: true, recreated: false, aborted });
+          } catch (error) {
+            console.error('[Factory Sessions] Failed to restart session sandbox', {
+              sessionId: session.sessionId,
+              error,
+            });
+            return json({ error: error instanceof Error ? error.message : String(error) }, 500);
+          }
+        },
+      }),
+    ),
+    op(
+      defineOperation('sessionSandboxRecreate', {
+        access: 'write',
+        effect: 'destructive',
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          const match = await resolveSession(options.sourceControls, sessionIdOf(input));
+          const session = match?.session;
+          if (!match || !session) return json({ error: 'Session not found' }, 404);
+          const permission = await sessionManagePermission(ctx, tenant, session);
+          if (permission === 'not-found') return json({ error: 'Session not found' }, 404);
+          if (permission === 'forbidden') {
+            return json({ error: "Only the session's owner or an organization admin can recreate its sandbox." }, 403);
+          }
+          const sessionRetirement = options.sessionRetirement;
+          if (!sessionRetirement || !canRecreateSandbox(options)) {
+            return json({ error: 'Recreating sandboxes is not available on this server.' }, 503);
+          }
+
+          const aborted = await abortActiveRun(
+            options.controller,
+            session.sessionId,
+            options.abortSettleTimeoutMs ?? ABORT_SETTLE_TIMEOUT_MS,
+          );
+          try {
+            const outcome = await sessionRetirement.recreateSessionSandbox({
+              sourceControl: match.sourceControl,
+              orgId: session.orgId,
+              sessionId: session.sessionId,
+            });
+            if (outcome === 'not-found') return json({ error: 'Session not found' }, 404);
+            return json({ recreated: true, aborted });
+          } catch (error) {
+            console.error('[Factory Sessions] Failed to recreate session sandbox', {
+              sessionId: session.sessionId,
+              error,
+            });
+            return json({ error: error instanceof Error ? error.message : String(error) }, 500);
+          }
+        },
+      }),
+    ),
     // The change request the session opened, for the workspace panel: whether
     // it needs a rebase, and whether this viewer may ask for one.
     registerApiRoute('/web/user-sessions/:sessionId/change-request', {
@@ -920,7 +955,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
           if (!found) return c.json({ changeRequest: null, canRebase: false });
           const canRebase =
             canRebaseChangeRequest(options, readable.sourceControl) &&
-            (await sessionManagePermission(loose(c), options.auth, resolved.tenant, readable.session)) === 'allowed';
+            (await sessionManagePermission(resolved, resolved.tenant, readable.session)) === 'allowed';
           const rebase = readBackgroundRebase(readable.session.sessionId);
           return c.json({
             changeRequest: toSessionChangeRequest(readable.sourceControl.integrationId, found.pullRequest),
@@ -950,7 +985,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
         const match = await resolveSession(options.sourceControls, c.req.param('sessionId'));
         const session = match?.session;
         if (!match || !session) return c.json({ error: 'Session not found' }, 404);
-        const permission = await sessionManagePermission(loose(c), options.auth, resolved.tenant, session);
+        const permission = await sessionManagePermission(resolved, resolved.tenant, session);
         if (permission === 'not-found') return c.json({ error: 'Session not found' }, 404);
         if (permission === 'forbidden') {
           return c.json(
@@ -1198,210 +1233,204 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
         return c.json({ session: transferred.session });
       },
     }),
-    registerApiRoute('/web/user-sessions/:sessionId', {
-      method: 'DELETE',
-      requiresAuth: false,
-      handler: async c => {
-        const resolved = await resolveOrgTenant(loose(c), options.auth);
-        if ('response' in resolved) return resolved.response;
-        const match = await resolveSession(options.sourceControls, c.req.param('sessionId'));
-        const session = match?.session;
-        if (
-          !match ||
-          !session ||
-          session.orgId !== resolved.tenant.orgId ||
-          session.userId !== resolved.tenant.userId
-        ) {
-          return c.json({ error: 'Session not found' }, 404);
-        }
-        try {
-          await options.controller?.deleteSession({ sessionId: session.sessionId });
-        } catch (error) {
-          console.error('[Factory Sessions] Failed to tear down live controller session', {
-            sessionId: session.sessionId,
-            error,
-          });
-        }
-        if (options.sessionRetirement) {
-          await options.sessionRetirement.retireSession({
-            sourceControl: match.sourceControl,
-            ...(options.workItems ? { workItems: options.workItems } : {}),
-            orgId: session.orgId,
-            sessionId: session.sessionId,
-            deleteSession: true,
-          });
-        } else {
-          await options.workItems?.clearSessionReferences({ orgId: session.orgId, sessionId: session.sessionId });
-          await match.sourceControl.sessions.delete(session.id);
-          void reclaimDeletedSessionSandbox({ session }).catch((error: unknown) => {
-            console.error('[Factory Sessions] Failed to reclaim sandbox for deleted session', {
+    op(
+      defineOperation('sessionDelete', {
+        access: 'write',
+        effect: 'destructive',
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          const match = await resolveSession(options.sourceControls, sessionIdOf(input));
+          const session = match?.session;
+          if (!match || !session || session.orgId !== tenant.orgId || session.userId !== tenant.userId) {
+            return json({ error: 'Session not found' }, 404);
+          }
+          try {
+            await options.controller?.deleteSession({ sessionId: session.sessionId });
+          } catch (error) {
+            console.error('[Factory Sessions] Failed to tear down live controller session', {
               sessionId: session.sessionId,
-              sandboxId: session.sandboxId,
               error,
             });
-          });
-        }
-        return c.json({ removed: true });
-      },
-    }),
-    registerApiRoute('/web/user-sessions/:sessionId/visibility', {
-      method: 'PUT',
-      requiresAuth: false,
-      handler: async c => {
-        const resolved = await resolveOrgTenant(loose(c), options.auth);
-        if ('response' in resolved) return resolved.response;
-        const body = (await c.req.json().catch(() => undefined)) as { visibility?: unknown } | undefined;
-        const visibility = body?.visibility;
-        if (visibility !== 'private' && visibility !== 'org') {
-          return c.json({ error: "visibility must be 'private' or 'org'" }, 400);
-        }
-        const sessionId = c.req.param('sessionId');
-        const match = await resolveSession(options.sourceControls, sessionId);
-        const row = match?.session;
-        // Only the owner may share or unshare; everyone else gets the same 404
-        // as a missing session so org-visible ids are not confirmed either.
-        if (!match || !row || row.orgId !== resolved.tenant.orgId || row.userId !== resolved.tenant.userId) {
-          return c.json({ error: 'Session not found' }, 404);
-        }
-        // Without work-item storage there's no telling whether this is a Factory
-        // run, so refuse rather than let a run be made private.
-        if (!options.workItems) {
-          return c.json(
-            {
-              error:
-                "Session visibility can't be changed yet: Factory storage is still starting up. Try again in a moment.",
-            },
-            503,
-          );
-        }
-        // Only sessions a person started in the UI can change. Factory runs and
-        // Slack threads keep the visibility they were created with: runs and
-        // channel threads stay with the team, Slack DMs stay private.
-        if (row.branch.startsWith(SLACK_SESSION_BRANCH_PREFIX) || (await isRunBound(row, options.workItems))) {
-          return c.json({ error: 'Only user sessions can change visibility' }, 409);
-        }
-        // Sharing puts the session on its Factory's memory; without a Factory there is nowhere to share it to.
-        if (visibility === 'org' && !row.factoryProjectId) {
-          return c.json({ error: "This session isn't linked to a Factory, so it can't be shared." }, 409);
-        }
-        const resourceId = userSessionResourceFor(row, visibility);
-        const controller = options.controller;
-        // The resource says who may read a session, so its threads move with it.
-        const threadIds = controller ? await sessionThreadsToMove(controller, row, resourceId) : [];
-        if (threadIds.length > 0 && !options.moveThread) {
-          return c.json({ error: 'Changing session visibility is not available on this server.' }, 503);
-        }
-        if (controller?.listActiveThreadRuns().some(run => threadIds.includes(run.threadId))) {
-          return c.json({ error: 'Wait for the session to finish its run before changing visibility' }, 409);
-        }
-        // Write in the order that fails closed: threads leave the Factory before the
-        // row says private, and the row says shared before threads reach the Factory.
-        // A failed move then leaves the session less visible, never more, and a retry
-        // moves what is left.
-        const moveThreads = async (to: string) => {
-          for (const threadId of threadIds) await options.moveThread!({ threadId, resourceId: to });
-        };
-        if (visibility === 'private') await moveThreads(resourceId);
-        const updated = await match.sourceControl.sessions.setVisibility({
-          sessionId,
-          visibility,
-          expectedUserId: row.userId,
-        });
-        if (!updated) {
-          // A teammate took the shared session after the read: its threads go back to the Factory.
-          if (visibility === 'private') await moveThreads(userSessionResourceFor(row, 'org'));
-          return c.json({ error: 'Session not found' }, 404);
-        }
-        if (visibility === 'org') await moveThreads(resourceId);
-        // A live session keeps the resource it started on. Drop it so the next
-        // request resumes on its moved thread, or point it at the new resource
-        // when it has no thread to resume from yet.
-        const live = await controller?.getSession(sessionId);
-        if (live && threadIds.length > 0) await controller!.deleteSession({ sessionId });
-        else if (live) await controller!.setResourceId(live, { resourceId });
-        const owners = await resolveOwnerProfiles([updated.userId]);
-        return c.json({ session: withOwnerProfile(updated, owners) });
-      },
-    }),
-    registerApiRoute('/web/user-sessions/:sessionId/title', {
-      method: 'PUT',
-      requiresAuth: false,
-      handler: async c => {
-        const resolved = await resolveOrgTenant(loose(c), options.auth);
-        if ('response' in resolved) return resolved.response;
-        const body: { title?: unknown } | null = await c.req.json().catch(() => null);
-        const title = typeof body?.title === 'string' ? normalizeSessionTitle(body.title) : null;
-        if (!title) return c.json({ error: 'Enter a title for the session.' }, 400);
-        const sessionId = c.req.param('sessionId');
-        const match = await resolveSession(options.sourceControls, sessionId);
-        const row = match?.session;
-        // Only the owner may rename; everyone else gets the same 404 as a missing session.
-        if (!match || !row || row.orgId !== resolved.tenant.orgId || row.userId !== resolved.tenant.userId) {
-          return c.json({ error: 'Session not found' }, 404);
-        }
-        if (!options.controller || !options.renameThread) {
-          return c.json({ error: 'Renaming sessions is not available on this server.' }, 503);
-        }
-        // A session id is chosen by its creator, so threads found only because their resource
-        // matches it may be someone else's. Only the session's own thread, or one stamped with
-        // its id, takes a typed title.
-        const threads = (await listFactorySessionThreads(options.controller, row, options.workItems)).filter(
-          candidate => candidate.id === sessionId || candidate.metadata?.factorySessionId === sessionId,
-        );
-        const thread = threads.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];
-        // The first reply names a new conversation, which would replace a title set before it.
-        if (!thread) return c.json({ error: 'This session has no conversation to name yet.' }, 409);
-        const renameThread = options.renameThread;
-        const renamed = await nameSession.rename(sessionId, async () => {
-          // Waiting behind an earlier title write can outlast the owner check above.
-          const current = await match.sourceControl.sessions.getBySessionId(sessionId);
-          if (current?.userId !== resolved.tenant.userId) return false;
-          // The thread goes first: its pin is what keeps the next automatic title off the row.
-          await renameThread({ threadId: thread.id, title });
-          await match.sourceControl.sessions.rename({ sessionId, title });
-          return true;
-        });
-        if (!renamed) return c.json({ error: 'Session not found' }, 404);
-        return c.json({ title });
-      },
-    }),
-    registerApiRoute('/web/user-sessions/:sessionId/title', {
-      method: 'POST',
-      requiresAuth: false,
-      handler: async c => {
-        const resolved = await resolveOrgTenant(loose(c), options.auth);
-        if ('response' in resolved) return resolved.response;
-        const sessionId = c.req.param('sessionId');
-        const match = await resolveSession(options.sourceControls, sessionId);
-        const row = match?.session;
-        if (!match || !row || row.orgId !== resolved.tenant.orgId || row.userId !== resolved.tenant.userId) {
-          return c.json({ error: 'Session not found' }, 404);
-        }
-        if (!options.controller) return c.json({ error: 'Sessions are not available on this server.' }, 503);
-        const threads = await listFactorySessionThreads(options.controller, row, options.workItems);
-        const thread = threads.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];
-        if (!thread) return c.json({ error: 'This session has no conversation to name yet.' }, 409);
-        const stored = await options.memorySettings.get({ orgId: row.orgId, userId: row.userId });
-        const requestContext = new RequestContext();
-        requestContext.set('user', { workosId: row.userId, organizationId: row.orgId });
-        try {
-          const title = await nameSession.generate(sessionId, async () => {
-            const generated = await options.controller!.generateThreadTitle({
-              threadId: thread.id,
-              sessionId,
-              requestContext,
-              ...(stored?.observerModelId ? { model: titleModel(stored.observerModelId) } : {}),
+          }
+          if (options.sessionRetirement) {
+            await options.sessionRetirement.retireSession({
+              sourceControl: match.sourceControl,
+              ...(options.workItems ? { workItems: options.workItems } : {}),
+              orgId: session.orgId,
+              sessionId: session.sessionId,
+              deleteSession: true,
             });
-            const named = generated ? normalizeSessionTitle(generated) : null;
-            if (named) await match.sourceControl.sessions.rename({ sessionId, title: named });
-            return named;
+          } else {
+            await options.workItems?.clearSessionReferences({ orgId: session.orgId, sessionId: session.sessionId });
+            await match.sourceControl.sessions.delete(session.id);
+            void reclaimDeletedSessionSandbox({ session }).catch((error: unknown) => {
+              console.error('[Factory Sessions] Failed to reclaim sandbox for deleted session', {
+                sessionId: session.sessionId,
+                sandboxId: session.sandboxId,
+                error,
+              });
+            });
+          }
+          return json({ removed: true });
+        },
+      }),
+    ),
+    op(
+      defineOperation('sessionVisibilityUpdate', {
+        access: 'write',
+        effect: 'destructive',
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          const body = FACTORY_ROUTE_CONTRACTS.sessionVisibilityUpdate.bodySchema.safeParse(
+            await input.json().catch(() => undefined),
+          );
+          if (!body.success) return json({ error: "visibility must be 'private' or 'org'" }, 400);
+          const { visibility } = body.data;
+          const sessionId = sessionIdOf(input);
+          const match = await resolveSession(options.sourceControls, sessionId);
+          const row = match?.session;
+          // Only the owner may share or unshare; everyone else gets the same 404
+          // as a missing session so org-visible ids are not confirmed either.
+          if (!match || !row || row.orgId !== tenant.orgId || row.userId !== tenant.userId) {
+            return json({ error: 'Session not found' }, 404);
+          }
+          // Without work-item storage there's no telling whether this is a Factory
+          // run, so refuse rather than let a run be made private.
+          if (!options.workItems) {
+            return json(
+              {
+                error:
+                  "Session visibility can't be changed yet: Factory storage is still starting up. Try again in a moment.",
+              },
+              503,
+            );
+          }
+          // Only sessions a person started in the UI can change. Factory runs and
+          // Slack threads keep the visibility they were created with: runs and
+          // channel threads stay with the team, Slack DMs stay private.
+          if (row.branch.startsWith(SLACK_SESSION_BRANCH_PREFIX) || (await isRunBound(row, options.workItems))) {
+            return json({ error: 'Only user sessions can change visibility' }, 409);
+          }
+          // Sharing puts the session on its Factory's memory; without a Factory there is nowhere to share it to.
+          if (visibility === 'org' && !row.factoryProjectId) {
+            return json({ error: "This session isn't linked to a Factory, so it can't be shared." }, 409);
+          }
+          const resourceId = userSessionResourceFor(row, visibility);
+          const controller = options.controller;
+          // The resource says who may read a session, so its threads move with it.
+          const threadIds = controller ? await sessionThreadsToMove(controller, row, resourceId) : [];
+          if (threadIds.length > 0 && !options.moveThread) {
+            return json({ error: 'Changing session visibility is not available on this server.' }, 503);
+          }
+          if (controller?.listActiveThreadRuns().some(run => threadIds.includes(run.threadId))) {
+            return json({ error: 'Wait for the session to finish its run before changing visibility' }, 409);
+          }
+          // Write in the order that fails closed: threads leave the Factory before the
+          // row says private, and the row says shared before threads reach the Factory.
+          // A failed move then leaves the session less visible, never more, and a retry
+          // moves what is left.
+          const moveThreads = async (to: string) => {
+            for (const threadId of threadIds) await options.moveThread!({ threadId, resourceId: to });
+          };
+          if (visibility === 'private') await moveThreads(resourceId);
+          const updated = await match.sourceControl.sessions.setVisibility({
+            sessionId,
+            visibility,
+            expectedUserId: row.userId,
           });
-          if (!title) return c.json({ error: 'The model returned an empty title. Try again.' }, 502);
-          return c.json({ title });
-        } catch (error) {
-          return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-        }
-      },
-    }),
+          if (!updated) {
+            // A teammate took the shared session after the read: its threads go back to the Factory.
+            if (visibility === 'private') await moveThreads(userSessionResourceFor(row, 'org'));
+            return json({ error: 'Session not found' }, 404);
+          }
+          if (visibility === 'org') await moveThreads(resourceId);
+          // A live session keeps the resource it started on. Drop it so the next
+          // request resumes on its moved thread, or point it at the new resource
+          // when it has no thread to resume from yet.
+          const live = await controller?.getSession(sessionId);
+          if (live && threadIds.length > 0) await controller!.deleteSession({ sessionId });
+          else if (live) await controller!.setResourceId(live, { resourceId });
+          const owners = await resolveOwnerProfiles([updated.userId]);
+          return json({ session: withOwnerProfile(updated, owners) });
+        },
+      }),
+    ),
+    op(
+      defineOperation('sessionTitleUpdate', {
+        access: 'write',
+        effect: 'destructive',
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          const body = FACTORY_ROUTE_CONTRACTS.sessionTitleUpdate.bodySchema.safeParse(
+            await input.json().catch(() => null),
+          );
+          const title = body.success ? normalizeSessionTitle(body.data.title) : null;
+          if (!title) return json({ error: 'Enter a title for the session.' }, 400);
+          const sessionId = sessionIdOf(input);
+          const match = await resolveSession(options.sourceControls, sessionId);
+          const row = match?.session;
+          // Only the owner may rename; everyone else gets the same 404 as a missing session.
+          if (!match || !row || row.orgId !== tenant.orgId || row.userId !== tenant.userId) {
+            return json({ error: 'Session not found' }, 404);
+          }
+          if (!options.controller || !options.renameThread) {
+            return json({ error: 'Renaming sessions is not available on this server.' }, 503);
+          }
+          const thread = await newestOwnThread(options.controller, row, options.workItems);
+          // The first reply names a new conversation, which would replace a title set before it.
+          if (!thread) return json({ error: 'This session has no conversation to name yet.' }, 409);
+          const renameThread = options.renameThread;
+          const renamed = await nameSession.rename(sessionId, async () => {
+            // Waiting behind an earlier title write can outlast the owner check above.
+            const current = await match.sourceControl.sessions.getBySessionId(sessionId);
+            if (current?.userId !== tenant.userId) return false;
+            // The thread goes first: its pin is what keeps the next automatic title off the row.
+            await renameThread({ threadId: thread.id, title });
+            await match.sourceControl.sessions.rename({ sessionId, title });
+            return true;
+          });
+          if (!renamed) return json({ error: 'Session not found' }, 404);
+          return json({ title });
+        },
+      }),
+    ),
+    op(
+      defineOperation('sessionTitleGenerate', {
+        access: 'write',
+        effect: 'change',
+        handle: async (input, ctx) => {
+          const tenant = orgTenant(ctx.tenant);
+          const sessionId = sessionIdOf(input);
+          const match = await resolveSession(options.sourceControls, sessionId);
+          const row = match?.session;
+          if (!match || !row || row.orgId !== tenant.orgId || row.userId !== tenant.userId) {
+            return json({ error: 'Session not found' }, 404);
+          }
+          if (!options.controller) return json({ error: 'Sessions are not available on this server.' }, 503);
+          const thread = await newestOwnThread(options.controller, row, options.workItems);
+          if (!thread) return json({ error: 'This session has no conversation to name yet.' }, 409);
+          const stored = await options.memorySettings.get({ orgId: row.orgId, userId: row.userId });
+          const requestContext = new RequestContext();
+          requestContext.set('user', { workosId: row.userId, organizationId: row.orgId });
+          try {
+            const title = await nameSession.generate(sessionId, async () => {
+              const generated = await options.controller!.generateThreadTitle({
+                threadId: thread.id,
+                sessionId,
+                requestContext,
+                ...(stored?.observerModelId ? { model: titleModel(stored.observerModelId) } : {}),
+              });
+              const named = generated ? normalizeSessionTitle(generated) : null;
+              if (named) await match.sourceControl.sessions.rename({ sessionId, title: named });
+              return named;
+            });
+            if (!title) return json({ error: 'The model returned an empty title. Try again.' }, 502);
+            return json({ title });
+          } catch (error) {
+            return json({ error: error instanceof Error ? error.message : String(error) }, 500);
+          }
+        },
+      }),
+    ),
   ];
 }

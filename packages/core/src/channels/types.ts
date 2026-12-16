@@ -13,6 +13,7 @@ import type {
 import type { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
 import type { ApiRoute, CorsOptions } from '../server/types';
+import type { MastraCompositeStore } from '../storage';
 import type { InlineLinkEntry } from './inline-media';
 import type { ChannelReplyMode, ChannelThreadLink } from './reply-mode';
 import type { TypingStatusFn } from './typing-status';
@@ -62,11 +63,13 @@ export interface ChannelAdapterBaseConfig {
    * Override how errors are rendered in the chat.
    * Return a user-friendly message instead of exposing the raw error.
    * `context.requestContext` is the failed run's request context, so a host can
-   * link the message back to whatever the run belongs to.
+   * link the message back to whatever the run belongs to. Return `null` to post
+   * nothing, e.g. when the thread already shows the same error, or `undefined`
+   * to post the default message.
    *
    * @default `"❌ Error: <error.message>"`
    */
-  formatError?: (error: Error, context: ChannelErrorContext) => PostableMessage;
+  formatError?: (error: Error, context: ChannelErrorContext) => PostableMessage | null | undefined;
 
   /**
    * Dialect for the agent's final reply text.
@@ -156,7 +159,13 @@ export interface ChannelAdapterBaseConfig {
    */
   approvalButtons?: boolean;
 
-  /** Who may approve or deny a tool call in a shared channel. Defaults to the requester. */
+  /**
+   * Who may approve or deny a tool call in a shared channel: anyone who can
+   * see the card (default), or only the person whose message led to the call.
+   * For anything else, gate approvals in an `onAction` handler.
+   *
+   * @default 'anyone'
+   */
   toolApprovers?: 'requester' | 'anyone';
 
   /**
@@ -1031,6 +1040,20 @@ export interface ChannelProvider {
    * repair belongs in {@link reconcileInstallation}.
    */
   listInstallations?(): Promise<ChannelInstallationInfo[]>;
+
+  /**
+   * List installations straight from the given storage, without this
+   * provider's runtime.
+   *
+   * The listing is a storage read plus a public-field projection, so it needs
+   * no adapters, agents or config-drift checks — and, unlike
+   * {@link listInstallations}, it must work before {@link __attach} and
+   * {@link initialize} have run. The server's installations route prefers it
+   * when a provider implements it, so an interactive listing never waits on
+   * provider initialization. Returns the same public shape as
+   * {@link listInstallations} — never tokens or decrypted configuration.
+   */
+  listInstallationsFromStorage?(storage: MastraCompositeStore): Promise<ChannelInstallationInfo[]>;
 
   /**
    * Reconcile an agent's installation with external platform state — e.g.

@@ -1159,6 +1159,38 @@ it.each(['sync', 'async'] as const)(
   },
 );
 
+it('does not write sync reflection values when the run aborts during the thread read (#27792)', async () => {
+  const { storage, provider, engine, threadId, record } = await createReflectionFixture(
+    'sync',
+    '<observations>\n- Late reflection\n</observations>\n<extracted-values>\n{"priority":"Late priority"}\n</extracted-values>',
+  );
+  const controller = new AbortController();
+  const reflection = engine.reflector.maybeReflect({
+    record,
+    observationTokens: 1000,
+    threadId,
+    abortSignal: controller.signal,
+  });
+  try {
+    await provider.started;
+    // The next thread read is the metadata write's own, after the reflection commits.
+    storage.pause = true;
+    provider.release();
+    await storage.readStarted.promise;
+    controller.abort();
+    storage.releaseRead.resolve();
+    await reflection.catch(() => undefined);
+    const thread = await storage.getThreadById({ threadId });
+    expect(JSON.stringify(thread?.metadata ?? {})).not.toContain('Late priority');
+  } finally {
+    controller.abort();
+    storage.releaseRead.resolve();
+    provider.release();
+    await reflection.catch(() => undefined);
+    await engine.settled();
+  }
+});
+
 it('stores a background reflection and its extracted values after its run aborts mid-commit (#27792)', async () => {
   const { storage, provider, engine, threadId, resourceId, record } = await createReflectionFixture(
     'async',
@@ -1285,14 +1317,19 @@ it.each(['stale boundary reset', 'post-commit buffering reset'] as const)(
       createdAt: new Date(),
       content: { format: 2, parts: [{ type: 'text', text: 'Short request.' }] },
     };
-    const key = engine.buffering.getLockKey(threadId, resourceId);
+    // An earlier reset whose write hangs in storage, as behind another process's row lock, holds
+    // the queue the reset under test waits on.
     const release = Promise.withResolvers<void>();
-    const entered = Promise.withResolvers<void>();
-    const blocker = runOMCommit(key, async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
+    const setFlag = storage.setBufferingObservationFlag.bind(storage);
+    const written: unknown[][] = [];
+    let flagWrites = 0;
+    storage.setBufferingObservationFlag = async (...args) => {
+      if (flagWrites++ === 0) await release.promise;
+      written.push(args);
+      return setFlag(...args);
+    };
+    const blocker = engine.resetBufferingState({ threadId, resourceId, recordId: record.id });
+    while (flagWrites === 0) await new Promise<void>(resolve => setImmediate(resolve));
     const controller = new AbortController();
     let settled = false;
     const operation = (
@@ -1315,7 +1352,8 @@ it.each(['stale boundary reset', 'post-commit buffering reset'] as const)(
     );
     try {
       await new Promise<void>(resolve => setImmediate(resolve));
-      expect(waitingOMCommits(key).normal).toBeGreaterThan(0);
+      expect(settled).toBe(false);
+      expect(flagWrites).toBe(1);
       controller.abort();
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(settled).toBe(true);
@@ -1326,9 +1364,8 @@ it.each(['stale boundary reset', 'post-commit buffering reset'] as const)(
       await operation;
       await engine.settled();
     }
-    const after = await engine.getRecord(threadId, resourceId);
-    // Only the post-commit reset belongs to work that already committed, so only it still applies.
-    expect(after?.lastBufferedAtTokens).toBe(mode === 'stale boundary reset' ? 50_000 : 0);
-    expect(after?.isBufferingObservation).toBe(mode === 'stale boundary reset');
+    // Only the post-commit reset belongs to work that already committed, so only it still writes.
+    const reset = [record.id, false, 0];
+    expect(written).toEqual(mode === 'stale boundary reset' ? [reset] : [reset, reset]);
   },
 );

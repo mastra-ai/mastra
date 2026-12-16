@@ -644,6 +644,7 @@ export function EnvironmentBuildLog({
               nextPage={live ? 'older' : 'newer'}
               hasNextPage={canLoadMore}
               onFetchNextPage={async () => onLoadMore()}
+              scrollToBottom
             />
           )}
         </LogView>

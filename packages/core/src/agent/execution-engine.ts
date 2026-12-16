@@ -63,13 +63,17 @@ export abstract class AgentExecutionEngine {
   abstract get abortsRemoteExecutors(): boolean;
 
   /** Abort the controller this process holds for a run it executes. Returns whether it holds one. */
-  abstract abortLocalExecution(runId: string, registry: ExtendedRunRegistry, mastra: Mastra | undefined): boolean;
+  abstract abortLocalExecution(
+    runId: string,
+    registry: ExtendedRunRegistry | undefined,
+    mastra: Mastra | undefined,
+  ): boolean;
 
   /** Whether aborting a run's local controller confirms that its executor stopped. */
   abstract confirmsLocalAbort(logger: IMastraLogger): boolean;
 
   /** Owner of a run this process tracks, or undefined. */
-  abstract getRunOwner(runId: string, registry: ExtendedRunRegistry): AgentRunOwner | undefined;
+  abstract getRunOwner(runId: string, registry: ExtendedRunRegistry | undefined): AgentRunOwner | undefined;
 
   /**
    * Owner of a run whose replay history is still retained, given the owner this process tracks

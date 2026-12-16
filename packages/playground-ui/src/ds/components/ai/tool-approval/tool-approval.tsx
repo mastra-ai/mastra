@@ -110,7 +110,7 @@ export function ToolApproval({ toolName, args, status, labels, children, ...acti
   const { icon: ToolIcon } = presentTool(toolName, args);
 
   return (
-    <Activity open foldable={false} className="my-2" aria-label={`Tool approval for ${toolName}`}>
+    <Activity open foldable={false} appearance="row" className="my-2" aria-label={`Tool approval for ${toolName}`}>
       <ActivityTrigger>
         <ActivityHeader className="flex-wrap">
           <ActivityIcon>

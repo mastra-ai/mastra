@@ -288,7 +288,7 @@ Returns: `1` if no tools were called, `0` otherwise.
 
 ### `checks.noToolErrors()`
 
-Scores 1 if none of the tool invocations resulted in an error state. Detects both error results (`result.error` present) and incomplete tool calls (`state === 'call'`).
+Scores 1 if none of the tool invocations resulted in an error state. Detects error results (`result.error` present or `isError === true`), thrown tool calls (`state === 'output-error'`), and incomplete tool calls (`state === 'call'`).
 
 ```typescript
 checks.noToolErrors()
@@ -315,7 +315,7 @@ const result = await runEvals({
     checks.calledTool('get_weather'),
     checks.noToolErrors(),
     // LLM-based scorer
-    createAnswerRelevancyScorer({ model: '__GATEWAY_OPENAI_MODEL_LUNA__' }),
+    createAnswerRelevancyScorer({ model: '__ROUTER_OPENAI_MODEL_LUNA__' }),
   ],
 })
 ```

@@ -30,7 +30,7 @@ import {
   migrateLegacySpans,
   migrateSignalTables,
 } from './migration';
-import { ObservabilityStorageClickhouseVNext } from '.';
+import { ObservabilityStorageClickhouseVNext } from './index';
 
 describe('isReplacingMergeTreeEngine', () => {
   it('accepts plain ReplacingMergeTree', () => {

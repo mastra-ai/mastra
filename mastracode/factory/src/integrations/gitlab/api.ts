@@ -94,6 +94,8 @@ export interface GitLabMergeRequest {
   reviewers?: GitLabUser[];
   labels?: string[];
   source_branch: string;
+  /** The project the source branch lives in: a fork's id for a merge request from a fork. */
+  source_project_id?: number;
   target_branch: string;
   sha: string;
   merge_commit_sha?: string | null;

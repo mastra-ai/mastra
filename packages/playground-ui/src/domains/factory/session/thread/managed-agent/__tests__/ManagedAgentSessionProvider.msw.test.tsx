@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@/test/inert-resize-observer';
-import type { CreateMemoryThreadResponse } from '@mastra/client-js';
+import type { CreateMemoryThreadResponse, SerializedRouteResponse } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { factoryWebKeys, usePersonalModelDefaults } from '@mastra/react/hooks/factory';
 import { act, screen, waitFor, within } from '@testing-library/react';
@@ -20,7 +20,7 @@ import { ManagedAgentSessionProvider } from '../ManagedAgentSessionProvider';
 import type { CodeModeResult, CodeModeSuspension, CodeModeToolCall } from '@/domains/chat/tools/code-mode';
 import { SidebarProvider } from '@/ds/components/Sidebar';
 import { server } from '@/test/msw-server';
-import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
+import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '@/test/render';
 
 // jsdom has no layout, so it ships no scrollIntoView; the slash-command menu calls it.
 Element.prototype.scrollIntoView = () => {};
@@ -31,6 +31,14 @@ const THREAD = 'thread-1';
 const AGENT_URL = `${TEST_BASE_URL}/api/agents/${AGENT}`;
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds));
+
+const notesThread: SerializedRouteResponse<'GET /memory/threads/:threadId'> = {
+  id: THREAD,
+  title: 'Notes',
+  resourceId: RESOURCE,
+  createdAt: at(0).toISOString(),
+  updatedAt: at(0).toISOString(),
+};
 
 const question: MastraDBMessage = {
   id: 'm1',
@@ -143,9 +151,7 @@ function serveThread(history: MastraDBMessage[]) {
         hasMore: false,
       }),
     ),
-    http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
-      HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE }),
-    ),
+    http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () => HttpResponse.json(notesThread)),
   );
   const emit = async (chunk: unknown) => {
     await act(async () => {
@@ -164,13 +170,13 @@ function HostedSession(props: Omit<ComponentProps<typeof ManagedAgentSessionProv
   return <ManagedAgentSessionProvider {...props} personalDefaults={usePersonalModelDefaults()} />;
 }
 
-function renderSession(
+function sessionView(
   children: ReactNode = <SessionView emptyState={<p>No messages yet</p>} />,
   onActivityChange?: (threadId: string, status: string | undefined) => void,
   beforeFirstSend?: () => Promise<void>,
   sessionHost: SessionHost = host,
 ) {
-  return renderWithProviders(
+  return (
     <SessionHostContext.Provider value={sessionHost}>
       <SidebarProvider>
         <OverlaysProvider>
@@ -186,11 +192,110 @@ function renderSession(
           </HostedSession>
         </OverlaysProvider>
       </SidebarProvider>
-    </SessionHostContext.Provider>,
+    </SessionHostContext.Provider>
   );
 }
 
+function renderSession(...args: Parameters<typeof sessionView>) {
+  return renderWithProviders(sessionView(...args));
+}
+
+function visit(userId: string) {
+  const viewer = { authEnabled: true, user: { userId } };
+  return sessionView(undefined, undefined, undefined, { ...host, data: { ...data, viewer } });
+}
+
 describe('ManagedAgentSessionProvider', () => {
+  it('lets you read a reopened thread once access is confirmed, but waits for live history to send or approve', async () => {
+    const user = userEvent.setup();
+    const first = serveThread([question, awaitingApproval]);
+    const { queryClient, rerender } = renderWithProviders(visit('alice'));
+    await first.ready();
+    await screen.findByRole('button', { name: /approve/i });
+    rerender(<></>);
+    queryClient.setDefaultOptions({ queries: { staleTime: Infinity, retry: false } });
+
+    const reopened = serveThread([question]);
+    const access = Promise.withResolvers<void>();
+    server.use(
+      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async () => {
+        await access.promise;
+        return HttpResponse.json(notesThread);
+      }),
+    );
+    rerender(visit('alice'));
+    expect(screen.queryByText('Write the notes file')).toBeNull();
+    access.resolve();
+    await screen.findByText('Write the notes file');
+    expect(screen.queryByRole('button', { name: /approve/i })).toBeNull();
+    const composer = within(screen.getByRole('region', { name: 'Thread composer' })).getByRole('textbox');
+    await user.type(composer, 'Hello{Enter}');
+    expect(reopened.requests).toEqual([]);
+
+    await reopened.ready();
+    expect(screen.getAllByText('Write the notes file')).toHaveLength(1);
+    await user.type(composer, '{Enter}');
+    await waitFor(() => expect(reopened.requests.map(request => request.path)).toEqual(['send-message']));
+  });
+
+  it('clears the previous messages when the viewer changes', async () => {
+    const alice = serveThread([question]);
+    const { queryClient, rerender } = renderWithProviders(visit('alice'));
+    await alice.ready();
+    await screen.findByText('Write the notes file');
+
+    const bob = serveThread([]);
+    rerender(visit('bob'));
+    await waitForMutationsIdle(queryClient);
+    expect(screen.queryByText('Write the notes file')).toBeNull();
+    await bob.ready();
+    await screen.findByText('No messages yet');
+  });
+
+  it('replaces the preview with the error when the live history request fails', async () => {
+    const first = serveThread([question]);
+    const { rerender } = renderWithProviders(visit('alice'));
+    await first.ready();
+    await screen.findByText('Write the notes file');
+    rerender(<></>);
+
+    const failure = Promise.withResolvers<void>();
+    server.use(
+      http.post(`${AGENT_URL}/threads/subscribe`, async () => {
+        await failure.promise;
+        return HttpResponse.json({ error: 'unavailable' }, { status: 500 });
+      }),
+    );
+    rerender(visit('alice'));
+    await screen.findByText('Write the notes file');
+    failure.resolve();
+    await screen.findByText(/Failed to load messages/);
+    expect(screen.queryByText('Write the notes file')).toBeNull();
+  });
+
+  it('discards the preview when the thread becomes private', async () => {
+    const first = serveThread([question]);
+    const { queryClient, rerender } = renderWithProviders(visit('alice'));
+    await first.ready();
+    await screen.findByText('Write the notes file');
+    rerender(<></>);
+
+    server.use(
+      http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () => new HttpResponse(null, { status: 404 })),
+    );
+    rerender(visit('alice'));
+    await waitForMutationsIdle(queryClient);
+    expect(screen.queryByText('Write the notes file')).toBeNull();
+    rerender(<></>);
+
+    const restored = serveThread([]);
+    rerender(visit('alice'));
+    await waitForMutationsIdle(queryClient);
+    expect(screen.queryByText('Write the notes file')).toBeNull();
+    await restored.ready();
+    await screen.findByText('No messages yet');
+  });
+
   it('shows the stored thread and the tool call waiting on approval', async () => {
     const thread = serveThread([question, awaitingApproval]);
     renderSession();
@@ -350,13 +455,13 @@ describe('ManagedAgentSessionProvider', () => {
       );
     }
 
-    const draft = (newThread: boolean) => (
+    const draft = (newThread: boolean, resourceId = RESOURCE) => (
       <SessionHostContext.Provider value={host}>
         <SidebarProvider>
           <OverlaysProvider>
             <HostedSession
               agentId={AGENT}
-              resourceId={RESOURCE}
+              resourceId={resourceId}
               threadId={THREAD}
               newThread={newThread}
               baseUrl={TEST_BASE_URL}
@@ -372,7 +477,8 @@ describe('ManagedAgentSessionProvider', () => {
     it('shows the prompt at once and keeps it one bubble while its thread opens, sends and echoes', async () => {
       const user = userEvent.setup();
       const thread = serveThread([]);
-      const view = renderWithProviders(draft(true));
+      // The draft starts on the viewer's resource, then opens on the Factory's shared resource.
+      const view = renderWithProviders(draft(true, 'draft-owner'));
 
       await user.click(await screen.findByRole('button', { name: 'Show prompt' }));
       const bubble = await screen.findByText('Plan the launch');
@@ -1182,6 +1288,10 @@ describe('ManagedAgentSessionProvider', () => {
         renderSession();
         await thread.ready();
 
+        await user.click(await screen.findByRole('button', { name: 'Session model' }));
+        expect(await screen.findByRole('group', { name: 'Thinking: High (Personal default)' })).toBeTruthy();
+        await user.keyboard('{Escape}');
+
         const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
           'textbox',
         );
@@ -1190,6 +1300,28 @@ describe('ManagedAgentSessionProvider', () => {
 
         await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
         expect(sentBody(thread.requests)).toContain('"providerOptions":{"openai":{"reasoningEffort":"high"}}');
+      });
+
+      it('shows the agent deciding the thinking when no level is picked anywhere, and sends none', async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        serveThreadModel({ modelId: GPT });
+        renderSession();
+        await thread.ready();
+
+        await user.click(await screen.findByRole('button', { name: 'Session model' }));
+        const thinking = await screen.findByRole('group', { name: 'Thinking: Default (Agent default)' });
+        expect(within(thinking).getByText('Default (Agent default)')).toBeTruthy();
+        await user.keyboard('{Escape}');
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+        await user.type(composer, 'Ship it{Enter}');
+
+        await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+        expect(sentBody(thread.requests)).not.toContain('providerOptions');
       });
 
       it('waits for slow model defaults, then sends on the pack the thread picked', async () => {

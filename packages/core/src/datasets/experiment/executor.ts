@@ -257,6 +257,18 @@ function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T>
 }
 
 /**
+ * Replay the item's messages as new ones. An item saved from a chat carries the chat's message ids,
+ * thread and resource: memory saves by id, so the old ids would move the messages out of the chat,
+ * and the agent refuses messages of another thread or resource.
+ */
+function asNewMessages(input: unknown): unknown {
+  if (Array.isArray(input)) return input.map(asNewMessages);
+  if (typeof input !== 'object' || input === null || !('id' in input)) return input;
+  const { threadId: _threadId, resourceId: _resourceId, ...message } = input as Record<string, unknown>;
+  return { ...message, id: globalThis.crypto.randomUUID() };
+}
+
+/**
  * Execute a dataset item against an agent.
  * Uses generate() for both v1 and v2 models.
  */
@@ -280,7 +292,7 @@ async function executeAgent(
 
   // Both generate() and generateLegacy() return different types (FullOutput vs GenerateTextResult)
   // but share the fields we extract. Cast input to MessageListInput at the boundary.
-  const input = item.input as MessageListInput;
+  const input = asNewMessages(item.input) as MessageListInput;
 
   // Memory-enabled experiment runs need a thread even when the caller provides no
   // memory identifiers. Use the caller's resource when present; otherwise isolate

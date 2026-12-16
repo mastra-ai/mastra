@@ -47,7 +47,7 @@ import type { ExtendedRunRegistry } from './run-registry';
 import { getRunRegistryEntry } from './run-registry';
 import { openStepsOfCrashedSegment } from './segment-spans';
 import { closeStoredSignalRun } from './stored-signal-drain';
-import { createSupersededEventFilter, emitAbortEvent, newestLogIndex } from './stream-adapter';
+import { createSupersededEventFilter, newestLogIndex } from './stream-adapter';
 import type {
   DurableAgentActiveRun,
   DurableAgentListActiveRunsOptions,
@@ -56,6 +56,7 @@ import type {
   DurableAgenticWorkflowInput,
   DurableToolCallInput,
 } from './types';
+import { readRunThread } from './utils/run-thread';
 import {
   createDurableAgenticWorkflow,
   defaultShouldPersistSnapshot,
@@ -121,11 +122,36 @@ export interface DurableWorkflowOptions {
   guardrailLogger?: IMastraLogger;
 }
 
+/** Agent default options an engine inherited from Mastra may not carry. */
+export interface InheritedExecutionOptions {
+  eagerToolExecution?: boolean;
+  stopWhen?: unknown;
+}
+
+const WORKFLOW_INPUT_ERROR_IDS = {
+  resume: {
+    invalidSnapshot: 'DURABLE_AGENT_RESUME_INVALID_SNAPSHOT',
+    agentMismatch: 'DURABLE_AGENT_RESUME_AGENT_MISMATCH',
+  },
+  recover: {
+    invalidSnapshot: 'DURABLE_AGENT_RECOVER_INVALID_SNAPSHOT',
+    agentMismatch: 'DURABLE_AGENT_RECOVER_AGENT_MISMATCH',
+  },
+} as const;
+
 export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   #workflow: DurableWorkflow | null = null;
   #warnedPersistencePolicy = false;
-  /** Canceled parked runs whose abort terminal this process already published. */
-  #canceledRunTerminals = new Set<string>();
+
+  /**
+   * Warnings for default options this engine cannot honor when the agent inherits it from
+   * Mastra. Static, so checking never builds an engine or freezes the execution policy.
+   */
+  static inheritedOptionWarnings(options: InheritedExecutionOptions): { kind: string; message: string }[] {
+    return options.eagerToolExecution === true
+      ? [{ kind: 'eager', message: 'Mastra-inherited execution engine policy does not support eagerToolExecution.' }]
+      : [];
+  }
 
   get durable(): true {
     return true;
@@ -141,8 +167,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     return true;
   }
 
-  abortLocalExecution(runId: string, registry: ExtendedRunRegistry, mastra: Mastra | undefined): boolean {
-    const controller = (registry.get(runId) ?? getRunRegistryEntry(runId, mastra))?.abortController;
+  abortLocalExecution(runId: string, registry: ExtendedRunRegistry | undefined, mastra: Mastra | undefined): boolean {
+    const controller = (registry?.get(runId) ?? getRunRegistryEntry(runId, mastra))?.abortController;
     if (controller && !controller.signal.aborted) controller.abort(new Error('Aborted'));
     return !!controller;
   }
@@ -153,8 +179,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   /** Runs are tracked by the run registry until auto-cleanup clears their replay history. */
-  getRunOwner(runId: string, registry: ExtendedRunRegistry): AgentRunOwner | undefined {
-    if (!registry.has(runId)) return undefined;
+  getRunOwner(runId: string, registry: ExtendedRunRegistry | undefined): AgentRunOwner | undefined {
+    if (!registry?.has(runId)) return undefined;
     return { ...registry.getMemoryInfo(runId) };
   }
 
@@ -471,21 +497,35 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    * The persisted snapshots of active runs: `running` ones, and `pending` ones whose start was written. An evented
    * start is stored `pending` with the run's input until a worker takes it, so a start whose caller stopped before
    * any worker took it or settled it stays `pending`; recovery restarts it like a run that stopped while running.
+   *
+   * Runs leave and enter these statuses while the scan pages, so it doesn't page by offset alone: a run leaving the
+   * set would shift a later one past a batch boundary. Each batch instead ends at the oldest `createdAt` read so far,
+   * which a run leaving or a newer run starting doesn't move. When a batch is all one or two milliseconds of runs, that
+   * bound can't move, so the window is paged by offset and then checked for runs the pages skipped. `pending` is
+   * scanned before `running` so a run that starts between the two scans is still listed, and each run is yielded once.
    */
   async *listRunningSnapshots(
     workflowsStore: WorkflowsStorage,
     options: { resourceId?: string; fromDate?: Date; toDate?: Date },
   ) {
-    for (const status of ['running', 'pending'] as const) {
-      for (let storagePage = 0; ; storagePage++) {
+    const seen = new Set<string>();
+    const summary: { reduces?: boolean } = {};
+    for (const status of ['pending', 'running'] as const) {
+      // Offset paging, at a fixed `toDate`, is the fallback when ties or the adapter's ordering stop the bound moving.
+      let toDate = options.toDate;
+      let storagePage = 0;
+      let newestFirst = true;
+      for (;;) {
         const { runs, total } = await workflowsStore.listWorkflowRuns({
           workflowName: DurableStepIds.AGENTIC_LOOP,
           status,
           ...options,
+          toDate,
           perPage: ACTIVE_RUNS_STORAGE_BATCH_SIZE,
           page: storagePage,
         });
         for (const run of runs) {
+          if (seen.has(run.runId)) continue;
           let snapshot = run.snapshot;
           if (typeof snapshot === 'string') {
             try {
@@ -494,12 +534,98 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
               continue;
             }
           }
-          if (isActiveSnapshot(snapshot)) yield { run, snapshot };
+          if (!isActiveSnapshot(snapshot)) continue;
+          seen.add(run.runId);
+          yield { run, snapshot };
         }
-        // Stop also when an adapter ignores pagination and returns everything.
-        if (runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE) break;
-        if ((storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total) break;
+        // Stop also when an adapter ignores pagination and returns everything. A full first page isn't trusted to be
+        // the last: adapters count in a separate query, so a run finishing in between can lower `total` below an unread
+        // run. Later pages that stop on `total` are covered by the skipped-run check.
+        if (
+          runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE ||
+          (storagePage > 0 && (storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total)
+        ) {
+          if (storagePage > 0 && newestFirst) {
+            yield* this.#listSkippedSnapshots(workflowsStore, status, options, options.fromDate, toDate, seen, summary);
+          }
+          break;
+        }
+
+        // The bound relies on `listWorkflowRuns()` listing newest `createdAt` first, which adapters that sort do. A batch
+        // that isn't in that order turns the bound off, so adapters that don't sort keep offset paging. A batch sharing
+        // one `createdAt` doesn't show the order (an oldest-first adapter lists it the same way), so it isn't bounded.
+        const createdAt = runs.map(run => new Date(run.createdAt).getTime());
+        newestFirst &&= createdAt.every((time, i) => i === 0 || time <= createdAt[i - 1]!);
+        // Keep the oldest row's millisecond in range: rows sharing it may not have been read, and the adapter may
+        // store `createdAt` more precisely than the `Date` it returns. Rows read again are skipped above.
+        const oldestTime = createdAt[createdAt.length - 1]!;
+        const oldest = new Date(oldestTime + 1);
+        const nextToDate = options.toDate && options.toDate < oldest ? options.toDate : oldest;
+        if (newestFirst && oldestTime < createdAt[0]! && (!toDate || nextToDate < toDate)) {
+          if (storagePage > 0) {
+            // Rows skipped while paging by offset sort before this batch's first row, so they're at or after its
+            // oldest one. Rows older than that are read under the new bound.
+            const fromDate =
+              options.fromDate && options.fromDate.getTime() > oldestTime ? options.fromDate : new Date(oldestTime);
+            yield* this.#listSkippedSnapshots(workflowsStore, status, options, fromDate, toDate, seen, summary);
+          }
+          toDate = nextToDate;
+          storagePage = 0;
+        } else {
+          storagePage++;
+        }
       }
+    }
+  }
+
+  /**
+   * After the scan has paged a window of runs by offset, lists the ones it skipped. A run changing status while the
+   * window is paged shifts the others, so offset pages can skip a run that stayed active. One summary read lists every
+   * run in the window at a single moment, with small rows; any run in it the pages didn't return is read by ID. Adapters
+   * that ignore `summary` would return full snapshots for the whole window, so they're left as offset paging alone.
+   */
+  async *#listSkippedSnapshots(
+    workflowsStore: WorkflowsStorage,
+    status: 'pending' | 'running',
+    options: { resourceId?: string; fromDate?: Date; toDate?: Date },
+    fromDate: Date | undefined,
+    toDate: Date | undefined,
+    seen: Set<string>,
+    summary: { reduces?: boolean },
+  ) {
+    const query = { workflowName: DurableStepIds.AGENTIC_LOOP, status, ...options, fromDate, toDate, summary: true };
+    if (summary.reduces === undefined) {
+      const { runs } = await workflowsStore.listWorkflowRuns({ ...query, perPage: 1, page: 0 });
+      let snapshot: unknown = runs[0]?.snapshot;
+      if (typeof snapshot === 'string') {
+        try {
+          snapshot = JSON.parse(snapshot);
+        } catch {
+          snapshot = undefined;
+        }
+      }
+      // Nothing in the window to test with: decide on a later window.
+      if (!snapshot || typeof snapshot !== 'object') return;
+      summary.reduces = !('context' in snapshot);
+    }
+    if (!summary.reduces) return;
+
+    const { runs } = await workflowsStore.listWorkflowRuns({ ...query, perPage: false });
+    for (const { runId } of runs) {
+      if (seen.has(runId)) continue;
+      const run = await workflowsStore.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP });
+      if (!run) continue;
+      let snapshot = run.snapshot;
+      if (typeof snapshot === 'string') {
+        try {
+          snapshot = JSON.parse(snapshot) as WorkflowRunState;
+        } catch {
+          continue;
+        }
+      }
+      if (!isActiveSnapshot(snapshot)) continue;
+      seen.add(runId);
+      yield { run, snapshot };
     }
   }
 
@@ -521,12 +647,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   }
 
   untrackedRunLiveness(runId: string, workflowInput: DurableAgenticWorkflowInput) {
-    const memoryInfo = (
-      workflowInput.messageListState as { memoryInfo?: { threadId?: string; resourceId?: string } } | undefined
-    )?.memoryInfo;
-    const threadId = workflowInput.state?.threadId ?? memoryInfo?.threadId;
+    const { threadId, resourceId } = readRunThread(workflowInput);
     if (!threadId) return undefined;
-    const resourceId = workflowInput.state?.resourceId ?? memoryInfo?.resourceId;
     return {
       isLive: (threadPubSub: PubSub | undefined) =>
         agentThreadStreamRuntime.isRunHoldingThreadLease(threadPubSub, runId, threadId, resourceId),
@@ -589,48 +711,6 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
    */
   closeParkedRunSignals(_runId: string): Promise<boolean> | undefined {
     return undefined;
-  }
-
-  /**
-   * Publish the abort terminal for a parked run this call just canceled. The bus is
-   * shared, so observers on every server close now, whichever server later refuses
-   * the approval. Only the call that won the cancel publishes. A failed publish does
-   * not undo the abort: the cancel is already stored, and a refused resume on this
-   * server retries the publish.
-   * @param aroundPublish - Runs the publish, so a produced thread stream gets the abort before it and its end after it
-   */
-  async announceCanceledRun(runId: string, pubsub: PubSub, aroundPublish?: TerminalPublishWrapper): Promise<void> {
-    try {
-      await this.publishCanceledRunTerminal(runId, pubsub, aroundPublish);
-    } catch (error) {
-      this.mastra?.getLogger?.()?.warn?.(`Failed to publish the abort of canceled run ${runId}`, { runId, error });
-    }
-  }
-
-  /**
-   * Publish the abort terminal of a canceled run once per process. Reserved before the
-   * publish, so concurrent callers publish once; released if the publish fails, so the
-   * next caller retries it.
-   * @param aroundPublish - Runs the publish, so a produced thread stream gets the abort before it and its end after it
-   */
-  async publishCanceledRunTerminal(
-    runId: string,
-    pubsub: PubSub,
-    aroundPublish?: TerminalPublishWrapper,
-  ): Promise<void> {
-    if (this.#canceledRunTerminals.has(runId)) return;
-    this.#canceledRunTerminals.add(runId);
-    if (this.#canceledRunTerminals.size > 1000) {
-      this.#canceledRunTerminals.delete(this.#canceledRunTerminals.values().next().value!);
-    }
-    try {
-      const data = { steps: [], text: '' };
-      const publish = () => emitAbortEvent(pubsub, runId, data);
-      await (aroundPublish ? aroundPublish(publish, { type: AgentStreamEventTypes.ABORT, runId, data }) : publish());
-    } catch (error) {
-      this.#canceledRunTerminals.delete(runId);
-      throw error;
-    }
   }
 
   async isRunCanceledInStorage(runId: string): Promise<boolean> {
@@ -981,6 +1061,39 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     }
   }
 
+  /**
+   * Reads the durable-agent workflow input from a persisted snapshot and checks
+   * that `agent` owns the run. `method` picks the calling API's error ids.
+   */
+  readWorkflowInput(
+    snapshot: WorkflowRunState | undefined,
+    agent: { id: string; name: string },
+    runId: string,
+    method: 'resume' | 'recover',
+  ): DurableAgenticWorkflowInput {
+    const errorIds = WORKFLOW_INPUT_ERROR_IDS[method];
+    const input = snapshot?.context?.input as DurableAgenticWorkflowInput | undefined;
+    if (!input || input.__workflowKind !== 'durable-agent') {
+      throw new MastraError({
+        id: errorIds.invalidSnapshot,
+        domain: ErrorDomain.AGENT,
+        category: ErrorCategory.SYSTEM,
+        text: `DurableAgent "${agent.name}" ${method}(${runId}): persisted snapshot does not contain a durable-agent workflow input.`,
+        details: { agentName: agent.name, runId },
+      });
+    }
+    if (input.agentId !== agent.id) {
+      throw new MastraError({
+        id: errorIds.agentMismatch,
+        domain: ErrorDomain.AGENT,
+        category: ErrorCategory.USER,
+        text: `DurableAgent "${agent.name}" ${method}(${runId}): persisted run belongs to agent "${input.agentId}", not "${agent.id}".`,
+        details: { agentName: agent.name, runId, ownerAgentId: input.agentId },
+      });
+    }
+    return input;
+  }
+
   async loadRecoverableSnapshot(
     workflowsStore: WorkflowsStorage,
     runId: string,
@@ -1025,26 +1138,7 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
         details: { agentName: agent.name, runId, snapshotStatus: snapshot.status },
       });
     }
-    const workflowInput = snapshot?.context?.input as DurableAgenticWorkflowInput | undefined;
-    if (!workflowInput || workflowInput.__workflowKind !== 'durable-agent') {
-      throw new MastraError({
-        id: 'DURABLE_AGENT_RECOVER_INVALID_SNAPSHOT',
-        domain: ErrorDomain.AGENT,
-        category: ErrorCategory.SYSTEM,
-        text: `DurableAgent "${agent.name}" recover(${runId}): persisted snapshot does not contain a durable-agent workflow input.`,
-        details: { agentName: agent.name, runId },
-      });
-    }
-
-    if (workflowInput.agentId !== agent.id) {
-      throw new MastraError({
-        id: 'DURABLE_AGENT_RECOVER_AGENT_MISMATCH',
-        domain: ErrorDomain.AGENT,
-        category: ErrorCategory.USER,
-        text: `DurableAgent "${agent.name}" recover(${runId}): persisted run belongs to agent "${workflowInput.agentId}", not "${agent.id}".`,
-        details: { agentName: agent.name, runId, ownerAgentId: workflowInput.agentId },
-      });
-    }
+    const workflowInput = this.readWorkflowInput(snapshot, agent, runId, 'recover');
 
     // Recovery re-drives the run with `restart()`, which the engine only accepts
     // for runs that were active when the process stopped (`running`/`waiting`, or
@@ -1210,6 +1304,15 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 
   /** Runs after the workflow is resolved, before its run is created. The default engine needs nothing. */
   async beforeStart(_start: ExecutionStart, _logger: IMastraLogger): Promise<void> {}
+
+  /**
+   * Runs after the workflow is resolved, before a suspended run is resumed.
+   * Starts this process's workers: a resume in a fresh process (or after
+   * shutdown()) would otherwise publish events nobody consumes and hang.
+   */
+  async beforeResume(logger: IMastraLogger): Promise<void> {
+    await this.ensureEngineWorkersStarted(logger);
+  }
 }
 
 /**
@@ -1220,6 +1323,19 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
 export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   #warnedUnfencedSharedExecution = false;
   #resolvedWorkflowEngine: 'default' | 'evented' | null = null;
+
+  /** Evented workers may run in another process, which a `stopWhen` function cannot reach. */
+  static override inheritedOptionWarnings(options: InheritedExecutionOptions): { kind: string; message: string }[] {
+    const warnings = super.inheritedOptionWarnings(options);
+    if (options.stopWhen !== undefined) {
+      warnings.push({
+        kind: 'stopWhen',
+        message:
+          'Mastra-inherited evented execution does not carry stopWhen to another process. Set maxSteps to bound the run across processes.',
+      });
+    }
+    return warnings;
+  }
 
   // Evented execution can return before the suspended snapshot lands. A run that
   // fell back to the default engine returns only after it is saved.
@@ -1509,4 +1625,9 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
           `the initial 'running' write creates the base row that suspend-merges and multi-worker coordination build on.`,
       );
   }
+}
+
+/** The engine class for an execution engine selection. */
+export function executionEngineClass(engine: 'default' | 'evented'): typeof DefaultAgentExecutionEngine {
+  return engine === 'evented' ? EventedAgentExecutionEngine : DefaultAgentExecutionEngine;
 }

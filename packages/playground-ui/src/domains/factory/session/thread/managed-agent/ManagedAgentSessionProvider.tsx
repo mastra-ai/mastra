@@ -15,7 +15,7 @@ import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } f
 import { useChatModelCatalogRead } from '@mastra/react/hooks/factory';
 import type { PersonalModelDefaults } from '@mastra/react/hooks/factory';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChatCommandsProvider } from '../chat/context/ChatCommandsProvider';
 
@@ -42,8 +42,9 @@ import { selectionPack } from '../chat/services/modelSelection';
 import { initialChatRuntime, runtimeReducer } from '../chat/services/runtime';
 import type { GoalSnapshot } from '../chat/services/runtime';
 import { chatSessionPhase } from '../chat/services/sessionStatus';
-import { personalThinkingDefault } from '../chat/services/thinkingLevels';
+import { AGENT_THINKING_DEFAULT, personalThinkingDefault } from '../chat/services/thinkingLevels';
 import { managedAgentTranscript } from './managedAgentTranscript';
+import { readThreadPreview, saveThreadPreview } from './threadPreviews';
 import { browserTimeZoneAttributes } from '@/domains/agents/chat/browser-time-zone';
 import type { PendingImage } from '@/domains/chat/transcript';
 import { createLocalMessageId, localUserMessage } from '@/domains/chat/transcript/services/transcript';
@@ -114,37 +115,16 @@ const NO_PERSONAL_DEFAULTS_RESPONSE: PersonalModelDefaultsResponse = {
   defaultModelPackId: null,
 };
 
-/** A host that reads no personal defaults gets none: no packs and the built-in thinking default. */
+/** A host that reads no personal defaults gets none: no packs, and no thinking level unless the thread picks one. */
 const NO_PERSONAL_DEFAULTS: PersonalModelDefaults = {
   data: NO_PERSONAL_DEFAULTS_RESPONSE,
   error: undefined,
   load: () => Promise.resolve(NO_PERSONAL_DEFAULTS_RESPONSE),
 };
 
-const managedAgentThreadsKey = (agentId: string, resourceId: string) =>
-  ['managed-agent-session', agentId, resourceId, 'threads'] as const;
+const managedAgentThreadKey = (address: string) => ['managed-agent-session', 'thread', address] as const;
 
-const managedAgentThreadKey = (agentId: string, threadId: string | undefined) =>
-  ['managed-agent-session', agentId, 'thread', threadId] as const;
-
-/**
- * Fills the session view's contexts from a managed agent's memory thread instead of an
- * Agent Controller session. The thread id is the session id. The thread's model and thinking
- * level live in its metadata and ride along on each send. Permissions have no managed-agent
- * path yet, so they are left out and the view hides them.
- */
-export function ManagedAgentSessionProvider({
-  agentId,
-  resourceId,
-  threadId,
-  newThread = false,
-  baseUrl,
-  activeModelId,
-  personalDefaults = NO_PERSONAL_DEFAULTS,
-  onActivityChange,
-  beforeFirstSend,
-  children,
-}: {
+interface ManagedAgentSessionProps {
   agentId: string;
   resourceId: string;
   /**
@@ -161,7 +141,7 @@ export function ManagedAgentSessionProvider({
   activeModelId?: string;
   /**
    * The person's model packs and thinking default, read by the host with `usePersonalModelDefaults`.
-   * Without it the session offers no packs and uses the built-in thinking default.
+   * Without it the session offers no packs and sends no thinking level unless the thread picks one.
    */
   personalDefaults?: PersonalModelDefaults;
   /** Reports the open thread's belt state (`working`, `ready` = waiting on you, or none) to hosts that draw it outside the view. */
@@ -169,6 +149,40 @@ export function ManagedAgentSessionProvider({
   /** Runs before the message that creates the thread, e.g. to tie the new thread to a board card. A rejection stops the send. */
   beforeFirstSend?: () => Promise<void>;
   children: ReactNode;
+}
+
+/**
+ * Fills the session view's contexts from a managed agent's memory thread instead of an
+ * Agent Controller session. The thread id is the session id. The thread's model and thinking
+ * level live in its metadata and ride along on each send. Permissions have no managed-agent
+ * path yet, so they are left out and the view hides them.
+ */
+export function ManagedAgentSessionProvider(props: ManagedAgentSessionProps) {
+  const { data } = useSessionHost();
+  const viewerId = data.viewer?.user?.userId;
+  const { baseUrl, agentId, resourceId, threadId } = props;
+  // A draft moves to a shared resource on its first send. Keep its composer mounted across that move.
+  const session = [baseUrl, viewerId, agentId, threadId];
+  const address = JSON.stringify([...session, resourceId]);
+  return <ManagedThread key={JSON.stringify(session)} {...props} address={address} viewerId={viewerId} />;
+}
+
+function ManagedThread({
+  address,
+  viewerId,
+  agentId,
+  resourceId,
+  threadId,
+  newThread = false,
+  baseUrl,
+  activeModelId,
+  personalDefaults = NO_PERSONAL_DEFAULTS,
+  onActivityChange,
+  beforeFirstSend,
+  children,
+}: ManagedAgentSessionProps & {
+  address: string;
+  viewerId?: string;
 }) {
   const client = useMastraClient();
   const queryClient = useQueryClient();
@@ -202,22 +216,31 @@ export function ManagedAgentSessionProvider({
   const historyLoading =
     Boolean(routedThreadId) && !historyError && chat.initialHistoryPagination === undefined && transcriptEmpty;
 
-  const threadsKey = managedAgentThreadsKey(agentId, resourceId);
+  const threadsKey = ['managed-agent-session', 'threads', baseUrl, viewerId, agentId, resourceId] as const;
   const threadsQuery = useQuery({
     queryKey: threadsKey,
     queryFn: () => client.listMemoryThreads({ agentId, resourceId }),
   });
 
   // The open thread itself, not the list: the list stops at one page, and the model lives on the thread.
-  const threadKey = managedAgentThreadKey(agentId, routedThreadId);
+  const threadKey = managedAgentThreadKey(address);
   const loadThread = useCallback(
     (id: string) => client.getMemoryThread({ threadId: id, agentId }).get(),
     [client, agentId],
   );
+  const cached = viewerId && historyLoading ? readThreadPreview(queryClient, address) : undefined;
   const threadQuery = useQuery({
     queryKey: threadKey,
     queryFn: routedThreadId ? () => loadThread(routedThreadId) : skipToken,
+    // The host may still consider the thread fresh after access changed.
+    ...(cached && { refetchOnMount: 'always' }),
   });
+  const threadConfirmed =
+    threadQuery.isFetchedAfterMount &&
+    threadQuery.isSuccess &&
+    threadQuery.data.id === routedThreadId &&
+    threadQuery.data.resourceId === resourceId;
+  const preview = threadConfirmed ? cached : undefined;
   // A draft has no thread to store a pick on yet; the thread its first message creates takes it.
   const [draftModel, setDraftModel] = useState<ThreadModel>({});
   const storedModel = useMemo(
@@ -267,16 +290,14 @@ export function ManagedAgentSessionProvider({
     [routedThreadId, saveModel],
   );
   // The thread's model as saved, read before a send or a level change; a draft's lives here until its thread exists.
-  const savedModel = useCallback(
-    async (): Promise<ThreadModel> =>
-      routedThreadId
-        ? readThreadModel(
-            (await queryClient.ensureQueryData({ queryKey: threadKey, queryFn: () => loadThread(routedThreadId) }))
-              .metadata ?? undefined,
-          )
-        : draftModel,
-    [routedThreadId, queryClient, threadKey, loadThread, draftModel],
-  );
+  const savedModel = useCallback(async (): Promise<ThreadModel> => {
+    if (!routedThreadId) return draftModel;
+    const thread = await queryClient.ensureQueryData({
+      queryKey: managedAgentThreadKey(address),
+      queryFn: () => loadThread(routedThreadId),
+    });
+    return readThreadModel(thread.metadata ?? undefined);
+  }, [routedThreadId, queryClient, address, loadThread, draftModel]);
   // A level of its own detaches the thread from its pack onto the pack's model, as standalone Factory does, so the
   // override reads as the session's and a reset falls back to the person's default rather than the pack's level.
   // The pack is resolved from the thread as saved, not as rendered: another tab may have picked one since. A thread
@@ -484,13 +505,15 @@ export function ManagedAgentSessionProvider({
     return id;
   }, []);
   const transcript = useMemo<ChatTranscriptApi>(() => {
-    const state = managedAgentTranscript({
-      messages: shownPrompts.length ? [...chat.messages, ...shownPrompts] : chat.messages,
-      threadId: routedThreadId,
-      running,
-      notices,
-      resolvedPrompts,
-    });
+    const state =
+      preview ??
+      managedAgentTranscript({
+        messages: shownPrompts.length ? [...chat.messages, ...shownPrompts] : chat.messages,
+        threadId: routedThreadId,
+        running,
+        notices,
+        resolvedPrompts,
+      });
     return {
       transcript: state,
       busy: running || chat.isAwaitingToolApproval,
@@ -503,7 +526,7 @@ export function ManagedAgentSessionProvider({
         pending: state.pending,
       }),
       initializing: historyLoading,
-      loadingHistory: historyLoading,
+      loadingHistory: historyLoading && !preview,
       initialHistoryReady: !historyLoading,
       localUser,
       failLocalUser: dropShownPrompt,
@@ -518,6 +541,7 @@ export function ManagedAgentSessionProvider({
       loadMore: { hasMore: false, isLoading: false },
     };
   }, [
+    preview,
     chat.messages,
     chat.isAwaitingToolApproval,
     shownPrompts,
@@ -532,6 +556,16 @@ export function ManagedAgentSessionProvider({
     resolvePrompt,
     pushNotice,
   ]);
+
+  // Snapshot each history page once. Live tokens and optimistic prompts must never drive cache writes.
+  const recordHistory = useEffectEvent(() => {
+    if (!viewerId || !routedThreadId) return;
+    if (historyError || threadQuery.isError) saveThreadPreview(queryClient, address);
+    else if (chat.initialHistoryPagination) saveThreadPreview(queryClient, address, transcript.transcript);
+  });
+  useEffect(() => {
+    recordHistory();
+  }, [chat.initialHistoryPagination, historyError, threadQuery.isError]);
 
   const { catalog } = useChatModelCatalogRead({
     factoryId: undefined,
@@ -581,7 +615,12 @@ export function ManagedAgentSessionProvider({
 
   const threadsLoaded = !threadsQuery.isPending;
   const thinking = useMemo<ChatThinkingApi>(() => {
-    const thinkingDefault = personalThinkingDefault(personal?.thinkingLevel ?? null);
+    // With no level of its own or the person's, a send carries none and the agent decides; the picker says so.
+    const thinkingDefault = defaultsPending
+      ? undefined
+      : personal?.thinkingLevel
+        ? personalThinkingDefault(personal.thinkingLevel)
+        : AGENT_THINKING_DEFAULT;
     const override = resolvedModel.thinkingLevel;
     const sessionLevel = storedModel.thinkingLevel;
     return {
@@ -593,7 +632,7 @@ export function ManagedAgentSessionProvider({
       resetLevel: () => detachFromPack(undefined),
       sessionLevel: { loaded: threadsLoaded, level: sessionLevel, load: async () => sessionLevel },
     };
-  }, [personal, resolvedModel, storedModel, detachFromPack, threadsLoaded, defaultsError]);
+  }, [personal, defaultsPending, resolvedModel, storedModel, detachFromPack, threadsLoaded, defaultsError]);
 
   const threadList = threadsQuery.data?.threads;
   const actions: ChatSessionActionsApi = {

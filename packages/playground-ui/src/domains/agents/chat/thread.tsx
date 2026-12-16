@@ -16,6 +16,8 @@ import { startViewTransition } from './view-transition';
 import { SaveFullConversationAction } from '@/domains/chat';
 import { useChatMessages, useChatRunning, useChatSend } from '@/domains/chat/context/chat-context';
 import { MessageRow } from '@/domains/chat/messages/message-row';
+import { ActivityAppearanceProvider } from '@/ds/components/ai/activity';
+
 import {
   ChatAnnotationsProvider,
   ComposerAnnotations,
@@ -23,7 +25,6 @@ import {
   TranscriptAnnotations,
   useChatAnnotations,
 } from '@/ds/components/ai/annotations';
-
 import type { ChatAnnotation } from '@/ds/components/ai/annotations';
 import { ArrivalScope } from '@/ds/components/Arrival';
 import { Avatar } from '@/ds/components/Avatar';
@@ -51,26 +52,20 @@ import { cn } from '@/lib/utils';
 const EMPTY_SUGGESTED_PROMPTS: string[] = [];
 
 /**
- * Detects whether the last assistant message has a part that is actively
- * streaming output. Completed tool calls are excluded so the pending indicator
- * stays visible during quiet moments (e.g. server-side retries).
+ * Whether the reply has drawn anything yet. The pending dot covers only the wait before
+ * the first output: after that the reply itself shows the agent working, and bringing the
+ * dot back between steps made it reappear lower down each time.
  */
-const hasStreamingPart = (message: MastraDBMessage | undefined) => {
+const hasOutput = (message: MastraDBMessage | undefined) => {
   if (!message) return false;
   const parts: MessageFactoryPart[] = message.content.parts;
-  return parts.some(part => {
-    if (part.type === 'reasoning' || part.type === 'text') {
-      return 'state' in part && part.state === 'streaming';
-    }
-    if (part.type === 'tool-invocation') {
-      return 'toolInvocation' in part && part.toolInvocation.state !== 'result';
-    }
-    if (part.type === 'dynamic-tool' || part.type.startsWith('tool-')) {
-      const state = 'state' in part ? part.state : undefined;
-      return state !== 'output-available' && state !== 'output-error';
-    }
-    return false;
-  });
+  return parts.some(
+    part =>
+      part.type === 'reasoning' ||
+      part.type === 'text' ||
+      part.type === 'dynamic-tool' ||
+      part.type.startsWith('tool-'),
+  );
 };
 
 const ThreadRailLayer = ({ turns }: { turns: ThreadRailTurn[] }) => {
@@ -150,7 +145,7 @@ const ThreadContent = ({
 
   const isEmpty = messages.length === 0;
   const lastMessage = messages[messages.length - 1];
-  const showPending = isRunning && (lastMessage?.role !== 'assistant' || !hasStreamingPart(lastMessage));
+  const showPending = isRunning && (lastMessage?.role !== 'assistant' || !hasOutput(lastMessage));
   const threadRailTurns = useMemo(() => buildThreadRailTurns(messages), [messages]);
   const threadRailAnchorIds = useMemo(() => new Set(threadRailTurns.map(turn => turn.messageId)), [threadRailTurns]);
   // Keyed by the opening message's client key: `data-user-message` reconciliation
@@ -226,42 +221,44 @@ const ThreadContent = ({
                 <ChatShell.Transcript ref={messagesContainerRef} data-testid="thread-message-column" className="flex-1">
                   <div className="flex flex-1 flex-col gap-4 py-4">
                     <BracketOverlay containerRef={messagesContainerRef} />
-                    <TranscriptAnnotations />
+                    {features.slots?.transcriptAnnotations ?? <TranscriptAnnotations />}
                     {features.slots?.transcriptStart}
                     {/* Everything already here when the reader arrived is theirs; what lands after fades in. */}
-                    <ArrivalScope>
-                      {turnGroups.map((group, index) => {
-                        const isLiveTurn = index === turnGroups.length - 1;
-                        // The first turn opens at the top already; room under it would only add empty scroll.
-                        const holdsRoom = isLiveTurn && isRunning && group.opensTurn && index > 0;
-                        return (
-                          <ChatShell.Turn key={group.key} opensTurn={group.opensTurn} holdsRoom={holdsRoom}>
-                            <div className="flex flex-col gap-4">
-                              {group.entries.map(message => (
-                                <Fragment key={getClientMessageKey(message)}>
-                                  <MessageScrollerItem
-                                    messageId={message.id}
-                                    scrollAnchor={threadRailAnchorIds.has(message.id)}
-                                  >
-                                    <MessageRow
-                                      message={message}
-                                      hasModelList={hasModelList}
-                                      isSpeaking={readAloud?.isSpeaking ?? false}
-                                      onReadAloud={readAloud?.readAloud}
-                                      onStopSpeaking={readAloud?.stop}
-                                      mcpAppTools={mcpAppTools ?? features.mcpAppTools}
-                                      footer={features.slots?.messageFooter?.(message)}
-                                    />
-                                  </MessageScrollerItem>
-                                  {features.slots?.afterMessage?.(message)}
-                                </Fragment>
-                              ))}
-                              {isLiveTurn && showPending && <PendingIndicator delayed />}
-                            </div>
-                          </ChatShell.Turn>
-                        );
-                      })}
-                    </ArrivalScope>
+                    <ActivityAppearanceProvider value={features.activityAppearance ?? 'row'}>
+                      <ArrivalScope>
+                        {turnGroups.map((group, index) => {
+                          const isLiveTurn = index === turnGroups.length - 1;
+                          // The first turn opens at the top already; room under it would only add empty scroll.
+                          const holdsRoom = isLiveTurn && isRunning && group.opensTurn && index > 0;
+                          return (
+                            <ChatShell.Turn key={group.key} opensTurn={group.opensTurn} holdsRoom={holdsRoom}>
+                              <div className="flex flex-col gap-4">
+                                {group.entries.map(message => (
+                                  <Fragment key={getClientMessageKey(message)}>
+                                    <MessageScrollerItem
+                                      messageId={message.id}
+                                      scrollAnchor={threadRailAnchorIds.has(message.id)}
+                                    >
+                                      <MessageRow
+                                        message={message}
+                                        hasModelList={hasModelList}
+                                        isSpeaking={readAloud?.isSpeaking ?? false}
+                                        onReadAloud={readAloud?.readAloud}
+                                        onStopSpeaking={readAloud?.stop}
+                                        mcpAppTools={mcpAppTools ?? features.mcpAppTools}
+                                        footer={features.slots?.messageFooter?.(message)}
+                                      />
+                                    </MessageScrollerItem>
+                                    {features.slots?.afterMessage?.(message)}
+                                  </Fragment>
+                                ))}
+                                {isLiveTurn && showPending && <PendingIndicator delayed />}
+                              </div>
+                            </ChatShell.Turn>
+                          );
+                        })}
+                      </ArrivalScope>
+                    </ActivityAppearanceProvider>
                     {!isRunning && <SaveFullConversationAction />}
                   </div>
                 </ChatShell.Transcript>
@@ -463,7 +460,7 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
         >
           <ComposerRing busy={isRunning}>
             <ComposerBox sendingPulseKey={sendPulseKey}>
-              <ComposerAnnotations />
+              {features.slots?.composerAnnotations ?? <ComposerAnnotations />}
               <ChatComposerAttachments />
               <ComposerInput
                 ref={textareaRef}

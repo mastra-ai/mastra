@@ -149,6 +149,12 @@ export interface KnowledgePage {
   updatedBy: KnowledgeProvenance;
   createdAt: Date;
   updatedAt: Date;
+  /**
+   * When what the page is about happened, e.g. the message a thread page hangs off. Any writer can
+   * set it. A child of a `timeline` sequence sits on it at this time; without one, at `createdAt`.
+   * Elsewhere it's kept and read back but doesn't affect ordering.
+   */
+  occurredAt?: Date;
   deletedAt?: Date;
   deletedBy?: string;
 }
@@ -447,6 +453,14 @@ export function assertKnowledgeNoteTextWithinBound(text: string): void {
 
 export { KnowledgeInvalidCursorError, KnowledgeInvalidSearchError } from '@internal/core/knowledge-compat';
 
+/** @experimental A scope delete would remove more than {@link MAX_KNOWLEDGE_DELETE_PAGES} pages. */
+export class KnowledgeScopeDeleteTooLargeError extends Error {
+  constructor(readonly address: string) {
+    super(`Scope ${address} exceeds the deletion page limit of ${MAX_KNOWLEDGE_DELETE_PAGES} pages.`);
+    this.name = 'KnowledgeScopeDeleteTooLargeError';
+  }
+}
+
 /** @experimental */
 export class KnowledgeMoveTooLargeError extends Error {
   constructor(
@@ -662,6 +676,12 @@ export interface MaterializeKnowledgeScopeInput {
    * request is reported as `parentConflict`. An absent/null request leaves an existing link alone.
    */
   parentId?: string | null;
+  /**
+   * Parent authorized by the caller. When supplied, compare against the final placement atomically
+   * before creating children or templates. A mismatch returns parentConflict without those writes.
+   * Omit to retain unconditional materialization; null requires an unlinked scope.
+   */
+  expectedParentId?: string | null;
   children?: Array<{ address: string; declaration: string; name: string; description?: string }>;
   pages?: KnowledgePageTemplateInput[];
   provenance: KnowledgeProvenance;
@@ -703,6 +723,8 @@ export interface CreateKnowledgePageInput {
   body?: string;
   /** Defaults to after the last sibling. */
   position?: string;
+  /** See {@link KnowledgePage.occurredAt}. */
+  occurredAt?: Date;
   provenance: KnowledgeProvenance;
 }
 
@@ -714,6 +736,8 @@ export interface UpdateKnowledgePageInput {
   /** Empty string clears it. */
   description?: string;
   body?: string;
+  /** See {@link KnowledgePage.occurredAt}. Null clears it. */
+  occurredAt?: Date | null;
   provenance: KnowledgeProvenance;
 }
 
@@ -776,6 +800,7 @@ export type KnowledgePageWrite =
       body?: string;
       position: string;
       depth: number;
+      occurredAt?: Date;
       provenance: KnowledgeProvenance;
     }
   | {
@@ -787,6 +812,8 @@ export type KnowledgePageWrite =
       /** Empty string clears it. */
       description?: string;
       body?: string;
+      /** Null clears it. */
+      occurredAt?: Date | null;
       provenance: KnowledgeProvenance;
     }
   | {
@@ -1183,6 +1210,12 @@ export interface KnowledgePageStore {
   listPageActivity(
     input: KnowledgePageActivityInput,
   ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }>;
+  /**
+   * @experimental Last visible position of `listPageActivity({ read, order: 'asc' })`, or
+   * `undefined` for an empty feed. Pass the opaque position as `after` on the same feed.
+   * When absent, walk the ascending feed to its last event instead.
+   */
+  getPageActivityBoundary?(input: { read: KnowledgeReadScope }): Promise<string | undefined>;
 
   // Pins
   /**

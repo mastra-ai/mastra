@@ -1,7 +1,7 @@
 import { createKnowledgePagesCoreLoader, KNOWLEDGE_PAGES_SCHEMA_VERSION } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeStorage } from '@mastra/core/storage';
-import type { KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
+import type { KnowledgePage, KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
 import { defaults as pgDefaults } from 'pg';
 
 import { TransactionClient, TransactionDeadlineError, trustedTransactionClient } from '../../client';
@@ -92,6 +92,18 @@ class TransactionDbClient implements DbClient {
   readonly #raw: TxClient;
   readonly #tx: TxClient;
   #savepoints = 0;
+  #savepointDepth = 0;
+  #structureHeld: 'shared' | 'exclusive' | undefined;
+
+  async lockStructure(key: string, exclusive: boolean): Promise<void> {
+    if (this.#structureHeld === 'exclusive' || (this.#structureHeld === 'shared' && !exclusive)) return;
+    await this.#tx.query(
+      `SELECT ${exclusive ? 'pg_advisory_xact_lock' : 'pg_advisory_xact_lock_shared'}(hashtext($1)::bigint)`,
+      [key],
+    );
+    // Locks acquired within a savepoint can disappear on rollback.
+    if (this.#savepointDepth === 0) this.#structureHeld = exclusive ? 'exclusive' : 'shared';
+  }
 
   constructor(tx: TxClient) {
     this.#raw = tx;
@@ -121,7 +133,14 @@ class TransactionDbClient implements DbClient {
         new Error('Knowledge transactions need a client from @mastra/pg (a pool, connection string or PoolAdapter).'),
       );
     }
-    return tx.savepoint(`knowledge_sp_${++this.#savepoints}`, () => callback(this.#tx));
+    return tx.savepoint(`knowledge_sp_${++this.#savepoints}`, async () => {
+      this.#savepointDepth++;
+      try {
+        return await callback(this.#tx);
+      } finally {
+        this.#savepointDepth--;
+      }
+    });
   }
 }
 
@@ -175,6 +194,8 @@ export class KnowledgePG extends KnowledgeStorage {
     this.#pages = new PgKnowledgePages({
       client,
       schemaName,
+      lockStructure:
+        client instanceof TransactionDbClient ? (key, exclusive) => client.lockStructure(key, exclusive) : undefined,
       bounds: async () => {
         const core = await loadKnowledgePagesCore();
         return {
@@ -184,6 +205,9 @@ export class KnowledgePG extends KnowledgeStorage {
       },
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      pagesPlaced: {
+        table: tx => this.#sequences?.sequencesTable(tx) ?? Promise.resolve(null),
+      },
       ...(coreFeatures.has('knowledge-sequences')
         ? {
             itemLinks: {
@@ -202,13 +226,24 @@ export class KnowledgePG extends KnowledgeStorage {
     }
   }
 
+  override readIndexRecords(input: Parameters<KnowledgeStorage['readIndexRecords']>[0]) {
+    return this.#pages.readIndexRecords(input);
+  }
+  override listIndexRecords(input: Parameters<KnowledgeStorage['listIndexRecords']>[0]) {
+    return this.#pages.listIndexRecords(input);
+  }
+  override commitIndexRecords(input: Parameters<KnowledgeStorage['commitIndexRecords']>[0]) {
+    return this.#pages.commitIndexRecords(input);
+  }
   override getCapabilities() {
     return {
       ...super.getCapabilities(),
       schemaVersion: KNOWLEDGE_PAGES_SCHEMA_VERSION,
+      supportsIndexRecords: true,
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      supportsExpectedParent: true,
       supportsTransactions: true,
       enforcesTransactionDeadline: true,
       supportsActivityDateRange: true,
@@ -454,6 +489,18 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.mergePages(input);
   }
 
+  override lockStructure(): Promise<void> {
+    return this.#pages.lockStructure();
+  }
+
+  override lockScopeDeletion(input: { address: string; scopeId: string }): Promise<void> {
+    return this.#pages.lockScopeDeletion(input);
+  }
+
+  override retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return this.#pages.retireScope(input);
+  }
+
   override deletePage(
     input: Parameters<KnowledgePageStore['deletePage']>[0],
   ): ReturnType<KnowledgePageStore['deletePage']> {
@@ -555,6 +602,10 @@ export class KnowledgePG extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['searchPages']>[0],
   ): ReturnType<KnowledgePageStore['searchPages']> {
     return this.#pages.searchPages(input);
+  }
+
+  override getPageActivityBoundary(input: Parameters<NonNullable<KnowledgeStorage['getPageActivityBoundary']>>[0]) {
+    return this.#pages.getPageActivityBoundary(input);
   }
 
   override listPageActivity(

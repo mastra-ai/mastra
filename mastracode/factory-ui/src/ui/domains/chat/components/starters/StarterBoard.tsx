@@ -1,25 +1,8 @@
-import { DEFAULT_BOARD_ID } from '@internal/factory-contract';
-import { useQuery } from '@tanstack/react-query';
-import { useBoardCatalog, useFactory, workItemStartersQueryOptions } from '@mastra/react/hooks/factory';
-import { starterPrompts } from '../../../factory/starterPrompts';
-import { StarterCard } from './StarterCard';
+import { NewSessionStart } from '@mastra/playground-ui/domains/factory';
+import { useNewSessionStarters } from '@mastra/react/hooks/factory';
 
 export function StarterBoard({ factoryId }: { factoryId: string }) {
-  const counts = useQuery(workItemStartersQueryOptions(useFactory(factoryId)));
-  const catalog = useBoardCatalog(factoryId);
-  // A server too old to count starters answers 404: the page then offers none.
-  if (!counts.data || catalog.isPending) return null;
-  const starters = starterPrompts({
-    board: catalog.data?.find(board => board.id === DEFAULT_BOARD_ID),
-    starters: counts.data,
-    now: new Date(counts.dataUpdatedAt),
-  });
-  if (starters.length === 0) return null;
-  return (
-    <ul aria-label="Start from the board" className="m-0 grid list-none grid-cols-2 gap-0.5 p-0 md:grid-cols-6">
-      {starters.map((starter, index) => (
-        <StarterCard key={starter.kind} starter={starter} index={index} count={starters.length} />
-      ))}
-    </ul>
-  );
+  // Nothing to start from until the counts and the default board are read, or from a server too old to count them.
+  const starters = useNewSessionStarters(factoryId);
+  return starters ? <NewSessionStart.Starters {...starters} /> : null;
 }

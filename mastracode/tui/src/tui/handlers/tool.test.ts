@@ -528,13 +528,11 @@ describe('paused Code Mode calls', () => {
       toolCalls: [
         { key: 'call-1', tool: 'mastra_linear.get_issue', status: 'success', input: { id: 'COR-1' }, durationMs: 9 },
       ],
-      toolCallsOmitted: 4,
     });
 
     let output = stripAnsi(ctx.state.chatContainer.render(100).join('\n'));
     expect(output).toMatch(/✓ mastra_linear\.get_issue \[id=COR-1\]\s+9ms/);
     expect(output).toMatch(/◷ deploy\s+suspended/);
-    expect(output).toContain('… 4 more calls not recorded');
     expect(output.indexOf('get_issue')).toBeLessThan(output.indexOf('◷ deploy'));
 
     handleToolEnd(ctx, 'exec-1', { success: true, result: 'shipped', toolCalls: [] }, false);

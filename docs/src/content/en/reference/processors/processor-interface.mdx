@@ -971,7 +971,11 @@ processLLMResponse?(
 
 Handles LLM API rejection errors before they surface as final errors. This runs when the API call fails with a non-retryable error (such as a 400 or 422 status code). Unlike `processOutputStep` which runs after successful responses, this runs when the API rejects the request.
 
-Add processors that implement `processAPIError` to an agent's `errorProcessors` array.
+Add processors that implement `processAPIError` to an agent's `errorProcessors` array. On `Agent` and `DurableAgent`, the API-error pass invokes the hook on the direct processor instances in that array and skips the processor workflows those agents build from `inputProcessors` and `outputProcessors`. Registration only in `inputProcessors` or `outputProcessors` therefore doesn't invoke `processAPIError` on an agent.
+
+To handle successful responses and API failures together, register the **same instance** in both lanes: put it in `outputProcessors` for its success hooks and in `errorProcessors` for `processAPIError`. Both registrations share one request-scoped `state`, and the output registration doesn't add a second error-hook call. See [State lifecycle](#state-lifecycle).
+
+Outside an agent, a directly constructed `ProcessorRunner` isn't subject to this lane rule: it invokes `processAPIError` on any direct input, output, or error processor that implements the hook, while still skipping processor workflows.
 
 Processors can inspect the error and modify the request, for example by appending messages to the `messageList`. Return `{ retry: true }` to retry with the modified state.
 
@@ -1696,12 +1700,12 @@ export class DynamicModelProcessor implements Processor {
   }: ProcessInputStepArgs): Promise<ProcessInputStepResult> {
     // Use a fast model for initial response
     if (stepNumber === 0) {
-      return { model: '__GATEWAY_OPENAI_MODEL_LUNA__' }
+      return { model: '__ROUTER_OPENAI_MODEL_LUNA__' }
     }
 
     // Switch to powerful model after tool calls
     if (steps.length > 0 && steps[steps.length - 1].toolCalls?.length) {
-      return { model: '__GATEWAY_OPENAI_MODEL__' }
+      return { model: '__ROUTER_OPENAI_MODEL__' }
     }
 
     // Disable tools after 5 steps to force completion
@@ -1819,6 +1823,47 @@ Every processor receives a `state` object in `processLLMRequest`, `processLLMRes
 - **Per-request**: A fresh state object is created at the start of every `agent.generate()` or `agent.stream()` call. State doesn't leak between requests or between users.
 - **Shared across methods**: Within one request, the same `state` object is passed to `processLLMRequest` (before the provider call), `processLLMResponse` (after the step completes), `processOutputStream` (for every chunk), `processOutputStep` (after every LLM step), `processOutputResult` (once at the end), and `processAPIError` (when an LLM call fails). For example, `processLLMRequest` can stash a cache key and `processLLMResponse` can read it back to write the response.
 
+A processor registered in two lanes keeps one `state` object. When the same instance is in both `outputProcessors` and `errorProcessors` (see [`processAPIError`](#processapierror)), state written by an output hook is available to `processAPIError` later in the same request, and state written by `processAPIError` is available to output hooks. The state stays scoped to that request and to the processor's `id`. It doesn't persist across requests or durable process restarts.
+
+```typescript title="src/mastra/processors/usage-accounting.ts"
+import { Agent } from '@mastra/core/agent'
+import type {
+  Processor,
+  ProcessAPIErrorArgs,
+  ProcessAPIErrorResult,
+  ProcessOutputStepArgs,
+} from '@mastra/core/processors'
+
+// One instance records successful steps and failed provider calls.
+export class UsageAccounting implements Processor {
+  id = 'usage-accounting'
+
+  processOutputStep({ messageList, state }: ProcessOutputStepArgs) {
+    state.steps ??= 0
+    state.steps += 1
+    return messageList
+  }
+
+  processAPIError({ state }: ProcessAPIErrorArgs): ProcessAPIErrorResult | void {
+    state.apiErrors ??= 0
+    state.apiErrors += 1
+  }
+}
+
+const usageAccounting = new UsageAccounting()
+
+const agent = new Agent({
+  id: 'usage-accounting-agent',
+  name: 'usage-accounting-agent',
+  model: '__ROUTER_OPENAI_MODEL__',
+  instructions: 'Answer briefly.',
+  // The same instance in both lanes: output hooks record successful steps,
+  // processAPIError records failed calls, and both share one state object.
+  outputProcessors: [usageAccounting],
+  errorProcessors: [usageAccounting],
+})
+```
+
 Initialize fields defensively on first access, because `state` starts as an empty object:
 
 ```typescript
@@ -1922,7 +1967,7 @@ import { PrefillErrorHandler } from '@mastra/core/processors'
 const agent = new Agent({
   id: 'support-agent',
   name: 'support-agent',
-  model: '__GATEWAY_OPENAI_MODEL_BASE__',
+  model: '__ROUTER_OPENAI_MODEL__',
   instructions: '...',
   inputProcessors: [new ContentFilter(['secret'])],
   outputProcessors: [new WordCounter()],
@@ -1933,7 +1978,7 @@ const agent = new Agent({
 
 - `inputProcessors`: Run before the LLM. Receives input messages.
 - `outputProcessors`: Run during or after the LLM response. Receives output chunks or messages.
-- `errorProcessors`: Run when the LLM API call throws. Receives the raw error.
+- `errorProcessors`: Run when the LLM API call throws. Receives the raw error. On `Agent` and `DurableAgent`, `processAPIError` runs only for the direct instances in this array; for a processor that needs both success and error hooks, see [`processAPIError`](#processapierror).
 
 Each array also accepts a function so processors can be built per-request from `RequestContext`:
 

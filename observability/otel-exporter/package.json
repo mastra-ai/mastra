@@ -1,6 +1,6 @@
 {
   "name": "@mastra/otel-exporter",
-  "version": "1.6.5",
+  "version": "1.6.6-alpha.0",
   "description": "OpenTelemetry observability exporter for Mastra - supports OTLP traces and logs with multiple cloud providers",
   "type": "module",
   "main": "dist/index.js",
@@ -43,7 +43,7 @@
     "@opentelemetry/semantic-conventions": "^1.43.0"
   },
   "optionalDependencies": {
-    "@grpc/grpc-js": "^1.14.5",
+    "@grpc/grpc-js": "^1.14.7",
     "@opentelemetry/exporter-logs-otlp-grpc": "^0.223.1",
     "@opentelemetry/exporter-logs-otlp-http": "^0.223.1",
     "@opentelemetry/exporter-logs-otlp-proto": "^0.223.1",

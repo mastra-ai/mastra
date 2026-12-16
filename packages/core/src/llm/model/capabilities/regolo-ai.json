@@ -26,10 +26,9 @@
   ],
   "structuredOutput": ["gemma4-31b", "glm5.2", "qwen3.8-27b"],
   "reasoning": {
-    "gpt-oss-120b": [
+    "gemma4-31b": [
       {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
+        "type": "toggle"
       }
     ],
     "qwen3.8-27b": [
@@ -37,10 +36,10 @@
         "type": "toggle"
       }
     ],
-    "glm5.2": [
+    "gpt-oss-120b": [
       {
         "type": "effort",
-        "values": ["high", "max"]
+        "values": ["low", "medium", "high"]
       }
     ],
     "gpt-oss-20b": [
@@ -49,9 +48,10 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "gemma4-31b": [
+    "glm5.2": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["high", "max"]
       }
     ]
   }

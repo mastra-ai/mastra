@@ -7,7 +7,7 @@ description: "Browse Alibaba (China) model IDs, capabilities, context windows, a
 
 # <img src="https://models.dev/logos/alibaba-cn.svg" alt="Alibaba (China) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Alibaba (China)
 
-Access 72 Alibaba (China) models through Mastra's model router. Authentication is handled automatically using the `DASHSCOPE_API_KEY` environment variable.
+Access 75 Alibaba (China) models through Mastra's model router. Authentication is handled automatically using the `DASHSCOPE_API_KEY` environment variable.
 
 Learn more in the [Alibaba (China) documentation](https://www.alibabacloud.com/help/en/model-studio/models).
 
@@ -56,6 +56,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 262144,
     "inputCost": 0.075031,
     "outputCost": 0.225093
+  },
+  {
+    "model": "alibaba-cn/antdigital/ling-3.2-air",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 0.299153,
+    "outputCost": 0.897458
   },
   {
     "model": "alibaba-cn/deepseek-v4-flash-0731",
@@ -113,9 +125,21 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 128000,
+    "maxOutput": 131072,
     "inputCost": 1.1,
     "outputCost": 3.851
+  },
+  {
+    "model": "alibaba-cn/glm-5.2-fast-preview",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 2.2,
+    "outputCost": 7.702
   },
   {
     "model": "alibaba-cn/glm-5.3",
@@ -289,7 +313,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "alibaba-cn/MiniMax/MiniMax-M4",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
@@ -341,7 +365,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": false,
     "reasoning": false,
     "contextWindow": 32768,
-    "maxOutput": 4096,
+    "maxOutput": 32768,
     "inputCost": 0.115,
     "outputCost": 0.287
   },
@@ -534,8 +558,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 163840,
     "maxOutput": 32768,
-    "inputCost": 0.5,
-    "outputCost": 2.18
+    "inputCost": 0.59686,
+    "outputCost": 2.387441
   },
   {
     "model": "alibaba-cn/siliconflow/deepseek-v3-0324",
@@ -546,8 +570,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 163840,
     "maxOutput": 163840,
-    "inputCost": 0.25,
-    "outputCost": 1
+    "inputCost": 0.29843,
+    "outputCost": 1.19372
   },
   {
     "model": "alibaba-cn/siliconflow/deepseek-v3.1-terminus",
@@ -558,8 +582,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 163840,
     "maxOutput": 65536,
-    "inputCost": 0.27,
-    "outputCost": 1
+    "inputCost": 0.59686,
+    "outputCost": 1.790581
   },
   {
     "model": "alibaba-cn/siliconflow/deepseek-v3.2",
@@ -570,8 +594,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 163840,
     "maxOutput": 65536,
-    "inputCost": 0.27,
-    "outputCost": 0.42
+    "inputCost": 0.29843,
+    "outputCost": 0.447645
   },
   {
     "model": "alibaba-cn/stepfun/step-3.7-flash",
@@ -635,6 +659,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "alibaba-cn/vanchin/deepseek-v4.1-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.299373,
+    "outputCost": 1.197492
+  },
+  {
+    "model": "alibaba-cn/vanchin/deepseek-v4.1-flash-1214",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,

@@ -129,6 +129,7 @@ describe('publicFailureReason', () => {
     const notNamed = new Set([
       'FactoryDispatchError',
       'FactoryRuleRejectedError',
+      'OperationError',
       'RebasePendingError',
       'RunEndedInError',
       'SandboxCommandTimeoutError',

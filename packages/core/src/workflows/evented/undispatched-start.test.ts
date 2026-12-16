@@ -4,7 +4,7 @@ import { EventEmitterPubSub } from '../../events/event-emitter';
 import { Mastra } from '../../mastra';
 import { InMemoryStore } from '../../storage';
 import { isUndispatched } from './helpers';
-import { createStep, createWorkflow } from '.';
+import { createStep, createWorkflow } from './index';
 
 /**
  * An evented `start()` that rejects before its `workflow.start` event goes out reached no worker, so a caller that

@@ -5,16 +5,25 @@ import { createSignal } from '@mastra/core/signals';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+vi.mock('../integrations/github/provenance.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../integrations/github/provenance.js')>()),
+  recordFactoryPullRequestProvenance: vi.fn(async () => undefined),
+}));
+
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import { boardRegistryOf, createBoardRegistry, defineBoard } from '../boards/index.js';
 import { reviewBoard } from '../boards/review.js';
 import { createToolRuleTestRegistry, selfReviewWorkBoard, createTriageWorkRegistry } from '../boards/test-utils.js';
+import type { GithubIntegration } from '../integrations/github/integration.js';
+import { recordFactoryPullRequestProvenance } from '../integrations/github/provenance.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, finishQueuedRunsForTests } from '../storage/test-utils.js';
 import { setFactoryToolsRole } from './binding-context.js';
 import { FactoryDecisionDispatcher } from './dispatcher.js';
 import { exitApproved, exitOutcome, exitRefused } from './exit-result.js';
+import { applyPhaseOutcome } from './phase-outcome-move.js';
+import { createFactoryPhaseStateProcessor } from './phase-processor.js';
 import { FactoryPhaseStateProcessor } from './processor.js';
 import { FactoryTransitionService } from './transition-service.js';
 
@@ -470,6 +479,36 @@ describe('FactoryPhaseStateProcessor', () => {
     );
   });
 
+  it('records pull request provenance from a gh pr create step when built for a host with GitHub', async () => {
+    const seeded = await createFactoryStorageForTests();
+    await prepare(seeded.workItems);
+    const github = {} as GithubIntegration;
+    const processor = createFactoryPhaseStateProcessor({
+      configVersion: 'rules-v1',
+      boards: createTriageWorkRegistry(),
+      storage: seeded.workItems,
+      github: { integration: github, sourceControl: seeded.sourceControl, integrations: seeded.integrations },
+    });
+
+    await processor.processInputStep(
+      inputArgs(requestContext(), [
+        toolMessage({
+          toolName: 'execute_command',
+          args: { command: 'gh pr create --title test' },
+          result: { stdout: 'https://github.com/acme/repo/pull/17' },
+        }),
+      ]),
+    );
+
+    expect(recordFactoryPullRequestProvenance).toHaveBeenCalledWith(
+      github,
+      expect.anything(),
+      expect.anything(),
+      seeded.workItems,
+      expect.objectContaining({ toolName: 'execute_command', toolCallId: 'tool-call-1' }),
+    );
+  });
+
   it('continues authoritative tool-result ingress when provenance recording fails', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     await prepare(storage);
@@ -709,7 +748,7 @@ describe('FactoryPhaseStateProcessor', () => {
         { role: 'plan', message: approved(), released: true },
         { role: 'work', message: approved(), released: true },
         { role: 'triage', message: approved(), released: false },
-        { role: 'plan', message: toolMessage({ result: { content: 'Plan rejected.' } }), released: false },
+        { role: 'plan', message: toolMessage({ result: { submittedPlan: { action: 'rejected' } } }), released: false },
         { role: 'plan', message: toolMessage({ state: 'error', result: 'boom' }), released: false },
       ] as const;
       for (const c of cases) {
@@ -748,7 +787,7 @@ describe('FactoryPhaseStateProcessor', () => {
       }
     });
 
-    it('reads an approved plan from the in-run submit_plan result, whose plan fields may be undefined', async () => {
+    it('moves an approved plan to Building when its own hosted run ends, even without optional plan fields', async () => {
       const storage = (await createFactoryStorageForTests()).workItems;
       const prepared = await prepare(storage, 'work');
       const boards = createTriageWorkRegistry();
@@ -765,6 +804,15 @@ describe('FactoryPhaseStateProcessor', () => {
       );
       const card = await storage.get({ orgId: 'org-1', id: prepared.item.id });
       expect(card?.metadata).toMatchObject({ phaseExit: { phase: 'planning', tool: 'submit_plan' } });
+
+      const transitionService = new FactoryTransitionService({ configVersion: 'rules-v1', boards, storage });
+      const boardEngine = new DispatcherBoardEngine({ transitionService, workItems: storage, boards });
+      const deps = { storage, boards, boardEngine };
+      const expected = { phase: 'planning' };
+      await applyPhaseOutcome(deps, { ...prepared.binding, id: 'another-binding' }, expected);
+      expect(await stageOf(storage, prepared.item.id)).toEqual(['planning']);
+      await applyPhaseOutcome(deps, prepared.binding, expected);
+      expect(await stageOf(storage, prepared.item.id)).toEqual(['execute']);
     });
 
     it('reads an approved plan from the latest message when a continued run’s steps carry no tool results', async () => {
@@ -1608,7 +1656,7 @@ describe('FactoryPhaseStateProcessor', () => {
 
   it("names where each outcome goes and which phase opens change requests, from the card's own board, so skills never assume Work's keys", async () => {
     // `makeGrants` lets Make open change requests too.
-    const shipBoard = (makeGrants = false) =>
+    const shipBoard = (makeGrants = false, checkName = 'Check') =>
       defineBoard({
         id: 'ship',
         name: 'Ship',
@@ -1624,9 +1672,9 @@ describe('FactoryPhaseStateProcessor', () => {
             ...(makeGrants ? { tools: ['source_control_create_change_request'] as const } : {}),
           },
           check: {
-            tools: ['source_control_create_change_request'],
+            tools: ['source_control_create_change_request', 'source_control_review_change_request', 'deploy_preview'],
             exitTool: { id: 'source_control_create_change_request', approved: 'pass' },
-            name: 'Check',
+            name: checkName,
             kind: 'working',
             runner: { context: 'review' },
             outcomes: [
@@ -1639,6 +1687,7 @@ describe('FactoryPhaseStateProcessor', () => {
             name: 'PR',
             kind: 'working',
             runner: { context: 'review' },
+            tools: ['source_control_review_change_request'],
             outcomes: [
               { key: 'approve', label: 'Approved', to: 'pr' },
               { key: 'drop', label: 'Dropped', to: 'dropped' },
@@ -1669,6 +1718,10 @@ describe('FactoryPhaseStateProcessor', () => {
       'Opening change requests: only Check (check, working, review context) opens them; Factory refuses source_control_create_change_request from this phase unless the card already has a change request or it targets another repository.\n',
     );
     expect(signal?.contents).not.toContain('phases by part');
+    // Every other tool a phase grants: the session learns where it may call it.
+    expect(signal?.contents).toContain(
+      'Tools Factory refuses in this phase: source_control_review_change_request (only Check (check, working, review context); PR (pr, working, review context, pull request review)), deploy_preview (only Check (check, working, review context)).\n',
+    );
 
     const check = await signalAt('review', 'check');
     expect(check?.contents).toContain(
@@ -1680,6 +1733,10 @@ describe('FactoryPhaseStateProcessor', () => {
       'Opening change requests: this phase opens them with source_control_create_change_request.\n',
     );
     expect(check?.contents).toContain(
+      "Phase tools: this phase grants source_control_review_change_request, deploy_preview; Factory refuses them to sessions working phases that don't.\n",
+    );
+    expect(check?.contents).not.toContain('Tools Factory refuses in this phase');
+    expect(check?.contents).toContain(
       'This phase ends with source_control_create_change_request. An approved call reports pass (Passed) → PR;',
     );
 
@@ -1689,12 +1746,33 @@ describe('FactoryPhaseStateProcessor', () => {
     );
     expect(pr?.contents).toContain("Report one with factory_report_outcome when this phase's work ends.");
     expect(pr?.contents).toContain('Opening change requests: only Check (check, working, review context) opens them;');
+    expect(pr?.contents).toContain('Phase tools: this phase grants source_control_review_change_request;');
+    expect(pr?.contents).toContain(
+      'Tools Factory refuses in this phase: deploy_preview (only Check (check, working, review context)).\n',
+    );
 
     // A phase that grants it still learns which other phases do, so a skill never takes it for the only one.
     const make = await signalAt('work', 'make', shipBoard(true));
     expect(make?.contents).toContain(
       'Opening change requests: this phase opens them with source_control_create_change_request, and so does Check (check, working, review context).\n',
     );
+
+    // Renaming a granting phase rewrites the signal of a phase that names it only for its grants.
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await prepare(storage, 'review', 'issue', { id: 'ship', stage: 'pr' });
+    const boards = new Map([['ship', ship]]);
+    const processor = new FactoryPhaseStateProcessor({ configVersion: 'rules-v1', boards, storage });
+    const context = requestContext();
+    const first = await processor.computeStateSignal(stateArgs(context));
+    boards.set('ship', shipBoard(false, 'Verify'));
+    const renamed = await processor.computeStateSignal(
+      stateArgs(context, {
+        contextWindow: { hasSnapshot: true },
+        lastSnapshot: { metadata: { value: first?.metadata?.value } },
+        tracking: { currentCacheKey: first?.cacheKey },
+      }),
+    );
+    expect(renamed?.contents).toContain('deploy_preview (only Verify (check, working, review context))');
   });
 
   it('does nothing for sessions that were never Factory-bound', async () => {

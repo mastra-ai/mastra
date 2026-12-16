@@ -137,3 +137,43 @@ export const EveryMoveInOneMinute: Story = {
     ],
   },
 };
+
+/** A stay too short to see beside a long one: its bar keeps a minimum width, and the next stay starts after it. */
+export const QuickFirstMove: Story = {
+  args: {
+    history: history([
+      ['intake', 0.3],
+      ['review', 300],
+      ['done', 0],
+    ]),
+  },
+};
+
+/** The card has only just moved: the stay it left ends where the new one's bar starts. */
+export const JustMoved: Story = {
+  args: {
+    history: history(
+      [
+        ['intake', 5],
+        ['planning', 40],
+        ['execute', 0.2],
+      ],
+      { live: true },
+    ),
+  },
+};
+
+/**
+ * Dozens of one-minute moves between two long stays: the quick stays keep a minimum width and the long
+ * ones still take their share of the time, so the axis, the bars and the time under the pointer agree.
+ */
+export const ManyQuickMoves: Story = {
+  args: {
+    history: history([
+      ['planning', 140],
+      ...Array.from({ length: 80 }, (_, index): [string, number] => [index % 2 ? 'review' : 'execute', 1]),
+      ['review', 100],
+      ['done', 0],
+    ]),
+  },
+};

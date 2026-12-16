@@ -37,7 +37,9 @@ An item can also have a `type`, such as `deploy` or `rollback`, that agents filt
 
 An item's ref is the sequence page's ref, `@`, and the item's ID, for example `ops:acme#deploys/web-app@01M99BH3AGYKJ92A5BQK8HBFR7`. Agents pass it to read, edit or link to the item.
 
-A sequence's child pages are items too. They show in the sequence by their page name, and you change them with the page operations of `knowledge_page`.
+A sequence's child pages are items too. They show in the sequence by their page name, and you change them with the page operations of `knowledge_page`. On a timeline, a child page sorts at its `occurredAt`, or at the time it was created when it has none.
+
+`occurredAt` is a field of the page, not of the sequence. An agent's `knowledge_page` write or the storage API can set it on any store. An importer can set it too, on the stores that run importers (see [Importers](/docs/knowledge/importers)). The value is a valid ISO 8601 date-time with a zone and a four-digit year, such as `2026-11-23T12:00:00Z`. An edit with `occurredAt: null` clears it. Every store keeps it, and reads return it. It changes the order only of a page under a timeline sequence. Anywhere else it's kept but ignored for ordering.
 
 ## Declare item types and schemas
 
@@ -120,7 +122,7 @@ With write tools on, an agent creates a sequence with `knowledge_page` and the `
 }
 ```
 
-On a timeline, `occurredAt` defaults to now. An agent can set it to at most a minute ahead and a day back. On a `position` sequence, an append goes to the end unless the agent passes `after` or `before` with an item ref.
+On a timeline, `occurredAt` defaults to now. An agent can set it to any past or future date, such as a deploy from last year or a planned release. On a `position` sequence, an append goes to the end unless the agent passes `after` or `before` with an item ref.
 
 The append returns the item with its `ref` and `version`. To edit or remove an item, the agent passes both. An edit replaces the whole item. The agent passes every field it wants to keep. A call with an old `version` is refused. The agent then reads the item again and retries.
 

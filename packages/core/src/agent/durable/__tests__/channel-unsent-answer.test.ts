@@ -9,18 +9,21 @@
  */
 import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { FGADeniedError } from '../../../auth/ee/fga-check';
+import type { IFGAProvider } from '../../../auth/ee/interfaces/fga';
 import { InMemoryServerCache } from '../../../cache';
 import type { AgentChannels } from '../../../channels/agent-channels';
 import type { ChatChannelRenderContext } from '../../../channels/output-processor';
 import { ChannelReplyModeProcessor } from '../../../channels/reply-mode';
-import { ChannelReplyStreamProcessor, REPLY_TOOL_NAME } from '../../../channels/reply-tool';
+import { ChannelReplyStreamProcessor, createChannelReplyTool, REPLY_TOOL_NAME } from '../../../channels/reply-tool';
+import { markNewChannelThread } from '../../../channels/thread-link-processor';
 import { resolveChannelRenderContext } from '../../../channels/thread-lookup';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
-import type { ProcessInputStepArgs, ProcessToolResultArgs } from '../../../processors';
+import type { ProcessInputStepArgs, ProcessOutputStreamArgs, ProcessToolResultArgs } from '../../../processors';
 import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
@@ -51,6 +54,7 @@ const OWN_THREAD = 'slack:C1:1';
 type Step =
   | { note: true }
   | { reply: string; final?: true; rejected?: true; then?: string }
+  | { replies: string[] }
   | { post: string; to?: string }
   | { text: string }
   | { partial: string };
@@ -83,7 +87,8 @@ function text(delta: string): LanguageModelV2StreamPart[] {
   ];
 }
 
-function model(steps: Step[]) {
+/** With `streamsReplies`, a `reply_in_thread` call's arguments arrive in pieces before the call, as providers stream them. */
+function model(steps: Step[], streamsReplies = false) {
   let call = 0;
   return new MockLanguageModelV2({
     doStream: async ({ abortSignal }) => {
@@ -97,33 +102,44 @@ function model(steps: Step[]) {
         toolName: 'note',
         input: JSON.stringify({ text: 'plan' }),
       });
+      const replyCall = (id: string, input: string): LanguageModelV2StreamPart[] => [
+        ...(streamsReplies
+          ? ([
+              { type: 'tool-input-start', id, toolName: REPLY_TOOL_NAME },
+              { type: 'tool-input-delta', id, delta: input.slice(0, 15) },
+              { type: 'tool-input-delta', id, delta: input.slice(15) },
+              { type: 'tool-input-end', id },
+            ] satisfies LanguageModelV2StreamPart[])
+          : []),
+        { type: 'tool-call', toolCallId: id, toolName: REPLY_TOOL_NAME, input },
+      ];
       const parts: LanguageModelV2StreamPart[] =
         'note' in step
           ? [note(`c${call}`)]
           : 'reply' in step
             ? [
-                {
-                  type: 'tool-call',
-                  toolCallId: `c${call}`,
-                  toolName: REPLY_TOOL_NAME,
-                  input: JSON.stringify({
+                ...replyCall(
+                  `c${call}`,
+                  JSON.stringify({
                     text: step.reply,
                     ...(step.final && { final: true }),
                     ...(step.rejected && { threadId: 't' }),
                   }),
-                },
+                ),
                 ...(step.then ? text(step.then) : []),
               ]
-            : 'post' in step
-              ? [
-                  {
-                    type: 'tool-call',
-                    toolCallId: `c${call}`,
-                    toolName: 'postMessage',
-                    input: JSON.stringify({ threadId: step.to ?? OWN_THREAD, message: step.post }),
-                  },
-                ]
-              : text(step.text);
+            : 'replies' in step
+              ? step.replies.flatMap((reply, i) => replyCall(`c${call}-${i}`, JSON.stringify({ text: reply })))
+              : 'post' in step
+                ? [
+                    {
+                      type: 'tool-call',
+                      toolCallId: `c${call}`,
+                      toolName: 'postMessage',
+                      input: JSON.stringify({ threadId: step.to ?? OWN_THREAD, message: step.post }),
+                    },
+                  ]
+                : text(step.text);
       return {
         stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
           { type: 'stream-start', warnings: [] },
@@ -150,6 +166,23 @@ class SerializingPubSub extends EventEmitterPubSub {
 
 type Engine = 'plain' | 'default' | 'evented';
 
+/** A message in the chat thread: posted whole, or streamed in as the model wrote it, and how often it was edited. */
+type ThreadMessage = { text: string; streamed: boolean; deleted: boolean; edits: number };
+
+/** What each `reply_in_thread` call of a run returned, in order. */
+type RunReport = {
+  replies: unknown[];
+  heldForApproval?: string[];
+  errors?: string[];
+  denied?: string[];
+  /** The run id of each streamed `reply_in_thread` call, as the model step and the tool see it. */
+  runIds?: { modelStep: string[]; tool: string[] };
+  /** The thread when the run was held for approval. */
+  atHold?: ThreadMessage[];
+};
+
+const SESSION_LINK = '[Open session](https://app.test/session)';
+
 describe('a channel run that answers in plain text', () => {
   const cleanup: Array<() => Promise<unknown>> = [];
   afterEach(async () => {
@@ -167,6 +200,16 @@ describe('a channel run that answers in plain text', () => {
       outsideThread = false,
       blocksReplies = false,
       nextRun = [],
+      streamsInto,
+      slackHoldsStreams = false,
+      report,
+      requireToolApproval = false,
+      fga,
+      streaming = true,
+      heldCall,
+      newThread = false,
+      failEdits = false,
+      failsPreviewSave = false,
     }: {
       failPosts?: string[];
       memoryMovesMessages?: boolean;
@@ -175,6 +218,29 @@ describe('a channel run that answers in plain text', () => {
       blocksReplies?: boolean;
       /** Steps of a second run that reuses the first run's request context. */
       nextRun?: Step[];
+      /**
+       * Streams replies into the thread, as Slack does, with the reply tool registered on the
+       * agent as Factory does. Every message the thread gets lands here.
+       */
+      streamsInto?: ThreadMessage[];
+      /** Slack never completes a streamed post, and the person cancels the run once the model has written the call. */
+      slackHoldsStreams?: boolean;
+      /** Filled with what each `reply_in_thread` call returned. */
+      report?: RunReport;
+      /** The run asks approval for every tool call, as a host does when its user hasn't allowed tools. */
+      requireToolApproval?: boolean;
+      /** Tool authorization on every process's server, with the run started by a signed-in user. */
+      fga?: IFGAProvider;
+      /** With `streamsInto`: whether the adapter streams. */
+      streaming?: boolean;
+      /** The person approves or declines the call the run is held on. */
+      heldCall?: 'approve' | 'decline';
+      /** The run came in on a new Slack thread, so its first reply ends with the session link. */
+      newThread?: boolean;
+      /** Slack refuses to edit messages. */
+      failEdits?: boolean;
+      /** Saving a streamed reply's message id on the memory thread fails. */
+      failsPreviewSave?: boolean;
     } = {},
   ) {
     const storage = new InMemoryStore();
@@ -182,18 +248,70 @@ describe('a channel run that answers in plain text', () => {
     // Shared like Redis in production: the processes read one run log.
     const cache = new InMemoryServerCache();
     const posted: string[] = [];
-    const llm = model([...steps, ...nextRun]);
+    const llm = model([...steps, ...nextRun], !!streamsInto);
+    if (failsPreviewSave) {
+      const memory = (await storage.getStore('memory'))!;
+      const update = memory.updateThreadMetadata.bind(memory);
+      vi.spyOn(memory, 'updateThreadMetadata').mockImplementation(args =>
+        update({
+          ...args,
+          update: latest => {
+            const changes = args.update(latest);
+            const count = (metadata: Record<string, unknown> | undefined) =>
+              Object.keys((metadata?.mastra__channelReplyPreviews as object | undefined) ?? {}).length;
+            if (changes && count(changes) > count(latest.metadata)) throw new Error('Database unavailable');
+            return changes;
+          },
+        }),
+      );
+    }
+    // Slack message ids are the same on every process.
+    const byId = new Map<string, ThreadMessage>();
+    const add = (message: ThreadMessage) => {
+      streamsInto?.push(message);
+      const id = `m${byId.size + 1}`;
+      byId.set(id, message);
+      return { id, threadId: OWN_THREAD, delete: async () => void (message.deleted = true) };
+    };
+    let callWritten!: () => void;
+    const slackHolding = new Promise<void>(resolve => (callWritten = resolve));
     const instance = (runsSteps: boolean) => {
       const render = {
         platform: 'slack',
         textDisplay: 'hidden',
-        streaming: { enabled: false },
+        streaming: { enabled: !!streamsInto && streaming },
+        adapter: {
+          async editMessage(threadId: string, id: string, { markdown }: { markdown: string }) {
+            if (failEdits) throw new Error('cant_update_message');
+            const message = byId.get(id);
+            if (threadId !== OWN_THREAD || !message || message.deleted) throw new Error('message_not_found');
+            message.text = markdown;
+            message.edits++;
+            return { id, threadId, raw: {} };
+          },
+          async deleteMessage(threadId: string, id: string) {
+            const message = byId.get(id);
+            if (threadId !== OWN_THREAD || !message) throw new Error('message_not_found');
+            message.deleted = true;
+          },
+        },
         chatThread: {
           id: OWN_THREAD,
-          async post({ markdown }: { markdown: string }) {
+          async post(content: { markdown: string } | AsyncIterable<string>) {
+            if (Symbol.asyncIterator in content) {
+              const message: ThreadMessage = { text: '', streamed: true, deleted: false, edits: 0 };
+              const sent = add(message);
+              for await (const chunk of content) message.text += chunk;
+              if (slackHoldsStreams) {
+                callWritten();
+                return new Promise(() => {});
+              }
+              return sent;
+            }
+            const { markdown } = content;
             if (failPosts.includes(markdown)) throw new Error('Slack is unreachable');
             posted.push(markdown);
-            return { id: `m${posted.length}`, delete: async () => {} };
+            return add({ text: markdown, streamed: false, deleted: false, edits: 0 });
           },
         },
       } as unknown as ChatChannelRenderContext;
@@ -203,30 +321,45 @@ describe('a channel run that answers in plain text', () => {
       } as unknown as AgentChannels;
       const resolveRender = async (requestContext?: RequestContext) =>
         resolveChannelRenderContext(requestContext, () => channels);
+      const tools = {
+        note: createTool({
+          id: 'note',
+          description: 'Take a note',
+          inputSchema: z.object({ text: z.string() }),
+          execute: async ({ text }) => ({ noted: text }),
+        }),
+        // Stands in for the channel's `postMessage` tool: same input and result.
+        postMessage: createTool({
+          id: 'postMessage',
+          description: 'Post a message to a chat thread',
+          inputSchema: z.object({ threadId: z.string(), message: z.string() }),
+          execute: async ({ threadId, message }) => {
+            if (threadId === OWN_THREAD) posted.push(message);
+            return { messageId: `p${posted.length}`, threadId };
+          },
+        }),
+      };
       const agent = new Agent({
         id: 'answer-agent',
         name: 'Answer Agent',
         instructions: 'Answer in the thread.',
         model: llm,
         memory: new MockMemory({ storage }),
-        tools: {
-          note: createTool({
-            id: 'note',
-            description: 'Take a note',
-            inputSchema: z.object({ text: z.string() }),
-            execute: async ({ text }) => ({ noted: text }),
-          }),
-          // Stands in for the channel's `postMessage` tool: same input and result.
-          postMessage: createTool({
-            id: 'postMessage',
-            description: 'Post a message to a chat thread',
-            inputSchema: z.object({ threadId: z.string(), message: z.string() }),
-            execute: async ({ threadId, message }) => {
-              if (threadId === OWN_THREAD) posted.push(message);
-              return { messageId: `p${posted.length}`, threadId };
-            },
-          }),
-        },
+        tools: streamsInto
+          ? ({ requestContext }) => {
+              const reply = createChannelReplyTool(requestContext, {
+                resolveRender,
+                ...(newThread ? { link: { label: 'Open session', link: () => 'https://app.test/session' } } : {}),
+              });
+              const tool = reply[REPLY_TOOL_NAME]!;
+              const execute = tool.execute!;
+              tool.execute = (input, context) => {
+                report?.runIds?.tool.push(context.agent?.runId ?? '');
+                return execute(input, context);
+              };
+              return { ...tools, ...reply };
+            }
+          : tools,
         inputProcessors: [
           new ChannelReplyModeProcessor({ resolveRender, adapter: () => ({ replyMode: 'tool' }) }),
           // Like Observational Memory: from the second step on, it saves the run's earlier messages
@@ -244,7 +377,20 @@ describe('a channel run that answers in plain text', () => {
             : []),
         ],
         outputProcessors: [
-          new ChannelReplyStreamProcessor(resolveRender, () => true),
+          new ChannelReplyStreamProcessor(
+            resolveRender,
+            () => true,
+            streamsInto ? async () => storage.getStore('memory') : undefined,
+          ),
+          {
+            id: 'run-ids',
+            processOutputStream: async ({ part }: ProcessOutputStreamArgs) => {
+              if (part.type === 'tool-call' && part.payload.toolName === REPLY_TOOL_NAME) {
+                report?.runIds?.modelStep.push(part.runId);
+              }
+              return part;
+            },
+          },
           ...(blocksReplies
             ? [
                 {
@@ -264,6 +410,7 @@ describe('a channel run that answers in plain text', () => {
         pubsub,
         cache,
         logger: false,
+        ...(fga ? { server: { fga } } : {}),
         ...(runsSteps ? {} : { workers: false as const }),
       });
       cleanup.push(() => mastra.shutdown());
@@ -281,15 +428,55 @@ describe('a channel run that answers in plain text', () => {
     if (!outsideThread) {
       requestContext.set('channel', { platform: 'slack', eventType: 'message', threadId: OWN_THREAD, userId: 'U1' });
     }
+    if (fga) requestContext.set('user', { id: 'U1' });
+    if (newThread) markNewChannelThread(requestContext);
     for (const prompt of nextRun.length
       ? ['Make a task list, then write it up.', 'And now?']
       : ['Make a task list, then write it up.']) {
       const output = await agent.stream(prompt, {
         memory: { thread: 'slack-thread', resource: 'team' },
         requestContext,
+        ...(requireToolApproval ? { requireToolApproval } : {}),
       });
-      for await (const chunk of output.fullStream) {
-        if (cancels && chunk.type === 'text-delta') agent.abortRunStream(output.runId!);
+      // Cancelled once the model has written the call, so the model step is waiting on Slack to end the post.
+      if (slackHoldsStreams) void slackHolding.then(() => agent.abortRunStream(output.runId!));
+      let held: string | undefined;
+      const read = async (stream: typeof output.fullStream) => {
+        for await (const chunk of stream) {
+          if (cancels && chunk.type === 'text-delta') agent.abortRunStream(output.runId!);
+          if (chunk.type === 'error') report?.errors?.push(String((chunk.payload.error as Error)?.message));
+          if (
+            (chunk.type === 'tool-result' || chunk.type === 'tool-error') &&
+            chunk.payload.toolName === REPLY_TOOL_NAME
+          ) {
+            report?.replies.push(chunk.type === 'tool-result' ? chunk.payload.result : { error: chunk.payload.error });
+          }
+          if (chunk.type === 'tool-output-denied') report?.denied?.push(chunk.payload.toolName);
+          // The durable engines keep a run held for approval open, so stop reading there.
+          if (chunk.type === 'tool-call-approval') {
+            report?.heldForApproval?.push(chunk.payload.toolName);
+            if (report && streamsInto) report.atHold = structuredClone(streamsInto);
+            held = chunk.payload.toolCallId;
+            break;
+          }
+        }
+      };
+      await read(output.fullStream);
+      if (heldCall && held) {
+        const toolCallId = held;
+        held = undefined;
+        const decision = {
+          runId: output.runId!,
+          toolCallId,
+          memory: { thread: 'slack-thread', resource: 'team' },
+          requestContext,
+        };
+        // Retried until the run's suspension is saved, which the durable engines do after the chunk.
+        const resumed = await vi.waitFor(
+          () => (heldCall === 'approve' ? agent.approveToolCall(decision) : agent.declineToolCall(decision)),
+          { timeout: 5_000 },
+        );
+        await read(resumed.fullStream);
       }
       // The fallback post may land just after the stream ends.
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -472,6 +659,292 @@ describe('a channel run that answers in plain text', () => {
         await run(engine, workers, reads, [{ reply: ANSWER }, { text: ANSWER }], { memoryMovesMessages: true }),
       ).toEqual([ANSWER]);
     },
+  );
+
+  const streamed = (text: string, changes: Partial<ThreadMessage> = {}): ThreadMessage => ({
+    text,
+    streamed: true,
+    deleted: false,
+    edits: 0,
+    ...changes,
+  });
+  const whole = (text: string): ThreadMessage => ({ text, streamed: false, deleted: false, edits: 0 });
+
+  // COR-1738: the reply tool finished the streamed post through the request context the model
+  // step left it on. A worker rebuilds that context for each step, and the tool step can run on
+  // another process, so the tool posted every streamed reply again. The model step now saves the
+  // message id on the memory thread, keyed by run and call, and the tool adopts it by id.
+  it.each(topologies)('shows each streamed reply once, as streamed, on %s', async (_name, engine, workers, reads) => {
+    const thread: ThreadMessage[] = [];
+    const report: RunReport = { replies: [], runIds: { modelStep: [], tool: [] } };
+
+    await run(engine, workers, reads, [{ reply: NOTE }, { reply: ANSWER, final: true }], {
+      streamsInto: thread,
+      report,
+    });
+
+    expect(report.replies).toEqual([{ posted: true }, { posted: true }]);
+    expect(thread).toEqual([streamed(NOTE), streamed(ANSWER)]);
+    expect(report.runIds!.tool).toHaveLength(2);
+    expect(report.runIds!.tool).toEqual(report.runIds!.modelStep);
+  });
+
+  it.each(topologies)(
+    'shows two replies the model wrote in one step once each, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [] };
+
+      await run(engine, workers, reads, [{ replies: [NOTE, ANSWER] }, { text: '' }], { streamsInto: thread, report });
+
+      expect(report.replies).toEqual([{ posted: true }, { posted: true }]);
+      expect(thread).toEqual([streamed(NOTE), streamed(ANSWER)]);
+    },
+  );
+
+  // The session link is added once the tool knows the reply is the thread's first, after the stream ended.
+  it.each(topologies)(
+    'ends the first reply of a new thread with the session link by editing the streamed message, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { reply: ANSWER, final: true }], {
+        streamsInto: thread,
+        newThread: true,
+      });
+
+      expect(thread).toEqual([streamed(`${NOTE}\n\n${SESSION_LINK}`, { edits: 1 }), streamed(ANSWER)]);
+    },
+  );
+
+  it.each(topologies)(
+    'replaces the streamed message with the reply posted whole when Slack refuses the edit, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        newThread: true,
+        failEdits: true,
+      });
+
+      expect(thread).toEqual([streamed(NOTE, { deleted: true }), whole(`${NOTE}\n\n${SESSION_LINK}`)]);
+    },
+  );
+
+  it.each(topologies)(
+    'leaves nothing in the thread when the reply cannot be posted, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        report,
+        newThread: true,
+        failEdits: true,
+        failPosts: [`${NOTE}\n\n${SESSION_LINK}`],
+      });
+
+      expect(report.replies).toEqual([{ error: expect.anything() }]);
+      expect(thread).toEqual([streamed(NOTE, { deleted: true })]);
+    },
+  );
+
+  it.each(topologies)(
+    'takes back the streamed reply of a call the tool refused, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE, rejected: true }, { text: '' }], {
+        streamsInto: thread,
+        report,
+      });
+
+      expect(report.replies).toEqual([expect.objectContaining({ error: true })]);
+      expect(thread).toEqual([streamed(NOTE, { deleted: true })]);
+    },
+  );
+
+  // Without the saved id, no process could find the streamed message again.
+  it.each(topologies)(
+    'posts the reply whole when its streamed message could not be saved, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        report,
+        failsPreviewSave: true,
+      });
+
+      expect(report.replies).toEqual([{ posted: true }]);
+      expect(thread).toEqual([streamed(NOTE, { deleted: true }), whole(NOTE)]);
+    },
+  );
+
+  // Approval runs in the tool step, after the reply streamed, as it does for every tool.
+  // Known limit, accepted: with two workers the tool step that holds the call runs on a worker that
+  // did not run the model step. The approval chunk reaches the output processors there with neither
+  // the run's memory thread nor its message list, so the saved preview can't be found and stays shown
+  // while the call is held. Once approved, the tool adopts it; once declined, the run's end deletes it.
+  const takenBackWhileHeld = (workers: readonly string[]) => workers.length < 2;
+
+  it.each(topologies)(
+    'takes back a streamed reply held for approval, and posts it once approved, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [], heldForApproval: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        report,
+        requireToolApproval: true,
+        heldCall: 'approve',
+      });
+
+      expect(report.heldForApproval).toEqual([REPLY_TOOL_NAME]);
+      expect(report.replies).toEqual([{ posted: true }]);
+      if (takenBackWhileHeld(workers)) {
+        expect(report.atHold).toEqual([streamed(NOTE, { deleted: true })]);
+        expect(thread).toEqual([streamed(NOTE, { deleted: true }), whole(NOTE)]);
+      } else {
+        expect(report.atHold).toEqual([streamed(NOTE)]);
+        expect(thread).toEqual([streamed(NOTE)]);
+      }
+    },
+  );
+
+  it.each(topologies)(
+    'takes back a streamed reply held for approval and posts nothing once declined, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [], heldForApproval: [], denied: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        report,
+        requireToolApproval: true,
+        heldCall: 'decline',
+      });
+
+      expect(report.atHold).toEqual([streamed(NOTE, { deleted: takenBackWhileHeld(workers) })]);
+      expect(report.denied).toEqual([REPLY_TOOL_NAME]);
+      expect(thread).toEqual([streamed(NOTE, { deleted: true })]);
+    },
+  );
+
+  // Without streaming nothing shows before the call runs.
+  it.each(topologies)(
+    'holds a reply for approval and posts nothing when the adapter does not stream, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [], heldForApproval: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        streaming: false,
+        report,
+        requireToolApproval: true,
+      });
+
+      expect(report.heldForApproval).toEqual([REPLY_TOOL_NAME]);
+      expect(thread).toEqual([]);
+    },
+  );
+
+  it.each(topologies)(
+    'posts nothing when the person declines a reply held for approval, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [], heldForApproval: [], denied: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        streaming: false,
+        report,
+        requireToolApproval: true,
+        heldCall: 'decline',
+      });
+
+      expect(report.heldForApproval).toEqual([REPLY_TOOL_NAME]);
+      expect(report.denied).toEqual([REPLY_TOOL_NAME]);
+      expect(thread).toEqual([]);
+    },
+  );
+
+  // Tool authorization (FGA) runs in the tool step, after the reply streamed, as it does for every tool.
+  const authorization = (allowsReplies: boolean) =>
+    ({
+      require: async (user: unknown, { resource, permission }: { resource: { type: string; id: string } }) => {
+        if (!allowsReplies && resource.id.endsWith(REPLY_TOOL_NAME)) {
+          throw new FGADeniedError(user, resource, permission);
+        }
+      },
+    }) as unknown as IFGAProvider;
+
+  it.each(topologies)(
+    'takes back a streamed reply when tool authorization denies it, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [], errors: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        report,
+        fga: authorization(false),
+      });
+
+      // A denied tool fails the run on every engine.
+      expect(report.errors).toEqual([
+        expect.stringContaining('cannot tools:execute on tool:answer-agent:reply_in_thread'),
+      ]);
+      // The plain agent fails the run without passing an error or finish chunk, or the run's result,
+      // through the output processors, so nothing takes the reply back. The same as before this change.
+      expect(thread).toEqual([streamed(NOTE, { deleted: engine !== 'plain' })]);
+    },
+  );
+
+  // A tool step on a worker rebuilds the reply tool from a request context without the run's memory
+  // thread. The tool set up as the docs show used to fail there with "This session is no longer
+  // linked to a chat thread."
+  it.each(topologies)(
+    'streams the reply once when tool authorization allows it, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [], errors: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        report,
+        fga: authorization(true),
+      });
+
+      expect(report.replies).toEqual([{ posted: true }]);
+      expect(thread).toEqual([streamed(NOTE)]);
+    },
+  );
+
+  // The model step waits on Slack to end a streamed reply. Every engine must hand the run's
+  // cancel to that wait, or a post Slack never completes holds the run open.
+  it.each(topologies)(
+    'ends a run cancelled while Slack holds a streamed reply open, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+
+      await run(engine, workers, reads, [{ reply: ANSWER, final: true }, { text: CLOSING }], {
+        streamsInto: thread,
+        slackHoldsStreams: true,
+      });
+
+      // Slack never ends the streamed post here, so nothing can delete it. Known limit, accepted: with
+      // two workers the cancel stops only the model step's wait. The run goes on to the tool step on
+      // the other worker, which finds no saved message and posts the reply whole.
+      expect(thread).toEqual(workers.length >= 2 ? [streamed(ANSWER), whole(ANSWER)] : [streamed(ANSWER)]);
+    },
+    10_000,
   );
 
   it.each(replyTopologies)(

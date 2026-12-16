@@ -73,7 +73,7 @@ export const Inline: Story = {
   args: { appearance: 'inline', defaultOpen: true },
   decorators: [
     Story => (
-      <div className="flex flex-col gap-2 text-body text-foreground">
+      <div className="flex flex-col gap-2 text-body-sm text-foreground">
         <p>Here is what changed in the agent config.</p>
         <Story />
         <p>The support agent now reads its name from the config.</p>
@@ -181,7 +181,7 @@ function ControlledExample() {
         </ActivityHeader>
       </ActivityTrigger>
       <ActivityContent>
-        <div className="rounded-md border border-border bg-sidebar p-3 text-body">
+        <div className="rounded-md border border-border bg-sidebar p-3 text-body-sm">
           Arbitrary consumer-rendered content
         </div>
       </ActivityContent>

@@ -506,6 +506,23 @@ describe('CachingPubSub', () => {
     it('reports support for numeric offsets', () => {
       expect(cachingPubsub.supportsOffsets).toBe(true);
     });
+
+    it("forwards the inner transport's delivery cap", () => {
+      class CappedInner extends PubSub {
+        get maxDeliveryAttempts() {
+          return 7;
+        }
+        async publish() {}
+        async subscribe() {}
+        async unsubscribe() {}
+        async flush() {}
+      }
+      const wrapped = new CachingPubSub(new CappedInner(), cache);
+      expect(wrapped.maxDeliveryAttempts).toBe(7);
+      expect(wrapped.__rawBus().maxDeliveryAttempts).toBe(7);
+      expect(cachingPubsub.maxDeliveryAttempts).toBeUndefined();
+      expect(new EventEmitterPubSub().maxDeliveryAttempts).toBeUndefined();
+    });
   });
 
   describe('subscribeWithReplay', () => {

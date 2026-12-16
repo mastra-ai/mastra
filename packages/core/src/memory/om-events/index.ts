@@ -202,3 +202,14 @@ export function omEventFromChunk(chunk: OmStreamPart, fallbackThreadId?: string)
       return undefined;
   }
 }
+
+/**
+ * Token formatter: `8200 → "8.2k"`, `12000 → "12k"`. Matches
+ * `mastracode/tui/src/tui/components/om-marker.ts` so OM lines render the same
+ * way across surfaces.
+ */
+export function formatTokens(tokens: number): string {
+  if (tokens === 0) return '0';
+  const k = tokens / 1000;
+  return k % 1 === 0 ? `${k}k` : `${k.toFixed(1)}k`;
+}

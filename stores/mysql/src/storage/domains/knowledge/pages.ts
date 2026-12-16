@@ -1,4 +1,9 @@
 import {
+  INDEX_MANIFEST,
+  checkIndexRequest,
+  commitIndexBatch,
+  indexRecords,
+  orderIndexRecords,
   createKnowledgePagesCoreLoader,
   knowledgePageKeyProblem,
   compareKnowledgeSearchHits,
@@ -8,7 +13,12 @@ import {
   KnowledgeInvalidCursorError,
   knowledgeItemLinkLimit,
 } from '@internal/core/knowledge-compat';
-import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
+import type {
+  KnowledgeIndexCommit,
+  KnowledgeIndexList,
+  KnowledgeIndexRead,
+  KnowledgeSearchRank,
+} from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -106,6 +116,12 @@ export const KNOWLEDGE_PAGE_UPGRADES: ReadonlyArray<{ needed: string; args: stri
     apply: [`ALTER TABLE \`mastra_knowledge_pin_audiences\` MODIFY audience VARCHAR(512) ${BIN} NOT NULL`],
   },
   {
+    // Page times arrived after the first schema-4 alpha.
+    needed: `SELECT 1 FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'mastra_knowledge_pages' AND column_name = 'occurredAt')`,
+    args: [],
+    apply: ['ALTER TABLE `mastra_knowledge_pages` ADD COLUMN occurredAt VARCHAR(32) NULL'],
+  },
+  {
     needed: MISSING_PAGE_INDEX,
     args: ['idx_kpages_path'],
     apply: ['ALTER TABLE `mastra_knowledge_pages` ADD KEY idx_kpages_path (path(255))'],
@@ -131,6 +147,13 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     id VARCHAR(64) ${BIN} NOT NULL PRIMARY KEY,
     schemaVersion INT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS ${INDEX_MANIFEST} (
+      ns VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      record_key VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      payload LONGTEXT ${BIN} NOT NULL,
+      revision VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      PRIMARY KEY(ns,record_key)
+    ) ENGINE=InnoDB`,
   `CREATE TABLE IF NOT EXISTS ${T.pages} (
     id VARCHAR(255) ${BIN} NOT NULL PRIMARY KEY,
     scopeId VARCHAR(255) ${BIN} NOT NULL,
@@ -154,6 +177,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     updatedAt VARCHAR(32) NOT NULL,
     deletedAt VARCHAR(32) NULL,
     deletedBy VARCHAR(255) NULL,
+    occurredAt VARCHAR(32) NULL,
     liveKey ${LIVE_KEY_COLUMN},
     UNIQUE KEY idx_kpages_address (address),
     UNIQUE KEY idx_kpages_live_key (liveKey),
@@ -262,6 +286,7 @@ function toPage(row: Row): KnowledgePage {
     updatedAt: new Date(String(row.updatedAt)),
     ...(row.deletedAt ? { deletedAt: new Date(String(row.deletedAt)) } : {}),
     ...(row.deletedBy ? { deletedBy: String(row.deletedBy) } : {}),
+    ...(row.occurredAt ? { occurredAt: new Date(String(row.occurredAt)) } : {}),
   };
 }
 
@@ -463,10 +488,73 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     this.#transaction = config.transaction;
   }
 
+  #manifest(client: PageExecutor) {
+    const table = INDEX_MANIFEST;
+    const run = async (sql: string, args: string[]) => (await client.execute({ sql, args })).rows;
+    const select = `SELECT record_key,payload,revision FROM ${table} WHERE ns=? AND`;
+    const read = async ({ namespace, keys }: KnowledgeIndexRead) => {
+      if (!keys.length) return [];
+      const placeholders = keys.map(() => '?').join(',');
+      const rows = await run(`${select} record_key IN (${placeholders})`, [namespace, ...keys]);
+      return orderIndexRecords(keys, indexRecords(rows));
+    };
+    return {
+      async read(input: KnowledgeIndexRead) {
+        checkIndexRequest(input);
+        return read(input);
+      },
+      async list(input: KnowledgeIndexList) {
+        checkIndexRequest(input);
+        return indexRecords(
+          await run(
+            `${select} record_key >= ? AND record_key < ? AND record_key > ? ORDER BY record_key LIMIT ${input.limit}`,
+            [input.namespace, input.prefix, input.prefix + '~', input.after ?? ''],
+          ),
+        );
+      },
+      commit(input: KnowledgeIndexCommit) {
+        const { namespace } = input;
+        const put = async (key: string, value: string, version: string) => {
+          await run(
+            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES (?,?,?,?)
+            ON DUPLICATE KEY UPDATE payload=VALUES(payload), revision=VALUES(revision)`,
+            [namespace, key, value, version],
+          );
+        };
+        return commitIndexBatch(input, {
+          lock: () => put('', '', ''),
+          read: keys => read({ namespace, keys }),
+          put: row => put(row.key, row.value, row.version),
+          async remove(key) {
+            await run(`DELETE FROM ${table} WHERE ns=? AND record_key=?`, [namespace, key]);
+          },
+        });
+      },
+    };
+  }
+  readIndexRecords(input: KnowledgeIndexRead) {
+    return this.#manifest(this.#read).read(input);
+  }
+  listIndexRecords(input: KnowledgeIndexList) {
+    return this.#manifest(this.#read).list(input);
+  }
+  commitIndexRecords(input: KnowledgeIndexCommit) {
+    return this.#transaction(tx => this.#manifest(tx).commit(input));
+  }
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity). */
   async clearAll(): Promise<void> {
     await this.#transaction(async tx => {
-      for (const table of [T.activity, T.pinAudiences, T.pins, T.mentions, T.stamps, T.notes, T.links, T.pages]) {
+      for (const table of [
+        INDEX_MANIFEST,
+        T.activity,
+        T.pinAudiences,
+        T.pins,
+        T.mentions,
+        T.stamps,
+        T.notes,
+        T.links,
+        T.pages,
+      ]) {
         await tx.execute({ sql: `DELETE FROM ${table}`, args: [] });
       }
     });
@@ -542,7 +630,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       ) => {
         await assertKnowledgePageDescriptionWithinBound(spec.description);
         const existing = (
-          await this.#query(tx, `SELECT * FROM ${T.pages} WHERE isScope = 1 AND address = ?`, [spec.address])
+          await this.#query(tx, `SELECT * FROM ${T.pages} WHERE isScope = 1 AND address = ? FOR UPDATE`, [spec.address])
         )[0];
         if (existing) return { row: existing, created: false };
         if (parentId !== null) await this.#livePage(tx, parentId);
@@ -601,6 +689,13 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       if (!created && input.parentId !== undefined && (str(row.parentId) ?? null) !== input.parentId) {
         parentConflict = { existingParentId: str(row.parentId) ?? null, requestedParentId: input.parentId };
       }
+      if (input.expectedParentId !== undefined && input.expectedParentId !== (str(row.parentId) ?? null)) {
+        return {
+          scope: toPage(row),
+          created,
+          parentConflict: { existingParentId: str(row.parentId) ?? null, requestedParentId: input.expectedParentId },
+        };
+      }
       for (const child of input.children ?? []) await ensureScope(child, scopeId);
       const ensureTemplates = async (
         templates: NonNullable<MaterializeKnowledgeScopeInput['pages']>,
@@ -642,7 +737,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   async listScopeDeclarations(): Promise<KnowledgeScopeDeclarationCount[]> {
     const rows = await this.#query(
       this.#read,
-      `SELECT declaration, COUNT(*) AS scopes FROM ${T.pages} WHERE isScope = 1 AND declaration IS NOT NULL GROUP BY declaration ORDER BY declaration`,
+      `SELECT declaration, COUNT(*) AS scopes FROM ${T.pages} WHERE isScope = 1 AND deletedAt IS NULL AND declaration IS NOT NULL GROUP BY declaration ORDER BY declaration`,
     );
     return rows.map(row => ({ declaration: String(row.declaration), scopes: Number(row.scopes) }));
   }
@@ -656,7 +751,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       const within = prefixRange('declaration', `${input.from}/`);
       const rows = await this.#query(
         tx,
-        `SELECT id, address, declaration FROM ${T.pages} WHERE isScope = 1 AND (declaration = ? OR ${within.sql}) FOR UPDATE`,
+        `SELECT id, address, declaration FROM ${T.pages} WHERE isScope = 1 AND deletedAt IS NULL AND (declaration = ? OR ${within.sql}) FOR UPDATE`,
         [input.from, ...within.args],
       );
       // Collations may pad or fold; keep only exact, case-sensitive matches.
@@ -871,7 +966,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     const now = new Date().toISOString();
     const who = JSON.stringify(input.provenance);
     await tx.execute({
-      sql: `INSERT INTO ${T.pages} (id, scopeId, isScope, ${KEY}, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+      sql: `INSERT INTO ${T.pages} (id, scopeId, isScope, ${KEY}, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt, occurredAt) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
       args: [
         id,
         scopeId,
@@ -888,6 +983,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
         who,
         now,
         now,
+        input.occurredAt?.toISOString() ?? null,
       ],
     });
     await this.#logActivity(tx, 'page-created', { scopeId, pageId: id, provenance: input.provenance }, now);
@@ -918,13 +1014,16 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       const name = input.name ?? String(row.name);
       const description = input.description === undefined ? (row.description ?? null) : input.description || null;
       const body = input.body === undefined ? (row.body ?? null) : input.body;
+      const occurredAt =
+        input.occurredAt === undefined ? (row.occurredAt ?? null) : (input.occurredAt?.toISOString() ?? null);
       await tx.execute({
-        sql: `UPDATE ${T.pages} SET name = ?, canonicalName = ?, description = ?, body = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
+        sql: `UPDATE ${T.pages} SET name = ?, canonicalName = ?, description = ?, body = ?, occurredAt = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
         args: [
           name,
           core.canonicalKnowledgeName(name),
           description as InValue,
           body as InValue,
+          occurredAt as InValue,
           JSON.stringify(input.provenance),
           now,
           input.id,

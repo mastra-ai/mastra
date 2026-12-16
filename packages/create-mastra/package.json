@@ -1,12 +1,12 @@
 {
   "name": "create-mastra",
-  "version": "1.43.0",
+  "version": "1.44.0-alpha.14",
   "description": "Create Mastra apps with one command",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "create-mastra": "./dist/index.js"
+    "create-mastra": "./dist/bin.js"
   },
   "files": [
     "dist",

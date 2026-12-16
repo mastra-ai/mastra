@@ -89,12 +89,14 @@ describe("a card draft's first prompt", () => {
     const user = userEvent.setup();
     const { router, client } = renderAt(`/factories/${FACTORY_ID}/cards/${CARD_ID}`);
     const threadReads = deferred();
-    const onThread = () => router.state.location.pathname === THREAD_PATH;
-    stubThreadReads(() => (onThread() ? threadReads.promise : undefined));
+    stubThreadReads(() => (router.state.location.pathname === THREAD_PATH ? threadReads.promise : undefined));
+    // The session's cards answer only once released, whenever they're asked for: the thread's loader
+    // asks for them while the route is still the draft's.
+    const sessionCards = deferred();
     server.use(
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, async ({ request }) => {
         if (!new URL(request.url).searchParams.has('sessionId')) return HttpResponse.json({ workItems: [linearCard] });
-        if (onThread()) await threadReads.promise;
+        await sessionCards.promise;
         return HttpResponse.json({ workItems: [CARD_IN_CHAT] });
       }),
     );
@@ -107,11 +109,15 @@ describe("a card draft's first prompt", () => {
     await waitFor(() => expect(route.posted).toEqual(['repair the facts']));
     expect(router.state.location.pathname).toBe(THREAD_PATH);
     expect(screen.getByRole('complementary', { name: 'Session panel' })).toBe(panel);
-    expect(within(panel).getByRole('region', { name: 'Workspace' })).toBeInTheDocument();
     expect(within(panel).getByRole('region', { name: 'Card' })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: 'Card stage' })).toBe(stage);
 
+    sessionCards.resolve();
     threadReads.resolve();
+    expect(await within(panel).findByRole('region', { name: 'Workspace' })).toBeInTheDocument();
+    expect(within(panel).getByRole('region', { name: 'Card' })).toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: 'Session panel' })).toBe(panel);
+    expect(screen.getByRole('group', { name: 'Card stage' })).toBe(stage);
     route.finishWorkspace();
     await waitForMutationsIdle(client);
   });

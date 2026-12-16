@@ -1,8 +1,7 @@
 import type { InstalledBoardInfo, IntakeOrderResponse } from '@mastra/client-js';
-import { keyFromName, keyProblem, nextPhasesOf, approvalText } from '..';
-import type { PhaseFlowModel } from '..';
-
 import { PhaseFlow as SharedPhaseFlow } from '../canvas';
+import { keyFromName, keyProblem, nextPhasesOf, approvalText } from '../index';
+import type { PhaseFlowModel } from '../index';
 import type { BoardSettingsSkill } from './board-settings-host';
 import { useBoardSettingsHost } from './board-settings-host';
 import { intakeSentence, movesOnItsOwn, sessionSpans } from './canvas-model';
@@ -114,7 +113,6 @@ export function BoardSettingsPhaseFlow({
 
   return (
     <SharedPhaseFlow
-      boardId={boardId}
       model={flow}
       totals={totals}
       selectedPhase={selectedPhase}

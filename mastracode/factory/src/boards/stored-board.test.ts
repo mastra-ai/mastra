@@ -15,6 +15,7 @@ import {
   boardDefinitionOf,
   codeBehaviourConflicts,
   compileStoredBoard,
+  grantedTools,
   mergeCodeBehaviour,
   storedBoardInputSchema,
 } from './stored-board.js';
@@ -124,6 +125,18 @@ describe('boards authored through the API', () => {
     expect([...board.phases.done!.nextPhases]).toEqual([]);
     expect(board.allowsTransition('done', 'inbox')).toBe(false);
     expect(board.initialPhase).toBe('inbox');
+  });
+
+  it('keep their icons', () => {
+    const rocket = { name: 'rocket', hue: 44 };
+    const kept = compileStoredBoard({
+      key: 'bugs',
+      name: 'Bugs',
+      icon: rocket,
+      phases: [{ key: 'inbox', name: 'Inbox', kind: 'resting', icon: rocket }, ...phases().slice(1)],
+    });
+    expect(kept.icon).toEqual(rocket);
+    expect(kept.phases.inbox!.icon).toEqual(rocket);
   });
 
   it('keep the agent a phase names through save and reload, and leave code-agent phases unchanged', () => {
@@ -888,5 +901,22 @@ describe('the reviewer seat on an edited Work board', () => {
       ],
     });
     expect(startsInAutoPhase(boardRegistryOf([bugs]), card('bugs', 'pr-review'), review)).toBe(false);
+  });
+});
+
+describe('grantedTools', () => {
+  it('keeps every tool id a stored phase grants, once each, without the retired review tools', () => {
+    expect(
+      grantedTools([
+        'source_control_create_change_request',
+        'factory_record_review_verdict',
+        'deploy_preview',
+        'deploy_preview',
+        'factory_review_source',
+        'linear_create_issue',
+      ]),
+    ).toEqual(['source_control_create_change_request', 'deploy_preview', 'linear_create_issue']);
+    expect(grantedTools(['factory_review_source'])).toBeUndefined();
+    expect(grantedTools(null)).toBeUndefined();
   });
 });

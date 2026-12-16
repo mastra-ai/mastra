@@ -114,7 +114,7 @@ Creates or resumes the session.
     type: 'string',
     isOptional: true,
     description:
-      "Memory resource that owns the session's threads. Defaults to the session id, so a session created with only an id keeps one resource of its own.",
+      "Memory resource that owns the session's threads. When omitted, a session that already exists, or a stored thread with the session id, keeps its resource. Otherwise it defaults to the session id, so a new session created with only an id keeps one resource of its own.",
   },
   {
     name: 'tags',
@@ -242,7 +242,7 @@ Switches the active mode.
 Switches the session's active model and persists it as the current model for the active thread, independently of mode changes. Pass `{ thinkingLevel }` as the second argument to apply and persist a thinking level with the model.
 
 ```typescript
-await session.switchModel('__GATEWAY_ANTHROPIC_MODEL_SONNET__', {
+await session.switchModel('__ROUTER_ANTHROPIC_MODEL_SONNET__', {
   thinkingLevel: 'high',
 })
 ```

@@ -727,7 +727,7 @@ describe('createLLMExecutionStep gateway provider tools', () => {
           model: {
             specificationVersion: 'v2' as const,
             provider: 'mock-provider',
-            modelId: MODEL_TOKENS.__GATEWAY_OPENAI_MODEL_BASE__,
+            modelId: MODEL_TOKENS.__ROUTER_OPENAI_MODEL__,
             supportedUrls: {},
             doGenerate: vi.fn(),
             doStream: vi.fn(async () => ({
@@ -1739,7 +1739,7 @@ describe('createLLMExecutionStep gateway provider tools', () => {
         doStream,
       } as any,
     });
-    const run = async (models: any[]) => {
+    const run = async (models: any[], inputProcessors?: OuterLLMRun<{}>['inputProcessors']) => {
       const logger = { error: vi.fn(), warn: vi.fn(), debug: vi.fn(), info: vi.fn() };
       const step = createLLMExecutionStep({
         agentId: 'test-agent',
@@ -1751,6 +1751,7 @@ describe('createLLMExecutionStep gateway provider tools', () => {
         outputWriter: vi.fn(),
         messageList,
         models,
+        inputProcessors,
         tools: {},
         streamState: { serialize: vi.fn(), deserialize: vi.fn() },
         _internal: { generateId: () => 'generated-id', threadId: 'thread-123', resourceId: 'resource-456' },
@@ -1769,8 +1770,7 @@ describe('createLLMExecutionStep gateway provider tools', () => {
       expect(logger.error).not.toHaveBeenCalled();
       expect(logger.warn).toHaveBeenCalledTimes(1);
       expect(logger.warn).toHaveBeenCalledWith(
-        'Model primary-model failed; falling back to secondary-model',
-        expect.objectContaining({ modelId: 'primary-model', nextModelId: 'secondary-model' }),
+        'Model mock-provider/primary-model failed; falling back to mock-provider/secondary-model (attempt 1/2): HTTP 503: primary failed',
       );
     });
 
@@ -1794,8 +1794,67 @@ describe('createLLMExecutionStep gateway provider tools', () => {
       expect(result.stepResult.reason).toBe('error');
       expect(logger.warn).toHaveBeenCalledTimes(1);
       expect(logger.warn).toHaveBeenCalledWith(
-        'Model primary-model failed; falling back to secondary-model',
-        expect.anything(),
+        'Model mock-provider/primary-model failed; falling back to mock-provider/secondary-model (attempt 1/2): HTTP 503: primary failed',
+      );
+    });
+    it('logs compact diagnostics when an upstream API error escapes the last attempt', async () => {
+      const error = new APICallError({
+        message: 'Bad Gateway',
+        url: 'https://upstream.example.com/v1/messages',
+        statusCode: 502,
+        requestBodyValues: { prompt: 'private prompt' },
+        responseBody: 'unrecognized body\nsecond line',
+        responseHeaders: { 'x-request-id': 'req_final' },
+      });
+      const doStream = succeedingStream();
+      const { logger, result } = await run(
+        [makeModel('last-model', doStream)],
+        [
+          {
+            id: 'upstream-request-processor',
+            processLLMRequest: async () => {
+              throw error;
+            },
+          },
+        ],
+      );
+
+      expect(result).toBe(error);
+      expect(doStream).not.toHaveBeenCalled();
+      expect(logger.error.mock.calls).toEqual([
+        ['Error executing model mock-provider/last-model: HTTP 502: Bad Gateway (request id req_final)'],
+      ]);
+      const errorOutput = JSON.stringify(logger.error.mock.calls);
+      for (const raw of [
+        'private prompt',
+        'requestBodyValues',
+        'responseHeaders',
+        'responseBody',
+        'unrecognized body',
+      ]) {
+        expect(errorOutput).not.toContain(raw);
+      }
+      expect(logger.debug).toHaveBeenCalledWith('Upstream LLM API error details', { error });
+    });
+
+    it('names the provider and model a processor switched to when that attempt falls back', async () => {
+      const overrideModel = {
+        ...makeModel('primary-model', failingStream('override')).model,
+        provider: 'override-provider',
+      };
+      const { logger } = await run(
+        [makeModel('primary-model', succeedingStream()), makeModel('secondary-model', succeedingStream())],
+        [
+          {
+            id: 'override-model',
+            processInputStep: async ({ model }: any) =>
+              model.provider === 'mock-provider' && model.modelId === 'primary-model' ? { model: overrideModel } : {},
+          },
+        ],
+      );
+
+      expect(logger.warn).toHaveBeenCalledWith(
+        'Model override-provider/primary-model failed; falling back to mock-provider/secondary-model (attempt 1/2): HTTP 503: override failed',
       );
     });
   });
