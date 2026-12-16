@@ -4,6 +4,7 @@ import type {
   InstalledBoardInfo,
   SessionActivityResponse,
   WireAuditPage,
+  WorkItemActivityResponse,
   WorkItemStartersResponse,
 } from '@mastra/client-js';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -30,7 +31,7 @@ function setup() {
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     </MastraReactProvider>
   );
-  return { wrapper };
+  return { wrapper, queryClient };
 }
 
 type AuditEvent = WireAuditPage['events'][number];
@@ -86,6 +87,35 @@ function serveCards(answer: (since: number) => Response | Promise<Response>) {
 }
 
 describe('useFactoryActivity', () => {
+  describe('when the host has no session activity route', () => {
+    it.each([
+      { runStarts: { starts: [] }, status: 'success' },
+      { runStarts: null, status: 'error' },
+    ])('keeps the card counts and reports $status without additional requests', async ({ runStarts, status }) => {
+      const activity: WorkItemActivityResponse = {
+        total: 4,
+        createdAt: [],
+        doneAt: [],
+        runStarts,
+        supportsSessionActivity: false,
+      };
+      const pages = serveTrail([], 200);
+      const live = vi.fn(() => HttpResponse.json(idle));
+      serveCards(() => HttpResponse.json(activity));
+      server.use(http.get(`${API}/session-activity`, live));
+      const { wrapper, queryClient } = setup();
+
+      const { result } = renderHook(() => useFactoryActivity(FP, 'week'), { wrapper });
+
+      await waitFor(() => expect(result.current.runsStatus).toBe(status));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(result.current.cardTimes.total).toBe(4);
+      expect(result.current.runStarts.starts).toEqual([]);
+      expect(pages).toHaveLength(0);
+      expect(live).not.toHaveBeenCalled();
+    });
+  });
+
   describe('when the project ran more than one page of runs this week', () => {
     it('counts only run starts, and stops reading once it reaches the start of the week', async () => {
       const trail = [
@@ -177,13 +207,14 @@ describe('useFactoryActivity', () => {
 
   describe('when the server is too old to count cards', () => {
     it('holds no cards, so the band stays hidden', async () => {
-      serveTrail([], 200);
+      const pages = serveTrail([], 200);
       serveCards(() => HttpResponse.json({ error: 'Not found' }, { status: 404 }));
-      const { wrapper } = setup();
+      const { wrapper, queryClient } = setup();
 
       const { result } = renderHook(() => useFactoryActivity(FP, 'week'), { wrapper });
 
-      await waitFor(() => expect(result.current.runsStatus).toBe('success'));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(pages).toHaveLength(0);
       expect(result.current.cardTimes).toEqual({ total: 0, createdAt: [], doneAt: [] });
     });
   });

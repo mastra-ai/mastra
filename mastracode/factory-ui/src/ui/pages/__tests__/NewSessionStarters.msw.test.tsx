@@ -1,3 +1,4 @@
+import type { WorkItemActivityResponse } from '@mastra/client-js';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -278,6 +279,31 @@ describe('the new session page', () => {
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(screen.queryByRole('list', { name: 'Start from the board' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'This week' })).not.toBeInTheDocument();
+  });
+
+  it('shows a busy week without paging the audit trail and shares the sidebar’s live session read', async () => {
+    stubDraftRoute();
+    const activity: WorkItemActivityResponse = {
+      total: 1,
+      createdAt: [],
+      doneAt: [],
+      supportsSessionActivity: true,
+      runStarts: { starts: Array<number>(3927).fill(Date.now()) },
+    };
+    const audit = vi.fn();
+    const live = vi.fn();
+    const project = `${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}`;
+    server.use(
+      http.get(`${project}/work-items/activity`, () => HttpResponse.json(activity)),
+      http.get(`${project}/audit`, audit),
+      http.get(`${project}/session-activity`, live),
+    );
+    const { client } = renderDraft();
+    const week = await screen.findByRole('region', { name: 'This week' });
+    await within(week).findByRole('button', { name: /3,927 agent runs/ });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(audit).not.toHaveBeenCalled();
+    expect(live).toHaveBeenCalledTimes(1);
   });
 
   it('totals what came in, what agents started and what shipped this week, offers a recap only when something shipped, and narrows to today without fetching again', async () => {

@@ -3553,6 +3553,7 @@ describe('GET /web/factory/projects/:id/work-items/activity', () => {
       total: 2,
       createdAt: ['2026-06-15T12:00:00.000Z'],
       doneAt: ['2026-06-16T09:00:00.000Z'],
+      supportsSessionActivity: false,
     });
   });
 

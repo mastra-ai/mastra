@@ -172,6 +172,14 @@ export interface FactoryStorageOps {
 
   count?(collection: string, where: CollectionWhere): Promise<number>;
 
+  /** Epoch milliseconds, newest first, including `since`. Reads only the indexed timestamp column. */
+  recentTimestamps?(
+    collection: string,
+    where: CollectionWhere,
+    column: string,
+    range: { since: Date; limit: number },
+  ): Promise<number[]>;
+
   /**
    * Insert one row, returning it (with the generated `uuid-pk` populated).
    * Throws {@link UniqueViolationError} on any unique-constraint conflict.

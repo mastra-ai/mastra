@@ -116,11 +116,16 @@ export const workItemStartersResponseSchema = z.object({
   stale: countSchema,
 });
 
-/** When the project's cards were created and completed since an instant, and how many cards it has in all. */
+/** The band shows a lower bound when a period exceeds this many runs. */
+export const MAX_ACTIVITY_RUNS = 4000;
+
 export const workItemActivityResponseSchema = z.object({
   total: countSchema,
   createdAt: z.array(z.string()),
   doneAt: z.array(z.string()),
+  /** Epoch milliseconds for local chart boundaries. Omitted on older hosts, null on a failed read. */
+  runStarts: z.object({ starts: z.array(z.number().int()), completeAfter: z.number().int().optional() }).nullish(),
+  supportsSessionActivity: z.boolean().optional(),
 });
 
 /** What a card is doing, as its board's engine last recorded it. */

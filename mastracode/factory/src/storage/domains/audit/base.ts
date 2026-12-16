@@ -14,6 +14,7 @@
  * whose message drove the run. Rule-driven events carry `actor_type = 'system'`.
  */
 
+import { MAX_ACTIVITY_RUNS } from '@internal/factory-contract';
 import type { AuditActorType, AuditContext, AuditEventRow, AuditTarget } from '@internal/factory-contract';
 
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
@@ -259,6 +260,19 @@ export class AuditStorage extends FactoryStorageDomain {
       occurred_at: input.occurredAt ?? new Date(),
     });
     return toRow(inserted);
+  }
+
+  async runStarts({ orgId, factoryProjectId }: { orgId: string; factoryProjectId: string }, since: number) {
+    const starts = await this.#db.recentTimestamps?.(
+      AUDIT_EVENTS_SCHEMA.name,
+      { org_id: orgId, factory_project_id: factoryProjectId, action: 'factory.run.started' },
+      'occurred_at',
+      { since: new Date(since), limit: MAX_ACTIVITY_RUNS + 1 },
+    );
+    if (!starts) return undefined;
+    // The first omitted run marks the last instant for which a count may be incomplete.
+    const completeAfter = starts.length > MAX_ACTIVITY_RUNS ? starts.pop() : undefined;
+    return { starts, completeAfter };
   }
 
   /** List an org's audit events newest-first (or oldest-first with `after`) with keyset pagination. */

@@ -16,7 +16,7 @@ import { requireProject } from '../api/project.js';
 import { DEFAULT_BOARD_ID } from '../boards/index.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import { overtakenDecisionIds } from '../rules/decision-applicability.js';
-import type { AuditEmitter } from '../storage/domains/audit/domain.js';
+import type { AuditDomain, AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { resolveFactoryProposal, retryFactoryDecision } from '../work-items/decision-actions.js';
@@ -39,7 +39,8 @@ import {
 export interface BoardLiveStateRoutesDeps extends RouteDependencies {
   projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
   workItems: WorkItemsStorage;
-  audit: AuditEmitter;
+  audit: AuditEmitter & Partial<Pick<AuditDomain, 'runStarts'>>;
+  supportsSessionActivity?: boolean;
   boards: ProjectBoardSource;
   /**
    * This server's dispatcher slot usage, shown as detail beside the queue's counts. The counts come
@@ -193,7 +194,6 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
         },
       }),
 
-      // ── When cards were created and completed, for a new session's band ─────
       defineOperation('workItemActivity', {
         access: 'read',
         effect: 'read',
@@ -205,9 +205,17 @@ export class BoardLiveStateRoutes extends Route<BoardLiveStateRoutesDeps> {
           if (!query.success) return json({ error: 'invalid_activity_since' }, 400);
           const project = { orgId: resolved.orgId, factoryProjectId: resolved.factoryProjectId };
           await workItems.ensureReady();
-          const [cards, registry] = await Promise.all([workItems.listShared(project), boards.load(project)]);
-          const answer = hashedBody(workItemActivity(cards, registry, query.data.since));
-          // A draft tab asks again on each feed frame; most frames change no card of the period.
+          const { since } = query.data;
+          const [cards, registry, runStarts] = await Promise.all([
+            workItems.listShared(project),
+            boards.load(project),
+            this.deps.audit.runStarts?.(project, since),
+          ]);
+          const answer = hashedBody({
+            ...workItemActivity(cards, registry, since),
+            runStarts,
+            supportsSessionActivity: this.deps.supportsSessionActivity ?? false,
+          });
           const headers = { ETag: answer.etag, 'Cache-Control': 'private, no-cache' };
           if (matchesEtag(ctx.ifNoneMatch, answer.etag)) return empty(304, headers);
           return text(answer.json, 200, { ...headers, 'Content-Type': 'application/json; charset=UTF-8' });

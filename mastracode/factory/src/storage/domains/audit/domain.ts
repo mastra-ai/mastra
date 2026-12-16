@@ -234,6 +234,17 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
     return this.#audit.list(input);
   }
 
+  async runStarts(project: { orgId: string; factoryProjectId: string }, since: number) {
+    try {
+      await this.#audit.ensureReady();
+      return await this.#audit.runStarts(project, since);
+    } catch (error) {
+      // Keep card counts available without reporting zero runs when the audit store fails.
+      console.warn('[Audit] Failed to read run activity', error);
+      return null;
+    }
+  }
+
   async emit({ context, input }: { context: Context; input: EmitAuditInput }): Promise<void> {
     await this.#emit(input, () => ({
       tenant: this.#auth.tenant(context),

@@ -1,9 +1,11 @@
+import { MAX_ACTIVITY_RUNS } from '@internal/factory-contract';
 import type { Factory, SessionActivityResponse, WorkItemActivityResponse } from '@mastra/client-js';
 import { queryOptions, skipToken, useQuery } from '@tanstack/react-query';
 import type { UseQueryOptions } from '@tanstack/react-query';
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
+import { FEED_STALE_TIME } from './stale-time';
 import { useSessionActivityQuery } from './use-board-activity';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -13,7 +15,7 @@ const DAY_MS = 24 * HOUR_MS;
 export type WorkItemActivityDepth = 'week' | 'month';
 const ACTIVITY_DAYS: Record<WorkItemActivityDepth, number> = { week: 7, month: 30 };
 
-/** When cards were created and completed over the last `depth`, for the activity band. */
+/** Card and run activity over the last `depth`, shared with the route loader. */
 export function workItemActivityQueryOptions(
   factory: Factory,
   depth: WorkItemActivityDepth,
@@ -31,7 +33,7 @@ export function workItemActivityQueryOptions(
       const since = Math.floor((Date.now() - ACTIVITY_DAYS[depth] * DAY_MS) / HOUR_MS) * HOUR_MS;
       return factory.activity(since);
     },
-    // Refreshed with the board, by the feed provider and on return to a hidden tab.
+    staleTime: FEED_STALE_TIME,
     refetchOnWindowFocus: true,
   });
 }
@@ -46,10 +48,9 @@ export interface RunStarts {
 
 /** The most events the audit route answers in one page. */
 const RUN_STARTS_PAGE_SIZE = 200;
-/** The most pages one read of run starts goes through: a busier month is counted from its newest runs. */
-const MAX_RUN_STARTS_PAGES = 20;
+const MAX_RUN_STARTS_PAGES = Math.ceil(MAX_ACTIVITY_RUNS / RUN_STARTS_PAGE_SIZE);
 
-/** When the project's automated runs started over the last `depth`, read from its audit trail. */
+/** Compatibility with servers that only return card times in the activity response. */
 export function runStartsQueryOptions(
   factory: Factory | undefined,
   depth: WorkItemActivityDepth,
@@ -100,6 +101,29 @@ const NO_CARD_TIMES: WorkItemActivityResponse = { total: 0, createdAt: [], doneA
 const NO_RUN_STARTS: RunStarts = { starts: [], completeAfter: Number.NEGATIVE_INFINITY };
 const NO_LIVE_CARDS: SessionActivityResponse['cards'] = { working: 0, waiting: 0 };
 
+function useActivityRuns(
+  factory: Factory,
+  depth: WorkItemActivityDepth,
+  { total, runStarts }: WorkItemActivityResponse,
+  asOf: number,
+): Pick<FactoryActivity, 'runStarts' | 'runsStatus' | 'asOf'> {
+  const needsAudit = total > 0 && runStarts === undefined;
+  const audit = useQuery(runStartsQueryOptions(needsAudit ? factory : undefined, depth));
+  if (runStarts === undefined) {
+    return {
+      runStarts: audit.data ?? NO_RUN_STARTS,
+      runsStatus: audit.status,
+      asOf: Math.max(asOf, audit.dataUpdatedAt),
+    };
+  }
+  if (runStarts === null) return { runStarts: NO_RUN_STARTS, runsStatus: 'error', asOf };
+  return {
+    runStarts: { starts: runStarts.starts, completeAfter: runStarts.completeAfter ?? Number.NEGATIVE_INFINITY },
+    runsStatus: 'success',
+    asOf,
+  };
+}
+
 /**
  * When cards came in and shipped, when runs started, and what runs now, over the last `depth`. A server
  * too old to count cards answers 404, and `cardTimes` then holds none.
@@ -111,13 +135,13 @@ export function useFactoryActivity(factoryProjectId: string, depth: WorkItemActi
   // The month's instants contain the week's, and the week's show the last seven days of a month still loading.
   const [asked, other] = depth === 'month' ? [month, week] : [week, month];
   const shown = asked.data ? asked : other;
-  const runs = useQuery(runStartsQueryOptions(factory, depth));
-  const live = useSessionActivityQuery(factoryProjectId).data?.cards;
+  const cardTimes = shown.data ?? NO_CARD_TIMES;
+  const runs = useActivityRuns(factory, depth, cardTimes, shown.dataUpdatedAt);
+  const showLive = cardTimes.total > 0 && cardTimes.supportsSessionActivity !== false;
+  const live = useSessionActivityQuery(showLive ? factoryProjectId : undefined).data?.cards;
   return {
-    cardTimes: shown.data ?? NO_CARD_TIMES,
-    runStarts: runs.data ?? NO_RUN_STARTS,
-    runsStatus: runs.status,
+    cardTimes,
+    ...runs,
     live: live ?? NO_LIVE_CARDS,
-    asOf: Math.max(shown.dataUpdatedAt, runs.dataUpdatedAt),
   };
 }

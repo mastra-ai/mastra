@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { toBoardSource } from '../boards/project-boards.js';
 import { createTriageWorkRegistry } from '../boards/test-utils.js';
+import { AuditDomain } from '../storage/domains/audit/domain.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import { BoardLiveStateRoutes } from './board-live-state.js';
@@ -18,7 +19,10 @@ beforeEach(async () => {
   projectId = (await seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name: 'served' } })).id;
 });
 
-function app(emit: () => Promise<void>) {
+function app(emit?: () => Promise<void>) {
+  const auth = fakeRouteAuth();
+  const audit = new AuditDomain({ auth, audit: seed.audit, projects: seed.projects });
+  if (emit) audit.emit = emit;
   const hono = new Hono();
   hono.use('*', async (c, next) => {
     c.set('factoryAuthUser' as never, user as never);
@@ -27,8 +31,8 @@ function app(emit: () => Promise<void>) {
   mountApiRoutes(
     hono as never,
     new BoardLiveStateRoutes({
-      auth: fakeRouteAuth(),
-      audit: { emit },
+      auth,
+      audit,
       projects: seed.projects,
       workItems: seed.workItems,
       boards: toBoardSource(createTriageWorkRegistry()),
@@ -99,22 +103,44 @@ describe('BoardLiveStateRoutes', () => {
       await card('Login fails', ['bug', 'Auth']);
       await card('Logout is slow', ['Auth']);
 
-      const res = await app(async () => {}).request(`/web/factory/projects/${projectId}/work-items/starters`);
+      const res = await app().request(`/web/factory/projects/${projectId}/work-items/starters`);
 
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ untriaged: 2, unplannedBugs: 1, sweep: { area: 'Auth', count: 2 } });
     });
 
-    it("lists when cards came in for a new session's activity band", async () => {
-      const since = new Date(Date.now() - 60_000).toISOString();
+    it('returns only project run starts in the period and refreshes the band when a run starts', async () => {
+      const since = Date.now() - 60_000;
       const item = await card('Login fails', []);
-
-      const res = await app(async () => {}).request(
-        `/web/factory/projects/${projectId}/work-items/activity?since=${encodeURIComponent(since)}`,
-      );
-
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ total: 1, createdAt: [item.createdAt.toISOString()], doneAt: [] });
+      const run = {
+        orgId: 'org1',
+        factoryProjectId: projectId,
+        occurredAt: new Date(since),
+        action: 'factory.run.started',
+        actorId: 'worker',
+        targets: [],
+        metadata: { trace: 'private' },
+      };
+      await seed.audit.record(run);
+      await seed.audit.record({ ...run, orgId: 'other' });
+      await seed.audit.record({ ...run, factoryProjectId: 'other' });
+      await seed.audit.record({ ...run, action: 'factory.run.ended' });
+      await seed.audit.record({ ...run, occurredAt: new Date(since - 1) });
+      const server = app();
+      const path = `/web/factory/projects/${projectId}/work-items/activity?since=${new Date(since).toISOString()}`;
+      const first = await server.request(path);
+      expect(await first.json()).toEqual({
+        total: 1,
+        createdAt: [item.createdAt.toISOString()],
+        doneAt: [],
+        runStarts: { starts: [since] },
+        supportsSessionActivity: false,
+      });
+      const headers = { 'if-none-match': first.headers.get('etag') ?? '' };
+      expect((await server.request(path, { headers })).status).toBe(304);
+      await seed.audit.record({ ...run, occurredAt: new Date(since + 1) });
+      const next = await server.request(path, { headers });
+      expect(await next.json()).toMatchObject({ runStarts: { starts: [since + 1, since] } });
     });
   });
 });

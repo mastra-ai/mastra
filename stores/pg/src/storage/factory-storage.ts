@@ -350,6 +350,23 @@ class PgFactoryStorageOps implements FactoryStorageOps {
     return this.#select<T>(this.#queryable, collection, where, opts);
   }
 
+  async recentTimestamps(
+    collection: string,
+    where: CollectionWhere,
+    column: string,
+    { since, limit }: { since: Date; limit: number },
+  ): Promise<number[]> {
+    const schema = this.#schema(collection);
+    if (this.#column(schema, column).type !== 'timestamp') throw new Error(`Expected a timestamp column: ${column}`);
+    const filter = this.#buildWhere(schema, where, 3);
+    const { rows } = await this.#queryable.query<{ at: Date | string }>(
+      `SELECT "${column}" AS at FROM "${schema.name}"
+       WHERE ${filter.sql} AND "${column}" >= $1 ORDER BY "${column}" DESC LIMIT $2`,
+      [since, limit, ...filter.args],
+    );
+    return rows.map(row => new Date(row.at).getTime());
+  }
+
   async count(collection: string, where: CollectionWhere): Promise<number> {
     const schema = this.#schema(collection);
     const filter = this.#buildWhere(schema, where);

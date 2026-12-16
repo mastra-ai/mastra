@@ -286,6 +286,23 @@ class LibSQLFactoryStorageOps implements FactoryStorageOps {
     return this.#select<T>(collection, where, opts);
   }
 
+  async recentTimestamps(
+    collection: string,
+    where: CollectionWhere,
+    column: string,
+    { since, limit }: { since: Date; limit: number },
+  ): Promise<number[]> {
+    const schema = this.#schema(collection);
+    if (this.#column(schema, column).type !== 'timestamp') throw new Error(`Expected a timestamp column: ${column}`);
+    const filter = this.#buildWhere(schema, where);
+    const { rows } = await this.#client.execute({
+      sql: `SELECT "${column}" AS at FROM "${schema.name}"
+            WHERE ${filter.sql} AND "${column}" >= ? ORDER BY "${column}" DESC LIMIT ?`,
+      args: [...filter.args, since.toISOString(), limit],
+    });
+    return rows.map(row => Date.parse(String(row.at)));
+  }
+
   async count(collection: string, where: CollectionWhere): Promise<number> {
     const schema = this.#schema(collection);
     const filter = this.#buildWhere(schema, where);

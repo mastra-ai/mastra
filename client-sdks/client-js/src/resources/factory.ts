@@ -398,7 +398,7 @@ export class Factory extends BaseResource {
     return this.request(`${this.project}/work-items/${encodeURIComponent(workItemId)}/run-state`, { signal });
   }
 
-  /** When the project's cards were created and completed since `since`, and how many cards it has in all. */
+  /** Card activity and, on hosts that support it, run start times since `since` in epoch milliseconds. */
   activity(since: number, { signal }: Read = {}): Promise<WorkItemActivityResponse> {
     const query = new URLSearchParams({ since: new Date(since).toISOString() });
     return this.request(`${this.project}/work-items/activity?${query}`, { signal });

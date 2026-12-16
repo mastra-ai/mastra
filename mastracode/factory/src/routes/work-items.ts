@@ -129,6 +129,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
   /** Every operation these routes serve, the board's and the inbox's included. */
   operations(): FactoryOperation[] {
     const { audit, workItems, queueHealth, startCoordinator, liveSessions, projectSessions, activeRuns } = this.deps;
+    const supportsSessionActivity = projectSessions !== undefined && activeRuns !== undefined;
     return [
       ...new BoardCatalogRoutes({
         auth: this.deps.auth,
@@ -151,6 +152,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
         workItems,
         audit,
         boards: this.#boards,
+        supportsSessionActivity,
         runSlots: this.deps.runSlots,
       }).operations(),
       // ── Flow metrics aggregated over the project's work items ───────────────
@@ -204,7 +206,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
         auth: this.deps.auth,
       }),
 
-      ...(projectSessions && activeRuns
+      ...(supportsSessionActivity
         ? sessionRowOperations({
             workItems,
             boards: this.#boards,
