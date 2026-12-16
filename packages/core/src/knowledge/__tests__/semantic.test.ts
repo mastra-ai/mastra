@@ -53,6 +53,49 @@ describe('Knowledge semantic search', () => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
   });
 
+  it('rejects an outranking stale chunk when the new embedding fails', async () => {
+    const page = { scope: 'org:acme', path: 'policy', name: 'Policy' };
+    await knowledge.upsertPage({ ...page, body: 'refund' });
+    await knowledge.upsertPage({ ...page, path: 'live', name: 'Live', body: 'shipping' });
+    embedder.fail = true;
+    await knowledge.upsertPage({ ...page, body: 'holiday' });
+    embedder.fail = false;
+    expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual(['Live']);
+  });
+
+  it('rejects retired IDs before ranking even when vector deletes fail', async () => {
+    const page = { scope: 'org:acme', path: 'policy', name: 'Policy' };
+    await knowledge.upsertPage({ ...page, body: 'refund' });
+    const retired = vector.ids()[0]!;
+    vector.failDeletes = true;
+    await knowledge.upsertPage({ ...page, body: 'shipping' });
+    const current = vector.ids().find(id => id !== retired);
+    expect(current).toBeDefined();
+    vector.query = async () => [{ id: retired, score: 1 }];
+    expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual([]);
+    vector.query = async () => [
+      { id: retired, score: 1 },
+      { id: current!, score: 0.5 },
+    ];
+    expect(titles(await acme()('knowledge_search', { query: 'delivery' }))).toEqual(['Policy']);
+  });
+
+  it('keeps legacy indexes isolated and warns until a full backfill completes', async () => {
+    const indexName = 'knowledge_pages_dimension_4';
+    await vector.createIndex({ indexName, dimension: 4 });
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
+    const search = () => acme()('knowledge_search', { query: 'reimbursement' });
+    expect(titles(await search())).toEqual([]);
+    expect(warnings.join(' ')).toContain('knowledge.reembed()');
+    let result = await knowledge.reembed({ limit: 1 });
+    while (result.nextCursor) {
+      expect(titles(await search())).toEqual([]);
+      result = await knowledge.reembed({ limit: 1, cursor: result.nextCursor });
+    }
+    expect(titles(await search())).toEqual(['Policy']);
+    expect(vector.indexes.get(indexName)?.rows.size).toBe(0);
+  });
+
   it('finds a page by meaning that keyword search misses', async () => {
     await acme()('knowledge_page', {
       op: 'write',

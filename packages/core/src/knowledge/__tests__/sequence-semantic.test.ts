@@ -60,6 +60,18 @@ describe('Knowledge semantic search over sequence items', () => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
   });
 
+  it('finds a sequence item semantically with revision IDs after migration', async () => {
+    await vector.createIndex({ indexName: 'knowledge_pages_dimension_4', dimension: 4 });
+    const support = await log('Log');
+    const body = 'Customer asked for their money back';
+    await append(acme(), support.ref, body);
+    const search = () => acme()('knowledge_search', { query: 'reimbursement', in: support.ref });
+    expect(itemTexts(await search())).toEqual([]);
+    expect((await knowledge.reembed()).failed).toEqual([]);
+    expect(itemTexts(await search())).toEqual([body]);
+    expect(vector.ids().every(id => /^[a-f0-9]{64}$/.test(id))).toBe(true);
+  });
+
   it('finds an item by meaning that shares no word with the query, mixed in and with `in`', async () => {
     const support = await log('Support log');
     await append(acme(), support.ref, 'Customer asked for their money back');
