@@ -231,10 +231,18 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
   }
 }
 
-/** Follows a local `$ref` (`#/$defs/...`, `#/definitions/...`, `#`) to the schema it points at. */
+/**
+ * Follows a local `$ref` (`#/$defs/...`, `#/definitions/...`, `#`) to the schema it points at. A single-entry
+ * `allOf`, which zod emits around a `$ref` it marks optional, is unwrapped the same way.
+ */
 function derefLocal(schema: Record<string, unknown>, root: Record<string, unknown>): Record<string, unknown> {
   let node = schema;
-  for (let hops = 0; node && typeof node.$ref === 'string' && node.$ref.startsWith('#') && hops < 32; hops++) {
+  for (let hops = 0; node && hops < 32; hops++) {
+    if (Array.isArray(node.allOf) && node.allOf.length === 1 && node.allOf[0] && typeof node.allOf[0] === 'object') {
+      node = node.allOf[0] as Record<string, unknown>;
+      continue;
+    }
+    if (typeof node.$ref !== 'string' || !node.$ref.startsWith('#')) break;
     let target: unknown = root;
     for (const part of node.$ref.slice(1).split('/').filter(Boolean)) {
       const key = decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');
