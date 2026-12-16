@@ -101,26 +101,20 @@ describe('DurableAgent isTaskComplete', () => {
   });
 
   it('keeps scorers + onComplete on the registry and serializes only the JSON-safe shadow', async () => {
+    const scorer = passingScorer();
+    const onComplete = vi.fn();
     const baseAgent = new Agent({
       id: 'task-complete-prep-agent',
       name: 'Task Complete Prep Agent',
       instructions: 'noop',
       model: createTextModel('done') as LanguageModelV2,
+      defaultOptions: { isTaskComplete: { scorers: [scorer as any], onComplete } },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const scorer = passingScorer();
-    const onComplete = vi.fn();
-
+    // The call sets the serializable settings over the defaults' scorers and onComplete.
     const { workflowInput, registryEntry } = await durableAgent.prepare('hello', {
-      isTaskComplete: {
-        scorers: [scorer as any],
-        strategy: 'all',
-        timeout: 2000,
-        parallel: true,
-        suppressFeedback: true,
-        onComplete,
-      } as any,
+      isTaskComplete: { strategy: 'all', timeout: 2000, parallel: true, suppressFeedback: true },
     });
 
     // Closures and class instances stay on the registry.
@@ -130,7 +124,7 @@ describe('DurableAgent isTaskComplete', () => {
     // The workflowInput carries only the JSON-safe sub-keys.
     const serialized = (workflowInput.options as any).isTaskComplete;
     expect(serialized).toEqual({
-      fromAgentDefaults: false,
+      fromAgentDefaults: true,
       scorerIds: ['durable-task-scorer'],
       scorerNames: ['Durable Task Scorer'],
       strategy: 'all',
@@ -160,22 +154,18 @@ describe('DurableAgent isTaskComplete', () => {
 
   it('stops the loop and emits is-task-complete with passed=true when scorers approve the answer', async () => {
     const model = createTextModel('Here is the final answer.');
+    const scorer = passingScorer(1, 'great work');
+    const onComplete = vi.fn();
     const baseAgent = new Agent({
       id: 'task-complete-pass-agent',
       name: 'Task Complete Pass Agent',
       instructions: 'noop',
       model: model as LanguageModelV2,
+      defaultOptions: { isTaskComplete: { scorers: [scorer as any], onComplete } },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const scorer = passingScorer(1, 'great work');
-    const onComplete = vi.fn();
-
     const { output, cleanup } = await durableAgent.stream('go', {
-      isTaskComplete: {
-        scorers: [scorer as any],
-        onComplete,
-      } as any,
       maxSteps: 5,
     });
 
@@ -201,21 +191,18 @@ describe('DurableAgent isTaskComplete', () => {
   it('does not persist the completion report to memory when the check passes', async () => {
     const memory = new MockMemory();
     const model = createTextModel('Here is the final answer.');
+    const scorer = passingScorer();
     const baseAgent = new Agent({
       id: 'task-complete-no-report-agent',
       name: 'Task Complete No Report Agent',
       instructions: 'noop',
       model: model as LanguageModelV2,
+      defaultOptions: { isTaskComplete: { scorers: [scorer as any] } },
       memory,
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const scorer = passingScorer();
-
     const { output, cleanup } = await durableAgent.stream('go', {
-      isTaskComplete: {
-        scorers: [scorer as any],
-      } as any,
       maxSteps: 3,
       memory: { thread: 'thread-no-report', resource: 'resource-no-report' },
     });
@@ -231,20 +218,17 @@ describe('DurableAgent isTaskComplete', () => {
 
   it('continues the loop with feedback when scorers reject the answer, then stops at maxSteps', async () => {
     const model = createSequencedTextModel(['first try', 'second try', 'third try']);
+    const scorer = failingScorer(0, 'incomplete');
     const baseAgent = new Agent({
       id: 'task-complete-fail-agent',
       name: 'Task Complete Fail Agent',
       instructions: 'noop',
       model: model as LanguageModelV2,
+      defaultOptions: { isTaskComplete: { scorers: [scorer as any] } },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const scorer = failingScorer(0, 'incomplete');
-
     const { output, cleanup } = await durableAgent.stream('go', {
-      isTaskComplete: {
-        scorers: [scorer as any],
-      } as any,
       maxSteps: 2,
     });
 
@@ -265,24 +249,22 @@ describe('DurableAgent isTaskComplete', () => {
 
   it('forwards requestContext entries as customContext to isTaskComplete scorers', async () => {
     const model = createTextModel('done');
+    const scorer = passingScorer();
     const baseAgent = new Agent({
       id: 'task-complete-ctx-agent',
       name: 'Task Complete Ctx Agent',
       instructions: 'noop',
       model: model as LanguageModelV2,
+      defaultOptions: { isTaskComplete: { scorers: [scorer as any] } },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const scorer = passingScorer();
     const requestContext = new RequestContext();
     requestContext.set('userId', 'user-123');
     requestContext.set('tenantId', 'tenant-abc');
 
     const { output, cleanup } = await durableAgent.stream('go', {
       requestContext,
-      isTaskComplete: {
-        scorers: [scorer as any],
-      } as any,
       maxSteps: 2,
     });
 
@@ -300,21 +282,17 @@ describe('DurableAgent isTaskComplete', () => {
 
   it('suppresses feedback message when suppressFeedback is true', async () => {
     const model = createSequencedTextModel(['attempt one', 'attempt two']);
+    const scorer = failingScorer();
     const baseAgent = new Agent({
       id: 'task-complete-suppress-agent',
       name: 'Task Complete Suppress Agent',
       instructions: 'noop',
       model: model as LanguageModelV2,
+      defaultOptions: { isTaskComplete: { scorers: [scorer as any], suppressFeedback: true } },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const scorer = failingScorer();
-
     const { output, cleanup } = await durableAgent.stream('go', {
-      isTaskComplete: {
-        scorers: [scorer as any],
-        suppressFeedback: true,
-      } as any,
       maxSteps: 2,
     });
 
@@ -350,20 +328,17 @@ describe('DurableAgent isTaskComplete', () => {
         };
       },
     });
+    const scorer = failingScorer(0, 'incomplete');
     const baseAgent = new Agent({
       id: 'task-complete-zero-output-agent',
       name: 'Task Complete Zero Output Agent',
       instructions: 'noop',
       model: model as LanguageModelV2,
+      defaultOptions: { isTaskComplete: { scorers: [scorer as any] } },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const scorer = failingScorer(0, 'incomplete');
-
     const { output, cleanup } = await durableAgent.stream('go', {
-      isTaskComplete: {
-        scorers: [scorer as any],
-      } as any,
       maxSteps: 4,
     });
 
@@ -407,20 +382,17 @@ describe('DurableAgent isTaskComplete', () => {
         warnings: [],
       }),
     });
+    const scorer = passingScorer(1, 'good enough');
     const baseAgent = new Agent({
       id: 'task-complete-other-output-agent',
       name: 'Task Complete Other Output Agent',
       instructions: 'noop',
       model: model as LanguageModelV2,
+      defaultOptions: { isTaskComplete: { scorers: [scorer as any] } },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const scorer = passingScorer(1, 'good enough');
-
     const { output, cleanup } = await durableAgent.stream('go', {
-      isTaskComplete: {
-        scorers: [scorer as any],
-      } as any,
       maxSteps: 3,
     });
 

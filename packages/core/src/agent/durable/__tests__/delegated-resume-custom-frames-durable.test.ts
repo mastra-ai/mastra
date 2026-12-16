@@ -278,20 +278,19 @@ describe('durable resume custom frames (#22277)', () => {
       model: makeSupervisorModel() as LanguageModelV2,
       agents: { subAgent },
       memory: mockMemory,
+      defaultOptions: {
+        // Redact only the inner tool; everything else passes through unchanged.
+        transform: {
+          targets: ['display'],
+          transformToolPayload: (ctx: any) =>
+            ctx.toolName === 'processOrder' ? '[secret]' : (ctx.input ?? ctx.output ?? ctx.suspendPayload ?? null),
+        },
+      },
     });
     const durableAgent = createDurableAgent({ agent: supervisor, pubsub });
     new Mastra({ agents: { durableAgent }, storage: new InMemoryStore(), logger: false });
 
-    // Redact only the inner tool; everything else passes through unchanged.
-    const result = await durableAgent.stream(`Process order ${ORDER}`, {
-      memory,
-      maxSteps: 5,
-      transform: {
-        targets: ['display'],
-        transformToolPayload: (ctx: any) =>
-          ctx.toolName === 'processOrder' ? '[secret]' : (ctx.input ?? ctx.output ?? ctx.suspendPayload ?? null),
-      },
-    } as any);
+    const result = await durableAgent.stream(`Process order ${ORDER}`, { memory, maxSteps: 5 });
     for await (const chunk of result.fullStream) {
       if (chunk.type === 'tool-call-approval') break;
     }

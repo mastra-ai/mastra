@@ -123,19 +123,20 @@ describe('DurableAgent.recover() processors', () => {
   });
 
   // Recovery runs on a process that did not start the run, so it lists the processors the run
-  // started with: the Agent's defaultOptions ones, or none of the Agent's when the call replaced them.
+  // started with: the Agent's defaultOptions ones, or none when the call turned them off with an
+  // empty list (a durable run rejects processors passed to the call).
   it.each([
     { kind: 'durable', from: 'defaultOptions', expected: ['default-input@2'] },
     { kind: 'evented', from: 'defaultOptions', expected: ['default-input@2'] },
-    { kind: 'durable', from: 'the call', expected: [] },
-    { kind: 'evented', from: 'the call', expected: [] },
+    { kind: 'durable', from: "the call's empty list", expected: [] },
+    { kind: 'evented', from: "the call's empty list", expected: [] },
   ] as const)('runs the input processors the run took from $from on $kind', async ({ kind, from, expected }) => {
     const gate = createGate();
     const ran: string[] = [];
     const scenario = createRestartScenario({
       kind,
       storageMode: 'serializing',
-      runId: `recover-processors-${kind}-${from === 'the call' ? 'call' : 'defaults'}`,
+      runId: `recover-processors-${kind}-${from === 'defaultOptions' ? 'defaults' : 'call'}`,
       build: ({ core, generation }) => {
         const stamp = core.createTool({
           id: 'stamp',
@@ -160,12 +161,12 @@ describe('DurableAgent.recover() processors', () => {
     let originalText: Promise<string> | undefined;
     try {
       const original = await scenario.start(async ({ agent, runId }) => {
-        const callInput = from === 'the call' ? { inputProcessors: [inputRecorder('call-input', 1, ran) as any] } : {};
+        const callInput = from === 'defaultOptions' ? {} : { inputProcessors: [] };
         originalText = consumeText(await agent.stream('stamp m1', { runId, ...callInput }));
         return originalText;
       });
       await gate.reached;
-      expect(ran).toEqual([from === 'the call' ? 'call-input@1' : 'default-input@1']);
+      expect(ran).toEqual(from === 'defaultOptions' ? ['default-input@1'] : []);
       const recovered = await scenario.restart(await original.checkpoint());
       expect(recovered.executionError).toBeUndefined();
       expect(recovered.text).toBe('done');

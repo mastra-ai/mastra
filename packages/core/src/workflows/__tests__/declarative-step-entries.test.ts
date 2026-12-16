@@ -448,6 +448,53 @@ describe.each(ENGINES)('declarative step runtime ($name engine)', ({ evented }) 
     },
   );
 
+  describe('.agent() on a durable agent', () => {
+    function durableStep(id: string, response: string, options?: Record<string, unknown>) {
+      const durable = createDurableAgent({ agent: textAgent(id, response), cleanupTimeoutMs: 0 });
+      const wf = createWorkflow({
+        id: `${id}-wf`,
+        inputSchema: z.object({ prompt: z.string() }),
+        outputSchema: z.any(),
+      })
+        .agent(durable, options as any)
+        .commit();
+      const mastra = bind(wf, { agents: { durable } });
+      return { wf, warn: vi.spyOn(mastra.getLogger(), 'warn') };
+    }
+
+    it('reads the result from the output without passing the agent an onFinish', async () => {
+      const { wf, warn } = durableStep('durable-step-agent', 'durable response');
+
+      const result = await (await wf.createRun()).start({ inputData: { prompt: 'say hi' } });
+
+      expect(result.status).toBe('success');
+      if (result.status === 'success') expect(result.result).toEqual({ text: 'durable response' });
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('onFinish'));
+    });
+
+    it('passes on the onFinish the step was given, once', async () => {
+      const onFinish = vi.fn();
+      const { wf } = durableStep('durable-step-on-finish', 'durable response', { onFinish });
+
+      const result = await (await wf.createRun()).start({ inputData: { prompt: 'say hi' } });
+
+      expect(result.status).toBe('success');
+      expect(onFinish).toHaveBeenCalledTimes(1);
+      expect(onFinish.mock.calls[0]![0].text).toBe('durable response');
+    });
+
+    it('returns the structured object', async () => {
+      const { wf } = durableStep('durable-step-structured', '{"answer":"yes"}', {
+        structuredOutput: { schema: z.object({ answer: z.string() }) },
+      });
+
+      const result = await (await wf.createRun()).start({ inputData: { prompt: 'say hi' } });
+
+      expect(result.status).toBe('success');
+      if (result.status === 'success') expect(result.result).toEqual({ answer: 'yes' });
+    });
+  });
+
   it.each([true, { executionEngine: 'default' }, { executionEngine: 'evented' }] as const)(
     'createStep() preserves agent config on a legacy v1 model with durable: %j',
     async durable => {

@@ -8,6 +8,8 @@
  * Bug 15: `{ continue: true }` forces the loop to continue if under maxSteps.
  * Bug 13: `{ continue: false, feedback }` allows one more LLM turn with the
  *          feedback message, then stops (two-phase stop via pendingFeedbackStop).
+ *
+ * The callback comes from the agent's defaultOptions: a durable run rejects one passed to the call.
  */
 
 import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
@@ -109,7 +111,11 @@ function makeNeverStoppingModel() {
   });
 }
 
-function makeAgent(model: LanguageModelV2, toolOutput?: unknown) {
+// A durable run rejects onIterationComplete passed to the call, so the agent gets it from its defaultOptions.
+function makeAgent(
+  model: LanguageModelV2,
+  { toolOutput, onIterationComplete }: { toolOutput?: unknown; onIterationComplete?: (ctx: any) => any } = {},
+) {
   return new Agent({
     id: 'test-agent',
     name: 'test-agent',
@@ -122,6 +128,7 @@ function makeAgent(model: LanguageModelV2, toolOutput?: unknown) {
         execute: async ({ x }: any) => (toolOutput === undefined ? `result-${x}` : toolOutput),
       },
     },
+    defaultOptions: { onIterationComplete },
   });
 }
 
@@ -142,15 +149,13 @@ describe('DurableAgent onIterationComplete callback', () => {
 
   it('stops the loop when callback returns { continue: false } (Bug 15)', async () => {
     const model = makeNeverStoppingModel();
-    const agent = makeAgent(model as LanguageModelV2);
-    const durableAgent = createDurableAgent({ agent, pubsub });
 
     const onIterationComplete = vi.fn(() => ({ continue: false as const }));
 
-    const { fullStream, cleanup } = await durableAgent.stream('Go', {
-      maxSteps: 10,
-      onIterationComplete,
-    });
+    const agent = makeAgent(model as LanguageModelV2, { onIterationComplete });
+    const durableAgent = createDurableAgent({ agent, pubsub });
+
+    const { fullStream, cleanup } = await durableAgent.stream('Go', { maxSteps: 10 });
 
     const chunks: unknown[] = [];
     for await (const chunk of fullStream) {
@@ -170,8 +175,6 @@ describe('DurableAgent onIterationComplete callback', () => {
   it('forces the loop to continue when callback returns { continue: true } (Bug 15)', async () => {
     // Model stops naturally after 1 tool call (finishReason: stop on call 2)
     const model = makeToolCallingModel(1);
-    const agent = makeAgent(model as LanguageModelV2);
-    const durableAgent = createDurableAgent({ agent, pubsub });
 
     let iteration = 0;
     const onIterationComplete = vi.fn(() => {
@@ -183,10 +186,10 @@ describe('DurableAgent onIterationComplete callback', () => {
       return { continue: false as const };
     });
 
-    const { fullStream, cleanup } = await durableAgent.stream('Go', {
-      maxSteps: 10,
-      onIterationComplete,
-    });
+    const agent = makeAgent(model as LanguageModelV2, { onIterationComplete });
+    const durableAgent = createDurableAgent({ agent, pubsub });
+
+    const { fullStream, cleanup } = await durableAgent.stream('Go', { maxSteps: 10 });
 
     const chunks: unknown[] = [];
     for await (const chunk of fullStream) {
@@ -201,8 +204,6 @@ describe('DurableAgent onIterationComplete callback', () => {
 
   it('two-phase stop: { continue: false, feedback } allows one more turn then stops (Bug 13)', async () => {
     const model = makeNeverStoppingModel();
-    const agent = makeAgent(model as LanguageModelV2);
-    const durableAgent = createDurableAgent({ agent, pubsub });
 
     let iteration = 0;
     const onIterationComplete = vi.fn(() => {
@@ -218,10 +219,10 @@ describe('DurableAgent onIterationComplete callback', () => {
       return undefined;
     });
 
-    const { fullStream, cleanup } = await durableAgent.stream('Go', {
-      maxSteps: 10,
-      onIterationComplete,
-    });
+    const agent = makeAgent(model as LanguageModelV2, { onIterationComplete });
+    const durableAgent = createDurableAgent({ agent, pubsub });
+
+    const { fullStream, cleanup } = await durableAgent.stream('Go', { maxSteps: 10 });
 
     const chunks: unknown[] = [];
     for await (const chunk of fullStream) {
@@ -241,8 +242,6 @@ describe('DurableAgent onIterationComplete callback', () => {
 
   it('{ feedback } without continue injects feedback and continues (Bug 13)', async () => {
     const model = makeToolCallingModel(2);
-    const agent = makeAgent(model as LanguageModelV2);
-    const durableAgent = createDurableAgent({ agent, pubsub });
 
     let iteration = 0;
     const onIterationComplete = vi.fn(() => {
@@ -254,10 +253,10 @@ describe('DurableAgent onIterationComplete callback', () => {
       return undefined;
     });
 
-    const { fullStream, cleanup } = await durableAgent.stream('Go', {
-      maxSteps: 10,
-      onIterationComplete,
-    });
+    const agent = makeAgent(model as LanguageModelV2, { onIterationComplete });
+    const durableAgent = createDurableAgent({ agent, pubsub });
+
+    const { fullStream, cleanup } = await durableAgent.stream('Go', { maxSteps: 10 });
 
     const chunks: unknown[] = [];
     for await (const chunk of fullStream) {
@@ -274,8 +273,6 @@ describe('DurableAgent onIterationComplete callback', () => {
 
   it('receives correct iteration context', async () => {
     const model = makeToolCallingModel(1);
-    const agent = makeAgent(model as LanguageModelV2);
-    const durableAgent = createDurableAgent({ agent, pubsub });
 
     const contexts: any[] = [];
     const onIterationComplete = vi.fn((ctx: any) => {
@@ -283,10 +280,10 @@ describe('DurableAgent onIterationComplete callback', () => {
       return undefined;
     });
 
-    const { fullStream, cleanup } = await durableAgent.stream('Go', {
-      maxSteps: 10,
-      onIterationComplete,
-    });
+    const agent = makeAgent(model as LanguageModelV2, { onIterationComplete });
+    const durableAgent = createDurableAgent({ agent, pubsub });
+
+    const { fullStream, cleanup } = await durableAgent.stream('Go', { maxSteps: 10 });
 
     for await (const _ of fullStream) {
       // drain
@@ -318,14 +315,12 @@ describe('DurableAgent onIterationComplete callback', () => {
     ],
   ])('%s in the iteration callback payload', async (_name, toolOutput, expectedResult) => {
     const model = makeToolCallingModel(1);
-    const agent = makeAgent(model as LanguageModelV2, toolOutput);
-    const durableAgent = createDurableAgent({ agent, pubsub });
     const onIterationComplete = vi.fn(() => ({ continue: false as const }));
 
-    const { fullStream, cleanup } = await durableAgent.stream('Go', {
-      maxSteps: 10,
-      onIterationComplete,
-    });
+    const agent = makeAgent(model as LanguageModelV2, { toolOutput, onIterationComplete });
+    const durableAgent = createDurableAgent({ agent, pubsub });
+
+    const { fullStream, cleanup } = await durableAgent.stream('Go', { maxSteps: 10 });
 
     for await (const _ of fullStream) {
       // drain
@@ -344,17 +339,15 @@ describe('DurableAgent onIterationComplete callback', () => {
 
   it('errors in onIterationComplete do not crash the loop', async () => {
     const model = makeToolCallingModel(1);
-    const agent = makeAgent(model as LanguageModelV2);
-    const durableAgent = createDurableAgent({ agent, pubsub });
 
     const onIterationComplete = vi.fn(() => {
       throw new Error('callback boom');
     });
 
-    const { fullStream, cleanup } = await durableAgent.stream('Go', {
-      maxSteps: 10,
-      onIterationComplete,
-    });
+    const agent = makeAgent(model as LanguageModelV2, { onIterationComplete });
+    const durableAgent = createDurableAgent({ agent, pubsub });
+
+    const { fullStream, cleanup } = await durableAgent.stream('Go', { maxSteps: 10 });
 
     // Should not throw — error is caught and logged
     const chunks: unknown[] = [];

@@ -1,8 +1,8 @@
 /**
  * DurableAgent tool payload transform tests.
  *
- * Verifies that the per-call `transform` policy fires for in-process durable
- * runs and stamps `providerMetadata.mastra.toolPayloadTransform` onto the
+ * Verifies that the agent's `defaultOptions.transform` policy fires for durable
+ * runs (a durable run rejects one passed to the call) and stamps `providerMetadata.mastra.toolPayloadTransform` onto the
  * tool-call, tool-result, and tool-error chunks emitted through pubsub.
  */
 
@@ -108,23 +108,22 @@ describe('DurableAgent tool payload transform', () => {
 
     const model = createToolCallThenTextModel('redactedTool', { secret: 'hunter2' }, 'done');
 
+    const policy: ToolPayloadTransformPolicy = {
+      targets: ['display', 'transcript'],
+      transformToolPayload: ctx => `[redacted ${ctx.phase} on ${ctx.target}]`,
+    };
+
     const baseAgent = new Agent({
       id: 'transform-agent',
       name: 'Transform Agent',
       instructions: 'use the tool',
       model: model as any,
       tools: { redactedTool: tool },
+      defaultOptions: { transform: policy },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const policy: ToolPayloadTransformPolicy = {
-      targets: ['display', 'transcript'],
-      transformToolPayload: ctx => `[redacted ${ctx.phase} on ${ctx.target}]`,
-    };
-
-    const { output, cleanup } = await durableAgent.stream('run it', {
-      transform: policy,
-    });
+    const { output, cleanup } = await durableAgent.stream('run it');
 
     const chunks = await drain(output.fullStream as unknown as ReadableStream<any>);
     await cleanup();
@@ -157,15 +156,6 @@ describe('DurableAgent tool payload transform', () => {
       },
     });
 
-    const baseAgent = new Agent({
-      id: 'transform-error-metadata-agent',
-      name: 'Transform Error Metadata Agent',
-      instructions: 'use the tool',
-      model: createToolCallThenTextModel('failingTool', {}, 'done', callProviderMetadata) as any,
-      tools: { failingTool: tool },
-    });
-    const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
-
     const seen: Record<string, unknown> = {};
     const policy: ToolPayloadTransformPolicy = {
       targets: ['display'],
@@ -175,7 +165,17 @@ describe('DurableAgent tool payload transform', () => {
       },
     };
 
-    const { output, cleanup } = await durableAgent.stream('run it', { transform: policy });
+    const baseAgent = new Agent({
+      id: 'transform-error-metadata-agent',
+      name: 'Transform Error Metadata Agent',
+      instructions: 'use the tool',
+      model: createToolCallThenTextModel('failingTool', {}, 'done', callProviderMetadata) as any,
+      tools: { failingTool: tool },
+      defaultOptions: { transform: policy },
+    });
+    const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
+
+    const { output, cleanup } = await durableAgent.stream('run it');
     const chunks = await drain(output.fullStream as unknown as ReadableStream<any>);
     await cleanup();
 
@@ -195,23 +195,22 @@ describe('DurableAgent tool payload transform', () => {
       execute: async () => 'ok',
     });
 
+    const policy: ToolPayloadTransformPolicy = {
+      targets: ['display'],
+      transformToolPayload: () => 'x',
+    };
+
     const baseAgent = new Agent({
       id: 'transform-prep-agent',
       name: 'Transform Prep Agent',
       instructions: 'noop',
       model: createToolCallThenTextModel('tool', {}, 'done') as any,
       tools: { tool },
+      defaultOptions: { transform: policy },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const policy: ToolPayloadTransformPolicy = {
-      targets: ['display'],
-      transformToolPayload: () => 'x',
-    };
-
-    const { workflowInput, registryEntry } = await durableAgent.prepare('hello', {
-      transform: policy,
-    });
+    const { workflowInput, registryEntry } = await durableAgent.prepare('hello');
 
     // Serializable shadow: only `targets`, never the closure.
     expect(workflowInput.options.transform).toEqual({ targets: ['display'] });
@@ -222,7 +221,7 @@ describe('DurableAgent tool payload transform', () => {
     expect(registryEntry.toolPayloadTransform?.targets).toEqual(['display']);
   });
 
-  it('accepts the deprecated per-call `toolPayloadProjection` option like the non-durable agent', async () => {
+  it('accepts the deprecated `toolPayloadProjection` option like the non-durable agent', async () => {
     const tool = createTool({
       id: 'tool',
       description: 't',
@@ -230,25 +229,24 @@ describe('DurableAgent tool payload transform', () => {
       execute: async () => 'ok',
     });
 
+    const projectToolPayload = () => 'x';
     const baseAgent = new Agent({
       id: 'transform-legacy-agent',
       name: 'Transform Legacy Agent',
       instructions: 'noop',
       model: createToolCallThenTextModel('tool', {}, 'done') as any,
       tools: { tool },
+      defaultOptions: { toolPayloadProjection: { targets: ['display'], projectToolPayload } } as any,
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const projectToolPayload = () => 'x';
-    const { workflowInput, registryEntry } = await durableAgent.prepare('hello', {
-      toolPayloadProjection: { targets: ['display'], projectToolPayload },
-    } as any);
+    const { workflowInput, registryEntry } = await durableAgent.prepare('hello');
 
     expect(workflowInput.options.transform).toEqual({ targets: ['display'] });
     expect(registryEntry.toolPayloadTransform?.transformToolPayload).toBe(projectToolPayload);
   });
 
-  it('prefers `transform` over the deprecated `toolPayloadProjection` when a call passes both', async () => {
+  it('prefers `transform` over the deprecated `toolPayloadProjection` when both are set', async () => {
     const tool = createTool({
       id: 'tool',
       description: 't',
@@ -256,21 +254,22 @@ describe('DurableAgent tool payload transform', () => {
       execute: async () => 'ok',
     });
 
+    const transformToolPayload = () => 'from transform';
+    const projectToolPayload = () => 'from projection';
     const baseAgent = new Agent({
       id: 'transform-both-agent',
       name: 'Transform Both Agent',
       instructions: 'noop',
       model: createToolCallThenTextModel('tool', {}, 'done') as any,
       tools: { tool },
+      defaultOptions: {
+        transform: { targets: ['transcript'], transformToolPayload },
+        toolPayloadProjection: { targets: ['display'], projectToolPayload },
+      } as any,
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
 
-    const transformToolPayload = () => 'from transform';
-    const projectToolPayload = () => 'from projection';
-    const { workflowInput, registryEntry } = await durableAgent.prepare('hello', {
-      transform: { targets: ['transcript'], transformToolPayload },
-      toolPayloadProjection: { targets: ['display'], projectToolPayload },
-    } as any);
+    const { workflowInput, registryEntry } = await durableAgent.prepare('hello');
 
     expect(workflowInput.options.transform).toEqual({ targets: ['transcript'] });
     expect(registryEntry.toolPayloadTransform?.targets).toEqual(['transcript']);
@@ -310,6 +309,11 @@ describe('DurableAgent tool payload transform', () => {
 
     const model = createToolCallThenTextModel('secretTool', { secret: 'hunter2' }, 'done');
     const mockMemory = new MockMemory();
+    const policy: ToolPayloadTransformPolicy = {
+      targets: ['display', 'transcript'],
+      transformToolPayload: ctx => `[redacted ${ctx.phase} on ${ctx.target}]`,
+    };
+
     const baseAgent = new Agent({
       id: 'transform-persist-agent',
       name: 'Transform Persist Agent',
@@ -317,6 +321,7 @@ describe('DurableAgent tool payload transform', () => {
       model: model as any,
       memory: mockMemory,
       tools: { secretTool: tool },
+      defaultOptions: { transform: policy },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
     new Mastra({
@@ -326,13 +331,7 @@ describe('DurableAgent tool payload transform', () => {
       pubsub,
     });
 
-    const policy: ToolPayloadTransformPolicy = {
-      targets: ['display', 'transcript'],
-      transformToolPayload: ctx => `[redacted ${ctx.phase} on ${ctx.target}]`,
-    };
-
     const result = await durableAgent.stream('run it', {
-      transform: policy,
       memory: { thread: 'thread-transform-persist', resource: 'resource-transform-persist' },
     });
     await drain(result.fullStream as unknown as ReadableStream<any>);
@@ -379,6 +378,11 @@ describe('DurableAgent tool payload transform', () => {
 
     const model = createToolCallThenTextModel('failingTool', { secret: 'hunter2' }, 'done');
     const mockMemory = new MockMemory();
+    const policy: ToolPayloadTransformPolicy = {
+      targets: ['display', 'transcript'],
+      transformToolPayload: ctx => `[redacted ${ctx.phase} on ${ctx.target}]`,
+    };
+
     const baseAgent = new Agent({
       id: 'transform-error-persist-agent',
       name: 'Transform Error Persist Agent',
@@ -386,6 +390,7 @@ describe('DurableAgent tool payload transform', () => {
       model: model as any,
       memory: mockMemory,
       tools: { failingTool: tool },
+      defaultOptions: { transform: policy },
     });
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
     new Mastra({
@@ -395,13 +400,7 @@ describe('DurableAgent tool payload transform', () => {
       pubsub,
     });
 
-    const policy: ToolPayloadTransformPolicy = {
-      targets: ['display', 'transcript'],
-      transformToolPayload: ctx => `[redacted ${ctx.phase} on ${ctx.target}]`,
-    };
-
     const result = await durableAgent.stream('run it', {
-      transform: policy,
       memory: { thread: 'thread-transform-error-persist', resource: 'resource-transform-error-persist' },
     });
     await drain(result.fullStream as unknown as ReadableStream<any>);

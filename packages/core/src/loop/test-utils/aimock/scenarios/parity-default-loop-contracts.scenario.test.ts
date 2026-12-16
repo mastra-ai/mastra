@@ -50,7 +50,6 @@ import {
   type ModelScript,
   type ParityEngine,
   type ParitySnapshot,
-  type ParityStreamOptions,
   type ParityTarget,
 } from '../parity';
 
@@ -166,6 +165,7 @@ async function runOrdinaryVariant(target: ParityTarget, variant: OrdinaryVariant
     model: variant === 'iter-feedback' ? feedbackScript() : stepScript(3),
     buildAgent: ({ engine, model }) => {
       const onCommit = () => commits.set(engine, commits.get(engine)! + 1);
+      const calls = hookCalls.get(engine)!;
       return new Agent({
         id: 't18-agent',
         name: 't18',
@@ -173,18 +173,16 @@ async function runOrdinaryVariant(target: ParityTarget, variant: OrdinaryVariant
         model,
         memory: new MockMemory(),
         ...(variant === 'iter-feedback' ? {} : { tools: { step: stepTool(onCommit) } }),
+        // A durable run rejects onIterationComplete passed to the call.
+        defaultOptions: {
+          onIterationComplete: variant === 'iter-feedback' ? feedbackHook(calls) : stopHook(calls),
+        },
       });
     },
-    run: async handle => {
-      const options: ParityStreamOptions = {
-        maxSteps: MAX_STEPS,
-        memory: { thread: `t18-thread-${variant}`, resource: `t18-resource-${variant}` },
-        onIterationComplete:
-          variant === 'iter-feedback'
-            ? feedbackHook(hookCalls.get(handle.engine)!)
-            : stopHook(hookCalls.get(handle.engine)!),
-      };
-      await handle.turn('Go.', options);
+    input: 'Go.',
+    options: {
+      maxSteps: MAX_STEPS,
+      memory: { thread: `t18-thread-${variant}`, resource: `t18-resource-${variant}` },
     },
   });
 
@@ -213,6 +211,9 @@ async function runThrowingVariantOnEngine(variant: ThrowingVariant, engine: Pari
     tools: {
       step: variant === 'mapper-throws' ? throwingMapperStepTool(onCommit) : stepTool(onCommit),
     },
+    // The harness gives `mapper-throws` only a throwing `toModelOutput` — no iteration hook is
+    // installed — so that run can settle from the mapper instead of from a hook failure.
+    ...(variant === 'iter-throws' ? { defaultOptions: { onIterationComplete: throwingHook(hookCalls) } } : {}),
   });
 
   const wrapper =
@@ -236,9 +237,6 @@ async function runThrowingVariantOnEngine(variant: ThrowingVariant, engine: Pari
       maxSteps: MAX_STEPS,
       runId: `t18-run-${variant}-${engine}`,
       memory: { thread: `t18-thread-${variant}`, resource: `t18-resource-${variant}` },
-      // The harness gives `mapper-throws` only a throwing `toModelOutput` — no iteration hook is
-      // installed — so that run can settle from the mapper instead of from a hook failure.
-      ...(variant === 'iter-throws' ? { onIterationComplete: throwingHook(hookCalls) } : {}),
     };
     const result = (await runner.stream('Go.', streamOptions)) as {
       output?: { fullStream: AsyncIterable<any> };

@@ -7,6 +7,7 @@ import { createTool } from '../../../../tools';
 import {
   createSharedAgent,
   describeForAllEngines,
+  isDurableEngineVariant,
   runApprovalScenario,
   runLoopScenario,
   useLoopScenarioAimock,
@@ -280,7 +281,8 @@ describeForAllEngines('Support agent refund approvals', engine => {
     const resumed = await shared.agent.approveToolCall({
       runId: output.runId,
       toolCallId: (approval as any).payload.toolCallId,
-      requireToolApproval: policy,
+      // A durable agent takes the policy from its defaultOptions, which the first call set.
+      ...(isDurableEngineVariant(engine) ? {} : { requireToolApproval: policy }),
       requestContext: new RequestContext([['tenantId', 'back-office']]),
     } as any);
     for await (const _ of resumed.fullStream) {

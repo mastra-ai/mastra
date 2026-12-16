@@ -171,17 +171,20 @@ describeForAllEngines('AIMock loop scenario: approval of a tool call started aft
     const tools = onlyCalledTools
       ? Object.fromEntries(Object.entries(allTools).filter(([name]) => calledNames.has(name)))
       : allTools;
+    // A durable run rejects a policy function passed to the call, so the agent gets it from its defaultOptions.
+    const policyFromDefaults = isDurableEngineVariant(engine) && typeof requireToolApproval === 'function';
     const { agent, mastra } = await createSharedAgent(llm, {
       engine,
       instructions: 'Use the tools.',
       tools,
       ...(agents ? { agents, memory: new MockMemory() } : {}),
+      ...(policyFromDefaults ? { defaultOptions: { requireToolApproval } } : {}),
     });
     const scenarioAgent = agent as any;
-    const resumePolicy = passPolicyOnResume ? { requireToolApproval } : {};
+    const resumePolicy = passPolicyOnResume && !policyFromDefaults ? { requireToolApproval } : {};
 
     let run: Run = await scenarioAgent.stream('Clean up my files.', {
-      ...(requireToolApproval !== undefined ? { requireToolApproval } : {}),
+      ...(requireToolApproval !== undefined && !policyFromDefaults ? { requireToolApproval } : {}),
       ...(agents ? { memory: { thread: 'fresh-call-thread', resource: 'fresh-call-user' } } : {}),
       ...streamOptions,
     });

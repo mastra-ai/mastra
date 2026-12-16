@@ -133,6 +133,11 @@ describe('DurableAgent background tool-result transcript transforms (L22)', () =
 
     const mockModel = createToolCallThenTextModel('research', { topic: 'AI' }, 'Summary provided');
 
+    const policy: ToolPayloadTransformPolicy = {
+      targets: ['transcript'],
+      transformToolPayload: ctx => `[redacted ${ctx.phase} on ${ctx.target}]`,
+    };
+
     const baseAgent = new Agent({
       id: 'bg-transform-agent',
       name: 'BG Transform Agent',
@@ -141,6 +146,7 @@ describe('DurableAgent background tool-result transcript transforms (L22)', () =
       tools: { research: researchTool },
       backgroundTasks: { tools: { research: true } },
       memory,
+      defaultOptions: { transform: policy },
     });
 
     const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
@@ -152,13 +158,7 @@ describe('DurableAgent background tool-result transcript transforms (L22)', () =
     });
     await localMastra.startWorkers();
 
-    const policy: ToolPayloadTransformPolicy = {
-      targets: ['transcript'],
-      transformToolPayload: ctx => `[redacted ${ctx.phase} on ${ctx.target}]`,
-    };
-
     const { cleanup } = await durableAgent.stream('Research AI', {
-      transform: policy,
       memory: { thread: 'thread-bg-transform', resource: 'resource-bg-transform' },
     });
 

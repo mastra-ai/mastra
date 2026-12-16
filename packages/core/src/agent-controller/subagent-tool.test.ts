@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { checkDurableCallOptions } from '../agent/durable/call-options';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '../request-context';
 
 // We need to mock Agent before importing tools.ts.
@@ -763,6 +764,10 @@ describe('createSubagentTool forked subagent behavior', () => {
     // Forked runs need multiple steps so an accidental nested-subagent call can
     // consume the runtime stub and then produce a direct answer on the next step.
     expect(streamOpts.maxSteps).toBe(1000);
+    // The parent agent may run on a durable engine, which rejects per-call options it can't carry.
+    expect(() =>
+      checkDurableCallOptions({ agent: parentAgent, agentId: 'parent', options: streamOpts, method: 'stream' }),
+    ).not.toThrow();
 
     expect(controllerCtx.emitEvent).toHaveBeenCalledWith(
       expect.objectContaining({

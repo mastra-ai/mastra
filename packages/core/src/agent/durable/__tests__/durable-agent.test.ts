@@ -401,14 +401,6 @@ describe('DurableAgent', () => {
         }),
       });
 
-      const baseAgent = new Agent({
-        id: 'test-agent',
-        name: 'Test Agent',
-        instructions: 'You are a test assistant',
-        model: mockModel as LanguageModelV2,
-      });
-
-      const durableAgent = createDurableAgent({ agent: baseAgent, pubsub, id: 'public-prepare-agent' });
       const mcp: MCPToolExecutionContext = {
         extra: {
           signal: new AbortController().signal,
@@ -418,8 +410,17 @@ describe('DurableAgent', () => {
         },
         elicitation: { sendRequest: vi.fn() },
       };
+      const baseAgent = new Agent({
+        id: 'test-agent',
+        name: 'Test Agent',
+        instructions: 'You are a test assistant',
+        model: mockModel as LanguageModelV2,
+        defaultOptions: { mcp },
+      });
 
-      const result = await durableAgent.prepare('Hello!', { mcp });
+      const durableAgent = createDurableAgent({ agent: baseAgent, pubsub, id: 'public-prepare-agent' });
+
+      const result = await durableAgent.prepare('Hello!');
 
       // globalRunRegistry should have the entry (matching stream() behavior)
       expect(globalRunRegistry.has(result.runId)).toBe(true);
