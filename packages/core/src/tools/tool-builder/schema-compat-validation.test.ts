@@ -776,6 +776,42 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
       expect(JSON.stringify(result)).toContain('appears more than once');
     });
 
+    // A strict request sends a tool whose whole input is a map as { entries: [...] }.
+    const runRootMap = async (strict: boolean | undefined, schema: z.ZodTypeAny, input: unknown) => {
+      const execute = vi.fn(async (args: unknown) => args);
+      const tool = createTool({
+        id: 'set_flags',
+        description: 'Sets flags',
+        inputSchema: schema,
+        ...(strict === undefined ? {} : { strict }),
+        execute,
+      });
+      const result = await buildCoreTool(tool, 'set_flags', responsesModel).execute?.(input, {
+        abortSignal: new AbortController().signal,
+        toolCallId: 'flags-1',
+        messages: [],
+      });
+      return { execute, result };
+    };
+    it.each([
+      ['a tool that does not set strict', undefined],
+      ['a strict: false tool', false],
+      ['a strict: true tool', true],
+    ])('passes a root map sent as { entries } to execute for %s', async (_, strict) => {
+      const { execute, result } = await runRootMap(strict, z.record(z.string(), z.string()), {
+        entries: [{ key: 'color', value: 'red' }],
+      });
+      expect(result).not.toHaveProperty('error');
+      expect(execute).toHaveBeenCalledWith({ color: 'red' }, expect.any(Object));
+    });
+
+    it('keeps a real map key named entries when the map values can be lists', async () => {
+      const schema = z.record(z.string(), z.array(z.object({ key: z.string(), value: z.string() })));
+      const input = { entries: [{ key: 'a', value: 'b' }] };
+      const { execute } = await runRootMap(undefined, schema, input);
+      expect(execute).toHaveBeenCalledWith({ entries: [{ key: 'a', value: 'b' }] }, expect.any(Object));
+    });
+
     // A strict: false tool is sent as written, but an AI SDK v5 OpenAI request made strict by another tool still
     // sends it strict, with its map as entries. Its schema may not be the user's to change, so entries are read back.
     it('passes the map to execute for a strict: false tool too, and sends its schema as written', async () => {

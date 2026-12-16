@@ -259,6 +259,30 @@ describe('AISDKV5LanguageModel', () => {
       },
     );
 
+    it('sends a strict: false tool whose input is a map as { entries } when another tool makes the request strict', async () => {
+      const model = Object.assign(createMockV2Model(), { provider: 'openai.responses', modelId: 'gpt-5.4-mini' });
+      await new AISDKV5LanguageModel(model).doGenerate({
+        prompt: [],
+        tools: [
+          {
+            type: 'function',
+            name: 'set_flags',
+            strict: false,
+            inputSchema: {
+              type: 'object',
+              propertyNames: { type: 'string' },
+              additionalProperties: { type: 'string' },
+            },
+          },
+          { type: 'function', name: 'lookup', strict: true, inputSchema: strictReadySchema },
+        ],
+      } as any);
+      const sent = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0].tools[0].inputSchema;
+      expect(sent).toMatchObject({ type: 'object', required: ['entries'], additionalProperties: false });
+      expect(sent.properties.entries.type).toBe('array');
+      expect(JSON.stringify(sent)).not.toContain('x-root-map');
+    });
+
     describe('strict limits on Chat Completions', () => {
       const chatModel = () => Object.assign(createMockV2Model(), { provider: 'openai.chat' });
       const enumTool = (values: number) => ({
