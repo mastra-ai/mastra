@@ -53,6 +53,7 @@ async function snapshot(message: Locator, suggestion: Locator) {
     };
     return {
       value: input instanceof HTMLTextAreaElement ? input.value : undefined,
+      clipped: input.scrollHeight > input.clientHeight || input.scrollWidth > input.clientWidth,
       composer: edges(input),
       starter: edges(other),
     };
@@ -167,12 +168,13 @@ test.describe('New session page', () => {
   });
 
   for (const [name, draft] of drafts) {
-    test(`previews a suggestion over ${name} without moving anything under the pointer`, async ({ page }) => {
+    test(`previews a full suggestion over ${name} without moving the card under the pointer`, async ({ page }) => {
+      stubDraftRoute({ starters: fiveKinds });
       await page.goto(NEW_SESSION);
       const message = page.getByRole('textbox', { name: 'Message' });
       await expect(message).toBeEnabled();
       await message.fill(draft);
-      const suggestion = page.getByRole('button', { name: 'Triage the 5 newest' });
+      const suggestion = page.getByRole('button', { name: 'Group by root cause' });
       await expect(suggestion).toBeVisible();
       await settle(page);
       const before = await snapshot(message, suggestion);
@@ -183,6 +185,7 @@ test.describe('New session page', () => {
 
       const previewing = await snapshot(message, suggestion);
       expect(previewing.value).not.toBe(draft);
+      expect(previewing.clipped).toBe(false);
       expectUnmoved(previewing.starter, before.starter);
 
       await page.mouse.move(0, 0);

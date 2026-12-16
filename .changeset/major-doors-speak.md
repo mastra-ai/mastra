@@ -3,4 +3,4 @@
 'mastra': patch
 ---
 
-Fixed a layout shift on Factory’s New session page. The greeting, starter cards and weekly activity now stay in place as you type or clear a long prompt.
+Fixed clipped prompt previews on Factory’s New session page. The greeting, starter cards and weekly activity stay in place as you preview, type or clear a prompt.
