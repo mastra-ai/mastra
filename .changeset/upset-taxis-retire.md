@@ -1,10 +1,5 @@
 ---
 '@mastra/core': minor
-'@mastra/platform': patch
-'@mastra/mongodb': patch
-'@mastra/libsql': patch
-'@mastra/mysql': patch
-'@mastra/pg': patch
 ---
 
-Knowledge semantic search now checks page, note and sequence item revisions before ranking results. Existing vector indexes require a one-time full knowledge.reembed() using a contract 5 Knowledge store. Until that finishes, searches warn and use keywords only. Old indexes are not deleted automatically.
+Knowledge semantic search now checks page, note and sequence item revisions before ranking results. Existing vector indexes require a one-time full knowledge.reembed() using a contract 5 Knowledge store. Until that finishes, searches warn and use keywords only. Legacy indexes require manual removal. Stores without per-ID deletion need a full rebuild after 1,000 failed chunk deletions. Search uses keywords only during that rebuild.

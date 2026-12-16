@@ -46,8 +46,8 @@ function notRetryable(error: unknown): boolean {
 }
 
 export type KnowledgeSemanticCandidate = Source & { digest: string };
-export const pageDigest = (p: KnowledgePage) => hash([p.version, p.name, p.description, p.body]);
-export const noteDigest = (n: KnowledgeNote) => hash([n.version, n.text]);
+export const pageDigest = (p: KnowledgePage) => hash([p.name, p.description, p.body]);
+export const noteDigest = (n: KnowledgeNote) => hash(n.text);
 export const itemDigest = (i: KnowledgeSequenceItemRecord) => hash(itemText(i));
 
 /**
@@ -85,6 +85,12 @@ export class KnowledgeSemanticIndex {
       throw new Error('Knowledge requires a stable embedding provider and model ID');
   }
 
+  private initiallyEmpty = true;
+  async prepare(storage: KnowledgeStorage) {
+    // Even a scope without pages can hold notes. Check before the first write creates a scope.
+    this.initiallyEmpty = (await storage.listChildScopes({ parentId: null, limit: 1 })).pages.length === 0;
+  }
+
   async manifest() {
     return new SemanticManifest(
       await this.storage(),
@@ -96,6 +102,7 @@ export class KnowledgeSemanticIndex {
         this.embedder.modelId,
         this.embedderOptions?.providerOptions,
       ]),
+      this.initiallyEmpty,
     );
   }
   async #publish(revision: Revision, embeddings: number[][], offset = 0) {
@@ -272,8 +279,9 @@ export class KnowledgeSemanticIndex {
       if (ref.startsWith('note:')) await this.#retire({ kind: 'note', id: ref.slice(5) });
       else if (ref.startsWith('item:')) {
         const slash = ref.indexOf('/');
-        if (slash > 5) await this.removeItems(ref.slice(5, slash), [ref.slice(slash + 1)]);
-      }
+        if (slash <= 5 || slash === ref.length - 1) throw new Error('Invalid sequence item reference');
+        await this.removeItems(ref.slice(5, slash), [ref.slice(slash + 1)]);
+      } else throw new Error('Unknown Knowledge vector reference');
     }
   }
 
@@ -308,6 +316,7 @@ export class KnowledgeSemanticIndex {
       );
     const accepted: T[] = [];
     const seen = new Set<string>();
+    const checked = new Set<string>();
     let remaining = MAX_CANDIDATES;
     for (let round = 0; round < 8 && remaining > 0; round++) {
       const topK = Math.min(remaining, limit * OVERFETCH * 2 ** round);
@@ -318,7 +327,9 @@ export class KnowledgeSemanticIndex {
         results.slice(0, topK).map(r => r.id),
       )) {
         const key = sourceKey(source);
-        if (seen.has(key)) continue;
+        const revision = key + digest;
+        if (seen.has(key) || checked.has(revision)) continue;
+        checked.add(revision);
         const hit = await accept({ ...source, digest });
         if (hit === null) continue;
         accepted.push(hit);

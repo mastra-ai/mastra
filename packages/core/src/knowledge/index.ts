@@ -756,6 +756,7 @@ export class Knowledge extends MastraBase {
     if (!storage) {
       throw new Error('The configured storage provider does not provide a Knowledge storage domain.');
     }
+    await this.#semantic?.prepare(storage);
     return emitKnowledgeChanges(
       storage,
       change => this.#emit(change),

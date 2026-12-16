@@ -70,7 +70,7 @@ Older vectors have no revision or text digest. Knowledge can't tell whether they
 1. Stop old writers. Run the loop above **without a scope or an old cursor**. Continue with each new cursor. Check `result.failed` in every batch. Fix failures and restart from the beginning if any remain.
 1. Budget for embedding all page chunks, notes and searchable sequence items. Verify semantic results before you remove any old `knowledge_pages_dimension_*` index with the vector store's `deleteIndex` method. Never remove one while an old worker still uses it.
 
-Run the same backfill when switching embedding models. Knowledge separates indexes by model, dimensions and chunk format. It never queries an old index with the new model. If vector cleanup repeatedly fails, run a full backfill to rebuild the index.
+Run the same backfill when switching embedding models. Knowledge separates indexes by model, dimensions and chunk format. It never queries an old index with the new model. If your vector store cannot delete individual IDs, failed deletions accumulate. At 1,000 chunks, indexing stops but Knowledge still saves your changes. Run a full backfill to rebuild the index. Search uses keywords only during the rebuild. Your vector store must support deleting a whole index.
 
 ### When embedding fails
 
