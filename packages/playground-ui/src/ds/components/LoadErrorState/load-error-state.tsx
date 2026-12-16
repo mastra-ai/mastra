@@ -67,14 +67,20 @@ function bodyReason(error: Error): string | undefined {
 /** The server's own reason, when it gave a readable one: never the client's "HTTP error! status: 502" or an HTML page. */
 function serverReason(error: unknown): string | undefined {
   if (!(error instanceof Error)) return undefined;
-  const fromBody = bodyReason(error);
-  if (fromBody) return fromBody;
-  // A parsed body without a reason has nothing more to say in the message.
-  if ('body' in error && typeof error.body === 'object' && error.body !== null) return undefined;
+  return readable(rawServerReason(error));
+}
+
+function rawServerReason(error: Error): unknown {
+  // A parsed body speaks for itself, with or without a reason.
+  if ('body' in error && typeof error.body === 'object' && error.body !== null) return bodyReason(error);
   const text = error.message.replace(/^HTTP error! status:\s*\d+\s*(?:-\s*)?/, '').trim();
   if (!text) return undefined;
   const reason = parseError(new Error(text)).error;
-  if (typeof reason !== 'string' || !reason.trim() || reason === errorFallback) return undefined;
+  return reason === errorFallback ? undefined : reason;
+}
+
+function readable(reason: unknown): string | undefined {
+  if (typeof reason !== 'string' || !reason.trim()) return undefined;
   if (/HTTP error!|^\s*<|^Request failed \(\d+\)$/i.test(reason)) return undefined;
   return reason;
 }
