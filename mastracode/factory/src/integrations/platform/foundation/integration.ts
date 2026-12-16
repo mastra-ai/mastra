@@ -20,7 +20,6 @@ import type {
   PlatformConnectEventSource,
 } from './connect-events.js';
 import { connectEventRoute, connectReconcileWorkers } from './connect-source.js';
-import type { ConnectSource } from './connect-source.js';
 
 /** Reconciles run hourly unless an integration says otherwise. */
 export const DEFAULT_PLATFORM_RECONCILE_INTERVAL_MS = 60 * 60_000;
@@ -64,7 +63,7 @@ export interface PlatformConnectIntegrationOptions {
  * Capabilities (`intake`, `versionControl`) are composed in by subclasses.
  */
 export abstract class PlatformConnectIntegration
-  implements FactoryIntegration, ConnectSource, PlatformConnectProviderSource, PlatformConnectEventSource
+  implements FactoryIntegration, PlatformConnectProviderSource, PlatformConnectEventSource
 {
   readonly id: string;
   readonly binding: PlatformConnectBinding;
