@@ -531,15 +531,11 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(
 
     const isLinkVariant = resolvedVariant === 'link';
     const linkHref = href ?? to;
-    const linkRenderProps: LinkRenderProps = {
-      ...(linkHref === undefined ? null : { href: linkHref }),
-      ...(target === undefined ? null : { target }),
-    };
     const renderedLink =
       React.isValidElement(render) && isLinkElement(render)
         ? render
-        : isLinkVariant
-          ? React.createElement('a', linkRenderProps)
+        : isLinkVariant && linkHref !== undefined
+          ? React.createElement<LinkRenderProps>('a', { href: linkHref, target })
           : undefined;
     const renderedLinkProps = renderedLink?.props;
     const disabledHref = renderedLink?.type !== 'a' && renderedLinkProps?.href !== undefined ? '' : undefined;
