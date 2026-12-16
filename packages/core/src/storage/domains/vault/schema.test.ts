@@ -19,3 +19,11 @@ it.each([
       .sort(),
   ).toEqual(nullable.sort());
 });
+
+it('requires a finite lease field for sessions and integrity fields on both authority tables', () => {
+  expect(TABLE_SCHEMAS[TABLE_VAULT_SESSIONS].expiresAt).toMatchObject({ type: 'timestamp', nullable: false });
+  for (const table of [TABLE_VAULT_SESSIONS, TABLE_VAULT_GRANTS]) {
+    expect(TABLE_SCHEMAS[table].keyId).toMatchObject({ type: 'text', nullable: false });
+    expect(TABLE_SCHEMAS[table].mac).toMatchObject({ type: 'text', nullable: false });
+  }
+});

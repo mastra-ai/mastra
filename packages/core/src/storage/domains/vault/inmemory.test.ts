@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { VaultSession } from '../../../vault/ee/index';
 import { InMemoryStore } from '../../mock';
 import type { StorageVaultGrant, StorageVaultOwnerKey } from './base';
@@ -28,9 +28,12 @@ it('preserves session retirement when callers mutate their local copy', async ()
     sessionId: 'session',
     orgId: 'org',
     active: false,
+    expiresAt: new Date(),
+    keyId: 'k',
+    mac: 'retired',
     inactiveReason: 'destroyed',
   };
-  await vault.saveSession(session);
+  expect(await vault.compareAndSetSession({ session, expectedMac: null })).toBe(true);
   session.active = true;
   expect(await vault.getSession({ sessionId: session.sessionId })).toMatchObject({
     active: false,
@@ -47,14 +50,25 @@ const grant: StorageVaultGrant = {
   hosts: ['example.org'],
   credential: { type: 'source', source: 'test', params: {} },
   createdAt: new Date(),
+  keyId: 'k',
+  mac: 'initial',
 };
+
+const revocation = { id: grant.id, revokedAt: new Date(), expectedMac: grant.mac, keyId: 'new', mac: 'retired' };
+
+it('rejects revocation based on stale grant authority', async () => {
+  const vault = await setup();
+  await vault.insertGrant(grant);
+  expect(await vault.revokeGrant({ ...owner, ...revocation, expectedMac: 'stale' })).toBe(false);
+  expect(await vault.listActiveGrants(owner)).toEqual([grant]);
+});
 
 it('rejects duplicate IDs across organizations and after revocation', async () => {
   const vault = await setup();
   await vault.insertGrant(grant);
   await expect(vault.insertGrant({ ...grant, orgId: 'other' })).rejects.toThrow();
   expect(await vault.listActiveGrants(owner)).toEqual([grant]);
-  expect(await vault.revokeGrant({ ...owner, id: grant.id, revokedAt: new Date() })).toBe(true);
+  expect(await vault.revokeGrant({ ...owner, ...revocation })).toBe(true);
   await expect(vault.insertGrant(grant)).rejects.toThrow();
   expect(await vault.listActiveGrants(owner)).toEqual([]);
 });
@@ -75,7 +89,7 @@ it('isolates lookup and revocation by exact deployment scope and owner', async (
     expect(
       await vault.listActiveGrantsForOwners({ ...other, owners: [{ kind: other.ownerKind, id: other.ownerId }] }),
     ).toEqual([]);
-    expect(await vault.revokeGrant({ ...other, id: grant.id, revokedAt: new Date() })).toBe(false);
+    expect(await vault.revokeGrant({ ...other, ...revocation })).toBe(false);
   }
   await vault.insertGrant({ ...grant, id: 'agent', ownerKind: 'agent' });
   const lookup = {
@@ -86,6 +100,61 @@ it('isolates lookup and revocation by exact deployment scope and owner', async (
     ],
   } as const;
   expect(await vault.listActiveGrantsForOwners(lookup)).toMatchObject([{ id: 'agent' }, { id: 'grant' }]);
-  expect(await vault.revokeGrant({ ...owner, id: grant.id, revokedAt: new Date() })).toBe(true);
+  expect(await vault.revokeGrant({ ...owner, ...revocation })).toBe(true);
   expect(await vault.listActiveGrantsForOwners(lookup)).toMatchObject([{ id: 'agent' }]);
+});
+
+it('fences concurrent renewals and prevents resurrection after retirement', async () => {
+  const vault = await setup();
+  const session: VaultSession = {
+    ...scope,
+    principal: { userId: 'alice' },
+    target: { type: 'server', serverId: 'api' },
+    sessionId: 's',
+    active: true,
+    expiresAt: new Date(Date.now() + 60000),
+    keyId: 'k',
+    mac: 'initial',
+  };
+  expect(await vault.compareAndSetSession({ session, expectedMac: null })).toBe(true);
+  const renewed = { ...session, expiresAt: new Date(Date.now() + 120000), keyId: 'new', mac: 'renewed' };
+  expect(await vault.compareAndSetSession({ session: renewed, expectedMac: session.mac })).toBe(true);
+  expect(await vault.compareAndSetSession({ session, expectedMac: session.mac })).toBe(false);
+  expect(await vault.getSession({ sessionId: 's' })).toEqual(renewed);
+  const retired = { ...renewed, active: false, mac: 'retired' };
+  expect(await vault.compareAndSetSession({ session: retired, expectedMac: renewed.mac })).toBe(true);
+  for (const expectedMac of [null, renewed.mac, retired.mac]) {
+    expect(await vault.compareAndSetSession({ session: renewed, expectedMac })).toBe(false);
+  }
+  expect(await vault.getSession({ sessionId: 's' })).toEqual(retired);
+});
+
+it('refuses invalid deadlines and renewal at the lease deadline', async () => {
+  const vault = await setup();
+  vi.useFakeTimers();
+  try {
+    const session: VaultSession = {
+      ...scope,
+      principal: { userId: 'alice' },
+      target: { type: 'sandbox', sandboxId: 'box' },
+      sessionId: 's',
+      active: true,
+      expiresAt: new Date(Date.now() + 60000),
+      keyId: 'k',
+      mac: 'initial',
+    };
+    for (const expiresAt of [new Date(NaN), new Date()]) {
+      expect(await vault.compareAndSetSession({ session: { ...session, expiresAt }, expectedMac: null })).toBe(false);
+    }
+    expect(await vault.compareAndSetSession({ session, expectedMac: null })).toBe(true);
+    vi.setSystemTime(session.expiresAt);
+    expect(
+      await vault.compareAndSetSession({
+        session: { ...session, expiresAt: new Date(Date.now() + 60000), mac: 'later' },
+        expectedMac: session.mac,
+      }),
+    ).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });

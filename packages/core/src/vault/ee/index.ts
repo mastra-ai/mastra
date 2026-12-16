@@ -15,8 +15,15 @@ export type VaultPrincipal = { userId: string; agentId?: string } | { agentId: s
 
 export type VaultTarget = { type: 'server'; serverId: string } | { type: 'sandbox'; sandboxId: string };
 
-/** Live authority read from trusted storage on every request, never from token claims. */
-export interface VaultSession extends VaultScope {
+/** Broker-generated integrity fields. Verify the record kind, ID, scope and authority before use. */
+export interface VaultAuthority {
+  keyId: string;
+  mac: string;
+}
+
+/** The broker must reject invalid MACs and expired leases even when active is true. */
+export interface VaultSession extends VaultScope, VaultAuthority {
+  expiresAt: Date;
   sessionId: string;
   principal: VaultPrincipal;
   target: VaultTarget;
@@ -127,6 +134,8 @@ export interface VaultAuditRecord {
 }
 
 type BindingContext = VaultScope & {
+  /** Positive, finite lease duration in milliseconds. Defaults to five minutes. */
+  session?: { ttlMs: number };
   passThroughHosts?: string[];
   env?: Record<string, string>;
   proxyUrl: string;
@@ -164,14 +173,11 @@ export type VaultBindingOptions = VaultPrincipal &
   (
     | {
         target: Extract<VaultTarget, { type: 'server' }>;
-        session?: never;
         delivery?: { type: 'local' | 'remote' } | { type: 'identity'; subject: string };
       }
     | {
         target: Extract<VaultTarget, { type: 'sandbox' }>;
         delivery: SandboxDelivery;
-        /** Only for trusted provider injection with authorization checked on every request. Defaults to five minutes. */
-        session?: { lifetime: 'binding' };
       }
   );
 
@@ -212,10 +218,16 @@ export interface VaultAuthorizationResolver {
   }): Promise<VaultAuthorizationDecision>;
 }
 
-/** Trusted persistence. Externally authorized sessions need not implement grant management. */
+/** Insert only when absent, or replace the exact authenticated state read by the broker. */
+export interface VaultSessionWrite {
+  session: VaultSession;
+  expectedMac: string | null;
+}
+
+/** Externally authorized sessions need not implement grant management. */
 export interface VaultStore {
   getSession(input: { sessionId: string }): Promise<VaultSession | null>;
-  saveSession?(session: VaultSession): Promise<void>;
+  compareAndSetSession?(input: VaultSessionWrite): Promise<boolean>;
   bindings?: {
     getBinding(input: { id: string }): Promise<string | null>;
     compareAndSetBinding(input: { id: string; expected: string | null; value: string }): Promise<boolean>;
@@ -259,7 +271,12 @@ export interface VaultBroker {
   };
   bind(options: VaultBindingOptions): Promise<VaultBinding>;
   getBinding(options: VaultBindingOptions & { bindingId: string }): Promise<VaultBinding>;
-  startSession(input: Omit<VaultSession, 'active' | 'sessionId'> & { sessionId?: string }): Promise<string>;
+  startSession(
+    input: Omit<VaultSession, keyof VaultAuthority | 'active' | 'sessionId' | 'expiresAt'> & {
+      sessionId?: string;
+      ttlMs?: number;
+    },
+  ): Promise<string>;
   endSession(input: { sessionId: string; reason?: string }): Promise<void>;
   check(input: {
     token: string | null | undefined;
