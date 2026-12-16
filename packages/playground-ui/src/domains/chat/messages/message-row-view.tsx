@@ -8,6 +8,7 @@ import { MessageAttachments } from '../attachments/message-attachments';
 import { splitMessageAttachments } from '../attachments/split-message-attachments';
 import { useAgentChatFeatures } from '@/domains/agents/chat/features';
 import { ChatRunningContext, useChatRunning } from '@/domains/chat/context/chat-context';
+import { useDatasetSaveContext } from '@/domains/chat/context/dataset-save-context-value';
 import { AssistantMessageActions } from '@/domains/chat/messages/assistant-message-actions';
 import { DatasetSaveAction } from '@/domains/chat/messages/dataset-save-action';
 import { ChatInterface } from '@/domains/chat/messages/gen-ui/chat-interface';
@@ -42,7 +43,7 @@ import { useRevealedParts } from '@/ds/components/ai/message-reveal';
 import { isTaskTool, ToolCallGroup } from '@/ds/components/ai/tool-call';
 import type { ConsecutiveGroups } from '@/ds/components/ai/tool-call';
 import { Arriving } from '@/ds/components/Arrival';
-import { Message, MessageActions, MessageCopyButton } from '@/ds/components/Message';
+import { Message, MessageActions } from '@/ds/components/Message';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
 
@@ -189,6 +190,7 @@ export const MessageRowView = memo(function MessageRowView({
   const modelMetadata = hasModelList ? getModelMetadata(metadata) : undefined;
   const dataParts = useMemo(() => getDataParts(message), [message]);
   const running = useChatRunning();
+  const canSaveToDataset = Boolean(useDatasetSaveContext());
   const isRunning = running.isRunning && running.activeRunId !== undefined && metadata?.runId === running.activeRunId;
   const parts = dbMessage?.content.parts ?? NO_PARTS;
   const revealed = useRevealedParts(parts, isStreaming(parts));
@@ -371,7 +373,6 @@ export const MessageRowView = memo(function MessageRowView({
     const contentMessage = { ...shownMessage, content: { ...shownMessage.content, parts: content } };
     const isPending = isPendingMessage(message);
     const text = getTextFromParts(contentMessage);
-    const canCopy = text.trim().length > 0;
 
     return (
       <Message
@@ -382,11 +383,12 @@ export const MessageRowView = memo(function MessageRowView({
         pending={isPending}
         attachments={attachments.length > 0 && <MessageAttachments parts={attachments} />}
         footer={
-          <MessageActions>
-            {canCopy && <MessageCopyButton text={text} />}
-            <DatasetSaveAction messageText={text} />
-            {footer}
-          </MessageActions>
+          (canSaveToDataset || footer) && (
+            <MessageActions>
+              <DatasetSaveAction messageText={text} />
+              {footer}
+            </MessageActions>
+          )
         }
       >
         {(attachments.length === 0 || content.length > 0) && (
@@ -397,7 +399,8 @@ export const MessageRowView = memo(function MessageRowView({
   }
 
   if (onlyTaskTools(parts)) return null;
-  const showActionBar = hasVisibleAssistantText(dbMessage, metadata);
+  const showActionBar =
+    hasVisibleAssistantText(dbMessage, metadata) && Boolean(modelMetadata || onReadAloud || onStopSpeaking);
 
   return (
     <Message
