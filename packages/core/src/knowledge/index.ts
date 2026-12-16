@@ -584,7 +584,11 @@ export class Knowledge extends MastraBase {
     } else if (full && current && (await manifest.reconcile(current.state.indexName)) >= 1000) {
       await manifest.open(current.state.dimension, true);
     }
-    const result = await reembedKnowledge(await this.getStorage(), this.#semantic, { ...options, cursor });
+    const result = await reembedKnowledge(
+      await this.getStorage(),
+      full ? this.#semantic.forBackfill() : this.#semantic,
+      { ...options, cursor },
+    );
     if (!full) return result;
     const state = (await manifest.state())?.state;
     failed ||= result.failed.length > 0;

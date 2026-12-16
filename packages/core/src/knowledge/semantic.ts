@@ -80,11 +80,20 @@ export class KnowledgeSemanticIndex {
     private readonly embedder: MastraEmbeddingModel<string>,
     private readonly storage: () => Promise<KnowledgeStorage>,
     private readonly embedderOptions?: MastraEmbeddingOptions,
+    private readonly backfill = false,
   ) {
     if (!embedder.provider || !embedder.modelId)
       throw new Error('Knowledge requires a stable embedding provider and model ID');
   }
 
+  // Keep permission to open a replacement local to this backfill, never a
+  // mutable flag that concurrent foreground writes could inherit.
+  forBackfill() {
+    const index = new KnowledgeSemanticIndex(this.vector, this.embedder, this.storage, this.embedderOptions, true);
+    index.initiallyEmpty = false;
+    return index;
+  }
+  private nextMaintenance = 0;
   private initiallyEmpty = true;
   async prepare(storage: KnowledgeStorage) {
     // Even a scope without pages can hold notes. Check before the first write creates a scope.
@@ -103,6 +112,7 @@ export class KnowledgeSemanticIndex {
         this.embedderOptions?.providerOptions,
       ]),
       this.initiallyEmpty,
+      this.backfill,
     );
   }
   async #publish(revision: Revision, embeddings: number[][], offset = 0) {
@@ -309,7 +319,10 @@ export class KnowledgeSemanticIndex {
     }
     const { indexName, ready, dimension } = current.state;
     if (!ready) throw new Error(MIGRATE);
-    await manifest.maintain();
+    if (Date.now() >= this.nextMaintenance) {
+      this.nextMaintenance = Date.now() + 30_000;
+      await manifest.maintain();
+    }
     const embedding = await this.#embed(query);
     if (embedding.length !== dimension)
       throw new Error(
@@ -349,7 +362,7 @@ export class KnowledgeSemanticIndex {
       try {
         return await work();
       } catch (error) {
-        if (notRetryable(error)) throw error;
+        if (notRetryable(error) || (error instanceof Error && error.message === MIGRATE)) throw error;
         await new Promise(resolve => setTimeout(resolve, delay));
       }
     }

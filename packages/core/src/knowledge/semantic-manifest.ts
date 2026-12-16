@@ -23,6 +23,7 @@ export class SemanticManifest {
     readonly vector: MastraVector,
     private readonly identity: string,
     private readonly initiallyEmpty = true,
+    private readonly backfill = false,
   ) {
     // A model switch and its retirement tickets must share one atomic storage batch.
     this.namespace = hash(['knowledge-models-v1', vector.id]);
@@ -42,14 +43,28 @@ export class SemanticManifest {
     const [row] = await this.read(['state:' + identity]);
     return row ? { row, state: JSON.parse(row.value) as State } : undefined;
   }
+  // Compare the generation in the same transaction as its records. An unrelated
+  // writer can refresh this row too; retry only while the generation still owns it.
+  private async commitFor(indexName: string, changes: Parameters<SemanticManifest['commit']>[0]) {
+    let current = await this.state();
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (!current || current.state.indexName !== indexName) return false;
+      const { row } = current;
+      if (await this.commit([...changes, { key: row.key, expected: row.version, value: row.value }])) return true;
+      current = await this.state();
+      if (current?.row.version === row.version) return false;
+    }
+    throw new Error('Concurrent Knowledge index publications. Retry indexing.');
+  }
   async open(dimension: number, rebuild = false) {
     const current = await this.state();
     if (current && current.state.dimension === dimension && !rebuild) return current.state;
+    const [active] = await this.read(['active']);
+    if (!current && active && !this.backfill) throw new Error(MIGRATE);
     const indexes = await this.vector.listIndexes();
     const generation = crypto.randomUUID();
     const prefix = 'krev' + this.identity.slice(0, 16);
     const indexName = prefix + hash([dimension, generation]).slice(0, 20);
-    const [active] = await this.read(['active']);
     const ready =
       !active &&
       !current &&
@@ -138,7 +153,10 @@ export class SemanticManifest {
         if (!ticket || Number(ticket.value) > Date.now()) return;
         const identity = ticket.key.slice('retire:'.length);
         const old = await this.state(identity);
-        if (!old) return;
+        if (!old) {
+          await this.commit([drop(ticket)]);
+          return;
+        }
         // Give a writer that started just before the deadline time to publish.
         const pending = await this.list('pending:' + old.state.indexName + ':', 1000);
         if (pending.some(r => Date.now() - (JSON.parse(r.value) as Batch).started < GRACE_MS)) return;
@@ -222,15 +240,15 @@ export class SemanticManifest {
     const ids = embeddings.map((_, n) => hash([indexName, key, revision.digest, nonce, offset + n]));
     const next: Batch = { ...revision, ids, indexName, started: Date.now() };
     const pending = 'pending:' + indexName + ':' + nonce;
-    if (!(await this.commit([add(pending, next), ...ids.map(id => add('hit:' + indexName + ':' + id, revision))])))
+    if (
+      !(await this.commitFor(indexName, [
+        add(pending, next),
+        ...ids.map(id => add('hit:' + indexName + ':' + id, revision)),
+      ]))
+    )
       throw new Error('Index reservation failed');
     const [reservation] = await this.read([pending]);
     if (!reservation) throw new Error('Index reservation expired');
-    if ((await this.state())?.state.indexName !== indexName) {
-      const hits = await this.read(ids.map(id => 'hit:' + indexName + ':' + id));
-      await this.commit([drop(reservation), ...hits.map(drop)]);
-      throw new Error(MIGRATE);
-    }
     const returned = await this.vector.upsert({
       indexName,
       ids,
@@ -241,7 +259,7 @@ export class SemanticManifest {
       // Recovery may have deleted these IDs before the vector adapter finished the upsert.
       await this.vector.deleteVectors({ indexName, ids }).catch(async () => {
         if ((await this.state())?.state.indexName === indexName)
-          await this.commit([add('debt:' + indexName + ':' + nonce, next)]);
+          await this.commitFor(indexName, [add('debt:' + indexName + ':' + nonce, next)]);
       });
       return;
     }
@@ -254,8 +272,8 @@ export class SemanticManifest {
       { ...add(key, { ...next, ids: [...before, ...ids] }), expected: row?.version ?? null },
     ];
     if (replaced.length) changes.push(add(debt, { ...batch, ids: replaced }));
-    if (!(await live()) || !(await this.commit(changes))) {
-      if (await this.commit([drop(reservation), add(debt, next)])) await this.cleanup(debt);
+    if (!(await live()) || !(await this.commitFor(indexName, changes))) {
+      if (await this.commitFor(indexName, [drop(reservation), add(debt, next)])) await this.cleanup(debt);
       return;
     }
     if (replaced.length) await this.cleanup(debt);
