@@ -65,7 +65,7 @@ import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
 import { PINNED_READ_MEMO_KEY } from './pinned-state-processor';
-import { reembedKnowledge } from './reembed';
+import { isRateLimit, reembedKnowledge } from './reembed';
 import type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed';
 import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from './run';
 import type { KnowledgeRunContext } from './run';
@@ -570,7 +570,24 @@ export class Knowledge extends MastraBase {
     const full = options?.scope === undefined;
     const current = await manifest.state();
     let failed = false;
-    if (full && !cursor) await this.#semantic.preflight(manifest);
+    // A throttled probe has no page position yet. Bind its retry to this generation
+    // and start from the probe again, before rebuilding or sending any page text.
+    const probeCursor = `${current?.state.generation ?? 'empty'}.probe`;
+    if (full && (!cursor || cursor === probeCursor)) {
+      cursor = undefined;
+      try {
+        await this.#semantic.preflight(manifest);
+      } catch (error) {
+        if (!isRateLimit(error)) throw error;
+        return {
+          embedded: { pages: 0, notes: 0, items: 0 },
+          failed: [],
+          overChunkCap: [],
+          rateLimited: true,
+          nextCursor: probeCursor,
+        };
+      }
+    }
     if (full && cursor) {
       const [generation, status, position, ...rest] = cursor.split('.');
       if (
