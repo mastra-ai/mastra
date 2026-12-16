@@ -153,7 +153,7 @@ describe('context signals in a managed-agents reply', () => {
     expect(within(group).getByRole('group', { name: 'slack_send_message' })).toBeTruthy();
     expect(within(group).getByRole('group', { name: 'execute_typescript' })).toBeTruthy();
     expect(group.contains(scopesRow())).toBe(true);
-    expect(screen.queryByText('current-time')).toBeNull();
+    expect(screen.queryByText('Current time')).toBeNull();
 
     fireEvent.click(within(reply).getByRole('button', { name: 'Copy message' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('Posted to #random: APPROVAL-SNAP-1'));
