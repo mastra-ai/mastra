@@ -222,6 +222,23 @@ describe('sequences through PlatformKnowledge', () => {
     );
   });
 
+  it('stops offering item-link revisions once the service lacks replaceItemLinks, so no rewrite looks lost', async () => {
+    const { storage, calls } = await service((operation, input) =>
+      operation === 'sequences.getItemLinkRevisions'
+        ? { body: new Map(input.itemIds.map((id: string) => [id, 1])) }
+        : unknownOperation,
+    );
+    const sequences = storage.sequences!;
+    const write = { sequenceId: 'p1', itemId: 'i1', expectedVersion: 1, expectedLinkRevision: 1, bodyLinks: [] };
+    await expect(sequences.getItemLinkRevisions({ sequenceId: 'p1', itemIds: ['i1'] })).resolves.toEqual(
+      new Map([['i1', 1]]),
+    );
+    await expect(sequences.replaceItemLinks(write)).resolves.toBe(false);
+    // Core skips items with no revision, so its one retry does not write again.
+    await expect(sequences.getItemLinkRevisions({ sequenceId: 'p1', itemIds: ['i1'] })).resolves.toEqual(new Map());
+    expect(calls.map(call => call.operation)).toEqual(['sequences.getItemLinkRevisions', 'sequences.replaceItemLinks']);
+  });
+
   it('decodes only date tags in caller data, leaving Map- and literal-shaped values as sent', () => {
     const wire = JSON.stringify({
       map: { __knowledgeMap: [['k', 1]] },
