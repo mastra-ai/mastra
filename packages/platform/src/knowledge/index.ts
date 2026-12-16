@@ -582,6 +582,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   override getCapabilities() {
     return {
       contractVersion: 5,
+      supportsIndexRecords: false,
       schemaVersion: 4,
       supportsActivityDateRange: !this.#noActivityRange,
       supportsActivityAscending: !this.#noActivityRange,

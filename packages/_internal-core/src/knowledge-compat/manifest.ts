@@ -35,6 +35,13 @@ export function checkIndexRequest(input: KnowledgeIndexRead | KnowledgeIndexList
   if (keys.length > 1000 || keys.some(key => !/^[a-z0-9:.-]{1,256}$/.test(key)))
     throw new Error('Invalid index record keys');
   if ('changes' in input && new Set(keys).size !== keys.length) throw new Error('Duplicate index record key');
+  if ('changes' in input) {
+    const encoder = new TextEncoder();
+    for (const { value } of input.changes) {
+      if (value !== null && (value.length > 65536 || encoder.encode(value).byteLength > 65536))
+        throw new Error('Index record values cannot exceed 65536 UTF-8 bytes');
+    }
+  }
   if ('limit' in input && (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 1000))
     throw new Error('Invalid index record limit');
 }

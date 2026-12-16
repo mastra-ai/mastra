@@ -3167,8 +3167,6 @@ export class PgKnowledgePages implements KnowledgePageStore {
     });
   }
 
-  /** Deletes every row but keeps the tables and the schema-version marker. */
-  /** `alsoClear` (qualified names) go in the same `TRUNCATE`, so either every table clears or none does. */
   #manifest(client: Pick<DbClient, 'query'>) {
     return sqlManifest('pg', async (sql, args) => (await client.query(sql, args)).rows, this.#q(INDEX_MANIFEST));
   }
@@ -3181,6 +3179,8 @@ export class PgKnowledgePages implements KnowledgePageStore {
   commitIndexRecords(input: KnowledgeIndexCommit) {
     return this.#client.tx(tx => this.#manifest(tx).commit(input));
   }
+  /** Deletes every row but keeps the tables and the schema-version marker. */
+  /** `alsoClear` (qualified names) go in the same `TRUNCATE`, so either every table clears or none does. */
   async clearAll(alsoClear: string[] = []): Promise<void> {
     const t = PG_KNOWLEDGE_PAGES_TABLES;
     const tables = [

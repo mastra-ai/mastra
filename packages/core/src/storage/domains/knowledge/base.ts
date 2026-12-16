@@ -45,7 +45,7 @@ export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 export interface KnowledgeStorageCapabilities {
   contractVersion: typeof KNOWLEDGE_STORAGE_CONTRACT_VERSION;
   schemaVersion: 1 | typeof KNOWLEDGE_STORAGE_SCHEMA_VERSION;
-  /** @experimental Atomic revision manifests for semantic indexing. */
+  /** @experimental Atomic revision manifests for semantic indexing. Check `supportsIndexRecords === true` before use. */
   supportsIndexRecords?: boolean;
   supportsSchemaInspection: boolean;
   supportsExplicitReset: boolean;
@@ -336,15 +336,20 @@ export function createKnowledgeUlid(now = Date.now()): string {
 }
 
 export abstract class KnowledgeStorage extends StorageDomain implements KnowledgePageStore {
-  /** @experimental Results follow input order; missing keys are omitted. */
+  /** @experimental Reads share the surrounding transaction view. Results follow input order; missing keys are omitted. */
   readIndexRecords(_input: KnowledgeIndexRead): Promise<KnowledgeIndexRecord[]> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('index records'));
   }
-  /** @experimental Returns at most limit records by ascending key after the exclusive cursor. */
+  /** @experimental Lists share the surrounding transaction view. Returns at most limit records by ascending key after the exclusive cursor. */
   listIndexRecords(_input: KnowledgeIndexList): Promise<KnowledgeIndexRecord[]> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('index records'));
   }
-  /** @experimental Commits all changes atomically. A version conflict returns false without changing any records. */
+  /**
+   * Commits up to 1,000 changes atomically (64 KiB UTF-8 per value). A conflict returns false without changing records.
+   * On a transaction view, changes roll back with the surrounding transaction. Indexing must use the root store
+   * outside page transactions: commit the pending record before upserting vectors, which cannot roll back with pages.
+   * @experimental
+   */
   commitIndexRecords(_input: KnowledgeIndexCommit): Promise<boolean> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('index records'));
   }

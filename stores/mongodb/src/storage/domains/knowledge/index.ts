@@ -96,9 +96,9 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
         const _id = prefix + key;
         if (value === null) await collection.deleteOne({ _id }, { session });
         else
-          await collection.replaceOne(
+          await collection.updateOne(
             { _id },
-            { _id, key, value, version: crypto.randomUUID() },
+            { $set: { key, value, version: crypto.randomUUID() } },
             { upsert: true, session },
           );
       }
