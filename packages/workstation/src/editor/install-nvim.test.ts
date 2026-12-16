@@ -88,7 +88,8 @@ cp "$file" "$out"
 
 const pin = (version: string, digest: string): NvimRelease => ({ version, sha256: { x86_64: digest, arm64: digest } });
 
-describe('installNvim', () => {
+// Each test runs the install script in a real shell; under a loaded machine that has taken past 5s.
+describe('installNvim', { timeout: 30_000 }, () => {
   it('installs a release whose archive matches its pin, once', async () => {
     const box = sandbox();
     const digest = box.release('v9.9.9');
