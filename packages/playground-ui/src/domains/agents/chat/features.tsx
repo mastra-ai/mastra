@@ -7,7 +7,7 @@ import { ThreadInputContext } from './drafts/thread-input-context';
 import type { ThreadProps } from './thread';
 import type { AgentSettingsType } from './types';
 import type { ToolSource } from '@/domains/chat/activity/model/activity-words';
-import type { ToolApprovalOptions } from '@/domains/chat/context/tool-call-context';
+import type { ConnectPromptOptions, ToolApprovalOptions } from '@/domains/chat/context/tool-call-context';
 import type { ActivityAppearance } from '@/ds/components/ai/activity';
 
 export interface AgentChatDraft {
@@ -91,6 +91,8 @@ export interface AgentChatFeatures {
   mcpAppTools?: ThreadProps['mcpAppTools'];
   /** The words on tool approval prompts, and an "Always allow" choice for the tools it accepts. */
   toolApproval?: ToolApprovalOptions;
+  /** The host's own connect flow for the connect-account card's Connect buttons. */
+  connectPrompt?: ConnectPromptOptions;
   /**
    * Where an empty thread's greeting and composer sit: `center` (the default) in the middle of the chat, or `bottom`
    * where an open thread docks its composer, for a chat flanked by open side panels.

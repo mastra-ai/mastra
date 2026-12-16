@@ -377,6 +377,7 @@ export function ChatProvider({
                 toolCallApprovals={toolCallApprovals}
                 networkToolCallApprovals={networkToolCallApprovals}
                 approvalOptions={features.toolApproval}
+                connectOptions={features.connectPrompt}
               >
                 {children}
               </ToolCallProvider>

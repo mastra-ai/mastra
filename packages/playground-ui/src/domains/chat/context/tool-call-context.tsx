@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { createContext, useContext, useMemo } from 'react';
+import type { ConnectPromptProvider } from '@/domains/connect/types';
 import type { ToolApprovalLabels } from '@/ds/components/ai/tool-approval';
 
 /** How a host's approval prompts look and read, and whether they offer "Always allow". */
@@ -19,6 +20,16 @@ export interface ToolApprovalOptions {
   };
 }
 
+/** How a host connects a provider from the `request_connection` card, in place of the card's own popup. */
+export interface ConnectPromptOptions {
+  /**
+   * Runs the host's connect flow for one of the card's providers. Resolves `active` once it is
+   * connected, which resumes a paused call (the tool still checks with the platform), or
+   * `cancelled` when the user backs out, which leaves the call waiting so they can try again.
+   */
+  connect: (provider: ConnectPromptProvider) => Promise<'active' | 'cancelled'>;
+}
+
 export interface ToolCallContextValue {
   approveToolcall: (toolCallId: string, resumeData?: unknown) => void | Promise<void>;
   declineToolcall: (toolCallId: string) => void;
@@ -30,6 +41,7 @@ export interface ToolCallContextValue {
   toolCallApprovals: { [toolCallId: string]: { status: 'approved' | 'declined' } };
   networkToolCallApprovals: { [toolName: string]: { status: 'approved' | 'declined' } };
   approvalOptions?: ToolApprovalOptions;
+  connectOptions?: ConnectPromptOptions;
 }
 
 const ToolCallContext = createContext<ToolCallContextValue | undefined>(undefined);
@@ -50,6 +62,7 @@ export function ToolCallProvider({
   toolCallApprovals,
   networkToolCallApprovals,
   approvalOptions,
+  connectOptions,
 }: ToolCallProviderProps) {
   const value = useMemo<ToolCallContextValue>(
     () => ({
@@ -63,6 +76,7 @@ export function ToolCallProvider({
       toolCallApprovals,
       networkToolCallApprovals,
       approvalOptions,
+      connectOptions,
     }),
     [
       approveToolcall,
@@ -75,6 +89,7 @@ export function ToolCallProvider({
       toolCallApprovals,
       networkToolCallApprovals,
       approvalOptions,
+      connectOptions,
     ],
   );
 

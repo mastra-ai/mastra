@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import type { MessageMetadata } from '../messages/message-metadata';
 import { toolInteraction } from './tool-card-kind';
 import { useToolCall } from '@/domains/chat/context/tool-call-context';
-import type { ConnectPromptPayload, ConnectPromptResume, SettledConnect } from '@/domains/connect';
+import type {
+  ConnectPromptPayload,
+  ConnectPromptProvider,
+  ConnectPromptResume,
+  SettledConnect,
+} from '@/domains/connect';
 import { isConnectPromptPayload, ProviderLogo, usePendingConnect } from '@/domains/connect';
 import { Button } from '@/ds/components/Button';
 import { DataList } from '@/ds/components/DataList';
@@ -116,8 +121,12 @@ interface ConnectPromptCardProps {
 
 const ConnectPromptCard = ({ toolCallId, payload, paused, readOnly }: ConnectPromptCardProps) => {
   const { pending, connect, cancel, connectedProviders, isCreating, createError, settled } = usePendingConnect();
-  const { approveToolcall, isRunning, toolCallApprovals } = useToolCall();
+  const { approveToolcall, isRunning, toolCallApprovals, connectOptions } = useToolCall();
   const [cancelled, setCancelled] = useState(false);
+  // A host that runs its own connect flow reports the outcome here instead of the card's popup.
+  const [hostPending, setHostPending] = useState<string | null>(null);
+  const [hostSettled, setHostSettled] = useState<SettledConnect | null>(null);
+  const outcome = hostSettled ?? settled;
   // The outcome (cancel, settled flow or session-creation error) this call was resumed with.
   const resumedRef = useRef<typeof CANCELLED | SettledConnect | Error | null>(null);
   const alreadyResumed = toolCallApprovals[toolCallId] !== undefined;
@@ -135,10 +144,10 @@ const ConnectPromptCard = ({ toolCallId, payload, paused, readOnly }: ConnectPro
   // resumed yet, so an outcome that lands mid-run waits for it to stop.
   useEffect(() => {
     if (readOnly || !paused || alreadyResumed || isRunning) return;
-    const outcome = cancelled ? CANCELLED : (createError ?? settled);
-    if (!outcome || resumedRef.current === outcome) return;
-    resumedRef.current = outcome;
-    const resume = connectPromptResumeFor(payload, cancelled, settled, createError);
+    const next = cancelled ? CANCELLED : (createError ?? outcome);
+    if (!next || resumedRef.current === next) return;
+    resumedRef.current = next;
+    const resume = connectPromptResumeFor(payload, cancelled, outcome, createError);
     if (resume) void approveToolcall(toolCallId, resume);
   }, [
     readOnly,
@@ -146,12 +155,27 @@ const ConnectPromptCard = ({ toolCallId, payload, paused, readOnly }: ConnectPro
     alreadyResumed,
     isRunning,
     cancelled,
-    settled,
+    outcome,
     createError,
     payload,
     approveToolcall,
     toolCallId,
   ]);
+
+  async function startConnect(provider: ConnectPromptProvider) {
+    if (!connectOptions) {
+      connect(provider);
+      return;
+    }
+    setHostPending(provider.id);
+    try {
+      if ((await connectOptions.connect(provider)) === 'active') {
+        setHostSettled({ provider: provider.id, status: 'active' });
+      }
+    } finally {
+      setHostPending(null);
+    }
+  }
 
   return (
     <section aria-label="Connect an account" className="my-2 space-y-3">
@@ -178,8 +202,11 @@ const ConnectPromptCard = ({ toolCallId, payload, paused, readOnly }: ConnectPro
           </div>
         </DataList.Subheader>
         {payload.providers.map(provider => {
-          const isConnected = provider.connected || connectedProviders.has(provider.id);
-          const isPending = pending?.provider === provider.id;
+          const isConnected =
+            provider.connected ||
+            connectedProviders.has(provider.id) ||
+            (hostSettled?.provider === provider.id && hostSettled.status === 'active');
+          const isPending = pending?.provider === provider.id || hostPending === provider.id;
           return (
             <DataList.RowStatic key={provider.id}>
               <DataList.Cell className="col-span-full">
@@ -220,9 +247,9 @@ const ConnectPromptCard = ({ toolCallId, payload, paused, readOnly }: ConnectPro
                         variant="primary"
                         size="sm"
                         className="min-w-24"
-                        disabled={readOnly || isCreating}
+                        disabled={readOnly || isCreating || hostPending !== null}
                         loading={isPending}
-                        onClick={() => connect(provider)}
+                        onClick={() => void startConnect(provider)}
                       >
                         Connect
                       </Button>

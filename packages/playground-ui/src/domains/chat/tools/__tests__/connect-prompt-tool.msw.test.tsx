@@ -14,6 +14,7 @@ import {
   connectPromptStatusActive,
 } from './fixtures/connect-prompt';
 import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
+import type { ConnectPromptOptions } from '@/domains/chat/context/tool-call-context';
 import type { MessageMetadata } from '@/domains/chat/messages/message-metadata';
 import { server } from '@/test/msw-server';
 
@@ -66,6 +67,7 @@ function renderConnectPrompt({
   readOnly,
   isRunning = false,
   toolCallApprovals = {},
+  connectOptions,
   children,
 }: {
   output?: unknown;
@@ -73,6 +75,7 @@ function renderConnectPrompt({
   readOnly?: boolean;
   isRunning?: boolean;
   toolCallApprovals?: Record<string, { status: 'approved' | 'declined' }>;
+  connectOptions?: ConnectPromptOptions;
   children?: React.ReactNode;
 } = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -90,6 +93,7 @@ function renderConnectPrompt({
           isRunning={running}
           toolCallApprovals={toolCallApprovals}
           networkToolCallApprovals={{}}
+          connectOptions={connectOptions}
         >
           {children}
           <ConnectPromptTool
@@ -496,6 +500,38 @@ describe('ConnectPromptTool', () => {
       setRunning(false);
 
       await waitFor(() => expect(approveToolcall).toHaveBeenCalledWith(toolCallId, cancelled));
+    });
+  });
+
+  describe('when the host runs its own connect flow', () => {
+    it('hands it the provider instead of starting a connect session, and resumes once it connects', async () => {
+      let finish: (outcome: 'active' | 'cancelled') => void = () => {};
+      const connect = vi.fn(() => new Promise<'active' | 'cancelled'>(resolve => (finish = resolve)));
+      const sessions = vi.fn(() => HttpResponse.json(connectPromptSession));
+      server.use(http.post(`${BASE_URL}/connect/linear/sessions`, sessions));
+
+      const { approveToolcall } = renderConnectPrompt({ connectOptions: { connect } });
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+
+      expect(connect).toHaveBeenCalledWith(expect.objectContaining({ id: 'linear' }));
+      finish('active');
+      await waitFor(() =>
+        expect(approveToolcall).toHaveBeenCalledWith(toolCallId, { provider: 'linear', status: 'active' }),
+      );
+      expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull();
+      expect(sessions).not.toHaveBeenCalled();
+    });
+
+    it('keeps the run waiting when the user backs out of it, so they can try again', async () => {
+      const connect = vi.fn(async () => 'cancelled' as const);
+
+      const { approveToolcall } = renderConnectPrompt({ connectOptions: { connect } });
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+
+      await waitFor(() =>
+        expect((screen.getByRole('button', { name: 'Connect' }) as HTMLButtonElement).disabled).toBe(false),
+      );
+      expect(approveToolcall).not.toHaveBeenCalled();
     });
   });
 
