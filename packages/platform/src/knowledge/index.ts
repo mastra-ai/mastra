@@ -228,8 +228,8 @@ function revive(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(revive);
   if (!plainObject(value)) return value;
   if (literalTag(value)) {
-    const [[key, inner]] = Object.entries(value.__knowledgeLiteral);
-    return { [key!]: revive(inner) };
+    const [entry] = Object.entries(value.__knowledgeLiteral);
+    if (entry) return { [entry[0]]: revive(entry[1]) };
   }
   if (dateTag(value)) return new Date(value.__knowledgeDate);
   if (mapTag(value)) return new Map(value.__knowledgeMap.map(([key, inner]) => [revive(key), revive(inner)]));
