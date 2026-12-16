@@ -199,7 +199,8 @@ function adoptContextSignals(items: PlanItem[]): void {
 
 /**
  * Cuts a turn into stretches of tool work, across however many entries the server split it into.
- * Each stretch is hosted by the entry holding its first member; later members draw nothing of their own.
+ * Each stretch is hosted by the entry holding its first step that has parts, so the host's reveal clock paces
+ * anything still streaming; a leading context signal keeps its row in the stretch but its entry draws nothing.
  */
 export function planTurnActivity(
   entries: readonly TimelineEntry[],
@@ -222,14 +223,16 @@ export function planTurnActivity(
     if (!first) continue;
     const endedBy = itemAfter.get(rest.at(-1) ?? first);
     const live = runningTurn && (endedBy === undefined || run.some(isRunningCall));
-    const durationFrom = run.find(item => item.member?.kind !== 'signal') ?? first;
-    activityOf(plan, first.entryId).hosts.set(key, {
+    const host = run.find(item => item.member?.kind !== 'signal') ?? first;
+    activityOf(plan, host.entryId).hosts.set(host.key, {
       key,
       members: run.map(item => item.member),
       live,
-      elapsedMs: live ? undefined : elapsedBetween(durationFrom.at, endedBy?.at),
+      elapsedMs: live ? undefined : elapsedBetween(host.at, endedBy?.at),
     });
-    for (const item of rest) activityOf(plan, item.entryId).hidden.add(item.key);
+    for (const item of run) {
+      if (item !== host) activityOf(plan, item.entryId).hidden.add(item.key);
+    }
   }
 
   return plan;

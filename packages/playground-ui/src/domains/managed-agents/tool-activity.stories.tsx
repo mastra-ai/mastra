@@ -157,8 +157,6 @@ const START_AT = {
 interface ToolActivityReplayProps {
   /** How many calls in a row fold. */
   collapseFrom: NonNullable<ToolActivityOptions['collapseFrom']>;
-  /** Names Slack and Linear from their tool names, as Platform does from its integration catalog. */
-  namesIntegrations: boolean;
   /** Plays the run on its own, holding on the approval until it is answered. */
   autoplay: boolean;
   /** The frame the run opens on. */
@@ -169,7 +167,7 @@ interface ToolActivityReplayProps {
  * Replays a scripted run of one reply: knowledge scopes, seven calls (Linear waits on approval, then fails), then the
  * answer streaming in. ← → step, Space plays or pauses, T switches the theme.
  */
-function ToolActivityReplay({ collapseFrom, namesIntegrations, autoplay, startAt }: ToolActivityReplayProps) {
+function ToolActivityReplay({ collapseFrom, autoplay, startAt }: ToolActivityReplayProps) {
   const [index, setIndex] = useState<number>(START_AT[startAt]);
   const [playing, setPlaying] = useState(autoplay);
   const frame = FRAMES[index];
@@ -211,7 +209,7 @@ function ToolActivityReplay({ collapseFrom, namesIntegrations, autoplay, startAt
 
   if (!frame) return null;
   const features: AgentChatFeatures = {
-    toolActivity: { collapseFrom, toolSource: namesIntegrations ? toolSource : undefined },
+    toolActivity: { collapseFrom, toolSource },
   };
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
@@ -261,13 +259,11 @@ const meta = {
   },
   args: {
     collapseFrom: 2,
-    namesIntegrations: true,
     autoplay: false,
     startAt: 'start',
   },
   argTypes: {
     collapseFrom: { control: { type: 'number', min: 2, max: 8, step: 1 } },
-    namesIntegrations: { control: 'boolean' },
     autoplay: { control: 'boolean' },
     startAt: { control: 'inline-radio', options: Object.keys(START_AT) },
   },

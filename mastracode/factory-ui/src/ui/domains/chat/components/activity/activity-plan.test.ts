@@ -110,16 +110,17 @@ describe('planTurnActivity', () => {
     expect(stretches(plan)).toEqual([['a', 'b']]);
   });
 
-  it('carries a context state signal ahead of the tool run into one stretch, hosted where the signal stood', () => {
+  it('carries a context state signal ahead of the tool run into one stretch, hosted by the first step', () => {
     const entries = [contextSignal('sig'), assistant('s1', [tool('a')]), assistant('s2', [tool('b')])];
     const plan = planTurnActivity(entries, NO_SUSPENSIONS, false);
 
     expect(stretches(plan)).toEqual([['sig', 'a', 'b']]);
-    expect([...(plan.get('sig')?.hosts.keys() ?? [])]).toEqual(['sig']);
-    expect(plan.get('s1')?.hidden.has('a')).toBe(true);
+    expect(plan.get('sig')).toEqual({ hosts: new Map(), hidden: new Set(['sig']) });
+    expect([...(plan.get('s1')?.hosts.keys() ?? [])]).toEqual(['a']);
+    expect(plan.get('s1')?.hidden.has('a')).toBe(false);
     expect(plan.get('s2')?.hidden.has('b')).toBe(true);
-    expect(plan.get('sig')?.hosts.get('sig')?.live).toBe(false);
-    expect(planTurnActivity(entries, NO_SUSPENSIONS, true).get('sig')?.hosts.get('sig')?.live).toBe(true);
+    expect(plan.get('s1')?.hosts.get('a')?.live).toBe(false);
+    expect(planTurnActivity(entries, NO_SUSPENSIONS, true).get('s1')?.hosts.get('a')?.live).toBe(true);
   });
 
   it('leaves a context signal standing until a tool run follows it', () => {
@@ -167,7 +168,9 @@ describe('planTurnActivity', () => {
       false,
     );
 
-    expect([...(plan.get('sig')?.hosts.values() ?? [])][0]?.elapsedMs).toBe(12_000);
+    const stretch = plan.get('s1')?.hosts.get('a');
+    expect(stretch?.members.map(member => member.key)).toEqual(['sig', 'a']);
+    expect(stretch?.elapsedMs).toBe(12_000);
   });
 
   it('keeps a stretch together across empty settled reasoning', () => {
