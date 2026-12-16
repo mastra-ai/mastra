@@ -284,15 +284,18 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
         llmobsParentDdSpan = apmParentDdSpan;
       }
 
-      const spanLinks = [...(options.links ?? []), ...(startsOwnTrace ? scoredSpanLink(options.metadata) : [])];
-      const links = toDatadogLinks(spanLinks);
+      const links = toDatadogLinks(options.links);
+      const scored = startsOwnTrace ? scoredSpanLink(options.metadata) : undefined;
+      if (scored) links.push({ context: scored.context });
       const ddSpan = tracer.startSpan(options.name, {
         ...(apmParentDdSpan ? { childOf: apmParentDdSpan } : {}),
         ...(options.startTime ? { startTime: toDate(options.startTime).getTime() } : {}),
         ...(links.length > 0 ? { links } : {}),
       });
-      if (spanLinks.length) {
-        this.startLinkKeys.set(ddSpan, new Set(spanLinks.map(link => `${link.traceId}:${link.spanId}`)));
+      if (options.links?.length || scored) {
+        const keys = new Set(options.links?.map(link => `${link.traceId}:${link.spanId}`));
+        if (scored) keys.add(scored.key);
+        this.startLinkKeys.set(ddSpan, keys);
       }
 
       const ddContext = ddSpan.context?.() as
@@ -819,10 +822,14 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
   }
 }
 
-/** The span a scorer run scored, which core records in the scorer run's metadata. */
-function scoredSpanLink(metadata: Record<string, any> | undefined): { traceId: string; spanId: string }[] {
+function scoredSpanLink(metadata: Record<string, unknown> | undefined) {
   const { targetTraceId: traceId, targetSpanId: spanId } = metadata ?? {};
-  return typeof traceId === 'string' && typeof spanId === 'string' ? [{ traceId, spanId }] : [];
+  if (typeof traceId !== 'string' || !/^(?!0{32})[0-9a-f]{32}$/.test(traceId)) return;
+  if (typeof spanId !== 'string' || !/^(?!0{16})[0-9a-f]{16}$/.test(spanId)) return;
+
+  // These are local IDs. The log format works even when the app doesn't extract W3C headers.
+  const context = tracer.extract('log', { dd: { trace_id: traceId, span_id: toDatadogSpanId(spanId) } });
+  return context ? { context, key: `${traceId}:${spanId}` } : undefined;
 }
 
 function firstString(...values: Array<unknown>): string | undefined {
