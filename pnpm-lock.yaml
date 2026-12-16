@@ -102,6 +102,7 @@ overrides:
   axios@>=1.0.0 <1.22.0: 1.22.0
   minimatch@>=7.0.0 <11.0.12: 11.0.12
   ws@>=8.0.0 <8.23.0: 8.23.0
+  semver@>=7.0.0 <7.8.6: 7.8.6
   qs@>=6.7.0 <6.16.2: 6.16.2
   express-rate-limit@>=8.0.0 <8.7.5: 8.7.5
   e2b>undici8: npm:undici@8.14.1
@@ -317,7 +318,7 @@ importers:
         specifier: ^0.7.4
         version: 0.7.4(prettier@3.9.10)
       semver:
-        specifier: ^7.8.5
+        specifier: 7.8.6
         version: 7.8.6
       tinyexec:
         specifier: ^1.3.1
@@ -3711,7 +3712,7 @@ importers:
         specifier: ^1.1.1
         version: 1.1.1
       semver:
-        specifier: ^7.8.5
+        specifier: 7.8.6
         version: 7.8.6
     devDependencies:
       '@internal/lint':
@@ -4576,7 +4577,7 @@ importers:
         specifier: ^5.57.1
         version: 5.61.2(@opentelemetry/api@1.10.0)(rxjs@7.8.2)
       semver:
-        specifier: ^7.8.5
+        specifier: 7.8.6
         version: 7.8.6
       serve-handler:
         specifier: ^6.1.7
@@ -5162,7 +5163,7 @@ importers:
         specifier: ^6.2.1
         version: 6.2.1(esbuild@0.28.2)(rollup@4.67.4)(supports-color@10.2.2)
       semver:
-        specifier: ^7.8.5
+        specifier: 7.8.6
         version: 7.8.6
       tinyglobby:
         specifier: ^0.2.17
@@ -5561,7 +5562,7 @@ importers:
         specifier: 15.0.0
         version: 15.0.0
       semver:
-        specifier: ^7.8.5
+        specifier: 7.8.6
         version: 7.8.6
       tsdown:
         specifier: 0.23.1
@@ -5976,7 +5977,7 @@ importers:
         specifier: ^4.0.1
         version: 4.0.1(supports-color@10.2.2)
       semver:
-        specifier: ^7.8.5
+        specifier: 7.8.6
         version: 7.8.6
       sonner:
         specifier: 'catalog:'
@@ -31422,16 +31423,6 @@ packages:
     resolution: {integrity: sha512-GYrCADwpu6yV5OAvchkQ27Z5wwMxWAEMg5NNWjyHh/5DboFFqbdbvYNIvZouQpxXyeMPoTOh0vdPYKlf0ZswdQ==}
     hasBin: true
 
-  semver@7.7.1:
-    resolution: {integrity: sha512-hlq8tAfn0m/61p4BVRcPzIGr6LKiMwo4VM6dGi6pt4qcRkmNzTcWq6eCEjEh+qXjkMDvPlOFFSGwQjoEa6gyMA==}
-    engines: {node: '>=10'}
-    hasBin: true
-
-  semver@7.7.4:
-    resolution: {integrity: sha512-vFKC2IEtQnVhpT78h1Yp8wzwrf8CM+MzKMHGJZfBtzhZNycRFnXsHk6E5TxIkkMsgNS7mdX3AGB7x2QM2di4lA==}
-    engines: {node: '>=10'}
-    hasBin: true
-
   semver@7.8.6:
     resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
@@ -39894,7 +39885,7 @@ snapshots:
       ansi-colors: 4.1.3
       cross-spawn: 7.1.2
       open: 11.0.4
-      semver: 7.7.4
+      semver: 7.8.6
     transitivePeerDependencies:
       - magicast
 
@@ -41231,7 +41222,7 @@ snapshots:
       diff: 8.0.4
       minimatch: 11.0.12
       resolve: 1.22.13
-      semver: 7.7.4
+      semver: 7.8.6
       source-map: 0.6.1
       typescript: 6.0.3
     transitivePeerDependencies:
@@ -45585,7 +45576,7 @@ snapshots:
       import-lazy: 4.0.0
       jju: 1.4.0
       resolve: 1.22.13
-      semver: 7.7.4
+      semver: 7.8.6
     optionalDependencies:
       '@types/node': 22.19.15
 
@@ -56798,7 +56789,7 @@ snapshots:
       mime: 3.0.0
       mime-format: 2.0.2
       postman-url-encoder: 3.0.8
-      semver: 7.7.1
+      semver: 7.8.6
       uuid: 11.1.1
 
   postman-url-encoder@3.0.8:
@@ -58342,10 +58333,6 @@ snapshots:
   semver@5.7.3: {}
 
   semver@6.3.2: {}
-
-  semver@7.7.1: {}
-
-  semver@7.7.4: {}
 
   semver@7.8.6: {}
 

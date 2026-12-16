@@ -427,6 +427,9 @@ overrides:
   # Vanta 2026-12-11: target raised to 11.0.12 (Aikido GHSA-2mvf-44v5-7m6v fixed 11.0.11, GHSA-49wm-jrhm-7jr8 fixed 11.0.12).
   minimatch@>=7.0.0 <11.0.12: 11.0.12
   ws@>=8.0.0 <8.23.0: 8.23.0
+  # Vanta 2026-12-16: semver ReDoS advisory (>=7.0.0 <7.8.6, fixed in 7.8.6). @microsoft/api-extractor and
+  # @rushstack/node-core-library pin ~7.7.4, @hey-api/shared 0.4.5 pins 7.7.4, postman-collection 5.3.1 (latest) pins 7.7.1.
+  semver@>=7.0.0 <7.8.6: 7.8.6
   # Vanta 2026-10-28: CVE-2026-110816 / GHSA-6pq8-jhm2-2vcw (qs <=6.16.0 stringify comma DoS) fixed in 6.16.1
   # Vanta 2026-12-07: raised to 6.16.2 (Aikido qs 6.16.1 advisory).
   qs@>=6.7.0 <6.16.2: 6.16.2
