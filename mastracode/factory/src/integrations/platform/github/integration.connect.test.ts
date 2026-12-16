@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { IntegrationContext } from '../../base.js';
-import { startFakePlatform } from '../foundation/test-utils.js';
+import { problem, startFakePlatform } from '../foundation/test-utils.js';
 import type { FakePlatform } from '../foundation/test-utils.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
 import { FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
@@ -228,6 +228,38 @@ describe('PlatformGithubIntegration in connect mode', () => {
     expect(platform.requests.filter(request => request.path.startsWith('/v1/server'))).toEqual([]);
   });
 
+  it('mints a sandbox token without workflows when the installation has not granted that permission', async () => {
+    const { platform, integration } = await setup();
+    const requested: Array<Record<string, string>> = [];
+    platform.route = (method, path, body) => {
+      if (method !== 'POST' || !path.endsWith('/access_tokens')) return undefined;
+      const { permissions } = body as { permissions: Record<string, string> };
+      requested.push(permissions);
+      // As GitHub, for a token that asks for a permission the installation lacks.
+      return 'workflows' in permissions ? problem(422, 'github_api_error', 'Unprocessable Entity') : undefined;
+    };
+    const installation = await integration.versionControl.registerInstallation({
+      orgId: 'org-1',
+      userId: 'user-1',
+      installation: { externalId: '900', accountName: 'acme', accountType: 'Organization' },
+    });
+    const [repository] = await integration.versionControl.registerRepositories({
+      orgId: 'org-1',
+      installationId: installation.id,
+      repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+    });
+
+    const access = await integration.versionControl.getRepositoryAccess({
+      orgId: 'org-1',
+      repositoryId: repository!.id,
+    });
+
+    expect(access?.authorization).toEqual({ scheme: 'bearer', token: 'tok-github@app' });
+    expect(requested).toHaveLength(2);
+    expect(requested[0]).toMatchObject({ workflows: 'write' });
+    expect(requested[1]).not.toHaveProperty('workflows');
+  });
+
   it('hands an agent sandbox a token scoped to its repository, never an installation-wide one', async () => {
     const { platform, integration, storage } = await setup();
     const installation = await integration.versionControl.registerInstallation({
@@ -262,6 +294,7 @@ describe('PlatformGithubIntegration in connect mode', () => {
             issues: 'write',
             pull_requests: 'write',
             statuses: 'read',
+            workflows: 'write',
           },
         },
       },

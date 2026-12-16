@@ -11,7 +11,7 @@ import {
 } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeSchemaResetRequiredError, KnowledgeStorage } from '@mastra/core/storage';
-import type { KnowledgePageStore } from '@mastra/core/storage';
+import type { KnowledgePage, KnowledgePageStore } from '@mastra/core/storage';
 import { LibSQLDB, resolveClient } from '../../db';
 import type { LibSQLDomainConfig } from '../../db';
 import type {
@@ -28,6 +28,7 @@ import {
   LibSQLKnowledgePages,
   upgradeKnowledgeActivityFeed,
   upgradeKnowledgeLinkItemTargets,
+  upgradeKnowledgePageTimes,
   upgradeKnowledgePinKinds,
 } from './pages';
 import {
@@ -95,6 +96,14 @@ export function libsqlKnowledgeTransaction(view: KnowledgeStorage): Transaction 
   return tx;
 }
 
+/** Per database client, so a store and its transaction views agree on whether sequence tables exist. */
+const provisionedByClient = new WeakMap<object, { sequences: boolean }>();
+function sequenceTables(client: object): { sequences: boolean } {
+  let state = provisionedByClient.get(client);
+  if (!state) provisionedByClient.set(client, (state = { sequences: false }));
+  return state;
+}
+
 export class KnowledgeLibSQL extends KnowledgeStorage {
   readonly #client: Client;
   readonly #db: LibSQLDB;
@@ -126,6 +135,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       transaction: operation => this.#transaction(operation),
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      pagesPlaced: (tx, placements) => this.#sequences?.pagesPlaced(tx, placements) ?? Promise.resolve(false),
       ...(coreFeatures.has('knowledge-sequences')
         ? {
             itemLinks: {
@@ -146,6 +156,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       this.#sequences = new LibSQLKnowledgeSequences({
         read: this.#inTransaction ?? this.#client,
         transaction: operation => this.#transaction(operation),
+        provisioned: sequenceTables(this.#client),
       });
     }
   }
@@ -167,6 +178,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      supportsExpectedParent: true,
       supportsTransactions: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
@@ -243,11 +255,13 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         args: [KNOWLEDGE_PAGES_SCHEMA_VERSION],
       });
       await upgradeKnowledgeActivityFeed(tx);
+      await upgradeKnowledgePageTimes(tx);
     });
   }
 
   override async dangerouslyReset(): Promise<void> {
     await withClientWriteLock(this.#client, async () => {
+      sequenceTables(this.#client).sequences = false;
       // Pages and importer rows go together, in one batch: no node map outlives its pages.
       const importerStatements = this.#importers ? await LibSQLKnowledgeImporters.resetStatements(this.#client) : [];
       await this.#client.batch(
@@ -408,6 +422,14 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['mergePages']>[0],
   ): ReturnType<KnowledgePageStore['mergePages']> {
     return this.#pages.mergePages(input);
+  }
+
+  override lockScopeDeletion(input: { address: string; scopeId: string }): Promise<void> {
+    return this.#pages.lockScopeDeletion(input);
+  }
+
+  override retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return this.#pages.retireScope(input);
   }
 
   override deletePage(

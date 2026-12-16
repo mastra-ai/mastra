@@ -40,6 +40,34 @@ export const DEFAULT_BOT_SCOPES = [
 
   // Assistant mode (enables thread context for DMs and AI Assistant surface)
   'assistant:write',
+
+  // --- Channel-app tools (slackChannelTools from @mastra/connect) ---
+  // The scopes below let the agent's own minted app call the generated Slack
+  // connect tools directly. Existing installs receive the wider manifest via
+  // config-drift update but Slack grants new scopes only after the workspace
+  // admin reinstalls the app.
+
+  // Conversation management
+  'channels:manage',
+  'channels:join',
+  'groups:write',
+  'mpim:write',
+
+  // Reactions and pins (read side; write side is above)
+  'reactions:read',
+  'pins:read',
+  'pins:write',
+
+  // Users, presence, and workspace info
+  'users:read.email',
+  'users:write',
+  'team:read',
+  'usergroups:read',
+  'emoji:read',
+  'dnd:read',
+
+  // Slack Connect shared-channel invites (conversations.inviteShared)
+  'conversations.connect:write',
 ] as const;
 
 /**

@@ -9,8 +9,9 @@ import { resumeSchemaOf } from '@/domains/chat/tools/badges/tool-resume-schema';
 import { getCodeModeSuspension } from '@/domains/chat/tools/code-mode';
 import type { ActivityStatus } from '@/ds/components/ai/activity';
 import { stripAnsi } from '@/ds/components/ai/tool-call';
-
 import type { ToolCallExit } from '@/ds/components/ai/tool-call';
+
+import { getClientMessageKey } from '@/ds/components/ThreadRail/thread-rail-turns';
 
 export interface ToolCall {
   toolCallId: string;
@@ -199,6 +200,24 @@ function toOutgoingFilePart(file: OutgoingFile): MastraMessagePart {
   };
 }
 
+/** The user's message as it shows before the server has it, keyed by its local id. */
+export function localUserMessage({
+  id,
+  text,
+  files,
+}: {
+  id: string;
+  text: string;
+  files?: OutgoingFile[];
+}): MastraDBMessage {
+  return {
+    id,
+    role: 'user',
+    createdAt: new Date(),
+    content: { format: 2, parts: [{ type: 'text', text }, ...(files ?? []).map(toOutgoingFilePart)] },
+  };
+}
+
 export function transcriptReducer(state: TranscriptState, action: Action): TranscriptState {
   switch (action.type) {
     case 'reset':
@@ -213,15 +232,7 @@ export function transcriptReducer(state: TranscriptState, action: Action): Trans
         entries: [
           ...state.entries,
           toMessageEntry(
-            {
-              id: action.id ?? createLocalMessageId(),
-              role: 'user',
-              createdAt: new Date(),
-              content: {
-                format: 2,
-                parts: [{ type: 'text', text: action.text }, ...(action.files ?? []).map(toOutgoingFilePart)],
-              },
-            },
+            localUserMessage({ id: action.id ?? createLocalMessageId(), text: action.text, files: action.files }),
             { steer: action.steer, deliveryStatus: action.steer ? 'pending' : undefined },
           ),
         ],
@@ -1182,7 +1193,8 @@ function toMessageEntry(
 
   return {
     kind: 'message',
-    id: message.id,
+    // The server echo swaps a sent message's id; keying by its client id keeps its row mounted across the swap.
+    id: getClientMessageKey(message),
     message: displayMessage,
     runtimeTools: options.runtimeTools,
     streaming: options.streaming,

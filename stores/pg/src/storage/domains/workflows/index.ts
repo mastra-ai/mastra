@@ -634,10 +634,14 @@ export class WorkflowsPG extends WorkflowsStorage {
   }
 
   async #snapshotFieldExpression(column: string, field: 'status' | 'guardedOnlySnapshotId'): Promise<string> {
+    return `${await this.#snapshotJsonExpression(column)} ->> '${field}'`;
+  }
+
+  async #snapshotJsonExpression(column: string): Promise<string> {
     const snapshotType = await this.#db.getColumnType(TABLE_WORKFLOW_SNAPSHOT, 'snapshot');
     return snapshotType === 'jsonb'
-      ? `${column} ->> '${field}'`
-      : `regexp_replace(${column}::text, '\\\\u(0000|[Dd][89A-Fa-f][0-9A-Fa-f]{2})', '', 'g')::jsonb ->> '${field}'`;
+      ? column
+      : `regexp_replace(${column}::text, '\\\\u(0000|[Dd][89A-Fa-f][0-9A-Fa-f]{2})', '', 'g')::jsonb`;
   }
 
   private parseWorkflowRun(row: Record<string, any>): WorkflowRun {
@@ -1418,9 +1422,19 @@ export class WorkflowsPG extends WorkflowsStorage {
    * keeps the stored one unless given `$18`. The header's row lock is held until commit, so the
    * writes to one run commit in `seq` order. With `expectedParam` (a text array of statuses), a
    * stored run whose status isn't in it is left as is and nothing is returned. With `fenced`,
-   * nothing is written unless the statement's `claim` CTE ({@link runFenceCte}) has a row.
+   * nothing is written unless the statement's `claim` CTE ({@link runFenceCte}) has a row. With
+   * `requireStored`, nothing is written unless the run is stored: its row is locked against a
+   * delete for the statement, and a run deleted first isn't created again. With `runTokenParam`, a
+   * stored run with another `runToken` (its id reused after a delete) is left as is.
    */
-  #upsertHeaderSql(checkpoint: boolean, expectedParam?: string, fenced?: boolean): string {
+  #upsertHeaderSql(
+    checkpoint: boolean,
+    expectedParam?: string,
+    fenced?: boolean,
+    lastTriggerParam?: string,
+    requireStored?: boolean,
+    runTokenParam?: string,
+  ): string {
     const startStateSeq = checkpoint
       ? { insert: '$7::int', update: 'r."lastSeq" + EXCLUDED."lastSeq"' }
       : { insert: 'COALESCE($18::int, 0)', update: 'COALESCE($18::int, r."startStateSeq")' };
@@ -1429,10 +1443,28 @@ export class WorkflowsPG extends WorkflowsStorage {
     // An unchanged graph keeps the stored value: returning `r.step_graph` hands Postgres the same
     // TOAST pointer, so the value isn't stored again, where assigning the equal parameter would
     // rewrite it on every write. A header without a graph keeps the stored one.
+    const guards = [
+      ...(expectedParam ? [`r.status = ANY(${expectedParam}::text[])`] : []),
+      ...(lastTriggerParam
+        ? [`(r.header -> 'appliedTriggerEventIds' ->> -1) IS NOT DISTINCT FROM ${lastTriggerParam}::text`]
+        : []),
+      ...(runTokenParam ? [`r."runToken" = ${runTokenParam}::text`] : []),
+    ];
     return `INSERT INTO ${this.#runsTable()} AS r
          (workflow_name, run_id, "resourceId", "threadId", status, header, step_graph, "lastSeq", "startStateSeq",
           "stateShared", ${STATE_COLUMNS}, "runToken", "createdAt", "updatedAt", "createdAtZ", "updatedAtZ")
-       ${fenced ? `SELECT ${row} WHERE EXISTS (SELECT 1 FROM claim)` : `VALUES (${row})`}
+       ${
+         fenced || requireStored
+           ? `SELECT ${row} WHERE ${[
+               ...(fenced ? ['EXISTS (SELECT 1 FROM claim)'] : []),
+               ...(requireStored
+                 ? [
+                     `EXISTS (SELECT 1 FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2 FOR KEY SHARE)`,
+                   ]
+                 : []),
+             ].join(' AND ')}`
+           : `VALUES (${row})`
+       }
        ON CONFLICT (workflow_name, run_id) DO UPDATE
        SET "resourceId" = COALESCE(EXCLUDED."resourceId", r."resourceId"), "threadId" = EXCLUDED."threadId",
            status = EXCLUDED.status, header = EXCLUDED.header,
@@ -1442,7 +1474,7 @@ export class WorkflowsPG extends WorkflowsStorage {
            "startStateSeq" = ${startStateSeq.update},
            ${stateColumnsSet('r."lastSeq" + EXCLUDED."lastSeq"', UPSERT_STATE_PARAMS)},
            "updatedAt" = EXCLUDED."updatedAt", "updatedAtZ" = EXCLUDED."updatedAtZ"
-       ${expectedParam ? `WHERE r.status = ANY(${expectedParam}::text[])` : ''}
+       ${guards.length ? `WHERE ${guards.join(' AND ')}` : ''}
        RETURNING "lastSeq", "stateShared", "runToken"`;
   }
 
@@ -1470,6 +1502,9 @@ export class WorkflowsPG extends WorkflowsStorage {
   async writeWorkflowRunCheckpoint({
     fence: explicitFence,
     expectedStatus,
+    expectedLastTriggerEventId,
+    requireStoredRun,
+    expectedRunToken,
     steps,
     state,
     stateBase,
@@ -1482,10 +1517,15 @@ export class WorkflowsPG extends WorkflowsStorage {
     statePatch?: StatePatchOp[];
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
+    expectedRunToken?: string;
   }): Promise<{ lastSeq: number; runToken: string } | null> {
     const entries = journalEntries(steps, { state, stateBase, statePatch }, true);
     const fence = resolveRunFence(this, explicitFence, run.runId);
     const expected = expectedStatus === undefined ? [] : [[expectedStatus].flat()];
+    const lastTrigger = expectedLastTriggerEventId === undefined ? [] : [expectedLastTriggerEventId];
+    const expectedToken = expectedRunToken === undefined ? [] : [expectedRunToken];
     try {
       // Flights: the fence check, the base lock and the upsert; with a state base, the base update and
       // its check; then the entries with COMMIT. The upsert goes out before the fence check's result
@@ -1502,6 +1542,8 @@ export class WorkflowsPG extends WorkflowsStorage {
           () => [
             ...this.#headerParams(run, entries.length, stateColumnsWrite({ state, stateBase, statePatch }, true)),
             ...expected,
+            ...lastTrigger,
+            ...expectedToken,
           ],
         );
         const [baseRow, header] = await runFencedFlight(
@@ -1523,12 +1565,19 @@ export class WorkflowsPG extends WorkflowsStorage {
                   )
                 : Promise.resolve(null),
               t.oneOrNone<{ lastSeq: number; stateShared: boolean; runToken: string }>(
-                this.#upsertHeaderSql(true, expected.length ? '$18' : undefined),
+                this.#upsertHeaderSql(
+                  true,
+                  expected.length ? '$18' : undefined,
+                  false,
+                  lastTrigger.length ? `$${18 + expected.length}` : undefined,
+                  requireStoredRun,
+                  expectedToken.length ? `$${18 + expected.length + lastTrigger.length}` : undefined,
+                ),
                 headerValues,
               ),
             ] as const,
         );
-        // `expectedStatus` rejected the write: the header is left as is, and so are the entries.
+        // A guard rejected the write: the header is left as is, and so are the entries.
         if (!header) return null;
         if (base) {
           const baseLastSeq = baseRow?.lastSeq;
@@ -2812,6 +2861,8 @@ export class WorkflowsPG extends WorkflowsStorage {
     updatedAt,
     fence,
     expectedStatus,
+    expectedLastTriggerEventId,
+    requireStoredRun,
   }: {
     workflowName: string;
     runId: string;
@@ -2821,6 +2872,8 @@ export class WorkflowsPG extends WorkflowsStorage {
     updatedAt?: Date;
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
   }): Promise<boolean> {
     try {
       const now = new Date();
@@ -2828,11 +2881,9 @@ export class WorkflowsPG extends WorkflowsStorage {
       const updatedAtValue = updatedAt ? updatedAt : now;
       // Sanitize the snapshot JSON to remove problematic Unicode sequences
       const sanitizedSnapshot = toPgJson(snapshot);
-      // The status guard sits on the upsert itself, so a concurrent status change can't land
-      // between the check and the write. An empty list matches no status.
-      const guard =
-        expectedStatus === undefined ? '' : ` WHERE ${await this.#statusExpression('t.snapshot')} = ANY($9::text[])`;
-      const values = [
+      // The guards sit on the upsert itself, so a concurrent write can't land between the check and
+      // this write. An empty status list matches no status.
+      const values: unknown[] = [
         workflowName,
         runId,
         resourceId,
@@ -2841,25 +2892,45 @@ export class WorkflowsPG extends WorkflowsStorage {
         updatedAtValue,
         createdAtValue,
         updatedAtValue,
-        ...(expectedStatus === undefined ? [] : [Array.isArray(expectedStatus) ? expectedStatus : [expectedStatus]]),
       ];
+      const conditions: string[] = [];
+      if (expectedStatus !== undefined) {
+        values.push(Array.isArray(expectedStatus) ? expectedStatus : [expectedStatus]);
+        conditions.push(`${await this.#statusExpression('t.snapshot')} = ANY($${values.length}::text[])`);
+      }
+      if (expectedLastTriggerEventId !== undefined) {
+        values.push(expectedLastTriggerEventId);
+        conditions.push(
+          `(${await this.#snapshotJsonExpression('t.snapshot')} -> 'appliedTriggerEventIds' ->> -1) IS NOT DISTINCT FROM $${values.length}::text`,
+        );
+      }
+      const guard = conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '';
+      const table = getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.#schema) });
+      // Only an update of the stored row: locked against a delete for the statement, so a run deleted
+      // first isn't created again.
+      const stored = requireStoredRun
+        ? `EXISTS (SELECT 1 FROM ${table} WHERE workflow_name = $1 AND run_id = $2 FOR KEY SHARE)`
+        : undefined;
       const resolvedFence = resolveRunFence(this, fence, runId);
       const upsert = (rows: string) =>
-        `INSERT INTO ${getTableName({ indexName: TABLE_WORKFLOW_SNAPSHOT, schemaName: getSchemaName(this.#schema) })} AS t
+        `INSERT INTO ${table} AS t
                  (workflow_name, run_id, "resourceId", snapshot, "createdAt", "updatedAt", "createdAtZ", "updatedAtZ")
                  ${rows}
                  ON CONFLICT (workflow_name, run_id) DO UPDATE
                  SET "resourceId" = COALESCE($3, t."resourceId"), snapshot = $4, "updatedAt" = $6, "updatedAtZ" = $8${guard}
                  RETURNING 1 AS written`;
       if (!resolvedFence) {
-        return (await this.#db.client.oneOrNone(upsert('VALUES ($1, $2, $3, $4, $5, $6, $7, $8)'), values)) !== null;
+        const rows = stored
+          ? `SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE ${stored}`
+          : 'VALUES ($1, $2, $3, $4, $5, $6, $7, $8)';
+        return (await this.#db.client.oneOrNone(upsert(rows), values)) !== null;
       }
       const written = await runFencedStatement(
         this.#db.client,
         resolvedFence,
         'persistWorkflowSnapshot',
         `WITH ${runFenceCte(this.#runOwnersTable(), values.length + 1)},
-         w AS (${upsert('SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE EXISTS (SELECT 1 FROM claim)')})
+         w AS (${upsert(`SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE EXISTS (SELECT 1 FROM claim)${stored ? ` AND ${stored}` : ''}`)})
          ${fencedResultSql('w', '')}`,
         [...values, ...runFenceParams(resolvedFence)],
       );

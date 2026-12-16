@@ -227,6 +227,41 @@ export function buildParseArgsOptions() {
   return options;
 }
 
+/**
+ * The headless sections of the usage text: options, thread behavior, settings,
+ * exit codes and examples. The `mastracode` CLI's own `--help` puts these after
+ * its overview of the other modes.
+ */
+export function formatHeadlessUsageSections(): string {
+  return `Headless (non-interactive) mode options:
+${renderFlagUsage()}
+
+Thread behavior:
+  By default, a new thread is created for each run.
+  Use --continue to resume the most recent thread, or --thread to target a specific one.
+  Use --clone-thread to branch off a copy before running.
+
+Settings file:
+  Uses the same settings.json as the interactive TUI. Pass --settings to use
+  a custom settings file (e.g., settings-ci.json for CI). All model, pack,
+  subagent, and OM configuration is resolved from settings at startup.
+
+Exit codes:
+  0  Agent completed successfully
+  1  Error, aborted, or max turns reached
+  2  Timeout
+
+Examples:
+  mastracode --prompt "Fix the bug in auth.ts"
+  mastracode --prompt "Add tests" --timeout 300 --output json
+  mastracode --prompt "Refactor" --output jsonl
+  mastracode --prompt "Review this PR" --permission-mode deny --max-turns 10
+  mastracode --settings ./settings-ci.json --prompt "Run tests"
+  mastracode -c --prompt "Continue where you left off"
+  echo "Summarize the repo" | mastracode --prompt -
+`;
+}
+
 /** Render the aligned `--flag  description` block of the usage text from {@link FLAGS}. */
 export function renderFlagUsage(): string {
   const left = (flag: FlagSpec): string => {

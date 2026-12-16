@@ -1,5 +1,6 @@
 import * as coreProcessors from '@mastra/core/processors';
-import type { InputProcessor, ProcessLLMRequestArgs } from '@mastra/core/processors';
+import type { InputProcessor } from '@mastra/core/processors';
+import type { LanguageModelMiddleware } from 'ai';
 
 /**
  * TTL for the main agent's Anthropic prompt-cache breakpoints.
@@ -8,36 +9,49 @@ import type { InputProcessor, ProcessLLMRequestArgs } from '@mastra/core/process
  */
 export const ANTHROPIC_PROMPT_CACHE_TTL = '1h' as const;
 
-/**
- * Which Anthropic prompt-cache breakpoints a model writes.
- *
- * - `conversation`: the last system message and the latest message, with
- *   {@link ANTHROPIC_PROMPT_CACHE_TTL}. For the main agent, whose next request
- *   extends the same conversation.
- * - `system`: the last system message only, with a 5-minute TTL. For background
- *   calls (observer, reflector, thread titles) that share instructions across
- *   calls but send different content each time, so caching the content is a
- *   write that is never read.
- */
 export type AnthropicPromptCacheScope = 'conversation' | 'system';
 
 /**
- * The main agent's Anthropic cache processor, or `undefined` with a `@mastra/core` that predates
- * `AnthropicCacheProcessor` (the 1.88.0 prereleases published before it). The namespace read keeps
- * Mastra Code loading there, where a named import would fail at link time; the prompt-cache
- * middleware's marks stay.
+ * An Anthropic cache processor for one kind of agent, or `undefined` with a `@mastra/core` that predates
+ * `AnthropicCacheProcessor` (the 1.88.0 prereleases published before it). The namespace read keeps Mastra Code
+ * loading there, where a named import would fail at link time.
  *
- * `skipCall` is asked before each model call; when it says yes, that call goes out without the processor's marks.
- * The processor is built once per request and reused across fallback hops, which can change the route.
+ * - `conversation`: agents whose next request extends the same conversation (the main agent, subagents, the goal
+ *   judge), with {@link ANTHROPIC_PROMPT_CACHE_TTL}.
+ * - `system`: the observer and reflector, which share instructions across calls but send different content each
+ *   time, so they cache the system prompt only, for 5 minutes.
  */
-export function createAnthropicCacheProcessor(
-  skipCall?: (args: ProcessLLMRequestArgs) => Promise<boolean>,
-): InputProcessor | undefined {
+export function createAnthropicCacheProcessor({ scope = 'conversation' }: { scope?: AnthropicPromptCacheScope } = {}):
+  | InputProcessor
+  | undefined {
   const { AnthropicCacheProcessor } = coreProcessors as Partial<typeof coreProcessors>;
-  const processor = AnthropicCacheProcessor && new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
-  if (!processor || !skipCall) return processor;
-  return {
-    id: processor.id,
-    processLLMRequest: async args => ((await skipCall(args)) ? undefined : processor.processLLMRequest(args)),
-  };
+  return (
+    AnthropicCacheProcessor &&
+    new AnthropicCacheProcessor(scope === 'system' ? { ttl: '5m', scope } : { ttl: ANTHROPIC_PROMPT_CACHE_TTL, scope })
+  );
 }
+
+const withoutCacheMark = <T extends { providerOptions?: Record<string, any> }>(item: T): T => {
+  const anthropic = item.providerOptions?.anthropic;
+  if (!anthropic || (!('cacheControl' in anthropic) && !('cache_control' in anthropic))) return item;
+  const { cacheControl: _cacheControl, cache_control: _cache_control, ...rest } = anthropic;
+  return { ...item, providerOptions: { ...item.providerOptions, anthropic: rest } };
+};
+
+/**
+ * Drops Anthropic cache marks from the prompt's messages and parts. For a route whose server rewrites the prompt and
+ * owns the cache layout, where marks placed on the prompt Mastra Code sent would land on the wrong blocks.
+ * Marks on tools and request-level caching are left as the caller set them.
+ */
+export const dropPromptCacheMarksMiddleware: LanguageModelMiddleware = {
+  specificationVersion: 'v4',
+  transformParams: async ({ params }) => ({
+    ...params,
+    prompt: params.prompt.map(message => {
+      const marked = withoutCacheMark(message);
+      return Array.isArray(marked.content)
+        ? ({ ...marked, content: marked.content.map(part => withoutCacheMark(part)) } as typeof message)
+        : marked;
+    }),
+  }),
+};

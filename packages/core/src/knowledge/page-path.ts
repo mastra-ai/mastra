@@ -3,6 +3,16 @@ import { MAX_KNOWLEDGE_PAGE_DEPTH, MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH } from '..
 import type { KnowledgePage, KnowledgeReadScope } from '../storage/domains/knowledge/pages';
 
 /**
+ * Why a new page key can't be used: a `|` in it would read as the start of a label in a `[[ref]]`
+ * path. Pages saved with one before keep it. A page name may hold `|`; a link escapes it as `\|`.
+ * Undefined when the key can be used.
+ */
+export function knowledgePageKeySeparatorProblem(key: string): string | undefined {
+  if (!key.includes('|')) return undefined;
+  return `Knowledge page key "${key}" must not contain "|"; a [[link]] reads the text after "|" as its label.`;
+}
+
+/**
  * A reversible page key for a source ID: `/`, `#`, `%`, `:` and `~` become `~` and two hex digits,
  * and an empty ID is `~`. As Platform's sink, so imported paths match.
  */

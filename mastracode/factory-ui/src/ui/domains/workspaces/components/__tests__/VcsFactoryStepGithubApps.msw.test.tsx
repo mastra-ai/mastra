@@ -159,7 +159,7 @@ function renderStep() {
         onDismissGithubCallback={vi.fn()}
         onConnect={vi.fn()}
         onManageConnection={vi.fn()}
-        onSelectRepository={vi.fn()}
+        onContinue={vi.fn()}
       />
     </MemoryRouter>,
   );
@@ -201,7 +201,7 @@ describe('Onboarding GitHub on the GitHub app', () => {
     expect(connect).toHaveTextContent(CONNECT);
     await user.click(connect);
 
-    expect(await screen.findByRole('radio', { name: 'acme/api' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'acme/api' })).toBeInTheDocument();
     expect(calls.sessions).toEqual(['github']);
     expect(authCalls).toEqual(['github']);
     expect(calls.switches).toBe(1);
@@ -241,7 +241,7 @@ describe('Onboarding GitHub on the GitHub app', () => {
 
     await user.click(within(existing).getByRole('button', { name: `Use the ${APP} on acme` }));
 
-    expect(await screen.findByRole('radio', { name: 'acme/api' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'acme/api' })).toBeInTheDocument();
     expect(calls.uses).toEqual([{ connectionId: 'conn-org' }]);
     expect(calls.sessions).toEqual([]);
     expect(authCalls).toEqual([]);
@@ -275,7 +275,7 @@ describe('Onboarding GitHub on the GitHub app', () => {
       await screen.findByRole('heading', { name: `Switch to the ${APP}` });
       const switchRow = appRow(`Switch to the ${APP}`);
       expect(screen.queryByText(LEGACY)).not.toBeInTheDocument();
-      expect(screen.queryByRole('radio', { name: 'acme/api' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('checkbox', { name: 'acme/api' })).not.toBeInTheDocument();
       expect(calls.repoReads).toBe(0);
       expect(calls.switches).toBe(0);
 
@@ -284,7 +284,7 @@ describe('Onboarding GitHub on the GitHub app', () => {
       expect(calls.switches).toBe(0);
       await user.click(within(dialog).getByRole('button', { name: 'Switch' }));
 
-      expect(await screen.findByRole('radio', { name: 'acme/api' })).toBeInTheDocument();
+      expect(await screen.findByRole('checkbox', { name: 'acme/api' })).toBeInTheDocument();
       expect(calls.switches).toBe(1);
     });
   }
@@ -331,13 +331,13 @@ describe('Onboarding GitHub on the GitHub app', () => {
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent("Couldn't set up GitHub on the app");
     expect(calls.switches).toBe(1);
-    expect(screen.queryByRole('radio', { name: 'acme/api' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: 'acme/api' })).not.toBeInTheDocument();
 
     // The next attempt goes through the default handler, which switches.
     world.onSwitch = undefined;
     await userEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
 
-    expect(await screen.findByRole('radio', { name: 'acme/api' })).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'acme/api' })).toBeInTheDocument();
     expect(calls.switches).toBe(2);
   });
 

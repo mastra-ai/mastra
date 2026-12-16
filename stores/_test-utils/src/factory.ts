@@ -7,6 +7,7 @@ import { createDatasetsTests } from './domains/datasets';
 import { createExperimentsTests } from './domains/experiments';
 import { createFavoritesTests } from './domains/favorites';
 import { createMemoryTest } from './domains/memory';
+import { createNotificationsTests } from './domains/notifications';
 import { createObservabilityTests } from './domains/observability';
 import { createRunFencingTests } from './domains/run-fencing';
 import { createSchedulesTests } from './domains/schedules';
@@ -46,6 +47,8 @@ export type TestCapabilities = {
   toolMocks?: boolean;
   /** Whether identity-aware dataset item insertion is supported (defaults to true). */
   datasetItemIdentity?: boolean;
+  /** Whether the test database can check the item version atomically when saving. */
+  datasetItemVersionCheck?: boolean;
   /** Whether permanent dataset item purge is supported by the test topology (defaults to true). */
   datasetItemPurge?: boolean;
   /**
@@ -179,5 +182,6 @@ export function createTestSuite(
     createWorkflowDefinitionsTests({ storage });
     createRunFencingTests({ storage });
     createWorkflowStepGuardTests({ storage });
+    createNotificationsTests({ storage, peerStorage });
   });
 }

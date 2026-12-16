@@ -218,6 +218,17 @@ describe('parseCreatedPullRequest', () => {
       parseCreatedPullRequest({ toolName: 'source_control_create_change_request', input: {}, ...context }),
     ).toBeUndefined();
   });
+  it('subscribes to a pull request a hand-off opened, never to one it only commented on', () => {
+    const output = { url: 'https://github.com/mastra-ai/mastra/pull/123', changeRequestId: '123' };
+    const handOff = (handedOff: string) =>
+      parseCreatedPullRequest({
+        toolName: 'source_control_hand_off_change_request',
+        input: {},
+        output: { ...output, handedOff },
+      });
+    expect(handOff('opened')).toBe('https://github.com/mastra-ai/mastra/pull/123');
+    expect(handOff('commented')).toBeUndefined();
+  });
 });
 
 describe('GitHub subscription entry points', () => {
@@ -275,27 +286,6 @@ describe('GitHub subscription entry points', () => {
     await expect(refreshGithubToken(requestContext, githubStub)).rejects.toThrow('not backed by a GitHub workspace');
     expect(integrationStorage.settings.get).not.toHaveBeenCalled();
     expect(inject).not.toHaveBeenCalled();
-  });
-
-  it('refreshes no token for a vault sandbox and says why', async () => {
-    integrationStorage.settings = { get: vi.fn(async () => ({ pat: 'ghp_org_pat' })) };
-    const inject = vi.fn();
-    const requestContext = authenticatedRequestContext();
-    registerGithubRefreshTarget(requestContext, {
-      orgId: 'org-1',
-      repositoryId: 'repository-1',
-      sandboxAuth: () => 'vault',
-    });
-    registerGithubTokenInjector(requestContext, inject);
-    const tool = createGithubSubscriptionTools(requestContext, githubStub).github_refresh_token!;
-
-    const result = (await tool.execute!({}, {} as never)) as { refreshed: boolean; message: string };
-
-    expect(result.refreshed).toBe(false);
-    expect(result.message).toMatch(/credential vault/);
-    expect(inject).not.toHaveBeenCalled();
-    expect(integrationStorage.settings.get).not.toHaveBeenCalled();
-    expect(mocks.getRepositoryAccess).not.toHaveBeenCalled();
   });
 
   it('mints repository access and injects the fresh token into the active sandbox', async () => {

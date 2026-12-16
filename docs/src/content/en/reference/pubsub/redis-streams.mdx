@@ -67,7 +67,7 @@ export const mastra = new Mastra({
 
 ### Bring your own client
 
-To control client construction yourself (TLS, credential providers, and so on), pass an unconnected `redis` client as `client`. The pubsub uses it as its writer and calls `client.duplicate()` for each subscription's blocking reader. Every connection stays distinct. The pubsub owns the client's lifecycle (it connects on first use and quits it on `close()`), so don't share it with the rest of your app.
+To control client construction yourself (TLS, credential providers, and so on), pass an unconnected `redis` client as `client`. The pubsub uses it as its writer and calls `client.duplicate()` for each blocking reader: one per fan-out topic, shared by every fan-out subscriber (one without a `group`) to that topic on the same pubsub instance, plus one per grouped subscription. A fan-out reader closes when the last fan-out subscriber to its topic unsubscribes. Every connection stays distinct. The pubsub owns the client's lifecycle (it connects on first use and quits it on `close()`), so don't share it with the rest of your app.
 
 ```typescript title="src/mastra/index.ts"
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
@@ -77,6 +77,8 @@ const pubsub = new RedisStreamsPubSub({
   client: createClient({ url: process.env.REDIS_URL, socket: { tls: true } }),
 })
 ```
+
+The client must come from `redis` 6, the version `@mastra/redis-streams` depends on, and can use either protocol version (`RESP: 2` or `RESP: 3`). The pubsub uses the client's options unchanged, including its [command timeout](#command-timeout).
 
 ## Constructor parameters
 
@@ -106,7 +108,8 @@ const pubsub = new RedisStreamsPubSub({
   {
     name: 'redisOptions',
     type: 'RedisClientOptions',
-    description: 'Options passed to the underlying `redis` client for advanced configuration.',
+    description:
+      'Options passed to the underlying `redis` client for advanced configuration. The client connects with protocol version 3 (RESP3); set `RESP: 2` for a Redis-compatible server or proxy that rejects the `HELLO 3` handshake. See [command timeout](#command-timeout) for `commandOptions.timeout`.',
     isOptional: true,
   },
   {
@@ -120,7 +123,7 @@ const pubsub = new RedisStreamsPubSub({
     name: 'client',
     type: 'RedisClientType | RedisClusterType',
     description:
-      'A pre-configured, unconnected `redis` client (standalone or cluster) used as the writer; readers are created with `client.duplicate()`. The pubsub owns its lifecycle (connects lazily, quits on `close()`). Mutually exclusive with `url`, `redisOptions`, and `cluster`.',
+      'A pre-configured, unconnected `redis` 6 client (standalone or cluster) used as the writer; readers are created with `client.duplicate()`, one per fan-out topic (shared by all fan-out subscribers to that topic on this instance) plus one per grouped subscription. The pubsub owns its lifecycle (connects lazily, quits on `close()`). Mutually exclusive with `url`, `redisOptions`, and `cluster`.',
     isOptional: true,
   },
   {
@@ -167,9 +170,17 @@ const pubsub = new RedisStreamsPubSub({
     name: 'maxDeliveryAttempts',
     type: 'number',
     description:
-      'Maximum times an event is redelivered through `nack` before it is dropped. Pass `Infinity` to disable the cap.',
+      'Maximum times an event is delivered through `nack` redeliveries before it is dropped. Pass `Infinity` to disable the cap. Evented workflows read this cap and fail a run on its last delivery; with `Infinity` they fall back to failing it after 3 deliveries.',
     isOptional: true,
     defaultValue: '5',
+  },
+  {
+    name: 'redeliveryDelayMs',
+    type: 'number',
+    description:
+      "Base delay before an event a subscriber nacks is redelivered. The delay doubles with each delivery attempt, up to 30 seconds, so a handler that fails during a brief outage of something it depends on doesn't use up `maxDeliveryAttempts` within milliseconds. `unsubscribe()` and `close()` end a pending delay early. Events in `uncappedEventTypes` retry after 50 ms, doubling up to 1 second, instead. `0` redelivers immediately.",
+    isOptional: true,
+    defaultValue: '1000',
   },
   {
     name: 'inFlightTimeoutMs',
@@ -282,6 +293,30 @@ When `maxmemory` is set and the policy isn't `noeviction`, `RedisStreamsPubSub` 
 redis-server --maxmemory-policy noeviction
 ```
 
+### Command timeout
+
+The pubsub creates its `redis` clients without a command timeout. A command issued while the client reconnects, for example during a Redis restart or failover, waits and runs once the connection is back. Only `publish` gives up, after `publishRetryBudgetMs`. To set a timeout on these clients, pass `commandOptions` in `redisOptions` or `cluster`.
+
+A `client` you pass keeps its own options, and the `redis` default rejects a command that waits more than 5 seconds to be sent (`commandOptions.timeout`). When Redis stays unreachable for longer than that:
+
+- `publish` retries the command for up to `publishRetryBudgetMs`.
+- `subscribe` and the lease methods reject. A durable agent execution that can't renew its lease stops.
+- An acknowledgement is dropped. With a `group` and `reclaimIntervalMs` above `0`, the event is delivered again after `reclaimIdleMs`. Otherwise it isn't delivered again.
+
+Create your client without the timeout to match the clients the pubsub creates:
+
+```typescript
+import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { createClient } from 'redis'
+
+const pubsub = new RedisStreamsPubSub({
+  client: createClient({
+    url: process.env.REDIS_URL,
+    commandOptions: { timeout: undefined },
+  }),
+})
+```
+
 ### Reclaim streams created without a TTL
 
 Streams written while `streamIdleTtlMs` was `0`, including by versions before the 7-day default, have no TTL. They stay in Redis until a new write gives them one. To reclaim them:
@@ -329,7 +364,7 @@ A `group` that nothing reads anymore, for example one left by a deployment that 
 
 ## Redelivery and reclaim
 
-When a subscriber calls `nack`, the event is republished with an incremented `deliveryAttempt` and the original is acknowledged. Once an event reaches `maxDeliveryAttempts`, it's dropped instead of redelivered. Separately, each subscription periodically reclaims events that an earlier consumer in the group read but never acknowledged, controlled by `reclaimIntervalMs` and `reclaimIdleMs`.
+When a subscriber calls `nack`, the event is republished with an incremented `deliveryAttempt` and the original is acknowledged. The republish waits for a backoff that starts at `redeliveryDelayMs` and doubles with each attempt. Once an event reaches `maxDeliveryAttempts`, it's dropped instead of redelivered. Separately, each subscription periodically reclaims events that an earlier consumer in the group read but never acknowledged, controlled by `reclaimIntervalMs` and `reclaimIdleMs`.
 
 A subscription never reclaims an event its own handler is still processing, so a slow handler isn't invoked twice for the same event. If a handler hangs, a different consumer in the group reclaims the event once it has been idle for `reclaimIdleMs`. A handler that runs longer than that calls `extend` to keep the event.
 

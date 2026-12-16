@@ -42,7 +42,7 @@ import {
   BoardScopes,
   bumpBoardVersions,
   CARD_TABLES,
-  DECISION_TABLES,
+  QUEUE_TABLES,
   FACTORY_BOARD_VERSIONS_SCHEMA,
   readBoardVersion,
   trackBoardWrites,
@@ -400,7 +400,8 @@ export interface FactoryPendingStartRecord {
   bindingId: string;
   kickoffKey: string;
   message: string | null;
-  status: 'pending' | 'leased' | 'retry' | 'sent' | 'failed';
+  /** `running`: a host took the kickoff and its run, attempt `attempts`, has not been reported ended. */
+  status: 'pending' | 'leased' | 'retry' | 'running' | 'sent' | 'failed';
   attempts: number;
   availableAt: Date;
   leaseOwner: string | null;
@@ -1851,7 +1852,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       this.#announceBoard(scope);
     });
     return trackClaimableWrites(
-      trackBoardWrites(cards, DECISION_TABLES, scope => this.#announceBoard(scope)),
+      trackBoardWrites(cards, QUEUE_TABLES, scope => this.#announceBoard(scope)),
       scope => this.#claimableWork(scope),
     );
   }
@@ -1880,7 +1881,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         ops =>
           fn(
             trackClaimableWrites(
-              trackBoardWrites(trackBoardWrites(ops, CARD_TABLES, cardWritten), DECISION_TABLES, touched.add),
+              trackBoardWrites(trackBoardWrites(ops, CARD_TABLES, cardWritten), QUEUE_TABLES, touched.add),
               scope => queued.set(`${scope.orgId}\u0000${scope.factoryProjectId}`, scope),
             ),
           ),
@@ -2013,7 +2014,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     table: 'factory_deferred_decisions' | 'factory_pending_starts',
     identity: FactoryLeaseIdentity,
     now: Date,
-    status?: 'superseded',
+    status?: 'superseded' | 'running',
   ): Promise<GovernanceDbRow | null> {
     let completed = false;
     const row = await this.#db.updateAtomic<GovernanceDbRow>(
@@ -3550,6 +3551,22 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     return row ? toBinding(row) : null;
   }
 
+  /** The project's bindings with these ids, active or revoked. Identifies; never authorizes. */
+  async listRunBindingsByIds(input: {
+    orgId: string;
+    factoryProjectId: string;
+    ids: readonly string[];
+  }): Promise<FactoryRunBindingRecord[]> {
+    if (input.ids.length === 0) return [];
+    return (
+      await this.#db.findMany<GovernanceDbRow>('factory_run_bindings', {
+        id: { in: [...new Set(input.ids)] },
+        org_id: input.orgId,
+        factory_project_id: input.factoryProjectId,
+      })
+    ).map(toBinding);
+  }
+
   /** Resolve exact active agent authority; partial session matches never authorize. */
   async findActiveRunBinding(address: FactoryRunBindingAddress): Promise<FactoryRunBindingRecord | null> {
     const row = await this.#db.findOne<GovernanceDbRow>('factory_run_bindings', {
@@ -3839,11 +3856,19 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     ).map(toBinding);
   }
 
-  async listPendingStarts(orgId: string, factoryProjectId: string): Promise<FactoryPendingStartRecord[]> {
+  async listPendingStarts(
+    orgId: string,
+    factoryProjectId: string,
+    filter: { statuses?: readonly FactoryPendingStartRecord['status'][] } = {},
+  ): Promise<FactoryPendingStartRecord[]> {
     return (
       await this.#db.findMany<GovernanceDbRow>(
         'factory_pending_starts',
-        { org_id: orgId, factory_project_id: factoryProjectId },
+        {
+          org_id: orgId,
+          factory_project_id: factoryProjectId,
+          ...(filter.statuses ? { status: { in: [...filter.statuses] } } : {}),
+        },
         { orderBy: [['created_at', 'asc']] },
       )
     ).map(toPendingStart);
@@ -3865,6 +3890,64 @@ export class WorkItemsStorage extends FactoryStorageDomain {
   async failPendingStart(input: FactoryDispatchFailureInput): Promise<FactoryPendingStartRecord | null> {
     const row = await this.#failLease('factory_pending_starts', input);
     return row ? toPendingStart(row) : null;
+  }
+
+  /** Hands a leased kickoff to its host: the start stays open as `running` until the host reports its run's end. */
+  async handOffPendingStart(identity: FactoryLeaseIdentity, now: Date): Promise<FactoryPendingStartRecord | null> {
+    const row = await this.#completeLease('factory_pending_starts', identity, now, 'running');
+    return row ? toPendingStart(row) : null;
+  }
+
+  /**
+   * Settles a hosted kickoff by its run's end: `sent` once done, `retry` at `availableAt` to start it
+   * again, or `failed`. Only the open attempt is settled, so a late or repeated report changes nothing.
+   * The attempt may still be leased: a run can end before the executor hands it off. A run whose
+   * binding was revoked is settled `sent` and returned as `revoked`: it is never started again and
+   * its card has moved on, so there is nothing to report.
+   */
+  async endHostedPendingStart(input: {
+    orgId: string;
+    factoryProjectId: string;
+    bindingId: string;
+    attempt: number;
+    status: 'sent' | 'retry' | 'failed';
+    availableAt: Date;
+    now: Date;
+  }): Promise<{ start: FactoryPendingStartRecord; revoked: boolean } | null> {
+    return this.#withTransaction(async ops => {
+      const pending = await ops.findOne<GovernanceDbRow>('factory_pending_starts', {
+        org_id: input.orgId,
+        factory_project_id: input.factoryProjectId,
+        binding_id: input.bindingId,
+      });
+      if (!pending) return null;
+      const binding = await ops.findOne<GovernanceDbRow>('factory_run_bindings', {
+        id: input.bindingId,
+        org_id: input.orgId,
+        factory_project_id: input.factoryProjectId,
+        status: 'active',
+      });
+      const revoked = !binding;
+      const status = revoked ? 'sent' : input.status;
+      let ended = false;
+      const row = await ops.updateAtomic<GovernanceDbRow>(
+        'factory_pending_starts',
+        { id: pending.id, org_id: input.orgId, factory_project_id: input.factoryProjectId },
+        current => {
+          if (current.status !== 'running' && current.status !== 'leased') return null;
+          if (current.attempts !== input.attempt) return null;
+          ended = true;
+          return {
+            status,
+            lease_owner: null,
+            lease_expires_at: null,
+            available_at: input.availableAt,
+            updated_at: input.now,
+          };
+        },
+      );
+      return ended && row ? { start: toPendingStart(row), revoked } : null;
+    });
   }
 
   async prepareRunStart(input: PrepareFactoryRunStartInput): Promise<PrepareFactoryRunStartResult> {

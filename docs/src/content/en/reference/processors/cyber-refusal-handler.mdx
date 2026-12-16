@@ -44,7 +44,7 @@ export const agent = new Agent({
   id: 'coding-agent',
   name: 'Coding Agent',
   instructions: 'You are a coding agent.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   errorProcessors: [new CyberRefusalHandler(), new StreamErrorRetryProcessor()],
   outputProcessors: [new CyberRefusalHandler()],
   maxProcessorRetries: 3,

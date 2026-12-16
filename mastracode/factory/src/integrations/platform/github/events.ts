@@ -77,18 +77,6 @@ export function githubEventInstallationId(event: ParsedGithubWebhook): number | 
   return typeof id === 'number' && Number.isSafeInteger(id) ? id : undefined;
 }
 
-/** The same webhook, attributed to another installation of the repository. */
-export function withGithubEventInstallation(event: ParsedGithubWebhook, installationId: number): ParsedGithubWebhook {
-  const installation = event.payload.installation;
-  return {
-    ...event,
-    payload: {
-      ...event.payload,
-      installation: { ...(installation && typeof installation === 'object' ? installation : {}), id: installationId },
-    },
-  };
-}
-
 /**
  * Feeds one webhook to Factory: the rules engine for the events it ingests,
  * then the pull request subscription dispatcher. Throws when ingest fails so
@@ -153,6 +141,7 @@ export async function deliverGithubEvent(
   if (result.failed > 0) {
     logger?.warn('Platform GitHub event completed with failed subscription deliveries', {
       deliveryId: event.deliveryId,
+      repositoryId: githubEventRepositoryId(event),
       delivered: result.delivered,
       failed: result.failed,
     });

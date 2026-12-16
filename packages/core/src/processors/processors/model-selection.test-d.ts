@@ -2,8 +2,8 @@ import { expectTypeOf, test } from 'vitest';
 
 import { Classifier } from '../../classifier';
 import type { BooleanAnswer, ChoiceAnswer, RefusalAnswer } from '../../classifier';
-import { ModelSelectionProcessor } from '.';
-import type { ModelSelectionInstanceOptions, ModelSelectionRegisteredOptions } from '.';
+import { ModelSelectionProcessor } from './index';
+import type { ModelSelectionInstanceOptions, ModelSelectionRegisteredOptions } from './index';
 
 declare const model: ConstructorParameters<typeof Classifier>[0]['model'];
 

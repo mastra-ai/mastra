@@ -308,6 +308,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     name: string;
     description?: string;
     body?: string;
+    occurredAt?: Date;
     provenance: KnowledgeProvenance;
   }): KnowledgePage {
     if (!fields.name.trim()) throw new Error('Knowledge page name must not be empty');
@@ -332,6 +333,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       updatedBy: clone(fields.provenance),
       createdAt: now,
       updatedAt: now,
+      ...(fields.occurredAt ? { occurredAt: new Date(fields.occurredAt) } : {}),
     };
     this.#pages.set(id, page);
     return page;
@@ -415,6 +417,13 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       });
       this.#log('scope-created', scope, input.provenance);
     }
+    if (input.expectedParentId !== undefined && input.expectedParentId !== scope.parentId) {
+      return {
+        scope: clone(scope),
+        created,
+        parentConflict: { existingParentId: scope.parentId, requestedParentId: input.expectedParentId },
+      };
+    }
     for (const child of input.children ?? []) {
       if (this.#scopeByAddress(child.address)) continue;
       const page = this.#newPage({
@@ -443,7 +452,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   async listScopeDeclarations() {
     const counts = new Map<string, number>();
     for (const page of this.#pages.values()) {
-      if (page.isScope && page.declaration) counts.set(page.declaration, (counts.get(page.declaration) ?? 0) + 1);
+      if (page.isScope && !page.deletedAt && page.declaration)
+        counts.set(page.declaration, (counts.get(page.declaration) ?? 0) + 1);
     }
     return [...counts]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -455,6 +465,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       .filter(
         page =>
           page.isScope &&
+          !page.deletedAt &&
           page.declaration &&
           (page.declaration === input.from || page.declaration.startsWith(`${input.from}/`)),
       )
@@ -475,7 +486,10 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     const scopes = [...this.#pages.values()]
       .filter(
         page =>
-          page.isScope && page.parentId === input.parentId && (!input.read || this.#pageReadable(page, input.read)),
+          page.isScope &&
+          !page.deletedAt &&
+          page.parentId === input.parentId &&
+          (!input.read || this.#pageReadable(page, input.read)),
       )
       .sort(byPosition);
     const { items, nextCursor } = paginate(scopes, input.cursor, input.limit);
@@ -607,7 +621,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   async countChildScopes(input: Parameters<Store['countChildScopes']>[0]) {
     const counts = new Map(input.parentIds.map(id => [id, 0]));
     for (const page of this.#pages.values()) {
-      if (!page.isScope || page.parentId === null || !counts.has(page.parentId)) continue;
+      if (!page.isScope || page.deletedAt || page.parentId === null || !counts.has(page.parentId)) continue;
       if (!this.#pageReadable(page, input.read)) continue;
       counts.set(page.parentId, counts.get(page.parentId)! + 1);
     }
@@ -894,10 +908,12 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       else delete page.description;
     }
     if (input.body !== undefined) page.body = input.body;
+    if (input.occurredAt) page.occurredAt = new Date(input.occurredAt);
+    else if (input.occurredAt === null) delete page.occurredAt;
     page.version++;
     page.updatedBy = clone(input.provenance);
     page.updatedAt = this.#now();
-    if (input.name !== undefined) this.placement?.pagePlaced(page, page.parentId);
+    if (input.name !== undefined || input.occurredAt !== undefined) this.placement?.pagePlaced(page, page.parentId);
     this.#log('page-updated', page, input.provenance);
     return clone(page);
   }
@@ -1025,12 +1041,20 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return this.placement?.serialize([input.id, parentId], () => this.#deletePage(input)) ?? this.#deletePage(input);
   }
 
-  #deletePage(input: Parameters<Store['deletePage']>[0]) {
+  async retireScope(input: Parameters<Store['deletePage']>[0]) {
+    return this.#deletePage(input, true);
+  }
+
+  #deletePage(input: Parameters<Store['deletePage']>[0], retire = false) {
     const page = this.#livePage(input.id);
-    if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be deleted`);
+    if (page.isScope !== retire) throw new Error(`Knowledge scope page ${page.id} can't be deleted`);
     this.#checkVersion(page.id, page.version, input.expectedVersion);
     if (this.#children(page.id).length) throw new KnowledgePageHasChildrenError(page.id);
     const now = this.#now();
+    if (retire) {
+      delete page.address;
+      delete page.body;
+    }
     page.deletedAt = now;
     page.deletedBy = input.deletedBy;
     page.version++;

@@ -10,7 +10,7 @@ import type { MastraCodeState } from '@mastra/code-sdk/schema';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { InlineSkillSource } from '@mastra/core/skills';
 import type { InlineSkill } from '@mastra/core/skills';
-import { LocalSkillSource, Workspace } from '@mastra/core/workspace';
+import { LocalSkillSource, WORKSPACE_TOOLS, Workspace } from '@mastra/core/workspace';
 import type {
   FactorySandbox,
   SandboxStartHook,
@@ -18,7 +18,6 @@ import type {
   SkillSourceEntry,
   SkillSourceStat,
   WorkspaceSandbox,
-  WorkspaceToolsConfig,
 } from '@mastra/core/workspace';
 import { getFactoryAuthUserFromContext, getFactoryAuthUserId } from './auth.js';
 import { REVIEW_CONTEXT } from './boards/define-board.js';
@@ -43,6 +42,7 @@ import {
   syncEnvironmentRepository,
 } from './integrations/github/sandbox.js';
 import {
+  getGithubRefreshTarget,
   registerGithubPatKind,
   registerGithubRefreshTarget,
   registerGithubTokenInjector,
@@ -74,15 +74,6 @@ import {
   takeFailedSetupMarkerDrop,
 } from './sandbox/session-sandbox.js';
 import type { FactorySandboxContext, SessionEnvironmentGate, SessionSetupGate } from './sandbox/session-sandbox.js';
-import { sandboxHostMayUseCredentialVault } from './sandbox/vault-host.js';
-import {
-  assertVaultSandboxCaller,
-  bindSandboxOwner,
-  learnSandboxGithubAuth,
-  sandboxAcceptsGithubToken,
-  sandboxOwner,
-  sessionSandboxUser,
-} from './sandbox/vault.js';
 import { repositoryDirectoryName } from './sandbox/workdir.js';
 import {
   beginSessionEnvironmentBoot,
@@ -93,7 +84,6 @@ import {
   setSessionSandboxNote,
 } from './session/environment-state-processor.js';
 import type { SessionEnvironmentRepositoryState } from './session/environment-state-processor.js';
-import { isFactoryPrincipalId } from './storage/domains/projects/base.js';
 import type { FactoryProject, FactoryProjectsStorage } from './storage/domains/projects/base.js';
 import type { SandboxEnvStore } from './storage/domains/sandbox-envs/base.js';
 import type { SkillOverridesStorage } from './storage/domains/skill-overrides/base.js';
@@ -111,7 +101,11 @@ const isGithubTokenStale = (registration: { tokenIssuedAt: number; patInstalled:
 
 /** The Factory UI renders plans only from `.artifacts/`, so every session writes them there. */
 export const FACTORY_PLANS_DIR = '.artifacts/plans';
-const FACTORY_WORKSPACE_TOOLS = createMastraCodeWorkspaceTools(false, FACTORY_PLANS_DIR);
+const FACTORY_WORKSPACE_TOOLS = {
+  ...createMastraCodeWorkspaceTools(false, FACTORY_PLANS_DIR),
+  // Sessions get their own `restart_sandbox`, whose recreate also clears the session's stored sandbox records.
+  [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: { enabled: false },
+};
 const bundleDirectory = dirname(fileURLToPath(import.meta.url));
 const bundledFactorySkillsPath = join(bundleDirectory, 'factory-skills');
 export const BUNDLED_FACTORY_SKILLS_PATH =
@@ -789,10 +783,6 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     tokenIssuedAt: number;
     generation: number;
     tokenReplacementPending: boolean;
-    // The sandbox the registration installs into. A sandbox the platform
-    // reported as credential-vault takes no token, so nothing is minted or
-    // refreshed for it.
-    target: SessionSandbox;
   };
   // The session setup path runs commands and installs credentials, so it
   // needs `executeCommand` (required by `ExecutableSandbox`) plus core's
@@ -806,6 +796,20 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
   // the tokens a later resolution minted.
   const githubGroupTokens = new Map<string, { env: Record<string, string>; note: string | null }>();
   const githubTokenReconciliations = new Map<string, Promise<void>>();
+  // Every resolution records the GitHub refresh target and token injector in its request context.
+  // Agent reuses a workspace resolution only while that context is unchanged, so a resolution
+  // that would record the same thing keeps the objects already there: an injector per
+  // registration and role generation (a new generation still fences the old one), a resolver per
+  // context and workspace generation, and a refresh target per workspace and token repositories.
+  const githubInjectors = new WeakMap<
+    GithubTokenRegistration,
+    { generation: number; injector: (token: string, pat?: boolean) => void }
+  >();
+  const githubInjectorResolvers = new WeakMap<
+    object,
+    { key: string; resolver: () => (token: string, pat?: boolean) => void }
+  >();
+  const githubRefreshTargetKeys = new WeakMap<object, string>();
   // Workspace identity cache: concurrent resolutions of the same session must
   // observe the same Workspace object even when no Mastra registry is wired
   // (the registry stays the source of truth when present).
@@ -958,53 +962,28 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     // Install the credentials and the note that matches them: a PAT needs no
     // note, and recording the environment drops the note, so every install
     // (including a reconnect that reuses a fresh token) restores it.
-    // A credential-vault sandbox takes no GitHub token, so it gets every
-    // Factory token removed from its overlay instead, so
-    // the provider's placeholder `GH_TOKEN` is what its commands see.
-    // Returns whether the credential reached the sandbox.
-    const installGithubTokens = (target: SessionSandbox, token: string, pat: boolean, required: boolean): boolean => {
-      if (!sandboxAcceptsGithubToken(target)) {
-        target.setEnv?.(env =>
-          Object.fromEntries(Object.entries(env).filter(([name]) => !/^GH_TOKEN(_\d+)?$/.test(name))),
-        );
-        setSessionEnvironmentNote(session.sessionId, null);
-        return false;
-      }
+    const installGithubTokens = (target: SessionSandbox, token: string, pat: boolean, required: boolean) => {
       if (!target.setEnv) {
         if (required) throw new Error('The active sandbox provider does not support runtime GitHub token refresh.');
-        return false;
+        return;
       }
       target.setEnv(env => withGithubTokens(env, token, pat));
       setSessionEnvironmentNote(session.sessionId, pat ? null : (githubGroupTokens.get(workspaceId)?.note ?? null));
-      return true;
     };
-    // A withheld credential leaves the registration empty, non-PAT and stale,
-    // so a later token-mode start never reinstalls a credential chosen for a
-    // different role.
-    const recordGithubToken = (
-      registration: GithubTokenRegistration,
-      token: string,
-      pat: boolean,
-      installed: boolean,
-    ) => {
-      // An empty install (withheld, or a failed mint's fallback) stays stale so the next command re-mints.
-      const live = installed && token !== '';
-      registration.ghToken = live ? token : '';
-      registration.patInstalled = live && pat;
-      registration.tokenIssuedAt = live ? Date.now() : 0;
-    };
-    if (githubProvider) {
-      registerGithubRefreshTarget(requestContext, {
-        orgId: session.orgId,
-        repositoryId: repository.id,
-        sandboxAuth: () => {
-          const registration = githubTokenInjectors.get(workspaceId);
-          return registration ? learnSandboxGithubAuth(registration.target) : 'token';
-        },
-        // Bound below once the minter exists; a refresh re-mints the same set.
-        ...(tokenRepositoryIds.length > 1 ? { mint: () => getRepositoryToken() } : {}),
-      });
-    }
+    // Everything the target and its `mint` depend on. A target restored from a run snapshot lost
+    // its `mint` and is not in the map, so it is replaced. Left out: the source-control provider and
+    // connection, fixed for a session row (row ids are per integration storage), and the first
+    // resolution's own closure state, such as whether it already warned about uncovered repositories.
+    const refreshTargetKey = JSON.stringify([
+      session.id,
+      projectRepository.id,
+      skillExtension?.id ?? null,
+      session.orgId,
+      repository.id,
+      // With their names: `mint` writes them into the credential note, and a renamed repository
+      // keeps its id.
+      tokenRepositoryIds.map(id => [id, repositorySlug(id)]),
+    ]);
 
     // Construct (or fetch) the session's memoized sandbox instance.
     // Construction is cheap and side-effect-free by the callback contract —
@@ -1040,14 +1019,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     // installed org PAT is never stale. Returns whether a fresh token was injected.
     const refreshStaleGithubToken = async (): Promise<boolean> => {
       const registration = githubTokenInjectors.get(workspaceId);
-      if (
-        !githubProvider ||
-        !registration ||
-        !sandboxAcceptsGithubToken(registration.target) ||
-        !isGithubTokenStale(registration)
-      ) {
-        return false;
-      }
+      if (!githubProvider || !registration || !isGithubTokenStale(registration)) return false;
       // Let an in-flight reconcile settle the role before choosing a credential.
       await githubTokenReconciliations.get(workspaceId)?.catch(() => {});
       if (githubTokenInjectors.get(workspaceId) !== registration || !isGithubTokenStale(registration)) return false;
@@ -1076,14 +1048,6 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       if (workspaceRegistry.generation(session.sessionId) !== workspaceGeneration) {
         throw retiredError();
       }
-      // Learn the credential-vault mode before setup decides whether the
-      // sandbox may hold a GitHub token.
-      const sandboxCredentialMode = await learnSandboxGithubAuth(args.sandbox);
-      // The overlay survives VM replacement; clear a token left by an earlier
-      // token-mode start before setup runs its first command here.
-      if (githubProvider && !sandboxAcceptsGithubToken(requireExec(args.sandbox))) {
-        installGithubTokens(requireExec(args.sandbox), '', false, false);
-      }
       let setupError: SetupCommandError | undefined;
       try {
         await guardedSetup(args);
@@ -1110,15 +1074,11 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       const publishStartSideEffects = async () => {
         await storage.sessions.setSandbox({
           id: session.id,
-          // A vault VM is its builder's: once the session changes owner (which clears the id), the previous
-          // owner's instance must not hand its VM to the new one.
-          ...(sandboxAcceptsGithubToken(target) ? {} : { expectedUserId: session.userId }),
           // Persist the provider's PHYSICAL, reattachable VM id so resume can
           // reattach to the same VM. Providers with no separate physical id
           // (e.g. local) persist nothing: a logical id handed back as a
           // `sandboxId` hint is unknown to the provider and breaks resume.
           sandboxId: target.sandboxId ?? null,
-          ...('vault' in args.sandbox && args.sandbox.vault === undefined ? {} : { sandboxCredentialMode }),
           // D2: a list session's working directory is the workspace root,
           // the repositories sit beneath it; a single-repository session
           // keeps its checkout as before.
@@ -1146,9 +1106,11 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         // reconcileGithubToken owns role/generation and the active context's
         // injector, so replacing them here would reauthorize the stale
         // constructing context and reject the current one.
-        existingRegistration.target = target;
         existingRegistration.inject = (freshToken, pat = false) => {
-          recordGithubToken(existingRegistration, freshToken, pat, installGithubTokens(target, freshToken, pat, true));
+          installGithubTokens(target, freshToken, pat, true);
+          existingRegistration.ghToken = freshToken;
+          existingRegistration.patInstalled = pat;
+          existingRegistration.tokenIssuedAt = Date.now();
         };
         // A minted token may have expired while the VM was away; re-mint it
         // instead of reinstalling it over the fresh one setup just used.
@@ -1156,31 +1118,12 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         // that cannot accept the credential fails the reconnect here instead of
         // deferring the failure to a later token refresh.
         // A failed mint keeps the reconnect usable with the current token.
-        // A registration made while the sandbox withheld tokens (vault mode)
-        // holds no credential; when the new sandbox accepts
-        // one, install the org PAT if configured, before falling back to a mint.
-        const { generation: patGeneration } = existingRegistration;
-        const lookedUpPat =
-          githubProvider && !existingRegistration.ghToken && sandboxAcceptsGithubToken(target)
-            ? await getGithubPat(() => githubProvider.integrationStorage, session.orgId, existingRegistration.patKind)
-            : undefined;
-        // Discard a lookup a concurrent role change or install overtook.
-        const withheldPat =
-          lookedUpPat &&
-          githubTokenInjectors.get(workspaceId) === existingRegistration &&
-          existingRegistration.generation === patGeneration &&
-          existingRegistration.target === target &&
-          !existingRegistration.ghToken &&
-          sandboxAcceptsGithubToken(target)
-            ? lookedUpPat
-            : undefined;
-        if (withheldPat) existingRegistration.inject(withheldPat, true);
-        const refreshed = withheldPat ? true : await refreshStaleGithubToken().catch(() => false);
+        const refreshed = await refreshStaleGithubToken().catch(() => false);
         if (!refreshed) {
           // Reinstalling the same credential must not reset its age.
-          const { tokenIssuedAt, ghToken } = existingRegistration;
-          existingRegistration.inject(ghToken, existingRegistration.patInstalled);
-          if (ghToken && existingRegistration.ghToken) existingRegistration.tokenIssuedAt = tokenIssuedAt;
+          const { tokenIssuedAt } = existingRegistration;
+          existingRegistration.inject(existingRegistration.ghToken, existingRegistration.patInstalled);
+          existingRegistration.tokenIssuedAt = tokenIssuedAt;
         }
         await finishStart();
         return;
@@ -1191,26 +1134,22 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       // clone/checkout keep using the minted installation token. Resolved per
       // start so the installed credential never outlives rotation.
       const patKind = await resolveGithubPatKind();
-      // A sandbox that takes no token needs none minted. The empty token is
-      // stale on purpose: if a later start reconnects a sandbox that does take
-      // one, reconnect mints it then.
-      const acceptsToken = sandboxAcceptsGithubToken(target);
-      const ghCliPat = acceptsToken
-        ? await getGithubPat(() => githubProvider.integrationStorage, session.orgId, patKind)
-        : null;
-      const ghCliToken = ghCliPat ?? (acceptsToken ? await getRepositoryToken() : '');
+      const ghCliPat = await getGithubPat(() => githubProvider.integrationStorage, session.orgId, patKind);
+      const ghCliToken = ghCliPat ?? (await getRepositoryToken());
       installGithubTokens(target, ghCliToken, ghCliPat !== null, false);
       const tokenRegistration: GithubTokenRegistration = {
         inject: (freshToken, pat = false) => {
-          recordGithubToken(tokenRegistration, freshToken, pat, installGithubTokens(target, freshToken, pat, true));
+          installGithubTokens(target, freshToken, pat, true);
+          tokenRegistration.ghToken = freshToken;
+          tokenRegistration.patInstalled = pat;
+          tokenRegistration.tokenIssuedAt = Date.now();
         },
         patKind,
         ghToken: ghCliToken,
         patInstalled: ghCliPat !== null,
-        tokenIssuedAt: acceptsToken ? Date.now() : 0,
+        tokenIssuedAt: Date.now(),
         generation: 0,
         tokenReplacementPending: false,
-        target,
       };
       githubTokenInjectors.set(workspaceId, tokenRegistration);
       registerGithubTokenContext(tokenRegistration);
@@ -1227,7 +1166,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             factorySandbox.create(
               {
                 sessionId: session.id,
-                ...(sessionSandboxUser(session) ? { userId: sessionSandboxUser(session) } : {}),
+                threadId: session.sessionId,
                 ...(session.factoryProjectId ? { factoryId: session.factoryProjectId } : {}),
                 ...(resolvedEnvironment ? { factoryName: resolvedEnvironment.factoryName } : {}),
                 // Physical VM id persisted from a prior start (undefined on first
@@ -1383,7 +1322,6 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           // waits for this resolver to finish because the start hook reads
           // bindings declared further down.
           startEagerly = eagerSandboxStart;
-          bindSandboxOwner(sandbox, sessionSandboxUser(session));
           return sandbox;
         },
         environment?.repos.map(repo => repo.slug) ?? [],
@@ -1406,50 +1344,6 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         });
     };
     const sessionEntry = constructSessionEntry();
-    // A credential-vault sandbox acts with its owner's vault grant (the sandbox
-    // is created with `userId: session.userId`), so only that user may create or
-    // reuse it, even after the session changes owner; an org-visible session gives other members no share of that
-    // credential. Learning the mode never starts the sandbox: `refreshVault()`
-    // asks the platform about an existing VM and is a no-op before one exists.
-    // A resolution refuses a non-owner only once the mode is known to be vault,
-    // so viewing a session never boots its VM; a non-owner's workspace tool call
-    // (the first thing that would start or use the VM) refuses unless the mode
-    // is known to be token.
-    const vaultSandbox = sessionEntry.sandbox as WorkspaceSandbox & { vault?: boolean };
-    const mayUseCredentialVault = sandboxHostMayUseCredentialVault(sandboxConfig.provider);
-    const credentialCaller = (callerId: string | undefined) =>
-      callerId === session.userId && isFactoryPrincipalId(session.userId) ? sessionSandboxUser(session) : callerId;
-    const ownsVault = (callerId: string | undefined) =>
-      (credentialCaller(callerId) !== undefined &&
-        credentialCaller(callerId) === sandboxOwner(vaultSandbox, sessionSandboxUser(session))) ||
-      (!mayUseCredentialVault && !('vault' in vaultSandbox));
-    const vaultCaller = (callerId: string | undefined) => ({
-      ownerId: sessionSandboxUser(session),
-      callerId: credentialCaller(callerId),
-      sessionId: session.sessionId,
-      mayUseCredentialVault,
-    });
-    if (!ownsVault(userId)) {
-      // Refuse here only once the mode is known to be vault; an unknown mode
-      // refuses at the first tool call instead, so viewing never boots the VM.
-      await assertVaultSandboxCaller(vaultSandbox, vaultCaller(userId)).catch(error => {
-        if (vaultSandbox.vault === true) throw error;
-      });
-    }
-    const planGuard = FACTORY_WORKSPACE_TOOLS.hooks?.beforeToolCall;
-    const toolsConfig: WorkspaceToolsConfig = {
-      ...FACTORY_WORKSPACE_TOOLS,
-      hooks: {
-        ...FACTORY_WORKSPACE_TOOLS.hooks,
-        beforeToolCall: hookContext => {
-          const requestContext = (hookContext.context as { requestContext?: { get: (key: string) => unknown } })
-            ?.requestContext;
-          const callerId = getFactoryAuthUserId(getFactoryAuthUserFromContext(requestContext));
-          if (ownsVault(callerId) || vaultSandbox.vault === false) return planGuard?.(hookContext);
-          return assertVaultSandboxCaller(vaultSandbox, vaultCaller(callerId)).then(() => planGuard?.(hookContext));
-        },
-      },
-    };
     // The session's working directory as the agent sees it: the checkout
     // when the environment holds one repository, the workspace root with a
     // directory per repository when it holds several (D2). The file routes
@@ -1666,6 +1560,22 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       }
       return lines.join(' ');
     };
+    // Published only now that its `mint` can run: a resolution that failed earlier (the sandbox
+    // could not be constructed) would otherwise leave its request a target whose minter never existed,
+    // and a retry on the same request would keep it.
+    const currentRefreshTarget = getGithubRefreshTarget(requestContext);
+    const refreshTargetCurrent =
+      currentRefreshTarget !== undefined && githubRefreshTargetKeys.get(currentRefreshTarget) === refreshTargetKey;
+    if (githubProvider && !refreshTargetCurrent) {
+      const target = {
+        orgId: session.orgId,
+        repositoryId: repository.id,
+        // A refresh re-mints the same set.
+        ...(tokenRepositoryIds.length > 1 ? { mint: () => getRepositoryToken() } : {}),
+      };
+      githubRefreshTargetKeys.set(target, refreshTargetKey);
+      registerGithubRefreshTarget(requestContext, target);
+    }
     const resolveGithubPatKind = async (): Promise<GithubPatKind> => {
       if (!workItems) return 'default';
       try {
@@ -1683,7 +1593,15 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         registered.inject(token, pat);
       };
     const registerGithubTokenContext = (registered: GithubTokenRegistration): void => {
-      registerGithubTokenInjector(requestContext, githubTokenInjector(registered, registered.generation));
+      let cached = githubInjectors.get(registered);
+      if (cached?.generation !== registered.generation) {
+        cached = {
+          generation: registered.generation,
+          injector: githubTokenInjector(registered, registered.generation),
+        };
+        githubInjectors.set(registered, cached);
+      }
+      registerGithubTokenInjector(requestContext, cached.injector);
       registerGithubPatKind(requestContext, registered.patKind);
     };
     if (githubProvider) {
@@ -1691,17 +1609,26 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       if (registered) {
         registerGithubTokenContext(registered);
       } else {
-        registerGithubTokenInjectorResolver(requestContext, () => {
-          if (workspaceRegistry.generation(session.sessionId) !== workspaceGeneration) {
-            throw new Error('GitHub token refresh no longer matches the active Factory workspace role.');
-          }
-          const active = githubTokenInjectors.get(workspaceId);
-          if (!active) {
-            throw new Error('GitHub token refresh requires an active Factory sandbox workspace.');
-          }
-          registerGithubPatKind(requestContext, active.patKind);
-          return githubTokenInjector(active, 0);
-        });
+        const resolverKey = `${workspaceId}@${workspaceGeneration}`;
+        let cached = githubInjectorResolvers.get(requestContext);
+        if (cached?.key !== resolverKey) {
+          cached = {
+            key: resolverKey,
+            resolver: () => {
+              if (workspaceRegistry.generation(session.sessionId) !== workspaceGeneration) {
+                throw new Error('GitHub token refresh no longer matches the active Factory workspace role.');
+              }
+              const active = githubTokenInjectors.get(workspaceId);
+              if (!active) {
+                throw new Error('GitHub token refresh requires an active Factory sandbox workspace.');
+              }
+              registerGithubPatKind(requestContext, active.patKind);
+              return githubTokenInjector(active, 0);
+            },
+          };
+          githubInjectorResolvers.set(requestContext, cached);
+        }
+        registerGithubTokenInjectorResolver(requestContext, cached.resolver);
       }
     }
     const reconcileGithubToken = async (): Promise<void> => {
@@ -1730,11 +1657,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
 
           const pat = await getGithubPat(() => githubProvider.integrationStorage, session.orgId, patKind);
           let token = pat;
-          if (
-            !token &&
-            sandboxAcceptsGithubToken(registered.target) &&
-            (registered.tokenReplacementPending || isGithubTokenStale(registered))
-          ) {
+          if (!token && (registered.tokenReplacementPending || isGithubTokenStale(registered))) {
             token = await getRepositoryToken();
           }
           if (githubTokenInjectors.get(workspaceId) !== registered) return;
@@ -1799,7 +1722,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     let existing = mastra?.getWorkspaceById(workspaceId, { optional: true }) as Workspace | undefined;
     existing ??= constructedWorkspaces.get(workspaceId);
     if (existing) {
-      existing.setToolsConfig(toolsConfig);
+      existing.setToolsConfig(FACTORY_WORKSPACE_TOOLS);
       // The skill cache does not recheck the source on get(), so rescan when the
       // session's role flips; otherwise a cached review skill outlives the review binding.
       // Likewise when the project's skill-override revision moves: a save or revert
@@ -1881,10 +1804,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       // GitHub setup commands may shell out to gh/HTTPS. Preserve its
       // role-aware PAT behavior without applying GitHub credentials to other
       // source-control providers.
-      if (githubProvider && !sandboxAcceptsGithubToken(target)) {
-        // Clear any token an earlier implementation left in the overlay.
-        installGithubTokens(target, '', false, false);
-      } else if (githubProvider) {
+      if (githubProvider) {
         const setupPatKind = await resolveGithubPatKind();
         const setupPat = await getGithubPat(() => githubProvider.integrationStorage, session.orgId, setupPatKind);
         // Setup commands in any environment repository may fetch through its
@@ -2317,7 +2237,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       name: 'Mastra Code Factory Session Workspace',
       filesystem,
       sandbox: sessionSandbox as unknown as ConstructorParameters<typeof Workspace>[0]['sandbox'],
-      tools: toolsConfig,
+      tools: FACTORY_WORKSPACE_TOOLS,
       skills: skillPaths,
       // Project skill roots live in the sandbox checkout; guard them so skill
       // discovery before materialization (e.g. kickoff skill resolution in the
@@ -2365,9 +2285,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       throw new Error(`Factory session ${session.sessionId} was retired during workspace materialization`);
     }
 
-    // An eager start would create the VM with the owner's vault grant, so a
-    // non-owner's resolution only starts it once the mode is known to be token.
-    if (ownsVault(userId) || vaultSandbox.vault === false) fireEagerStart();
+    fireEagerStart();
     return workspace;
   };
   return (context: DynamicWorkspaceContext) => timed('workspace.resolve', () => resolve(context));

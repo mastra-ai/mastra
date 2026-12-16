@@ -36,6 +36,7 @@ export * from './model-packs.js';
 export * from './rules/identifiers.js';
 export * from './session/session-row-query.js';
 export * from './wire/boards.js';
+export * from './wire/tool-catalog.js';
 export * from './wire/intake.js';
 export * from './wire/config-leaves.js';
 export * from './wire/config.js';

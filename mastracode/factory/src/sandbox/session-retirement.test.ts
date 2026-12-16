@@ -5,7 +5,6 @@ import * as path from 'node:path';
 
 import { LocalSandbox, MastraSandbox } from '@mastra/core/workspace';
 import type { FactorySandbox, FactorySandboxContext, ProviderStatus, WorkspaceSandbox } from '@mastra/core/workspace';
-import { PlatformFactorySandbox } from '@mastra/platform-workspace';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
@@ -29,7 +28,6 @@ import {
 } from './session-sandbox.js';
 
 afterEach(() => {
-  vi.unstubAllEnvs();
   __clearSessionSandboxesForTests();
   __clearSessionEnvironmentsForTests();
 });
@@ -222,58 +220,6 @@ describe('SessionRetirementCoordinator detached sandboxes', () => {
     await storage.sessions.setSandbox({ id: session.id, sandboxId: 'vm-1', sandboxWorkdir: '/workspace/repo' });
     return (await storage.sessions.getBySessionId(session.sessionId))!;
   }
-
-  it.each([false, true].flatMap(cold => ['token', 'legacy-token', 'vault'].map(mode => ({ cold, mode }))))(
-    'releases only positively known Platform vault VMs after transfer ($mode, cold=$cold)',
-    async ({ cold, mode }) => {
-      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-      const storage = new SourceControlStorageInMemory();
-      seedRepositoryLink(storage);
-      const session = await materializedSession(storage);
-      const requests: string[] = [];
-      const sandbox = new PlatformFactorySandbox({
-        accessToken: 'platform-test-token',
-        projectId: 'project-1',
-        environmentId: 'env-1',
-        fetch: async (url, init) => {
-          requests.push((init?.method ?? 'GET') + ' ' + String(url));
-          return Response.json({ id: 'vm-1', ...(mode === 'legacy-token' ? {} : { vault: mode === 'vault' }) });
-        },
-      });
-      if (!cold)
-        getSessionSandbox(session.id, 'acme/mastra', () =>
-          sandbox.create(
-            {
-              sessionId: session.id,
-              sandboxId: 'vm-1',
-              userId: 'user-1',
-              getRepositoryAccess: undefined,
-            },
-            {},
-          ),
-        );
-      await storage.sessions.transferOwner({
-        orgId: 'org-1',
-        sessionId: session.sessionId,
-        expectedUserId: 'user-1',
-        toUserId: 'user-2',
-      });
-      const invalidateSession = vi.fn();
-      await new SessionRetirementCoordinator({ sandbox, invalidateSession }).releasePreviousOwnerSandbox({
-        sourceControl: storage,
-        orgId: 'org-1',
-        sessionId: session.sessionId,
-        previousOwnerId: 'user-1',
-        sandboxId: 'vm-1',
-      });
-      expect(requests.filter(request => request.startsWith('DELETE '))).toHaveLength(mode === 'vault' ? 1 : 0);
-      expect(invalidateSession).toHaveBeenCalledTimes(mode === 'vault' ? 1 : 0);
-      if (mode !== 'vault') {
-        expect((await storage.sessions.getBySessionId(session.sessionId))?.sandboxId).toBe('vm-1');
-        expect(Boolean(peekSessionSandbox(session.id))).toBe(!cold);
-      }
-    },
-  );
 
   it('drops a read-only attachment when it stops a session VM this process never opened', async () => {
     const storage = new SourceControlStorageInMemory();
@@ -1133,6 +1079,84 @@ class VmSandbox extends MastraSandbox {
     return { exitCode: 0, stdout: this.vmId ?? '', stderr: '' };
   }
 }
+
+class RestartableVmSandbox extends VmSandbox {
+  readonly restarted: string[] = [];
+  restartError: unknown;
+
+  async restart(): Promise<void> {
+    if (this.restartError) throw this.restartError;
+    if (this.vmId) this.restarted.push(this.vmId);
+  }
+}
+
+describe('SessionRetirementCoordinator.restartSessionSandbox', () => {
+  async function seedStartedSession(storage: SourceControlStorageInMemory): Promise<SourceControlSession> {
+    seedRepositoryLink(storage);
+    const session = await seedSession(storage);
+    await storage.sessions.setSandbox({ id: session.id, sandboxId: 'vm-old', sandboxWorkdir: '/workspace/mastra' });
+    return (await storage.sessions.getBySessionId(session.sessionId))!;
+  }
+
+  function restart(
+    coordinator: SessionRetirementCoordinator,
+    storage: SourceControlStorageInMemory,
+    sessionId: string,
+    orgId = 'org-1',
+  ) {
+    return coordinator.restartSessionSandbox({ sourceControl: storage, orgId, sessionId });
+  }
+
+  it('reboots the VM under the instance a run holds, keeping the VM and the session row', async () => {
+    const storage = new SourceControlStorageInMemory();
+    const session = await seedStartedSession(storage);
+    const sandbox = new RestartableVmSandbox({ vmId: 'vm-old' });
+    getSessionSandbox(session.id, 'acme/mastra', () => sandbox);
+    expect((await sandbox.executeCommand()).stdout).toBe('vm-old');
+    const coordinator = new SessionRetirementCoordinator({ invalidateSession: vi.fn() });
+
+    await expect(restart(coordinator, storage, session.sessionId)).resolves.toBe('restarted');
+
+    expect(sandbox.restarted).toEqual(['vm-old']);
+    expect(sandbox.deleted).toEqual([]);
+    expect((await sandbox.executeCommand()).stdout).toBe('vm-old');
+    expect((await storage.sessions.getBySessionId(session.sessionId))?.sandboxId).toBe('vm-old');
+  });
+
+  it("passes on the provider's error when the VM is gone", async () => {
+    const storage = new SourceControlStorageInMemory();
+    const session = await seedStartedSession(storage);
+    const sandbox = new RestartableVmSandbox({ vmId: 'vm-old' });
+    sandbox.restartError = Object.assign(new Error('gone'), { status: 410 });
+    getSessionSandbox(session.id, 'acme/mastra', () => sandbox);
+    const coordinator = new SessionRetirementCoordinator({ invalidateSession: vi.fn() });
+
+    await expect(restart(coordinator, storage, session.sessionId)).rejects.toMatchObject({ status: 410 });
+  });
+
+  it("doesn't start a VM for a session that has none yet, even with a held instance", async () => {
+    const storage = new SourceControlStorageInMemory();
+    seedRepositoryLink(storage);
+    const session = await seedSession(storage);
+    const sandbox = new RestartableVmSandbox({ vmId: 'vm-new' });
+    getSessionSandbox(session.id, 'acme/mastra', () => sandbox);
+    const coordinator = new SessionRetirementCoordinator({ invalidateSession: vi.fn() });
+
+    await expect(restart(coordinator, storage, session.sessionId)).resolves.toBe('not-here');
+    expect(sandbox.restarted).toEqual([]);
+  });
+
+  it("is not-here without an instance that can restart, and not-found for another org's session", async () => {
+    const storage = new SourceControlStorageInMemory();
+    const session = await seedStartedSession(storage);
+    const coordinator = new SessionRetirementCoordinator({ invalidateSession: vi.fn() });
+
+    await expect(restart(coordinator, storage, session.sessionId)).resolves.toBe('not-here');
+    getSessionSandbox(session.id, 'acme/mastra', () => new VmSandbox({ vmId: 'vm-old' }));
+    await expect(restart(coordinator, storage, session.sessionId)).resolves.toBe('not-here');
+    await expect(restart(coordinator, storage, session.sessionId, 'org-2')).resolves.toBe('not-found');
+  });
+});
 
 describe('SessionRetirementCoordinator.resetSessionSandbox', () => {
   async function seedStartedSession(storage: SourceControlStorageInMemory): Promise<SourceControlSession> {

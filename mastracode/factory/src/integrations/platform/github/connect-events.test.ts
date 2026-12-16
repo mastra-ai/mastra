@@ -69,16 +69,14 @@ function setup(
     slug: 'mastra-platform',
     getRepositoryCollaboratorPermission: vi.fn(async () => 'none' as const),
   } as unknown as GithubWebhookDispatchIntegration;
-  const onDependabotAlert = vi.fn();
   const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const handle = connectGithubEventHandler({
     delivery: { controller: {} as never, github, ingestFactoryEvent, dispatch },
     repositories: linked(options.links ?? [{ installationId: 900, repositoryId: 101, orgId: 'org-1' }]),
     modes: new PlatformGithubModes(() => modeStorage(options.modes ?? { 'org-1': switched })),
-    onDependabotAlert,
     logger: log,
   });
-  return { handle, dispatch, ingestFactoryEvent, github, onDependabotAlert, log };
+  return { handle, dispatch, ingestFactoryEvent, github, log };
 }
 
 let nextId = 0;
@@ -187,11 +185,11 @@ describe('Connect GitHub events', () => {
     expect(dispatch).toHaveBeenCalledTimes(2);
   });
 
-  it('asks for a Dependabot sync instead of dispatching an alert', async () => {
-    const { handle, dispatch, onDependabotAlert } = setup();
+  it('leaves Dependabot alerts to the worker sync, without dispatching them', async () => {
+    const { handle, dispatch, ingestFactoryEvent } = setup();
     await handle(connectEvent('dependabot_alert.created', { alert: { number: 1 } }));
-    expect(onDependabotAlert).toHaveBeenCalledTimes(1);
     expect(dispatch).not.toHaveBeenCalled();
+    expect(ingestFactoryEvent).not.toHaveBeenCalled();
   });
 
   it('skips payloads the platform could not parse', async () => {

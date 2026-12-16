@@ -70,7 +70,7 @@ export const weatherAgent = new Agent({
   instructions: `
     You are a helpful weather assistant.
     Use the weatherTool to fetch current weather data.`,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { weatherTool },
 })
 ```
@@ -191,7 +191,7 @@ export const weatherAgent = new Agent({
     You are a helpful weather assistant.
     Use the weatherTool to fetch current weather data.
     Use the hazardsTool to provide information about potential weather hazards.`,
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { weatherTool, hazardsTool },
 })
 ```
@@ -208,14 +208,14 @@ const writer = new Agent({
   name: 'Writer',
   description: 'Drafts and edits written content',
   instructions: 'You are a skilled writer.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
 })
 
 export const supervisor = new Agent({
   id: 'supervisor',
   name: 'Supervisor',
   instructions: 'Coordinate the writer to produce content.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   // highlight-next-line
   agents: { writer },
 })
@@ -233,7 +233,7 @@ export const researchAgent = new Agent({
   id: 'research-agent',
   name: 'Research Agent',
   instructions: 'You are a research assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   // highlight-next-line
   workflows: { researchWorkflow },
 })
@@ -260,7 +260,7 @@ export const weatherAgent = new Agent({
   id: 'weather-agent',
   name: 'Weather Agent',
   instructions: 'Answer questions about current weather.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { weatherTool },
 })
 ```
@@ -273,7 +273,7 @@ export const travelAgent = new Agent({
   id: 'travel-agent',
   name: 'Travel Agent',
   instructions: 'Help users plan trips.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: { weatherTool },
 })
 ```
@@ -407,7 +407,7 @@ export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'support-agent',
   instructions: 'Help users with their questions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   // highlight-start
   hooks: {
     beforeToolCall: ({ toolName, input }) => {
@@ -435,7 +435,7 @@ const guardedAgent = new Agent({
   id: 'guarded-agent',
   name: 'guarded-agent',
   instructions: 'Run shell commands for the user.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   hooks: {
     beforeToolCall: ({ toolName, input }) => {
       const command = (input as { command?: string }).command ?? ''
@@ -610,7 +610,7 @@ export const researchAgent = new Agent({
   id: 'research-agent',
   name: 'Research Agent',
   instructions: 'Use web search when you need current information.',
-  model: 'openai/gpt-5.6-sol',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: {
     search: webSearchTool,
   },
@@ -621,7 +621,7 @@ When you call a provider directly, `webSearchTool` supports OpenAI, Anthropic, G
 
 The resolved tool ID comes from the provider: `openai.web_search`, `anthropic.web_search_20250305`, `google.google_search`, or `xai.web_search`.
 
-Models served through the Mastra Gateway chat endpoint, such as `mastra/openai/gpt-5.6-sol`, use the gateway's own web search (`openrouter.web_search`) instead. This works for every tool-calling model on that endpoint, including ones without a native web search tool such as DeepSeek. Anthropic models reached through a gateway OAuth connection call the Anthropic Messages API and keep the native Anthropic web search. Results from gateway web search arrive in the model's text response, without separate tool-call or source chunks. Other provider-native tools aren't available on the gateway chat endpoint, so passing one to a model on that endpoint makes the agent run fail with a `MastraError`.
+Models served through the Mastra Gateway chat endpoint, such as `__MASTRA_GATEWAY_OPENAI_MODEL__`, use the gateway's own web search (`openrouter.web_search`) instead. This works for every tool-calling model on that endpoint, including ones without a native web search tool such as DeepSeek. Anthropic models reached through a gateway OAuth connection call the Anthropic Messages API and keep the native Anthropic web search. Results from gateway web search arrive in the model's text response, without separate tool-call or source chunks. Other provider-native tools aren't available on the gateway chat endpoint, so passing one to a model on that endpoint makes the agent run fail with a `MastraError`.
 
 The `search` key is only the agent-local tool name. Use any key. The `webSearchTool` value tells Mastra to use provider web search.
 
@@ -637,7 +637,7 @@ export const readerAgent = new Agent({
   id: 'reader-agent',
   name: 'Reader Agent',
   instructions: 'Fetch the page the user links to before answering.',
-  model: 'openai/gpt-5.6-sol',
+  model: '__ROUTER_OPENAI_MODEL__',
   tools: {
     fetch: webFetchTool,
   },

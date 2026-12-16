@@ -161,6 +161,18 @@ Clean up sandbox resources. Called by `workspace.destroy()`.
 await sandbox.destroy()
 ```
 
+### `restart()`
+
+Reboot the sandbox's environment, keeping its files. Use it to recover from an environment too busy to answer commands. Running processes and memory are dropped. Optional: sandboxes that can't reboot don't have it.
+
+```typescript
+await sandbox.restart?.()
+```
+
+`restart()` rejects with a 404 or 410 error when the environment is gone.
+
+**Returns:** `Promise<void>`
+
 ### `_reset(options?)`
 
 Replace the sandbox's environment while keeping the instance usable. Use it to recover from an environment that stopped responding. Sandboxes built on `MastraSandbox` have it.

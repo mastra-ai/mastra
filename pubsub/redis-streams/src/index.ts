@@ -7,8 +7,18 @@ import {
   createCluster,
   SocketClosedUnexpectedlyError,
   SocketTimeoutError,
+  TimeoutError,
 } from 'redis';
-import type { RedisClientOptions, RedisClientType, RedisClusterOptions, RedisClusterType } from 'redis';
+import type {
+  RedisClientOptions,
+  RedisClientType,
+  RedisClusterOptions,
+  RedisClusterType,
+  RedisFunctions,
+  RedisModules,
+  RedisScripts,
+  RespVersions,
+} from 'redis';
 
 /** Page size for the reclaim loop's XPENDING scan and the max entries claimed per tick. */
 const RECLAIM_PAGE_SIZE = 100;
@@ -40,12 +50,32 @@ function isTransientPublishError(error: unknown): boolean {
     error instanceof SocketClosedUnexpectedlyError ||
     error instanceof ClientOfflineError ||
     error instanceof ConnectionTimeoutError ||
-    error instanceof SocketTimeoutError
+    error instanceof SocketTimeoutError ||
+    // The command timed out while it was still queued (its command timeout,
+    // which node-redis 6 sets by default on an injected `client`, or a
+    // maintenance timeout), so it was never sent.
+    error instanceof TimeoutError
   ) {
     return true;
   }
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' && TRANSIENT_SOCKET_CODES.has(code);
+}
+
+// The `redis` option types default to RESP3 only; these accept either protocol version.
+type ClientOptions = RedisClientOptions<RedisModules, RedisFunctions, RedisScripts, RespVersions>;
+type ClusterOptions = RedisClusterOptions<RedisModules, RedisFunctions, RedisScripts, RespVersions>;
+
+/**
+ * node-redis 6 rejects a command that is still queued after 5 seconds, for
+ * example while the client reconnects. A lease renewal that rejects that way
+ * twice makes a durable agent execution stop (`EXECUTION_UNVERIFIED`), and an
+ * ack that rejects is dropped. Clients this package creates therefore have no
+ * command timeout unless the caller sets one, so queued commands run once the
+ * connection is back, as on node-redis 5. An injected `client` keeps its own.
+ */
+function withoutCommandTimeout<T extends ClientOptions | ClusterOptions>(options: T): T {
+  return { ...options, commandOptions: { timeout: undefined, ...options.commandOptions } };
 }
 
 type XaddTrimOptions = { TRIM?: { strategy: 'MAXLEN'; strategyModifier: '~'; threshold: number } };
@@ -62,6 +92,27 @@ const EXTEND_IF_OWNED_SCRIPT = `
   end
   redis.call("XCLAIM", KEYS[1], ARGV[1], ARGV[2], 0, ARGV[3], "JUSTID")
   return 1
+`;
+
+/**
+ * Reclaim: claim idle entries for this consumer and return each one with its
+ * delivery count, read in the same atomic step as the claim. A count listed
+ * before the claim can be stale: a sibling may have claimed the entry since,
+ * and if the entry then went idle again the claim still succeeds.
+ * KEYS[1] stream, ARGV[1] group, ARGV[2] consumer, ARGV[3] min idle ms,
+ * ARGV[4..] entry ids. Returns `{id, fields, deliveries}` per claimed entry,
+ * where `deliveries` includes this claim. Trimmed entries are left out.
+ */
+const CLAIM_WITH_DELIVERIES_SCRIPT = `
+  local claimed = redis.call("XCLAIM", KEYS[1], ARGV[1], ARGV[2], ARGV[3], unpack(ARGV, 4))
+  local out = {}
+  for _, entry in ipairs(claimed) do
+    if entry then
+      local pending = redis.call("XPENDING", KEYS[1], ARGV[1], entry[1], entry[1], 1)
+      out[#out + 1] = {entry[1], entry[2], pending[1][4]}
+    end
+  end
+  return out
 `;
 
 /**
@@ -332,7 +383,7 @@ function evictingMaxmemoryPolicy(info: string): string | undefined {
 /**
  * Disconnect a client, standalone or cluster.
  *
- * node-redis 5 `quit()` never settles on a client that is open but waiting to
+ * node-redis `quit()` never settles on a client that is open but waiting to
  * reconnect: it marks the socket closed, which ends the reconnect loop before
  * QUIT is ever written. Such a client has nothing on the wire to drain, and its
  * offline-queued commands could not be sent after `quit()` either, so destroy
@@ -368,22 +419,38 @@ export interface RedisStreamsPubSubConfig {
   url?: string;
   keyPrefix?: string;
   blockMs?: number;
-  redisOptions?: RedisClientOptions;
+  /**
+   * Options for the `redis` client this pubsub creates. `commandOptions.timeout`
+   * is unset unless you set it here; every other option keeps its `redis`
+   * default.
+   */
+  redisOptions?: ClientOptions;
   /**
    * Connect to a Redis Cluster instead of a standalone server. Options are
-   * passed to `createCluster()` from `redis`. Mutually exclusive with
+   * passed to `createCluster()` from `redis`, with `commandOptions.timeout`
+   * unset unless you set it. Mutually exclusive with
    * `url`/`redisOptions`/`client`.
    */
-  cluster?: RedisClusterOptions;
+  cluster?: ClusterOptions;
+  // `client` is typed so that a client on either protocol version is accepted,
+  // whether it is built inline or passed from a variable. No narrower cluster
+  // type than `any` for the version does both.
   /**
    * A pre-configured, UNCONNECTED `redis` client (standalone or cluster) to
-   * use as the shared writer. Each subscription's blocking reader is created
-   * from it with `client.duplicate()`, so the client's options are reused but
-   * every connection is distinct. The pubsub owns the client's lifecycle
+   * use as the shared writer. Blocking readers are created from it with
+   * `client.duplicate()`: one per fan-out topic, shared by every fan-out
+   * subscriber to that topic on this instance and closed when the last one
+   * unsubscribes, plus one per grouped subscription. The client's options
+   * are reused but every connection is distinct. The pubsub owns the client's lifecycle
    * (connects on first use, quits on `close()`), so do not share it with the
    * rest of your app. Mutually exclusive with `url`/`redisOptions`/`cluster`.
+   *
+   * Must be a node-redis 6 client, on RESP2 or RESP3. It keeps its own
+   * options, including node-redis 6's 5 second `commandOptions.timeout`;
+   * create it with `commandOptions: { timeout: undefined }` to match the
+   * clients this pubsub creates.
    */
-  client?: RedisClientType | RedisClusterType;
+  client?: RedisClientType<{}, {}, {}, RespVersions> | RedisClusterType<{}, {}, {}, any>;
   /**
    * Approximate maximum number of entries kept per stream. On every publish we
    * issue MAXLEN ~ N which lets Redis trim opportunistically. Defaults to
@@ -461,14 +528,32 @@ export interface RedisStreamsPubSubConfig {
    */
   reclaimIdleMs?: number;
   /**
-   * Maximum number of times a single event will be redelivered via nack
-   * before it is dropped (acked without republish). Defaults to 5. Set to
-   * `Infinity` to disable the cap (events redeliver forever on every nack).
+   * Maximum number of deliveries of a single event. A nack on the last one
+   * drops the event (acks it without republishing) instead of retrying.
+   * Defaults to 5. Set to `Infinity` to disable the cap (events redeliver
+   * forever on every nack).
+   *
+   * Every delivery counts, including a takeover by the reclaim loop after a
+   * consumer died without settling. The cap is only checked on a nack, so an
+   * event that kills every consumer it reaches is bounded only by a handler
+   * that checks `deliveryAttempt` itself, as the evented workflow engine does.
    *
    * `0` is treated as `Infinity` with a one-time warn for back-compat;
    * prefer `Infinity` to disable the cap explicitly.
    */
   maxDeliveryAttempts?: number;
+  /**
+   * Base delay (in ms) before a nacked event is redelivered. The delay
+   * doubles with each delivery attempt (base, 2×base, 4×base, …) up to 30
+   * seconds, so a handler failing on a brief outage of something it depends
+   * on does not spend its `maxDeliveryAttempts` budget within milliseconds.
+   * Defaults to 1000. `0` redelivers immediately.
+   *
+   * Does not apply to `uncappedEventTypes`, which retry from 50ms up to 1s.
+   * `unsubscribe()` and `close()` cut a pending delay short and redeliver
+   * right away.
+   */
+  redeliveryDelayMs?: number;
   /**
    * How long (in ms) a handler may hold a message in-flight (neither acked nor
    * nacked) before the reclaim loop gives up on it and nacks it on the
@@ -506,7 +591,7 @@ export interface RedisStreamsPubSubConfig {
 
 /**
  * Thrown when a publish could not reach Redis before the retry budget ran
- * out, including when an attempt never settled (node-redis parks commands in
+ * out, including when an attempt had not settled (node-redis parks commands in
  * its offline queue while disconnected).
  */
 export class PublishRetryBudgetExhaustedError extends Error {
@@ -535,6 +620,14 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     return this.#reclaimIntervalMs > 0;
   }
 
+  /**
+   * The configured `maxDeliveryAttempts` (default 5, `Infinity` when the cap
+   * is disabled). Evented workflows fail a run on this delivery.
+   */
+  override get maxDeliveryAttempts(): number {
+    return this.#maxDeliveryAttempts;
+  }
+
   protected override onUnsupportedOffset(offset: number): void {
     this.#logger?.warn?.(`redis-streams: numeric replay offset ${offset} is unsupported; falling back to full replay`);
   }
@@ -555,6 +648,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   #reclaimIdleMs: number;
   #maxDeliveryAttempts: number;
   #inFlightTimeoutMs: number;
+  #redeliveryDelayMs: number;
   #publishRetryBudgetMs: number;
   #logger?: RedisStreamsPubSubConfig['logger'];
   // Keyed by `${topic}::${cbId}` so the same callback can be subscribed to
@@ -575,6 +669,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   #pendingSubscribes: Map<string, Promise<void>> = new Map();
   #cbIds: WeakMap<EventCallback, string> = new WeakMap();
   #pendingPublishes: Set<Promise<unknown>> = new Set();
+  // Stream nacks waiting out their redelivery backoff. close() wakes them and
+  // waits for their republish before releasing the writer.
+  #pendingRedeliveries: Set<Promise<void>> = new Set();
   // `localOnly` publishes bypass Redis entirely so values carrying live
   // methods (e.g. `MastraModelOutput` returned from an evented agent run via
   // `workflows-finish`) survive intact. Mirrors the same contract honored by
@@ -632,6 +729,13 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       );
     }
     this.#inFlightTimeoutMs = inFlightTimeout;
+    const redeliveryDelay = options.redeliveryDelayMs ?? 1_000;
+    if (!Number.isFinite(redeliveryDelay) || redeliveryDelay < 0) {
+      throw new Error(
+        `redis-streams: redeliveryDelayMs must be a non-negative number (milliseconds), got ${redeliveryDelay}`,
+      );
+    }
+    this.#redeliveryDelayMs = redeliveryDelay;
     this.#publishRetryBudgetMs = options.publishRetryBudgetMs ?? PUBLISH_RETRY_BUDGET_MS;
   }
 
@@ -656,10 +760,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       return options.client as RedisClientType;
     }
     if (options.cluster) {
-      return createCluster(options.cluster) as unknown as RedisClientType;
+      return createCluster(withoutCommandTimeout(options.cluster)) as unknown as RedisClientType;
     }
     const url = options.url ?? options.redisOptions?.url ?? 'redis://localhost:6379';
-    return createClient({ ...options.redisOptions, url }) as RedisClientType;
+    return createClient(withoutCommandTimeout({ ...options.redisOptions, url })) as RedisClientType;
   }
 
   /**
@@ -682,8 +786,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
    *
    * Logged at warn so operators can see connection churn, throttled to one line
    * per 30s per client: node-redis re-emits `'error'` roughly every 500ms while
-   * a server is unreachable, and with one reader client per subscription an
-   * outage would otherwise flood the logs with thousands of identical lines.
+   * a server is unreachable, and with one reader client per fan-out topic and
+   * per grouped subscription an outage would otherwise flood the logs with
+   * thousands of identical lines.
    */
   #attachErrorLogger(client: RedisClientType, role: 'write' | 'read', extra: Record<string, unknown> = {}): void {
     let lastWarnAt = 0;
@@ -922,9 +1027,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     for (;;) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw lastError ?? new PublishRetryBudgetExhaustedError(budgetMs);
-      // While disconnected, node-redis parks commands in its offline queue and
-      // their promises never settle, so each attempt is bounded by what is left
-      // of the budget. Running out is final: the caller nacks as before.
+      // While disconnected, node-redis parks commands in its offline queue
+      // until its command timeout runs out (never, unless the caller set
+      // one), so each attempt is also bounded by what is left of the budget.
+      // Running out is final: the caller nacks as before.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const budgetExhausted = new Promise<never>((_, reject) => {
         timer = setTimeout(
@@ -1082,7 +1188,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       if (anchor === '$') {
         // Skip everything already in the stream, even entries the shared
         // reader has not reached yet.
-        const [tail] = await this.#writeClient.xRevRange(sub.streamKey, '+', '-', { COUNT: 1 });
+        const [tail] = (await this.#writeClient.xRevRange(sub.streamKey, '+', '-', { COUNT: 1 })) ?? [];
         member.skipThrough = tail?.id;
       } else {
         // Entries up to the group's last-delivered id were read before this
@@ -1100,7 +1206,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           member.skipThrough = boundary;
           let start = '-';
           while (active()) {
-            const page = await this.#writeClient.xRange(sub.streamKey, start, boundary, { COUNT: TRIM_PAGE_SIZE });
+            const page =
+              (await this.#writeClient.xRange(sub.streamKey, start, boundary, { COUNT: TRIM_PAGE_SIZE })) ?? [];
             for (const entry of page) {
               if (!active()) break;
               this.#deliverDetached(sub, cb, entry.message);
@@ -1203,6 +1310,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     return {
       members: new Map([[cb, {}]]),
       settling: new Map(),
+      backoffs: new Set(),
       topic,
       streamKey,
       group,
@@ -1268,25 +1376,27 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           if (page.length < RECLAIM_PAGE_SIZE || ids.length >= RECLAIM_PAGE_SIZE) break;
           start = `(${String(page[page.length - 1]!.id)}`;
         }
-        // XCLAIM re-checks min-idle atomically, so if a sibling claimed an entry
-        // between the XPENDING and here it is simply omitted from the reply.
+        // The claim re-checks min-idle atomically, so an entry a sibling
+        // claimed after the listing above is left out, unless it has gone idle
+        // again since. Each claimed entry's delivery count is read in the same
+        // script as its claim, so it includes the sibling's delivery either
+        // way, and goes to #deliverMessage (see there for why the count is
+        // split between Redis and the payload). Trimmed entries are left out:
+        // Redis >= 7.0 drops them from the PEL as part of the claim, so there
+        // is nothing to deliver. (Redis 6 leaves them pending, which is why
+        // the package requires 7.0+; otherwise trimmed ids would be re-listed
+        // forever.)
         const claimed =
           ids.length === 0
             ? []
-            : ((await this.#writeClient.xClaim(
-                sub.streamKey,
-                sub.group,
-                sub.consumer,
-                this.#reclaimIdleMs,
-                ids,
-              )) as Array<{ id: string; message: Record<string, string> } | null>);
-        for (const entry of claimed) {
-          // Null means the stream entry was trimmed. Redis >= 7.0 drops it
-          // from the PEL as part of the claim, so there is nothing left to
-          // deliver. (Redis 6 leaves it pending, which is why the package
-          // requires 7.0+; otherwise trimmed ids would be re-listed forever.)
-          if (!entry) continue;
-          await this.#deliverMessage(sub, entry.id, entry.message);
+            : ((await this.#writeClient.eval(CLAIM_WITH_DELIVERIES_SCRIPT, {
+                keys: [sub.streamKey],
+                arguments: [sub.group, sub.consumer, String(this.#reclaimIdleMs), ...ids],
+              })) as Array<[string, string[], number]>);
+        for (const [id, flatFields, deliveries] of claimed) {
+          const fields: Record<string, string> = {};
+          for (let i = 0; i + 1 < flatFields.length; i += 2) fields[flatFields[i]!] = flatFields[i + 1]!;
+          await this.#deliverMessage(sub, id, fields, deliveries - 1);
         }
       } catch (err) {
         this.#logger?.debug?.('redis-streams: reclaim failed', {
@@ -1369,6 +1479,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // arriving from now on opens a fresh reader rather than join this one.
     if (this.#fanoutReaders.get(topic) === sub) this.#fanoutReaders.delete(topic);
     sub.stopped = true;
+    // Nacks waiting out a redelivery backoff republish now rather than hold
+    // up shutdown; close() waits for those republishes before the writer goes.
+    for (const wake of [...sub.backoffs]) wake();
     if (sub.reclaimTimer) {
       clearTimeout(sub.reclaimTimer);
       sub.reclaimTimer = undefined;
@@ -1489,7 +1602,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       const streamKey = this.#streamKey(topic);
       let start = '-';
       for (;;) {
-        const page = await this.#writeClient.xRange(streamKey, start, '+', { COUNT: TRIM_PAGE_SIZE });
+        const page = (await this.#writeClient.xRange(streamKey, start, '+', { COUNT: TRIM_PAGE_SIZE })) ?? [];
         const ids: string[] = [];
         for (const entry of page) {
           if (!entry) continue;
@@ -1672,6 +1785,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // unsubscribe's key lookup works.
     const subs = new Set(this.#subscriptions.values());
     await Promise.all([...subs].flatMap(sub => [...sub.members.keys()].map(cb => this.unsubscribe(sub.topic, cb))));
+    if (this.#pendingRedeliveries.size > 0) {
+      await Promise.allSettled([...this.#pendingRedeliveries]);
+    }
 
     // Let publishes that were accepted before close() reach the stream. A
     // workflow's terminal event is often the last thing written before
@@ -1766,7 +1882,48 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
   }
 
-  async #deliverMessage(sub: Subscription, streamId: string, fields: Record<string, string>): Promise<void> {
+  /**
+   * Hands one stream entry to the subscription's handler.
+   *
+   * `priorDeliveries` is how many times the group already delivered this
+   * entry. The reclaim loop passes it for an entry it took over from another
+   * consumer; a first read passes nothing. It is added to the payload's
+   * `deliveryAttempt`, so the handler sees how many times this message has
+   * really been handed out.
+   *
+   * `deliveryAttempt` is one count kept in two places. Redis counts
+   * deliveries per stream entry, but a nack doesn't keep the entry: it
+   * republishes the message as a new entry carrying `deliveryAttempt + 1`,
+   * and the new entry's Redis counter starts over. So the payload carries the
+   * deliveries of every earlier entry of the message, the Redis counter
+   * carries the deliveries of this one, and their sum is the total. Without
+   * the Redis part, a consumer that dies mid-handler (it never nacks) leaves
+   * the next consumer the same attempt number, and a message that kills every
+   * consumer it reaches never runs out of attempts. For example:
+   *
+   *   A reads entry 1 (payload 1, no prior deliveries)  -> attempt 1, A dies
+   *   B takes entry 1 over (payload 1, 1 prior)         -> attempt 2, B nacks
+   *   the nack writes entry 2 with payload 3
+   *   C reads entry 2 (payload 3, no prior deliveries)  -> attempt 3
+   *
+   * Takeovers and nacks count toward the same limits on purpose (this
+   * transport's `maxDeliveryAttempts`, and the budget of any handler that
+   * checks `deliveryAttempt`): either way the message was handed out and
+   * didn't finish. Separate budgets would let a message that alternates
+   * between failing and crashing run longer, and the Redis counter can't tell
+   * a crash the message caused from a deploy killing the process anyway.
+   *
+   * Keeping the count in one place would change behaviour elsewhere: a nack
+   * that left the entry pending for the reclaim loop would make every retry
+   * wait for a reclaim tick, and a takeover that republished the message
+   * instead of claiming it would add a write and a read per takeover.
+   */
+  async #deliverMessage(
+    sub: Subscription,
+    streamId: string,
+    fields: Record<string, string>,
+    priorDeliveries = 0,
+  ): Promise<void> {
     const event = this.#parseEvent(fields);
     if (!event) {
       this.#logger?.debug?.('redis-streams: malformed payload, dropping', {
@@ -1783,6 +1940,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       }
       return;
     }
+    if (priorDeliveries > 0) event.deliveryAttempt = (event.deliveryAttempt ?? 1) + priorDeliveries;
 
     let settled = false;
     const ack = async () => {
@@ -1837,15 +1995,41 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         }
         return;
       }
-      if (sub.uncappedEventTypes?.includes(event.type)) {
-        const delay = Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5));
-        await new Promise<void>(resolve => setTimeout(resolve, delay * (0.75 + Math.random() * 0.25)));
+      // Back off before redelivering so a handler failing on a brief outage
+      // of something it depends on does not burn its delivery budget in a
+      // few milliseconds. unsubscribe()/close() wake the wait early.
+      const delay = this.#redeliveryDelay(attempt, !!sub.uncappedEventTypes?.includes(event.type));
+      if (delay > 0 && !sub.stopped) {
+        const backoff = new Promise<void>(resolve => {
+          const wake = () => {
+            clearTimeout(timer);
+            sub.backoffs.delete(wake);
+            resolve();
+          };
+          const timer = setTimeout(wake, delay);
+          sub.backoffs.add(wake);
+        });
+        const redelivery = backoff.then(() => republish());
+        this.#pendingRedeliveries.add(redelivery);
+        try {
+          await redelivery;
+        } finally {
+          this.#pendingRedeliveries.delete(redelivery);
+        }
+        return;
       }
+      await republish();
+    };
+    const republish = async () => {
+      const attempt = event.deliveryAttempt ?? 1;
       // One script republishes with the incremented deliveryAttempt, refreshes
       // the TTL and acks the original, and only while this consumer holds it:
       // after a sibling's reclaim a late nack must neither add a second copy
       // nor ack the sibling's entry. If it fails, the original stays pending
       // so the reclaim loop (or another consumer) picks it up on a future tick.
+      // `attempt` already includes takeovers of this entry (see
+      // #deliverMessage), so the new entry's payload carries them even though
+      // its Redis delivery counter starts over.
       const next: Event = {
         ...event,
         deliveryAttempt: attempt + 1,
@@ -1929,14 +2113,19 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // push back the local inFlightTimeoutMs deadline.
     const extend = async () => {
       const entry = sub.inFlight.get(streamId);
-      if (!entry || entry.expire !== expire) return;
+      // Once this consumer starts settling, a renew can race its own ack and
+      // see the entry gone; that is not a loss to another consumer.
+      if (settled || !entry || entry.expire !== expire) return;
       entry.since = Date.now();
       if (sub.isGrouped) {
-        await this.#writeClient.eval(EXTEND_IF_OWNED_SCRIPT, {
+        // 0: a sibling reclaimed the entry, so this handler no longer owns it.
+        const owned = await this.#writeClient.eval(EXTEND_IF_OWNED_SCRIPT, {
           keys: [sub.streamKey],
           arguments: [sub.group, sub.consumer, streamId],
         });
+        return owned !== 0;
       }
+      return true;
     };
 
     // The entry is settled in Redis once, after every member it was handed to
@@ -1999,7 +2188,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     event: Event,
     ack: () => Promise<void>,
     nack: () => Promise<void>,
-    extend?: () => Promise<void>,
+    extend?: () => Promise<boolean | void>,
   ): void {
     try {
       const result: unknown = cb(event, ack, nack, extend);
@@ -2071,6 +2260,17 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     );
   }
 
+  /**
+   * How long to wait before redelivering a nacked event. Uncapped events
+   * (workflow terminal events) retry quickly with jitter; the rest back off
+   * exponentially from `redeliveryDelayMs` up to 30 seconds.
+   */
+  #redeliveryDelay(attempt: number, uncapped: boolean): number {
+    if (uncapped) return Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5)) * (0.75 + Math.random() * 0.25);
+    if (this.#redeliveryDelayMs === 0) return 0;
+    return Math.min(this.#redeliveryDelayMs * 2 ** (attempt - 1), 30_000);
+  }
+
   #deliverLocal(topic: string, event: Event): void {
     const callbacks = this.#localCallbacks.get(topic);
     if (!callbacks || callbacks.size === 0) return;
@@ -2108,9 +2308,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         });
         return;
       }
-      const delay = uncapped
-        ? Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5)) * (0.75 + Math.random() * 0.25)
-        : Math.min(1000 * 2 ** Math.min(attempt - 1, 5), 30_000);
+      const delay = this.#redeliveryDelay(attempt, !!uncapped);
       const timer = setTimeout(() => {
         timers.delete(timer);
         this.#invokeLocalCallback(topic, { ...event, deliveryAttempt: attempt + 1 }, cb, timers);
@@ -2162,6 +2360,8 @@ interface Subscription {
   // Per in-flight entry: mark a member as settled-with-ack when it leaves
   // before settling, so the entry is not stranded.
   settling: Map<string, (cb: EventCallback) => Promise<void>>;
+  // Wakers for nacks waiting out their redelivery backoff.
+  backoffs: Set<() => void>;
   topic: string;
   streamKey: string;
   group: string;

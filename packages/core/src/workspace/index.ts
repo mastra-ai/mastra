@@ -81,6 +81,9 @@ export {
   createRecreateSandboxTool,
   RECREATE_SANDBOX_TOOL_ID,
   type RecreateSandboxToolOptions,
+  createRestartSandboxTool,
+  RESTART_SANDBOX_TOOL_ID,
+  type RestartSandboxToolOptions,
   // Helpers
   requireWorkspace,
   requireFilesystem,

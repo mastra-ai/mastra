@@ -1,16 +1,34 @@
 import type { KnowledgeScopeDeclarations } from '../../../knowledge/declarations';
 import { StorageDomain } from '../base';
 import type { KnowledgeImportersStorage } from './importers';
-import { KnowledgeMoveTooLargeError, MAX_KNOWLEDGE_MOVE_PAGES, MAX_KNOWLEDGE_PAGE_DEPTH } from './pages';
+import { knowledgePageRefs } from './page-refs';
+import {
+  KnowledgeMoveTooLargeError,
+  KnowledgeScopeDeleteTooLargeError,
+  MAX_KNOWLEDGE_DELETE_PAGES,
+  MAX_KNOWLEDGE_MOVE_PAGES,
+  MAX_KNOWLEDGE_PAGE_DEPTH,
+} from './pages';
 import type {
+  CreateKnowledgePageInput,
   KnowledgeListedPin,
   KnowledgeNote,
   KnowledgePage,
   KnowledgePageStore,
   KnowledgePageWrite,
+  KnowledgeProvenance,
   KnowledgeReadScope,
 } from './pages';
-import type { KnowledgeSequencesStorage } from './sequences';
+import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError, planKnowledgeImporterSchemas } from './schemas';
+import type { KnowledgePropertySchema } from './schemas';
+import type {
+  KnowledgeSequenceItemRemoveInput,
+  KnowledgeSequenceItemRemoveResult,
+  KnowledgeSequenceItemUpsertResult,
+  KnowledgeSequencesStorage,
+  MarkKnowledgeSequenceInput,
+  UpsertKnowledgeSequenceItemInput,
+} from './sequences';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
@@ -30,6 +48,8 @@ export interface KnowledgeStorageCapabilities {
   supportsPinKinds?: boolean;
   /** The adapter implements {@link KnowledgeStorage.transaction}. */
   supportsTransactions?: boolean;
+  /** Atomically checks materializeScope.expectedParentId before expanding children or templates. */
+  supportsExpectedParent?: boolean;
   /**
    * The adapter enforces {@link KnowledgeTransactionOptions.deadlineAt}. Without it, the option is
    * ignored and nothing bounds how long a transaction runs.
@@ -58,6 +78,54 @@ export interface KnowledgeStorageCapabilities {
    * flag still applies: `lockPages` holds nothing there, so a second read adds reads and no isolation.
    */
   serializedWriteTransactions?: boolean;
+  /**
+   * {@link KnowledgeStorage.createSequencePage} and {@link KnowledgeStorage.writeSequenceItems} are
+   * atomic without {@link KnowledgeStorage.transaction} on the caller's side, as a hosted store's are
+   * when its service runs them. Without it they need `supportsTransactions`.
+   */
+  supportsSequenceWrites?: boolean;
+}
+
+/**
+ * The input to {@link KnowledgeStorage.writeSequenceItems}. `read` and `expect` are what the caller
+ * asserts it checked access against: a store rechecks them, it doesn't authorize them. A hosted
+ * service serving this to untrusted callers derives the read scope and writer from its own auth.
+ *
+ * @experimental
+ */
+export interface WriteKnowledgeSequenceItemsInput<Op extends 'upsert' | 'remove' = 'upsert' | 'remove'> {
+  /** The sequence page. */
+  pageId: string;
+  /** The read scope the caller checked access under; the page must still be readable under it. */
+  read: KnowledgeReadScope;
+  /** What the caller checked access against. */
+  expect: {
+    /** The page's scope: a page moved elsewhere refuses. */
+    scopeId: string;
+    /** The sequence's item schema; left out, it isn't rechecked. */
+    itemSchema?: string | null;
+    /**
+     * The item an edit or removal targets: live, of `type`, and written by `writtenBy`, or by anyone
+     * with `anyWriter: true` (a scope owner removing another's item).
+     */
+    item?: { externalId: string; type: string | null } & ({ writtenBy: string } | { anyWriter: true });
+  };
+  write: Op extends 'upsert'
+    ? { op: Op; items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[]; activity?: KnowledgeProvenance }
+    : { op: Op; items: KnowledgeSequenceItemRemoveInput[]; activity?: KnowledgeProvenance };
+}
+
+/** @experimental What {@link KnowledgeStorage.writeSequenceItems} returns for a write of `Op`. */
+export interface WriteKnowledgeSequenceItemsResult<Op extends 'upsert' | 'remove' = 'upsert' | 'remove'> {
+  results: Op extends 'upsert' ? KnowledgeSequenceItemUpsertResult[] : KnowledgeSequenceItemRemoveResult[];
+  /** The page's ref, read in the same transaction as the write. */
+  ref: string;
+}
+
+function requireSequences(storage: KnowledgeStorage): KnowledgeSequencesStorage {
+  const sequences = storage.sequences;
+  if (!sequences) throw new KnowledgeUnsupportedCapabilityError('sequences');
+  return sequences;
 }
 
 /** @experimental */
@@ -116,10 +184,44 @@ export function inspectKnowledgeSchema(snapshot: KnowledgeSchemaSnapshot): Knowl
   };
 }
 
+/** @experimental The input to {@link KnowledgeStorage.deleteScopeChunk}. */
+export interface DeleteKnowledgeScopeChunkInput {
+  /** The scope being deleted. */
+  address: string;
+  scopeId: string;
+  /**
+   * Every page still to delete, children before parents, as the caller confirmed them. The caller
+   * sends the whole confirmed set on each call, up to {@link MAX_KNOWLEDGE_DELETE_PAGES} entries, so a
+   * store that receives it over a network sizes its request limit for that.
+   */
+  remaining: Pick<KnowledgePage, 'id' | 'version' | 'parentId' | 'scopeId' | 'isScope'>[];
+  /** Ids the caller has already seen outside `remaining` (kept or found); a child outside both is new. */
+  known: string[];
+  /** How many new pages the walk may find before the scope is over the deletion page limit. */
+  maxNew: number;
+  deletedBy: string;
+  /** Pages to delete in this chunk. Default 500. */
+  limit?: number;
+}
+
+/** @experimental What {@link KnowledgeStorage.deleteScopeChunk} did. */
+export interface DeleteKnowledgeScopeChunkResult {
+  /** Ids of the pages deleted or retired, from `remaining`. */
+  deleted: string[];
+  /** Ids from `remaining` now kept because a writer added children under them. */
+  kept: string[];
+  /** Ids of the pages found since the caller's count. */
+  found: string[];
+  /** Notes removed with the deleted pages. */
+  notes: { id: string; pageId: string }[];
+  /** `<pageId>/<itemId>` of the sequence items on the deleted pages. */
+  itemRefs: string[];
+}
+
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgeConflictError extends Error {
-  constructor(id: string) {
-    super(`Knowledge record version conflict: ${id}`);
+  constructor(id: string, message = `Knowledge record version conflict: ${id}`) {
+    super(message);
     this.name = 'KnowledgeConflictError';
   }
 }
@@ -149,8 +251,8 @@ export class KnowledgeSchemaResetRequiredError extends Error {
 }
 
 export class KnowledgeUnsupportedCapabilityError extends Error {
-  constructor(capability: string) {
-    super(`This Knowledge storage adapter does not expose ${capability}.`);
+  constructor(capability: string, message?: string) {
+    super(message ?? `This Knowledge storage adapter does not expose ${capability}.`);
     this.name = 'KnowledgeUnsupportedCapabilityError';
   }
 }
@@ -326,6 +428,93 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return undefined;
   }
 
+  /**
+   * Creates a page and marks it a sequence, together: both commit or neither does. The default runs
+   * {@link createPage} and `sequences.markSequence` in one {@link transaction}.
+   *
+   * @experimental
+   */
+  createSequencePage(input: {
+    page: CreateKnowledgePageInput;
+    sequence: Omit<MarkKnowledgeSequenceInput, 'pageId'>;
+  }): Promise<KnowledgePage> {
+    return this.transaction(async tx => {
+      const page = await tx.createPage(input.page);
+      await requireSequences(tx).markSequence({ ...input.sequence, pageId: page.id });
+      return page;
+    });
+  }
+
+  /**
+   * Writes items to the sequence `pageId`, rechecking under its locks what the caller checked access
+   * against: the page is live, readable under `read` and still in `expect.scopeId`; the sequence
+   * still names `expect.itemSchema` (when given); and `expect.item` (when given) is live, has the same
+   * type and, unless it says `anyWriter`, the same writer. An upsert of `expect.item` keeps that item's
+   * stored `occurredAt`: an edit never re-dates it. A failed recheck writes nothing. Returns
+   * the write's results and the page's ref, read in the same transaction. The default runs it in one
+   * {@link transaction}, taking the page lock, then the sequence lock.
+   *
+   * @experimental
+   */
+  writeSequenceItems<Op extends 'upsert' | 'remove'>(
+    input: WriteKnowledgeSequenceItemsInput<Op>,
+  ): Promise<WriteKnowledgeSequenceItemsResult<Op>> {
+    const { pageId, read, expect, write } = input;
+    return this.transaction(async tx => {
+      const sequences = requireSequences(tx);
+      await tx.lockPages([pageId]);
+      const now = await tx.getPage({ id: pageId, read });
+      const locked = await sequences.lockSequence({ sequenceId: pageId });
+      if (!now || now.deletedAt || now.scopeId !== expect.scopeId || !locked) {
+        throw new KnowledgeConflictError(
+          pageId,
+          `Knowledge page "${pageId}" moved or was removed while writing to it; read it again.`,
+        );
+      }
+      let target: { externalId: string; occurredAt: Date | null } | undefined;
+      if (expect.item) {
+        const { externalId, type } = expect.item;
+        const stored = (await sequences.getItemsByExternalId({ sequenceId: pageId, externalIds: [externalId] })).get(
+          externalId,
+        );
+        if (
+          !stored ||
+          stored.deletedAt ||
+          ('writtenBy' in expect.item && stored.writtenBy !== expect.item.writtenBy) ||
+          stored.type !== type
+        ) {
+          throw new KnowledgeNotFoundError('sequence item', externalId);
+        }
+        target = stored;
+      }
+      if (expect.itemSchema !== undefined && locked.itemSchema !== expect.itemSchema) {
+        throw new KnowledgeConflictError(
+          pageId,
+          "This sequence's item schema changed while writing to it; read it again.",
+        );
+      }
+      // `write.items` is typed by `Op`, which `write.op` doesn't narrow; the op decides which it is.
+      const { items, activity } = write;
+      const results =
+        write.op === 'upsert'
+          ? await sequences.upsertItems({
+              sequenceId: pageId,
+              // An edit of the checked item keeps the date it has now, not one read before the lock.
+              items: (items as Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[]).map(item =>
+                target && item.externalId === target.externalId ? { ...item, occurredAt: target.occurredAt } : item,
+              ),
+              activity,
+            })
+          : await sequences.removeItems({
+              sequenceId: pageId,
+              items: items as KnowledgeSequenceItemRemoveInput[],
+              activity,
+            });
+      const { refs } = await knowledgePageRefs(tx, read, [now]);
+      return { results, ref: refs.get(now.id) ?? now.id } as WriteKnowledgeSequenceItemsResult<Op>;
+    });
+  }
+
   async inspectSchema(): Promise<KnowledgeSchemaInspection> {
     return {
       status: 'unavailable',
@@ -351,15 +540,51 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   }
 
   /**
-   * Named property schemas the store supplies itself, such as the ones a hosted store keeps in its
-   * instance config. Knowledge checks each entry, skips an invalid one with a warning, and merges the
+   * Named property schemas the store supplies itself: by default the ones importers saved
+   * ({@link saveImporterSchemas}) under `<importer id>/<name>`; a hosted store may supply its instance
+   * config's instead. Knowledge checks each entry, skips an invalid one with a warning, and merges the
    * rest under its config's `propertySchemas` (a name the config declares keeps the config's schema),
-   * reusing the answer for a short window. None by default.
+   * reusing the answer for a short window. None on a store without sequences.
    *
    * @experimental
    */
   async getSchemas(): Promise<Record<string, unknown>> {
-    return {};
+    const sequences = this.sequences;
+    return typeof sequences?.listImporterSchemas === 'function' ? sequences.listImporterSchemas() : {};
+  }
+
+  /**
+   * Saves the property schemas an importer declares, under `<importer id>/<name>`, so a Knowledge
+   * without that importer still resolves them. A new name or a safe change (new types, labels,
+   * descriptions) is saved; a change items stored under the old schema may no longer meet refuses the
+   * whole save with `KnowledgeSequenceSchemaInvalidError`, writing nothing. Saved schemas the importer
+   * no longer declares stay. Refuses with {@link KnowledgeUnsupportedCapabilityError} on a store
+   * without sequences. Returns the names written.
+   *
+   * @experimental
+   */
+  async saveImporterSchemas(input: {
+    importer: string;
+    propertySchemas: Record<string, KnowledgePropertySchema>;
+  }): Promise<{ saved: string[] }> {
+    const sequences = this.sequences;
+    if (typeof sequences?.saveImporterSchemas !== 'function') {
+      throw new KnowledgeUnsupportedCapabilityError('saveImporterSchemas');
+    }
+    if (typeof input.importer !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(input.importer)) {
+      throw new KnowledgeSequenceSchemaInvalidError('importer', 'must be an importer id.');
+    }
+    const declared = checkKnowledgeSchemas(input.propertySchemas);
+    let saved: string[] = [];
+    await sequences.saveImporterSchemas({
+      importer: input.importer,
+      plan: stored => {
+        const write = planKnowledgeImporterSchemas({ importer: input.importer, stored, declared });
+        saved = Object.keys(write).map(name => `${input.importer}/${name}`);
+        return write;
+      },
+    });
+    return { saved };
   }
 
   // Schema-4 page store (see ./pages.ts). Adapters override every method; the defaults refuse, so an
@@ -564,6 +789,113 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   mergePages(_input: Parameters<KnowledgePageStore['mergePages']>[0]): ReturnType<KnowledgePageStore['mergePages']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('mergePages'));
   }
+  /** Transaction entry fence for writers that may lock multiple page rows. */
+  async lockStructure(): Promise<void> {}
+
+  /** Transaction-only fence for host scope deletion; unsupported stores refuse before mutation. */
+  lockScopeDeletion(_input: { address: string; scopeId: string }): Promise<void> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('deleteScope'));
+  }
+
+  retireScope(_input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('deleteScope'));
+  }
+
+  /**
+   * Deletes the next chunk of a confirmed scope deletion in one write: holds the scope's deletion
+   * fence, rechecks every remaining page is as the caller confirmed it, keeps pages a writer has
+   * since added children under (with those children's ancestors), removes the chunk's notes and
+   * retires or deletes its pages. A store that can't hold a transaction for its caller runs this
+   * itself. The default runs it in {@link transaction}.
+   *
+   * @experimental
+   */
+  deleteScopeChunk(input: DeleteKnowledgeScopeChunkInput): Promise<DeleteKnowledgeScopeChunkResult> {
+    const { remaining, deletedBy } = input;
+    const known = new Set(input.known);
+    return this.transaction(async tx => {
+      await tx.lockScopeDeletion({ address: input.address, scopeId: input.scopeId });
+      await tx.lockPages(remaining.map(page => page.id));
+      const current = new Map(
+        (await tx.getPages({ ids: remaining.map(page => page.id), read: 'all' })).map(page => [page.id, page]),
+      );
+      for (const page of remaining) {
+        const now = current.get(page.id);
+        if (
+          !now ||
+          now.deletedAt ||
+          now.version !== page.version ||
+          now.parentId !== page.parentId ||
+          now.scopeId !== page.scopeId ||
+          !!now.isScope !== !!page.isScope
+        ) {
+          throw new KnowledgeConflictError(page.id);
+        }
+      }
+      // Writers can add children after confirmation. Keep those children and their original
+      // ancestors instead of aborting the whole delete or orphaning the new content.
+      const parentOf = new Map(remaining.map(page => [page.id, page.parentId]));
+      const kept = new Set<string>();
+      const found: string[] = [];
+      const candidates = remaining.slice(0, input.limit ?? 500);
+      const live: { id: string }[] = [...candidates];
+      for (let index = 0; index < live.length; index++) {
+        for (const list of ['listChildPages', 'listChildScopes'] as const) {
+          let cursor: string | undefined;
+          do {
+            const result = await tx[list]({ parentId: live[index]!.id, read: 'all', cursor, limit: 500 });
+            for (const child of result.pages) {
+              if (known.has(child.id) || parentOf.has(child.id)) continue;
+              known.add(child.id);
+              found.push(child.id);
+              if (found.length > input.maxNew) throw new KnowledgeScopeDeleteTooLargeError(input.address);
+              live.push(child);
+              let ancestor: string | null | undefined = child.parentId;
+              while (ancestor && parentOf.has(ancestor) && !kept.has(ancestor)) {
+                kept.add(ancestor);
+                ancestor = parentOf.get(ancestor);
+              }
+            }
+            cursor = result.nextCursor;
+          } while (cursor);
+        }
+      }
+      const chunk = candidates.filter(page => !kept.has(page.id));
+      const notes: { id: string; pageId: string }[] = [];
+      const itemRefs: string[] = [];
+      for (const page of chunk) {
+        if (tx.sequences && (await tx.sequences.getSequence({ pageId: page.id }))) {
+          let itemCursor: string | undefined;
+          do {
+            const batch = await tx.sequences.listItems({
+              sequenceId: page.id,
+              read: 'all',
+              limit: 100,
+              cursor: itemCursor,
+            });
+            itemRefs.push(...batch.items.map(item => `${page.id}/${item.id}`));
+            itemCursor = batch.nextCursor ?? undefined;
+          } while (itemCursor);
+        }
+        let cursor: string | undefined;
+        const pageNotes: string[] = [];
+        do {
+          const batch = await tx.listNotes({ pageId: page.id, read: 'all', cursor, limit: 500 });
+          pageNotes.push(...batch.notes.map(note => note.id));
+          cursor = batch.nextCursor;
+        } while (cursor);
+        for (const id of pageNotes) {
+          await tx.removeNote({ id, deletedBy, provenance: { author: deletedBy } });
+        }
+        notes.push(...pageNotes.map(id => ({ id, pageId: page.id })));
+        const target = { id: page.id, expectedVersion: page.version, deletedBy };
+        if (page.isScope) await tx.retireScope(target);
+        else await tx.deletePage(target);
+      }
+      return { deleted: chunk.map(page => page.id), kept: [...kept], found, notes, itemRefs };
+    });
+  }
+
   deletePage(_input: Parameters<KnowledgePageStore['deletePage']>[0]): ReturnType<KnowledgePageStore['deletePage']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('deletePage'));
   }

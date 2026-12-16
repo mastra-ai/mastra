@@ -328,13 +328,20 @@ describe('PlatformGithubIntegration', () => {
     await expect(integration.intake.getIssue({ connection, sourceId: 'acme/app', issueId: '99' })).resolves.toBeNull();
   });
 
-  it('exposes the base repository id and head ref through the octokit pulls shim', async () => {
+  it('exposes the number, URL, base repository id and head ref through the octokit pulls shim, so provenance can verify the pull request', async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(json(pullRequest));
     const integration = createIntegration(fetchImpl);
 
     await expect(
       integration.getInstallationOctokit(7).pulls.get({ owner: 'acme', repo: 'app', pull_number: 34 }),
-    ).resolves.toEqual({ data: { base: { repo: { id: 101 } }, head: { ref: 'feat/intake' } } });
+    ).resolves.toEqual({
+      data: {
+        number: 34,
+        html_url: 'https://github.com/acme/app/pull/34',
+        base: { repo: { id: 101 } },
+        head: { ref: 'feat/intake' },
+      },
+    });
     expect(String(fetchImpl.mock.calls[0]?.[0])).toContain('/repos/acme/app/pulls/34');
   });
 
@@ -687,6 +694,7 @@ describe('PlatformGithubIntegration', () => {
         contents: 'write',
         issues: 'write',
         pull_requests: 'write',
+        workflows: 'write',
         checks: 'read',
         actions: 'read',
         statuses: 'read',
@@ -1058,10 +1066,100 @@ describe('PlatformGithubIntegration', () => {
         contents: 'write',
         issues: 'write',
         pull_requests: 'write',
+        workflows: 'write',
         checks: 'read',
         actions: 'read',
         statuses: 'read',
       },
+    });
+  });
+
+  describe('when the installation has not granted the workflows permission', () => {
+    // The exact body Platform's token route sends (as plain `application/json`) when GitHub refuses a mint.
+    const TOKEN_MINT_REJECTED = {
+      type: 'github_app_token_mint_failed',
+      title: 'GitHub Rejected the Token Request',
+      status: 502,
+      detail:
+        'GitHub rejected the installation token request. Verify the requested repositories and permissions are granted to the installation.',
+    };
+    async function seedRepository(fetchImpl: typeof fetch) {
+      const { sourceControl } = await createPlatformStorageForTests();
+      const integration = createIntegration(fetchImpl);
+      integration.versionControl.initialize({ storage: sourceControl.forIntegration('github') });
+      const installation = await integration.versionControl.registerInstallation({
+        orgId: 'org-1',
+        userId: 'user-1',
+        installation: { externalId: '7', accountName: 'acme', accountType: 'Organization' },
+      });
+      const [repository] = await integration.versionControl.registerRepositories({
+        orgId: 'org-1',
+        installationId: installation.id,
+        repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main' }],
+      });
+      return { integration, repositoryId: repository!.id };
+    }
+
+    it('mints the token without workflows instead of failing', async () => {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(json(TOKEN_MINT_REJECTED, 502))
+        .mockResolvedValueOnce(json({ token: 'ghs_without_workflows', expiresAt: '2026-07-21T18:00:00Z' }));
+      const { integration, repositoryId } = await seedRepository(fetchImpl);
+
+      await expect(integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId })).resolves.toEqual({
+        cloneUrl: 'https://github.com/acme/app.git',
+        authorization: { scheme: 'bearer', token: 'ghs_without_workflows' },
+      });
+      const requested = fetchImpl.mock.calls.map(call => JSON.parse(String((call[1] as RequestInit).body)).permissions);
+      expect(requested).toHaveLength(2);
+      expect(requested[0]).toMatchObject({ workflows: 'write' });
+      expect(requested[1]).toEqual({
+        contents: 'write',
+        issues: 'write',
+        pull_requests: 'write',
+        checks: 'read',
+        actions: 'read',
+        statuses: 'read',
+      });
+    });
+
+    it('surfaces the original refusal when the retry fails too', async () => {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(json(TOKEN_MINT_REJECTED, 502))
+        .mockResolvedValueOnce(json({ type: 'github_app_token_rate_limited', detail: 'Slow down.' }, 429));
+      const { integration, repositoryId } = await seedRepository(fetchImpl);
+
+      await expect(
+        integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId }),
+      ).rejects.toMatchObject({ status: 502, detail: TOKEN_MINT_REJECTED.detail });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets a dead installation on the retry reach reinstall recovery', async () => {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(json(TOKEN_MINT_REJECTED, 502))
+        .mockResolvedValueOnce(json({ detail: 'Installation not found' }, 404));
+      const { integration, repositoryId } = await seedRepository(fetchImpl);
+
+      await expect(
+        integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId }),
+      ).rejects.toMatchObject({ status: 404 });
+    });
+
+    it.each([
+      ['a generic 502', json({ detail: 'Bad gateway' }, 502)],
+      ['a 422', json({ detail: 'The permissions requested are not granted to this installation.' }, 422)],
+    ])('does not retry %s', async (_name, response) => {
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(response);
+      const { integration, repositoryId } = await seedRepository(fetchImpl);
+
+      await expect(
+        integration.versionControl.getRepositoryAccess({ orgId: 'org-1', repositoryId }),
+      ).rejects.toMatchObject({ status: response.status });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1109,6 +1207,7 @@ describe('PlatformGithubIntegration', () => {
           contents: 'write',
           issues: 'write',
           pull_requests: 'write',
+          workflows: 'write',
           checks: 'read',
           actions: 'read',
           statuses: 'read',
@@ -1244,6 +1343,7 @@ describe('PlatformGithubIntegration', () => {
         contents: 'write',
         issues: 'write',
         pull_requests: 'write',
+        workflows: 'write',
         checks: 'read',
         actions: 'read',
         statuses: 'read',
@@ -2081,14 +2181,14 @@ describe('PlatformGithubIntegration', () => {
     } as unknown as IntegrationContext;
   }
 
-  it('runs the legacy event poller and the reconcile worker, each under its own lease', async () => {
+  it('runs the legacy event poller, which also runs the reconcile sweeps', async () => {
     const seed = await createPlatformStorageForTests();
     const integration = createIntegration();
     const context = reconcileContext(seed);
     integration.versionControl.initialize({ storage: context.storage.sourceControl });
 
     const workers = integration.workers(context);
-    expect(workers.map(worker => worker.name)).toEqual(['platform-github-events', 'platform-github-reconcile']);
+    expect(workers.map(worker => worker.name)).toEqual(['platform-github-events']);
     expect(integration.diagnostics()).toMatchObject({
       polling: { enabled: true },
       reconcile: {
@@ -2106,14 +2206,14 @@ describe('PlatformGithubIntegration', () => {
     expect(route?.binding.providerKeys).toEqual(['github']);
   });
 
-  it('keeps the reconcile worker alive when polling is disabled', async () => {
+  it('keeps the worker alive for the reconcile sweeps when polling is disabled', async () => {
     vi.stubEnv('MASTRA_PLATFORM_GITHUB_POLLING_ENABLED', 'false');
     const seed = await createPlatformStorageForTests();
     const integration = createIntegration();
     const context = reconcileContext(seed);
     integration.versionControl.initialize({ storage: context.storage.sourceControl });
 
-    expect(integration.workers(context).map(worker => worker.name)).toEqual(['platform-github-reconcile']);
+    expect(integration.workers(context).map(worker => worker.name)).toEqual(['platform-github-events']);
     expect(integration.diagnostics()).toMatchObject({ polling: { enabled: false } });
   });
 
@@ -2127,7 +2227,7 @@ describe('PlatformGithubIntegration', () => {
     integration.versionControl.initialize({ storage: context.storage.sourceControl });
 
     const workers = integration.workers(context);
-    expect(workers.map(worker => worker.name)).toEqual(['platform-github-reconcile']);
+    expect(workers.map(worker => worker.name)).toEqual(['platform-github-events']);
     expect(integration.diagnostics()).toMatchObject({
       reconcile: {
         pullRequests: { enabled: false },
@@ -2136,7 +2236,7 @@ describe('PlatformGithubIntegration', () => {
     });
   });
 
-  it('runs no reconcile worker when both sweeps are switched off', async () => {
+  it('still polls events when both sweeps are switched off', async () => {
     vi.stubEnv('MASTRA_PLATFORM_GITHUB_RECONCILE_ENABLED', 'false');
     const seed = await createPlatformStorageForTests();
     const integration = createIntegration();

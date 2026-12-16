@@ -25,6 +25,12 @@ export interface FactorySandboxContext {
   /** Stable session id, the sandbox identity. */
   sessionId: string;
   /**
+   * Id of the thread the session runs on, the one people see in the session's
+   * URL. Providers can tag the sandbox with it so it can be found from the
+   * thread. Never the sandbox identity; that stays `sessionId`.
+   */
+  threadId?: string;
+  /**
    * Id of the factory the session belongs to. Hosts use it to scope what a
    * sandbox receives to one factory, e.g. a credential only one factory's
    * sessions should see. Absent for a session created before factories.
@@ -36,13 +42,6 @@ export interface FactorySandboxContext {
    * `factoryId`, never by name. Absent when `factoryId` is.
    */
   factoryName?: string;
-  /**
-   * Id of the user who owns the session, in the host's user namespace. Hosts
-   * that bind sandboxes or their credentials to a user (e.g. Platform's
-   * credential vault) send it as the acting user. Absent when factory has no
-   * owner for the call.
-   */
-  userId?: string;
   /**
    * The provider's physical sandbox id persisted from a prior start, when the
    * session has been started before. Providers that reattach by physical id

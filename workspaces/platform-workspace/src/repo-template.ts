@@ -3,13 +3,12 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
   SETUP_MARKER_PATH,
-  WORKSPACE_SETUP_MARKER_PATH,
   guardedRepoSteps,
   normalizeSetupCommands,
   repoHelperInstallCommand,
   repoSetupMarkerPath,
-  setupMarkerCommand,
   setupMarkerContent,
+  workspaceSetupSteps,
 } from '@internal/workspace';
 
 import { Template } from './template.js';
@@ -104,7 +103,7 @@ export interface PlatformRepoTemplateOptions {
   /**
    * Command(s) run once at the working directory after every repository is
    * set up (`repos` only). Failures fail the build. Writes
-   * `.mastra-sandbox/workspace-setup` afterwards, even for an empty list.
+   * `.mastra-sandbox/workspace-setup` with the last command; an empty list writes nothing.
    */
   workspaceSetupCommand?: string | string[];
   /**
@@ -391,11 +390,7 @@ export function createRepoTemplate(options: PlatformRepoTemplateOptions): Platfo
     }
     for (const step of [...clones, ...checkouts, ...setups]) template = template.runCmd(step);
     if (isList) {
-      const workspaceCommands = normalizeSetupCommands(options.workspaceSetupCommand);
-      for (const command of workspaceCommands) template = template.runCmd(command);
-      template = template.runCmd(
-        setupMarkerCommand(setupMarkerContent(workspaceCommands), WORKSPACE_SETUP_MARKER_PATH),
-      );
+      for (const step of workspaceSetupSteps(options.workspaceSetupCommand)) template = template.runCmd(step);
     }
     return template.withFamily(family);
   };

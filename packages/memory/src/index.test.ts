@@ -79,6 +79,26 @@ describe('Memory', () => {
       expect(om?.config.observation).toMatchObject({ maxRetries: 1, failurePolicy: 'continue' });
       expect(om?.config.reflection).toMatchObject({ maxRetries: 0, failurePolicy: 'continue' });
     });
+
+    it('passes observer and reflector input processors to the observational-memory engine', async () => {
+      const observerProcessors = [{ id: 'observer-cache' }];
+      const reflectorProcessors = [{ id: 'reflector-cache' }];
+      const memory = new Memory({
+        storage: new InMemoryStore(),
+        options: {
+          observationalMemory: {
+            model: 'test-model',
+            observation: { inputProcessors: observerProcessors },
+            reflection: { inputProcessors: reflectorProcessors },
+          },
+        },
+      });
+
+      const om = (await memory.omEngine) as any;
+
+      expect(om.observationConfig.inputProcessors).toBe(observerProcessors);
+      expect(om.reflectionConfig.inputProcessors).toBe(reflectorProcessors);
+    });
   });
 
   describe('settled', () => {
@@ -3540,6 +3560,43 @@ describe('Memory', () => {
       expect(engine?.getObservationConfig().observeAttachments).toBe('auto');
       expect(engine?.getObservationConfig().bufferOnIdle).toBe(true);
       expect(engine?.getObservationConfig().observeReasoning).toBe(false);
+    });
+
+    it('counts attachment tokens with observation.tokenCounting.apiKeys', async () => {
+      vi.stubEnv('OPENAI_API_KEY', '');
+      const originalFetch = globalThis.fetch;
+      const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ input_tokens: 4321 }) });
+      globalThis.fetch = fetchMock as typeof fetch;
+      try {
+        const memory = new Memory({
+          storage: new InMemoryStore(),
+          options: {
+            observationalMemory: {
+              observation: { tokenCounting: { apiKeys: { openai: 'configured-openai' } } },
+            },
+          },
+        });
+        const engine = await (memory as any)._initOMEngine();
+        const counter = engine!.getTokenCounter();
+        const message = {
+          id: 'pdf-msg',
+          role: 'user',
+          createdAt: new Date(),
+          content: {
+            format: 2,
+            parts: [{ type: 'file', data: 'https://example.com/plan.pdf', mimeType: 'application/pdf' }],
+          },
+        };
+
+        const tokens = await counter.runWithModelContext('openai/gpt-5', () => counter.countMessageAsync(message));
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0]![1].headers.Authorization).toBe('Bearer configured-openai');
+        expect(tokens).toBeGreaterThan(4321);
+      } finally {
+        globalThis.fetch = originalFetch;
+        vi.unstubAllEnvs();
+      }
     });
 
     it('passes continuationHints to the ObservationalMemory engine on both pipelines', async () => {

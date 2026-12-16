@@ -23,7 +23,18 @@ npm install @mastra/lance@latest
 
 ## Usage
 
-### Basic storage usage
+`LanceStorage.create()` is async. Await it in `src/mastra/index.ts` and register the result as `storage` on the Mastra instance. A local path needs no credentials:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { LanceStorage } from '@mastra/lance'
+
+export const mastra = new Mastra({
+  storage: await LanceStorage.create('lance-storage', 'lance-storage', './lance-db'),
+})
+```
+
+### Connection options
 
 ```typescript
 import { LanceStorage } from '@mastra/lance'
@@ -40,7 +51,42 @@ const storage = await LanceStorage.create('my-storage-id', 'my-storage', 's3://b
 })
 ```
 
-## Parameters
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check that the process can write to the database path or, for cloud URIs, the connection options.
+
+## Constructor parameters
 
 ### `LanceStorage.create()`
 

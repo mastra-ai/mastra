@@ -1,3 +1,4 @@
+import { MastraConnectError } from '@mastra/connect';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
@@ -67,7 +68,6 @@ import type {
 } from '../../github/integration.js';
 import { narrowRepos } from '../../github/integration.js';
 import { attachGithubIssueReconciler } from '../../github/issue-reconciler.js';
-import { GithubReconcileWorker } from '../../github/reconcile-worker.js';
 import { reconcileInterval, reconciliationEnabled } from '../../github/reconciliation-config.js';
 import { buildGithubRoutes, ingestLinkedRepositoryBacklog } from '../../github/routes.js';
 import {
@@ -94,8 +94,8 @@ import type { PlatformConnectOption } from '../platform-connect.js';
 import { connectGithubEventHandler, FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
 import { GithubConnectTokens } from './connect-tokens.js';
 import { ConnectGithubTransport, githubErrorStatus, toGithubApiError } from './connect-transport.js';
-import { PlatformGithubLegacyEventPoller } from './legacy-event-poller.js';
-import type { PlatformGithubLegacyEventStorage } from './legacy-event-poller.js';
+import { PlatformGithubEventWorker } from './event-worker.js';
+import type { PlatformGithubEventStorage } from './event-worker.js';
 import { legacyGithubEventHandler } from './legacy-events.js';
 import { LegacyGithubTransport, splitRepository } from './legacy-transport.js';
 import type {
@@ -198,7 +198,7 @@ function setBounded<K, V>(cache: Map<K, V>, key: K, value: V): void {
   }
 }
 
-const REPOSITORY_TOKEN_PERMISSIONS = {
+const BASE_REPOSITORY_TOKEN_PERMISSIONS = {
   contents: 'write',
   issues: 'write',
   pull_requests: 'write',
@@ -207,6 +207,12 @@ const REPOSITORY_TOKEN_PERMISSIONS = {
   actions: 'read',
   statuses: 'read',
 } as const;
+
+/**
+ * GitHub rejects pushes that touch `.github/workflows/` without `workflows`. Installations that
+ * have not accepted it yet fall back to {@link BASE_REPOSITORY_TOKEN_PERMISSIONS}.
+ */
+const REPOSITORY_TOKEN_PERMISSIONS = { ...BASE_REPOSITORY_TOKEN_PERMISSIONS, workflows: 'write' } as const;
 
 /** The Platform mints one installation token for at most this many named repositories. */
 const MAX_REPOSITORIES_PER_TOKEN = 10;
@@ -253,7 +259,6 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   readonly #pollingIntervalMs: number | undefined;
   #integrationStorage: GithubSubscriptionStorage | undefined;
   #ingestFactoryEvent: ReturnType<typeof attachGithubRules>;
-  #reconcileWorker: GithubReconcileWorker | undefined;
   #connectEvents: ((event: PlatformConnectEventDelivery) => Promise<void>) | undefined;
   readonly #linkedRepositories = new LinkedGithubRepositories(() => ({
     listConfiguredExternalKeys: () => this.storage.projectRepositories.listConfiguredExternalKeys(),
@@ -1139,8 +1144,6 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
               error: platformErrorMessage(error),
             });
           }
-          // No gaps at the cutover: sweep what events may have missed.
-          this.#reconcileWorker?.requestRun();
           return c.json({ switched: true, mode: result.record.mode, switchedAt: result.record.switchedAt ?? null });
         },
       }),
@@ -1222,89 +1225,61 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   }
 
   /**
-   * The legacy GitHub App's event poller, and the reconcile: pull requests and
-   * issues hourly, missed opens every five minutes, Dependabot alerts every
-   * fifteen. Switched orgs' `github` events arrive through the
-   * deployment's Connect event poller ({@link handleConnectEvent}).
+   * Polls the legacy GitHub App's event log of each linked repository, and
+   * runs the reconcile sweeps. Switched orgs' `github` events arrive through
+   * the deployment's Connect event poller ({@link handleConnectEvent}).
    */
   workers(ctx: IntegrationContext): MastraWorker[] {
-    const reconcile = this.#pullRequestReconcileEnabled
-      ? attachGithubReconciler(this, ctx, input => this.fetchPullRequestState(input))
-      : undefined;
-    const discover = this.#pullRequestReconcileEnabled
-      ? attachGithubPullRequestDiscovery(this, ctx, openPullRequestLister(this.versionControl))
-      : undefined;
-    const reconcileIssues = this.#issueReconcileEnabled
-      ? attachGithubIssueReconciler(
-          this,
-          ctx,
-          input => this.fetchIssueState(input),
-          input => this.listOpenIssueStates(input),
-        )
-      : undefined;
-    const syncDependabot = this.#issueReconcileEnabled ? this.#dependabotSync(ctx) : undefined;
-    const workers: MastraWorker[] = [];
-    if (this.#pollingEnabled) workers.push(this.#legacyEventPoller(ctx));
-    // Without the Factory runtime there is nothing to reconcile.
-    if (!reconcile && !discover && !reconcileIssues && !syncDependabot) return workers;
-    const worker = new GithubReconcileWorker({
-      name: 'platform-github-reconcile',
-      leaseKey: 'platform-github:reconcile',
-      reconcile,
-      discover,
-      reconcileIssues,
-      syncDependabot,
-      beforeSweep: targets => this.#refreshRepositoryNames(targets),
-      ...(this.#pullRequestReconcileIntervalMs === undefined
-        ? {}
-        : { intervalMs: this.#pullRequestReconcileIntervalMs }),
-      ...(this.#issueReconcileIntervalMs === undefined ? {} : { issueIntervalMs: this.#issueReconcileIntervalMs }),
-      ...(this.#pullRequestDiscoveryIntervalMs === undefined
-        ? {}
-        : { discoveryIntervalMs: this.#pullRequestDiscoveryIntervalMs }),
-      dependabotIntervalMs: DEFAULT_DEPENDABOT_SYNC_INTERVAL_MS,
-      // Resolved lazily: workers are constructed before versionControl
-      // storage is initialized, and the worker only reads these slices once
-      // it is running.
-      sourceControl: {
-        projectRepositories: {
-          listConfiguredExternalKeys: () => this.storage.projectRepositories.listConfiguredExternalKeys(),
-          listByExternalRepository: args => this.storage.projectRepositories.listByExternalRepository(args),
-        },
-        repositories: {
-          findByExternalId: args => this.storage.repositories.findByExternalId(args),
-        },
-      },
-    });
-    this.#reconcileWorker = worker;
-    workers.push(worker);
-    return workers;
-  }
-
-  override requestReconcile(): void {
-    this.#reconcileWorker?.requestRun();
-  }
-
-  /** Reads the legacy GitHub App's webhooks from each linked repository's platform event log. */
-  #legacyEventPoller(ctx: IntegrationContext): PlatformGithubLegacyEventPoller {
+    if (!this.#pollingEnabled && !this.#pullRequestReconcileEnabled && !this.#issueReconcileEnabled) return [];
     if (!ctx.controller) {
-      throw new Error('Platform GitHub events require the mounted Mastra Code controller.');
+      throw new Error('Platform GitHub event polling requires the mounted Mastra Code controller.');
     }
-    const handle = legacyGithubEventHandler({
-      delivery: { controller: ctx.controller, github: this, ingestFactoryEvent: attachGithubRules(this, ctx) },
-      repositories: this.#linkedRepositories,
-      modes: this.#modes,
-      onDependabotAlert: () => this.#reconcileWorker?.requestRun(['dependabot']),
-      onLateSwitchedOrgEvent: () => this.requestReconcile(),
-    });
-    return new PlatformGithubLegacyEventPoller({
-      transport: this.#legacy,
-      storage: ctx.storage.generic as unknown as PlatformGithubLegacyEventStorage,
-      repositoryIds: () => this.#linkedRepositories.repositoryIds(),
-      handle,
-      reconcile: () => this.requestReconcile(),
-      ...(this.#pollingIntervalMs === undefined ? {} : { intervalMs: this.#pollingIntervalMs }),
-    });
+    return [
+      new PlatformGithubEventWorker({
+        client: this.connect,
+        handle: legacyGithubEventHandler({
+          delivery: { controller: ctx.controller, github: this, ingestFactoryEvent: attachGithubRules(this, ctx) },
+          repositories: this.#linkedRepositories,
+          modes: this.#modes,
+        }),
+        refreshRepositoryNames: targets => this.#refreshRepositoryNames(targets),
+        storage: ctx.storage.generic as unknown as PlatformGithubEventStorage,
+        reconcileFactoryState: this.#pullRequestReconcileEnabled
+          ? attachGithubReconciler(this, ctx, input => this.fetchPullRequestState(input))
+          : undefined,
+        discoverPullRequests: this.#pullRequestReconcileEnabled
+          ? attachGithubPullRequestDiscovery(this, ctx, openPullRequestLister(this.versionControl))
+          : undefined,
+        syncDependabotAlerts: this.#issueReconcileEnabled ? this.#dependabotSync(ctx) : undefined,
+        reconcileIssuesFactoryState: this.#issueReconcileEnabled
+          ? attachGithubIssueReconciler(
+              this,
+              ctx,
+              input => this.fetchIssueState(input),
+              input => this.listOpenIssueStates(input),
+            )
+          : undefined,
+        pollEventsEnabled: this.#pollingEnabled,
+        intervalMs: this.#pollingIntervalMs,
+        pullRequestReconcileIntervalMs: this.#pullRequestReconcileIntervalMs,
+        issueReconcileIntervalMs: this.#issueReconcileIntervalMs,
+        pullRequestDiscoveryIntervalMs: this.#pullRequestDiscoveryIntervalMs,
+        // Resolved lazily: workers are constructed before versionControl
+        // storage is initialized, and the worker only reads these slices once
+        // it is running.
+        sourceControl: {
+          projectRepositories: {
+            listConfiguredExternalKeys: () => this.storage.projectRepositories.listConfiguredExternalKeys(),
+            listByExternalRepository: args => this.storage.projectRepositories.listByExternalRepository(args),
+          },
+          repositories: {
+            findByExternalId: args => this.storage.repositories.findByExternalId(args),
+          },
+        },
+        onRepositoriesChanged: listener => this.storage.onLinkedRepositoriesChanged(listener),
+        repositoryChangesShared: () => this.storage.linkedRepositoryChangesShared(),
+      }),
+    ];
   }
 
   /**
@@ -1322,7 +1297,6 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
       delivery: { controller: ctx.controller, github: this, ingestFactoryEvent: attachGithubRules(this, ctx) },
       repositories: this.#linkedRepositories,
       modes: this.#modes,
-      onDependabotAlert: () => this.#reconcileWorker?.requestRun(['dependabot']),
       logger: {
         debug: () => {},
         warn: (message: string, fields?: Record<string, unknown>) => logPlatformWarn(message, fields),
@@ -1717,7 +1691,14 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
         get: async ({ owner, repo, pull_number }: { owner: string; repo: string; pull_number: number }) => {
           const github = await this.#github(installationConnection(installationId), `${owner}/${repo}`);
           const data = await github.getPullRequest({ repository: `${owner}/${repo}` }, pull_number);
-          return { data: { base: { repo: { id: data.base.repo.id } }, head: { ref: data.head.ref } } };
+          return {
+            data: {
+              number: data.number,
+              html_url: data.htmlUrl,
+              base: { repo: { id: data.base.repo.id } },
+              head: { ref: data.head.ref },
+            },
+          };
         },
       },
     } as unknown as ReturnType<GithubIntegration['getInstallationOctokit']>;
@@ -2187,7 +2168,11 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   async #repositoryToken(target: { installationId: number; orgId?: string }, repositories: string[]): Promise<string> {
     const org = await this.#connectOrg({ type: 'app-installation', ...target });
     if (!org) {
-      return this.#legacy.mintRepositoryToken(target.installationId, repositories, REPOSITORY_TOKEN_PERMISSIONS);
+      return withoutWorkflowsWhenRejected(
+        target.installationId,
+        permissions => this.#legacy.mintRepositoryToken(target.installationId, repositories, permissions),
+        isTokenMintRejected,
+      );
     }
     if (repositories.length === 0 || repositories.length > MAX_REPOSITORIES_PER_TOKEN) {
       throw new Error('A repository-scoped GitHub token needs between one and ten repositories.');
@@ -2197,10 +2182,13 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     );
     if (!installation) throw new PlatformGithubInstallationNotFoundError(org.orgId, undefined);
     await this.#requireActive(installation);
-    return this.#tokens.repositoryToken(installation.connectionId, {
-      repositories,
-      permissions: REPOSITORY_TOKEN_PERMISSIONS,
-    });
+    return withoutWorkflowsWhenRejected(
+      target.installationId,
+      permissions => this.#tokens.repositoryToken(installation.connectionId, { repositories, permissions }),
+      // GitHub answers 422 when a token asks for a permission the installation
+      // hasn't granted; the platform may pass that on or report it as it does on the legacy app.
+      error => githubErrorStatus(error) === 422 || isTokenMintRejected(error),
+    );
   }
 
   /** The installations an org's repositories come from: its switched installations, or the legacy app's usable ones. */
@@ -2547,4 +2535,39 @@ export class PlatformGithubConnectionInactiveError extends Error {
     super(`The GitHub connection for ${accountLogin} is not active. Reconnect it in Factory settings.`);
     this.name = 'PlatformGithubConnectionInactiveError';
   }
+}
+
+/** Mints with `workflows`, and without it when the installation hasn't granted it. */
+async function withoutWorkflowsWhenRejected(
+  installationId: number,
+  mint: (permissions: Readonly<Record<string, 'read' | 'write'>>) => Promise<string>,
+  rejected: (error: unknown) => boolean,
+): Promise<string> {
+  try {
+    return await mint(REPOSITORY_TOKEN_PERMISSIONS);
+  } catch (err) {
+    if (!rejected(err)) throw err;
+    let token: string;
+    try {
+      token = await mint(BASE_REPOSITORY_TOKEN_PERMISSIONS);
+    } catch (retryErr) {
+      // A dead installation must still reach the reinstall recovery in `getRepositoryAccess`.
+      throw isDeadInstallation(retryErr) ? retryErr : err;
+    }
+    logPlatformWarn('GitHub installation has not granted the workflows permission; minted without it', {
+      installationId,
+    });
+    return token;
+  }
+}
+
+// The Platform token endpoint hides GitHub's 422 "permissions requested are not granted" behind
+// an opaque 502 `github_app_token_mint_failed`, sent as plain JSON so `problemCode` stays unset.
+// The same answer follows GitHub 5xx retries Platform gave up on, so this can also match an outage.
+const TOKEN_MINT_REJECTED_PROBLEM = 'github_app_token_mint_failed';
+const TOKEN_MINT_REJECTED_DETAIL = 'GitHub rejected the installation token request';
+
+function isTokenMintRejected(error: unknown): boolean {
+  if (platformErrorStatus(error) !== 502 || !(error instanceof MastraConnectError)) return false;
+  return error.problemCode === TOKEN_MINT_REJECTED_PROBLEM || !!error.detail?.startsWith(TOKEN_MINT_REJECTED_DETAIL);
 }

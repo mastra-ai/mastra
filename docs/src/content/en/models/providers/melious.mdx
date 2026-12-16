@@ -7,7 +7,7 @@ description: "Browse Melious model IDs, capabilities, context windows, and prici
 
 # <img src="https://models.dev/logos/melious.svg" alt="Melious logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Melious
 
-Access 7 Melious models through Mastra's model router. Authentication is handled automatically using the `MELIOUS_API_KEY` environment variable.
+Access 8 Melious models through Mastra's model router. Authentication is handled automatically using the `MELIOUS_API_KEY` environment variable.
 
 Learn more in the [Melious documentation](https://melious.ai/docs/reference/models).
 
@@ -80,6 +80,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 384000,
     "inputCost": 0.3345,
     "outputCost": 1.338
+  },
+  {
+    "model": "melious/deepseek-v4.1-flash-1214",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 384000,
+    "inputCost": 0.32199,
+    "outputCost": 1.28796
   },
   {
     "model": "melious/glm-5.3",
