@@ -53,9 +53,15 @@ export interface AgentStreamEvent<T = unknown> {
    * Set on an `object-result` chunk the producer built. `value` is the parsed answer before schema
    * validation, absent when the text did not parse. A consumer that holds the live schema validates
    * `value` itself, so Zod transforms run once, in the consumer, on a value that crossed the pubsub
-   * as JSON.
+   * as JSON. `nullToUndefined` is set when the nulls of the answer's optional fields validate as
+   * undefined, because the model that answered it sends `null` for the fields it omits.
    */
-  objectResultRaw?: { value?: unknown };
+  objectResultRaw?: { value?: unknown; nullToUndefined?: boolean };
+  /**
+   * Set on a `step-start` event whose model sends `null` for the optional fields it omits, so a
+   * consumer that builds the step's structured output validates those nulls as undefined.
+   */
+  structuredOutputNullToUndefined?: boolean;
   /**
    * Set on an `error` chunk that reports a structured-output validation or truncation failure, so
    * the consumer treats it as the plain engine treats its own: it drops the step's pending tool calls.

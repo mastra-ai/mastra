@@ -12,6 +12,7 @@ import { safeClose, safeEnqueue, safeError } from '../../stream/base';
 import { createDestructurableOutput, MastraModelOutput } from '../../stream/base/output';
 import {
   markProducedObjectResult,
+  markStructuredOutputNullToUndefined,
   markStructuredOutputBuilt,
   markStructuredOutputError,
 } from '../../stream/base/output-format-handlers';
@@ -913,6 +914,7 @@ export function createDurableAgentStream<OUTPUT = undefined>(
             const { index: _nestedIndex, ...withoutNestedIndex } = data;
             const chunk = { ...withoutNestedIndex, ...logIndex } as ChunkType<OUTPUT>;
             if (streamEvent.outputProcessed) markChunkOutputProcessed(chunk);
+            if (streamEvent.structuredOutputNullToUndefined) markStructuredOutputNullToUndefined(chunk);
             safeEnqueue(controller, chunk);
           }
           break;
