@@ -4,6 +4,16 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import type { MastraProject } from '../mastra-platform';
 import { MastraPlatformError } from '../provisioning/index';
+import {
+  DIAGNOSIS_LIMITS,
+  compareRuns,
+  failingRun,
+  failureEvidence,
+  findingFor,
+  modelUse,
+  rootOf,
+  scoreView,
+} from './diagnosis';
 
 /** The Workstation assistant can't run because its Gateway inference isn't configured. */
 export class PlatformAssistantSetupError extends MastraPlatformError {
@@ -80,11 +90,22 @@ const MAX_ROWS = 20;
 const MAX_TEXT = 2000;
 
 const SECRET_KEY = /secret|token|password|credential|api.?key|authorization|connection.?(string|url|uri)|cookie/i;
+/** An auth scheme followed by its credential, as in an `Authorization` header copied into a message. */
+const AUTH_VALUE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
+/** A query parameter whose name says it carries a credential. */
+const SECRET_PARAM = /([?&;][^=&\s#]*(?:secret|token|password|passwd|api.?key|signature|sig|auth)[^=&\s#]*=)[^&\s#]+/gi;
 
-/** Masks structured secret-bearing fields and URL userinfo before a value reaches the model. */
+/**
+ * Masks secrets before a value reaches the model: structured secret-bearing fields, URL userinfo,
+ * auth header values and credential query parameters inside text.
+ */
 export function redactForModel(value: unknown): unknown {
   if (typeof value === 'string') {
-    return value.replace(/\/\/[^/@\s]+@/g, '//[redacted]@').slice(0, MAX_TEXT);
+    return value
+      .replace(/\/\/[^/@\s]+@/g, '//[redacted]@')
+      .replace(AUTH_VALUE, '$1 [redacted]')
+      .replace(SECRET_PARAM, '$1[redacted]')
+      .slice(0, MAX_TEXT);
   }
   if (Array.isArray(value)) return value.slice(0, MAX_ROWS).map(redactForModel);
   if (value && typeof value === 'object') {
@@ -136,6 +157,13 @@ with it (a new thread unless the person names one) and returns the thread id; th
 the Platform, so report the thread and don't wait for an answer. signal_agent sends a note into a
 thread the agent already has: it reaches a run in progress, or waits for the next turn unless the
 person asked to wake the agent.`;
+
+const DIAGNOSIS_INSTRUCTIONS = `Debugging: to find out why an agent or workflow fails, list_failing_runs finds failed and
+low-scored runs, inspect_failure reads one trace's evidence (failing spans and their errors, the
+tool calls around them, slow spans, model usage, error logs, scores) with a one-line finding, and
+compare_runs sets a failing run against a passing one to show the first step where they part.
+Build the diagnosis only from what these return: cite span names and IDs, quote errors, and say
+plainly when the evidence doesn't explain the failure instead of guessing at a cause.`;
 
 /**
  * A prompt-driven assistant over this project's SDK surface. Its model runs through the project's
@@ -648,6 +676,7 @@ export class WorkstationAssistant {
       name: 'Operator',
       instructions: [
         INSTRUCTIONS,
+        DIAGNOSIS_INSTRUCTIONS,
         ...(options.coding ? [CODING_INSTRUCTIONS] : []),
         ...(options.resourceId ? [FLEET_INSTRUCTIONS] : []),
       ].join('\n\n'),
@@ -659,6 +688,7 @@ export class WorkstationAssistant {
       },
       tools: {
         ...tools,
+        ...diagnosisTools(project),
         ...(options.coding ? codingTools(options.coding, guard) : {}),
         ...(options.resourceId ? fleetTools(project, options.resourceId, guard) : {}),
       },
@@ -803,6 +833,211 @@ function codingTools(host: WorkstationCodingHost, guard: Guard) {
         guard({ tool: 'stop_coding_task', summary: `Stop the coding run in ${host.describe()}`, details: {} }, () =>
           safely(() => host.stop()),
         ),
+    }),
+  };
+}
+
+/** Scores scanned per `list_failing_runs` page when looking for low ones. */
+const SCORE_SCAN = 100;
+/** Model spans `compare_runs` reads per run for the models it used. */
+const COMPARE_MODELS = 3;
+
+/** A payload as capped, redacted JSON text: however large the span's input, the model sees a bounded preview. */
+const payloadPreview = (value: unknown): string | null =>
+  value == null ? null : String(redactForModel(JSON.stringify(redactForModel(value)) ?? String(value)));
+
+/** Reads only: each returns structured evidence from the project's traces, logs and scores. */
+function diagnosisTools(project: MastraProject) {
+  return {
+    list_failing_runs: createTool({
+      id: 'list_failing_runs',
+      description:
+        'Recent runs that failed, newest first, optionally for one agent or environment. With scoreBelow, also the runs a scorer rated under that value (on the scorer’s own scale), from the latest scores.',
+      inputSchema: z.object({
+        agentId: id.optional(),
+        environmentId: id.optional(),
+        scoreBelow: z.number().finite().optional(),
+        page: pageInput,
+      }),
+      execute: async input => {
+        try {
+          let agentName: string | undefined;
+          if (input.agentId) {
+            const agent = (await project.listAgents())[input.agentId];
+            if (!agent) throw new Error(`No agent ${input.agentId} in this project; list_agents names them`);
+            agentName = agent.name;
+          }
+          const observability = await project.getObservability(
+            input.environmentId ? { environmentId: input.environmentId } : {},
+          );
+          const failed = await observability.listTraces({
+            status: 'error',
+            page: input.page,
+            perPage: MAX_ROWS,
+            ...(input.agentId ? { agentId: input.agentId } : {}),
+          });
+          const result: Record<string, unknown> = {
+            failed: { rows: failed.items.map(failingRun), hasMore: failed.hasMore, page: input.page },
+          };
+          if (input.scoreBelow !== undefined) {
+            const below = input.scoreBelow;
+            const scores = await observability.listScores({
+              page: input.page,
+              perPage: SCORE_SCAN,
+              ...(agentName ? { entityName: agentName } : {}),
+            });
+            const low = scores.items.filter(score => score.score !== null && score.score < below);
+            result.lowScores = {
+              below,
+              scanned: scores.items.length,
+              rows: low.slice(0, MAX_ROWS).map(scoreView),
+              moreLow: low.length > MAX_ROWS,
+              hasMore: scores.hasMore,
+            };
+          }
+          return redactForModel(result) as Record<string, unknown>;
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    }),
+    inspect_failure: createTool({
+      id: 'inspect_failure',
+      description:
+        'Evidence for why one trace failed: the failing spans (the earliest point of failure first) with their errors, paths and inputs, the tool calls around them, the slowest spans, each model call’s model and token usage, error and warning logs, and scores, plus a one-line finding. Read-only and capped, whatever the trace’s size.',
+      inputSchema: z.object({ traceId: id }),
+      execute: async input => {
+        try {
+          const observability = await project.getObservability();
+          const { spans } = await observability.getTrace(input.traceId);
+          const root = rootOf(spans);
+          if (!root) throw new Error(`Trace ${input.traceId} has no spans`);
+          const evidence = failureEvidence(spans);
+          const detail = (spanId: string) => observability.getSpan(input.traceId, spanId).catch(() => undefined);
+          const unavailable = (error: unknown) => ({ unavailable: failure(error).message });
+          const [errorDetails, modelDetails, logs, scores] = await Promise.all([
+            Promise.all(evidence.errors.map(error => detail(error.spanId))),
+            Promise.all(evidence.modelSpanIds.map(detail)),
+            observability
+              .listLogs({ traceId: input.traceId, perPage: 50 })
+              .then(page =>
+                page.items
+                  .filter(log => ['warn', 'error', 'fatal'].includes(log.level))
+                  .slice(0, DIAGNOSIS_LIMITS.logs)
+                  .map(log => ({ at: log.timestamp, level: log.level, message: log.message, spanId: log.spanId })),
+              )
+              .catch(unavailable),
+            observability
+              .listScores({ traceId: input.traceId, perPage: DIAGNOSIS_LIMITS.scores })
+              .then(page => page.items.map(scoreView))
+              .catch(unavailable),
+          ]);
+          const models = modelDetails.filter(detail => detail !== undefined).map(modelUse);
+          const heaviest = models
+            .filter(model => model.usage?.total != null)
+            .sort((a, b) => b.usage!.total! - a.usage!.total!)[0];
+          return redactForModel({
+            traceId: input.traceId,
+            name: root.name,
+            agent: root.entityName,
+            status: root.status,
+            durationMs: root.durationMs,
+            spanCount: evidence.spanCount,
+            errorCount: evidence.errorCount,
+            finding: findingFor(root, evidence),
+            errors: evidence.errors.map((error, index) => ({
+              ...error,
+              input: payloadPreview(errorDetails[index]?.input),
+            })),
+            slowest: evidence.slowest,
+            models,
+            heaviestModelCall: heaviest ? heaviest.spanId : null,
+            logs,
+            scores,
+          }) as Record<string, unknown>;
+        } catch (error) {
+          return failure(error);
+        }
+      },
+    }),
+    compare_runs: createTool({
+      id: 'compare_runs',
+      description:
+        'Sets a failing run against a passing one of the same agent: the first step where they part (by start order), steps only one of them took, step and error counts, durations, and the models each used. Without passingTraceId, uses the agent’s latest successful run.',
+      inputSchema: z.object({ failingTraceId: id, passingTraceId: id.optional() }),
+      execute: async input => {
+        try {
+          const observability = await project.getObservability();
+          const failing = await observability.getTrace(input.failingTraceId);
+          const failingRoot = rootOf(failing.spans);
+          if (!failingRoot) throw new Error(`Trace ${input.failingTraceId} has no spans`);
+          let passingId = input.passingTraceId;
+          if (!passingId) {
+            if (failingRoot.entityType !== 'agent' || !failingRoot.entityId) {
+              throw new Error(
+                `${failingRoot.name} is not an agent run, so no passing run can be picked for it; pass passingTraceId`,
+              );
+            }
+            const passed = await observability.listTraces({
+              agentId: failingRoot.entityId,
+              status: 'success',
+              perPage: 5,
+            });
+            passingId = passed.items.find(trace => trace.traceId !== input.failingTraceId)?.traceId;
+            if (!passingId) {
+              return redactForModel({
+                compared: false,
+                message: `${failingRoot.entityName ?? failingRoot.entityId} has no recent successful run to compare against.`,
+              }) as Record<string, unknown>;
+            }
+          }
+          const passing = await observability.getTrace(passingId);
+          const passingRoot = rootOf(passing.spans);
+          if (!passingRoot) throw new Error(`Trace ${passingId} has no spans`);
+          const usedModels = async (traceId: string, spans: typeof failing.spans) => {
+            const ids = spans
+              .filter(span => span.spanType === 'model_generation')
+              .slice(0, COMPARE_MODELS)
+              .map(span => span.spanId);
+            const details = await Promise.all(
+              ids.map(spanId => observability.getSpan(traceId, spanId).catch(() => undefined)),
+            );
+            const uses = details.filter(detail => detail !== undefined).map(modelUse);
+            return {
+              models: [...new Set(uses.map(use => use.model).filter(model => model !== null))],
+              tokens: uses.reduce((sum, use) => sum + (use.usage?.total ?? 0), 0) || null,
+            };
+          };
+          const [failingModels, passingModels] = await Promise.all([
+            usedModels(input.failingTraceId, failing.spans),
+            usedModels(passingId, passing.spans),
+          ]);
+          const run = (traceId: string, root: NonNullable<typeof failingRoot>) => ({
+            traceId,
+            name: root.name,
+            agent: root.entityName,
+            status: root.status,
+          });
+          return redactForModel({
+            compared: true,
+            failing: run(input.failingTraceId, failingRoot),
+            passing: { ...run(passingId, passingRoot), pickedForYou: input.passingTraceId === undefined },
+            sameAgent:
+              failingRoot.entityId !== null
+                ? failingRoot.entityId === passingRoot.entityId
+                : failingRoot.entityName === passingRoot.entityName,
+            ...compareRuns(failing.spans, passing.spans),
+            models: {
+              failing: failingModels.models,
+              passing: passingModels.models,
+              changed: failingModels.models.join() !== passingModels.models.join(),
+            },
+            modelUsage: { failing: failingModels.tokens, passing: passingModels.tokens },
+          }) as Record<string, unknown>;
+        } catch (error) {
+          return failure(error);
+        }
+      },
     }),
   };
 }

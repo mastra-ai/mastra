@@ -96,6 +96,249 @@ async function startGateway() {
   };
 }
 
+type Row = Record<string, unknown>;
+
+/** Secrets planted in span payloads, errors, logs and scores; none may reach the model. */
+const PLANTED = ['sk-live-123', 'tok-999', 'sk-log-secret', 'sk-huge-secret', 'hunter2'];
+/** Spans and error-span count in the oversized trace. */
+const HUGE_SPANS = 2000;
+const HUGE_ERRORS = 500;
+
+const at = (second: number) => new Date(Date.UTC(2026, 11, 14, 9, 0, second)).toISOString();
+
+function obsSpan(traceId: string, spanId: string, parentSpanId: string | null, fields: Row): Row {
+  return {
+    traceId,
+    spanId,
+    parentSpanId,
+    spanType: 'tool_call',
+    isEvent: false,
+    error: null,
+    entityType: null,
+    entityId: null,
+    entityName: 'Support',
+    environment: null,
+    input: null,
+    output: null,
+    attributes: null,
+    metadata: null,
+    ...fields,
+  };
+}
+
+/**
+ * Two Support runs (one failing, one passing), a Publisher run and an oversized workflow trace,
+ * with the logs and scores the Platform's query service would return for them.
+ */
+function observabilityRows() {
+  const agentRoot = (traceId: string, error: unknown, start: number, end: number): Row =>
+    obsSpan(traceId, `${traceId}-root`, null, {
+      name: 'agent run: Support',
+      spanType: 'agent_run',
+      entityType: 'agent',
+      entityId: 'agent_support',
+      startedAt: at(start),
+      endedAt: at(end),
+      error,
+    });
+  const llm = (traceId: string, spanId: string, model: string, inputTokens: number, start: number): Row =>
+    obsSpan(traceId, spanId, `${traceId}-root`, {
+      name: `llm: ${model}`,
+      spanType: 'model_generation',
+      startedAt: at(start),
+      endedAt: at(start + 1),
+      attributes: { model, provider: 'openai', usage: { inputTokens, outputTokens: 50 } },
+    });
+  const spans: Row[] = [
+    agentRoot('trace-fail', { message: 'Tool lookup-order failed' }, 10, 45),
+    llm('trace-fail', 'fail-llm', 'gpt-5-nano', 9000, 11),
+    obsSpan('trace-fail', 'fail-lookup', 'trace-fail-root', {
+      name: 'tool: lookup-order',
+      startedAt: at(12),
+      endedAt: at(42),
+      error: { message: 'Order service timed out after 30000ms', category: 'THIRD_PARTY' },
+      input: { orderId: 'A-1001', apiKey: 'sk-live-123', callback: 'https://svc.example/hook?token=tok-999' },
+    }),
+    obsSpan('trace-fail', 'fail-customer', 'trace-fail-root', {
+      name: 'tool: fetch-customer',
+      startedAt: at(43),
+      endedAt: at(44),
+    }),
+    agentRoot('trace-ok', null, 0, 6),
+    llm('trace-ok', 'ok-llm', 'gpt-5-mini', 800, 1),
+    obsSpan('trace-ok', 'ok-lookup', 'trace-ok-root', { name: 'tool: lookup-order', startedAt: at(2), endedAt: at(3) }),
+    obsSpan('trace-ok', 'ok-customer', 'trace-ok-root', {
+      name: 'tool: fetch-customer',
+      startedAt: at(3),
+      endedAt: at(4),
+    }),
+    obsSpan('trace-ok', 'ok-answer', 'trace-ok-root', {
+      name: 'llm: gpt-5-mini answer',
+      spanType: 'model_generation',
+      startedAt: at(4),
+      endedAt: at(5),
+    }),
+    obsSpan('trace-pub', 'trace-pub-root', null, {
+      name: 'agent run: Publisher',
+      spanType: 'agent_run',
+      entityType: 'agent',
+      entityId: 'agent_publisher',
+      entityName: 'Publisher',
+      startedAt: at(20),
+      endedAt: at(21),
+      error: { message: 'Release blocked' },
+    }),
+    obsSpan('trace-huge', 'huge-root', null, {
+      name: 'workflow run: backfill',
+      spanType: 'workflow_run',
+      entityType: 'workflow_run',
+      entityName: 'backfill',
+      startedAt: at(0),
+      endedAt: at(59),
+      error: { message: 'x'.repeat(10_000) },
+    }),
+  ];
+  const wide = Object.fromEntries(
+    Array.from({ length: 5000 }, (_, n) => [`field${n}`, `value ${n} Bearer sk-huge-secret`]),
+  );
+  for (let n = 0; n < HUGE_SPANS; n++) {
+    spans.push(
+      obsSpan('trace-huge', `huge-${n}`, n < 10 ? 'huge-root' : `huge-${n % 10}`, {
+        name: n % 3 === 0 ? `tool: step-${n}` : `step ${n}`,
+        spanType: n % 3 === 0 ? 'tool_call' : n % 7 === 0 ? 'model_generation' : 'workflow_step',
+        startedAt: at(n % 59),
+        endedAt: at((n % 59) + 1),
+        error:
+          n < HUGE_ERRORS
+            ? { message: `step ${n} failed: Authorization: Bearer sk-huge-secret ${'y'.repeat(10_000)}` }
+            : null,
+        input: n < HUGE_ERRORS ? wide : null,
+        attributes: { model: 'gpt-5-mini', provider: 'openai', usage: { inputTokens: n, outputTokens: 1 } },
+      }),
+    );
+  }
+  const logs: Row[] = [
+    {
+      logId: 'l1',
+      timestamp: at(41),
+      level: 'error',
+      message: 'lookup-order call failed: Authorization: Bearer sk-log-secret',
+      traceId: 'trace-fail',
+      spanId: 'fail-lookup',
+    },
+    {
+      logId: 'l2',
+      timestamp: at(12),
+      level: 'info',
+      message: 'calling lookup-order',
+      traceId: 'trace-fail',
+      spanId: 'fail-lookup',
+    },
+    ...Array.from({ length: 40 }, (_, n) => ({
+      logId: `h${n}`,
+      timestamp: at(n),
+      level: 'error',
+      message: `backfill error ${n} ${'z'.repeat(5000)}`,
+      traceId: 'trace-huge',
+    })),
+  ];
+  const scores: Row[] = [
+    {
+      scoreId: 's1',
+      timestamp: at(46),
+      traceId: 'trace-fail',
+      scorerId: 'relevancy',
+      scorerName: 'Answer relevancy',
+      score: 0.1,
+      reason: 'Never answered where the order is.',
+      entityType: 'agent',
+      entityName: 'Support',
+    },
+    {
+      scoreId: 's2',
+      timestamp: at(7),
+      traceId: 'trace-ok',
+      scorerId: 'relevancy',
+      scorerName: 'Answer relevancy',
+      score: 0.95,
+      reason: 'Answered.',
+      entityType: 'agent',
+      entityName: 'Support',
+    },
+    {
+      scoreId: 's3',
+      timestamp: at(22),
+      traceId: 'trace-pub',
+      scorerId: 'relevancy',
+      score: 0.2,
+      reason: 'Off topic.',
+      entityType: 'agent',
+      entityName: 'Publisher',
+    },
+  ];
+  return { spans, logs, scores };
+}
+
+/** The Platform's regional query service, reduced to what the assistant reads: bearer and project scoped, flat filters, status derived from each span. */
+function mountObservability(app: Hono, observed: Array<{ path: string; query: Record<string, string> }>) {
+  const { spans, logs, scores } = observabilityRows();
+  const statusOf = (row: Row) => (row.error != null ? 'error' : row.endedAt ? 'success' : 'running');
+  app.get(`/v1/projects/${PROJECT_ID}/environments`, c => c.json({ environments: [] }));
+  app.use('/api/observability/*', async (c, next) => {
+    observed.push({ path: c.req.path, query: Object.fromEntries(new URL(c.req.url).searchParams) });
+    if (c.req.header('x-mastra-project-id') !== PROJECT_ID) return c.json({ error: 'project header missing' }, 400);
+    await next();
+  });
+  const listed = (url: string) => {
+    const {
+      page = '0',
+      perPage = '25',
+      field: _f,
+      direction: _d,
+      ...filters
+    } = Object.fromEntries(new URL(url).searchParams);
+    const match = (row: Row) =>
+      Object.entries(filters).every(([key, value]) => (key === 'status' ? statusOf(row) : row[key]) === value);
+    const slice = (rows: Row[]) => ({
+      pagination: {
+        total: rows.length,
+        page: Number(page),
+        perPage: Number(perPage),
+        hasMore: (Number(page) + 1) * Number(perPage) < rows.length,
+      },
+      rows: rows.slice(Number(page) * Number(perPage), (Number(page) + 1) * Number(perPage)),
+    });
+    return { match, slice };
+  };
+  const newest = (key: string) => (a: Row, b: Row) => String(b[key]).localeCompare(String(a[key]));
+  app.get('/api/observability/traces', c => {
+    const { match, slice } = listed(c.req.url);
+    const { pagination, rows } = slice(
+      spans.filter(row => row.parentSpanId === null && match(row)).sort(newest('startedAt')),
+    );
+    return c.json({ pagination, spans: rows });
+  });
+  app.get('/api/observability/traces/:traceId/light', c => {
+    const found = spans.filter(row => row.traceId === c.req.param('traceId'));
+    if (!found.length) return c.json({ error: 'Trace not found' }, 404);
+    return c.json({ spans: found.map(({ input: _i, output: _o, attributes: _a, metadata: _m, ...light }) => light) });
+  });
+  app.get('/api/observability/traces/:traceId/spans/:spanId', c => {
+    const found = spans.find(row => row.traceId === c.req.param('traceId') && row.spanId === c.req.param('spanId'));
+    return found ? c.json({ span: found }) : c.json({ error: 'Span not found' }, 404);
+  });
+  app.get('/api/observability/logs', c => {
+    const { match, slice } = listed(c.req.url);
+    const { pagination, rows } = slice(logs.filter(match).sort(newest('timestamp')));
+    return c.json({ pagination, logs: rows });
+  });
+  app.get('/api/observability/scores', c => {
+    const { match, slice } = listed(c.req.url);
+    const { pagination, rows } = slice(scores.filter(match).sort(newest('timestamp')));
+    return c.json({ pagination, scores: rows });
+  });
+}
+
 /** The managed-agents routes the assistant's tools reach: agent list, details and partial update. */
 async function startPlatform() {
   const seedAgents = () => ({
@@ -122,12 +365,14 @@ async function startPlatform() {
   const patches: Array<{ agentId: string; body: Record<string, unknown> }> = [];
   const reads: string[] = [];
   const sends: Array<{ route: 'send-message' | 'signals'; agentId: string; body: Record<string, unknown> }> = [];
+  const observed: Array<{ path: string; query: Record<string, string> }> = [];
   const app = new Hono();
 
   app.use('*', async (c, next) => {
     if (c.req.header('authorization') !== `Bearer ${TOKEN}`) return c.json({ error: 'unauthorized' }, 401);
     await next();
   });
+  mountObservability(app, observed);
   app.get(`${PREFIX}/agents`, c => {
     reads.push('list');
     return c.json(
@@ -178,11 +423,13 @@ async function startPlatform() {
     patches,
     reads,
     sends,
+    observed,
     seed() {
       agents = seedAgents();
       patches.length = 0;
       reads.length = 0;
       sends.length = 0;
+      observed.length = 0;
     },
     close: () => server.close(),
   };
@@ -191,7 +438,13 @@ async function startPlatform() {
 let gateway: Awaited<ReturnType<typeof startGateway>>;
 let platform: Awaited<ReturnType<typeof startPlatform>>;
 
-const project = () => new MastraProject({ accessToken: TOKEN, projectId: PROJECT_ID, apiUrl: platform.apiUrl });
+const project = () =>
+  new MastraProject({
+    accessToken: TOKEN,
+    projectId: PROJECT_ID,
+    apiUrl: platform.apiUrl,
+    observabilityEndpoints: { us: platform.apiUrl },
+  });
 
 const assistant = (confirm: (action: WorkstationAssistantAction) => Promise<boolean>) =>
   project().getAssistant({ confirm, gatewayUrl: gateway.url, gatewayApiKey: GATEWAY_KEY });
@@ -481,6 +734,178 @@ describe('workstation assistant', () => {
         resourceId: 'user-ada',
         threadId: 'thread-7',
         signal: { type: 'user-message', contents: 'The customer paid.' },
+      });
+    });
+  });
+
+  describe('diagnosing from observability data', () => {
+    /** Has the model call one tool, then returns the result as the Gateway received it, and the whole exchange. */
+    const toolResult = async (name: string, args: Record<string, unknown>) => {
+      const asked: WorkstationAssistantAction[] = [];
+      gateway.calls.length = 0;
+      gateway.setScript(messages =>
+        messages.some(message => message.role === 'tool') ? { text: 'Done.' } : { toolCall: { name, arguments: args } },
+      );
+      await run(
+        assistant(action => {
+          asked.push(action);
+          return Promise.resolve(true);
+        }),
+        `Run ${name}.`,
+      );
+      const followUp = gateway.calls.find(sawToolResult)!;
+      const message = followUp.messages.find(entry => entry.role === 'tool')!;
+      const content = typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
+      return { result: JSON.parse(content) as Record<string, any>, wire: JSON.stringify(followUp.messages), asked };
+    };
+    const expectNoSecrets = (wire: string) => {
+      for (const secret of PLANTED) expect(wire).not.toContain(secret);
+    };
+
+    it('lists an agent’s failed runs and its low scores, reading nothing else', async () => {
+      const { result, wire, asked } = await toolResult('list_failing_runs', {
+        agentId: 'agent_support',
+        scoreBelow: 0.5,
+      });
+
+      expect(result.failed.rows).toEqual([
+        {
+          traceId: 'trace-fail',
+          name: 'agent run: Support',
+          agent: 'Support',
+          startedAt: at(10),
+          durationMs: 35_000,
+          error: 'Tool lookup-order failed',
+        },
+      ]);
+      expect(result.lowScores).toMatchObject({ below: 0.5, scanned: 2, moreLow: false });
+      expect(result.lowScores.rows).toEqual([
+        expect.objectContaining({ traceId: 'trace-fail', scorer: 'Answer relevancy', score: 0.1 }),
+      ]);
+      const [traces, scores] = platform.observed;
+      expect(traces!.query).toMatchObject({ status: 'error', entityType: 'agent', entityId: 'agent_support' });
+      expect(scores!.query).toMatchObject({ entityName: 'Support' });
+      expect(asked).toEqual([]);
+      expect(platform.patches).toEqual([]);
+      expectNoSecrets(wire);
+    });
+
+    it('says an unknown agent is unknown before reading any traces', async () => {
+      const { result } = await toolResult('list_failing_runs', { agentId: 'agent_nobody' });
+
+      expect(result).toEqual({
+        failed: true,
+        message: 'No agent agent_nobody in this project; list_agents names them',
+      });
+      expect(platform.observed).toEqual([]);
+    });
+
+    it('finds where a run failed first, with the calls around it, its model usage, logs and score', async () => {
+      const { result, wire, asked } = await toolResult('inspect_failure', { traceId: 'trace-fail' });
+
+      expect(result.finding).toBe(
+        'tool: lookup-order failed first under agent run: Support: Order service timed out after 30000ms (THIRD_PARTY). 2 spans failed in all.',
+      );
+      expect(result).toMatchObject({ status: 'error', agent: 'Support', spanCount: 4, errorCount: 2 });
+      expect(result.errors[0]).toMatchObject({
+        spanId: 'fail-lookup',
+        path: ['agent run: Support', 'tool: lookup-order'],
+        durationMs: 30_000,
+        around: [expect.objectContaining({ spanId: 'fail-customer', status: 'success' })],
+      });
+      expect(result.errors[0].input).toContain('"apiKey":"[redacted]"');
+      expect(result.errors[0].input).toContain('hook?token=[redacted]');
+      expect(result.errors[1]).toMatchObject({ spanId: 'trace-fail-root', error: 'Tool lookup-order failed' });
+      expect(result.slowest[0]).toMatchObject({ spanId: 'fail-lookup', shareOfRun: 0.86 });
+      expect(result.models).toEqual([
+        {
+          spanId: 'fail-llm',
+          name: 'llm: gpt-5-nano',
+          model: 'openai/gpt-5-nano',
+          usage: { input: 9000, output: 50, total: 9050 },
+        },
+      ]);
+      expect(result.heaviestModelCall).toBe('fail-llm');
+      expect(result.logs).toEqual([
+        {
+          at: at(41),
+          level: 'error',
+          message: 'lookup-order call failed: Authorization: Bearer [redacted]',
+          spanId: 'fail-lookup',
+        },
+      ]);
+      expect(result.scores).toEqual([expect.objectContaining({ scorer: 'Answer relevancy', score: 0.1 })]);
+      expect(asked).toEqual([]);
+      expectNoSecrets(wire);
+    });
+
+    it('keeps the evidence bounded on an oversized trace, reading few span details', async () => {
+      const { result, wire } = await toolResult('inspect_failure', { traceId: 'trace-huge' });
+
+      expect(result.spanCount).toBe(HUGE_SPANS + 1);
+      expect(result.errorCount).toBe(HUGE_ERRORS + 1);
+      expect(result.errors).toHaveLength(3);
+      for (const error of result.errors) {
+        expect(error.error.length).toBeLessThanOrEqual(2000);
+        expect(error.input.length).toBeLessThanOrEqual(2000);
+        expect(error.around.length).toBeLessThanOrEqual(5);
+        expect(error.path.length).toBeLessThanOrEqual(6);
+      }
+      expect(result.slowest).toHaveLength(3);
+      expect(result.models.length).toBeLessThanOrEqual(5);
+      expect(result.logs).toHaveLength(5);
+      const details = platform.observed.filter(request => /\/spans\//.test(request.path));
+      expect(details.length).toBeLessThanOrEqual(8);
+      expect(wire.length).toBeLessThan(60_000);
+      expectNoSecrets(wire);
+    });
+
+    it('reports a trace the project doesn’t have as a failure the model can explain', async () => {
+      const { result } = await toolResult('inspect_failure', { traceId: 'trace-missing' });
+
+      expect(result).toMatchObject({ failed: true });
+      expect(result.message).toMatch(/not found/i);
+    });
+
+    it('compares a failing run with the agent’s latest passing one: the step that parted, and the model change', async () => {
+      const { result, wire, asked } = await toolResult('compare_runs', { failingTraceId: 'trace-fail' });
+
+      expect(result).toMatchObject({
+        compared: true,
+        failing: { traceId: 'trace-fail', status: 'error' },
+        passing: { traceId: 'trace-ok', status: 'success', pickedForYou: true },
+        sameAgent: true,
+        steps: { failing: 3, passing: 4 },
+        errors: { failing: 2, passing: 0 },
+        divergence: {
+          index: 1,
+          failing: { spanId: 'fail-lookup', status: 'error' },
+          passing: { spanId: 'ok-lookup', status: 'success' },
+          why: 'The same step ended error in the failing run and success in the passing one.',
+        },
+        onlyInFailing: [],
+        onlyInPassing: [],
+        models: { failing: ['openai/gpt-5-nano'], passing: ['openai/gpt-5-mini'], changed: true },
+        modelUsage: { failing: 9050, passing: 850 },
+      });
+      const passingQuery = platform.observed.find(request => request.path === '/api/observability/traces')!.query;
+      expect(passingQuery).toMatchObject({ status: 'success', entityId: 'agent_support' });
+      expect(asked).toEqual([]);
+      expectNoSecrets(wire);
+    });
+
+    it('asks for a passing run to compare a workflow run against, and compares the one named', async () => {
+      const missing = await toolResult('compare_runs', { failingTraceId: 'trace-huge' });
+      expect(missing.result.message).toBe(
+        'workflow run: backfill is not an agent run, so no passing run can be picked for it; pass passingTraceId',
+      );
+
+      const named = await toolResult('compare_runs', { failingTraceId: 'trace-pub', passingTraceId: 'trace-ok' });
+      expect(named.result).toMatchObject({
+        passing: { traceId: 'trace-ok', pickedForYou: false },
+        sameAgent: false,
+        divergence: { index: 0, failing: null, why: 'The failing run stopped here; the passing run went on.' },
+        onlyInPassing: ['tool: lookup-order', 'tool: fetch-customer'],
       });
     });
   });

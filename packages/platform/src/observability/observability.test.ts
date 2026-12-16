@@ -102,7 +102,10 @@ const environment = (id: string, name: string, type: string, region: string | nu
  * this fixture refuses instead so a missing header fails loudly), filters with flat query params,
  * matches `environment` exactly, and streams `{ pagination, spans }` / `{ spans }` / `{ span }`.
  */
-async function queryService(rowsByProject: Record<string, { spans: Row[]; logs: Row[] }>, access: string[]) {
+async function queryService(
+  rowsByProject: Record<string, { spans: Row[]; logs: Row[]; scores?: Row[] }>,
+  access: string[],
+) {
   const requests: Recorded[] = [];
   let hold: Promise<void> | undefined;
   const disconnects: string[] = [];
@@ -164,6 +167,10 @@ async function queryService(rowsByProject: Record<string, { spans: Row[]; logs: 
     if (parsed.pathname === '/api/observability/logs') {
       const { pagination, rows } = paged(data.logs.filter(log => matches(log, 'timestamp')));
       return send(res, 200, { pagination, logs: rows });
+    }
+    if (parsed.pathname === '/api/observability/scores') {
+      const { pagination, rows } = paged((data.scores ?? []).filter(score => matches(score, 'timestamp')));
+      return send(res, 200, { pagination, scores: rows });
     }
     const light = parsed.pathname.match(/^\/api\/observability\/traces\/([^/]+)\/light$/);
     if (light) {
@@ -249,6 +256,24 @@ const projectA = {
       traceId: 'trace-a2',
       environment: 'staging',
     },
+  ],
+  scores: [
+    {
+      scoreId: 'score-1',
+      timestamp: '2026-12-11T09:00:02.000Z',
+      traceId: 'trace-a2',
+      spanId: 'root-a2',
+      scorerId: 'relevancy',
+      scorerName: 'Answer relevancy',
+      score: 0.2,
+      reason: 'Answered a different question.',
+      entityType: 'agent',
+      entityName: 'Support',
+      environment: 'staging',
+    },
+    // A score the service returned without a usable value.
+    { scoreId: 'score-2', timestamp: 'not a date', scorerId: 'relevancy', score: 'high', environment: 'staging' },
+    { scoreId: 'score-3', scorerId: 'relevancy', score: 0.9, traceId: 'trace-a1', environment: 'production' },
   ],
 };
 const projectB = {
@@ -549,6 +574,47 @@ describe('scoped trace and log reads', () => {
     expect(logs.items.map(log => log.message)).toEqual(['staging failure']);
     expect(eu.requests[0]!.query.get('environment')).toBe('staging');
     expect(eu.requests[0]!.query.get('level')).toBe('error');
+  });
+
+  it('lists scores on the handle’s environment, mapping filters and keeping unusable values null', async () => {
+    const { eu, project } = await regionalSetup();
+    const staging = await project().getObservability({ environmentId: 'env-staging' });
+
+    const scores = await staging.listScores({ entityName: 'Support', perPage: 10 });
+    await staging.listScores({ traceId: 'trace-a2', scorerId: 'relevancy', after: '2026-12-11T00:00:00.000Z' });
+
+    expect(scores.items).toEqual([
+      {
+        scoreId: 'score-1',
+        timestamp: '2026-12-11T09:00:02.000Z',
+        traceId: 'trace-a2',
+        spanId: 'root-a2',
+        scorerId: 'relevancy',
+        scorerName: 'Answer relevancy',
+        score: 0.2,
+        reason: 'Answered a different question.',
+        entityType: 'agent',
+        entityName: 'Support',
+        environment: 'staging',
+      },
+    ]);
+    const all = await staging.listScores({ allEnvironments: true });
+    expect(all.items.map(score => [score.scoreId, score.score, score.timestamp])).toEqual([
+      ['score-1', 0.2, '2026-12-11T09:00:02.000Z'],
+      ['score-2', null, null],
+      ['score-3', 0.9, null],
+    ]);
+    const [first, second] = eu.requests;
+    expect(first!.path).toBe('/api/observability/scores');
+    expect(first!.headers['x-mastra-project-id']).toBe('proj-a');
+    expect(first!.query.get('environment')).toBe('staging');
+    expect(first!.query.get('entityName')).toBe('Support');
+    expect(first!.query.get('perPage')).toBe('10');
+    expect(first!.query.get('field')).toBe('timestamp');
+    expect(second!.query.get('traceId')).toBe('trace-a2');
+    expect(second!.query.get('scorerId')).toBe('relevancy');
+    expect(JSON.parse(second!.query.get('timestamp')!)).toEqual({ start: '2026-12-11T00:00:00.000Z' });
+    await expect(staging.listScores({ traceId: '../x' })).rejects.toThrow(/traceId/);
   });
 
   it('reports a refused project and an expired credential with their status', async () => {

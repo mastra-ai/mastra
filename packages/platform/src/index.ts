@@ -134,9 +134,11 @@ export type {
   PlatformTraceTimeline,
   PlatformLogLevel,
   PlatformLogRecord,
+  PlatformScoreRecord,
   PlatformObservabilityPage,
   ListPlatformTracesInput,
   ListPlatformLogsInput,
+  ListPlatformScoresInput,
 } from './observability/index';
 export { ConnectClient, MastraConnectError } from '@mastra/connect';
 export * from './memory/index';
