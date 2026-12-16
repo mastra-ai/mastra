@@ -43,16 +43,29 @@ export class SemanticManifest {
     const [row] = await this.read(['state:' + identity]);
     return row ? { row, state: JSON.parse(row.value) as State } : undefined;
   }
-  // Compare the generation in the same transaction as its records. An unrelated
-  // writer can refresh this row too; retry only while the generation still owns it.
-  private async commitFor(indexName: string, changes: Parameters<SemanticManifest['commit']>[0]) {
-    let current = await this.state();
-    for (let attempt = 0; attempt < 8; attempt++) {
-      if (!current || current.state.indexName !== indexName) return false;
-      const { row } = current;
-      if (await this.commit([...changes, { key: row.key, expected: row.version, value: row.value }])) return true;
-      current = await this.state();
-      if (current?.row.version === row.version) return false;
+  // Storage has no compare-only guard. Each writer refreshes the model row, so
+  // a version change without a generation change can be unrelated contention.
+  private async commitFor(
+    indexName: string,
+    changes: Parameters<SemanticManifest['commit']>[0],
+    transition?: { from: KnowledgeIndexRecord; to: State },
+  ) {
+    let row = transition?.from ?? (await this.state())?.row;
+    for (let attempt = 0; attempt < 64; attempt++) {
+      if (!row || (JSON.parse(row.value) as State).indexName !== indexName) return false;
+      // Transitions must not overwrite other transitions, even within a generation.
+      if (transition && row.value !== transition.from.value) return false;
+      const guard = {
+        key: row.key,
+        expected: row.version,
+        value: transition ? JSON.stringify(transition.to) : row.value,
+      };
+      if (await this.commit([...changes, guard])) return true;
+      const previous = row.version;
+      // Spread competing writers out and fetch the version after the wait.
+      await new Promise(resolve => setTimeout(resolve, Math.floor(Math.random() * Math.min(32, 2 ** attempt))));
+      row = (await this.state())?.row;
+      if (!row || row.version === previous) return false;
     }
     throw new Error('Concurrent Knowledge index publications. Retry indexing.');
   }
@@ -106,12 +119,15 @@ export class SemanticManifest {
       if (!(await this.vector.listIndexes()).includes(indexName)) throw new Error(MIGRATE);
       // Switching back within the grace period cancels the ticket. A collector that
       // already read it can no longer detach this generation with its old version.
-      const switched = await this.commit([
-        { ...add(row.key, { ...state, ready: true }), expected: row.version },
-        { ...add('active', this.identity), expected: active?.version ?? null },
-        ...(cancel ? [drop(cancel)] : []),
-        ...(previous && previous !== this.identity ? [add('retire:' + previous, Date.now() + GRACE_MS)] : []),
-      ]);
+      const switched = await this.commitFor(
+        indexName,
+        [
+          { ...add('active', this.identity), expected: active?.version ?? null },
+          ...(cancel ? [drop(cancel)] : []),
+          ...(previous && previous !== this.identity ? [add('retire:' + previous, Date.now() + GRACE_MS)] : []),
+        ],
+        { from: row, to: { ...state, ready: true } },
+      );
       if (!switched) throw new Error(MIGRATE);
     }
     await this.maintain();
@@ -142,7 +158,7 @@ export class SemanticManifest {
       }
       if (previous.length) {
         const state = { ...current.state, previous: previous.slice(2) };
-        await this.commit([{ ...add(current.row.key, state), expected: current.row.version }]);
+        await this.commitFor(state.indexName, [], { from: current.row, to: state });
         return;
       }
       const [active] = await this.read(['active']);
