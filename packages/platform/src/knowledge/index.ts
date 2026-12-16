@@ -113,7 +113,8 @@ const operations = [
 
 // Fails to compile when a page-store method is neither forwarded nor deliberately left to the base class.
 type UnforwardedOperation = Exclude<keyof KnowledgePageStore, (typeof operations)[number]>;
-type LeftToBase = 'renameScopeDeclaration' | ItemLinkOperation;
+// Remote stores use ascending pagination until the service exposes the optional boundary lookup.
+type LeftToBase = 'renameScopeDeclaration' | 'getPageActivityBoundary' | ItemLinkOperation;
 const operationsAreExhaustive: [UnforwardedOperation] extends [LeftToBase]
   ? [LeftToBase] extends [UnforwardedOperation]
     ? true
