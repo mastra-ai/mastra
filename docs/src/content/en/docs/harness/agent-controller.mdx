@@ -365,7 +365,18 @@ The built-in `submit_plan` tool takes a plan file path, not the plan text. The a
 
 ## Delegate to subagents
 
-Configure available subagent types on the controller. The built-in `subagent` tool can then delegate focused tasks using those definitions:
+Choose the delegation mechanism based on how the child should run:
+
+| Requirement | Use |
+| - | - |
+| Constrained helper with its own instructions, tools, or model | `AgentController.subagents` |
+| Helper inherits the parent thread and tools | A controller subagent with `forked: true` |
+| Child can suspend for user input and resume | Child agents registered on the parent `Agent` |
+| Child needs durable status, leases, or recovery | Parent-registered child agents run as [background tasks](/docs/harness/background-tasks) |
+
+### Configure controller subagents
+
+Use controller subagents for focused work that completes without user input. The built-in `subagent` tool can call several configured types in one model turn to run them in parallel:
 
 ```typescript
 const controller = new AgentController({
@@ -377,6 +388,7 @@ const controller = new AgentController({
       id: 'code-reviewer',
       name: 'Code reviewer',
       description: 'Review a change for correctness and regressions.',
+      // forked: true,
       instructions: 'Inspect the change and report actionable findings.',
       allowedControllerTools: ['searchDocs'],
       allowedWorkspaceTools: ['view', 'find_files'],
@@ -406,6 +418,86 @@ const reviewerModel = session.subagents.model.get({
 ```
 
 These selections are written to thread settings. An agent-type selection takes precedence over the Session's default subagent model.
+
+A tool suspension inside `AgentController.subagents` isn't exposed as a Session `tool_suspended` event. Use child agents registered on the parent when the application must answer and resume the same child.
+
+### Coordinate parallel child work with suspension
+
+Register child agents on the parent mode agent. This example runs address and inventory checks concurrently, lets inventory continue while address waits for input, and resumes the exact suspended child. Parent memory preserves both child results for the final response.
+
+```typescript title="src/mastra/order-controller.ts"
+import { Agent } from '@mastra/core/agent'
+import { AgentController } from '@mastra/core/agent-controller'
+import { askUserTool } from '@mastra/core/tools'
+import { LibSQLStore } from '@mastra/libsql'
+import { Memory } from '@mastra/memory'
+
+const storage = new LibSQLStore({ id: 'order-storage', url: 'file:mastra.db' })
+
+const addressAgent = new Agent({
+  id: 'address-agent',
+  name: 'Address agent',
+  instructions: 'Ask for the postcode, then validate the delivery address.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  tools: { ask_user: askUserTool },
+})
+
+const inventoryAgent = new Agent({
+  id: 'inventory-agent',
+  name: 'Inventory agent',
+  instructions: 'Check and reserve inventory for the order.',
+  model: '__ROUTER_OPENAI_MODEL__',
+})
+
+const parent = new Agent({
+  id: 'order-assistant',
+  name: 'Order assistant',
+  instructions: 'Run address and inventory checks in parallel. Reply after both finish.',
+  model: '__ROUTER_OPENAI_MODEL__',
+  memory: new Memory({ storage }),
+  agents: { addressAgent, inventoryAgent },
+})
+
+export const orderController = new AgentController({
+  id: 'order-controller',
+  storage,
+  modes: [{ id: 'default', name: 'Default', default: true, agent: parent }],
+  initialState: { yolo: true },
+})
+
+await orderController.init()
+
+const session = await orderController.createSession({
+  id: 'order-session-123',
+  resourceId: 'user-123',
+  threadId: 'order-thread-123',
+})
+
+let suspendedToolCallId: string | undefined
+
+session.subscribe(event => {
+  if (event.type === 'tool_suspended' && event.toolName === 'ask_user') {
+    suspendedToolCallId = event.toolCallId
+  }
+})
+
+await session.sendMessage({ content: 'Process order 123.' })
+
+// Later, when the user supplies the postcode:
+if (!suspendedToolCallId) throw new Error('No postcode question is waiting for an answer')
+
+const address = session.suspensions.resolveAddress({ toolCallId: suspendedToolCallId })
+if (!address) throw new Error('The address check is no longer suspended')
+
+await session.respondToToolSuspension({
+  address,
+  resumeData: 'SW1A 1AA',
+})
+```
+
+The inventory child continues while the address child is suspended. After the address child resumes and both checks finish, the parent receives both results and produces one response.
+
+For independently persisted child task state and cross-worker recovery, run those child-agent tools as [background tasks](/docs/harness/background-tasks#subagents-in-the-background).
 
 ## Connect chat channels
 
