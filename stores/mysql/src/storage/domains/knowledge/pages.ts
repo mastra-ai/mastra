@@ -150,7 +150,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
   `CREATE TABLE IF NOT EXISTS ${INDEX_MANIFEST} (
       ns VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       record_key VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-      payload LONGTEXT NOT NULL,
+      payload LONGTEXT ${BIN} NOT NULL,
       revision VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       PRIMARY KEY(ns,record_key)
     ) ENGINE=InnoDB`,
