@@ -335,7 +335,10 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
   });
 
   it('rebases on GitLab and leaves the session able to push its next commit', async () => {
-    const response = await rebase();
+    const response = await request('/rebase', {
+      method: 'POST',
+      body: JSON.stringify({ expectedHeadSha: pushedHead }),
+    });
 
     expect(response.status).toBe(200);
     const rebasedHead = remoteHead();
@@ -375,6 +378,35 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     expect(gitlabRequests.some(entry => entry.startsWith('PUT'))).toBe(false);
     await expect((await request('')).json()).resolves.toMatchObject({ canRebase: false });
     expect(remoteHead()).toBe(pushedHead);
+  });
+
+  it('refuses an abbreviated confirmation instead of falling back to the latest commit', async () => {
+    const response = await request('/rebase', {
+      method: 'POST',
+      body: JSON.stringify({ expectedHeadSha: pushedHead.slice(0, 8) }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(gitlabRequests.some(entry => entry.startsWith('PUT'))).toBe(false);
+    expect(remoteHead()).toBe(pushedHead);
+  });
+
+  it('rejects a push between opening the confirmation and submitting it', async () => {
+    const { changeRequest } = await (await request('')).json();
+    git(host, 'fetch', 'origin');
+    git(host, 'checkout', '-B', BRANCH, `origin/${BRANCH}`);
+    git(host, 'commit', '--allow-empty', '-m', 'Push while the confirmation is open');
+    git(host, 'push', 'origin', BRANCH);
+
+    const response = await request('/rebase', {
+      method: 'POST',
+      body: JSON.stringify({ expectedHeadSha: changeRequest.headSha }),
+    });
+
+    expect(response.status).toBe(409);
+    expect(gitlabRequests.some(entry => entry.startsWith('PUT'))).toBe(false);
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
+    expect(audited).toEqual([]);
   });
 
   it('syncs the live branch even when GitLab still shows the previous diff after a rebase', async () => {
@@ -503,26 +535,29 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     git(checkout, 'push', 'origin', BRANCH);
   });
 
-  it.each(['disconnect', 'gateway'] as const)('follows the queued job after a lost PUT response (%s)', async failure => {
-    slowGitLabJob = true;
-    lostAcknowledgement = failure;
+  it.each(['disconnect', 'gateway'] as const)(
+    'follows the queued job after a lost PUT response (%s)',
+    async failure => {
+      slowGitLabJob = true;
+      lostAcknowledgement = failure;
 
-    const response = await rebase();
+      const response = await rebase();
 
-    expect(response.status).toBe(202);
-    await expect(agentIsHeld()).resolves.toBe(true);
-    expect((await rebase()).status).toBe(409);
-    finishGitLabJob!();
-    await agentReachesItsNextStep();
+      expect(response.status).toBe(202);
+      await expect(agentIsHeld()).resolves.toBe(true);
+      expect((await rebase()).status).toBe(409);
+      finishGitLabJob!();
+      await agentReachesItsNextStep();
 
-    expect(gitlabRequests.filter(entry => entry.startsWith('PUT'))).toHaveLength(1);
-    expect(remoteHead()).not.toBe(pushedHead);
-    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead());
-    expect(audited).toHaveLength(1);
-    await expect((await request('')).json()).resolves.toMatchObject({
-      rebase: { status: 'synced', headSha: remoteHead() },
-    });
-  });
+      expect(gitlabRequests.filter(entry => entry.startsWith('PUT'))).toHaveLength(1);
+      expect(remoteHead()).not.toBe(pushedHead);
+      expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead());
+      expect(audited).toHaveLength(1);
+      await expect((await request('')).json()).resolves.toMatchObject({
+        rebase: { status: 'synced', headSha: remoteHead() },
+      });
+    },
+  );
 
   it('follows a rebase GitLab finished while its API could not be read', async () => {
     failedReadsAfterRebase = 3;
@@ -629,26 +664,29 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     expect(remoteHead()).toBe(pushedHead);
   });
 
-  it.each(['push', 'merge'] as const)('does not audit a teammate’s %s as a successful rebase after a conflict', async action => {
-    await writeFile(path.join(host, 'feature.txt'), 'conflicting change on main\n');
-    git(host, 'add', '.');
-    git(host, 'commit', '-m', 'Change the same file');
-    git(host, 'push', 'origin', 'main');
-    // A teammate advances the original branch before Factory sees the failed job. Even a
-    // merge that includes the target and leaves zero divergence is not a rewrite.
-    whileGitLabRebases = () => {
-      if (action === 'merge') git(host, 'merge', '-s', 'ours', '--no-edit', 'origin/main');
-      else git(host, 'commit', '--allow-empty', '-m', 'Concurrent push');
-      git(host, 'push', 'origin', BRANCH);
-    };
+  it.each(['push', 'merge'] as const)(
+    'does not audit a teammate’s %s as a successful rebase after a conflict',
+    async action => {
+      await writeFile(path.join(host, 'feature.txt'), 'conflicting change on main\n');
+      git(host, 'add', '.');
+      git(host, 'commit', '-m', 'Change the same file');
+      git(host, 'push', 'origin', 'main');
+      // A teammate advances the original branch before Factory sees the failed job. Even a
+      // merge that includes the target and leaves zero divergence is not a rewrite.
+      whileGitLabRebases = () => {
+        if (action === 'merge') git(host, 'merge', '-s', 'ours', '--no-edit', 'origin/main');
+        else git(host, 'commit', '--allow-empty', '-m', 'Concurrent push');
+        git(host, 'push', 'origin', BRANCH);
+      };
 
-    const response = await rebase();
+      const response = await rebase();
 
-    expect(remoteHead()).not.toBe(pushedHead);
-    expect(response.status).toBe(409);
-    expect(audited).toEqual([]);
-    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
-  });
+      expect(remoteHead()).not.toBe(pushedHead);
+      expect(response.status).toBe(409);
+      expect(audited).toEqual([]);
+      expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
+    },
+  );
 
   it('reports a conflict GitLab cannot rebase through and leaves the checkout alone', async () => {
     // Main and the branch now change the same file.

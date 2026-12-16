@@ -651,6 +651,10 @@ type BackgroundRebase = { id: string } & (
 /** How long a finished background rebase stays readable, so a panel opened a little later still learns of it. */
 const BACKGROUND_REBASE_RETENTION_MS = 15 * 60_000;
 
+const rebaseConfirmation = z.object({
+  expectedHeadSha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i),
+});
+
 /**
  * The session's newest conversation. A session id is chosen by its creator, so threads found only
  * because their resource matches it may be someone else's: only the session's own thread, or one
@@ -1024,6 +1028,15 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
         }
         const { ref, repository } = found;
         const previousHeadSha = found.pullRequest.headSha;
+        // The workspace sends the tip shown when its confirmation opened. A bodyless
+        // caller requests the current tip, still checked against the sandbox and GitLab.
+        if (c.req.raw.body) {
+          const confirmation = rebaseConfirmation.safeParse(await c.req.json().catch(() => null));
+          if (!confirmation.success) return c.json({ error: 'Expected a full commit SHA in expectedHeadSha.' }, 400);
+          if (confirmation.data.expectedHeadSha.toLowerCase() !== previousHeadSha.toLowerCase()) {
+            return c.json({ error: 'The branch changed. Review the latest commit and confirm the rebase again.' }, 409);
+          }
+        }
 
         let live: Awaited<ReturnType<typeof controller.getSession>>;
         try {

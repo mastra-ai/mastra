@@ -61,7 +61,10 @@ export function useRebaseSessionChangeRequest(
   const queryClient = useQueryClient();
   return useMutation({
     mutationKey: ['rebase-session-change-request', sessionId],
-    mutationFn: () => rebaseSessionChangeRequest(baseUrl, sessionId),
+    mutationFn: (expectedHeadSha: string) => rebaseSessionChangeRequest(baseUrl, sessionId, expectedHeadSha),
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessionChangeRequest(sessionId) });
+    },
     onSuccess: result => {
       // The checkout sits on new commits, so everything read from it is stale. A rebase still
       // running is followed through the change request, which this refetches too.

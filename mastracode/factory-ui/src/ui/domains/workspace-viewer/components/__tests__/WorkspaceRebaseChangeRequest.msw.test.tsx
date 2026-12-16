@@ -139,6 +139,38 @@ describe('Rebasing a merge request from the workspace panel', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Rebase merge request' })).toBeNull());
   });
 
+  it('confirms the displayed commit and requires a new confirmation if the branch moves', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'], shouldAdvanceTime: true });
+    const counts = installHandlers();
+    const { client } = renderPanel();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Rebase merge request' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('aaaaaaa');
+    server.use(
+      http.get(CHANGE_REQUEST_URL, () =>
+        HttpResponse.json({ changeRequest: { ...mergeRequest(true), headSha: 'c'.repeat(40) }, canRebase: true }),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(CHANGE_REQUEST_REFRESH_MS);
+    await within(dialog).findByRole('alert');
+    expect(within(dialog).getByRole('button', { name: 'Rebase' })).toBeDisabled();
+    expect(counts.rebase).toBe(0);
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    let submitted: unknown;
+    server.use(
+      http.post(REBASE_URL, async ({ request }) => {
+        submitted = await request.json();
+        return HttpResponse.json({ rebased: true, headSha: 'd'.repeat(40), checkoutSynced: true });
+      }),
+    );
+    await confirmRebase();
+    await waitForMutationsIdle(client);
+    expect(submitted).toEqual({ expectedHeadSha: 'c'.repeat(40) });
+  });
+
   it('offers nothing for a merge request that is up to date', async () => {
     const counts = installHandlers({ needsRebase: false });
     renderPanel();

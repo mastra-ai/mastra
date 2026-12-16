@@ -141,10 +141,13 @@ export type RebasedSessionChangeRequest =
 export async function rebaseSessionChangeRequest(
   baseUrl: string,
   sessionId: string,
+  expectedHeadSha: string,
 ): Promise<RebasedSessionChangeRequest> {
   const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/change-request/rebase`, {
     method: 'POST',
     credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedHeadSha }),
   });
   const body: { headSha?: string; checkoutSynced?: boolean; pending?: boolean; error?: string } = await res
     .json()

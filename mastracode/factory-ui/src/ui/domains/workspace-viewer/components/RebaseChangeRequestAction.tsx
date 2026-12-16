@@ -28,14 +28,14 @@ function changeRequestNoun(provider: string): string {
  * so the agent's next push is not rejected.
  */
 export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseChangeRequestActionProps) {
-  const [open, setOpen] = useState(false);
+  const [confirmationHead, setConfirmationHead] = useState<string>();
   const changeRequest = state?.changeRequest;
   const noun = changeRequestNoun(changeRequest?.provider ?? '');
   const mutation = useRebaseSessionChangeRequest(target, {
     noun,
     // A checkout that could not follow leaves the dialog open: it says what to do next.
     onSuccess: result => {
-      if (result.pending || result.checkoutSynced) setOpen(false);
+      if (result.pending || result.checkoutSynced) setConfirmationHead(undefined);
     },
   });
 
@@ -62,7 +62,6 @@ export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseC
     }
     // What went wrong is shown even to a panel opened after it happened.
     setSettled(background);
-    setOpen(true);
   }, [background, noun]);
 
   const unsynced =
@@ -80,6 +79,8 @@ export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseC
     !changeRequest.merged &&
     // Already rebasing: the result arrives through the change request.
     background?.status !== 'pending';
+  const open = confirmationHead !== undefined || settled !== undefined;
+  const changed = confirmationHead !== changeRequest?.headSha || !offered;
   // Stay mounted while the dialog shows a result, even after the refetch says no rebase is needed.
   if (!offered && !open) return null;
 
@@ -87,7 +88,7 @@ export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseC
     if (mutation.isPending) return;
     if (next) mutation.reset();
     setSettled(undefined);
-    setOpen(next);
+    setConfirmationHead(next ? changeRequest?.headSha : undefined);
   };
 
   return (
@@ -141,10 +142,17 @@ export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseC
             </AlertDialog.Header>
             <AlertDialog.Body className="flex flex-col gap-2">
               <Txt variant="body-sm">
-                The branch's commits are rewritten. Work in the session that was never pushed stops the rebase before
-                anything changes.
+                The current branch tip is <code>{confirmationHead?.slice(0, 8)}</code>. Ask teammates to pause pushes
+                until the rebase finishes. GitLab may also rewrite commits pushed during the rebase.
               </Txt>
-              {mutation.error ? (
+              <Txt variant="body-sm">
+                Uncommitted tracked changes or unpushed commits in this session stop the rebase.
+              </Txt>
+              {changed && !mutation.isPending ? (
+                <Txt variant="body-sm" className="text-destructive-foreground" role="alert">
+                  This confirmation is out of date. Close the dialog and review the latest commit before rebasing.
+                </Txt>
+              ) : mutation.error ? (
                 <Txt variant="body-sm" className="text-destructive-foreground" role="alert">
                   {mutation.error.message}
                 </Txt>
@@ -152,7 +160,14 @@ export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseC
             </AlertDialog.Body>
             <AlertDialog.Footer>
               <AlertDialog.Cancel disabled={mutation.isPending}>Cancel</AlertDialog.Cancel>
-              <Button size="md" onClick={() => mutation.mutate()} loading={mutation.isPending}>
+              <Button
+                size="md"
+                disabled={changed || !confirmationHead}
+                onClick={() => {
+                  if (confirmationHead && !changed) mutation.mutate(confirmationHead);
+                }}
+                loading={mutation.isPending}
+              >
                 Rebase
               </Button>
             </AlertDialog.Footer>
