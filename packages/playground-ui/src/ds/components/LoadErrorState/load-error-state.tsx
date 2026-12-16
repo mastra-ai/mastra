@@ -6,7 +6,15 @@ import type { EmptyStateArtName } from '@/ds/components/EmptyStateArt';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
 import { parseError } from '@/lib/errors';
 
-type LoadErrorCause = 'offline' | 'signed-out' | 'no-access' | 'not-found' | 'rate-limited' | 'rejected' | 'server';
+type LoadErrorCause =
+  | 'offline'
+  | 'signed-out'
+  | 'no-access'
+  | 'not-found'
+  | 'rate-limited'
+  | 'rejected'
+  | 'unsupported'
+  | 'server';
 
 // Each browser words a request that never reached the server differently.
 const unreachable = /failed to fetch|networkerror|load failed|fetch failed|network request failed/i;
@@ -39,6 +47,7 @@ function loadErrorCause(error: unknown): LoadErrorCause {
   if (status === 404) return 'not-found';
   if (status === 429) return 'rate-limited';
   if (status !== undefined && status >= 400 && status < 500 && status !== 408) return 'rejected';
+  if (status === 501) return 'unsupported';
   return 'server';
 }
 
@@ -77,6 +86,8 @@ function describeLoadError(error: unknown, resource = 'this'): string {
       return `Couldn’t find ${resource}. It may have been deleted.`;
     case 'rate-limited':
       return 'Too many requests. Wait a moment and try again.';
+    case 'unsupported':
+      return serverReason(error) ?? 'This server doesn’t support this yet. Upgrade it to use this page.';
     case 'rejected':
     case 'server':
       return serverReason(error) ?? serverDescription;
@@ -90,6 +101,7 @@ const causeArt: Record<LoadErrorCause, EmptyStateArtName> = {
   'not-found': 'not-a-member',
   'rate-limited': 'rate-limited',
   rejected: 'server-error',
+  unsupported: 'server-error',
   server: 'server-error',
 };
 

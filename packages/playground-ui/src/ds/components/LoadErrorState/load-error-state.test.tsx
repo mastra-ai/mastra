@@ -55,6 +55,19 @@ describe('LoadErrorState', () => {
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 
+  it('offers no Retry when the server doesn’t support the request, and keeps its reason', () => {
+    render(
+      <LoadErrorState
+        title="Couldn’t load Knowledge"
+        error={clientError(501, { error: 'The knowledge graph needs @mastra/core 1.40 or later' })}
+        onRetry={() => {}}
+      />,
+    );
+
+    expect(screen.getByText('The knowledge graph needs @mastra/core 1.40 or later')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
   it('names the resource a missing permission is for', () => {
     render(
       <LoadErrorState title="Couldn’t load agents" error={clientError(403)} resource="agents" onRetry={() => {}} />,
