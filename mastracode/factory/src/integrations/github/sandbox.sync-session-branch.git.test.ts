@@ -19,6 +19,7 @@ describe('syncing a session checkout after the code host rebased its branch', ()
   /** The head the session pushed, before the rebase. */
   let pushedHead: string;
   let sandbox: ExecutableSandbox;
+  let duringSync: ((args: readonly string[]) => void) | undefined;
 
   function gitEnvironment() {
     return {
@@ -86,9 +87,11 @@ describe('syncing a session checkout after the code host rebased its branch', ()
     git(host, 'commit', '-am', 'B');
     git(host, 'push', 'origin', 'main');
 
+    duringSync = undefined;
     sandbox = {
       id: 'real-git',
       async executeCommand(command, args = [], options) {
+        duringSync?.(args);
         const result = spawnSync(command, args, {
           encoding: 'utf8',
           cwd: root,
@@ -128,15 +131,40 @@ describe('syncing a session checkout after the code host rebased its branch', ()
     expect(git(origin, 'rev-parse', `refs/heads/${BRANCH}`)).toBe(git(checkout, 'rev-parse', 'HEAD'));
   });
 
+  it('checks out the verified commit even if another fetch changes FETCH_HEAD', async () => {
+    const rebasedHead = rebaseOnHost();
+    duringSync = args => {
+      if (args.includes('checkout')) git(checkout, 'fetch', 'origin', 'main');
+    };
+
+    await sync({ expectedHeadSha: rebasedHead, pushedHeads: [pushedHead] });
+
+    expect(git(checkout, 'rev-parse', 'FETCH_HEAD')).not.toBe(rebasedHead);
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(rebasedHead);
+  });
+
+  it('keeps a local commit created while the sandbox fetches the remote branch', async () => {
+    const rebasedHead = rebaseOnHost();
+    let localCommit: string | undefined;
+    duringSync = args => {
+      if (!args.includes('fetch')) return;
+      git(checkout, 'commit', '--allow-empty', '-m', 'Unpushed work during fetch');
+      localCommit = git(checkout, 'rev-parse', 'HEAD');
+    };
+
+    await expect(sync({ expectedHeadSha: rebasedHead, pushedHeads: [pushedHead] })).rejects.toThrow(
+      /changed|never pushed/,
+    );
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(localCommit);
+  });
+
   it('keeps a commit the session never pushed and refuses to move', async () => {
     await writeFile(path.join(checkout, 'feature.txt'), 'unpushed work\n');
     git(checkout, 'commit', '-am', 'Unpushed work');
     const unpushed = git(checkout, 'rev-parse', 'HEAD');
     const rebasedHead = rebaseOnHost();
 
-    await expect(sync({ expectedHeadSha: rebasedHead, pushedHeads: [pushedHead] })).rejects.toThrow(
-      /never pushed/,
-    );
+    await expect(sync({ expectedHeadSha: rebasedHead, pushedHeads: [pushedHead] })).rejects.toThrow(/never pushed/);
     expect(git(checkout, 'rev-parse', 'HEAD')).toBe(unpushed);
   });
 
