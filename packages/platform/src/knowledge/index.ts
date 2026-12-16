@@ -171,41 +171,18 @@ function isUnknownOperation(error: unknown): boolean {
   return (error as { status?: unknown }).status === 404 && (error as Error).message === 'Knowledge operation not found';
 }
 
-// Dates and Maps cross the wire as one-key tag objects. A value inside a `__knowledgeLiteral`
-// wrapper is returned as sent, never revived, so a peer can escape caller JSON shaped like a tag.
-// This client does not send the wrapper yet: the service as deployed would store it as written.
-function plainObject(value: unknown): value is Record<string, unknown> {
-  return (
-    !!value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
-  );
-}
-
-function onlyKey(value: unknown, key: string): value is Record<string, unknown> {
-  return plainObject(value) && Object.keys(value).length === 1 && key in value;
-}
-
+// Dates cross the wire as `{ __knowledgeDate }` anywhere in a value, as the service has always read
+// them. Maps are tagged `{ __knowledgeMap: entries }` only as the whole result of the operations that
+// return one, and are revived only there, so caller data shaped like a Map tag stays plain JSON.
 function dateTag(value: unknown): value is { __knowledgeDate: string } {
   return (
-    onlyKey(value, '__knowledgeDate') &&
-    typeof value.__knowledgeDate === 'string' &&
-    !Number.isNaN(new Date(value.__knowledgeDate).getTime())
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === 1 &&
+    typeof (value as { __knowledgeDate?: unknown }).__knowledgeDate === 'string' &&
+    !Number.isNaN(new Date((value as { __knowledgeDate: string }).__knowledgeDate).getTime())
   );
-}
-
-function mapTag(value: unknown): value is { __knowledgeMap: [unknown, unknown][] } {
-  return (
-    onlyKey(value, '__knowledgeMap') &&
-    Array.isArray(value.__knowledgeMap) &&
-    value.__knowledgeMap.every(entry => Array.isArray(entry) && entry.length === 2)
-  );
-}
-
-function literalTag(value: unknown): value is { __knowledgeLiteral: Record<string, unknown> } {
-  return onlyKey(value, '__knowledgeLiteral') && tagShaped(value.__knowledgeLiteral);
-}
-
-function tagShaped(value: unknown): boolean {
-  return dateTag(value) || mapTag(value) || literalTag(value);
 }
 
 function encode(value: unknown): string {
@@ -216,20 +193,19 @@ function encode(value: unknown): string {
   });
 }
 
-function revive(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(revive);
-  if (!plainObject(value)) return value;
-  if (literalTag(value)) {
-    const [entry] = Object.entries(value.__knowledgeLiteral);
-    if (entry) return { [entry[0]]: revive(entry[1]) };
-  }
-  if (dateTag(value)) return new Date(value.__knowledgeDate);
-  if (mapTag(value)) return new Map(value.__knowledgeMap.map(([key, inner]) => [revive(key), revive(inner)]));
-  return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, revive(inner)]));
+function decode<T>(text: string): T {
+  return JSON.parse(text, (_key, value: unknown) => (dateTag(value) ? new Date(value.__knowledgeDate) : value)) as T;
 }
 
-function decode<T>(text: string): T {
-  return revive(JSON.parse(text)) as T;
+// Sequence reads whose whole result is a Map.
+const mapResults = new Set<string>(['getItemsByExternalId', 'getItemLinkRevisions']);
+
+function mapResult(value: unknown): Map<unknown, unknown> {
+  const entries = (value as { __knowledgeMap?: unknown } | null)?.__knowledgeMap;
+  if (!Array.isArray(entries) || !entries.every(entry => Array.isArray(entry) && entry.length === 2)) {
+    throw new Error('Knowledge service returned an invalid map');
+  }
+  return new Map(entries as [unknown, unknown][]);
 }
 
 /**
@@ -408,7 +384,8 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
   async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
     if (this.#missingSequenceOps.has(operation)) return noSequences[operation]();
     try {
-      return await this.request(`sequences.${operation}`, input);
+      const result = await this.request(`sequences.${operation}`, input);
+      return mapResults.has(operation) ? mapResult(result) : result;
     } catch (error) {
       if (!isUnknownOperation(error)) throw error;
       this.#missingSequenceOps.add(operation);
