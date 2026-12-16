@@ -156,7 +156,7 @@ export function ScheduleTriggersList({
           <DataList.RowStatic key={rowKey}>{cells}</DataList.RowStatic>
         );
       })}
-      <LoadingMore loading={isFetchingNextPage} label="Loading more triggers" />
+      <LoadingMore loading={Boolean(isFetchingNextPage)} label="Loading more triggers" />
       <DataList.NextPageLoading hasMore={hasNextPage} setEndOfListElement={setEndOfListElement} />
     </DataList>
   );

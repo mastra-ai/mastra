@@ -158,7 +158,7 @@ export function ScoresList({
             </ScoresDataList.RowButton>
           ))}
 
-          <LoadingMore loading={isFetchingNextPage} label="Loading more scores" />
+          <LoadingMore loading={Boolean(isFetchingNextPage)} label="Loading more scores" />
           <ScoresDataList.NextPageLoading hasMore={hasNextPage} setEndOfListElement={setEndOfListElement} />
         </ScoresDataList>
       </div>
