@@ -87,6 +87,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       fineTuned: model.modelId?.startsWith('ft:') ?? false,
       // Groq gets the strict rewrite for its own tool-call checks, but has no OpenAI size limits.
       enforceLimits: !model.provider.includes('groq'),
+      responsesApi: model.provider.endsWith('.responses'),
     });
   }
 

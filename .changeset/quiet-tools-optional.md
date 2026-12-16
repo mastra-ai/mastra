@@ -13,7 +13,7 @@ For a strict tool (`strict: true`, Groq models, AI SDK v4 OpenAI models with str
 - every object gets `additionalProperties: false`
 - keywords strict mode rejects are removed: `allOf` (merged), `oneOf` (sent as `anyOf`), `not`, `if`/`then`/`else`, `uniqueItems`, `contains`, `minProperties`/`maxProperties`, `propertyNames`, `dependentRequired`, `dependentSchemas`, string formats other than the nine OpenAI supports, regex lookaround and backreferences, and keywords next to `$ref`
 - fine-tuned (`ft:`) models also lose length, range, pattern and format keywords
-- a schema over OpenAI's limits (10 levels of nesting, 5,000 properties, 1,000 enum values) throws an error that says which limit it exceeds
+- a schema over OpenAI's strict limits (10 levels of nesting, 5,000 properties, and on Chat Completions 1,000 enum values) throws an error that says which limit it exceeds
 
 Mastra still validates tool arguments against the original schema, so removed keywords are still checked.
 

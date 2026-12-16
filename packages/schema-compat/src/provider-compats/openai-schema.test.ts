@@ -450,6 +450,22 @@ describe('OpenAI schema rules: strict limits', () => {
     );
   });
 
+  it('counts every enum, $defs included, against the 1000-value limit on Chat Completions only', () => {
+    const values = (n: number, prefix: string) => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
+    const twoEnums = {
+      ...closed({ a: { type: 'string', enum: values(600, 'a') }, b: { $ref: '#/$defs/b' } }),
+      $defs: { b: { type: 'string', enum: values(600, 'b') } },
+    };
+    const single1000 = closed({ a: { type: 'string', enum: values(1000, 'a') } });
+
+    expect(() => layer(true, 'gpt-4.1-mini', 'openai.chat').processToJSONSchema(twoEnums as any)).toThrow(
+      'OpenAI Chat Completions strict mode allows at most 1000 enum values in a schema; this schema has 1200.',
+    );
+    expect(() => layer(true, 'gpt-4.1-mini', 'openai.chat').processToJSONSchema(single1000 as any)).not.toThrow();
+    expect(() => layer(true, 'gpt-4.1-mini', 'openai.responses').processToJSONSchema(twoEnums as any)).not.toThrow();
+    expect(() => layer(false, 'gpt-4.1-mini', 'openai.chat').processToJSONSchema(twoEnums as any)).not.toThrow();
+  });
+
   it('applies no limits without strict mode or on Groq', () => {
     expect(() => layer(false).processToJSONSchema(nested(11) as any)).not.toThrow();
     const groq = new OpenAISchemaCompatLayer({

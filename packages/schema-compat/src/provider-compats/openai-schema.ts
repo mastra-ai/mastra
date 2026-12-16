@@ -70,6 +70,8 @@ const FINE_TUNED_UNSUPPORTED_KEYWORDS = [
 export const OPENAI_STRICT_MAX_PROPERTIES = 5000;
 /** Strict mode allows at most this many levels of nested objects, counting the root object. */
 export const OPENAI_STRICT_MAX_NESTING = 10;
+/** Chat Completions strict mode allows at most this many enum values in a schema, counting every enum and `$defs`. */
+export const OPENAI_STRICT_MAX_ENUM_VALUES = 1000;
 
 /** A value of any type, for positions where strict mode needs a typed schema (array items, `anyOf` branches). */
 const ANY_VALUE_SCHEMA: JSONSchema7 = { type: ['string', 'number', 'boolean', 'null'] };
@@ -81,6 +83,8 @@ export interface OpenAIJSONSchemaOptions {
   fineTuned?: boolean;
   /** Throw when the schema is larger than strict mode allows. Off for providers without OpenAI's limits. */
   enforceLimits?: boolean;
+  /** The request goes to the Responses API, which has no limit on enum values. */
+  responsesApi?: boolean;
 }
 
 /** Thrown when a strict schema is larger or deeper than OpenAI strict mode allows. */
@@ -150,7 +154,7 @@ export function toOpenAIJSONSchema(schema: JSONSchema7, options: OpenAIJSONSchem
 
   const result = toStrictNode(copy, 'root', options) as JSONSchema7;
   if (options.enforceLimits) {
-    checkStrictLimits(result);
+    checkStrictLimits(result, options);
   }
   return result;
 }
@@ -419,7 +423,7 @@ function withNull(schema: JSONSchema7Definition): JSONSchema7Definition {
   return node;
 }
 
-function checkStrictLimits(schema: JSONSchema7): void {
+function checkStrictLimits(schema: JSONSchema7, options: OpenAIJSONSchemaOptions): void {
   // Both limits apply to the root and to each `$defs` entry on its own: definitions do not add to the root's counts.
   const roots = [schema];
   for (const keyword of ['$defs', 'definitions'] as const) {
@@ -461,5 +465,18 @@ function checkStrictLimits(schema: JSONSchema7): void {
     throw new OpenAISchemaLimitError(
       `OpenAI strict mode allows at most ${OPENAI_STRICT_MAX_NESTING} levels of nested objects; this schema has ${nesting}. Flatten it, or send it without strict mode.`,
     );
+  }
+  if (!options.responsesApi) {
+    const countEnumValues = (node: JSONSchema7): number => {
+      let count = Array.isArray(node.enum) ? node.enum.length : 0;
+      forEachSubschema(node, child => (count += countEnumValues(child)));
+      return count;
+    };
+    const enumValues = countEnumValues(schema);
+    if (enumValues > OPENAI_STRICT_MAX_ENUM_VALUES) {
+      throw new OpenAISchemaLimitError(
+        `OpenAI Chat Completions strict mode allows at most ${OPENAI_STRICT_MAX_ENUM_VALUES} enum values in a schema; this schema has ${enumValues}. Use the Responses API, shorten the enums, or send it without strict mode.`,
+      );
+    }
   }
 }
