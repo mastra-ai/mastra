@@ -1,5 +1,9 @@
 import type { LanguageModelV2, LanguageModelV2CallOptions } from '@ai-sdk/provider-v5';
-import { OpenAISchemaCompatLayer, prepareJsonSchemaForOpenAIStrictMode } from '@mastra/schema-compat';
+import {
+  OpenAISchemaCompatLayer,
+  OpenAISchemaLimitError,
+  prepareJsonSchemaForOpenAIStrictMode,
+} from '@mastra/schema-compat';
 import type { JSONSchema7 } from 'json-schema';
 import { hasFreeFormObject } from '../../free-form-object';
 import type { MastraLanguageModelV2 } from '../../shared.types';
@@ -27,6 +31,7 @@ function prepareStrictToolSchemas(
   options: LanguageModelV2CallOptions,
   shouldPrepare: (toolName: string) => boolean,
   prepare: (schema: JSONSchema7) => JSONSchema7,
+  rethrow: (error: unknown) => boolean = () => false,
 ): LanguageModelV2CallOptions {
   if (!options.tools?.length || options.providerOptions?.openai?.strictJsonSchema !== true) {
     return options;
@@ -41,7 +46,8 @@ function prepareStrictToolSchemas(
       }
       try {
         return { ...tool, inputSchema: prepare(tool.inputSchema) };
-      } catch {
+      } catch (error) {
+        if (rethrow(error)) throw error;
         // Schemas strict mode cannot express (such as conflicting `allOf` branches) are sent as before.
         return tool;
       }
@@ -121,6 +127,8 @@ function applyStrictForV2(
     result,
     name => nonStrictTools.has(name),
     schema => strictLayer.processToJSONSchema(structuredClone(schema)) as JSONSchema7,
+    // OpenAI rejects a strict schema over its limits, so sending it unchanged would only fail at the API.
+    error => error instanceof OpenAISchemaLimitError,
   );
 }
 
