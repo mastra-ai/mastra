@@ -53,6 +53,55 @@ describe('Knowledge semantic search', () => {
     KnowledgeSemanticIndex.retryDelaysMs = RETRY_DELAYS;
   });
 
+  it('keeps a moved page searchable only in its new scope', async () => {
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'policy', name: 'Policy', body: 'refund' });
+    await knowledge.movePage({ scope: 'org:acme', path: 'policy', toScope: 'org:globex' });
+    expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual([]);
+    expect(titles(await globex()('knowledge_search', { query: 'reimbursement' }))).toEqual(['Policy']);
+  });
+  it('does not activate a first write over pre-existing content', async () => {
+    await new Knowledge({ storage: composite, scopes: knowledgeMemoryScopes() }).upsertPage({
+      scope: 'org:acme',
+      path: 'old',
+      name: 'Old',
+      body: 'refund',
+    });
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'new', name: 'New', body: 'refund' });
+    expect((await acme()('knowledge_search', { query: 'reimbursement' })).semanticWarning).toContain(
+      'knowledge.reembed()',
+    );
+  });
+  it('does not mistake an overlapping first index creation for an old model', async () => {
+    const manifest = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+    const create = vector.createIndex.bind(vector);
+    vector.createIndex = async options => {
+      vector.createIndex = create;
+      await create(options);
+      await manifest.open(4);
+    };
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'new', name: 'New', body: 'refund' });
+    expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual(['New']);
+  });
+  it('removes all superseded generations after two rebuilds', async () => {
+    const manifest = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+    await manifest.open(4);
+    await manifest.open(4, true);
+    const latest = await manifest.open(4, true);
+    await manifest.activate(latest.indexName);
+    expect(await vector.listIndexes()).toEqual([latest.indexName]);
+  });
+  it('removes an upsert that outlives its pending reservation', async () => {
+    const manifest = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+    const upsert = vector.upsert.bind(vector);
+    vector.upsert = async options => {
+      const [pending] = await manifest.list('pending:', 1);
+      await manifest.commit([{ key: pending!.key, expected: pending!.version, value: null }]);
+      return upsert(options);
+    };
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'new', name: 'New', body: 'refund' });
+    expect(vector.ids()).toEqual([]);
+  });
+
   it('checks each denied source revision once across refill rounds', async () => {
     const index = new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store);
     for (let i = 0; i < 5; i++)
