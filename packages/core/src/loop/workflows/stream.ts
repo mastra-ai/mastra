@@ -7,6 +7,7 @@ import { getErrorFromUnknown } from '../../error';
 import { validateModelTimeoutSettings } from '../../llm/model/model-settings';
 import { ConsoleLogger } from '../../logger';
 import { createObservabilityContext } from '../../observability';
+import { getTracingChunkHint } from '../../observability/tracing-hints';
 import { ProcessorRunner } from '../../processors/runner';
 import type { ProcessorState } from '../../processors/runner';
 import { RequestContext } from '../../request-context';
@@ -77,7 +78,7 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
           // handles a tripwire inside enqueue() and ends the run's span tree, which would close the open
           // model step before it records its outcome.
           try {
-            rest.modelSpanTracker?.recordChunk?.(chunk);
+            rest.modelSpanTracker?.recordChunk?.(chunk, getTracingChunkHint(chunk));
           } catch {
             // Optional tracing must not prevent accepted output from reaching the caller.
           }

@@ -1184,9 +1184,17 @@ type ModelStepOutput = ModelStepResult | InterruptedSpanOutput
 interface ModelStepResult {
   text?: string
   toolCalls?: unknown[]
+  /** Ordered output parts of the accepted response (text, reasoning, tool calls and hosted tool results). */
+  responseParts?: ModelResponsePart[]
   steps?: unknown[]
   object?: unknown
 }
+
+type ModelResponsePart =
+  | { type: 'text'; text: string }
+  | { type: 'reasoning'; text: string }
+  | { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown }
+  | { type: 'tool-result'; toolCallId: string; toolName: string; output: unknown }
 ```
 
 ### `InterruptedSpanOutput`

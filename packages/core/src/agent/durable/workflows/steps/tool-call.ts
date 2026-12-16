@@ -49,6 +49,7 @@ import type {
   SpanTermination,
 } from '../../../../observability';
 import { compactStopReasonContext } from '../../../../observability/outcome-schema';
+import { withResponseParts } from '../../../../observability/response-parts';
 import { extractUsageMetrics, isUsageIncomplete, subtractReportedUsage } from '../../../../observability/usage';
 import type { ProcessorState } from '../../../../processors';
 import { BACKGROUND_WORK_CONTEXT } from '../../../../processors/background-work-signals';
@@ -785,7 +786,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               : undefined;
           if (stepSpanData && ownsStep) {
             (liveSegmentSpan(stepSpanData, reg?.openStepSpan) ?? obs.rebuildSpan(stepSpanData))?.end({
-              output,
+              output: withResponseParts(output, stepSpanData),
               ...(reported ? { attributes: { usage: extractUsageMetrics(typedInput.stepUsage) } } : {}),
               outcome: 'suspend',
               stopReason: info.reason === 'approval' ? 'approval_required' : null,

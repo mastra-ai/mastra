@@ -1208,11 +1208,19 @@ export type ModelStepInput = ModelStepMessage[] | Record<string, unknown> | stri
  * Output recorded on `MODEL_STEP` and `MODEL_INFERENCE` spans when the step
  * finishes: the step result without `usage`, which lives on the attributes.
  */
+export type ModelResponsePart =
+  | { type: 'text'; text: string }
+  | { type: 'reasoning'; text: string }
+  | { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown }
+  | { type: 'tool-result'; toolCallId: string; toolName: string; output: unknown };
+
 export interface ModelStepResult {
   /** Text generated in this step */
   text?: string;
   /** Tool calls the model requested in this step */
   toolCalls?: unknown[];
+  /** Ordered output parts of the accepted model response. */
+  responseParts?: ModelResponsePart[];
   /** Accumulated step results, when the loop reports them */
   steps?: unknown[];
   /** Structured output generated in this step */
@@ -1776,7 +1784,10 @@ export interface IModelSpanTracker {
   getTimeToFirstTokenMs?(): number | undefined;
   wrapStream<T extends { pipeThrough: Function }>(stream: T): T;
   /** @internal Record a chunk after the runtime has applied output processors. */
-  recordChunk?<OUTPUT>(chunk: ChunkType<OUTPUT>): void;
+  recordChunk?<OUTPUT>(
+    chunk: ChunkType<OUTPUT>,
+    context?: { toolResultProviderExecuted?: boolean; deferInference?: boolean },
+  ): void;
   startStep(payload?: StepStartPayload): void;
   updateStep?(payload?: StepStartPayload): void;
 
@@ -1819,6 +1830,13 @@ export interface IModelSpanTracker {
    * Use exportCurrentStep() to get the span data, then endDeferredStep() to close later.
    */
   setDeferStepClose(defer: boolean): void;
+
+  /**
+   * Settle a deferred inference after output-processor acceptance is known.
+   * Implementations without this method keep eager settlement for older core
+   * versions; core only withholds the finish when this capability exists.
+   */
+  settleDeferredInference?(accepted: boolean): ModelResponsePart[] | undefined;
 
   /**
    * Export the current step span for later rebuilding (durable execution).

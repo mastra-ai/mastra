@@ -24,6 +24,10 @@ type GenAIMessagePart =
       id: string;
       name: string;
       response: string;
+    }
+  | {
+      type: 'reasoning';
+      content: string;
     };
 
 /**
@@ -123,9 +127,49 @@ const toGenAIMessage = (m: MastraMessage, finishReason?: string): GenAIMessage =
 type MastraModelOutput = {
   text?: unknown;
   toolCalls?: unknown;
+  responseParts?: unknown;
+};
+
+type MastraResponsePart =
+  | { type: 'text'; text?: unknown }
+  | { type: 'reasoning'; text?: unknown }
+  | { type: 'tool-call'; toolCallId?: unknown; toolName?: unknown; input?: unknown }
+  | { type: 'tool-result'; toolCallId?: unknown; toolName?: unknown; output?: unknown };
+
+const toGenAIResponseParts = (responseParts: unknown): GenAIMessagePart[] | undefined => {
+  if (!Array.isArray(responseParts)) return undefined;
+  const parts: GenAIMessagePart[] = [];
+  for (const value of responseParts) {
+    if (typeof value !== 'object' || value == null) continue;
+    const part = value as MastraResponsePart;
+    if (part.type === 'text' && typeof part.text === 'string') {
+      parts.push({ type: 'text', content: part.text });
+    } else if (part.type === 'reasoning' && typeof part.text === 'string') {
+      parts.push({ type: 'reasoning', content: part.text });
+    } else if (part.type === 'tool-call') {
+      parts.push({
+        type: 'tool_call',
+        id: String(part.toolCallId ?? ''),
+        name: String(part.toolName ?? ''),
+        arguments: JSON.stringify(part.input),
+      });
+    } else if (part.type === 'tool-result') {
+      parts.push({
+        type: 'tool_call_response',
+        id: String(part.toolCallId ?? ''),
+        name: String(part.toolName ?? ''),
+        response: JSON.stringify(part.output),
+      });
+    }
+  }
+  return parts.length > 0 ? parts : undefined;
 };
 
 const toGenAIOutputMessage = (output: MastraModelOutput, finishReason?: string): GenAIMessage => {
+  const richParts = toGenAIResponseParts(output.responseParts);
+  if (richParts) {
+    return withFinishReason({ role: 'assistant', parts: richParts }, finishReason);
+  }
   const parts: GenAIMessagePart[] = [];
   const toolCalls = Array.isArray(output.toolCalls) ? output.toolCalls : [];
   const text = typeof output.text === 'string' ? output.text : undefined;
@@ -165,7 +209,7 @@ const convert = (inputOutputString: string, finishReason?: string): string | und
     }
     // Model output `{ text, toolCalls }` becomes one assistant message with a
     // text part and a tool_call part per tool call.
-    if ('text' in parsedIO || 'toolCalls' in parsedIO) {
+    if ('text' in parsedIO || 'toolCalls' in parsedIO || 'responseParts' in parsedIO) {
       return JSON.stringify([toGenAIOutputMessage(parsedIO as MastraModelOutput, finishReason)]);
     }
     // if the IO contains messages, convert them to gen_ai messages

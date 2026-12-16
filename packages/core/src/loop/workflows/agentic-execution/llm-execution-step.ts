@@ -31,6 +31,7 @@ import type {
   ObservabilityContext,
   TracingContext,
 } from '../../../observability';
+import { setTracingChunkHint } from '../../../observability/tracing-hints';
 import type { SpanTermination } from '../../../observability/types/outcome';
 import { executeWithContextSync, getRootExportSpan } from '../../../observability/utils';
 import type {
@@ -70,7 +71,12 @@ import {
   withToolPayloadTransformMetadata,
   withToolPayloadTransformProviderMetadata,
 } from '../../../tools/payload-transform';
-import { findProviderToolByName, inferProviderExecuted } from '../../../tools/provider-tool-utils';
+import {
+  findPersistedToolCallProviderExecuted,
+  findProviderToolByName,
+  inferProviderExecuted,
+  resolveToolResultProviderExecuted,
+} from '../../../tools/provider-tool-utils';
 import type { ToolToConvert } from '../../../tools/tool-builder/builder';
 import { withToolTitle } from '../../../tools/tool-title';
 import { getNeedsApprovalFn, getProviderToolName, isMastraTool, isProviderTool } from '../../../tools/toolchecks';
@@ -1094,7 +1100,15 @@ async function processOutputStream<OUTPUT = undefined>({
         // processToolResult (governance integrations may need to inspect/redact null).
         if ('result' in chunk.payload) {
           const resultToolDef = resolveDirectOrProviderTool(chunk.payload.toolName);
-          const inferredProviderExecuted = inferProviderExecuted(chunk.payload.providerExecuted, resultToolDef);
+          const inferredProviderExecuted = resolveToolResultProviderExecuted({
+            providerExecuted: chunk.payload.providerExecuted,
+            inferred: inferProviderExecuted(undefined, resultToolDef),
+            hasPendingProviderCall: pendingProviderToolCallsByToolCallId?.has(chunk.payload.toolCallId),
+            persistedProviderExecuted: findPersistedToolCallProviderExecuted(messageList, chunk.payload.toolCallId),
+          });
+          if (!chunk.payload.preliminary) {
+            setTracingChunkHint(chunk, { toolResultProviderExecuted: inferredProviderExecuted });
+          }
 
           // Run processToolResult BEFORE the raw result is persisted to messageList.
           // This honors the "scan before history / next LLM call" guarantee — if a

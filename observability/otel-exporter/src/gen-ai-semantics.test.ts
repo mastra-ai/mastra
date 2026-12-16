@@ -679,6 +679,63 @@ describe('convertMastraMessagesToGenAIMessages', () => {
     ]);
   });
 
+  it('maps ordered response parts to reasoning, tool call and hosted tool result parts', () => {
+    expect(
+      convert({
+        text: 'done',
+        toolCalls: [],
+        responseParts: [
+          { type: 'reasoning', text: 'Search first.' },
+          { type: 'tool-call', toolCallId: 'hosted-1', toolName: 'web_search', input: { query: 'AI' } },
+          { type: 'tool-result', toolCallId: 'hosted-1', toolName: 'web_search', output: { answer: 'found' } },
+          { type: 'text', text: 'done' },
+        ],
+      }),
+    ).toEqual([
+      {
+        role: 'assistant',
+        parts: [
+          { type: 'reasoning', content: 'Search first.' },
+          { type: 'tool_call', id: 'hosted-1', name: 'web_search', arguments: JSON.stringify({ query: 'AI' }) },
+          {
+            type: 'tool_call_response',
+            id: 'hosted-1',
+            name: 'web_search',
+            response: JSON.stringify({ answer: 'found' }),
+          },
+          { type: 'text', content: 'done' },
+        ],
+      },
+    ]);
+  });
+
+  it('prefers response parts over a conflicting legacy summary and keeps falsy results', () => {
+    expect(
+      convert({
+        text: 'stale text',
+        toolCalls: [{ toolCallId: 'stale', toolName: 'old', args: {} }],
+        responseParts: [
+          { type: 'reasoning', text: 'thinking' },
+          { type: 'tool-result', toolCallId: 'hosted-1', toolName: 'web_search', output: null },
+        ],
+      }),
+    ).toEqual([
+      {
+        role: 'assistant',
+        parts: [
+          { type: 'reasoning', content: 'thinking' },
+          { type: 'tool_call_response', id: 'hosted-1', name: 'web_search', response: 'null' },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps an empty prompt turn as parts: [] in bare and wrapped input messages', () => {
+    const emptyTurn = { role: 'assistant', content: [] };
+    expect(convert([emptyTurn])).toEqual([{ role: 'assistant', parts: [] }]);
+    expect(convert({ messages: [emptyTurn] })).toEqual([{ role: 'assistant', parts: [] }]);
+  });
+
   it('still emits a text part for a text-only output, even when empty', () => {
     expect(convert({ text: 'hello', toolCalls: [] })).toEqual([
       { role: 'assistant', parts: [{ type: 'text', content: 'hello' }] },

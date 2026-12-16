@@ -21,6 +21,7 @@ import type {
   EndGenerationOptions,
   ErrorSpanOptions,
   ModelInferenceContext,
+  ModelResponsePart,
   ModelSpanTrackerOptions,
   ModelStepInput,
   Span,
@@ -448,6 +449,8 @@ export class ModelSpanTracker {
     text: '',
     toolCalls: [],
   };
+  #responseParts: ModelResponsePart[] = [];
+  #activeResponseBlock?: { type: 'text' | 'reasoning'; id?: string };
   #currentChunkSpan?: Span<SpanType.MODEL_CHUNK>;
   #currentChunkType?: string;
   #accumulator: Record<string, any> = {};
@@ -758,12 +761,59 @@ export class ModelSpanTracker {
 
     const pending = this.#pendingInferenceFinish;
     const { usage: _usage, ...stepOutput } = payload.output ?? {};
-    const output = 'text' in stepOutput || 'toolCalls' in stepOutput ? stepOutput : this.#inferenceContent;
+    const baseOutput = 'text' in stepOutput || 'toolCalls' in stepOutput ? stepOutput : this.#inferenceContent;
+    const reason = payload.stepResult.reason as string;
+    const rejected = reason === 'retry' || reason === 'tripwire' || reason === 'error' || reason === 'abort';
+    const suppressed = reason === 'retry' || reason === 'tripwire';
+    const responseParts = !rejected ? this.#captureRichResponseParts() : undefined;
+    const output = suppressed
+      ? { text: '', toolCalls: [] }
+      : responseParts
+        ? { ...baseOutput, responseParts }
+        : baseOutput;
     this.#closeInference(pending?.payload ?? payload, {
       output,
       endTime: pending?.endTime,
       streamAttributes: pending?.streamAttributes,
     });
+  }
+
+  /**
+   * Rich parts only matter when the legacy `{ text, toolCalls }` summary cannot
+   * represent them: reasoning or provider-hosted tool results. When present the
+   * array keeps every part in response order.
+   */
+  #captureRichResponseParts(): ModelResponsePart[] | undefined {
+    return this.#responseParts.some(part => part.type === 'reasoning' || part.type === 'tool-result')
+      ? [...this.#responseParts]
+      : undefined;
+  }
+
+  /**
+   * Settle a deferred durable inference once output-processor acceptance is
+   * known. The provider finish was held by the provider stream, so timing and
+   * usage are preserved while rejected responses carry no output parts.
+   */
+  settleDeferredInference(accepted: boolean): ModelResponsePart[] | undefined {
+    const payload = this.#pendingStepFinishPayload;
+    if (!payload) return undefined;
+
+    if (accepted) {
+      const parts = this.#captureRichResponseParts();
+      this.#endInferenceSpan(payload, true);
+      if (parts) {
+        this.#currentStepSpan?.update({ output: { responseParts: parts } });
+      }
+      return parts;
+    }
+
+    const pending = this.#pendingInferenceFinish;
+    this.#closeInference(pending?.payload ?? payload, {
+      output: { text: '', toolCalls: [] },
+      endTime: pending?.endTime,
+      streamAttributes: pending?.streamAttributes,
+    });
+    return undefined;
   }
 
   /**
@@ -775,8 +825,9 @@ export class ModelSpanTracker {
   #settlePendingInference(output?: Record<string, unknown>): void {
     const pending = this.#pendingInferenceFinish;
     if (!pending) return;
+    const responseParts = output ? this.#captureRichResponseParts() : undefined;
     this.#closeInference(pending.payload, {
-      output,
+      output: responseParts ? { ...output, responseParts } : output,
       endTime: pending.endTime,
       streamAttributes: pending.streamAttributes,
     });
@@ -793,6 +844,8 @@ export class ModelSpanTracker {
     const span = this.#currentInferenceSpan;
     this.#pendingInferenceFinish = undefined;
     this.#inferenceContent = { text: '', toolCalls: [] };
+    this.#responseParts = [];
+    this.#activeResponseBlock = undefined;
     if (!span) return;
 
     const usage = extractUsageMetrics(finish.output?.usage, finish.metadata?.providerMetadata);
@@ -886,6 +939,8 @@ export class ModelSpanTracker {
     this.#inferenceTimeToFirstTokenMs = undefined;
     this.#inferenceResponseId = undefined;
     this.#inferenceContent = { text: '', toolCalls: [] };
+    this.#responseParts = [];
+    this.#activeResponseBlock = undefined;
     const input = extractStepInput(payload);
     const generationAttrs = this.#modelSpan?.attributes;
     const ctx = this.#inferenceContext;
@@ -1007,7 +1062,14 @@ export class ModelSpanTracker {
 
     // Inference may already be closed (closed eagerly on step-finish in defer
     // mode so its duration reflects pure model latency, not subsequent tool
-    // execution). Close it here for the non-deferred path.
+    // execution). Close it here for the non-deferred path. Capture the ordered
+    // response parts first because closing the inference resets its buffer.
+    const stepReason = stepResult.reason as string;
+    const rejected =
+      stepReason === 'retry' || stepReason === 'tripwire' || stepReason === 'error' || stepReason === 'abort';
+    const suppressed = stepReason === 'retry' || stepReason === 'tripwire';
+    const responseParts =
+      !rejected && otherOutput.responseParts === undefined ? this.#captureRichResponseParts() : undefined;
     this.#endInferenceSpan(payload);
 
     this.#currentStepSpan.end({
@@ -1017,7 +1079,11 @@ export class ModelSpanTracker {
           finishReason: stepResult.reason,
           tripwire: output.steps?.at(-1)?.tripwire,
         })),
-      output: otherOutput,
+      output: suppressed
+        ? { text: '', toolCalls: [] }
+        : responseParts
+          ? { ...otherOutput, responseParts }
+          : otherOutput,
       attributes: {
         usage,
         isContinued: stepResult.isContinued,
@@ -1045,10 +1111,11 @@ export class ModelSpanTracker {
 
     this.#inModelResponse = false;
     // The suspension payload carries no model output; the response is what the stream delivered.
+    const responseParts = this.#captureRichResponseParts();
     this.#settlePendingInference(this.#inferenceContent);
     this.#endStepSpan(
       {
-        output: { usage },
+        output: { usage, ...(responseParts ? { responseParts } : {}) },
         stepResult: { reason: 'suspended', isContinued: false, warnings: [] },
         metadata: {},
       } as unknown as StepFinishPayload<any, OUTPUT>,
@@ -1371,19 +1438,71 @@ export class ModelSpanTracker {
       }),
     ) as T;
   }
+  /** Append streamed text to its block, coalescing contiguous deltas only. */
+  #appendTextResponsePart(type: 'text' | 'reasoning', text: string, id?: string): void {
+    const active = this.#activeResponseBlock;
+    if (active && active.type === type && (active.id === undefined || id === undefined || active.id === id)) {
+      const last = this.#responseParts[this.#responseParts.length - 1];
+      if (last?.type === type) {
+        last.text += text;
+        return;
+      }
+    }
+    this.#activeResponseBlock = { type, ...(id !== undefined ? { id } : {}) };
+    this.#responseParts.push({ type, text });
+  }
+
   /** Keep the processed response of the open inference; see #inferenceContent. */
-  #collectInferenceContent<OUTPUT>(chunk: ChunkType<OUTPUT>): void {
+  #collectInferenceContent<OUTPUT>(chunk: ChunkType<OUTPUT>, context?: { toolResultProviderExecuted?: boolean }): void {
     if (!this.#currentInferenceSpan) return;
+    if (chunk.type === 'text-start' || chunk.type === 'reasoning-start') {
+      const payload = chunk.payload as Record<string, any>;
+      this.#activeResponseBlock = {
+        type: chunk.type === 'text-start' ? 'text' : 'reasoning',
+        ...(typeof payload.id === 'string' ? { id: payload.id } : {}),
+      };
+      return;
+    }
+    if (chunk.type === 'text-end' || chunk.type === 'reasoning-end') {
+      this.#activeResponseBlock = undefined;
+      return;
+    }
     if (chunk.type === 'text-delta' && typeof chunk.payload.text === 'string') {
       this.#inferenceContent.text += chunk.payload.text;
-    } else if (chunk.type === 'tool-call') {
+      this.#appendTextResponsePart('text', chunk.payload.text, (chunk.payload as any).id);
+      return;
+    }
+    if (chunk.type === 'reasoning-delta' && typeof chunk.payload.text === 'string') {
+      this.#appendTextResponsePart('reasoning', chunk.payload.text, (chunk.payload as any).id);
+      return;
+    }
+    if (chunk.type === 'tool-call') {
       const { toolCallId, toolName, args } = chunk.payload;
       this.#inferenceContent.toolCalls.push({ toolCallId, toolName, args });
+      this.#activeResponseBlock = undefined;
+      this.#responseParts.push({ type: 'tool-call', toolCallId, toolName, input: args });
+      return;
+    }
+    if (chunk.type === 'tool-result') {
+      const payload = chunk.payload as Record<string, any>;
+      if (payload.preliminary) return;
+      const providerExecuted = context?.toolResultProviderExecuted ?? payload.providerExecuted;
+      if (providerExecuted !== true) return;
+      const toolCallId = payload.toolCallId;
+      const toolName = payload.toolName;
+      if (this.#responseParts.some(part => part.type === 'tool-result' && part.toolCallId === toolCallId)) {
+        return;
+      }
+      this.#activeResponseBlock = undefined;
+      this.#responseParts.push({ type: 'tool-result', toolCallId, toolName, output: payload.result });
     }
   }
 
   /** @internal Record a chunk only after output processors accept it. */
-  recordChunk<OUTPUT>(chunk: ChunkType<OUTPUT>): void {
+  recordChunk<OUTPUT>(
+    chunk: ChunkType<OUTPUT>,
+    context?: { toolResultProviderExecuted?: boolean; deferInference?: boolean },
+  ): void {
     try {
       if (
         !this.#tracksProviderStream &&
@@ -1402,7 +1521,7 @@ export class ModelSpanTracker {
         this.#endSuspendedStep(chunk);
       }
 
-      this.#collectInferenceContent(chunk);
+      this.#collectInferenceContent(chunk, context);
 
       // Handle chunk span tracking based on chunk type
       switch (chunk.type) {
@@ -1457,7 +1576,9 @@ export class ModelSpanTracker {
             // not inflate inference duration.
             this.#pendingStepFinishPayload = chunk.payload;
             this.#endChunkSpan();
-            this.#endInferenceSpan(chunk.payload);
+            if (context?.deferInference !== true) {
+              this.#endInferenceSpan(chunk.payload);
+            }
           } else {
             // Normal mode: close the step immediately
             this.#endStepSpan(chunk.payload);

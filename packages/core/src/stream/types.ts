@@ -392,6 +392,8 @@ export interface StepFinishPayload<Tools extends ToolSet = ToolSet, OUTPUT = und
     text?: string;
     toolCalls?: TypedToolCall<Tools>[];
     usage: LanguageModelUsage;
+    /** Ordered accepted response parts recorded for tracing and OTel export. */
+    responseParts?: import('../observability/types/tracing').ModelResponsePart[];
     /** Steps array - uses MastraStepResult which extends AI SDK StepResult with tripwire data */
     steps?: MastraStepResult<Tools>[];
     object?: OUTPUT;

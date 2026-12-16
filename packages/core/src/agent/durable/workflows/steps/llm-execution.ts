@@ -50,6 +50,7 @@ import type {
   SpanType,
 } from '../../../../observability';
 import { EntityType, createObservabilityContext } from '../../../../observability';
+import { withResponseParts } from '../../../../observability/response-parts';
 import type { SpanTermination } from '../../../../observability/types/outcome';
 import { extractUsageMetrics } from '../../../../observability/usage';
 import { executeWithContextSync, getRootExportSpan } from '../../../../observability/utils';
@@ -71,7 +72,12 @@ import type { StructuredOutputFinalization } from '../../../../stream/base/outpu
 import type { ChunkType, MastraFinishReason, TextDeltaPayload, ToolCallPayload } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
 import { withToolPayloadTransformProviderMetadata } from '../../../../tools/payload-transform';
-import { findProviderToolByName, inferProviderExecuted } from '../../../../tools/provider-tool-utils';
+import {
+  findPersistedToolCallProviderExecuted,
+  findProviderToolByName,
+  inferProviderExecuted,
+  resolveToolResultProviderExecuted,
+} from '../../../../tools/provider-tool-utils';
 import type { ToolToConvert } from '../../../../tools/tool-builder/builder';
 import { isMastraTool } from '../../../../tools/toolchecks';
 import type { CoreTool } from '../../../../tools/types';
@@ -1190,9 +1196,17 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             const modelSpanTracker: IModelSpanTracker | undefined = modelSpan?.createTracker({
               agentRunSpan: agentRunSpan as Span<SpanType.AGENT_RUN> | undefined,
             });
+            const trackerSettlesAfterAcceptance = typeof modelSpanTracker?.settleDeferredInference === 'function';
+            const tracingProviderExecutedByToolCallId = new Map<string, boolean>();
             const recordProcessedChunk = (chunk: ChunkType) => {
               try {
-                modelSpanTracker?.recordChunk?.(chunk);
+                const context =
+                  chunk.type === 'tool-result'
+                    ? { toolResultProviderExecuted: tracingProviderExecutedByToolCallId.get(chunk.payload.toolCallId) }
+                    : chunk.type === 'step-finish' && trackerSettlesAfterAcceptance
+                      ? { deferInference: true }
+                      : undefined;
+                modelSpanTracker?.recordChunk?.(chunk, context);
               } catch {
                 // Optional tracing must not prevent accepted output from reaching the caller.
               }
@@ -2601,7 +2615,18 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 ) {
                   const resultPayload = rawChunk.payload as any;
                   const resultToolDef = resolveToolDef(resultPayload.toolName);
-                  const resultProviderExecuted = inferProviderExecuted(resultPayload.providerExecuted, resultToolDef);
+                  const resultProviderExecuted = resolveToolResultProviderExecuted({
+                    providerExecuted: resultPayload.providerExecuted,
+                    inferred: inferProviderExecuted(undefined, resultToolDef),
+                    hasPendingProviderCall: pendingProviderToolCallsByToolCallId?.has(resultPayload.toolCallId),
+                    persistedProviderExecuted: findPersistedToolCallProviderExecuted(
+                      messageList,
+                      resultPayload.toolCallId,
+                    ),
+                  });
+                  if (!resultPayload.preliminary) {
+                    tracingProviderExecutedByToolCallId.set(resultPayload.toolCallId, resultProviderExecuted);
+                  }
 
                   if (effectiveOutputProcessors.length > 0) {
                     try {
@@ -3018,8 +3043,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     ) {
                       // Deferred result: the call arrived in a previous step invocation.
                       // Only create a synthetic span if this is actually a provider-executed tool.
-                      const resultToolDef2 = resolveToolDef(payload.toolName);
-                      const isProviderExec = inferProviderExecuted(payload.providerExecuted, resultToolDef2);
+                      const isProviderExec = tracingProviderExecutedByToolCallId.get(payload.toolCallId) === true;
                       if (!isProviderExec) break;
 
                       let spanInput = payload.args;
@@ -3040,9 +3064,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           if (spanInput !== undefined) break;
                         }
                       }
-                      // startTime is result time, not the call time: the call was observed in a
-                      // previous invocation whose in-memory state (including its timestamp) does
-                      // not survive the invocation boundary.
+                      const resultToolDef2 = resolveToolDef(payload.toolName);
                       endPendingProviderToolSpan({
                         toolCallId: payload.toolCallId,
                         pending: {
@@ -3769,7 +3791,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             });
 
             // 14. Export spans if there are tool calls (so tools can be children of model_step)
-            // Don't end the spans yet - they will be ended after tool execution
+            // Don't end the spans yet - they will be ended after tool execution.
+            // Settle the held inference only now that output processors accepted
+            // or rejected this response, before the step snapshot is taken.
+            modelSpanTracker?.settleDeferredInference?.(!processOutputStepTripwire);
             const stepSpanData =
               hasToolCalls && !processOutputStepTripwire ? modelSpanTracker?.exportCurrentStep() : undefined;
             if (registryEntry && stepSpanData) {
@@ -3862,10 +3887,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       finishReason,
                       tripwire: stepTripwire,
                     }),
-                    output: {
-                      text: textDeltas.join(''),
-                      toolCalls: [],
-                    },
+                    output: withResponseParts(
+                      {
+                        text: processOutputStepTripwire ? '' : textDeltas.join(''),
+                        toolCalls: [],
+                      },
+                      stepSpan,
+                    ),
                     attributes: {
                       usage: extractUsageMetrics(
                         pendingPayload.output?.usage,

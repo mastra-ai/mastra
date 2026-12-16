@@ -12,6 +12,7 @@ import { getAbortReason, isMastraTimeoutError } from '../../../../loop/timeout';
 import type { Mastra } from '../../../../mastra';
 import type { SpanType, ExportedSpan, SpanTermination } from '../../../../observability';
 import { getSpanErrorOrigin, setSpanErrorOrigin } from '../../../../observability/error-count';
+import { withResponseParts } from '../../../../observability/response-parts';
 import { extractUsageMetrics } from '../../../../observability/usage';
 import { persistProcessorDataChunk } from '../../../../stream/base/output';
 import { withToolPayloadTransformProviderMetadata } from '../../../../tools/payload-transform';
@@ -573,10 +574,13 @@ export function createDurableLLMMappingStep() {
           stepSpan.end({
             ...termination,
             ...(interrupted ? { outcome: 'interrupted' as const } : {}),
-            output: {
-              text: llmOutput.text,
-              toolCalls: llmOutput.toolCalls,
-            },
+            output: withResponseParts(
+              {
+                text: llmOutput.text,
+                toolCalls: llmOutput.toolCalls,
+              },
+              llmOutput.stepSpanData,
+            ),
             attributes: {
               usage: extractUsageMetrics(pendingPayload?.output?.usage, pendingPayload?.metadata?.providerMetadata),
               finishReason: pendingPayload?.stepResult?.reason,
