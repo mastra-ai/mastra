@@ -90,6 +90,26 @@ describe('knowledge_page edits that name where the page already is', () => {
     expect(await row('thread:t-1')).toBeUndefined();
   });
 
+  it("creates no held scope's page when an edit names it by a name rather than its address", async () => {
+    const { page, row } = await setup();
+    await expect(page({ op: 'write', page: 'Thread:t-1', scope: 'Thread:t-1', body: 'x' })).rejects.toThrow();
+    expect(await row('thread:t-1')).toBeUndefined();
+  });
+
+  it("creates no held scope's page when an edit naming that scope also sets what config owns", async () => {
+    const { page, row } = await setup();
+    await expect(page({ op: 'write', page: 'thread:t-1', scope: 'thread:t-1', name: 'Plan' })).rejects.toThrow(
+      /scope page/,
+    );
+    await expect(
+      page({ op: 'write', page: 'thread:t-1', scope: 'thread:t-1', body: 'x', description: 'd' }),
+    ).rejects.toThrow(/scope page/);
+    await expect(
+      page({ op: 'write', page: 'thread:t-1', scope: 'thread:t-1', body: 'x', occurredAt: '2026-12-01T00:00:00Z' }),
+    ).rejects.toThrow(/scope page/);
+    expect(await row('thread:t-1')).toBeUndefined();
+  });
+
   it("writes a held scope's first page when an edit of it names that scope", async () => {
     const { page, row } = await setup();
     await page({ op: 'write', page: 'thread:t-1', scope: 'thread:t-1', body: 'Plan' });
