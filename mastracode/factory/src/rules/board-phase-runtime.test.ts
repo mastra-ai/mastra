@@ -36,6 +36,7 @@ import type { MemorySettingsStorage } from '../storage/domains/memory-settings/b
 import { factoryProjectSettingsUserId } from '../storage/domains/projects/base.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { isolatedPostgresSchemaForTests } from '../storage/test-utils.js';
+import { FACTORY_KICKOFF_METADATA_KEY, observeSessionRunReports } from '../tools/run-watch.js';
 
 class TestSandbox extends MastraSandbox {
   readonly id = randomUUID();
@@ -409,12 +410,46 @@ function watchRunEndReportSends(
   };
 }
 
+/**
+ * Logs, as `factory-phase-watch:<side>:<json>` lines, what this process saw of `sessionId`'s
+ * runs: their starts, the signals they carried (kickoff or not), their ends with run ids, the
+ * outcome Factory's run watcher computed for each end, and how each run-end report send went.
+ */
+function logSessionRunView(
+  side: string,
+  session: { subscribe: (listener: (event: any) => void) => () => void } & Parameters<
+    typeof observeSessionRunReports
+  >[0],
+  agent: { sendNotificationSignal: (...args: any[]) => Promise<{ duplicate?: true }> },
+  sessionId: string,
+  log: (line: string) => void = line => console.log(line),
+) {
+  const write = (entry: Record<string, unknown>) => log(`factory-phase-watch:${side}:${JSON.stringify(entry)}`);
+  session.subscribe(event => {
+    if (event.type === 'agent_start') write({ event: 'agent_start' });
+    if (event.type === 'message_start') {
+      const signal = event.message?.content?.metadata?.signal as { metadata?: Record<string, unknown> } | undefined;
+      write({
+        event: 'message_start',
+        role: event.message?.role,
+        kickoff: signal?.metadata?.[FACTORY_KICKOFF_METADATA_KEY] !== undefined,
+      });
+    }
+    if (event.type === 'agent_end') write({ event: 'agent_end', reason: event.reason });
+  });
+  observeSessionRunReports(session, async (outcome, _since, run) => {
+    write({ event: 'outcome', outcome, runId: run?.id });
+  });
+  watchRunEndReportSends(agent, sessionId, result => write({ event: 'send', result }));
+}
+
 function spawnPhaseWorker(
   connectionString: string,
   keyPrefix: string,
   stopPath: string,
   sessionId?: string,
   holdSessionId?: string,
+  extraEnv: Record<string, string> = {},
 ) {
   const factoryDir = fileURLToPath(new URL('../..', import.meta.url));
   const processHandle = spawn(
@@ -439,6 +474,7 @@ function spawnPhaseWorker(
         FACTORY_PHASE_TEST_WORKER_STOP: stopPath,
         ...(sessionId ? { FACTORY_PHASE_TEST_PARK_SESSION: sessionId } : {}),
         ...(holdSessionId ? { FACTORY_PHASE_TEST_HOLD_SESSION: holdSessionId } : {}),
+        ...extraEnv,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
@@ -471,8 +507,9 @@ it.skipIf(!workerPrefix)(
     try {
       const sessionId = process.env.FACTORY_PHASE_TEST_PARK_SESSION;
       const holdSessionId = process.env.FACTORY_PHASE_TEST_HOLD_SESSION;
+      const watchSessionId = process.env.FACTORY_PHASE_TEST_WATCH_SESSION;
       // Boots once the other process has set up the schema and the session to hold.
-      if (holdSessionId) {
+      if (holdSessionId || watchSessionId) {
         await expect
           .poll(() => existsSync(`${process.env.FACTORY_PHASE_TEST_WORKER_STOP!}.hold`), { timeout: 120_000 })
           .toBe(true);
@@ -532,10 +569,50 @@ it.skipIf(!workerPrefix)(
             console.log(`factory-phase-held-report:${result}`),
           );
         }
+        let kickoffPoll: ReturnType<typeof setInterval> | undefined;
+        if (watchSessionId) {
+          // Holds a session the other process created, logging what this process sees of its runs.
+          const memory = (await storage.getMastraStorage().getStore('memory'))!;
+          const thread = (await memory.getThreadById({ threadId: watchSessionId }))!;
+          const [controller] = Object.values(runtime.mastra.listAgentControllers());
+          const requestContext = phaseUserContext();
+          const watched = await controller!.createSession({
+            id: watchSessionId,
+            resourceId: thread.resourceId,
+            threadId: watchSessionId,
+            ownerId: 'phase-user',
+            requestContext,
+          });
+          logSessionRunView('worker', watched, controller!.getCurrentAgent(watched), watchSessionId);
+          // Sends the board kickoff from this process once asked to, as a dispatcher here would.
+          const kickoffPath = `${process.env.FACTORY_PHASE_TEST_WORKER_STOP!}.kickoff`;
+          let kicked = false;
+          kickoffPoll = setInterval(() => {
+            if (kicked || !existsSync(kickoffPath)) return;
+            kicked = true;
+            const sent = watched.sendSignal(
+              {
+                type: 'user',
+                tagName: 'user',
+                contents: 'Say hello for the next stage.',
+                metadata: { [FACTORY_KICKOFF_METADATA_KEY]: 'stage-2' },
+              },
+              { requestContext, requireDelivery: true },
+            );
+            void sent.accepted.then(
+              settled =>
+                console.log(
+                  `factory-phase-watch:worker:${JSON.stringify({ event: 'kickoff-sent', action: settled.action })}`,
+                ),
+              error => console.error('factory-phase-watch kickoff failed', error),
+            );
+          }, 50);
+        }
         console.log('factory-phase-worker-ready');
         await expect
           .poll(() => existsSync(process.env.FACTORY_PHASE_TEST_WORKER_STOP!), { timeout: 60_000 })
           .toBe(true);
+        if (kickoffPoll) clearInterval(kickoffPoll);
       } finally {
         await runtime.close();
       }
@@ -871,6 +948,142 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix)(
     }
   },
   // The holder's start (up to 90s) and the polls after it fit inside, so a slow runner fails on the missing step.
+  240_000,
+);
+
+// COR-1761: a session already told its follower `done`, then a board kickoff starts its next stage.
+// With the session live in two processes, the next stage's `done` must still reach the follower.
+it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each(['main', 'worker', 'single'] as const)(
+  "tells a session's follower that a later stage finished (kickoff from %s)",
+  async kickoffFrom => {
+    const model = new LLMock({ port: 0 });
+    const keyPrefix = `factory-later-stage-${randomUUID()}`;
+    const pubsub = new RedisStreamsPubSub({ url: redisUrl!, keyPrefix });
+    const connectionString = await isolatedPostgresSchemaForTests(postgresUrl!);
+    const storage = new PgFactoryStorage({ id: 'factory-test', connectionString });
+    const appData = mkdtempSync(join(tmpdir(), 'factory-evented-later-stage-'));
+    const stopPath = join(appData, 'worker.stop');
+    vi.stubEnv('MASTRA_APP_DATA_DIR', appData);
+    vi.stubEnv('MASTRA_EVENTED_EXECUTION', 'true');
+    vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+    vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+    vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
+    const originId = randomUUID();
+    const sideId = randomUUID();
+    model.on(
+      {
+        predicate: request => {
+          const messages = (request as { messages?: { role: string; content: unknown }[] }).messages ?? [];
+          const last = messages.at(-1);
+          const text = last?.role === 'user' ? JSON.stringify(last.content) : '';
+          return text.includes('<notification') && text.includes(sideId);
+        },
+      },
+      { content: 'Noted.' },
+    );
+    model.onMessage(/Say hello/, { content: 'Hello.' });
+
+    const mainLog: string[] = [];
+    try {
+      await model.start();
+      vi.stubEnv('OPENAI_BASE_URL', `${model.url.replace(/\/+$/, '')}/v1`);
+      vi.stubEnv('OPENAI_API_KEY', 'sk-phase-test');
+      const worker =
+        kickoffFrom === 'single'
+          ? undefined
+          : spawnPhaseWorker(connectionString, keyPrefix, stopPath, undefined, undefined, {
+              FACTORY_PHASE_TEST_WATCH_SESSION: sideId,
+            });
+      let closeRuntime: (() => Promise<void>) | undefined;
+      try {
+        const runtime = await startFactory(release, 'build', [publishSkill], { evented: { storage, pubsub } });
+        closeRuntime = runtime.close;
+        const createSession = async (sessionId: string) => {
+          const response = await runtime.send(
+            'POST',
+            `/web/source-control/projects/${runtime.projectRepository.id}/sessions`,
+            { sessionId },
+          );
+          expect(response.status, await response.text()).toBe(200);
+        };
+        await createSession(originId);
+        await runtime.sourceControl.sessions.create({
+          sessionId: sideId,
+          projectRepositoryId: runtime.projectRepository.id,
+          orgId: ORG,
+          userId: 'phase-user',
+          branch: `${USER_SESSION_BRANCH_PREFIX}${sideId}`,
+          baseBranch: 'main',
+          origin: { sessionId: originId, threadId: originId },
+        });
+        await createSession(sideId);
+        writeFileSync(`${stopPath}.hold`, '');
+        if (worker) await expect.poll(worker.output, { timeout: 90_000 }).toContain('factory-phase-worker-ready');
+
+        const [controller] = Object.values(runtime.mastra.listAgentControllers());
+        const requestContext = phaseUserContext();
+        const session = (await controller!.getSession(sideId, requestContext))!;
+        await session.state.set({ yolo: true });
+        logSessionRunView('main', session, controller!.getCurrentAgent(session), sideId, line => mainLog.push(line));
+
+        const notifications = (await storage.getMastraStorage().getStore('notifications'))!;
+        const doneReports = async () =>
+          (await notifications.listNotifications({ threadId: originId })).filter(
+            record => record.attributes?.backstop === 'true' && record.attributes?.['from-session'] === sideId,
+          );
+        const ends = (side: 'main' | 'worker') =>
+          (side === 'main' ? mainLog.join('\n') : (worker?.output() ?? '')).split('"event":"agent_end"').length - 1;
+
+        // Stage 1: the agent answers and reports nothing, so Factory tells the follower it finished.
+        await session.sendMessage({ content: 'Say hello.', requestContext });
+        await expect.poll(async () => (await doneReports()).length, { timeout: 30_000 }).toBe(1);
+        if (worker) await expect.poll(() => ends('worker'), { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
+        const mainEndsBefore = ends('main');
+        const workerEndsBefore = ends('worker');
+
+        // Stage 2: the board kicks the next stage off on the same session.
+        if (kickoffFrom !== 'worker') {
+          const sent = session.sendSignal(
+            {
+              type: 'user',
+              tagName: 'user',
+              contents: 'Say hello for the next stage.',
+              metadata: { [FACTORY_KICKOFF_METADATA_KEY]: 'stage-2' },
+            },
+            { requestContext, requireDelivery: true },
+          );
+          const settled = await sent.accepted;
+          mainLog.push(`factory-phase-watch:main:${JSON.stringify({ event: 'kickoff-sent', action: settled.action })}`);
+        } else {
+          writeFileSync(`${stopPath}.kickoff`, '');
+          await expect.poll(worker!.output, { timeout: 15_000 }).toContain('"event":"kickoff-sent"');
+        }
+        await expect.poll(() => ends('main'), { timeout: 30_000 }).toBeGreaterThan(mainEndsBefore);
+        if (worker) await expect.poll(() => ends('worker'), { timeout: 30_000 }).toBeGreaterThan(workerEndsBefore);
+        // Room for either process's report of the stage's end to be stored.
+        await new Promise(resolve => setTimeout(resolve, 5_000));
+
+        const reports = await doneReports();
+        const runView = [mainLog.join('\n'), worker?.output() ?? '']
+          .flatMap(text => text.split('\n'))
+          .filter(line => line.startsWith('factory-phase-watch:'))
+          .join('\n');
+        expect(
+          reports.map(record => record.summary),
+          runView,
+        ).toEqual([expect.stringMatching(/ finished\.$/), expect.stringMatching(/ finished\.$/)]);
+      } finally {
+        await worker?.stop();
+        await closeRuntime?.();
+      }
+    } finally {
+      await pubsub.close();
+      await storage.close();
+      await model.stop();
+      vi.unstubAllEnvs();
+      rmSync(appData, { recursive: true, force: true });
+    }
+  },
   240_000,
 );
 
