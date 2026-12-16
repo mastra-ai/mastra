@@ -40,6 +40,7 @@ import {
   ComposerInput,
   ComposerRing,
 } from '@/ds/components/Composer';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 import { MessageScrollerItem } from '@/ds/components/MessageScroller';
 import { PendingIndicator } from '@/ds/components/PendingIndicator';
 import { buildThreadRailTurns, getClientMessageKey, groupTurns, ThreadRail } from '@/ds/components/ThreadRail';
@@ -211,12 +212,8 @@ const ThreadContent = ({
             <ThreadRailLayer turns={threadRailTurns} />
             <ChatShell.Content className={landingShown ? 'flex-none' : undefined}>
               {isLoadingPrevious && (
-                <ChatShell.Column
-                  data-testid="thread-history-older-skeleton"
-                  aria-busy="true"
-                  aria-label="Loading older messages"
-                >
-                  <div className="py-3">{LoadingSkeleton ? <LoadingSkeleton /> : null}</div>
+                <ChatShell.Column>
+                  <LoadingMore label="Loading older messages" />
                 </ChatShell.Column>
               )}
               {isEmpty && isHistoryLoading ? (

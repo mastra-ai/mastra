@@ -2,7 +2,7 @@
 '@mastra/playground-ui': minor
 ---
 
-Added `LoadingMore`, one loading state for a list's next page: a small spinner and "Loading more…", announced to screen readers. Every paged list now shows it instead of its own text, spinner or skeleton row: `DataList.NextPageLoading`, `TracesList.LoadingMore` and the datasets, dataset items, experiments, experiment results, threads, spans, logs, workflow runs, Factory board and transcript history lists.
+Added `LoadingMore`, one loading state for a list's next page: a small spinner and "Loading more…", announced to screen readers. Every paged list now shows it instead of its own text, spinner or skeleton row: `DataList.NextPageLoading`, `TracesList.LoadingMore` and the datasets, dataset items, experiments, experiment results, threads, spans, logs, workflow runs, Factory board, transcript history and agent chat history lists.
 
 ```tsx
 import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
@@ -12,7 +12,7 @@ import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 }
 ```
 
-`DataList.NextPageLoading` takes `label` (announced while the page loads) instead of `loadingText`, and the Factory `LoadMoreSentinel` takes `loadingLabel` instead of `loadingIndicator`.
+`DataList.NextPageLoading` takes `label` (announced while the page loads) instead of `loadingText`, the Factory `LoadMoreSentinel` takes `loadingLabel` instead of `loadingIndicator`, and `BoardItemsSkeleton` no longer takes `rows` (it was only there for the old one-row loading state).
 
 ```tsx
 // Before

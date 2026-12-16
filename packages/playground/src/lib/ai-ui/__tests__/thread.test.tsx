@@ -446,7 +446,7 @@ describe('Thread', () => {
   });
 
   describe('Thread pagination (fetching older messages)', () => {
-    it('renders a loading skeleton at the top when fetching previous page', async () => {
+    it('shows the loading-more state at the top when fetching previous page', async () => {
       server.use(...baseHandlers());
 
       await act(async () => {
@@ -456,20 +456,17 @@ describe('Thread', () => {
       // The live messages should still be visible
       expect(screen.getByText('live question', { selector: 'p' })).toBeTruthy();
 
-      // The skeleton for fetching older messages should be rendered
-      const skeletonColumn = screen.getByLabelText('Loading older messages');
-      expect(skeletonColumn).toBeTruthy();
-      expect(skeletonColumn.getAttribute('aria-busy')).toBe('true');
+      expect(screen.getByRole('status', { name: 'Loading older messages' })).toBeTruthy();
     });
 
-    it('does not render the skeleton when not fetching previous page', async () => {
+    it('does not show the loading-more state when not fetching previous page', async () => {
       server.use(...baseHandlers());
 
       await act(async () => {
         renderThread([userMessage('live question')], { isLoadingPrevious: false });
       });
 
-      expect(screen.queryByLabelText('Loading older messages')).toBeNull();
+      expect(screen.queryByRole('status', { name: 'Loading older messages' })).toBeNull();
     });
   });
 
