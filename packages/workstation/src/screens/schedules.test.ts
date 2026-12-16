@@ -74,7 +74,8 @@ describe('agent schedules', () => {
     await press(app, '\r', /Scheduled nightly-triage; next fire in \d/);
     await gone(app, 'Schedule Support');
 
-    expect(frame(app)).toMatch(/nightly-triage\s+active\s+0 6 \* \* 1-5\s+in \d/);
+    // The notice lands before the list re-read does.
+    await vi.waitFor(() => expect(frame(app)).toMatch(/nightly-triage\s+active\s+0 6 \* \* 1-5\s+in \d/));
     const [created] = await schedules();
     expect(created).toMatchObject({
       name: 'nightly-triage',
