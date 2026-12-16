@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
@@ -421,12 +421,14 @@ describe('Knowledge semantic search over sequence items', () => {
       ['edit', true],
       ['exhaust', false],
     ] as const)('rechecks importer items after concurrent %s (during repair: %s)', async (action, repair) => {
+      const model = conceptEmbedder(embedder);
+      if (model.specificationVersion !== 'v2') throw new Error('Expected v2 test embedder');
       knowledge = new Knowledge({
         storage,
         scopes: { ...knowledgeMemoryScopes(), 'docs:$orgId': {} },
         tools: true,
         vector,
-        embedder: conceptEmbedder(embedder),
+        embedder: model,
         importers: [new Feed({ id: 'b1', target: 'docs:acme#feed' })],
       });
       (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
@@ -442,12 +444,13 @@ describe('Knowledge semantic search over sequence items', () => {
           ops,
         });
       await flush(1, [{ op: 'upsert', item: { sourceId: 'general', title: 'General', body: '', sequence: {} } }]);
-      const upsert = vector.upsert.bind(vector);
+      // Repairs can reuse a published digest without an upsert. Interrupt the embedding itself.
+      const embed = model.doEmbed.bind(model);
       let overlapped = false;
       let inNestedFlush = false;
       let writes = 0;
-      vector.upsert = async input => {
-        if (!inNestedFlush && input.metadata?.some(m => m.kind === 'item')) {
+      vi.spyOn(model, 'doEmbed').mockImplementation(async input => {
+        if (!inNestedFlush) {
           writes++;
           if (writes === 1 || (repair && writes === 2) || action === 'exhaust') {
             overlapped = true;
@@ -465,8 +468,8 @@ describe('Knowledge semantic search over sequence items', () => {
             inNestedFlush = false;
           }
         }
-        return upsert(input);
-      };
+        return embed(input);
+      });
       await flush(2, [message('m1', 'Courier lost the parcel')]);
       expect(overlapped).toBe(true);
       const ids = vector.ids().filter(id => vector.label(id).startsWith('item:'));
@@ -545,10 +548,20 @@ describe('Knowledge semantic search over sequence items', () => {
           externalIds: ['m2'],
         });
         const m2 = items.get('m2')!;
-        const v = rows.find(([id]) => vector.label(id) === `item:${m2.sequenceId}/${m2.id}`)![1];
+        // Physical rows can include retired versions when the adapter cannot delete by ID.
+        const manifest = await new KnowledgeSemanticIndex(
+          vector,
+          conceptEmbedder(embedder),
+          async () => store,
+        ).manifest();
+        const { state } = (await manifest.state())!;
+        const active = await manifest.active({ kind: 'item', sequenceId: m2.sequenceId, id: m2.id }, state.indexName);
+        const v = rows.find(([id]) => id === active.batch!.ids[0])![1];
         // Axis 2 is holiday: m2's vector follows its edit, not the text the outer flush embedded.
         expect(v.indexOf(Math.max(...v))).toBe(2);
-        expect(warnings.some(w => w.includes('deleteVectors is not supported'))).toBe(true);
+        expect(await manifest.list(`debt:${state.indexName}:`, 1)).toHaveLength(1);
+        if (when === 'in the same flush')
+          expect(warnings.some(w => w.includes('deleteVectors is not supported'))).toBe(true);
       },
     );
 
