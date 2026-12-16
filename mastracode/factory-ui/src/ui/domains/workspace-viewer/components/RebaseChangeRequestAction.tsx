@@ -148,13 +148,13 @@ export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseC
               <Txt variant="body-sm">
                 Uncommitted tracked changes or unpushed commits in this session stop the rebase.
               </Txt>
-              {changed && !mutation.isPending ? (
-                <Txt variant="body-sm" className="text-destructive-foreground" role="alert">
-                  This confirmation is out of date. Close the dialog and review the latest commit before rebasing.
-                </Txt>
-              ) : mutation.error ? (
+              {mutation.error ? (
                 <Txt variant="body-sm" className="text-destructive-foreground" role="alert">
                   {mutation.error.message}
+                </Txt>
+              ) : changed && !mutation.isPending ? (
+                <Txt variant="body-sm" className="text-destructive-foreground" role="alert">
+                  This confirmation is out of date. Close the dialog and review the latest commit before rebasing.
                 </Txt>
               ) : null}
             </AlertDialog.Body>

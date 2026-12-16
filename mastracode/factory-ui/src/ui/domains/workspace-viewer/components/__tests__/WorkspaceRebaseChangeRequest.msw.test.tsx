@@ -226,6 +226,28 @@ describe('Rebasing a merge request from the workspace panel', () => {
     expect(screen.getByRole('alertdialog')).toBe(dialog);
   });
 
+  it('keeps the GitLab failure visible when a conflict removes the rebase offer at the same commit', async () => {
+    const reason = 'GitLab could not rebase this merge request: Resolve the conflicts locally.';
+    const counts = installHandlers({
+      rebase: () => {
+        server.use(
+          http.get(CHANGE_REQUEST_URL, () =>
+            HttpResponse.json({ changeRequest: { ...mergeRequest(true), needsRebase: false }, canRebase: true }),
+          ),
+        );
+        return HttpResponse.json({ error: reason }, { status: 409 });
+      },
+    });
+    const { client } = renderPanel();
+
+    const dialog = await confirmRebase();
+
+    await waitForMutationsIdle(client);
+    expect(within(dialog).getByRole('button', { name: 'Rebase' })).toBeDisabled();
+    expect(within(dialog).getByRole('alert').textContent).toBe(reason);
+    expect(counts.rebase).toBe(1);
+  });
+
   /** GitLab takes the rebase but is still running it when the request is answered. */
   async function startRebaseGitLabFinishesLater() {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'], shouldAdvanceTime: true });
