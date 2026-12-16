@@ -1,5 +1,5 @@
 ---
-'@mastra/playground-ui': major
+'@mastra/playground-ui': minor
 ---
 
 Improved drawer close buttons: `DataPanel` and `SideDialog` drawers close with an X at the right end of the header, and arrows are left only for going back. Before, some closed with an X on the right and others with a ← on the left, which reads as "go back".
