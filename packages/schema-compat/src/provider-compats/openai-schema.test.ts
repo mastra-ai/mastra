@@ -764,3 +764,116 @@ describe('OpenAI schema rules: strict limits', () => {
     expect(() => groq.processToJSONSchema(nested(11) as any)).not.toThrow();
   });
 });
+
+// Strict mode cannot express an object with open keys: every object must list its keys and set
+// `additionalProperties: false`. Closing a map that way leaves the model no key to send, so the tool would receive
+// an empty object. A map is sent as a list of `{ key, value }` entries instead, and read back into the map before
+// the arguments are validated against the original schema.
+describe('OpenAI schema rules: a map in strict mode is sent as key/value entries', () => {
+  const entries = (value: JSONSchema7 | boolean, key: JSONSchema7 = S): JSONSchema7 => ({
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: { key, value } as Record<string, JSONSchema7>,
+      required: ['key', 'value'],
+      additionalProperties: false,
+    },
+  });
+  const read = (strict: boolean, schema: z.ZodTypeAny, value: unknown) =>
+    layer(strict).processToCompatSchema(schema)['~standard'].validate(value) as any;
+
+  it('sends a z.record() field as entries in strict mode, and as written without it', () => {
+    const schema = z.object({ tags: z.record(z.string(), z.string()) });
+    const sent = sentRoot(schema, true);
+    expect(sent.properties.tags).toEqual(entries(S));
+    expect(sent.required).toEqual(['tags']);
+    expect(JSON.stringify(sent)).not.toContain('x-entries');
+    expect(sentRoot(schema, false).properties.tags).toEqual(asConverted(schema).properties.tags);
+  });
+
+  it('keeps the key rules and the value schema of a map', () => {
+    const prop = {
+      type: 'object',
+      propertyNames: { pattern: '^[a-z]+$' },
+      additionalProperties: { type: 'integer', minimum: 0 },
+    } as JSONSchema7;
+    expect(sentProperty(prop, true)).toEqual(
+      entries({ type: 'integer', minimum: 0 }, { type: 'string', pattern: '^[a-z]+$' }),
+    );
+  });
+
+  it('lets an optional map be left out with null, and nests maps inside arrays and other maps', () => {
+    const schema = z.object({
+      labels: z.record(z.string(), z.string()).optional(),
+      groups: z.array(z.object({ meta: z.record(z.string(), z.record(z.string(), z.number())) })),
+    });
+    const sent = sentRoot(schema, true);
+    expect(sent.properties.labels).toEqual({ ...entries(S), type: ['array', 'null'] });
+    expect(sent.properties.groups.items.properties.meta).toEqual(entries(entries({ type: 'number' })));
+  });
+
+  it('reads entries back into the map, at any depth, before validating against the original schema', () => {
+    const schema = z.object({
+      tags: z.record(z.string(), z.string()),
+      empty: z.record(z.string(), z.string()),
+      labels: z.record(z.string(), z.string()).optional(),
+      groups: z.array(z.object({ meta: z.record(z.string(), z.record(z.string(), z.number())) })),
+    });
+    const result = read(true, schema, {
+      tags: [
+        { key: 'color', value: 'red' },
+        { key: 'size', value: 'L' },
+      ],
+      empty: [],
+      labels: null,
+      groups: [{ meta: [{ key: 'a', value: [{ key: 'x', value: 1 }] }] }],
+    });
+    expect(result.issues).toBeUndefined();
+    expect(result.value).toEqual({
+      tags: { color: 'red', size: 'L' },
+      empty: {},
+      labels: undefined,
+      groups: [{ meta: { a: { x: 1 } } }],
+    });
+  });
+
+  it('reads entries back for a tool built without strict mode, as a strict AI SDK v5 request sends it', () => {
+    const result = read(false, z.object({ tags: z.record(z.string(), z.string()) }), {
+      tags: [{ key: 'color', value: 'red' }],
+    });
+    expect(result.value).toEqual({ tags: { color: 'red' } });
+    expect(read(false, z.object({ tags: z.record(z.string(), z.string()) }), { tags: { color: 'red' } }).value).toEqual(
+      {
+        tags: { color: 'red' },
+      },
+    );
+  });
+
+  it('rejects a key sent twice instead of keeping one of the values', () => {
+    const result = read(true, z.object({ tags: z.record(z.string(), z.string()) }), {
+      tags: [
+        { key: 'color', value: 'red' },
+        { key: 'color', value: 'blue' },
+      ],
+    });
+    expect(result.issues?.[0]).toMatchObject({ path: ['tags'], message: expect.stringContaining('"color"') });
+  });
+
+  it('refuses a map strict mode cannot express as entries, instead of sending it closed', () => {
+    const mixed = { type: 'object', properties: { a: S }, required: ['a'], additionalProperties: { type: 'number' } };
+    expect(() => sentProperty(mixed as JSONSchema7, true)).toThrow(OpenAISchemaLimitError);
+    expect(() => sentRoot(z.record(z.string(), z.string()), true)).toThrow(OpenAISchemaLimitError);
+    const twoPatterns = { type: 'object', patternProperties: { '^a': S, '^b': { type: 'number' } } } as JSONSchema7;
+    expect(() => sentProperty(twoPatterns, true)).toThrow(OpenAISchemaLimitError);
+  });
+
+  it('still closes an object that only allows extra keys, since it declares no map', () => {
+    const passthrough = {
+      type: 'object',
+      properties: { a: S },
+      required: ['a'],
+      additionalProperties: true,
+    } as JSONSchema7;
+    expect(sentProperty(passthrough, true)).toEqual(closed({ a: S }));
+  });
+});
