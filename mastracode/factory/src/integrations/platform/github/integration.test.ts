@@ -1652,8 +1652,8 @@ describe('PlatformGithubIntegration', () => {
       'github_subscribe_pr',
       'github_unsubscribe_pr',
     ]);
-    // Without a Factory runtime there is nothing to reconcile, but legacy events are still read.
-    expect(integration.workers(context).map(worker => worker.name)).toEqual(['platform-github-events']);
+    // Without a Factory runtime there is nothing to reconcile, but legacy and Connect events are still read.
+    expect(integration.workers(context).map(worker => worker.name)).toEqual(['platform-github-events', 'connect-events']);
     expect(integration.diagnostics()).toEqual({
       mode: 'platform',
       endpointHost: 'platform.example.com',
@@ -2188,7 +2188,7 @@ describe('PlatformGithubIntegration', () => {
     integration.versionControl.initialize({ storage: context.storage.sourceControl });
 
     const workers = integration.workers(context);
-    expect(workers.map(worker => worker.name)).toEqual(['platform-github-events']);
+    expect(workers.map(worker => worker.name)).toEqual(['platform-github-events', 'connect-events']);
     expect(integration.diagnostics()).toMatchObject({
       polling: { enabled: true },
       reconcile: {
@@ -2198,12 +2198,13 @@ describe('PlatformGithubIntegration', () => {
     });
   });
 
-  it('reads events from the Connect GitHub App’s connections', async () => {
+  it('runs no Connect event worker without the mounted controller, when the legacy one is off', async () => {
+    vi.stubEnv('MASTRA_PLATFORM_GITHUB_POLLING_ENABLED', 'false');
+    vi.stubEnv('MASTRA_PLATFORM_GITHUB_RECONCILE_ENABLED', 'false');
     const seed = await createPlatformStorageForTests();
     const integration = createIntegration();
-    const route = integration.connectEventRoute(reconcileContext(seed));
 
-    expect(route?.binding.providerKeys).toEqual(['github']);
+    expect(integration.workers({ ...reconcileContext(seed), controller: undefined })).toEqual([]);
   });
 
   it('keeps the worker alive for the reconcile sweeps when polling is disabled', async () => {
@@ -2213,7 +2214,7 @@ describe('PlatformGithubIntegration', () => {
     const context = reconcileContext(seed);
     integration.versionControl.initialize({ storage: context.storage.sourceControl });
 
-    expect(integration.workers(context).map(worker => worker.name)).toEqual(['platform-github-events']);
+    expect(integration.workers(context).map(worker => worker.name)).toEqual(['platform-github-events', 'connect-events']);
     expect(integration.diagnostics()).toMatchObject({ polling: { enabled: false } });
   });
 
@@ -2227,7 +2228,7 @@ describe('PlatformGithubIntegration', () => {
     integration.versionControl.initialize({ storage: context.storage.sourceControl });
 
     const workers = integration.workers(context);
-    expect(workers.map(worker => worker.name)).toEqual(['platform-github-events']);
+    expect(workers.map(worker => worker.name)).toEqual(['platform-github-events', 'connect-events']);
     expect(integration.diagnostics()).toMatchObject({
       reconcile: {
         pullRequests: { enabled: false },
@@ -2240,7 +2241,7 @@ describe('PlatformGithubIntegration', () => {
     vi.stubEnv('MASTRA_PLATFORM_GITHUB_RECONCILE_ENABLED', 'false');
     const seed = await createPlatformStorageForTests();
     const integration = createIntegration();
-    expect(integration.workers(reconcileContext(seed)).map(worker => worker.name)).toEqual(['platform-github-events']);
+    expect(integration.workers(reconcileContext(seed)).map(worker => worker.name)).toEqual(['platform-github-events', 'connect-events']);
   });
 
   it('removes one issue label through the Platform proxy and surfaces a missing label as a 404', async () => {

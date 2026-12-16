@@ -35,6 +35,12 @@ export interface FakeConnectionEvent {
   unverified?: boolean;
 }
 
+interface FakeTopicEvent {
+  id: string;
+  timestamp: number;
+  fields: Record<string, string>;
+}
+
 export interface FakePlatformRequest {
   method: string;
   path: string;
@@ -83,8 +89,12 @@ export class FakePlatform {
    * `accessToken` here is also what `POST .../github/app/installations/:id/access_tokens` mints.
    */
   readonly credentials = new Map<string, unknown>();
+  /** Events published per events-service topic, oldest first. */
+  readonly topics = new Map<string, FakeTopicEvent[]>();
 
   #url = '';
+  #lastEventId = 1_000;
+  readonly #streams = new Set<{ topic: string; res: ServerResponse }>();
 
   get baseUrl(): string {
     return this.#url;
@@ -98,6 +108,38 @@ export class FakePlatform {
     });
   }
 
+  /** Publishes a `connect`-topic event the way the platform's fan-out does, to every open stream. Returns its id. */
+  publishConnect(event: {
+    connectionId: string;
+    integrationId: string;
+    eventType: string;
+    payload: unknown;
+    sourceEventId?: string;
+    resourceId?: string;
+  }): string {
+    const published = {
+      id: String(++this.#lastEventId),
+      timestamp: Date.now(),
+      fields: {
+        connectionId: event.connectionId,
+        integrationId: event.integrationId,
+        eventType: event.eventType,
+        payload: JSON.stringify(event.payload),
+        ...(event.sourceEventId ? { sourceEventId: event.sourceEventId } : {}),
+        ...(event.resourceId ? { resourceId: event.resourceId } : {}),
+      },
+    };
+    this.topics.set('connect', [...(this.topics.get('connect') ?? []), published]);
+    for (const stream of this.#streams) {
+      if (stream.topic === 'connect') stream.res.write(sseEvent(published));
+    }
+    return published.id;
+  }
+
+  get openStreams(): number {
+    return this.#streams.size;
+  }
+
   count(method: string, path: string): number {
     return this.requests.filter(request => request.method === method && request.path === path).length;
   }
@@ -106,11 +148,20 @@ export class FakePlatform {
     const server = createServer((req, res) => void this.#handle(req, res));
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     this.#url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    onTestFinished(() => new Promise<void>(resolve => server.close(() => resolve())));
+    onTestFinished(() => {
+      for (const stream of this.#streams) stream.res.destroy();
+      this.#streams.clear();
+      return new Promise<void>(resolve => server.close(() => resolve()));
+    });
     return this;
   }
 
   async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const topic = new RegExp(`^/v1/projects/${this.projectId}/topics/([^/?]+)`).exec(req.url ?? '');
+    if (req.method === 'GET' && topic) {
+      this.#stream(decodeURIComponent(topic[1]!), res);
+      return;
+    }
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const text = Buffer.concat(chunks).toString('utf8');
@@ -135,6 +186,15 @@ export class FakePlatform {
     }
     res.setHeader('content-type', reply.contentType ?? 'application/json');
     res.end(JSON.stringify(reply.body));
+  }
+
+  /** An events-service stream that starts at the newest event, as a subscription without a cursor does. */
+  #stream(topic: string, res: ServerResponse): void {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+    res.write(`event: ready\nid: ${this.#lastEventId}\nretry: 1000\ndata: \n\n`);
+    const stream = { topic, res };
+    this.#streams.add(stream);
+    res.on('close', () => this.#streams.delete(stream));
   }
 
   #route(method: string, path: string, query: URLSearchParams, body: unknown): FakeReply {
@@ -244,6 +304,10 @@ function compareStreamIds(a: string, b: string): number {
   const [aMs = 0, aSeq = 0] = a.split('-').map(Number);
   const [bMs = 0, bSeq = 0] = b.split('-').map(Number);
   return aMs - bMs || aSeq - bSeq;
+}
+
+function sseEvent(event: FakeTopicEvent): string {
+  return `event: event\nid: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
 export function startFakePlatform(): Promise<FakePlatform> {

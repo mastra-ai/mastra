@@ -1,4 +1,5 @@
-import { MastraConnectError } from '@mastra/connect';
+import { ConnectEventWorker, MastraConnectError } from '@mastra/connect';
+import type { ConnectEventWorkerOptions } from '@mastra/connect';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
@@ -239,6 +240,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   readonly #githubApiUrl: string | undefined;
   readonly #endpointHost: string;
   readonly #slug: string | undefined;
+  readonly #eventsOptions: ConnectEventWorkerOptions;
   /**
    * Factory's own GitHub identity. Platform credentials do not carry the login
    * they post as, so this starts from the configured slug (usually absent on a
@@ -587,6 +589,8 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
       connect?: PlatformConnectOption;
       /** GitHub REST API the Connect GitHub App's tokens call. Defaults to `https://api.github.com`. */
       githubApiUrl?: string;
+      /** How to read the project's Connect events; defaults to the platform environment. */
+      events?: ConnectEventWorkerOptions;
     } = {},
   ) {
     super({
@@ -600,6 +604,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     this.#legacy = new LegacyGithubTransport(this.connect);
     this.#endpointHost = new URL(this.connect.baseUrl).host;
     this.#slug = options.slug;
+    this.#eventsOptions = options.events ?? {};
     this.#githubApiUrl = options.githubApiUrl;
     this.#switch = new PlatformGithubSwitch({
       integrationId: this.id,
@@ -1226,10 +1231,14 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
 
   /**
    * Polls the legacy GitHub App's event log of each linked repository, and
-   * runs the reconcile sweeps. Switched orgs' `github` events arrive through
-   * the deployment's Connect event poller ({@link handleConnectEvent}).
+   * runs the reconcile sweeps. Switched orgs' `github` events arrive from the
+   * events service ({@link #connectEventWorker}).
    */
   workers(ctx: IntegrationContext): MastraWorker[] {
+    return [...this.#legacyEventWorkers(ctx), ...(ctx.controller ? [this.#connectEventWorker(ctx)] : [])];
+  }
+
+  #legacyEventWorkers(ctx: IntegrationContext): MastraWorker[] {
     if (!this.#pollingEnabled && !this.#pullRequestReconcileEnabled && !this.#issueReconcileEnabled) return [];
     if (!ctx.controller) {
       throw new Error('Platform GitHub event polling requires the mounted Mastra Code controller.');
@@ -1283,10 +1292,33 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   }
 
   /**
-   * `github` webhooks from its connections' platform event logs, for orgs
-   * that switched to the Connect GitHub App.
+   * Reads the project's Connect events and handles `github` webhooks, for
+   * orgs that switched to the Connect GitHub App. Its cursor lives in memory,
+   * so it starts at the newest event: the reconcile sweeps, which run when the
+   * legacy worker starts and on their cadence after, repair what it skipped.
    */
-  protected override async handleConnectEvent(
+  #connectEventWorker(ctx: IntegrationContext): MastraWorker {
+    return new ConnectEventWorker<Record<string, unknown>>(
+      {
+        [FACTORY_GITHUB_PROVIDER_KEY]: async ({ event }) => {
+          // End-user connections carry users' tokens, not the app's webhooks.
+          if (event.resourceId) return;
+          await this.#handleConnectEvent({ ...event, dedupeKey: event.sourceEventId ?? event.id }, ctx);
+        },
+      },
+      {
+        ...this.#eventsOptions,
+        onGap: gap => {
+          logPlatformWarn('Platform GitHub: missed Connect events; the reconcile sweeps repair what they changed', {
+            ...gap,
+          });
+        },
+      },
+    );
+  }
+
+  /** One `github` webhook, for orgs that switched to the Connect GitHub App. */
+  async #handleConnectEvent(
     event: PlatformConnectEventDelivery,
     ctx: IntegrationContext,
   ): Promise<void> {

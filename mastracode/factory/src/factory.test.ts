@@ -4643,12 +4643,13 @@ describe('MastraFactory.prepare integrations', () => {
     expect(names).not.toContain('platform-gitlab-events');
     // Linear's events come through the shared poller; no Linear poller of its own.
     expect(names.filter(name => name.startsWith('platform-linear'))).toEqual([]);
-    // Switched orgs' Connect GitHub events share it too; legacy GitHub App events keep their own poller.
+    // GitHub reads switched orgs' events from the events service, and polls legacy GitHub App events itself.
     expect(names.filter(name => name === 'platform-github-events')).toHaveLength(1);
+    expect(names.filter(name => name === 'connect-events')).toHaveLength(1);
     const poller = args.workers!.find(worker => worker.name === 'platform-connect-event-poller') as unknown as {
       diagnostics(): { integrations: string[] };
     };
-    expect(poller.diagnostics().integrations.sort()).toEqual(['github', 'gitlab', 'linear']);
+    expect(poller.diagnostics().integrations.sort()).toEqual(['gitlab', 'linear']);
   });
 
   it('runs no Platform Connect event poller when no installed integration reads event logs', async () => {
