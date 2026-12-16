@@ -150,7 +150,12 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (!Array.isArray(value)) {
         return value;
       }
-      return value.map(item => this.#traverse(item, resolved.items as Record<string, unknown>, root));
+      const items = resolved.items;
+      // Without an item schema (or with a boolean one) there is nothing to read the entries against.
+      if (!items || typeof items !== 'object' || Array.isArray(items)) {
+        return value;
+      }
+      return value.map(item => this.#traverse(item, items as Record<string, unknown>, root));
     }
 
     const isObjectType =
@@ -210,7 +215,12 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (valueType) {
         const hasType = (variant: Record<string, unknown>, type: string) =>
           (Array.isArray(variant.type) ? (variant.type as string[]) : [variant.type]).includes(type);
-        const exactMatch = nonNullVariants.find(variant => hasType(variant, valueType));
+        const matches = nonNullVariants.filter(variant => hasType(variant, valueType));
+        // Several object branches: read the arguments against the branch they fit, so its optional fields are known.
+        const exactMatch =
+          valueType === 'object' && matches.length > 1
+            ? (matches.find(variant => fitsObject(variant, value as Record<string, unknown>, root)) ?? matches[0])
+            : matches[0];
         if (exactMatch) {
           return { ...schema, ...exactMatch };
         }
@@ -229,6 +239,24 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
 
     return schema;
   }
+}
+
+/**
+ * Whether object arguments fit an object branch: every key is one of its properties, every required key is present
+ * (null counts for a field left out), and each `const` or `enum` property holds an allowed value.
+ */
+function fitsObject(variant: Record<string, unknown>, value: Record<string, unknown>, root: Record<string, unknown>) {
+  const properties = (variant.properties ?? {}) as Record<string, Record<string, unknown>>;
+  const required = (variant.required ?? []) as string[];
+  if (Object.keys(value).some(key => !(key in properties))) return false;
+  if (required.some(key => !(key in value))) return false;
+  return Object.entries(value).every(([key, item]) => {
+    const property = derefLocal(properties[key]!, root);
+    if (!property || typeof property !== 'object') return true;
+    if ('const' in property && property.const !== item) return false;
+    if (Array.isArray(property.enum) && !property.enum.includes(item)) return false;
+    return true;
+  });
 }
 
 /**
@@ -256,7 +284,10 @@ function derefLocal(schema: Record<string, unknown>, root: Record<string, unknow
   }
   if (typeof schema.$ref !== 'string' || !schema.$ref.startsWith('#')) return schema;
   let target: unknown = root;
-  for (const part of schema.$ref.slice(1).split('/').filter(Boolean)) {
+  // `#` is the root; after `#/`, every token counts, including an empty one (a definition named '').
+  const tokens = schema.$ref === '#' ? [] : schema.$ref.startsWith('#/') ? schema.$ref.slice(2).split('/') : null;
+  if (!tokens) return schema;
+  for (const part of tokens) {
     const key = decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');
     target = target && typeof target === 'object' ? (target as Record<string, unknown>)[key] : undefined;
   }

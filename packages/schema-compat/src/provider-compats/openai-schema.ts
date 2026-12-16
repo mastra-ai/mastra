@@ -408,6 +408,8 @@ function toStrictNode(
 
 /** Lets an optional property be sent as `null`, which strict mode needs because every property is required. */
 function withNull(schema: JSONSchema7Definition): JSONSchema7Definition {
+  // `false` admits no value, so the only way to leave the field out is null.
+  if (schema === false) return { type: 'null' };
   if (typeof schema === 'boolean') return schema;
   const node = schema as JSONSchema7 & Record<string, unknown>;
 

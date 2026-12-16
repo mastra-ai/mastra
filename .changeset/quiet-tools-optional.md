@@ -9,13 +9,13 @@ A tool without `strict` is now sent with `strict: false`. Its optional fields an
 
 For a strict tool (`strict: true`, Groq models, AI SDK v4 OpenAI models with structured outputs, or a native OpenAI request that is strict for another reason) Mastra applies OpenAI's strict-mode rules and nothing more:
 
-- every property is required, and an optional property also accepts `null`, which Mastra turns back into `undefined` before the tool runs
+- every property is required, and an optional property also accepts `null`, which Mastra turns back into `undefined` before the tool runs; an optional property whose schema is `false` is sent as `{ "type": "null" }`
 - every object gets `additionalProperties: false`
 - keywords strict mode rejects are removed: `allOf` (merged), `oneOf` (sent as `anyOf`), `not`, `if`/`then`/`else`, `uniqueItems`, `contains`, `minProperties`/`maxProperties`, `propertyNames`, `dependentRequired`, `dependentSchemas`, string formats other than the nine OpenAI supports, regex lookaround and backreferences, and keywords next to `$ref`
 - fine-tuned (`ft:`) models also lose length, range, pattern and format keywords
 - a schema over OpenAI's strict limits (10 levels of nesting, 5,000 properties, and on Chat Completions 1,000 enum values) throws an `OpenAISchemaLimitError` that says which limit it exceeds, also when an AI SDK v5 request is strict for another reason, so the schema is never sent
 
-Mastra still validates tool arguments against the original schema, so removed keywords are still checked. Mastra's own `x-optional` and `x-date` markers are no longer sent to OpenAI, and a `null` sent for an optional field inside a recursive schema is now read as left out, like any other optional field.
+Mastra still validates tool arguments against the original schema, so removed keywords are still checked. Mastra's own `x-optional` and `x-date` markers are no longer sent to OpenAI, and a `null` sent for an optional field inside a recursive schema, on the union branch the arguments match, or behind a `$ref` to a definition named `''` is now read as left out, like any other optional field. Arguments for an array without an item schema reach validation unchanged.
 
 `OpenAISchemaCompatLayer`, `OpenAIReasoningSchemaCompatLayer`, `applyOpenAICompatTransforms` and `applyOpenAICompatToTools` take a new `{ strict }` option. It defaults to `true`.
 
