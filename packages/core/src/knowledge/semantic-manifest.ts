@@ -81,14 +81,23 @@ export class SemanticManifest {
   checkScan(state?: State) {
     if (this.scan && this.scan.generation !== state?.generation) throw new Error(MIGRATE);
   }
-  private async abandon(intent: KnowledgeIndexRecord, indexName: string) {
+  private async abandon(intent: KnowledgeIndexRecord, indexName: string, creator = false) {
     const key = 'garbage:' + indexName;
-    // If the state commit succeeded but its acknowledgement was lost, the
-    // intent is already gone and this CAS cannot retire the live index.
-    if (await this.commit([drop(intent), add(key, [indexName])])) {
-      const [debt] = await this.read([key]);
-      if (debt && (await this.drain(indexName))) await this.commit([drop(debt)]);
+    if (!(await this.commit([drop(intent), add(key, [indexName])]))) {
+      if (!creator) return;
+      // Maintenance may have drained the intent before createIndex returned.
+      // Only the creator knows this unique name can no longer be published.
+      // A lost commit acknowledgement, however, can mean it is already live.
+      const current = (await this.state())?.state;
+      if (current?.indexName === indexName || current?.previous?.includes(indexName)) return;
+      // Refresh existing debt too: an earlier drain may have seen no index.
+      const [prior] = await this.read([key]);
+      if (!(await this.commit([{ ...add(key, [indexName]), expected: prior?.version ?? null }]))) {
+        await this.commit([add(key, [indexName])]);
+      }
     }
+    const [debt] = await this.read([key]);
+    if (debt && (await this.drain(indexName))) await this.commit([drop(debt)]);
   }
   async open(dimension: number, rebuild = false) {
     const current = await this.state();
@@ -133,10 +142,10 @@ export class SemanticManifest {
         return state;
       }
     } catch (error) {
-      await this.abandon(intent, indexName).catch(() => {});
+      await this.abandon(intent, indexName, true).catch(() => {});
       throw error;
     }
-    await this.abandon(intent, indexName);
+    await this.abandon(intent, indexName, true);
     const winner = await this.state();
     this.checkScan(winner?.state);
     if (!winner || winner.state.dimension !== dimension) throw new Error(MIGRATE);
