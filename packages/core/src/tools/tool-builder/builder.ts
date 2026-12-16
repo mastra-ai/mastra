@@ -1203,7 +1203,7 @@ export class CoreToolBuilder extends MastraBase {
     // (e.g. working memory merge updates) need the original optionality preserved.
     const optsOutOfStrictSchemas = 'strict' in this.originalTool && this.originalTool.strict === false;
 
-    if (model && !optsOutOfStrictSchemas) {
+    if (model && !optsOutOfStrictSchemas && this.options.toolSchemaCompat !== false) {
       // Respect the model's own capability flag; do not disable it based solely on specificationVersion.
       const supportsStructuredOutputs =
         'supportsStructuredOutputs' in model ? (model.supportsStructuredOutputs ?? false) : false;

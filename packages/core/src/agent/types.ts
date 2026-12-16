@@ -984,6 +984,15 @@ interface AgentConfigBase<
    */
   errorProcessorDefaults?: boolean;
   /**
+   * Set to `false` to send every tool's input schema as written, without the provider-specific
+   * schema compat rewrites Mastra applies for the agent's model. This turns off the rewrites for
+   * every provider: for OpenAI models they list every optional field as required and nullable, and
+   * for Gemini, Anthropic, DeepSeek and Llama models they remove keywords those providers do not
+   * support. With `false`, those providers may reject a schema that uses such keywords.
+   * Defaults to `true`. A single tool opts out with `strict: false`.
+   */
+  toolSchemaCompat?: boolean;
+  /**
    * Options to pass to the agent upon creation.
    */
   options?: AgentCreateOptions;
