@@ -3067,6 +3067,7 @@ export class Agent<
     workflow.__setLogger(this.logger);
 
     const stateSignalProcessors: Processor[] = [];
+    const durableStateProcessors: Processor[] = [];
     const streamSteps: ReturnType<typeof createStepFromProcessor>[] = [];
     const streamProcessorIds: string[] = [];
 
@@ -3076,6 +3077,7 @@ export class Agent<
       if (isProcessorWorkflow(processorOrWorkflow)) {
         step = processorOrWorkflow;
         stateSignalProcessors.push(...(processorOrWorkflow.__stateSignalProcessors ?? []));
+        durableStateProcessors.push(...(processorOrWorkflow.__durableStateProcessors ?? []));
       } else {
         // Set processorIndex on the processor for span attributes
         const processor = processorOrWorkflow as Processor;
@@ -3093,6 +3095,9 @@ export class Agent<
         }
         if (processor.computeStateSignal) {
           stateSignalProcessors.push(processor);
+        }
+        if (processor.durableState?.length) {
+          durableStateProcessors.push(processor);
         }
       }
       workflow = workflow.then(step);
@@ -3167,6 +3172,9 @@ export class Agent<
     }
     if (stateSignalProcessors.length > 0 && isProcessorWorkflow(committedWorkflow)) {
       committedWorkflow.__stateSignalProcessors = stateSignalProcessors;
+    }
+    if (durableStateProcessors.length > 0 && isProcessorWorkflow(committedWorkflow)) {
+      committedWorkflow.__durableStateProcessors = durableStateProcessors;
     }
 
     // The resulting workflow is compatible with both Input and Output processor types
