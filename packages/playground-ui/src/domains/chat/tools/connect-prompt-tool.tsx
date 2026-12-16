@@ -205,6 +205,7 @@ const ConnectPromptCard = ({ toolCallId, payload, paused, readOnly }: ConnectPro
           const isConnected =
             provider.connected ||
             connectedProviders.has(provider.id) ||
+            (connectOptions?.isConnected?.(provider.id) ?? false) ||
             (hostSettled?.provider === provider.id && hostSettled.status === 'active');
           const isPending = pending?.provider === provider.id || hostPending === provider.id;
           return (

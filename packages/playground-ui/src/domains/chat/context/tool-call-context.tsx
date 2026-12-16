@@ -28,6 +28,11 @@ export interface ConnectPromptOptions {
    * `cancelled` when the user backs out, which leaves the call waiting so they can try again.
    */
   connect: (provider: ConnectPromptProvider) => Promise<'active' | 'cancelled'>;
+  /**
+   * Providers the host knows are connected though the card didn't see it happen, such as a
+   * channel whose sign-in sent the browser away and back.
+   */
+  isConnected?: (providerId: string) => boolean;
 }
 
 export interface ToolCallContextValue {

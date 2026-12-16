@@ -522,6 +522,18 @@ describe('ConnectPromptTool', () => {
       expect(sessions).not.toHaveBeenCalled();
     });
 
+    it('shows a provider connected when the host says so, such as after a sign-in that reloaded the page', async () => {
+      const connect = vi.fn(async () => 'active' as const);
+      renderConnectPrompt({
+        output: connectPromptPayload,
+        connectOptions: { connect, isConnected: id => id === 'linear' },
+      });
+
+      await screen.findByRole('region', { name: 'Connect an account' });
+      expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull();
+      expect(screen.getAllByText('Connected')).toHaveLength(2);
+    });
+
     it('keeps the run waiting when the user backs out of it, so they can try again', async () => {
       const connect = vi.fn(async () => 'cancelled' as const);
 
