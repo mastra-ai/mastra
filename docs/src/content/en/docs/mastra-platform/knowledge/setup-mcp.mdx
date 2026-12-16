@@ -88,13 +88,11 @@ The agent reads a setup playbook from the MCP, then works through it with you:
 
 The agent writes what you decided and why to the reserved `knowledge:setup` scope, so a later setup session picks up where this one ended.
 
-Every applied config is a new version, recorded with who applied it. Only organization admins can change scopes and access rules, delete scopes, grant agents access, or manage Knowledge MCP tokens. Only an admin signed in as a person can create or revoke Knowledge MCP app tokens. Members can add and change importers and curators, write pages, notes, and pins, and pause or stop runs. Viewers can only read.
+Every applied config is a new version, recorded with who applied it. Your [organization role](/docs/mastra-platform/knowledge/overview#roles) decides what you can change.
 
 ## Keep customers separate
 
-To give each customer their own pages that no other customer's agent can read, ask the agent for one scope per customer. It marks those scopes exclusive, so a run that reaches two customers' scopes at once is refused. It then checks that one customer's agent can't read another's pages.
-
-Use a separate agent and a separate curator for each customer. [Keep scopes apart](/docs/knowledge/scopes-and-access#keep-scopes-apart) explains exclusive scopes.
+To give each customer their own pages that no other customer's agent can read, ask the agent for one scope per customer. It marks those scopes exclusive and checks that one customer's agent can't read another's pages. Use a separate agent and a separate curator for each customer. [Keep scopes apart](/docs/knowledge/scopes-and-access#keep-scopes-apart) explains exclusive scopes.
 
 ## What else the agent can do
 
@@ -107,11 +105,9 @@ The setup MCP isn't only for setup. Ask the agent to:
 - Add importers that write to a team or customer scope, change their schedules, run, pause, or resume them, stop a run, check their status, and read their run history and changes.
 - Add curators and change their settings, run them with a one-off note to try out their instructions, read their runs and changes, revert a run, and clear an idle curator's memory.
 
-Clearing a curator's memory can't be undone. It doesn't delete pages, import progress, or run history.
+Clearing a curator's memory can't be undone. See [Clear a curator's memory](/docs/mastra-platform/knowledge/curators#clear-a-curators-memory) for what it removes.
 
-To change where an importer writes, the agent removes it and adds a new one. The new importer imports everything again, the old pages remain in place, and removing the importer deletes its run history. See [Change or remove an importer](/docs/mastra-platform/knowledge/importers#change-or-remove-an-importer).
-
-What it can change follows your organization role. A viewer's agent can only read, and admin-only actions still need an organization admin.
+To change where an importer writes, the agent removes it and adds a new one. The new importer imports everything again, and the old pages remain in place. See [Change or remove an importer](/docs/mastra-platform/knowledge/importers#change-or-remove-an-importer).
 
 ## Related
 

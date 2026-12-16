@@ -54,7 +54,7 @@ Tool results name each page by `ref`, which any of these arguments accepts:
 
 A read of a page that doesn't exist lists up to three close matches by `ref`.
 
-In a page body or note, link to a page with `[[ref]]` or `[[ref|label]]`. The first unescaped `|` starts the display label. Escape a literal `|` in the reference as `\|`, for example `[[Q3 \| Q4 plan|the plan]]`.
+Page bodies and notes can link to other pages. See [Titles and keys that contain `|`](/docs/knowledge/importers#titles-and-keys-that-contain-) for page-link syntax, labels, and escaping `|`.
 
 ## `knowledge_search`
 
@@ -556,7 +556,7 @@ Appending an item needs contributor on "org:acme"; this run has viewer there.
 
 ## `knowledge_note`
 
-Adds, restamps and removes notes. A note is one durable fact on a page. Link a page with the `ref` a Knowledge result or pinned page shows for it, as in `[[org:acme#policies/refund]]`. Never invent a scope address or write a bare `[[a/b]]` path. Its stamp scopes say who can see it: a run reads a note when it can read the page and at least one stamp scope.
+Adds, restamps and removes notes. A note is one durable fact on a page. Use the [page-link syntax](/docs/knowledge/importers#titles-and-keys-that-contain-) with the `ref` a Knowledge result or pinned page shows for it. Never invent a scope address or write a bare `[[a/b]]` path. Its stamp scopes say who can see it: a run reads a note when it can read the page and at least one stamp scope.
 
 <PropertiesTable
   content={[

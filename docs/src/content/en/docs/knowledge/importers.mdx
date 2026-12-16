@@ -248,17 +248,17 @@ When a page already sits at the binding's target, it becomes the importer's fold
 
 Folders can be shared. If that page is another binding's folder or item, it stays that too. Both bindings keep writing and removing their own items under it. When the source removes an item whose page is another binding's folder, Knowledge keeps the page as a stub so that binding's folder keeps its ID.
 
-### Take over an existing page
+### Use an existing page for an item
 
 If an item's place is already taken by a page, your importer takes that page over, whoever wrote it. The page keeps its ID and anything nested under it. The item's title and description replace the page's own.
 
-An item's body replaces the page's body only when the item sends one. A declare sends no body, so the page keeps its body until an upsert sends one. Unless the page was another importer's item, Knowledge saves the body it had before the import in a note on the page. From then on, your importer updates the page like one it created.
+An item's body replaces the page's body only when the item sends one. A declare sends no body. The page keeps its body until an upsert sends one. Unless the page was another importer's item, Knowledge saves the body it had before the import in a note on the page. From then on, your importer updates the page like one it created.
 
 ### Restore or remove a taken-over page
 
 When the source removes an item, Knowledge never deletes a taken-over page. If Knowledge saved a body for the page, the page gets that body back. Otherwise, it becomes a stub.
 
-Each takeover saves the page's current body and replaces any note left by an earlier takeover. This means edits made after a removal are what the next removal restores. A page whose body is empty at takeover time saves no note, so removing its item later leaves a stub. This also applies when an item comes back from the source after a removal and is removed again. If someone deletes the saved note, the page becomes a stub on the next removal, until a later takeover saves a new note.
+Each takeover saves the page's current body and replaces any note left by an earlier takeover. Edits made after a removal are what the next removal restores. A page whose body is empty at takeover time saves no note, so removing its item later leaves a stub. This also applies when an item comes back from the source after a removal and is removed again. If someone deletes the saved note, the page becomes a stub on the next removal, until a later takeover saves a new note.
 
 ### Use multiple importers on the same pages
 
@@ -286,7 +286,7 @@ A new child of that item goes under its `fallbackParent` page when one exists. O
 
 ### Refused items and deleted folders
 
-Knowledge refuses an item when it can't be written, for example when someone changes the page at the same time. Refused items are counted in `counts.refused`, and the run result lists them in `refused`, each with its `sourceId` and a `reason`. The list contains the first 100.
+Knowledge refuses an item when it can't be written, for example when someone edits the page during the write. Refused items are counted in `counts.refused`, and the run result lists them in `refused`, each with its `sourceId` and a `reason`. The list contains the first 100.
 
 Send a refused item again. An importer that reads from a cursor may already have saved a cursor past it, so a normal next run may not resend it. Reset the cursor, or have your importer send the item again another way.
 
