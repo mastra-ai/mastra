@@ -1540,6 +1540,44 @@ void omConfigSchemaMatchesType;
 const memorySettingsChangedSchema = z.object({ ok: z.literal(true), config: omConfigSchema });
 const memoryFactoryIdSchema = factoryIdSchema('memory settings');
 
+const intakeSelectionSchema = z.object({
+  enabled: z.boolean().describe('Whether the service brings issues in'),
+  sourceIds: z
+    .array(z.string().min(1).max(1024))
+    .max(200)
+    .nullable()
+    .describe('The source ids to sync, from factory_intake_source_list; null selects none'),
+  repositoryByLinearProject: z
+    .record(z.string(), z.string())
+    .optional()
+    .describe('Linear only: the repository (owner/name) each Linear project works in'),
+});
+const intakeConfigSchema = z.record(z.string(), intakeSelectionSchema);
+const intakeConfigResponseSchema = z.object({ config: intakeConfigSchema });
+
+const intakeFactoryProjectIdSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .describe("This Factory's project id, from factory_project_get");
+const intakeBindingSchema = z.object({
+  integrationId: z.string(),
+  sourceId: z.string(),
+  factoryProjectId: z.string(),
+  labels: z.array(z.string()).nullable(),
+  createdAt: z.string(),
+  approvedAt: z.string().nullable(),
+});
+const intakeBindingsResponseSchema = z.object({ bindings: z.array(intakeBindingSchema) });
+const intakeBindingSourceSchema = {
+  integrationId: z.string().min(1).max(256).describe('The service, such as linear, jira or github'),
+  sourceId: z.string().min(1).max(1024).describe('The source id, from factory_intake_source_list'),
+};
+
+const intakeFailuresSchema = z
+  .array(z.object({ integrationId: z.string(), message: z.string() }))
+  .describe("Services that couldn't be read; the rest still answered");
+
 export const FACTORY_ROUTE_CONTRACTS = {
   projectList: {
     method: 'GET',
@@ -2259,6 +2297,104 @@ export const FACTORY_ROUTE_CONTRACTS = {
       "Set whether memory reads files and images in a conversation: 'auto', true or false. Yours unless factoryId names this Factory's shared settings, which only organization admins change",
     bodySchema: z.object({ value: z.union([z.literal('auto'), z.boolean()]), factoryId: memoryFactoryIdSchema }),
     responseSchema: memorySettingsChangedSchema,
+  },
+  intakeConfigGet: {
+    method: 'GET',
+    path: '/web/intake/config',
+    description:
+      "Get the organization's intake config: for each service, whether it brings issues in and which of its sources it syncs",
+    responseSchema: intakeConfigResponseSchema,
+  },
+  intakeConfigUpdate: {
+    method: 'PUT',
+    path: '/web/intake/config',
+    description:
+      'Choose which sources each named service syncs: a service you name syncs exactly the sources you list, and services you leave out keep theirs. Organization admins only',
+    bodySchema: intakeConfigSchema,
+    responseSchema: intakeConfigResponseSchema,
+  },
+  intakeBindingList: {
+    method: 'GET',
+    path: '/web/intake/bindings',
+    description: 'List which Factory project each synced source feeds, with the labels it takes',
+    responseSchema: intakeBindingsResponseSchema,
+  },
+  intakeBindingSet: {
+    method: 'PUT',
+    path: '/web/intake/bindings',
+    description:
+      'Make a synced source feed a Factory project, or stop it with factoryProjectId null. Jira takes labels to share a source between Factories. Organization admins only',
+    bodySchema: z.object({
+      ...intakeBindingSourceSchema,
+      factoryProjectId: intakeFactoryProjectIdSchema.nullable(),
+      labels: z
+        .array(z.string().max(255))
+        .max(50)
+        .nullable()
+        .optional()
+        .describe(
+          'Jira only: the labels whose issues this Factory takes; null takes all, leaving it out keeps the filter',
+        ),
+    }),
+    responseSchema: intakeBindingsResponseSchema,
+  },
+  intakeBindingDelete: {
+    method: 'DELETE',
+    path: '/web/intake/bindings',
+    description:
+      "Stop a source feeding one Factory project, leaving its other Factories' bindings. Organization admins only",
+    querySchema: z.object({ ...intakeBindingSourceSchema, factoryProjectId: intakeFactoryProjectIdSchema }),
+    responseSchema: intakeBindingsResponseSchema,
+  },
+  intakeSourceList: {
+    method: 'GET',
+    path: '/web/intake/sources',
+    description:
+      'List the sources each connected service offers, such as Linear teams or GitHub repositories, by the id intake config and bindings take',
+    querySchema: z.object({
+      integrationId: z.string().optional().describe('Only this service, such as linear'),
+    }),
+    responseSchema: z.object({
+      sources: z.array(
+        z.object({
+          integrationId: z.string(),
+          id: z.string(),
+          name: z.string(),
+          type: z.string(),
+          metadata: z.record(z.string(), z.unknown()).optional(),
+        }),
+      ),
+      failures: intakeFailuresSchema,
+    }),
+  },
+  intakeItemList: {
+    method: 'GET',
+    path: '/web/intake/items',
+    description: 'List the issues in the synced sources, a page per call; pass nextCursor back for the next page',
+    querySchema: z.object({ cursor: z.string().optional().describe('nextCursor from the previous page') }),
+    responseSchema: z.object({
+      items: z.array(
+        z.object({
+          integrationId: z.string(),
+          sourceId: z.string(),
+          title: z.string(),
+          status: z.string().optional(),
+          labels: z.array(z.string()).optional(),
+          assignee: z.string().nullable().optional(),
+          createdAt: z.string().optional(),
+          updatedAt: z.string().optional(),
+          metadata: z.record(z.string(), z.unknown()).optional(),
+          externalSource: z.object({
+            integrationId: z.string(),
+            type: z.string(),
+            externalId: z.string(),
+            url: z.string().optional(),
+          }),
+        }),
+      ),
+      nextCursor: z.string().nullable(),
+      failures: intakeFailuresSchema,
+    }),
   },
 } as const satisfies Record<string, FactoryRouteContract>;
 

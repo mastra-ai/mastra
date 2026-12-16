@@ -1728,6 +1728,14 @@ mastra api factory memory model observer '{"modelId":"auto"}'
 mastra api factory memory get '{"factoryId":"<project-id>"}'
 ```
 
+Set up intake: find a source, sync it, and point it at a Factory project. Anyone in the organization can read intake settings, and only organization admins can change them:
+
+```bash
+mastra api factory intake sources '{"integrationId":"linear"}'
+mastra api factory intake-config set '{"linear":{"enabled":true,"sourceIds":["<team-id>"]}}'
+mastra api factory intake-binding set '{"integrationId":"linear","sourceId":"<team-id>","factoryProjectId":"<project-id>"}'
+```
+
 Inspect the generated request schema before sending a governed work-item transition:
 
 ```bash

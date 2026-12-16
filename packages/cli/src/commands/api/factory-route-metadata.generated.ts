@@ -105,6 +105,25 @@ export const FACTORY_API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "DELETE /web/intake/bindings": {
+    "contractKey": "intakeBindingDelete",
+    "method": "DELETE",
+    "path": "/web/intake/bindings",
+    "description": "Stop a source feeding one Factory project, leaving its other Factories' bindings. Organization admins only",
+    "pathParams": [],
+    "queryParams": [
+      "factoryProjectId",
+      "integrationId",
+      "sourceId"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "bindings"
+    }
+  },
   "DELETE /web/user-sessions/:sessionId": {
     "contractKey": "sessionDelete",
     "method": "DELETE",
@@ -755,6 +774,68 @@ export const FACTORY_API_ROUTE_METADATA = {
     "responseShape": {
       "kind": "object-property",
       "listProperty": "tools"
+    }
+  },
+  "GET /web/intake/bindings": {
+    "contractKey": "intakeBindingList",
+    "method": "GET",
+    "path": "/web/intake/bindings",
+    "description": "List which Factory project each synced source feeds, with the labels it takes",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "bindings"
+    }
+  },
+  "GET /web/intake/config": {
+    "contractKey": "intakeConfigGet",
+    "method": "GET",
+    "path": "/web/intake/config",
+    "description": "Get the organization's intake config: for each service, whether it brings issues in and which of its sources it syncs",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "GET /web/intake/items": {
+    "contractKey": "intakeItemList",
+    "method": "GET",
+    "path": "/web/intake/items",
+    "description": "List the issues in the synced sources, a page per call; pass nextCursor back for the next page",
+    "pathParams": [],
+    "queryParams": [
+      "cursor"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "GET /web/intake/sources": {
+    "contractKey": "intakeSourceList",
+    "method": "GET",
+    "path": "/web/intake/sources",
+    "description": "List the sources each connected service offers, such as Linear teams or GitHub repositories, by the id intake config and bindings take",
+    "pathParams": [],
+    "queryParams": [
+      "integrationId"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "sources"
     }
   },
   "GET /web/user-sessions/:sessionId": {
@@ -1593,6 +1674,40 @@ export const FACTORY_API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "PUT /web/intake/bindings": {
+    "contractKey": "intakeBindingSet",
+    "method": "PUT",
+    "path": "/web/intake/bindings",
+    "description": "Make a synced source feed a Factory project, or stop it with factoryProjectId null. Jira takes labels to share a source between Factories. Organization admins only",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [
+      "factoryProjectId",
+      "integrationId",
+      "labels",
+      "sourceId"
+    ],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "bindings"
+    }
+  },
+  "PUT /web/intake/config": {
+    "contractKey": "intakeConfigUpdate",
+    "method": "PUT",
+    "path": "/web/intake/config",
+    "description": "Choose which sources each named service syncs: a service you name syncs exactly the sources you list, and services you leave out keep theirs. Organization admins only",
+    "pathParams": [],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "PUT /web/user-sessions/:sessionId/title": {
     "contractKey": "sessionTitleUpdate",
     "method": "PUT",
@@ -1826,6 +1941,93 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       },
       "required": [
         "ok"
+      ]
+    }
+  },
+  "DELETE /web/intake/bindings": {
+    "query": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "integrationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The service, such as linear, jira or github"
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "The source id, from factory_intake_source_list"
+        },
+        "factoryProjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "This Factory's project id, from factory_project_get"
+        }
+      },
+      "required": [
+        "integrationId",
+        "sourceId",
+        "factoryProjectId"
+      ]
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "integrationId": {
+                "type": "string"
+              },
+              "sourceId": {
+                "type": "string"
+              },
+              "factoryProjectId": {
+                "type": "string"
+              },
+              "labels": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "approvedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "integrationId",
+              "sourceId",
+              "factoryProjectId",
+              "labels",
+              "createdAt",
+              "approvedAt"
+            ]
+          }
+        }
+      },
+      "required": [
+        "bindings"
       ]
     }
   },
@@ -7489,6 +7691,347 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       "required": [
         "tools"
       ]
+    }
+  },
+  "GET /web/intake/bindings": {
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "integrationId": {
+                "type": "string"
+              },
+              "sourceId": {
+                "type": "string"
+              },
+              "factoryProjectId": {
+                "type": "string"
+              },
+              "labels": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "approvedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "integrationId",
+              "sourceId",
+              "factoryProjectId",
+              "labels",
+              "createdAt",
+              "approvedAt"
+            ]
+          }
+        }
+      },
+      "required": [
+        "bindings"
+      ]
+    }
+  },
+  "GET /web/intake/config": {
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "config": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "description": "Whether the service brings issues in"
+              },
+              "sourceIds": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/__schema0"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The source ids to sync, from factory_intake_source_list; null selects none"
+              },
+              "repositoryByLinearProject": {
+                "description": "Linear only: the repository (owner/name) each Linear project works in",
+                "$ref": "#/$defs/__schema2"
+              }
+            },
+            "required": [
+              "enabled",
+              "sourceIds"
+            ]
+          }
+        }
+      },
+      "required": [
+        "config"
+      ],
+      "$defs": {
+        "__schema0": {
+          "maxItems": 200,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema1"
+          }
+        },
+        "__schema1": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "__schema2": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "GET /web/intake/items": {
+    "query": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "description": "nextCursor from the previous page",
+          "$ref": "#/$defs/__schema0"
+        }
+      },
+      "$defs": {
+        "__schema0": {
+          "type": "string"
+        }
+      }
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "integrationId": {
+                "type": "string"
+              },
+              "sourceId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "assignee": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "metadata": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              "externalSource": {
+                "type": "object",
+                "properties": {
+                  "integrationId": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "externalId": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "integrationId",
+                  "type",
+                  "externalId"
+                ]
+              }
+            },
+            "required": [
+              "integrationId",
+              "sourceId",
+              "title",
+              "externalSource"
+            ]
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "description": "Services that couldn't be read; the rest still answered"
+        }
+      },
+      "required": [
+        "items",
+        "nextCursor",
+        "failures"
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "object",
+          "properties": {
+            "integrationId": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "integrationId",
+            "message"
+          ]
+        }
+      }
+    }
+  },
+  "GET /web/intake/sources": {
+    "query": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "integrationId": {
+          "description": "Only this service, such as linear",
+          "$ref": "#/$defs/__schema0"
+        }
+      },
+      "$defs": {
+        "__schema0": {
+          "type": "string"
+        }
+      }
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "integrationId": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "metadata": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "integrationId",
+              "id",
+              "name",
+              "type"
+            ]
+          }
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "description": "Services that couldn't be read; the rest still answered"
+        }
+      },
+      "required": [
+        "sources",
+        "failures"
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "object",
+          "properties": {
+            "integrationId": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "integrationId",
+            "message"
+          ]
+        }
+      }
     }
   },
   "GET /web/user-sessions/:sessionId": {
@@ -16607,6 +17150,250 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       ]
     }
   },
+  "PUT /web/intake/bindings": {
+    "body": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "integrationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The service, such as linear, jira or github"
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "The source id, from factory_intake_source_list"
+        },
+        "factoryProjectId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "This Factory's project id, from factory_project_get"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "labels": {
+          "description": "Jira only: the labels whose issues this Factory takes; null takes all, leaving it out keeps the filter",
+          "$ref": "#/$defs/__schema0"
+        }
+      },
+      "required": [
+        "integrationId",
+        "sourceId",
+        "factoryProjectId"
+      ],
+      "$defs": {
+        "__schema0": {
+          "anyOf": [
+            {
+              "maxItems": 50,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema1"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "__schema1": {
+          "type": "string",
+          "maxLength": 255
+        }
+      }
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "integrationId": {
+                "type": "string"
+              },
+              "sourceId": {
+                "type": "string"
+              },
+              "factoryProjectId": {
+                "type": "string"
+              },
+              "labels": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "approvedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "integrationId",
+              "sourceId",
+              "factoryProjectId",
+              "labels",
+              "createdAt",
+              "approvedAt"
+            ]
+          }
+        }
+      },
+      "required": [
+        "bindings"
+      ]
+    }
+  },
+  "PUT /web/intake/config": {
+    "body": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the service brings issues in"
+          },
+          "sourceIds": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/__schema0"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The source ids to sync, from factory_intake_source_list; null selects none"
+          },
+          "repositoryByLinearProject": {
+            "description": "Linear only: the repository (owner/name) each Linear project works in",
+            "$ref": "#/$defs/__schema2"
+          }
+        },
+        "required": [
+          "enabled",
+          "sourceIds"
+        ]
+      },
+      "$defs": {
+        "__schema0": {
+          "maxItems": 200,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema1"
+          }
+        },
+        "__schema1": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "__schema2": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "config": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "description": "Whether the service brings issues in"
+              },
+              "sourceIds": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/__schema0"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The source ids to sync, from factory_intake_source_list; null selects none"
+              },
+              "repositoryByLinearProject": {
+                "description": "Linear only: the repository (owner/name) each Linear project works in",
+                "$ref": "#/$defs/__schema2"
+              }
+            },
+            "required": [
+              "enabled",
+              "sourceIds"
+            ]
+          }
+        }
+      },
+      "required": [
+        "config"
+      ],
+      "$defs": {
+        "__schema0": {
+          "maxItems": 200,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema1"
+          }
+        },
+        "__schema1": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "__schema2": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
   "PUT /web/user-sessions/:sessionId/title": {
     "path": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -16805,6 +17592,7 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "projectSandboxEnvDelete": "DELETE /web/factory/projects/:id/sandbox-envs/:name",
   "skillOverrideRevert": "DELETE /web/factory/projects/:id/skills/:name",
   "workItemDelete": "DELETE /web/factory/work-items/:id",
+  "intakeBindingDelete": "DELETE /web/intake/bindings",
   "sessionDelete": "DELETE /web/user-sessions/:sessionId",
   "defaultModelGet": "GET /web/config/default-model",
   "modelList": "GET /web/config/models",
@@ -16841,6 +17629,10 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "workItemStarters": "GET /web/factory/projects/:id/work-items/starters",
   "skillList": "GET /web/factory/skills",
   "toolCatalog": "GET /web/factory/tools",
+  "intakeBindingList": "GET /web/intake/bindings",
+  "intakeConfigGet": "GET /web/intake/config",
+  "intakeItemList": "GET /web/intake/items",
+  "intakeSourceList": "GET /web/intake/sources",
   "sessionGet": "GET /web/user-sessions/:sessionId",
   "projectUpdate": "PATCH /web/factory/projects/:id",
   "boardReplace": "PATCH /web/factory/projects/:id/boards/:boardKey",
@@ -16884,6 +17676,8 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "projectSandboxEnvSet": "PUT /web/factory/projects/:id/sandbox-envs/:name",
   "skillOverrideSave": "PUT /web/factory/projects/:id/skills/:name",
   "workItemWorkingPullRequest": "PUT /web/factory/projects/:id/work-items/:workItemId/working-pull-request",
+  "intakeBindingSet": "PUT /web/intake/bindings",
+  "intakeConfigUpdate": "PUT /web/intake/config",
   "sessionTitleUpdate": "PUT /web/user-sessions/:sessionId/title",
   "sessionVisibilityUpdate": "PUT /web/user-sessions/:sessionId/visibility"
 } as const;
