@@ -1125,7 +1125,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
             ({ headSha } = await rebasePullRequest({ ...ref, expectedHeadSha: previousHeadSha }));
           } catch (error) {
             if (!(error instanceof RebasePendingError)) return c.json({ error: errorMessage(error) }, 409);
-            // The code host took the rebase and may still rewrite the branch after this request ends.
+            // The code host may have queued the rebase and could still rewrite the branch after this request ends.
             // Letting go now would strand the checkout on the replaced head, so the hold stays and the
             // checkout follows whenever the code host finishes; the agent waits until then.
             handedOff = true;

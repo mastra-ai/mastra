@@ -146,9 +146,9 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     if (input.expectedHeadSha !== undefined && before.sha !== input.expectedHeadSha) {
       throw new Error('The merge request changed while checking the session branch. Review the latest push and try again.');
     }
-    await context.api.rebaseMergeRequest(input.sourceId, mergeRequestIid);
 
-    // GitLab rebases in a background job and reports its outcome only on the merge request.
+    // A lost response can precede even the first sign of the queued job.
+    let awaitingAcknowledgement = false;
     const intervalMs = deps.rebasePolling?.intervalMs ?? REBASE_POLL_INTERVAL_MS;
     const pause = () => new Promise(resolve => setTimeout(resolve, intervalMs));
     /** The outcome once GitLab has one; `null` while its job runs. Throws `RebaseFailed` when GitLab could not rebase. */
@@ -157,19 +157,22 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
         includeRebaseInProgress: true,
         includeDivergedCommitsCount: true,
       });
-      if (current.rebase_in_progress) return null;
+      if (current.rebase_in_progress) {
+        awaitingAcknowledgement = false;
+        return null;
+      }
       // A moved head is the proof of a rebase; `merge_error` can be left over from an earlier attempt.
       // An unmoved head is fine only when GitLab counts no commits between the branch and its target:
       // a status other than `need_rebase` proves nothing, since a failed rebase leaves `conflict` too.
       if (current.sha !== before.sha || current.diverged_commits_count === 0) {
         return { previousHeadSha: before.sha, headSha: current.sha };
       }
+      if (awaitingAcknowledgement && current.merge_error === before.merge_error) return null;
       throw new RebaseFailed(
         `GitLab could not rebase this merge request: ${current.merge_error?.trim() || 'it did not report a reason'}. Rebase the branch by hand and resolve any conflicts.`,
       );
     };
-    // GitLab took the job, so from here an unanswered read or a slow job says nothing about the branch:
-    // it may still be rewritten. Whoever keeps waiting rides out failed reads until GitLab answers.
+    // Keep the checkout held through transient read failures while the branch may still move.
     const waitForOutcome = async () => {
       const deadline = Date.now() + (deps.rebasePolling?.pendingTimeoutMs ?? REBASE_PENDING_TIMEOUT_MS);
       for (;;) {
@@ -193,6 +196,17 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
         waitForOutcome,
         cause,
       });
+
+    try {
+      await context.api.rebaseMergeRequest(input.sourceId, mergeRequestIid);
+    } catch (error) {
+      // GitLab refused a 4xx request. A timeout, dropped connection or gateway failure may
+      // have lost the acknowledgement after the job was queued. Poll without resubmitting.
+      if (!(error instanceof GitLabApiError)) throw error;
+      if (error.status !== null && error.status < 500 && error.status !== 408) throw error;
+      awaitingAcknowledgement = true;
+      throw pending(error);
+    }
 
     const deadline = Date.now() + (deps.rebasePolling?.timeoutMs ?? REBASE_TIMEOUT_MS);
     for (;;) {

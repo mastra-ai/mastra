@@ -362,6 +362,7 @@ export class GitLabApiClient {
     await this.#request<unknown>(
       'PUT',
       `/api/v4/projects/${encodeURIComponent(projectId)}/merge_requests/${mergeRequestIid}/rebase`,
+      { ignoreResponseBody: true },
     );
   }
 
@@ -657,7 +658,7 @@ export class GitLabApiClient {
   async #request<T>(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
-    options: { query?: Record<string, string | number | undefined>; body?: unknown } = {},
+    options: { query?: Record<string, string | number | undefined>; body?: unknown; ignoreResponseBody?: boolean } = {},
   ): Promise<T> {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(options.query ?? {})) {
@@ -718,6 +719,11 @@ export class GitLabApiClient {
     if (!response.ok) {
       const message = (await extractError(response)).split(direct.accessToken).join('[REDACTED]');
       throw new GitLabApiError(message, response.status);
+    }
+    if (options.ignoreResponseBody) {
+      // For queued work the successful status is the acknowledgement, even if the body is truncated.
+      await response.body?.cancel().catch(() => {});
+      return undefined as T;
     }
     if (response.status === 204) return undefined as T;
     return (await response.json()) as T;

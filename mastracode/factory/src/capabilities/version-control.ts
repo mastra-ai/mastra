@@ -120,7 +120,7 @@ export interface RebasePullRequestResult {
 }
 
 /**
- * Thrown by `rebasePullRequest` when the provider accepted the rebase but its
+ * Thrown by `rebasePullRequest` when the provider may have accepted a rebase but its
  * outcome was still unknown when the wait ended: the provider may yet rewrite
  * the branch. The caller decides whether to keep waiting.
  */
@@ -341,7 +341,7 @@ export interface VersionControl {
    * Rebase the change request's head branch onto its base branch on the
    * provider, without merging it, and resolve once the provider has finished.
    * Rejects when the provider could not rebase (conflicts, a protected head
-   * branch), and with a {@link RebasePendingError} when the provider accepted
+   * branch), and with a {@link RebasePendingError} when the provider may have accepted
    * the rebase but had not reported an outcome by the end of the wait.
    * If supplied, compare the provider's latest head with `expectedHeadSha` before requesting the rewrite.
    * Optional because not every provider can rebase server-side.

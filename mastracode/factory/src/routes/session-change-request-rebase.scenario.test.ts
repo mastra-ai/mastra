@@ -42,6 +42,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
   let finishGitLabJob: (() => void) | undefined;
   /** How many merge request reads GitLab fails after it accepted a rebase. */
   let failedReadsAfterRebase: number;
+  let lostAcknowledgement: 'disconnect' | 'gateway' | undefined;
   let audited: Array<{ action: string; metadata?: Record<string, unknown> }>;
   let sourceControl: SourceControlStorageHandle;
   let session: SourceControlSession;
@@ -105,6 +106,8 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
         else job();
         accepted = true;
         whileGitLabRebases?.();
+        if (lostAcknowledgement === 'disconnect') throw new TypeError('Connection reset');
+        if (lostAcknowledgement === 'gateway') return json({ message: 'Bad Gateway' }, 502);
         return json({ rebase_in_progress: true }, 202);
       }
       if (accepted && failedReadsAfterRebase > 0) {
@@ -155,6 +158,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     slowGitLabJob = false;
     finishGitLabJob = undefined;
     failedReadsAfterRebase = 0;
+    lostAcknowledgement = undefined;
     audited = [];
 
     git(root, 'init', '--bare', '--initial-branch=main', origin);
@@ -474,6 +478,27 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     await writeFile(path.join(checkout, 'feature.txt'), 'feature v2\n');
     git(checkout, 'commit', '-am', 'Follow up');
     git(checkout, 'push', 'origin', BRANCH);
+  });
+
+  it.each(['disconnect', 'gateway'] as const)('follows the queued job after a lost PUT response (%s)', async failure => {
+    slowGitLabJob = true;
+    lostAcknowledgement = failure;
+
+    const response = await rebase();
+
+    expect(response.status).toBe(202);
+    await expect(agentIsHeld()).resolves.toBe(true);
+    expect((await rebase()).status).toBe(409);
+    finishGitLabJob!();
+    await agentReachesItsNextStep();
+
+    expect(gitlabRequests.filter(entry => entry.startsWith('PUT'))).toHaveLength(1);
+    expect(remoteHead()).not.toBe(pushedHead);
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead());
+    expect(audited).toHaveLength(1);
+    await expect((await request('')).json()).resolves.toMatchObject({
+      rebase: { status: 'synced', headSha: remoteHead() },
+    });
   });
 
   it('follows a rebase GitLab finished while its API could not be read', async () => {
