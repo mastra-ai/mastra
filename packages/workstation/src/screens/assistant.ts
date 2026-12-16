@@ -65,8 +65,26 @@ const maxLines = 2_000;
 
 const INTRO =
   'Ask in plain language: agents, traces, infrastructure, knowledge, memory, connections.\n' +
-  'Operator reads this project with your credentials and asks before every change.\n' +
+  'Operator reads freely and asks before every change.\n' +
   'Coding tasks run Mastra Code in a sandbox; it asks before each edit and command.';
+
+/** Marks a notice that reports setup finishing, shown in the success color. */
+const READY = '✓ ';
+
+/** Who Operator works for and where, for its welcome. */
+export interface AssistantWelcome {
+  userName?: string;
+  organization: () => string | undefined;
+  project: () => string;
+}
+
+/** The welcome's first line: the person by name when known, and the organization and project Operator works in. */
+export function welcomeLine(welcome: AssistantWelcome): string {
+  const organization = welcome.organization();
+  const where = `${organization ? `${organization} › ` : ''}${welcome.project()}`;
+  const hello = welcome.userName ? `Hi ${welcome.userName}. ` : '';
+  return `${hello}Operator works in ${where} with your credentials.`;
+}
 
 /** How Operator's fleet tools reach the person's threads with managed agents. */
 export interface AssistantFleet {
@@ -133,6 +151,7 @@ export class Assistant extends Screen {
     private readonly projectId: string,
     private readonly gateway: AssistantGatewayOptions = {},
     private readonly fleet?: AssistantFleet,
+    private readonly welcome?: AssistantWelcome,
   ) {
     super(env);
     this.#field = new TextField({
@@ -262,7 +281,7 @@ export class Assistant extends Screen {
       });
       await this.gateway.keyStore?.save(this.projectId, { keyId: created.keyId, apiKey: created.apiKey });
       this.#key = created.apiKey;
-      this.#notice = 'Created the "Mastra Workstation" Gateway key ($25/month limit; change it on the Gateway page).';
+      this.#notice = `${READY}Operator is set up: created the "Mastra Workstation" Gateway key ($25/month limit, editable on the Gateway page).`;
       this.changed();
       return true;
     } catch (error) {
@@ -570,7 +589,12 @@ export class Assistant extends Screen {
   #transcript(width: number): string[] {
     if (this.#setup) return errorCard(bound(this.#setup), width);
     if (!this.#entries.length)
-      return INTRO.split('\n').map(line => CHAT_INDENT_STR + theme.fg('muted', fitLine(line, width - 2)));
+      return [
+        ...(this.welcome
+          ? [CHAT_INDENT_STR + theme.fg('text', fitLine(safeText(welcomeLine(this.welcome)), width - 2))]
+          : []),
+        ...INTRO.split('\n').map(line => CHAT_INDENT_STR + theme.fg('muted', fitLine(line, width - 2))),
+      ];
     const lines: string[] = [];
     const add = (chunk: string[]) => {
       if (!chunk.length) return;
@@ -602,6 +626,14 @@ export class Assistant extends Screen {
     return lines.length > maxLines
       ? [theme.fg('muted', `… ${lines.length - maxLines} earlier lines hidden`), ...lines.slice(-maxLines)]
       : lines;
+  }
+
+  /** What the working row says: waiting on an answer, the tool running now, or who is at work. */
+  #doing(): string {
+    if (this.#approvals.length) return 'awaiting y/n';
+    const last = this.#entries.at(-1)?.tool;
+    if (last?.state === 'running') return `running ${last.name}`;
+    return this.#running ? 'working' : 'coding';
   }
 
   render(width: number, height: number, focused: boolean): string[] {
@@ -642,8 +674,10 @@ export class Assistant extends Screen {
     const workingSince = this.#runStartedAt ?? this.#codingView?.startedAt;
     return [
       ...block(lines.slice(Math.max(0, end - viewport), end), viewport),
-      this.#notice ? ` ${theme.fg('warning', safeText(this.#notice))}` : '',
-      workingSince !== undefined ? workingRow(now - workingSince, now, 'Esc') : '',
+      this.#notice
+        ? ` ${theme.fg(this.#notice.startsWith(READY) ? 'success' : 'warning', safeText(this.#notice))}`
+        : '',
+      workingSince !== undefined ? workingRow(now - workingSince, now, 'Esc', this.#doing()) : '',
       ...promptPanel(field, this.#field.value, inner, focused && !approving),
       top,
     ].map(line => ` ${fitLine(line, inner)}`);

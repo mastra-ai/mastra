@@ -370,6 +370,35 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).toContain('● Ready');
   });
 
+  it('opens Go to on the jump last made from the section, so Enter repeats it', async () => {
+    const { app } = await openProject();
+    await jump(app, 'Traces', /▸ Traces/);
+    await jump(app, 'Datasets', /Datasets · 2 datasets/);
+    await jump(app, 'Traces', /▸ Traces/);
+
+    // From Traces the last jump was to Datasets: Go to opens on it, and Enter makes it again.
+    await press(app, keys.ctrlK, /▸ Datasets\s+evaluation/);
+    await press(app, '\r', /Datasets · 2 datasets/);
+    // From Datasets it was Traces; from Agents, where the first jump was made, Traces too.
+    await press(app, keys.ctrlK, /▸ Traces\s+observability/);
+    await press(app, keys.escape, /▸ Datasets/);
+    await gone(app, 'Go to');
+    await press(app, keys.ctrlA, 'Managed agents');
+    await press(app, keys.ctrlK, /▸ Traces\s+observability/);
+    // Typing filters afresh from the top.
+    await press(app, 'Datas', /▸ Datasets/);
+  });
+
+  it('lists each managed agent in Go to and opens its thread from there', async () => {
+    const { app } = await openProject();
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, 'agent: ', /Agent: Support\s+agents[\s\S]*Agent: Publisher\s+agents/);
+    await press(app, 'Pub', /▸ Agent: Publisher/);
+    await press(app, '\r', '● Ready');
+    expect(frame(app)).toContain('Publisher');
+    await press(app, keys.ctrlK, /Agent: Publisher\s+agents · open/);
+  });
+
   it('switches between the dark and light palettes', async () => {
     const { app } = await openProject();
     // The brand mark is drawn in the theme accent: Mastra Code mint in dark mode, brand green in light.

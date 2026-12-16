@@ -70,6 +70,8 @@ export async function workstationAction(options: { project?: string; resourceId?
     }),
     projectId: options.project || process.env.MASTRA_PROJECT_ID,
     resourceId,
+    // Operator's welcome greets the saved login by first name, or by email without one.
+    userName: credentials ? credentials.user.firstName || credentials.user.email : undefined,
     assistant: {
       keyStore: workstationGatewayKeyStore,
       coding: { sandboxStore: workstationCodingSandboxStore, editor: { sshDir: SSH_DIR } },

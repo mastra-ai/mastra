@@ -12,16 +12,32 @@ export interface PaletteItem {
   run: () => void;
 }
 
-/** Ctrl+K jump list: sections, environment scope, theme and help, filtered as you type. */
+/**
+ * Ctrl+K jump list: sections, agents, environment scope, theme and help, filtered as you type. It
+ * opens on `last`, the item last run from where it was opened, so Enter repeats that jump.
+ */
 export class Palette {
   #cursor = 0;
   readonly #field: TextField;
 
-  constructor(private readonly items: () => PaletteItem[]) {
+  constructor(
+    private readonly items: () => PaletteItem[],
+    last?: string,
+    onRun?: (item: PaletteItem) => void,
+  ) {
+    this.#cursor = Math.max(
+      0,
+      items().findIndex(item => item.id === last),
+    );
     this.#field = new TextField({
-      placeholder: 'Section, environment, theme, help',
+      placeholder: 'Section, agent, environment, theme, help',
       onChange: () => (this.#cursor = 0),
-      onSubmit: () => this.#matches()[this.#selected()]?.run(),
+      onSubmit: () => {
+        const item = this.#matches()[this.#selected()];
+        if (!item) return;
+        onRun?.(item);
+        item.run();
+      },
     });
   }
 

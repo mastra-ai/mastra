@@ -38,6 +38,11 @@ export class Agents extends Screen {
     this.changed();
   }
 
+  /** The agents from the last load that answered. */
+  get agents(): readonly Choice[] {
+    return this.#picker.items;
+  }
+
   protected override effects(): void {
     this.effect('load', [this.#revision, this.refreshes], () => {
       let disposed = false;

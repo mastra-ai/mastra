@@ -34,14 +34,19 @@ async function press(app: TestApp, input: string, expected: string | RegExp, tim
 const SANDBOX_STEP_MS = 20_000;
 
 /** The Workstation section is the default view, so the app opens on it. */
-async function openAssistant(options: { gateway?: 'full' | 'url-only'; keyStore?: AssistantKeyStore } = {}) {
+async function openAssistant(
+  options: { gateway?: 'full' | 'url-only'; keyStore?: AssistantKeyStore; userName?: string } = {},
+) {
   server = await startTestPlatform();
   const coding = { pollMs: 50 };
   const gateway =
     options.gateway === 'url-only'
       ? { gatewayUrl: server.assistantGateway.gatewayUrl, keyStore: options.keyStore, coding }
       : { ...server.assistantGateway, keyStore: options.keyStore, coding };
-  const app = renderApp({ platform: server.platform, resourceId, assistant: gateway }, { columns: 120, rows: 40 });
+  const app = renderApp(
+    { platform: server.platform, resourceId, assistant: gateway, userName: options.userName },
+    { columns: 120, rows: 40 },
+  );
   apps.push(app);
   await press(app, '', 'Ask in plain language');
   return { app, server };
@@ -67,6 +72,17 @@ async function ask(app: TestApp, prompt: string, expected: string | RegExp) {
 }
 
 describe('Assistant', () => {
+  it('welcomes the signed-in person by name, with the organization and project it works in', async () => {
+    const { app } = await openAssistant({ userName: 'Ada' });
+    await press(app, '', /Hi Ada\. Operator works in .+ › Local project with your credentials\./);
+  });
+
+  it('welcomes without a name when the launcher has none', async () => {
+    const { app } = await openAssistant();
+    await press(app, '', /│\s+Operator works in .*Local project with your credentials\./);
+    expect(frame(app)).not.toContain('Hi ');
+  });
+
   it('answers a question by calling a read tool through the scripted Gateway', async () => {
     const { app, server } = await openAssistant();
 
@@ -74,7 +90,11 @@ describe('Assistant', () => {
     expect(frame(app)).toContain('▸ Workstation');
     expect(frame(app)).not.toContain('Assistant');
 
-    await ask(app, 'Which agents does this project have?', 'This project has 2 agents: Support and Publisher.');
+    // While the read waits on the Platform, the working row names it.
+    const release = server.holdAgentLists();
+    await ask(app, 'Which agents does this project have?', /running list_agents\s+\d+s · Esc to interrupt/);
+    release();
+    await press(app, '', 'This project has 2 agents: Support and Publisher.');
     // The read ran as a tool, visible as its pill, and inference carried the Gateway key.
     expect(frame(app)).toContain('list_agents');
     expect(server.gatewayCalls.length).toBe(2);
@@ -89,6 +109,9 @@ describe('Assistant', () => {
 
     await ask(app, 'Set the Support agent description to "Pushy update"', 'Allow?');
     expect(frame(app)).toContain('update_agent_config');
+    // The working row says the run waits on you, not that the tool is running.
+    expect(frame(app)).toMatch(/awaiting y\/n\s+\d+s/);
+    expect(frame(app)).not.toContain('running update_agent_config');
     expect(frame(app)).toContain('Change description of agent "Support"');
     // Nothing is written while the card waits.
     expect(server.agentConfig.patches()).toHaveLength(0);
@@ -126,7 +149,7 @@ describe('Assistant', () => {
         body: { label: 'Mastra Workstation', spendLimit: { limitUsd: '25', reset: { every: 1, unit: 'month' } } },
       });
       expect(server.gatewayCalls.at(-1)!.authorization).toBe('Bearer created-gateway-key-1');
-      expect(frame(app)).toContain('Created the "Mastra Workstation" Gateway key');
+      expect(frame(app)).toContain('✓ Operator is set up: created the "Mastra Workstation" Gateway key');
       // The key itself never renders.
       expect(frame(app)).not.toContain('created-gateway-key-1');
 

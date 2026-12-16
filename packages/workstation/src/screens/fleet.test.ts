@@ -252,6 +252,23 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     expect(frame(app)).toMatch(/Operator\s+coding run \w+ · \w+: write the fix/);
   });
 
+  it('ages its times on every read, with nothing new to show', async () => {
+    await seedFleet();
+    // The clock is faked so the minutes can pass; reads are real requests to the stand-in.
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const app = await openFleet();
+      await press(app, '', /▸ Support.*29m ago/);
+      // Three minutes on; seconds past the minute may round it up by one.
+      vi.setSystemTime(Date.now() + 3 * 60_000);
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(line(app, '▸ Support')).toMatch(/3[23]m ago/));
+      expect(frame(app)).not.toContain('29m ago');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('says the fleet is empty of activity rather than showing nothing', async () => {
     server = await startTestPlatform();
     const app = await openFleet();

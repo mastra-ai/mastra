@@ -398,6 +398,9 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
       await press(app, keys.ctrlE, 'Mastra Code edited workspace/demo/fix.txt.');
       expect(frame(app)).toMatch(/^.*│ fixed\s*$/m);
       expect(frame(app)).toMatch(/fix\.txt/);
+      // The label marks that the run moved the editor, until your next keystroke in it.
+      expect(frame(app)).toContain('Follow on ↳ · Neovim');
+      await press(app, keys.escape, 'Follow on · Neovim');
 
       // A click on the label switches it off; the next run's edit leaves the editor where it is.
       const rows = frame(app).split('\n');

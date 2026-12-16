@@ -29,6 +29,8 @@ export interface WorkstationOptions {
   projectId?: string;
   /** Color scheme; defaults to dark. Switch at runtime with Ctrl+K. */
   theme?: ThemeName;
+  /** The signed-in person's name; Operator's welcome greets them by it. */
+  userName?: string;
   /**
    * How the Workstation section reaches Gateway inference; unset fields use the SDK's environment
    * defaults, and without any key it creates one for itself on the first question (kept in
@@ -329,6 +331,7 @@ export class Workstation implements Component {
         onOpenProject: id => this.#open(id),
         projects: () => this.#projectList,
         organization: () => this.#organization?.name,
+        userName: this.options.userName,
         onSwitchOrganization: this.#switchOrganization,
         onNewProject: this.#newProject,
         openDialog: this.#openDialog,

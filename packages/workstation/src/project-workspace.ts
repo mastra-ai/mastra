@@ -39,7 +39,7 @@ const EDITOR_LEAVE = 'Ctrl+\\ back to thread';
 type Overlay = 'palette' | 'help' | undefined;
 
 const keyHelp = [
-  ['Ctrl+K', 'Go to a section, environment, theme or help'],
+  ['Ctrl+K', 'Go to a section, agent, environment, project, theme or help; opens on your last jump from here'],
   ['Tab', 'Next pane: chat → threads → navigation → content'],
   ['Esc', 'Back out one level: cancel, close details, then return to navigation'],
   ['↑↓', 'Move through projects and sections in the rail'],
@@ -65,6 +65,8 @@ export interface ProjectWorkspaceHandlers {
   projects: () => ProjectList;
   /** The organization's name for the rail, once known. */
   organization: () => string | undefined;
+  /** The signed-in person's name for Operator's welcome, when the launcher knows it. */
+  userName?: string;
   /** Opens the shell's organization switcher dialog. */
   onSwitchOrganization: () => void;
   /** Opens the shell's new-project dialog. */
@@ -93,6 +95,8 @@ export class ProjectWorkspace extends Screen {
   #active = true;
   #overlay: Overlay;
   #palette?: Palette;
+  /** Per section, the palette item last run from it. */
+  readonly #lastJump = new Map<string, string>();
   #scope: WorkspaceScope = {};
   #environments: PlatformEnvironment[] = [];
   #environmentState?: ViewState = { kind: 'loading', message: 'Loading environments…' };
@@ -133,13 +137,20 @@ export class ProjectWorkspace extends Screen {
   }
 
   #assistantView(): Assistant {
-    return new Assistant(this.env, this.project, this.projectId, this.assistantGateway, {
-      resourceId: this.resourceId,
-      onOpenThread: (agentId, threadId) => {
-        this.#choose('agents');
-        this.#openAgent(agentId, { threadId });
+    return new Assistant(
+      this.env,
+      this.project,
+      this.projectId,
+      this.assistantGateway,
+      {
+        resourceId: this.resourceId,
+        onOpenThread: (agentId, threadId) => {
+          this.#choose('agents');
+          this.#openAgent(agentId, { threadId });
+        },
       },
-    });
+      { userName: this.handlers.userName, organization: this.handlers.organization, project: () => this.projectName },
+    );
   }
 
   protected override effects(): void {
@@ -410,6 +421,16 @@ export class ProjectWorkspace extends Screen {
           this.handlers.onSwitchOrganization();
         },
       },
+      ...(this.#agentList?.agents ?? []).map(agent => ({
+        id: `agent:${agent.id}`,
+        label: `Agent: ${agent.name}`,
+        hint: agent.id === this.#agentId ? 'agents · open' : 'agents',
+        run: () => {
+          close();
+          this.#choose('agents');
+          this.#openAgent(agent.id);
+        },
+      })),
       {
         id: 'agent:new',
         label: 'New managed agent…',
@@ -502,12 +523,7 @@ export class ProjectWorkspace extends Screen {
 
   #editorView(): EditorView {
     if (this.#editor) return this.#editor;
-    const host = (this.#assistant ??= new Assistant(
-      this.env,
-      this.project,
-      this.projectId,
-      this.assistantGateway,
-    )).codingHost();
+    const host = (this.#assistant ??= this.#assistantView()).codingHost();
     const options = this.assistantGateway.coding?.editor ?? {};
     const sandboxes = this.project.sandboxes;
     this.#editor = new EditorView(this.env, {
@@ -577,7 +593,14 @@ export class ProjectWorkspace extends Screen {
     }
     if (isKey(data, 'ctrl+k')) {
       this.#overlay = this.#overlay === 'palette' ? undefined : 'palette';
-      if (this.#overlay === 'palette') this.#palette = new Palette(() => this.#paletteItems());
+      if (this.#overlay === 'palette') {
+        const from = `${this.#domain}:${this.#infraCategory() ?? ''}`;
+        this.#palette = new Palette(
+          () => this.#paletteItems(),
+          this.#lastJump.get(from),
+          item => this.#lastJump.set(from, item.id),
+        );
+      }
       this.changed();
       return true;
     }

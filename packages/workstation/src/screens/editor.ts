@@ -35,6 +35,8 @@ type EditorState =
 
 const FOLLOW_ON = 'Follow on';
 const FOLLOW_OFF = 'Follow off';
+/** Marks the Follow label while Mastra Code has moved the editor and you haven't typed since. */
+const MOVED = ' ↳';
 
 /** How long the screen must be still before Neovim is asked whether a buffer has unsaved changes. */
 const MODIFIED_CHECK_MS = 400;
@@ -58,6 +60,8 @@ export class EditorView extends Screen {
   /** The latest edit not yet followed, and whether one is being followed now. */
   #nextEdit?: string;
   #following = false;
+  /** Whether following moved the editor since your last keystroke in it. */
+  #moved = false;
   readonly #unfollow: () => void;
   #modifiedTimer?: ReturnType<typeof setTimeout>;
   #checkingModified?: Promise<void>;
@@ -82,6 +86,7 @@ export class EditorView extends Screen {
   /** Turns following coding runs' edits on or off. */
   setFollowing(on: boolean): void {
     this.#follow = on;
+    this.#moved = false;
     if (!on) this.#nextEdit = undefined;
     this.#notice = on ? "Following Mastra Code's edits." : "Not following Mastra Code's edits.";
     this.changed();
@@ -110,6 +115,7 @@ export class EditorView extends Screen {
         const name = this.#shortPath(path, state.session.cwd);
         try {
           const result = await followEdit(expression => state.session.remote(expression), path);
+          if (result === 'opened') this.#moved = true;
           this.#notice =
             result === 'opened'
               ? `Mastra Code edited ${name}.`
@@ -317,12 +323,16 @@ export class EditorView extends Screen {
     this.changed();
   }
 
+  #label(): string {
+    return this.#follow ? `${FOLLOW_ON}${this.#moved ? MOVED : ''}` : FOLLOW_OFF;
+  }
+
   render(width: number, height: number, focused: boolean): string[] {
     const { theme } = this.env;
     const state = this.#state;
     // The row keeps, in order: the Follow toggle, the notice, which sandbox, and the directory (its end,
     // which names the repository).
-    const follow = this.#follow ? FOLLOW_ON : FOLLOW_OFF;
+    const follow = this.#label();
     const notice = this.#notice ? ` · ${safeText(this.#notice)}` : '';
     const unsaved = this.#modified ? ` · ${this.#modified} unsaved` : '';
     let where =
@@ -352,6 +362,10 @@ export class EditorView extends Screen {
   handleKey(data: string): boolean {
     const state = this.#state;
     if (state.kind === 'open') {
+      if (this.#moved) {
+        this.#moved = false;
+        this.changed();
+      }
       const input = terminalInput(data, state.session.pane.inputModes);
       if (input) {
         state.session.pane.write(input);
@@ -365,7 +379,7 @@ export class EditorView extends Screen {
 
   /** Forwards a mouse report over the pane, when Neovim asked for them. Rows count from the status line. */
   mouse(event: TerminalMouseEvent, row: number, col: number): boolean {
-    const label = this.#follow ? FOLLOW_ON : FOLLOW_OFF;
+    const label = this.#label();
     if (row === 0 && event.kind === 'press' && event.button === 0 && col < visibleWidth(label)) {
       this.setFollowing(!this.#follow);
       return true;

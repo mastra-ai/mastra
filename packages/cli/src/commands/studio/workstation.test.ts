@@ -12,6 +12,7 @@ const launched = vi.hoisted(() => ({
     | undefined
     | {
         platform: MastraPlatform;
+        userName?: string;
         assistant?: {
           keyStore?: {
             load(projectId: string): Promise<string | undefined>;
@@ -157,6 +158,24 @@ describe('mastra workstation', { timeout: 30_000 }, () => {
     expect(credentials.currentOrgId).toBe('org_next');
     // The token itself is untouched: only the chosen organization moves.
     expect(credentials.token).toBe('saved-token');
+  });
+
+  it('names no one for the welcome under an environment token', async () => {
+    await launch();
+    expect(launched.options!.userName).toBeUndefined();
+  });
+
+  it.each([
+    { firstName: null, userName: 'saved@example.test' },
+    { firstName: 'Ada', userName: 'Ada' },
+  ])('names the saved login for the welcome by first name, else email ($userName)', async ({ firstName, userName }) => {
+    const path = join(home, '.mastra', 'credentials.json');
+    const saved = JSON.parse(await readFile(path, 'utf-8'));
+    await writeFile(path, JSON.stringify({ ...saved, user: { ...saved.user, firstName } }));
+    delete process.env.MASTRA_API_TOKEN;
+    process.env.MASTRA_PLATFORM_API_URL = apiUrl;
+    await launch();
+    expect(launched.options!.userName).toBe(userName);
   });
 
   it('keeps an environment-token organization switch for the session only', async () => {
