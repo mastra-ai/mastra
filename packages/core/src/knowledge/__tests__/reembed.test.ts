@@ -84,6 +84,7 @@ type EmbedderState = {
   reject?: string;
   /** How many calls answer 429 before calls succeed again; Infinity keeps rate limiting. */
   rateLimited?: number;
+  inputs?: string[];
   /** Calls after this many answer 429 until it's cleared. */
   rateLimitAfter?: number;
   /** Texts containing this word answer 429 until it's cleared. */
@@ -102,6 +103,7 @@ function embedder(state: EmbedderState): MastraEmbeddingModel<string> {
     supportsParallelCalls: true,
     doEmbed: async ({ values }: { values: string[] }) => {
       state.calls++;
+      state.inputs?.push(...values);
       if (
         (state.rateLimited && state.rateLimited-- > 0) ||
         (state.rateLimitAfter !== undefined && state.calls > state.rateLimitAfter) ||
@@ -246,6 +248,27 @@ describe('Knowledge reembed()', () => {
     expect(result.failed).toEqual([{ kind: 'page', id: p3.id, error: expect.stringContaining('input refused') }]);
     expect(result.embedded.pages).toBe(4);
     expect(result.nextCursor).toBeUndefined();
+  });
+
+  it('resumes a rate-limited dimension check before sending page content', async () => {
+    Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
+    state.inputs = [];
+    state.rateLimited = Infinity;
+    const limited = await knowledge.reembed();
+    expect(limited).toMatchObject({
+      rateLimited: true,
+      embedded: { pages: 0, notes: 0, items: 0 },
+      failed: [],
+      overChunkCap: [],
+      nextCursor: expect.any(String),
+    });
+    expect(new Set(state.inputs)).toEqual(new Set(['dimension']));
+    state.inputs.length = 0;
+    state.rateLimited = 0;
+    const resumed = await withEmbedder(state).reembed({ cursor: limited.nextCursor });
+    expect(state.inputs[0]).toBe('dimension');
+    expect(state.inputs.slice(1).join(' ')).toContain('Acme body');
+    expect(resumed.embedded.pages).toBe(6);
   });
 
   it('stops early with a cursor when the provider keeps rate limiting, and the cursor retries that page', async () => {
