@@ -69,16 +69,19 @@ describe('slackChannelTools', () => {
       }
     });
 
-    it('keeps the 48 bot-capable tools of the generated 52', () => {
+    it('omits slack_invite_shared, whose scope the default manifest does not request', () => {
+      expect(slackChannelTools()).not.toHaveProperty('slack_invite_shared');
+    });
+
+    it('keeps the 47 channel-app tools of the generated 52', () => {
       const tools = slackChannelTools();
-      expect(Object.keys(tools)).toHaveLength(48);
+      expect(Object.keys(tools)).toHaveLength(47);
       // Spot-check representatives across the Web API surface.
       for (const id of [
         'slack_add_reaction',
         'slack_create_channel',
         'slack_get_conversation_history',
         'slack_get_team_info',
-        'slack_invite_shared',
         'slack_list_users',
         'slack_post_message',
         'slack_set_user_presence',
@@ -91,7 +94,7 @@ describe('slackChannelTools', () => {
       expect(Object.keys(slackChannelTools({ allowTools: ['slack_post_message'] }))).toEqual(['slack_post_message']);
       const without = slackChannelTools({ disallowTools: ['slack_post_message'] });
       expect(without).not.toHaveProperty('slack_post_message');
-      expect(Object.keys(without)).toHaveLength(47);
+      expect(Object.keys(without)).toHaveLength(46);
     });
   });
 

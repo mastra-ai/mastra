@@ -42,7 +42,6 @@ import { getUploadUrlTool } from './providers/slack/tools/get-upload-url.js';
 import { getUserInfoTool } from './providers/slack/tools/get-user-info.js';
 import { getUserPresenceTool } from './providers/slack/tools/get-user-presence.js';
 import { getUserProfileTool } from './providers/slack/tools/get-user-profile.js';
-import { inviteSharedTool } from './providers/slack/tools/invite-shared.js';
 import { inviteToChannelTool } from './providers/slack/tools/invite-to-channel.js';
 import { joinChannelTool } from './providers/slack/tools/join-channel.js';
 import { leaveChannelTool } from './providers/slack/tools/leave-channel.js';
@@ -361,7 +360,9 @@ export function slackChannelTools(options?: SlackChannelToolsOptions) {
   const allow: ConversationPolicy = { check: 'allow' };
 
   // The bot-capable subset of the generated map in providers/slack/tools.ts
-  // (one entry per factory there, minus SLACK_CHANNEL_TOOLS_EXCLUDED), each
+  // (one entry per factory there, minus SLACK_CHANNEL_TOOLS_EXCLUDED and
+  // slack_invite_shared, whose conversations.connect:write scope needs Slack
+  // admin approval at install, so the default manifest omits it), each
   // with the channel it must stay inside when the run is a Slack conversation.
   const tools = {
     slack_add_reaction: bind('slack_add_reaction', addReactionTool, post('channel_id')),
@@ -388,7 +389,6 @@ export function slackChannelTools(options?: SlackChannelToolsOptions) {
     slack_get_user_info: bind('slack_get_user_info', getUserInfoTool, allow),
     slack_get_user_presence: bind('slack_get_user_presence', getUserPresenceTool, allow),
     slack_get_user_profile: bind('slack_get_user_profile', getUserProfileTool, allow),
-    slack_invite_shared: bind('slack_invite_shared', inviteSharedTool, post('channel_id')),
     slack_invite_to_channel: bind('slack_invite_to_channel', inviteToChannelTool, post('channel_id')),
     slack_join_channel: bind('slack_join_channel', joinChannelTool, post('channel_id')),
     slack_leave_channel: bind('slack_leave_channel', leaveChannelTool, post('channel_id')),

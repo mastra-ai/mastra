@@ -95,11 +95,15 @@ describe('buildManifest', () => {
       'usergroups:read',
       'emoji:read',
       'dnd:read',
-      'conversations.connect:write',
     ];
     for (const scope of channelAppToolScopes) {
       expect(scopes).toContain(scope);
     }
+  });
+
+  it('does not request conversations.connect:write, which needs Slack admin approval at install', () => {
+    const scopes = buildManifest(baseOptions).oauth_config?.scopes?.bot ?? [];
+    expect(scopes).not.toContain('conversations.connect:write');
   });
 
   it('preserves every pre-existing default scope and event', () => {
