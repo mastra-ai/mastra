@@ -1,0 +1,44 @@
+import { globSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadConfigFromFile } from 'vite';
+import { describe, expect, test } from 'vitest';
+
+const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+
+// test-suite.yml runs package tests with `--project 'unit:*'` and `--project 'e2e:packages/*'`. A package
+// with no project under those names (Vitest falls back to the package name) is filtered out, so its files
+// are selected as affected tests but never run. Extra projects under other names (typecheck:, models:) are
+// run by their own jobs or by hand.
+const CI_PROJECT = /^(unit|e2e):/;
+
+type ProjectConfig = { test?: { name?: unknown; projects?: unknown[] } };
+
+const projectNames = (config: ProjectConfig): unknown[] =>
+  config.test?.projects
+    ? config.test.projects.map(project => (project as ProjectConfig | undefined)?.test?.name)
+    : [config.test?.name];
+
+const publishedPackageConfigs = globSync('packages/*/vitest.config.ts', { cwd: repoRoot }).filter(
+  configPath => !JSON.parse(readFileSync(resolve(repoRoot, dirname(configPath), 'package.json'), 'utf8')).private,
+);
+
+describe('package Vitest projects', () => {
+  test('finds the published package configs', () => {
+    expect(publishedPackageConfigs).toContain('packages/platform/vitest.config.ts');
+  });
+
+  test.each(publishedPackageConfigs)('%s has a project the CI test jobs select', async configPath => {
+    const loaded = await loadConfigFromFile(
+      { command: 'serve', mode: 'test' },
+      resolve(repoRoot, configPath),
+      resolve(repoRoot, dirname(configPath)),
+      'silent',
+    );
+    const names = projectNames((loaded?.config ?? {}) as ProjectConfig);
+    expect(
+      names.some(name => typeof name === 'string' && CI_PROJECT.test(name)),
+      `no unit: or e2e: project among ${JSON.stringify(names)}`,
+    ).toBe(true);
+  });
+});
