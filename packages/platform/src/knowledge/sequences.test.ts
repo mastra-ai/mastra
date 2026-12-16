@@ -222,16 +222,40 @@ describe('sequences through PlatformKnowledge', () => {
     );
   });
 
-  it('returns a value inside a literal wrapper unchanged, without reviving it', () => {
+  it('decodes only date tags in caller data, leaving Map- and literal-shaped values as sent', () => {
     const wire = JSON.stringify({
-      map: { __knowledgeLiteral: { __knowledgeMap: [['k', 1]] } },
-      nested: [{ __knowledgeLiteral: { __knowledgeDate: '2025-11-15T09:30:00.000Z' } }],
-      realMap: { __knowledgeMap: [['at', { __knowledgeDate: at.toISOString() }]] },
+      map: { __knowledgeMap: [['k', 1]] },
+      literal: { __knowledgeLiteral: { __knowledgeMap: [['k', 1]] } },
+      at: { __knowledgeDate: at.toISOString() },
     });
-    const back = decodeKnowledgeTransport<Record<string, any>>(wire);
-    expect(back.map).toEqual({ __knowledgeMap: [['k', 1]] });
-    expect(back.nested[0]).toEqual({ __knowledgeDate: '2025-11-15T09:30:00.000Z' });
-    expect(back.realMap).toEqual(new Map([['at', at]]));
+    expect(decodeKnowledgeTransport(wire)).toEqual({
+      map: { __knowledgeMap: [['k', 1]] },
+      literal: { __knowledgeLiteral: { __knowledgeMap: [['k', 1]] } },
+      at,
+    });
+  });
+
+  it('returns Map- and literal-shaped item properties unchanged over HTTP, beside Map results', async () => {
+    const properties = {
+      plain: { count: 1 },
+      map: { __knowledgeMap: [['k', 1]] },
+      literal: { __knowledgeLiteral: { __knowledgeMap: [['k', 1]] } },
+    };
+    const item = { id: 'i1', externalId: 'e1', occurredAt: at, properties };
+    const { storage } = await service(operation =>
+      operation === 'sequences.listItems'
+        ? { body: { items: [item], nextCursor: null } }
+        : operation === 'sequences.getItemsByExternalId'
+          ? { body: new Map([['e1', item]]) }
+          : unknownOperation,
+    );
+    const sequences = storage.sequences!;
+    const listed = await sequences.listItems({ sequenceId: 'p1', read: 'all' } as never);
+    expect(listed.items[0]!.properties).toEqual(properties);
+    expect(listed.items[0]!.properties!.map).not.toBeInstanceOf(Map);
+    const byId = await sequences.getItemsByExternalId({ sequenceId: 'p1', externalIds: ['e1'] } as never);
+    expect(byId).toBeInstanceOf(Map);
+    expect(byId.get('e1')).toEqual(item);
   });
 });
 
