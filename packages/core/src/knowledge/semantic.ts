@@ -309,6 +309,7 @@ export class KnowledgeSemanticIndex {
     }
     const { indexName, ready, dimension } = current.state;
     if (!ready) throw new Error(MIGRATE);
+    await manifest.maintain();
     const embedding = await this.#embed(query);
     if (embedding.length !== dimension)
       throw new Error(

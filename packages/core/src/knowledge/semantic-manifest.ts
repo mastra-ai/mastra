@@ -8,6 +8,8 @@ type Batch = Revision & { ids: string[]; indexName: string; started: number };
 type State = { indexName: string; dimension: number; ready: boolean; generation: string; previous?: string[] };
 export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const sourceKey = (s: Source) => hash([s.kind, s.kind === 'item' ? s.sequenceId : null, s.id]);
+// Allow rolling workers the same window as an in-flight vector reservation.
+const GRACE_MS = 300_000;
 const drop = (r: KnowledgeIndexRecord) => ({ key: r.key, expected: r.version, value: null });
 const add = (key: string, value: unknown) => ({ key, expected: null, value: JSON.stringify(value) });
 export const MIGRATE =
@@ -19,10 +21,11 @@ export class SemanticManifest {
   constructor(
     readonly store: KnowledgeStorage,
     readonly vector: MastraVector,
-    identity: string,
+    private readonly identity: string,
     private readonly initiallyEmpty = true,
   ) {
-    this.namespace = identity;
+    // A model switch and its retirement tickets must share one atomic storage batch.
+    this.namespace = hash(['knowledge-models-v1', vector.id]);
     if (store.getCapabilities().supportsIndexRecords !== true)
       throw new Error('Knowledge semantic search requires atomic index records. Upgrade the storage adapter.');
   }
@@ -35,8 +38,8 @@ export class SemanticManifest {
   commit(changes: Parameters<KnowledgeStorage['commitIndexRecords']>[0]['changes']) {
     return this.store.commitIndexRecords({ namespace: this.namespace, changes });
   }
-  async state() {
-    const [row] = await this.read(['state']);
+  async state(identity = this.identity) {
+    const [row] = await this.read(['state:' + identity]);
     return row ? { row, state: JSON.parse(row.value) as State } : undefined;
   }
   async open(dimension: number, rebuild = false) {
@@ -44,9 +47,11 @@ export class SemanticManifest {
     if (current && current.state.dimension === dimension && !rebuild) return current.state;
     const indexes = await this.vector.listIndexes();
     const generation = crypto.randomUUID();
-    const prefix = 'krev' + this.namespace.slice(0, 16);
+    const prefix = 'krev' + this.identity.slice(0, 16);
     const indexName = prefix + hash([dimension, generation]).slice(0, 20);
+    const [active] = await this.read(['active']);
     const ready =
+      !active &&
       !current &&
       this.initiallyEmpty &&
       !indexes.some(
@@ -61,7 +66,13 @@ export class SemanticManifest {
       previous: current ? [...(current.state.previous ?? []), current.state.indexName] : [],
     };
     await this.vector.createIndex({ indexName, dimension });
-    if (await this.commit([{ ...add('state', state), expected: current?.row.version ?? null }])) return state;
+    if (
+      await this.commit([
+        { ...add('state:' + this.identity, state), expected: current?.row.version ?? null },
+        ...(ready ? [add('active', this.identity)] : []),
+      ])
+    )
+      return state;
     await this.vector.deleteIndex({ indexName });
     const winner = await this.state();
     if (!winner || winner.state.dimension !== dimension) throw new Error(MIGRATE);
@@ -71,27 +82,88 @@ export class SemanticManifest {
     const current = await this.state();
     if (!current || current.state.indexName !== indexName) throw new Error(MIGRATE);
     const { row, state } = current;
-    if (!state.ready && !(await this.commit([{ ...add('state', { ...state, ready: true }), expected: row.version }])))
-      throw new Error(MIGRATE);
-    while (await this.drainPrevious()) {
-      /* each transaction deletes at most 500 rows */
+    const ticketKey = 'retire:' + this.identity;
+    const records = await this.read(['active', ticketKey]);
+    const active = records.find(r => r.key === 'active');
+    const cancel = records.find(r => r.key === ticketKey);
+    const previous = active && (JSON.parse(active.value) as string);
+    if (!state.ready || previous !== this.identity) {
+      if (!(await this.vector.listIndexes()).includes(indexName)) throw new Error(MIGRATE);
+      // Switching back within the grace period cancels the ticket. A collector that
+      // already read it can no longer detach this generation with its old version.
+      const switched = await this.commit([
+        { ...add(row.key, { ...state, ready: true }), expected: row.version },
+        { ...add('active', this.identity), expected: active?.version ?? null },
+        ...(cancel ? [drop(cancel)] : []),
+        ...(previous && previous !== this.identity ? [add('retire:' + previous, Date.now() + GRACE_MS)] : []),
+      ]);
+      if (!switched) throw new Error(MIGRATE);
     }
+    await this.maintain();
   }
-  // The old name stays in state until both the index and all four record families are gone.
-  async drainPrevious() {
-    const current = await this.state();
-    const old = current?.state.previous?.[0];
-    if (!current || !current.state.ready || !old) return false;
-    if ((await this.vector.listIndexes()).includes(old)) await this.vector.deleteIndex({ indexName: old });
-    for (const kind of ['source', 'pending', 'debt', 'hit']) {
-      const rows = await this.list(`${kind}:${old}:`, 500);
-      if (rows.length) {
-        if (!(await this.commit(rows.map(drop)))) throw new Error(MIGRATE);
-        return true;
-      }
+
+  // Delete one bounded batch. The owner record remains until the index and all
+  // four record families are gone, even when a remote deletion fails halfway.
+  private async drain(indexName: string) {
+    if ((await this.vector.listIndexes()).includes(indexName)) await this.vector.deleteIndex({ indexName });
+    let remaining = 500;
+    for (const kind of ['pending', 'source', 'debt', 'hit']) {
+      const rows = await this.list(`${kind}:${indexName}:`, remaining);
+      if (rows.length && !(await this.commit(rows.map(drop)))) return false;
+      remaining -= rows.length;
+      if (!remaining) return false;
     }
-    const state = { ...current.state, previous: current.state.previous!.slice(1) };
-    return this.commit([{ ...add('state', state), expected: current.row.version }]);
+    return true;
+  }
+
+  async maintain() {
+    // Cleanup is not a prerequisite for searching or publishing the new model.
+    try {
+      const current = await this.state();
+      if (!current?.state.ready) return;
+      const previous = current.state.previous ?? [];
+      for (const old of previous.slice(0, 2)) {
+        if (!(await this.drain(old))) return;
+      }
+      if (previous.length) {
+        const state = { ...current.state, previous: previous.slice(2) };
+        await this.commit([{ ...add(current.row.key, state), expected: current.row.version }]);
+        return;
+      }
+      const [active] = await this.read(['active']);
+      if (!active || JSON.parse(active.value) !== this.identity) return;
+      let [debt] = await this.list('garbage:', 1);
+      if (!debt) {
+        const [ticket] = await this.list('retire:', 1);
+        if (!ticket || Number(ticket.value) > Date.now()) return;
+        const identity = ticket.key.slice('retire:'.length);
+        const old = await this.state(identity);
+        if (!old) return;
+        // Give a writer that started just before the deadline time to publish.
+        const pending = await this.list('pending:' + old.state.indexName + ':', 1000);
+        if (pending.some(r => Date.now() - (JSON.parse(r.value) as Batch).started < GRACE_MS)) return;
+        const key = 'garbage:' + old.state.indexName;
+        // Detach before touching the vector store. Subsequent attempts to reuse
+        // this model get fresh random names, never one owned by a collector.
+        if (
+          !(await this.commit([
+            drop(ticket),
+            drop(old.row),
+            add(key, [old.state.indexName, ...(old.state.previous ?? [])]),
+          ]))
+        )
+          return;
+        [debt] = await this.read([key]);
+      }
+      if (!debt) return;
+      const names = JSON.parse(debt.value) as string[];
+      if (await this.drain(names[0]!))
+        await this.commit([
+          names.length === 1 ? drop(debt) : { ...add(debt.key, names.slice(1)), expected: debt.version },
+        ]);
+    } catch {
+      // A subsequent search or write retries the durable ticket.
+    }
   }
   async active(source: Source, indexName: string) {
     const key = `source:${indexName}:${sourceKey(source)}`;
@@ -109,7 +181,7 @@ export class SemanticManifest {
     const pending = await this.list('pending:' + indexName + ':', 20);
     for (const row of pending) {
       const batch: Batch = JSON.parse(row.value);
-      if (Date.now() - batch.started < 300_000) continue;
+      if (Date.now() - batch.started < GRACE_MS) continue;
       await this.commit([drop(row), add('debt:' + indexName + ':' + batch.ids[0], batch)]);
     }
     const debt = await this.list('debt:' + indexName + ':', 1000);
@@ -138,7 +210,7 @@ export class SemanticManifest {
     if (embeddings.some(e => e.length !== dimension)) throw new Error('Inconsistent embedding dimensions');
     const state = await this.open(dimension);
     const { indexName } = state;
-    if (state.ready && state.previous?.length) await this.drainPrevious();
+    if (state.ready) await this.maintain();
     if ((await this.reconcile(indexName)) >= 1000)
       throw new Error('Vector cleanup failed for 1000 or more chunks. Run knowledge.reembed() to rebuild the index.');
     const { key, row, batch } = await this.active(revision.source, indexName);
@@ -154,6 +226,11 @@ export class SemanticManifest {
       throw new Error('Index reservation failed');
     const [reservation] = await this.read([pending]);
     if (!reservation) throw new Error('Index reservation expired');
+    if ((await this.state())?.state.indexName !== indexName) {
+      const hits = await this.read(ids.map(id => 'hit:' + indexName + ':' + id));
+      await this.commit([drop(reservation), ...hits.map(drop)]);
+      throw new Error(MIGRATE);
+    }
     const returned = await this.vector.upsert({
       indexName,
       ids,
@@ -163,7 +240,8 @@ export class SemanticManifest {
     if (!(await this.read([pending])).length) {
       // Recovery may have deleted these IDs before the vector adapter finished the upsert.
       await this.vector.deleteVectors({ indexName, ids }).catch(async () => {
-        await this.commit([add('debt:' + indexName + ':' + nonce, next)]);
+        if ((await this.state())?.state.indexName === indexName)
+          await this.commit([add('debt:' + indexName + ':' + nonce, next)]);
       });
       return;
     }
