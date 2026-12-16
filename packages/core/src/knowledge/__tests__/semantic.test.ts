@@ -54,7 +54,7 @@ describe('Knowledge semantic search', () => {
   });
 
   describe('automatic model retirement', () => {
-    const query = { query: 'reimbursement' };
+    const query = { query: 'reimbursement', read: 'all' as const };
     const write = (path: string) => knowledge.upsertPage({ scope: 'org:acme', path, name: path, body: 'refund' });
     const replacement = () =>
       new Knowledge({
@@ -68,7 +68,9 @@ describe('Knowledge semantic search', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       await write('returns');
     });
-    afterEach(() => vi.useRealTimers());
+    afterEach(() => {
+      vi.useRealTimers();
+    });
     it('clears retired vectors and records across concurrent cleanup passes', async () => {
       const old = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
       const name = (await old.state())!.state.indexName;
