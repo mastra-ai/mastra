@@ -43,7 +43,7 @@ export const executeWqlQueryOutputSchema = z
 
 export function executeWqlQueryTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_cc_execute_wql_query',
+    id: 'workday_oauth_execute_wql_query',
     description: 'Execute a Workday Query Language (WQL) query and return structured tabular results',
     inputSchema: executeWqlQueryInputSchema,
     outputSchema: executeWqlQueryOutputSchema,

@@ -23,7 +23,7 @@ interface ResolvedTool {
 
 const connection = {
   id: 'workday_test',
-  integrationId: 'workday-cc',
+  integrationId: 'workday-oauth',
   status: 'active',
   connectedByUserId: 'user_1',
   connectedAt: '2026-01-01T00:00:00Z',
@@ -34,8 +34,8 @@ const connection = {
 };
 
 const integration = {
-  id: 'workday-cc',
-  provider: 'workday-cc',
+  id: 'workday-oauth',
+  provider: 'workday-oauth',
   displayName: 'Workday',
   logoUrl: '',
   authType: 'OAUTH2_CC',
@@ -55,7 +55,7 @@ interface RecordedRequest {
   body?: Record<string, unknown>;
 }
 
-describe('Workday tools', () => {
+describe.each(['workday-oauth', 'workday-cc'])('Workday tools with a %s connection', integrationId => {
   let server: Server;
   let baseUrl: string;
   let requests: RecordedRequest[];
@@ -63,6 +63,10 @@ describe('Workday tools', () => {
   let context: { connection_config: Record<string, unknown>; metadata: Record<string, unknown> | null };
 
   beforeAll(async () => {
+    connection.integrationId = integrationId;
+    integration.id = integrationId;
+    integration.provider = integrationId;
+    integration.authType = integrationId === 'workday-oauth' ? 'OAUTH2' : 'TWO_STEP';
     server = createServer(async (request, response) => {
       const target = request.url ?? '/';
       const send = (status: number, body: unknown) => {
@@ -109,7 +113,7 @@ describe('Workday tools', () => {
   let resolutions = 0;
   async function run(toolId: string, input: Record<string, unknown>) {
     const resolved = await tools({
-      providers: { 'workday-cc': { connectionId: connection.id } },
+      providers: { 'workday-oauth': { connectionId: connection.id } },
       allowTools: [toolId],
       projectId: `proj_${++resolutions}`,
       client: { accessToken: 'test-platform-token', baseUrl },
@@ -123,26 +127,26 @@ describe('Workday tools', () => {
 
   it('resolves all 15 generated tools', async () => {
     const resolved = await tools({
-      providers: { 'workday-cc': { connectionId: connection.id } },
+      providers: { 'workday-oauth': { connectionId: connection.id } },
       projectId: `proj_${++resolutions}`,
       client: { accessToken: 'test-platform-token', baseUrl },
     })();
     expect(Object.keys(resolved).sort()).toEqual([
-      'workday_cc_execute_wql_query',
-      'workday_cc_get_custom_object_definition',
-      'workday_cc_get_job_requisition',
-      'workday_cc_get_organization',
-      'workday_cc_get_supervisory_organization',
-      'workday_cc_get_time_off_detail',
-      'workday_cc_get_worker',
-      'workday_cc_get_worker_compensation',
-      'workday_cc_list_job_requisitions',
-      'workday_cc_list_organizations',
-      'workday_cc_list_supervisory_organizations',
-      'workday_cc_list_worker_absence_balances',
-      'workday_cc_list_worker_time_off',
-      'workday_cc_list_workers',
-      'workday_cc_submit_time_off_request',
+      'workday_oauth_execute_wql_query',
+      'workday_oauth_get_custom_object_definition',
+      'workday_oauth_get_job_requisition',
+      'workday_oauth_get_organization',
+      'workday_oauth_get_supervisory_organization',
+      'workday_oauth_get_time_off_detail',
+      'workday_oauth_get_worker',
+      'workday_oauth_get_worker_compensation',
+      'workday_oauth_list_job_requisitions',
+      'workday_oauth_list_organizations',
+      'workday_oauth_list_supervisory_organizations',
+      'workday_oauth_list_worker_absence_balances',
+      'workday_oauth_list_worker_time_off',
+      'workday_oauth_list_workers',
+      'workday_oauth_submit_time_off_request',
     ]);
   });
 
@@ -165,7 +169,7 @@ describe('Workday tools', () => {
         },
       });
 
-      const result = await run('workday_cc_list_workers', { limit: 2 });
+      const result = await run('workday_oauth_list_workers', { limit: 2 });
 
       expect(requests).toEqual([
         expect.objectContaining({
@@ -184,21 +188,21 @@ describe('Workday tools', () => {
     it('resumes from the cursor and stops paging on the last page', async () => {
       answer = () => ({ status: 200, body: { total: 5, data: [{ id: 'w5' }] } });
 
-      const result = await run('workday_cc_list_workers', { cursor: '4', limit: 2, search: 'ada' });
+      const result = await run('workday_oauth_list_workers', { cursor: '4', limit: 2, search: 'ada' });
 
       expect(requests[0]!.params).toEqual({ limit: '2', offset: '4', search: 'ada' });
       expect(result).toEqual({ items: [{ id: 'w5' }], total: 5 });
     });
 
     it('rejects a non-numeric cursor before calling Workday', async () => {
-      await expect(run('workday_cc_list_workers', { cursor: 'not-a-number' })).rejects.toThrow(/cursor/i);
+      await expect(run('workday_oauth_list_workers', { cursor: 'not-a-number' })).rejects.toThrow(/cursor/i);
       expect(requests).toEqual([]);
     });
 
     it('propagates a worker that fails the provider schema', async () => {
       answer = () => ({ status: 200, body: { total: 1, data: [{ descriptor: 'missing id' }] } });
 
-      await expect(run('workday_cc_list_workers', {})).rejects.toThrow();
+      await expect(run('workday_oauth_list_workers', {})).rejects.toThrow();
     });
   });
 
@@ -214,8 +218,8 @@ describe('Workday tools', () => {
       context = { connection_config: {}, metadata: { tenant: TENANT } };
       answer = () => ({ status: 200, body: emptyPage });
 
-      await run('workday_cc_list_workers', {});
-      await run('workday_cc_execute_wql_query', { query: 'SELECT workdayID FROM allWorkers' });
+      await run('workday_oauth_list_workers', {});
+      await run('workday_oauth_execute_wql_query', { query: 'SELECT workdayID FROM allWorkers' });
 
       expect(requests.map(request => request.path)).toEqual([
         `/common/v1/${TENANT_ENCODED}/workers`,
@@ -227,8 +231,8 @@ describe('Workday tools', () => {
       context = { connection_config: { tenant: 'config tenant' }, metadata: { tenant: 'metadata-tenant' } };
       answer = () => ({ status: 200, body: emptyPage });
 
-      await run('workday_cc_list_workers', {});
-      await run('workday_cc_execute_wql_query', { query: 'SELECT workdayID FROM allWorkers' });
+      await run('workday_oauth_list_workers', {});
+      await run('workday_oauth_execute_wql_query', { query: 'SELECT workdayID FROM allWorkers' });
 
       expect(requests.map(request => request.path)).toEqual([
         '/common/v1/config%20tenant/workers',
@@ -240,17 +244,17 @@ describe('Workday tools', () => {
       context = { connection_config: { tenant: '' }, metadata: { tenant: TENANT } };
       answer = () => ({ status: 200, body: emptyPage });
 
-      await run('workday_cc_list_workers', {});
+      await run('workday_oauth_list_workers', {});
 
       expect(requests[0]!.path).toBe(`/common/v1/${TENANT_ENCODED}/workers`);
     });
 
     const missingTenantCases: Array<[string, Record<string, unknown>]> = [
-      ['workday_cc_list_workers', {}],
-      ['workday_cc_execute_wql_query', { query: 'SELECT workdayID FROM allWorkers' }],
-      ['workday_cc_get_organization', { id: 'org1' }],
+      ['workday_oauth_list_workers', {}],
+      ['workday_oauth_execute_wql_query', { query: 'SELECT workdayID FROM allWorkers' }],
+      ['workday_oauth_get_organization', { id: 'org1' }],
       [
-        'workday_cc_submit_time_off_request',
+        'workday_oauth_submit_time_off_request',
         {
           worker_id: 'w1',
           time_off_type_id: 'tot1',
@@ -274,7 +278,7 @@ describe('Workday tools', () => {
     it('fails without calling Workday when the connection has no metadata at all', async () => {
       context = { connection_config: {}, metadata: null };
 
-      await expect(run('workday_cc_list_workers', {})).rejects.toThrow(/tenant/i);
+      await expect(run('workday_oauth_list_workers', {})).rejects.toThrow(/tenant/i);
       expect(requests).toEqual([]);
     });
 
@@ -285,7 +289,7 @@ describe('Workday tools', () => {
       // input validation and the connection decides the tenant.
       answer = () => ({ status: 200, body: { id: 'so1' } });
 
-      await run('workday_cc_get_supervisory_organization', { id: 'so1', tenant: 'attacker-tenant' });
+      await run('workday_oauth_get_supervisory_organization', { id: 'so1', tenant: 'attacker-tenant' });
 
       expect(requests[0]!.path).toBe(`/common/v1/${TENANT_ENCODED}/supervisoryOrganizations/so1`);
     });
@@ -300,8 +304,8 @@ describe('Workday tools', () => {
         return { status: 200, body: { id: 'w1', descriptor: 'Ada', isManager: true, unknownVendorField: 'x' } };
       };
 
-      const list = (await run('workday_cc_list_workers', { limit: 1 })) as { items: Array<{ id: string }> };
-      const worker = await run('workday_cc_get_worker', { worker_id: list.items[0]!.id });
+      const list = (await run('workday_oauth_list_workers', { limit: 1 })) as { items: Array<{ id: string }> };
+      const worker = await run('workday_oauth_get_worker', { worker_id: list.items[0]!.id });
 
       expect(requests[1]).toMatchObject({
         method: 'GET',
@@ -313,7 +317,7 @@ describe('Workday tools', () => {
     it('URI-encodes a worker id in the path', async () => {
       answer = () => ({ status: 200, body: { id: 'a/b' } });
 
-      await run('workday_cc_get_worker', { worker_id: 'a/b' });
+      await run('workday_oauth_get_worker', { worker_id: 'a/b' });
 
       expect(requests[0]!.path).toBe(`/common/v1/${TENANT_ENCODED}/workers/a%2Fb`);
     });
@@ -321,7 +325,7 @@ describe('Workday tools', () => {
     it('propagates a vendor 404 as an error', async () => {
       answer = () => ({ status: 404, body: { error: 'not found' } });
 
-      await expect(run('workday_cc_get_worker', { worker_id: 'missing' })).rejects.toThrow();
+      await expect(run('workday_oauth_get_worker', { worker_id: 'missing' })).rejects.toThrow();
     });
   });
 
@@ -329,7 +333,7 @@ describe('Workday tools', () => {
     it('sends a short query as GET with query params', async () => {
       answer = () => ({ status: 200, body: { total: 1, data: [{ workdayID: 'w1' }] } });
 
-      const result = await run('workday_cc_execute_wql_query', {
+      const result = await run('workday_oauth_execute_wql_query', {
         query: 'SELECT workdayID FROM allWorkers',
         limit: 10,
       });
@@ -348,7 +352,7 @@ describe('Workday tools', () => {
       answer = () => ({ status: 200, body: { total: 0, data: [] } });
       const query = `SELECT workdayID FROM allWorkers WHERE fullName IN (${'x'.repeat(2050)})`;
 
-      await run('workday_cc_execute_wql_query', { query });
+      await run('workday_oauth_execute_wql_query', { query });
 
       expect(requests).toEqual([
         expect.objectContaining({
@@ -381,7 +385,7 @@ describe('Workday tools', () => {
     it('expands the date range into day entries and posts once', async () => {
       answer = () => ({ status: 200, body: submitted });
 
-      const result = await run('workday_cc_submit_time_off_request', input);
+      const result = await run('workday_oauth_submit_time_off_request', input);
 
       expect(requests).toEqual([
         expect.objectContaining({
@@ -406,7 +410,7 @@ describe('Workday tools', () => {
 
     it('rejects a start date after the end date before calling Workday', async () => {
       await expect(
-        run('workday_cc_submit_time_off_request', { ...input, start_date: '2027-03-09', end_date: '2027-03-01' }),
+        run('workday_oauth_submit_time_off_request', { ...input, start_date: '2027-03-09', end_date: '2027-03-01' }),
       ).rejects.toThrow(/start_date/);
       expect(requests).toEqual([]);
     });
@@ -414,7 +418,7 @@ describe('Workday tools', () => {
     it('does not replay the write after a transient 5xx', async () => {
       answer = () => ({ status: 502, body: { error: 'bad gateway' } });
 
-      await expect(run('workday_cc_submit_time_off_request', input)).rejects.toThrow();
+      await expect(run('workday_oauth_submit_time_off_request', input)).rejects.toThrow();
 
       expect(requests).toHaveLength(1);
     });
@@ -422,7 +426,7 @@ describe('Workday tools', () => {
     it('fails when Workday omits the business process id', async () => {
       answer = () => ({ status: 200, body: { days: [] } });
 
-      await expect(run('workday_cc_submit_time_off_request', input)).rejects.toThrow(/business process/i);
+      await expect(run('workday_oauth_submit_time_off_request', input)).rejects.toThrow(/business process/i);
     });
   });
 
@@ -430,7 +434,7 @@ describe('Workday tools', () => {
     it('retries a read after a transient 5xx', async () => {
       answer = () => ({ status: 502, body: { error: 'bad gateway' } });
 
-      await expect(run('workday_cc_get_worker', { worker_id: 'w1' })).rejects.toThrow();
+      await expect(run('workday_oauth_get_worker', { worker_id: 'w1' })).rejects.toThrow();
 
       expect(requests.length).toBeGreaterThan(1);
       for (const request of requests) {
@@ -446,7 +450,7 @@ describe('Workday tools', () => {
         body: { total: 3, data: [{ id: 'org1', descriptor: 'Acme' }] },
       });
 
-      const result = await run('workday_cc_list_organizations', { limit: 1, offset: 2 });
+      const result = await run('workday_oauth_list_organizations', { limit: 1, offset: 2 });
 
       expect(requests[0]).toMatchObject({
         method: 'GET',

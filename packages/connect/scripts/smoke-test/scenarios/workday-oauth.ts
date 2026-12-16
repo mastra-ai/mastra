@@ -2,7 +2,7 @@ import type { Scenario, ScenarioStep } from '../scenario.js';
 import { makeStep, errorMessage, requireTools, probeTool } from '../scenario.js';
 
 /**
- * Workday (client credentials) scenario: read-only walk of the HR directory
+ * Workday OAuth scenario (also accepts client-credentials connections): read-only walk of the HR directory
  * surface (workers, organizations, job requisitions, time off, WQL), chaining
  * ids discovered from list calls into the single-record reads.
  *
@@ -20,15 +20,15 @@ import { makeStep, errorMessage, requireTools, probeTool } from '../scenario.js'
  * The submitted request must then be cancelled manually in the sandbox —
  * there is no cancel tool, so the scenario logs the leak loudly.
  */
-export const workdayCcScenario: Scenario = {
-  integrationId: 'workday-cc',
+export const workdayOauthScenario: Scenario = {
+  integrationId: 'workday-oauth',
   summary: 'read-only HR directory walk + synthetic time-off probe',
   async run({ tools, runId, call, log }) {
     const steps: ScenarioStep[] = [];
     const missing = requireTools(tools, [
-      'workday_cc_list_workers',
-      'workday_cc_list_organizations',
-      'workday_cc_list_supervisory_organizations',
+      'workday_oauth_list_workers',
+      'workday_oauth_list_organizations',
+      'workday_oauth_list_supervisory_organizations',
     ]);
     if (missing) {
       steps.push({ name: 'preflight', status: 'skip', detail: missing });
@@ -42,25 +42,25 @@ export const workdayCcScenario: Scenario = {
     // --- workers ---------------------------------------------------------
     let workerId: string | undefined;
     try {
-      const workers = await call<{ items: Array<{ id: string }>; total?: number }>('workday_cc_list_workers', {
+      const workers = await call<{ items: Array<{ id: string }>; total?: number }>('workday_oauth_list_workers', {
         limit: 5,
       });
       workerId = workers.items[0]?.id;
-      steps.push(makeStep('list workers', 'workday_cc_list_workers', 'pass', `${workers.items.length} workers`));
+      steps.push(makeStep('list workers', 'workday_oauth_list_workers', 'pass', `${workers.items.length} workers`));
     } catch (error) {
-      steps.push(makeStep('list workers', 'workday_cc_list_workers', 'fail', errorMessage(error)));
+      steps.push(makeStep('list workers', 'workday_oauth_list_workers', 'fail', errorMessage(error)));
     }
 
     if (workerId) {
       try {
-        await call('workday_cc_get_worker', { worker_id: workerId });
-        steps.push(makeStep('get worker', 'workday_cc_get_worker', 'pass'));
+        await call('workday_oauth_get_worker', { worker_id: workerId });
+        steps.push(makeStep('get worker', 'workday_oauth_get_worker', 'pass'));
       } catch (error) {
-        steps.push(makeStep('get worker', 'workday_cc_get_worker', 'fail', errorMessage(error)));
+        steps.push(makeStep('get worker', 'workday_oauth_get_worker', 'fail', errorMessage(error)));
       }
     } else {
       steps.push(
-        await probeTool(call, tools, 'get worker (synthetic id)', 'workday_cc_get_worker', {
+        await probeTool(call, tools, 'get worker (synthetic id)', 'workday_oauth_get_worker', {
           worker_id: syntheticId,
         }),
       );
@@ -70,28 +70,34 @@ export const workdayCcScenario: Scenario = {
     // provider is still a real answer, so let the natural result stand.
     if (workerId) {
       try {
-        await call('workday_cc_get_worker_compensation', { workerId });
-        steps.push(makeStep('get worker compensation', 'workday_cc_get_worker_compensation', 'pass'));
+        await call('workday_oauth_get_worker_compensation', { workerId });
+        steps.push(makeStep('get worker compensation', 'workday_oauth_get_worker_compensation', 'pass'));
       } catch (error) {
         steps.push(
-          makeStep('get worker compensation', 'workday_cc_get_worker_compensation', 'fail', errorMessage(error)),
+          makeStep('get worker compensation', 'workday_oauth_get_worker_compensation', 'fail', errorMessage(error)),
         );
       }
     } else {
       steps.push(
-        await probeTool(call, tools, 'get worker compensation (synthetic id)', 'workday_cc_get_worker_compensation', {
-          workerId: syntheticId,
-        }),
+        await probeTool(
+          call,
+          tools,
+          'get worker compensation (synthetic id)',
+          'workday_oauth_get_worker_compensation',
+          {
+            workerId: syntheticId,
+          },
+        ),
       );
     }
 
     if (workerId) {
       try {
-        await call('workday_cc_list_worker_absence_balances', { workerId });
-        steps.push(makeStep('list absence balances', 'workday_cc_list_worker_absence_balances', 'pass'));
+        await call('workday_oauth_list_worker_absence_balances', { workerId });
+        steps.push(makeStep('list absence balances', 'workday_oauth_list_worker_absence_balances', 'pass'));
       } catch (error) {
         steps.push(
-          makeStep('list absence balances', 'workday_cc_list_worker_absence_balances', 'fail', errorMessage(error)),
+          makeStep('list absence balances', 'workday_oauth_list_worker_absence_balances', 'fail', errorMessage(error)),
         );
       }
     } else {
@@ -100,7 +106,7 @@ export const workdayCcScenario: Scenario = {
           call,
           tools,
           'list absence balances (synthetic id)',
-          'workday_cc_list_worker_absence_balances',
+          'workday_oauth_list_worker_absence_balances',
           { workerId: syntheticId },
         ),
       );
@@ -111,7 +117,7 @@ export const workdayCcScenario: Scenario = {
     if (workerId) {
       try {
         const timeOff = await call<{ items: Array<{ id: string; workerId: string }> }>(
-          'workday_cc_list_worker_time_off',
+          'workday_oauth_list_worker_time_off',
           { workerId, limit: 5 },
         );
         timeOffDetailId = timeOff.items[0]?.id;
@@ -119,17 +125,17 @@ export const workdayCcScenario: Scenario = {
         steps.push(
           makeStep(
             'list worker time off',
-            'workday_cc_list_worker_time_off',
+            'workday_oauth_list_worker_time_off',
             'pass',
             `${timeOff.items.length} entries`,
           ),
         );
       } catch (error) {
-        steps.push(makeStep('list worker time off', 'workday_cc_list_worker_time_off', 'fail', errorMessage(error)));
+        steps.push(makeStep('list worker time off', 'workday_oauth_list_worker_time_off', 'fail', errorMessage(error)));
       }
     } else {
       steps.push(
-        await probeTool(call, tools, 'list worker time off (synthetic id)', 'workday_cc_list_worker_time_off', {
+        await probeTool(call, tools, 'list worker time off (synthetic id)', 'workday_oauth_list_worker_time_off', {
           workerId: syntheticId,
         }),
       );
@@ -137,14 +143,14 @@ export const workdayCcScenario: Scenario = {
 
     if (timeOffDetailId && timeOffWorkerId) {
       try {
-        await call('workday_cc_get_time_off_detail', { workerId: timeOffWorkerId, timeOffDetailId });
-        steps.push(makeStep('get time off detail', 'workday_cc_get_time_off_detail', 'pass'));
+        await call('workday_oauth_get_time_off_detail', { workerId: timeOffWorkerId, timeOffDetailId });
+        steps.push(makeStep('get time off detail', 'workday_oauth_get_time_off_detail', 'pass'));
       } catch (error) {
-        steps.push(makeStep('get time off detail', 'workday_cc_get_time_off_detail', 'fail', errorMessage(error)));
+        steps.push(makeStep('get time off detail', 'workday_oauth_get_time_off_detail', 'fail', errorMessage(error)));
       }
     } else {
       steps.push(
-        await probeTool(call, tools, 'get time off detail (synthetic id)', 'workday_cc_get_time_off_detail', {
+        await probeTool(call, tools, 'get time off detail (synthetic id)', 'workday_oauth_get_time_off_detail', {
           workerId: workerId ?? syntheticId,
           timeOffDetailId: syntheticId,
         }),
@@ -154,28 +160,28 @@ export const workdayCcScenario: Scenario = {
     // --- organizations ---------------------------------------------------
     let organizationId: string | undefined;
     try {
-      const orgs = await call<{ organizations: Array<Record<string, unknown>> }>('workday_cc_list_organizations', {
+      const orgs = await call<{ organizations: Array<Record<string, unknown>> }>('workday_oauth_list_organizations', {
         limit: 5,
       });
       const first = orgs.organizations[0]?.['id'];
       if (typeof first === 'string') organizationId = first;
       steps.push(
-        makeStep('list organizations', 'workday_cc_list_organizations', 'pass', `${orgs.organizations.length} orgs`),
+        makeStep('list organizations', 'workday_oauth_list_organizations', 'pass', `${orgs.organizations.length} orgs`),
       );
     } catch (error) {
-      steps.push(makeStep('list organizations', 'workday_cc_list_organizations', 'fail', errorMessage(error)));
+      steps.push(makeStep('list organizations', 'workday_oauth_list_organizations', 'fail', errorMessage(error)));
     }
 
     if (organizationId) {
       try {
-        await call('workday_cc_get_organization', { id: organizationId });
-        steps.push(makeStep('get organization', 'workday_cc_get_organization', 'pass'));
+        await call('workday_oauth_get_organization', { id: organizationId });
+        steps.push(makeStep('get organization', 'workday_oauth_get_organization', 'pass'));
       } catch (error) {
-        steps.push(makeStep('get organization', 'workday_cc_get_organization', 'fail', errorMessage(error)));
+        steps.push(makeStep('get organization', 'workday_oauth_get_organization', 'fail', errorMessage(error)));
       }
     } else {
       steps.push(
-        await probeTool(call, tools, 'get organization (synthetic id)', 'workday_cc_get_organization', {
+        await probeTool(call, tools, 'get organization (synthetic id)', 'workday_oauth_get_organization', {
           id: syntheticId,
         }),
       );
@@ -184,14 +190,14 @@ export const workdayCcScenario: Scenario = {
     let supervisoryOrgId: string | undefined;
     try {
       const supOrgs = await call<{ items: Array<{ id?: string | null }> }>(
-        'workday_cc_list_supervisory_organizations',
+        'workday_oauth_list_supervisory_organizations',
         { limit: 5 },
       );
       supervisoryOrgId = supOrgs.items.find(item => typeof item.id === 'string' && item.id.length > 0)?.id ?? undefined;
       steps.push(
         makeStep(
           'list supervisory organizations',
-          'workday_cc_list_supervisory_organizations',
+          'workday_oauth_list_supervisory_organizations',
           'pass',
           `${supOrgs.items.length} orgs`,
         ),
@@ -200,7 +206,7 @@ export const workdayCcScenario: Scenario = {
       steps.push(
         makeStep(
           'list supervisory organizations',
-          'workday_cc_list_supervisory_organizations',
+          'workday_oauth_list_supervisory_organizations',
           'fail',
           errorMessage(error),
         ),
@@ -209,13 +215,13 @@ export const workdayCcScenario: Scenario = {
 
     if (supervisoryOrgId) {
       try {
-        await call('workday_cc_get_supervisory_organization', { id: supervisoryOrgId });
-        steps.push(makeStep('get supervisory organization', 'workday_cc_get_supervisory_organization', 'pass'));
+        await call('workday_oauth_get_supervisory_organization', { id: supervisoryOrgId });
+        steps.push(makeStep('get supervisory organization', 'workday_oauth_get_supervisory_organization', 'pass'));
       } catch (error) {
         steps.push(
           makeStep(
             'get supervisory organization',
-            'workday_cc_get_supervisory_organization',
+            'workday_oauth_get_supervisory_organization',
             'fail',
             errorMessage(error),
           ),
@@ -227,7 +233,7 @@ export const workdayCcScenario: Scenario = {
           call,
           tools,
           'get supervisory organization (synthetic id)',
-          'workday_cc_get_supervisory_organization',
+          'workday_oauth_get_supervisory_organization',
           { id: syntheticId },
         ),
       );
@@ -236,25 +242,30 @@ export const workdayCcScenario: Scenario = {
     // --- recruiting ------------------------------------------------------
     let jobRequisitionId: string | undefined;
     try {
-      const reqs = await call<{ items: Array<{ id: string }> }>('workday_cc_list_job_requisitions', { limit: 5 });
+      const reqs = await call<{ items: Array<{ id: string }> }>('workday_oauth_list_job_requisitions', { limit: 5 });
       jobRequisitionId = reqs.items[0]?.id;
       steps.push(
-        makeStep('list job requisitions', 'workday_cc_list_job_requisitions', 'pass', `${reqs.items.length} postings`),
+        makeStep(
+          'list job requisitions',
+          'workday_oauth_list_job_requisitions',
+          'pass',
+          `${reqs.items.length} postings`,
+        ),
       );
     } catch (error) {
-      steps.push(makeStep('list job requisitions', 'workday_cc_list_job_requisitions', 'fail', errorMessage(error)));
+      steps.push(makeStep('list job requisitions', 'workday_oauth_list_job_requisitions', 'fail', errorMessage(error)));
     }
 
     if (jobRequisitionId) {
       try {
-        await call('workday_cc_get_job_requisition', { id: jobRequisitionId });
-        steps.push(makeStep('get job requisition', 'workday_cc_get_job_requisition', 'pass'));
+        await call('workday_oauth_get_job_requisition', { id: jobRequisitionId });
+        steps.push(makeStep('get job requisition', 'workday_oauth_get_job_requisition', 'pass'));
       } catch (error) {
-        steps.push(makeStep('get job requisition', 'workday_cc_get_job_requisition', 'fail', errorMessage(error)));
+        steps.push(makeStep('get job requisition', 'workday_oauth_get_job_requisition', 'fail', errorMessage(error)));
       }
     } else {
       steps.push(
-        await probeTool(call, tools, 'get job requisition (synthetic id)', 'workday_cc_get_job_requisition', {
+        await probeTool(call, tools, 'get job requisition (synthetic id)', 'workday_oauth_get_job_requisition', {
           id: syntheticId,
         }),
       );
@@ -262,13 +273,16 @@ export const workdayCcScenario: Scenario = {
 
     // --- WQL + custom objects -------------------------------------------
     try {
-      const wql = await call<{ total: number; rows: Array<Record<string, unknown>> }>('workday_cc_execute_wql_query', {
-        query: 'SELECT workdayID FROM allWorkers',
-        limit: 5,
-      });
-      steps.push(makeStep('execute WQL query', 'workday_cc_execute_wql_query', 'pass', `${wql.rows.length} rows`));
+      const wql = await call<{ total: number; rows: Array<Record<string, unknown>> }>(
+        'workday_oauth_execute_wql_query',
+        {
+          query: 'SELECT workdayID FROM allWorkers',
+          limit: 5,
+        },
+      );
+      steps.push(makeStep('execute WQL query', 'workday_oauth_execute_wql_query', 'pass', `${wql.rows.length} rows`));
     } catch (error) {
-      steps.push(makeStep('execute WQL query', 'workday_cc_execute_wql_query', 'fail', errorMessage(error)));
+      steps.push(makeStep('execute WQL query', 'workday_oauth_execute_wql_query', 'fail', errorMessage(error)));
     }
 
     // There is no list endpoint for custom object definitions, so a real id
@@ -276,13 +290,13 @@ export const workdayCcScenario: Scenario = {
     const customObjectId = process.env.MASTRA_SMOKE_WORKDAY_CUSTOM_OBJECT_ID?.trim();
     if (customObjectId) {
       try {
-        await call('workday_cc_get_custom_object_definition', { id: customObjectId });
-        steps.push(makeStep('get custom object definition', 'workday_cc_get_custom_object_definition', 'pass'));
+        await call('workday_oauth_get_custom_object_definition', { id: customObjectId });
+        steps.push(makeStep('get custom object definition', 'workday_oauth_get_custom_object_definition', 'pass'));
       } catch (error) {
         steps.push(
           makeStep(
             'get custom object definition',
-            'workday_cc_get_custom_object_definition',
+            'workday_oauth_get_custom_object_definition',
             'fail',
             errorMessage(error),
           ),
@@ -294,7 +308,7 @@ export const workdayCcScenario: Scenario = {
           call,
           tools,
           'get custom object definition (synthetic id)',
-          'workday_cc_get_custom_object_definition',
+          'workday_oauth_get_custom_object_definition',
           { id: syntheticId },
         ),
       );
@@ -308,7 +322,7 @@ export const workdayCcScenario: Scenario = {
       const start = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
       try {
         const submitted = await call<{ id: string; descriptor?: string; status?: string }>(
-          'workday_cc_submit_time_off_request',
+          'workday_oauth_submit_time_off_request',
           {
             worker_id: timeOffWorker,
             time_off_type_id: timeOffType,
@@ -321,7 +335,7 @@ export const workdayCcScenario: Scenario = {
         steps.push(
           makeStep(
             'submit time off request',
-            'workday_cc_submit_time_off_request',
+            'workday_oauth_submit_time_off_request',
             'pass',
             `business process ${submitted.id}`,
           ),
@@ -342,7 +356,7 @@ export const workdayCcScenario: Scenario = {
         );
       } catch (error) {
         steps.push(
-          makeStep('submit time off request', 'workday_cc_submit_time_off_request', 'fail', errorMessage(error)),
+          makeStep('submit time off request', 'workday_oauth_submit_time_off_request', 'fail', errorMessage(error)),
         );
       }
     } else {
@@ -353,7 +367,7 @@ export const workdayCcScenario: Scenario = {
           call,
           tools,
           'submit time off request (synthetic probe)',
-          'workday_cc_submit_time_off_request',
+          'workday_oauth_submit_time_off_request',
           {
             worker_id: syntheticId,
             time_off_type_id: syntheticId,

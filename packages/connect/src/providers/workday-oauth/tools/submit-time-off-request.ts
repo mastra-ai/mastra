@@ -109,7 +109,7 @@ export const submitTimeOffRequestOutputSchema = z
 
 export function submitTimeOffRequestTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_cc_submit_time_off_request',
+    id: 'workday_oauth_submit_time_off_request',
     description: 'Submit a new time-off request for a worker',
     inputSchema: submitTimeOffRequestInputSchema,
     outputSchema: submitTimeOffRequestOutputSchema,

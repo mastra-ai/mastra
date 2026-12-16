@@ -18,24 +18,24 @@ import { listWorkerTimeOffTool } from './tools/list-worker-time-off.js';
 import { listWorkersTool } from './tools/list-workers.js';
 import { submitTimeOffRequestTool } from './tools/submit-time-off-request.js';
 
-export function createWorkdayCcTools(options?: ProviderToolsOptions) {
+export function createWorkdayOauthTools(options?: ProviderToolsOptions) {
   const platformProxy = createPlatformProxy({ connectionId: options?.connectionId, client: options?.client });
   const tools = {
-    workday_cc_execute_wql_query: executeWqlQueryTool(platformProxy),
-    workday_cc_get_custom_object_definition: getCustomObjectDefinitionTool(platformProxy),
-    workday_cc_get_job_requisition: getJobRequisitionTool(platformProxy),
-    workday_cc_get_organization: getOrganizationTool(platformProxy),
-    workday_cc_get_supervisory_organization: getSupervisoryOrganizationTool(platformProxy),
-    workday_cc_get_time_off_detail: getTimeOffDetailTool(platformProxy),
-    workday_cc_get_worker_compensation: getWorkerCompensationTool(platformProxy),
-    workday_cc_get_worker: getWorkerTool(platformProxy),
-    workday_cc_list_job_requisitions: listJobRequisitionsTool(platformProxy),
-    workday_cc_list_organizations: listOrganizationsTool(platformProxy),
-    workday_cc_list_supervisory_organizations: listSupervisoryOrganizationsTool(platformProxy),
-    workday_cc_list_worker_absence_balances: listWorkerAbsenceBalancesTool(platformProxy),
-    workday_cc_list_worker_time_off: listWorkerTimeOffTool(platformProxy),
-    workday_cc_list_workers: listWorkersTool(platformProxy),
-    workday_cc_submit_time_off_request: submitTimeOffRequestTool(platformProxy),
+    workday_oauth_execute_wql_query: executeWqlQueryTool(platformProxy),
+    workday_oauth_get_custom_object_definition: getCustomObjectDefinitionTool(platformProxy),
+    workday_oauth_get_job_requisition: getJobRequisitionTool(platformProxy),
+    workday_oauth_get_organization: getOrganizationTool(platformProxy),
+    workday_oauth_get_supervisory_organization: getSupervisoryOrganizationTool(platformProxy),
+    workday_oauth_get_time_off_detail: getTimeOffDetailTool(platformProxy),
+    workday_oauth_get_worker_compensation: getWorkerCompensationTool(platformProxy),
+    workday_oauth_get_worker: getWorkerTool(platformProxy),
+    workday_oauth_list_job_requisitions: listJobRequisitionsTool(platformProxy),
+    workday_oauth_list_organizations: listOrganizationsTool(platformProxy),
+    workday_oauth_list_supervisory_organizations: listSupervisoryOrganizationsTool(platformProxy),
+    workday_oauth_list_worker_absence_balances: listWorkerAbsenceBalancesTool(platformProxy),
+    workday_oauth_list_worker_time_off: listWorkerTimeOffTool(platformProxy),
+    workday_oauth_list_workers: listWorkersTool(platformProxy),
+    workday_oauth_submit_time_off_request: submitTimeOffRequestTool(platformProxy),
   };
   return applyToolFilter(tools, { allowTools: options?.allowTools, disallowTools: options?.disallowTools });
 }

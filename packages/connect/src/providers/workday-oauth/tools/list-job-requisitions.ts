@@ -74,7 +74,7 @@ export const listJobRequisitionsOutputSchema = z
 
 export function listJobRequisitionsTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_cc_list_job_requisitions',
+    id: 'workday_oauth_list_job_requisitions',
     description: 'List open/filled job requisitions.',
     inputSchema: listJobRequisitionsInputSchema,
     outputSchema: listJobRequisitionsOutputSchema,

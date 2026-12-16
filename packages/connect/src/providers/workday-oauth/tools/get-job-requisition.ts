@@ -82,7 +82,7 @@ const ProviderJobPostingSchema = z
 
 export function getJobRequisitionTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_cc_get_job_requisition',
+    id: 'workday_oauth_get_job_requisition',
     description: 'Get a single job requisition by id.',
     inputSchema: getJobRequisitionInputSchema,
     outputSchema: getJobRequisitionOutputSchema,

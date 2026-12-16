@@ -3556,6 +3556,8 @@ ${toolEntries}
  */
 const PROVIDER_ALIAS_INTEGRATION_IDS: Readonly<Record<string, readonly string[]>> = {
   gitlab: ['gitlab-self-hosted'],
+  // Both Workday auth variants proxy the same tenant-scoped REST endpoints.
+  'workday-oauth': ['workday-cc'],
 };
 
 function emitIndexFile(integrationId: string, pin: TemplatePin): string {
