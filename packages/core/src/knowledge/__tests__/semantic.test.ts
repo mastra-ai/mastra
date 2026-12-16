@@ -106,6 +106,46 @@ describe('Knowledge semantic search', () => {
       expect(vector.indexes.size).toBe(1);
       expect(await next.searchPages(query)).toHaveLength(1);
     });
+    it('fences a late publication after detach even if the old vector index still exists', async () => {
+      const old = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      const name = (await old.state())!.state.indexName;
+      const next = replacement();
+      await next.reembed();
+      const commit = old.commit.bind(old);
+      old.commit = async changes => {
+        if (changes.some(c => c.key.startsWith('source:'))) {
+          old.commit = commit;
+          advance();
+          vi.spyOn(vector, 'deleteIndex').mockRejectedValueOnce(new Error('offline'));
+          await next.searchPages(query);
+          expect(await old.state()).toBeUndefined();
+        }
+        return commit(changes);
+      };
+      const source = { kind: 'page' as const, id: 'late' };
+      await old.publish({ source, digest: 'late' }, [[1, 0, 0, 0]], async () => true);
+      expect((await old.active(source, name)).batch).toBeUndefined();
+      expect(await old.list('debt:' + name + ':', 1)).toEqual([]);
+    });
+    it('does not recreate a detached model on an ordinary write', async () => {
+      const next = replacement();
+      await next.reembed();
+      advance();
+      await next.searchPages(query);
+      await write('late');
+      expect(vector.indexes.size).toBe(1);
+      expect((await knowledge.reembed()).failed).toEqual([]);
+      expect(await knowledge.searchPages(query)).toHaveLength(2);
+    });
+    it('discards an orphan ticket instead of blocking the next model', async () => {
+      const old = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      await old.commit([{ key: 'retire:0', expected: null, value: '0' }]);
+      await replacement().reembed();
+      advance();
+      await replacement().searchPages(query);
+      await replacement().searchPages(query);
+      expect(vector.indexes.size).toBe(1);
+    });
     it('retries a failed delete on the next search without losing results', async () => {
       const next = replacement();
       await next.reembed();
