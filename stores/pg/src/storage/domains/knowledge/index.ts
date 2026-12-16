@@ -594,6 +594,10 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.searchPages(input);
   }
 
+  override getPageActivityBoundary(input: Parameters<NonNullable<KnowledgeStorage['getPageActivityBoundary']>>[0]) {
+    return this.#pages.getPageActivityBoundary(input);
+  }
+
   override listPageActivity(
     input: Parameters<KnowledgePageStore['listPageActivity']>[0],
   ): ReturnType<KnowledgePageStore['listPageActivity']> {

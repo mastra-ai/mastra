@@ -363,6 +363,10 @@ function prefixUpperBound(prefix: string): string | null {
 const PG_XID8_MAX = 2n ** 64n - 1n;
 const PG_BIGINT_MAX = 2n ** 63n - 1n;
 
+function activityPosition(row: Row): string {
+  return `${String(row.feedIncarnation)}:${String(row.xactText)}:${String(row.seqText)}`;
+}
+
 /** An oldest-first feed position: `<incarnation>:<xact>:<seq>`. */
 function parseActivityPosition(position: string): { incarnation: string; xact: string; seq: string } {
   const match = /^([0-9a-f]{32}):(\d{1,20}):(\d{1,19})$/.exec(position);
@@ -2933,6 +2937,27 @@ export class PgKnowledgePages implements KnowledgePageStore {
       .map(rank => rank.hit);
   }
 
+  #activityQuery(read: KnowledgeReadScope, ascending: boolean) {
+    const params = new Params();
+    const filter = new ReadFilter(read, params, this.#pages);
+    const where = [filter.readable('s'), `(a."noteId" IS NULL OR ${this.#noteVisible(filter, 'a."noteId"')})`];
+    const join = `${this.#activity} a JOIN ${this.#pages} p ON p."id" = a."pageId" JOIN ${this.#pages} s ON s."id" = p."scopeId"`;
+    if (ascending) where.push(`a."xact" < pg_snapshot_xmin(pg_current_snapshot())`);
+    const incarnation = `(SELECT "activityIncarnation" FROM ${this.#q(PG_KNOWLEDGE_PAGES_TABLES.state)} WHERE "id" = 'knowledge')`;
+    return { params, where, join, incarnation };
+  }
+
+  async getPageActivityBoundary({ read }: { read: KnowledgeReadScope }): Promise<string | undefined> {
+    const { params, where, join, incarnation } = this.#activityQuery(read, true);
+    const [row] = await this.#rows(
+      this.#client,
+      `SELECT ${incarnation} AS "feedIncarnation", a."xact"::text AS "xactText", a."seq"::text AS "seqText"
+       FROM ${join} WHERE ${where.join(' AND ')} ORDER BY a."xact" DESC, a."seq" DESC LIMIT 1`,
+      params.values,
+    );
+    return row && activityPosition(row);
+  }
+
   async listPageActivity(
     input: KnowledgePageActivityInput,
   ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
@@ -2951,9 +2976,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const ascending = input.order === 'asc';
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
-    const params = new Params();
-    const filter = new ReadFilter(input.read, params, this.#pages);
-    const where = [filter.readable('s'), `(a."noteId" IS NULL OR ${this.#noteVisible(filter, 'a."noteId"')})`];
+    const { params, where, join, incarnation } = this.#activityQuery(input.read, ascending);
     if (input.scopeId) where.push(`s."id" = ${params.add(input.scopeId)}`);
     if (input.pageId) where.push(`a."pageId" = ${params.add(input.pageId)}`);
     if (input.since) where.push(`a."createdAt" >= ${params.add(iso(input.since))}::timestamptz`);
@@ -2967,7 +2990,6 @@ export class PgKnowledgePages implements KnowledgePageStore {
       provenance: parseJson<KnowledgeProvenance>(row.provenance),
       createdAt: new Date(row.createdAt as string | Date),
     });
-    const join = `${this.#activity} a JOIN ${this.#pages} p ON p."id" = a."pageId" JOIN ${this.#pages} s ON s."id" = p."scopeId"`;
 
     if (ascending) {
       // Ordered by (transaction id, sequence) and capped at the snapshot horizon: every transaction
@@ -2977,8 +2999,6 @@ export class PgKnowledgePages implements KnowledgePageStore {
       // mid-read can't let an old or unissued position through.
       const from = input.after ?? input.cursor;
       const after = from === undefined ? undefined : parseActivityPosition(from);
-      const incarnation = `(SELECT "activityIncarnation" FROM ${this.#q(PG_KNOWLEDGE_PAGES_TABLES.state)} WHERE "id" = 'knowledge')`;
-      where.push(`a."xact" < pg_snapshot_xmin(pg_current_snapshot())`);
       let inRange = 'true';
       if (after) {
         const xact = `${params.add(after.xact)}::xid8`;
@@ -3001,7 +3021,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       if (after && rows.length === 0) checkActivityPosition(after, all[0]);
       const events = rows.slice(0, limit).map(row => ({
         ...toEvent(row),
-        position: `${String(row.feedIncarnation)}:${String(row.xactText)}:${String(row.seqText)}`,
+        position: activityPosition(row),
       }));
       const last = events[events.length - 1];
       return { events, ...(rows.length > limit && last ? { nextCursor: last.position } : {}) };
