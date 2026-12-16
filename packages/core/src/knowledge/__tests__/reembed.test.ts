@@ -512,6 +512,18 @@ describe('Knowledge reembed()', () => {
     expect(vector.sources().filter(id => id.startsWith(`page:${page.id}`))).toHaveLength(KNOWLEDGE_MAX_PAGE_CHUNKS);
   });
 
+  it('selects a new dimension on resume if the first page was throttled before publication', async () => {
+    await knowledge.reembed();
+    Object.assign(vector, { knowledgeIndexOptions: () => ({}) });
+    const limited = await withEmbedder({ calls: 0, dimension: 8, rateLimitAfter: 1 }).reembed();
+    expect(limited).toMatchObject({ rateLimited: true, nextCursor: expect.any(String), failed: [] });
+    expect([...vector.indexes.values()].map(index => index.dimension)).toEqual([4]);
+    const resumed = await withEmbedder({ calls: 0, dimension: 8 }).reembed({ cursor: limited.nextCursor });
+    expect(resumed.failed).toEqual([]);
+    expect(resumed.embedded.pages).toBe(6);
+    expect([...vector.indexes.values()].map(index => index.dimension)).toEqual([8]);
+  });
+
   it('moves vectors to the new dimension after switching embedders', async () => {
     await knowledge.reembed();
     const switched = withEmbedder({ calls: 0, dimension: 8 });
