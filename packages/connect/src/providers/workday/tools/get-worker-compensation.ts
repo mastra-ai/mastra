@@ -61,7 +61,7 @@ export const getWorkerCompensationOutputSchema = z
 
 export function getWorkerCompensationTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_oauth_get_worker_compensation',
+    id: 'workday_get_worker_compensation',
     description: "Get a worker's compensation details (base pay, compensation plans, etc.).",
     inputSchema: getWorkerCompensationInputSchema,
     outputSchema: getWorkerCompensationOutputSchema,

@@ -28,7 +28,7 @@ export const getOrganizationOutputSchema = z
 
 export function getOrganizationTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_oauth_get_organization',
+    id: 'workday_get_organization',
     description: 'Get a single organization by id',
     inputSchema: getOrganizationInputSchema,
     outputSchema: getOrganizationOutputSchema,

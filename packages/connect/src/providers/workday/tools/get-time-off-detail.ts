@@ -41,7 +41,7 @@ export const getTimeOffDetailOutputSchema = z
 
 export function getTimeOffDetailTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_oauth_get_time_off_detail',
+    id: 'workday_get_time_off_detail',
     description: "Get a single time-off entry's details.",
     inputSchema: getTimeOffDetailInputSchema,
     outputSchema: getTimeOffDetailOutputSchema,

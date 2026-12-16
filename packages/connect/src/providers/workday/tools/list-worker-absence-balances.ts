@@ -50,7 +50,7 @@ export const listWorkerAbsenceBalancesOutputSchema = z
 
 export function listWorkerAbsenceBalancesTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_oauth_list_worker_absence_balances',
+    id: 'workday_list_worker_absence_balances',
     description: "List a worker's current absence/PTO plan balances",
     inputSchema: listWorkerAbsenceBalancesInputSchema,
     outputSchema: listWorkerAbsenceBalancesOutputSchema,

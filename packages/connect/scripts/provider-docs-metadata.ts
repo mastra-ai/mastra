@@ -68,7 +68,7 @@ export const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set([
   'confluence',
   'stripe',
   'twitter-v2',
-  'workday-oauth',
+  'workday',
   'zendesk',
 ]);
 

@@ -68,7 +68,7 @@ export const listWorkersOutputSchema = z
 
 export function listWorkersTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_oauth_list_workers',
+    id: 'workday_list_workers',
     description: 'List worker (employee/contingent worker) records.',
     inputSchema: listWorkersInputSchema,
     outputSchema: listWorkersOutputSchema,

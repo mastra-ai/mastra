@@ -17,7 +17,7 @@ const TENANT = 'acme_tenant';
 
 const connection = {
   id: 'workday_test',
-  integrationId: 'workday-oauth',
+  integrationId: 'workday',
   status: 'active',
   connectedByUserId: 'user_1',
   connectedAt: '2026-01-01T00:00:00Z',
@@ -28,8 +28,8 @@ const connection = {
 };
 
 const integration = {
-  id: 'workday-oauth',
-  provider: 'workday-oauth',
+  id: 'workday',
+  provider: 'workday',
   displayName: 'Workday',
   logoUrl: '',
   authType: 'OAUTH2_CC',
@@ -95,7 +95,7 @@ function answer(method: string | undefined, path: string): { status: number; bod
   return { status: 404, body: { error: 'not found' } };
 }
 
-describe.each(['workday-oauth', 'workday-cc'])('Workday smoke scenario with a %s connection', integrationId => {
+describe.each(['workday', 'workday-cc'])('Workday smoke scenario with a %s connection', integrationId => {
   let server: Server;
   let baseUrl: string;
   let requests: Array<{ method: string | undefined; path: string; body: string }>;
@@ -105,8 +105,8 @@ describe.each(['workday-oauth', 'workday-cc'])('Workday smoke scenario with a %s
   beforeAll(async () => {
     connection.integrationId = integrationId;
     integration.id = integrationId;
-    integration.provider = integrationId;
-    integration.authType = integrationId === 'workday-oauth' ? 'OAUTH2' : 'TWO_STEP';
+    integration.provider = integrationId === 'workday' ? 'workday-oauth' : integrationId;
+    integration.authType = integrationId === 'workday' ? 'OAUTH2' : 'TWO_STEP';
     server = createServer((request, response) => {
       const target = request.url ?? '/';
       let body = '';
@@ -160,7 +160,7 @@ describe.each(['workday-oauth', 'workday-cc'])('Workday smoke scenario with a %s
 
   async function runScenario() {
     const result = await runSmokeTests({
-      providers: ['workday-oauth'],
+      providers: ['workday'],
       projectId: `proj_${++projects}`,
       accessToken: 'test-platform-token',
     });
@@ -195,7 +195,7 @@ describe.each(['workday-oauth', 'workday-cc'])('Workday smoke scenario with a %s
     expect(timeOffSubmits()).toHaveLength(1);
     expect(timeOffSubmits()[0]!.path).toContain('mastra-smoke');
     expect(outcome.steps).toContainEqual(
-      expect.objectContaining({ toolId: 'workday_oauth_submit_time_off_request', status: 'pass' }),
+      expect.objectContaining({ toolId: 'workday_submit_time_off_request', status: 'pass' }),
     );
   });
 
@@ -215,7 +215,7 @@ describe.each(['workday-oauth', 'workday-cc'])('Workday smoke scenario with a %s
       ],
     });
     expect(outcome.steps).toContainEqual(
-      expect.objectContaining({ toolId: 'workday_oauth_submit_time_off_request', status: 'pass' }),
+      expect.objectContaining({ toolId: 'workday_submit_time_off_request', status: 'pass' }),
     );
     expect(outcome.steps).toContainEqual(
       expect.objectContaining({

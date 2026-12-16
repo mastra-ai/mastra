@@ -78,7 +78,7 @@ export const listWorkerTimeOffOutputSchema = z
 
 export function listWorkerTimeOffTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_oauth_list_worker_time_off',
+    id: 'workday_list_worker_time_off',
     description: "List a worker's time-off/absence entries.",
     inputSchema: listWorkerTimeOffInputSchema,
     outputSchema: listWorkerTimeOffOutputSchema,

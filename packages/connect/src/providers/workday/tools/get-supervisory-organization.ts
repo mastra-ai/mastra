@@ -50,7 +50,7 @@ export const getSupervisoryOrganizationOutputSchema = z
 
 export function getSupervisoryOrganizationTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_oauth_get_supervisory_organization',
+    id: 'workday_get_supervisory_organization',
     description: 'Get a single supervisory organization by id.',
     inputSchema: getSupervisoryOrganizationInputSchema,
     outputSchema: getSupervisoryOrganizationOutputSchema,

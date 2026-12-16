@@ -1,0 +1,28 @@
+{
+  "providerId": "workday-cc",
+  "localId": "workday",
+  "templateSha": "bb789a55bfcf744b3c83aa9132e4ffa562106aa3",
+  "templateRepo": "NangoHQ/integration-templates",
+  "generatedAt": "2026-12-16T19:49:28.710Z",
+  "toolCount": 15,
+  "skippedActions": [],
+  "files": {
+    "index.ts": "cd85c082e96b00546e5be281bd320094150eabbf045acfce5037db33aa2ba9e0",
+    "tools.ts": "49ed9b19179c4b9cc8a0c10969a4dd3b0eb225301d50e0e9ee705f25b89f3cd2",
+    "tools/execute-wql-query.ts": "7bdef0a80aab9aa5fcbf31014169f28ef94111ded351d5b582d2c8361660cfa4",
+    "tools/get-custom-object-definition.ts": "e45128538844946388247e10f4ee39874b0565cf2a460d8030d1c7846cd9a28a",
+    "tools/get-job-requisition.ts": "4f2b5c2316b1fafe804fe3507552da74422b3b87d4003bb51c7c6e49a05b8795",
+    "tools/get-organization.ts": "f781596c5cf59d07fa0458fec64fe7d91c7d0b2b297295622bfd26f14211d164",
+    "tools/get-supervisory-organization.ts": "1172c37cc9a8bbd64dfcbed980db984a719dbfd718e6aa4b06818f89448b481a",
+    "tools/get-time-off-detail.ts": "fad070b3348c032a089d03e15c1d64e71410ee8d20c05b967d530ff45b7fdeaa",
+    "tools/get-worker-compensation.ts": "bab647fa188f85bbbb224a86ee70419043576456c4736b2999e5b97acf7e9a30",
+    "tools/get-worker.ts": "ca97e435997811ceb61f624e49cf09b519d0e9691fb2a924e9edd6d0ee51d511",
+    "tools/list-job-requisitions.ts": "7fdc32e4d8aefa27e6ba1032b6bcba2c16b66af0fc11be5cd291fff42ce5e56d",
+    "tools/list-organizations.ts": "3ea18497052e5ca9d77fccfde5194815b6a6e12b6b2668e1397ff36bc13e5fae",
+    "tools/list-supervisory-organizations.ts": "21ada3024cd1546fb758727236f96835aa75e67867798d571acd835f9fd5cfdf",
+    "tools/list-worker-absence-balances.ts": "77ee97ba95f37aacc2f168168277514e334243ca2e114e48b83d87b7b25cba00",
+    "tools/list-worker-time-off.ts": "aae97bea05ca936f957eba2201dcc4a59d7d8200e193c89286c9cb0a67187013",
+    "tools/list-workers.ts": "1f8b47e14be83c864e22d094bf7d7e8d15468cb4b0c4dd9bad5bf352ff385573",
+    "tools/submit-time-off-request.ts": "577fac8ce1a3152fbb9f4c06c580438b51c2e83e72258ec4d577facda7f1ff35"
+  }
+}

@@ -22,7 +22,7 @@ export const listOrganizationsOutputSchema = z
 
 export function listOrganizationsTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_oauth_list_organizations',
+    id: 'workday_list_organizations',
     description: 'List organizations (cost centers, companies, regions, etc.).',
     inputSchema: listOrganizationsInputSchema,
     outputSchema: listOrganizationsOutputSchema,

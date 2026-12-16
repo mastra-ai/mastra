@@ -72,7 +72,7 @@ const ProviderResponseSchema = z.object({
 
 export function getWorkerTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_oauth_get_worker',
+    id: 'workday_get_worker',
     description: "Get a single worker's record by id.",
     inputSchema: getWorkerInputSchema,
     outputSchema: getWorkerOutputSchema,

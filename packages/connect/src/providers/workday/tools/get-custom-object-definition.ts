@@ -52,7 +52,7 @@ export const getCustomObjectDefinitionOutputSchema = z
 
 export function getCustomObjectDefinitionTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_oauth_get_custom_object_definition',
+    id: 'workday_get_custom_object_definition',
     description: 'Get a single custom object definition by id.',
     inputSchema: getCustomObjectDefinitionInputSchema,
     outputSchema: getCustomObjectDefinitionOutputSchema,

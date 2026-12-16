@@ -41,7 +41,7 @@ export const listSupervisoryOrganizationsOutputSchema = z
 
 export function listSupervisoryOrganizationsTool(proxy: PlatformProxy) {
   return createTool({
-    id: 'workday_oauth_list_supervisory_organizations',
+    id: 'workday_list_supervisory_organizations',
     description: 'List supervisory organizations (Workday management-hierarchy org units)',
     inputSchema: listSupervisoryOrganizationsInputSchema,
     outputSchema: listSupervisoryOrganizationsOutputSchema,
