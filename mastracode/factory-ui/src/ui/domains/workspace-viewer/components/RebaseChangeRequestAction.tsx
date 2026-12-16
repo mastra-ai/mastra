@@ -7,16 +7,13 @@ import { IconBranch } from '@mastra/playground-ui/icons/central/IconBranch';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { useEffect, useRef, useState } from 'react';
 
-import {
-  useRebaseSessionChangeRequest,
-  useRefreshSessionCheckout,
-  useSessionChangeRequest,
-} from '../../workspaces/hooks/useSessionChangeRequest';
-import type { SessionBackgroundRebase } from '../../workspaces/services/user-sessions';
+import { useRebaseSessionChangeRequest } from '../../workspaces/hooks/useSessionChangeRequest';
+import type { SessionBackgroundRebase, SessionChangeRequestState } from '../../workspaces/services/user-sessions';
 import type { RebaseChangeRequestTarget } from '../../workspaces/hooks/useSessionChangeRequest';
 
 interface RebaseChangeRequestActionProps {
   target: RebaseChangeRequestTarget;
+  state: SessionChangeRequestState | undefined;
   /** The session's base branch, named in the confirmation. */
   baseBranch?: string;
 }
@@ -30,10 +27,9 @@ function changeRequestNoun(provider: string): string {
  * one. The code host rebases the branch; the session's checkout then follows,
  * so the agent's next push is not rejected.
  */
-export function RebaseChangeRequestAction({ target, baseBranch }: RebaseChangeRequestActionProps) {
+export function RebaseChangeRequestAction({ target, state, baseBranch }: RebaseChangeRequestActionProps) {
   const [open, setOpen] = useState(false);
-  const state = useSessionChangeRequest(target.sessionId, { enabled: true });
-  const changeRequest = state.data?.changeRequest;
+  const changeRequest = state?.changeRequest;
   const noun = changeRequestNoun(changeRequest?.provider ?? '');
   const mutation = useRebaseSessionChangeRequest(target, {
     noun,
@@ -42,11 +38,10 @@ export function RebaseChangeRequestAction({ target, baseBranch }: RebaseChangeRe
       if (result.pending || result.checkoutSynced) setOpen(false);
     },
   });
-  const refreshCheckout = useRefreshSessionCheckout(target);
 
   // A rebase the code host was still running when the request was answered settles later, and
   // only the change request read says how. Follow it to its result.
-  const background = state.data?.rebase;
+  const background = state?.rebase;
   const [settled, setSettled] = useState<Exclude<SessionBackgroundRebase, { status: 'pending' | 'synced' }>>();
   const followedId = useRef<string | undefined>(undefined);
   const reportedId = useRef<string | undefined>(undefined);
@@ -61,8 +56,6 @@ export function RebaseChangeRequestAction({ target, baseBranch }: RebaseChangeRe
     // A success someone else already watched finish needs no announcement.
     if (background.status === 'synced' && !followed) return;
     reportedId.current = background.id;
-    // The read that brought the result came before or as the checkout moved.
-    if (followed && background.status !== 'failed') refreshCheckout();
     if (background.status === 'synced') {
       toast(`Rebased the ${noun}. The session is on the rebased branch.`);
       return;
@@ -70,7 +63,7 @@ export function RebaseChangeRequestAction({ target, baseBranch }: RebaseChangeRe
     // What went wrong is shown even to a panel opened after it happened.
     setSettled(background);
     setOpen(true);
-  }, [background, noun, refreshCheckout]);
+  }, [background, noun]);
 
   const unsynced =
     settled?.status === 'unsynced'
@@ -81,7 +74,7 @@ export function RebaseChangeRequestAction({ target, baseBranch }: RebaseChangeRe
   const failed = settled?.status === 'failed' ? settled : undefined;
 
   const offered =
-    state.data?.canRebase === true &&
+    state?.canRebase === true &&
     changeRequest?.needsRebase === true &&
     changeRequest.state === 'open' &&
     !changeRequest.merged &&

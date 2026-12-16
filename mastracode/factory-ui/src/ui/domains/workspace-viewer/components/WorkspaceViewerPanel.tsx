@@ -8,6 +8,7 @@ import type { WorkspaceChanges, WorkspaceChangesScope } from '@internal/factory-
 import { useWorkspaceChanges, useWorkspaceFile } from '@mastra/react/hooks/factory';
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { useUserSessionQuery } from '../../../../hooks/useWorkspaces';
+import { useSessionChangeRequest } from '../../workspaces/hooks/useSessionChangeRequest';
 import type { WorkspacePanelPage, WorkspaceSectionSlots } from '../context/WorkspacePanelContext';
 import { overviewClass } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
 import type { WorkspacePanelSize } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
@@ -84,6 +85,10 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
   const canRecreateSandbox = session.data?.capabilities?.recreateSandbox === true;
   const canRestartSandbox = session.data?.capabilities?.restartSandbox === true;
   const canRebaseChangeRequest = session.data?.capabilities?.rebaseChangeRequest === true;
+  // Keep following a pending rebase while the user moves from the overview into a file or diff.
+  const rebaseTarget =
+    sessionId && canRebaseChangeRequest ? { sessionId, factoryId: factoryProjectId, workspacePath } : undefined;
+  const rebaseState = useSessionChangeRequest(rebaseTarget);
   const [view, setView] = useState<WorkspacePanelView>({ type: 'overview' });
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
   const [showHidden, setShowHidden] = useState(false);
@@ -151,9 +156,11 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
       action={
         sessionId && (canRecreateSandbox || canRebaseChangeRequest) ? (
           <>
-            {canRebaseChangeRequest ? (
+            {rebaseTarget ? (
               <RebaseChangeRequestAction
-                target={{ sessionId, factoryId: factoryProjectId, workspacePath }}
+                key={sessionId}
+                target={rebaseTarget}
+                state={rebaseState.data}
                 baseBranch={session.data?.baseBranch}
               />
             ) : null}

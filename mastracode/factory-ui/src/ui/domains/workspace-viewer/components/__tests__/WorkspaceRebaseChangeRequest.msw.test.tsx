@@ -12,6 +12,7 @@ import {
   PENDING_REBASE_REFRESH_MS,
 } from '../../../workspaces/hooks/useSessionChangeRequest';
 import type { SessionBackgroundRebase } from '../../../workspaces/services/user-sessions';
+import { unknownLanguageFile } from './fixtures/workspace-file';
 import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
 
 const SESSION_ID = 'session-gitlab-1';
@@ -213,6 +214,61 @@ describe('Rebasing a merge request from the workspace panel', () => {
     expect(screen.queryByRole('button', { name: 'Rebase merge request' })).toBeNull();
     return { server, client };
   }
+
+  it('reads the checkout again when the first status after a 202 is already synced', async () => {
+    const counts = installHandlers({
+      rebase: () => HttpResponse.json({ rebased: false, pending: true }, { status: 202 }),
+    });
+    const { client } = renderPanel();
+    await screen.findByRole('button', { name: 'Rebase merge request' });
+    await waitForMutationsIdle(client);
+
+    // The immediate checkout read still sees the old branch. The status read lands just after sync.
+    const before = counts.changes;
+    server.use(
+      http.get(CHANGE_REQUEST_URL, async () => {
+        await waitFor(() => expect(counts.changes).toBeGreaterThan(before));
+        return HttpResponse.json({
+          changeRequest: mergeRequest(false),
+          canRebase: true,
+          rebase: { id: 'quick', status: 'synced', headSha: 'b'.repeat(40) },
+        });
+      }),
+    );
+    await confirmRebase();
+
+    await waitFor(() => expect(counts.changes).toBe(before + 2));
+    await waitForMutationsIdle(client);
+    expect(screen.queryByText('Rebased the merge request. The session is on the rebased branch.')).toBeNull();
+  });
+
+  it('updates an open file when GitLab finishes while the overview is closed', async () => {
+    const { server: attempt, client } = await startRebaseGitLabFinishesLater();
+    let content = 'Old checkout';
+    const { path, name } = unknownLanguageFile;
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/workspace/tree`, () =>
+        HttpResponse.json({
+          workspacePath: WORKSPACE,
+          path: '',
+          available: true,
+          entries: [{ name, path, type: 'file' }],
+        }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/workspace/file`, () => HttpResponse.json({ ...unknownLanguageFile, content })),
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /^Changes/ }));
+    await user.click(await screen.findByText(name));
+    await screen.findByText('Old checkout');
+
+    content = 'Rebased checkout';
+    attempt.setBackgroundRebase({ id: 'attempt-1', status: 'synced', headSha: 'b'.repeat(40) });
+    await vi.advanceTimersByTimeAsync(PENDING_REBASE_REFRESH_MS);
+
+    await screen.findByText('Rebased checkout');
+    await waitForMutationsIdle(client);
+  });
 
   it('follows a rebase GitLab finishes later and refreshes what it read from the checkout', async () => {
     const { server, client } = await startRebaseGitLabFinishesLater();
