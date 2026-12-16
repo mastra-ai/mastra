@@ -9,7 +9,6 @@ import type {
   TransitionOutcome,
   UpdateWorkItemInput,
   WorkItem,
-  WorkItemActivityResponse,
   WorkItemFilterOptionsResponse,
   WorkItemRunStateResponse,
   WorkItemSessionRepositoryResponse,
@@ -256,36 +255,6 @@ export function workItemStartersQueryOptions(
     // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
     queryFn: () => factory.starters(),
     staleTime: FEED_STALE_TIME,
-    // Refreshed with the board, by the feed provider and on return to a hidden tab.
-    refetchOnWindowFocus: true,
-  });
-}
-
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
-
-/** How far back an activity read goes: a week serves the day and week views, a month the month view. */
-export type WorkItemActivityDepth = 'week' | 'month';
-const ACTIVITY_DAYS: Record<WorkItemActivityDepth, number> = { week: 7, month: 30 };
-
-/** When cards were created and completed over the last `depth`, for the activity band. */
-export function workItemActivityQueryOptions(
-  factory: Factory,
-  depth: WorkItemActivityDepth,
-): UseQueryOptions<
-  WorkItemActivityResponse,
-  Error,
-  WorkItemActivityResponse,
-  ReturnType<typeof factoryKeys.workItemActivity>
-> {
-  return queryOptions({
-    queryKey: factoryKeys.workItemActivity(factory.factoryProjectId, depth),
-    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
-    queryFn: () => {
-      // From the hour, so the address repeats and the browser can revalidate it; the band drops what falls before its own start.
-      const since = Math.floor((Date.now() - ACTIVITY_DAYS[depth] * DAY_MS) / HOUR_MS) * HOUR_MS;
-      return factory.activity(since);
-    },
     // Refreshed with the board, by the feed provider and on return to a hidden tab.
     refetchOnWindowFocus: true,
   });

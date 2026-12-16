@@ -64,11 +64,11 @@ function BodyRef({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   const pageId = refIds.get(ref);
   return pageId ? (
     <KnowledgePageLink pageId={pageId} className={MENTION_LINK_CLASS}>
-      {ref}
+      {props.children}
     </KnowledgePageLink>
   ) : (
     <span className="text-foreground" data-testid="knowledge-unresolved-mention">
-      {ref}
+      {props.children}
     </span>
   );
 }
@@ -122,7 +122,7 @@ export function NoteList({ notes }: { notes: NoteSummary[] }) {
     <ul className="flex flex-col gap-1">
       {notes.map(note => (
         <li key={note.id} className="flex flex-col">
-          <Txt as="span" variant="body">
+          <Txt as="span" variant="body-sm">
             <NoteText note={note} />
           </Txt>
           {note.page || note.author ? (

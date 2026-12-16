@@ -23,6 +23,7 @@ import { getEnvOrgId } from '../auth/env-org-id.js';
 import { missingHeadlessIdsError } from '../deploy/headless-ids.js';
 import { mergePreflightEnvVars, preflightBuildOutput, printPreflightIssues } from '../deploy-preflight.js';
 import { warnOnProjectNameMismatch } from '../project/name-mismatch.js';
+import { getSkippedDeployEnvFiles, noLocalEnvFileNotice } from '../studio/deploy.js';
 import { getProjectConfigToSave, loadProjectConfig, saveProjectConfig } from '../studio/project-config.js';
 import {
   fetchServerProjects,
@@ -116,7 +117,9 @@ async function getDeployEnvFiles(projectDir: string): Promise<string[]> {
       entry =>
         (entry.isFile() || entry.isSymbolicLink()) &&
         (entry.name === '.env' || entry.name.startsWith('.env.')) &&
-        !entry.name.endsWith('.example'),
+        !entry.name.endsWith('.example') &&
+        !entry.name.endsWith('.local') &&
+        entry.name !== '.env.test',
     )
     .map(entry => entry.name)
     .sort((a, b) => a.localeCompare(b));
@@ -532,7 +535,7 @@ async function runServerDeploy(dir: string | undefined, opts: ServerDeployOption
   } else if (hasEnvFile) {
     p.log.step('No env vars found in selected env file');
   } else {
-    p.log.step('No local env file — using env vars stored on the project');
+    p.log.step(noLocalEnvFileNotice(await getSkippedDeployEnvFiles(targetDir), 'project'));
   }
 
   // Pre-upload validation — catch USER-attributable errors before zipping/shipping.

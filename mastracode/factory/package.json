@@ -1,6 +1,6 @@
 {
   "name": "@mastra/factory",
-  "version": "0.35.0-alpha.2",
+  "version": "0.35.0-alpha.14",
   "description": "Mastra Software Factory module: the server core behind the Mastra Software Factory — storage domains, integrations, and surfaces for agent-powered software delivery",
   "type": "module",
   "publishConfig": {
@@ -68,6 +68,7 @@
     "@mastra/core": "workspace:*",
     "@mastra/mcp": "workspace:*",
     "@mastra/platform-workspace": "workspace:*",
+    "@mastra/server": "workspace:*",
     "@mastra/slack": "workspace:*",
     "@octokit/auth-app": "^8.3.1",
     "@octokit/rest": "^22.0.1",
@@ -81,6 +82,7 @@
   "devDependencies": {
     "@copilotkit/aimock": "^1.46.0",
     "@internal/factory-contract": "workspace:*",
+    "@internal/icons": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@internal/workspace": "workspace:*",
@@ -88,7 +90,6 @@
     "@mastra/libsql": "workspace:*",
     "@mastra/pg": "workspace:*",
     "@mastra/redis-streams": "workspace:*",
-    "@mastra/server": "workspace:*",
     "@types/node": "22.19.15",
     "msw": "^2.12.11",
     "tsdown": "0.23.1",

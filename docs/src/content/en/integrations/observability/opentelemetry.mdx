@@ -611,6 +611,8 @@ Each agent turn calls the model once. The `chat` span is that call and is the on
 - `gen_ai.usage.output_tokens` - Number of output tokens
 - `gen_ai.request.temperature` - Sampling temperature
 - `gen_ai.response.finish_reasons` - Completion reasons
+- `mastra.model_inference.provider_options` - The call's `providerOptions` as JSON, for example the reasoning effort
+- `mastra.model_inference.parameters` - Model settings with no `gen_ai.request.*` attribute as JSON, for example `maxRetries`. Request headers aren't exported.
 
 ### Protocol selection guide
 
@@ -686,7 +688,7 @@ The `OtelBridge` provides two-way integration:
 
 - Reads from OTEL ambient context (AsyncLocalStorage) automatically
 - Inherits trace ID and parent span ID from active OTEL spans
-- Respects OTEL sampling decisions: if a trace isn't sampled, Mastra won't create spans for it
+- Respects OTEL sampling decisions: Mastra still creates its OTEL spans, and the configured sampler decides whether they record and export
 - No manual trace ID passing required when OTEL auto-instrumentation is active
 
 **From Mastra to OTEL:**
@@ -823,13 +825,13 @@ With the `OtelBridge`, your traces maintain proper hierarchy across OTEL and Mas
 ```text
 HTTP POST /api/chat (from Hono middleware)
 └── agent.assistant (from Mastra via OtelBridge)
-    └── model_generation __AI_SDK_OPENAI_MODEL_BASE__ (generation loop)
+    └── model_generation __AI_SDK_OPENAI_MODEL__ (generation loop)
         ├── agent_step assistant (turn 1)
-        │   ├── chat __AI_SDK_OPENAI_MODEL_BASE__ (LLM call)
+        │   ├── chat __AI_SDK_OPENAI_MODEL__ (LLM call)
         │   └── execute_tool search (tool execution)
         │       └── HTTP GET api.example.com (from OTEL auto-instrumentation)
         └── agent_step assistant (turn 2)
-            └── chat __AI_SDK_OPENAI_MODEL_BASE__ (follow-up LLM call)
+            └── chat __AI_SDK_OPENAI_MODEL__ (follow-up LLM call)
 ```
 
 ### Multi-service distributed tracing
@@ -842,9 +844,9 @@ Service A: HTTP POST /api/process
 
 Service B: HTTP POST /api/analyze (incoming call - same trace!)
 └── agent.analyzer (Mastra agent inherits trace context)
-    └── model_generation __AI_SDK_OPENAI_MODEL_BASE__
+    └── model_generation __AI_SDK_OPENAI_MODEL__
         └── agent_step analyzer
-            └── chat __AI_SDK_OPENAI_MODEL_BASE__
+            └── chat __AI_SDK_OPENAI_MODEL__
 ```
 
 Both services must have:

@@ -60,7 +60,7 @@ export const mongodbAgent = new Agent({
   name: 'mongodb-agent',
   instructions:
     'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   memory: new Memory({
     storage: new MongoDBStore({
       id: 'mongodb-storage',
@@ -160,8 +160,9 @@ The script prints `Storage works`. If it throws, check `MONGODB_URI` and that th
   {
     name: 'uri',
     type: 'string',
-    description: 'MongoDB connection string (e.g., mongodb+srv://user:password@cluster.mongodb.net)',
-    isOptional: false,
+    description:
+      'MongoDB connection string (e.g., mongodb+srv://user:password@cluster.mongodb.net). Required unless you pass `url` or `connectorHandler`.',
+    isOptional: true,
   },
   {
     name: 'url',
@@ -172,8 +173,8 @@ The script prints `Storage works`. If it throws, check `MONGODB_URI` and that th
   {
     name: 'dbName',
     type: 'string',
-    description: 'The name of the database you want the storage to use.',
-    isOptional: false,
+    description: 'The name of the database you want the storage to use. Required unless you pass `connectorHandler`.',
+    isOptional: true,
   },
   {
     name: 'options',
@@ -193,7 +194,7 @@ The script prints `Storage works`. If it throws, check `MONGODB_URI` and that th
     name: 'skipDefaultIndexes',
     type: 'boolean',
     description:
-      'When true, default indexes will not be created during initialization. Useful when managing indexes separately or using only custom indexes.',
+      "When true, default indexes will not be created during initialization. Useful when managing indexes separately or using only custom indexes. With default indexes disabled, notifications sent with the same `idempotencyKey` are collapsed only when the sends don't race. A unique index on `{ threadId: 1, id: 1 }` in the notifications collection restores the guarantee for concurrent sends.",
     isOptional: true,
   },
   {

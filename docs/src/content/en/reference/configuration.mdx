@@ -37,7 +37,7 @@ export const mastra = new Mastra({
       id: 'weather-agent',
       name: 'Weather Agent',
       instructions: 'You help with weather information',
-      model: '__GATEWAY_OPENAI_MODEL__',
+      model: '__ROUTER_OPENAI_MODEL__',
     }),
   },
 })
@@ -489,7 +489,7 @@ import { ModerationProcessor } from '@mastra/core/processors'
 export const mastra = new Mastra({
   processors: {
     moderation: new ModerationProcessor({
-      model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+      model: '__ROUTER_OPENAI_MODEL_LUNA__',
       categories: ['hate', 'harassment', 'violence'],
     }),
   },
@@ -536,7 +536,7 @@ import { createToxicityScorer } from '@mastra/evals/scorers/prebuilt'
 
 export const mastra = new Mastra({
   scorers: {
-    toxicity: createToxicityScorer({ model: '__GATEWAY_OPENAI_MODEL_LUNA__' }),
+    toxicity: createToxicityScorer({ model: '__ROUTER_OPENAI_MODEL_LUNA__' }),
   },
 })
 ```
@@ -915,8 +915,6 @@ Configures the [built-in MCP server](/docs/server/mcp) that exposes your agents,
 | `featured` | `{ agents?: string[]; workflows?: string[] }` | `undefined` | Agents and workflows that also get a dedicated `agent_<id>` or `workflow_<id>` tool. |
 | `readOnly` | `boolean` | `false` | Only serve tools whose backing route is a read operation. Clients can also request this with `?readonly=1` or the `X-MCP-Readonly` header. |
 | `skills` | `boolean` | `true` | Serve the [official Mastra skills](/docs/server/mcp#agent-skills) to clients that support the MCP Skills extension. |
-| `apps` | `boolean` | `true` | Serve [MCP Apps](/docs/server/mcp#mcp-apps), such as the trace viewer and the observability explorer (traces, logs, and metrics), to clients that render them. Needs `@mastra/mcp-apps-components` installed. |
-| `studioUrl` | `string \| false` | `undefined` | Studio's base URL, used by the MCP Apps' **Open in Studio** button. Defaults to the local Studio when using `mastra dev`. Set `false` to hide the button. |
 | `include` | `{ agents?: string[]; workflows?: string[]; tools?: string[] }` | `undefined` | When set for a primitive type, only these are exposed. Each entry matches a primitive's `id` or its registration key. |
 | `exclude` | `{ agents?: string[]; workflows?: string[]; tools?: string[] }` | `undefined` | Never exposed. Each entry matches a primitive's `id` or its registration key. Takes precedence over `include`. |
 | `serverInfo` | `{ name?: string; version?: string; title?: string; instructions?: string }` | `undefined` | Server identity reported to MCP clients. |

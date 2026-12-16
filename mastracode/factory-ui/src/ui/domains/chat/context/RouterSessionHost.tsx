@@ -1,7 +1,8 @@
 import {
+  mastraGatewayCreditsQueryOptions,
   sessionActivityQueryOptions,
   useFactory,
-  useMastraGatewayCreditsQuery,
+  useFactoryWeb,
   usePlanFileReader,
   useSessionVoice,
   useWorkspaceRefresh,
@@ -232,8 +233,12 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
     workspacePath,
   ]);
 
-  // Run errors the gateway's credits caused offer to add them.
-  const credits = useMastraGatewayCreditsQuery(factoryProjectId).data;
+  // Run errors the gateway's credits caused offer to add them. The app layout's loader already sent this read, and a
+  // server without a Mastra account refuses it: a refusal is not sent again on mount.
+  const credits = useQuery({
+    ...mastraGatewayCreditsQueryOptions(useFactoryWeb(), factoryProjectId),
+    retryOnMount: false,
+  }).data;
   return (
     <SessionHostContext.Provider value={host}>
       <GatewayCreditsProvider credits={credits}>{children}</GatewayCreditsProvider>

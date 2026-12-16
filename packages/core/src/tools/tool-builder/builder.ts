@@ -1,4 +1,5 @@
-import type { Schema } from '@internal/ai-v6';
+import { jsonSchema } from '@internal/ai-sdk-v4';
+import type { Schema } from '@internal/ai-sdk-v4';
 import type { ProviderDefinedTool, ToolExecutionOptions } from '@internal/external-types';
 import {
   OpenAIReasoningSchemaCompatLayer,
@@ -10,7 +11,6 @@ import {
   applyCompatLayer,
   convertZodSchemaToAISDKSchema,
   isZodType,
-  jsonSchema,
 } from '@mastra/schema-compat';
 import type { SchemaCompatLayer } from '@mastra/schema-compat';
 import type { JSONSchema7Definition } from 'json-schema';
@@ -997,7 +997,7 @@ export class CoreToolBuilder extends MastraBase {
           const failure = new MastraError({
             id: 'TOOL_RESULT_ERROR',
             domain: ErrorDomain.TOOL,
-            category: ErrorCategory.USER,
+            category: ErrorCategory.UNKNOWN,
             text: `Tool '${options.name}' returned an error result`,
           });
           toolSpan?.update({ output: result });
@@ -1125,7 +1125,8 @@ export class CoreToolBuilder extends MastraBase {
           {
             id: 'TOOL_EXECUTION_FAILED',
             domain: ErrorDomain.TOOL,
-            category: ErrorCategory.USER,
+            // A tool that throws has not said whose fault it was, unless it threw a MastraError that does.
+            category: err instanceof MastraError ? err.category : ErrorCategory.UNKNOWN,
             // Raw args are intentionally omitted: they can carry credentials or PII and
             // are already recorded on the tool span, where observability redaction applies.
             details: {
@@ -1202,7 +1203,7 @@ export class CoreToolBuilder extends MastraBase {
     // (e.g. working memory merge updates) need the original optionality preserved.
     const optsOutOfStrictSchemas = 'strict' in this.originalTool && this.originalTool.strict === false;
 
-    if (model && !optsOutOfStrictSchemas) {
+    if (model && !optsOutOfStrictSchemas && this.options.toolSchemaCompat !== false) {
       // Respect the model's own capability flag; do not disable it based solely on specificationVersion.
       const supportsStructuredOutputs =
         'supportsStructuredOutputs' in model ? (model.supportsStructuredOutputs ?? false) : false;
@@ -1250,7 +1251,8 @@ export class CoreToolBuilder extends MastraBase {
             io: 'input',
           }),
           {
-            validate: (value: unknown) => {
+            // The agent loop awaits async results; the AI SDK v4 helper only types synchronous ones.
+            validate: ((value: unknown) => {
               const result = schemaToUse['~standard'].validate(value);
               // standard-schema validate may return a Promise
               if (result instanceof Promise) {
@@ -1273,15 +1275,18 @@ export class CoreToolBuilder extends MastraBase {
                 };
               }
               return { success: true as const, value: (result as { value: unknown }).value };
-            },
+            }) as NonNullable<NonNullable<Parameters<typeof jsonSchema>[1]>['validate']>,
           },
         );
       } else {
-        processedInputSchema = applyCompatLayer({
+        const compatSchema = applyCompatLayer({
           schema: originalSchema,
           compatLayers: schemaCompatLayers,
           mode: 'aiSdkSchema',
         });
+        // schema-compat ships its own copy of the AI SDK v4 declarations, whose unique `Schema`
+        // symbol differs from core's, so rebuild it with core's helper.
+        processedInputSchema = jsonSchema(compatSchema.jsonSchema, { validate: compatSchema.validate });
       }
     }
 

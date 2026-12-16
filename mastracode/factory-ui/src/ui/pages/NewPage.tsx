@@ -1,9 +1,10 @@
+import { NewSessionStart } from '@mastra/playground-ui/domains/factory';
 import { SessionView } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/SessionView';
 import { useParams } from 'react-router';
 
 import { useFactoryAuth } from '../../hooks/useFactoryAuth';
 import { ChatPageLayout } from '../domains/chat/components/ChatPageLayout';
-import { DraftModelGuard, DraftStart } from '../domains/chat/components/DraftStart';
+import { DraftModelGuard, DraftStartNotices } from '../domains/chat/components/DraftStart';
 import { StarterBoard } from '../domains/chat/components/starters/StarterBoard';
 import { ChatSessionBoundary } from '../domains/chat/context/ChatSessionProvider';
 import { useDraftModelGuards } from '../domains/chat/hooks/useDraftModelGuards';
@@ -25,7 +26,7 @@ export function NewPage() {
           {draftSessionId ? (
             <UserDraft guards={guards} />
           ) : (
-            <SessionView emptyState={<NewSessionStart guards={guards} userDraft={false} />} />
+            <SessionView emptyState={<DraftSessionStart guards={guards} userDraft={false} />} />
           )}
         </ChatSessionBoundary>
       )}
@@ -33,24 +34,23 @@ export function NewPage() {
   );
 }
 
-/** The person's own new session, which its first prompt starts under the draft's id. */
 function UserDraft({ guards }: { guards: DraftModelGuards }) {
   const start = useStartUserSessionFromDraft();
-  return <SessionView start={start} emptyState={<NewSessionStart guards={guards} userDraft />} />;
+  return <SessionView start={start} emptyState={<DraftSessionStart guards={guards} userDraft />} />;
 }
 
-function NewSessionStart({ guards, userDraft }: { guards: DraftModelGuards; userDraft: boolean }) {
+/** What a new session's empty thread offers: a heading, then the board's starters and recent activity on a draft. */
+function DraftSessionStart({ guards, userDraft }: { guards: DraftModelGuards; userDraft: boolean }) {
   const firstName = useFactoryAuth().data?.user?.name?.trim().split(/\s+/)[0];
   const { activeFactory, configurationError } = guards;
   const startsFromPrompt = userDraft && activeFactory;
 
   return (
-    <DraftStart
+    <NewSessionStart
       heading={firstName ? `What should we ship, ${firstName}?` : 'What should we ship?'}
-      configurationError={configurationError}
+      notices={<DraftStartNotices configurationError={configurationError} />}
       starters={startsFromPrompt && <StarterBoard factoryId={activeFactory.id} />}
-    >
-      {startsFromPrompt && <FactoryActivity factoryId={activeFactory.id} />}
-    </DraftStart>
+      activity={startsFromPrompt && <FactoryActivity factoryId={activeFactory.id} />}
+    />
   );
 }

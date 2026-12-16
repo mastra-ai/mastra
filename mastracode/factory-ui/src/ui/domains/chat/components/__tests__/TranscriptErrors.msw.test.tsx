@@ -132,6 +132,12 @@ function ErrorSession({
   );
 }
 
+/** Switches the open picker to another provider, from the menu under its list: it lists one provider's models at a time. */
+async function showProvider(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(await screen.findByRole('button', { name: /^Provider/ }));
+  await user.click(await screen.findByRole('menuitem', { name: new RegExp(name) }));
+}
+
 function recordModelSwitches() {
   const modelSwitches: ModelSelectionRequest[] = [];
   server.use(
@@ -292,6 +298,7 @@ describe('chat run errors', () => {
       expect(await screen.findByRole('link', { name: 'Review credentials' })).toBeVisible();
 
       await user.click(await screen.findByRole('button', { name: 'Change model' }));
+      await showProvider(user, 'Anthropic');
       await user.click(await screen.findByRole('option', { name: /Claude Opus 4\.5/ }));
 
       await waitFor(() =>
@@ -557,6 +564,7 @@ describe('chat run errors on an account limit', () => {
     await expectCredentialHolder('Card work uses the organization’s keys');
 
     await user.click(await screen.findByRole('button', { name: 'Change model' }));
+    await showProvider(user, 'OpenAI');
     await user.click(await screen.findByRole('option', { name: /gpt-5\.5/i }));
     await waitFor(() => expect(modelSwitches).toMatchObject([{ kind: 'model', modelId: 'openai/gpt-5.5' }]));
     rerender(<ErrorSession messages={[rateLimited]} modelId="openai/gpt-5.5" />);

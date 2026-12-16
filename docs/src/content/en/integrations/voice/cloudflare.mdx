@@ -19,7 +19,7 @@ npm install @mastra/voice-cloudflare@latest
 
 ### Configure the credentials
 
-Create a Cloudflare API token with Workers AI access and copy your account ID. `CloudflareVoice` reads `CLOUDFLARE_AI_API_KEY` when `listeningModel.apiKey` isn't set, and `CLOUDFLARE_ACCOUNT_ID` when you don't pass `account_id` to `listen()`. The constructor throws when it has neither a token nor a Workers AI binding.
+Create a Cloudflare API token with Workers AI access and copy your account ID. `CloudflareVoice` reads `CLOUDFLARE_AI_API_KEY` when `listeningModel.apiKey` isn't set, and `CLOUDFLARE_ACCOUNT_ID` when neither the constructor nor `listen()` sets `account_id`. The constructor throws when it has neither a token nor a Workers AI binding.
 
 ```bash title=".env"
 CLOUDFLARE_AI_API_KEY=your-cloudflare-api-token
@@ -38,7 +38,7 @@ export const voiceAgent = new Agent({
   id: 'voice-agent',
   name: 'Voice Agent',
   instructions: 'You are a helpful voice assistant. Keep answers short.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: '__ROUTER_OPENAI_MODEL__',
   voice: new CloudflareVoice(),
 })
 ```
@@ -124,8 +124,7 @@ The script prints `Voice works:` followed by the transcript. If it throws, check
           {
             name: 'model',
             type: "'@cf/openai/whisper-tiny-en' | '@cf/openai/whisper' | '@cf/openai/whisper-large-v3-turbo'",
-            description:
-              'Stored as the voice model name, but not used by `listen()`. Pass `model` in the `listen()` options to choose a model.',
+            description: 'Whisper model used by `listen()`. A per-call `options.model` overrides it.',
             isOptional: true,
             defaultValue: "'@cf/openai/whisper-large-v3-turbo'",
           },
@@ -140,7 +139,7 @@ The script prints `Voice works:` followed by the transcript. If it throws, check
             name: 'account_id',
             type: 'string',
             description:
-              'Ignored by the constructor. Pass `account_id` in the `listen()` options, or set the CLOUDFLARE_ACCOUNT_ID environment variable.',
+              'Cloudflare account ID used by REST `listen()` calls. A per-call `options.account_id` overrides it. Falls back to the CLOUDFLARE_ACCOUNT_ID environment variable. REST `listen()` throws when none of these is set.',
             isOptional: true,
           },
         ],
@@ -175,7 +174,7 @@ Converts speech to text using a Cloudflare Workers AI Whisper model.
     name: 'options',
     type: 'CloudflareListenOptions',
     description:
-      'Per-call `model` (defaults to `@cf/openai/whisper-large-v3-turbo`) and `account_id` (defaults to CLOUDFLARE_ACCOUNT_ID). These are the only place the model and account ID are read.',
+      'Per-call `model` and `account_id`. Either overrides the matching constructor value for this call. Without a constructor value, `model` defaults to `@cf/openai/whisper-large-v3-turbo` and `account_id` defaults to CLOUDFLARE_ACCOUNT_ID.',
     isOptional: true,
   },
 ]}

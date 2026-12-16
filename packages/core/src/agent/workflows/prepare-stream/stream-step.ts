@@ -50,6 +50,7 @@ interface StreamStepOptions<OUTPUT = undefined> {
   backgroundTaskManager?: BackgroundTaskManager;
   agentBackgroundConfig?: AgentBackgroundConfig;
   toolPayloadTransform?: ToolPayloadTransformPolicy;
+  toolSchemaCompat?: boolean;
   /**
    * When true, the in-loop `backgroundTaskCheckStep` skips its wait for
    * running tasks. Used when an outer caller (e.g. `agent.streamUntilIdle`)
@@ -86,6 +87,7 @@ export function createStreamStep<OUTPUT = undefined>({
   backgroundTaskManager,
   agentBackgroundConfig,
   toolPayloadTransform,
+  toolSchemaCompat,
   skipBgTaskWait,
   drainPendingSignals,
   subscribePendingSignals,
@@ -139,6 +141,7 @@ export function createStreamStep<OUTPUT = undefined>({
           agentBackgroundConfig,
           backgroundTaskManagerConfig: backgroundTaskManager?.config,
           toolPayloadTransform,
+          toolSchemaCompat,
           skipBgTaskWait,
           drainPendingSignals,
           subscribePendingSignals,

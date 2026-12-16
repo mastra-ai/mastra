@@ -949,29 +949,29 @@ Mastra Code can use notification signals to communicate between agent threads. A
 `agent_connections_list` returns one `peers` collection. Each peer includes:
 
 - `relationship`: `none` or `saved`. This is the authoritative durable state for the current sender thread.
-- `presence`: `advertised` or `absent`. This reflects the current discovery pass.
+- `presence`: `advertised` or `absent`. A peer seen in a discovery pass within the last 60 seconds stays `advertised`, so one missed pass doesn't flip it to `absent`.
 - `displayStatus`: A derived, presentational value: `discovered`, `connected`, or `saved`.
-- `canAttemptSend`: `true` only when the peer is both saved and currently advertised.
+- `canAttemptSend`: `true` for any peer whose id is a well-formed exact endpoint. Saving a connection and current presence aren't required.
 
 The displayed statuses mean:
 
-| Status | Meaning | Can attempt a send? |
-| - | - | - |
-| `[discovered]` | Advertised now, but not saved by the current sender thread. | No |
-| `[connected]` | Saved by the current sender thread and advertised now. | Yes |
-| `[saved]` | Saved by the current sender thread, but not advertised now. | No |
+| Status | Meaning |
+| - | - |
+| `[discovered]` | Advertised recently, but not saved by the current sender thread. |
+| `[connected]` | Saved by the current sender thread and advertised recently. |
+| `[saved]` | Saved by the current sender thread, but not advertised in the last 60 seconds. |
 
 Use the connection tools for distinct operations:
 
-- `agent_connect` saves a freshly discovered exact peer in the current sender thread.
+- `agent_connect` saves a discovered exact peer in the current sender thread.
 - `agent_disconnect` removes a saved peer from the current sender thread. The peer doesn't need to be currently advertised, and repeated disconnects are safe.
-- `agent_signal_send` requires the exact peer to remain saved and freshly advertised at send time. A previously discovered or recently seen peer that's absent from the current discovery pass isn't sendable.
+- `agent_signal_send` accepts any well-formed peer id for an agent in this session's runtime. It doesn't require a saved connection or current presence, and it refuses ids for a different agent or for the current thread. Disconnecting a peer doesn't stop you sending to its id.
 
-Saved connections remain in the sender thread until explicitly disconnected. Every send independently refreshes discovery and verifies the exact endpoint before routing begins. A saved connection therefore records collaboration intent. It doesn't indicate current presence.
+A saved connection records collaboration intent. It doesn't indicate current presence.
 
 ### Send and receive signals
 
-After a send attempt reaches Core routing, the routing result is authoritative. The result can be `wake`, `deliver`, `persist`, `blocked`, or `discard`, depending on the target thread and notification policy. A send that fails a direct delivery because no thread owner acknowledged it isn't lost: the signal stays pending in the target's notification inbox and the send reports `persist` instead of claiming delivery. The notification dispatcher retries that delivery on its own, so the sender doesn't need to resend it. The `messageId` isn't recorded in sent history and isn't rejected as a duplicate, although the pending notification still matches on it. A resend with the same `messageId` merges into that notification while it's pending, and delivers a second copy once the retry has succeeded. A send made with `expectsReply: true` returns an error there, because the reply obligation isn't established until the signal is delivered.
+A send to a peer that isn't running is stored as a pending notification in the shared notification storage and delivered when that thread next runs. This only works when the receiver reads the same notification storage as the sender. A stored notification isn't a guarantee of delivery. After a send attempt reaches Core routing, the routing result is authoritative. The result can be `wake`, `deliver`, `persist`, `blocked`, or `discard`, depending on the target thread and notification policy. A send that fails a direct delivery because no thread owner acknowledged it isn't lost: the signal stays pending in the target's notification inbox and the send reports `persist` instead of claiming delivery. The notification dispatcher retries that delivery on its own, so the sender doesn't need to resend it. The `messageId` isn't recorded in sent history and isn't rejected as a duplicate, although the pending notification still matches on it. A resend with the same `messageId` merges into that notification while it's pending, and delivers a second copy once the retry has succeeded. A send made with `expectsReply: true` returns an error there, because the reply obligation isn't established until the signal is delivered.
 
 When the delivery policy routes a signal to a notification summary rather than delivering it directly, the send records the `messageId`, so retrying with the same id reports a duplicate instead of routing again. A low-priority send always takes this route and reports `persist`. A high- or medium-priority send to an active thread takes it too, but there the summary signal is emitted immediately, so the send reports that signal's routing result (`wake`, `deliver`, or `persist`) and records the `messageId` the same way, including when `expectsReply: true`. Only when the policy schedules a summary without emitting a signal at send time does an `expectsReply: true` send fail to establish its reply obligation: it returns an error and doesn't record the send in sent history, so establishing the reply obligation takes a new signal at a priority that routes directly.
 

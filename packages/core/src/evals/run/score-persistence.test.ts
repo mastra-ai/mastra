@@ -5,7 +5,7 @@ import { Mastra } from '../../mastra';
 import { MASTRA_AUTH_TOKEN_KEY, RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
 import { createScorer } from '../base';
-import { runEvals } from '.';
+import { runEvals } from './index';
 
 describe('runEvals - Score Persistence', () => {
   // The scorer passed to runEvals must persist even without Mastra registration. (#27603)

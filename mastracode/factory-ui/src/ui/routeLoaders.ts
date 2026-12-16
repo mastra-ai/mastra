@@ -7,7 +7,7 @@ import type { LoaderFunctionArgs, ShouldRevalidateFunction } from 'react-router'
 import type { ApiConfig } from '../api/config';
 import { queryKeys } from '../api/keys';
 import { defaultModelQueryOptions } from '../hooks/use-default-model';
-import { providersQueryOptions } from '../hooks/use-providers';
+import { mastraGatewayCreditsQueryOptions, providersQueryOptions } from '../hooks/use-providers';
 import { availableModelsQueryOptions } from '../hooks/useAvailableModels';
 import { factoriesQueryOptions } from '../hooks/useFactories';
 import {
@@ -41,13 +41,14 @@ import { threadMessagesQueryOptions } from '../hooks/useAgentControllerThreadMes
 import { userSessionQueryOptions } from '../hooks/useWorkspaces';
 import { AGENT_CONTROLLER_ID } from './domains/chat/services/constants';
 import {
+  activityDepth,
   boardCanvasPhasesRequest,
   boardPhasesRequestFromSearch,
+  DEFAULT_ACTIVITY_PERIOD,
   readCanvasFocus,
 } from '@mastra/playground-ui/domains/factory';
 import { parseBoardConfigPath } from './domains/boardConfig/boardConfigPaths';
 import { linkedSessionRepository } from './domains/factory/hooks/useSessionRepository';
-import { activityDepth, DEFAULT_ACTIVITY_PERIOD } from './domains/factory/periodActivity';
 import { ruleDecisionGroup } from './domains/factory/ruleDecisionGroups';
 import { isSettingsPath } from './domains/settings/hooks/useSettingsOpen';
 import { readPinnedSessions } from './domains/workspaces/hooks/usePinnedSessions';
@@ -121,6 +122,9 @@ export const prefetchAppLayout: Prefetch = (services, { params, request }) => {
   if (!factoryId) return;
   const { queryClient, api } = services;
   void queryClient.query(serverStatusQueryOptions(api.client)).catch(noop);
+  // The session host reads the gateway's credits under every page, Settings included: the model picker and run errors
+  // say when they ran out and offer to add them.
+  void queryClient.query(mastraGatewayCreditsQueryOptions(api.mastra.getFactoryWeb(), factoryId)).catch(noop);
   const { pathname } = new URL(request.url);
   if (isSettingsPath(pathname)) return;
   void queryClient.query(serverFeaturesQueryOptions(api.client)).catch(noop);

@@ -1,6 +1,6 @@
-import { PhaseNotFoundPanel, canRemovePhase, kindLocked } from '..';
+import { PhaseNotFoundPanel, canRemovePhase, kindLocked } from '../index';
 
-import type { PhaseToolChanges, StoredBoardInfo, StoredPhaseInfo, RuleField } from '..';
+import type { PhaseToolChanges, StoredBoardInfo, StoredPhaseInfo, RuleField } from '../index';
 import type { BoardSettingsSkills } from './board-settings-host';
 import { useBoardSettingsHost } from './board-settings-host';
 import { PhasePanel } from './phase-panel';
@@ -61,7 +61,6 @@ export function CanvasPanel({
         skills={skills?.skills}
         skillsEditable={skills?.canEdit ?? false}
         runners={runners}
-        boardId={boardId}
         disabled={disabled}
         total={totals.get(phase.key)}
         unfinished={unfinished}
