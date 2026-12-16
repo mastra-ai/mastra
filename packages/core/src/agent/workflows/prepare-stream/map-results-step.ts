@@ -141,8 +141,16 @@ export function createMapResultsStep<OUTPUT = undefined>({
     // Undefined until a step is counted.
     let runUsage: RunHookUsage | undefined = resumedUsage;
     let errorReported = false;
+    let abortReported = false;
+    const reportAbort = async () => {
+      if (abortReported) return;
+      abortReported = true;
+      const event = { ...runHookEvent('abort'), eventId: runHookEventId(runId, 'abort') };
+      await fireRunHooks(runHooks, 'onAbort', event, capabilities.logger);
+    };
     const reportError = async (error: unknown) => {
-      if (errorReported) return;
+      // A run the caller aborted ended there; a deadline its own onAbort outlasted doesn't fail it again.
+      if (errorReported || abortReported) return;
       errorReported = true;
       // The failed step's usage is added to runUsage only after onError returns. A step that
       // reported no usage adds nothing; it must not leave earlier totals unknown.
@@ -562,6 +570,8 @@ export function createMapResultsStep<OUTPUT = undefined>({
             }
 
             agentSpan?.end({ outcome: 'abort', stopReason: 'caller_cancelled', endTree: true });
+            // Aborted after its last step: no loop iteration is left to report it.
+            await reportAbort();
           } else {
             if (context?.outputResultTripwire) {
               await undoSavedResponseMessages({
@@ -681,7 +691,12 @@ export function createMapResultsStep<OUTPUT = undefined>({
           await reportError(error);
           await options.onError?.({ error });
         },
-        onAbort: options.onAbort,
+        onAbort: async (event: { steps: any[]; text?: string }) => {
+          // The loop also calls onAbort when the run's deadline passes; that run failed, and onError reports it.
+          // The run's deadline still runs while onAbort does, so a slow hook must not hold the run up.
+          if (options.abortSignal?.aborted) void reportAbort();
+          await options.onAbort?.(event);
+        },
         abortSignal: options.abortSignal,
         stepOwner: options.stepOwner,
       },

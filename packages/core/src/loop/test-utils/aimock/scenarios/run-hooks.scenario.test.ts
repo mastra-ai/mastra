@@ -4,6 +4,9 @@ import type { LLMock } from '@copilotkit/aimock';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import type { RunHooks } from '../../../../agent';
+import { deleteRunRegistryEntry } from '../../../../agent/durable/run-registry';
+import { getRunAgentScopes } from '../../../../agent/scopes';
+import { AgentThreadStreamRuntime } from '../../../../agent/thread-stream-runtime';
 import { noopLogger } from '../../../../logger';
 import { ConsoleLogger } from '../../../../logger/default-logger';
 import { MockMemory } from '../../../../memory/mock';
@@ -28,6 +31,7 @@ import { SCENARIO_MODEL_ID } from '../types';
 
 const lookupCall = { id: 'call_lookup', name: 'lookup', arguments: { query: 'alpha' } };
 const ANSWER = 'Alpha is fine.';
+const LONG_REPLY = 'Alpha is fine, and here is a long explanation that the user cancels before it finishes.';
 
 /**
  * Resolves the aimock model, except that model call number `call` leaves its input and total counts
@@ -132,6 +136,7 @@ function recordingHooks(level: string, log: Logged[]): RunHooks {
     onFinish: record('onFinish'),
     onError: record('onError'),
     onSuspend: record('onSuspend'),
+    onAbort: record('onAbort'),
     onTitleGenerated: record('onTitleGenerated'),
   };
 }
@@ -527,6 +532,285 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(log[3]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
     expect(new Set(log.map(entry => entry.event.runId)).size).toBe(1);
   });
+
+  it('report a run aborted while it streams once, after the steps that finished, and no finish', async () => {
+    const log: Logged[] = [];
+    const llm = getMock();
+    llm.on(
+      { endpoint: 'chat', hasToolResult: false },
+      { toolCalls: [lookupCall], usage: { input_tokens: 3, output_tokens: 5 } },
+    );
+    llm.on({ endpoint: 'chat', hasToolResult: true }, { content: LONG_REPLY }, { chunkSize: 4, latency: 30 });
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      tools: { lookup: lookupTool() },
+      runHooks: recordingHooks('agent', log),
+    });
+    const onAbort = vi.fn();
+    const controller = new AbortController();
+
+    const result: any = await agent.stream('What is the status of alpha?', {
+      maxSteps: 5,
+      abortSignal: controller.signal,
+      onAbort,
+    });
+    const output = result.output ?? result;
+    try {
+      for await (const chunk of output.fullStream) {
+        if (chunk.type === 'text-delta') controller.abort();
+      }
+    } catch {
+      // Durable streams can reject with AbortError after the abort chunk.
+    }
+    result.cleanup?.();
+
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onAbort'));
+    await vi.waitFor(() => expect(onAbort).toHaveBeenCalledTimes(1));
+    // Give a late duplicate or finish the chance to land before asserting absence.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const reports = sequence(log).filter(entry => entry !== 'agent:onStepFinish');
+    expect(reports).toEqual(['agent:onAbort']);
+    expect(sequence(log)[0]).toBe('agent:onStepFinish');
+    const abort = log.find(entry => entry.hook === 'onAbort')!.event;
+    expect(abort).toMatchObject({ runId: output.runId, agentId: expect.any(String) });
+    expect(abort.eventId).toBe(`${output.runId}:abort`);
+  });
+
+  it.each(['runHooks.onAbort', "the call's onAbort"])(
+    'report a run aborted before its deadline as aborted, when %s outlasts the deadline',
+    async slow => {
+      const log: Logged[] = [];
+      const llm = getMock();
+      llm.on({ endpoint: 'chat' }, { content: LONG_REPLY }, { chunkSize: 4, latency: 30 });
+      const deadlineMs = engine === 'inngest' ? 2_500 : 1_000;
+      const outlastDeadline = () => new Promise<void>(resolve => setTimeout(resolve, deadlineMs + 1_000));
+      const hooks = recordingHooks('agent', log);
+      const { agent } = await createSharedAgent(llm, {
+        engine,
+        runHooks:
+          slow === 'runHooks.onAbort'
+            ? {
+                ...hooks,
+                onAbort: async (event: any) => {
+                  await outlastDeadline();
+                  await hooks.onAbort!(event);
+                },
+              }
+            : hooks,
+      });
+      const controller = new AbortController();
+
+      const result: any = await agent.stream('What is the status of alpha?', {
+        abortSignal: controller.signal,
+        modelSettings: { timeout: { totalMs: deadlineMs } },
+        ...(slow === "the call's onAbort" ? { onAbort: outlastDeadline } : {}),
+      });
+      const output = result.output ?? result;
+      try {
+        for await (const chunk of output.fullStream) {
+          if (chunk.type === 'text-delta') controller.abort();
+        }
+      } catch {
+        // Durable streams can reject with AbortError after the abort chunk.
+      }
+      result.cleanup?.();
+
+      await vi.waitFor(() => expect(sequence(log)).toContain('agent:onAbort'), { timeout: deadlineMs + 5_000 });
+      await new Promise(resolve => setTimeout(resolve, deadlineMs + 1_500));
+      expect(sequence(log)).toEqual(['agent:onAbort']);
+    },
+    30_000,
+  );
+
+  it('report how a run aborted after its last step ends, once', async () => {
+    const log: Logged[] = [];
+    const llm = getMock();
+    llm.on({ endpoint: 'chat' }, { content: ANSWER, usage: { input_tokens: 4, output_tokens: 6 } });
+    const { agent } = await createSharedAgent(llm, { engine, runHooks: recordingHooks('agent', log) });
+    const controller = new AbortController();
+
+    const result: any = await agent.stream('What is the status of alpha?', {
+      abortSignal: controller.signal,
+      onStepFinish: () => controller.abort(),
+    });
+    const output = result.output ?? result;
+    try {
+      await output.consumeStream();
+    } catch {
+      // Durable streams can reject with AbortError after the abort chunk.
+    }
+    result.cleanup?.();
+
+    const terminal = () => sequence(log).filter(entry => entry === 'agent:onFinish' || entry === 'agent:onAbort');
+    await vi.waitFor(() => expect(terminal()).toHaveLength(1));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(terminal()).toHaveLength(1);
+  });
+
+  it('report a run aborted while it waits for approval', async () => {
+    const log: Logged[] = [];
+    const llm = getMock();
+    toolThenAnswer(llm);
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      tools: { lookup: lookupTool() },
+      runHooks: recordingHooks('agent', log),
+    });
+
+    const output = await agent.stream('What is the status of alpha?', {
+      requireToolApproval: true,
+      maxSteps: 5,
+      memory: { thread: `abort-parked-${engine}`, resource: 'user-1' },
+      requestContext: new RequestContext([['tenant', 'acme']]),
+      scopes: ['org:a'],
+    });
+    for await (const chunk of output.fullStream) {
+      if (chunk.type === 'tool-call-approval') break;
+    }
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onSuspend'));
+
+    expect(agent.abortRunStream(output.runId)).toBe(true);
+
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onAbort'));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onAbort']);
+    expect(log[1]!.event).toMatchObject({
+      runId: output.runId,
+      eventId: `${output.runId}:abort`,
+      threadId: `abort-parked-${engine}`,
+      resourceId: 'user-1',
+    });
+    expect(log[1]!.event.requestContext.get('tenant')).toBe('acme');
+    // An Inngest caller keeps the run's request context without the run's scopes, so its report carries none.
+    if (engine !== 'inngest') expect(getRunAgentScopes(log[1]!.event.requestContext)).toContain('org:a');
+  }, 30_000);
+
+  it("report a run aborted through its thread's subscription once its stream ended waiting for approval", async () => {
+    const log: Logged[] = [];
+    const llm = getMock();
+    toolThenAnswer(llm);
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      tools: { lookup: lookupTool() },
+      runHooks: recordingHooks('agent', log),
+    });
+    const thread = { threadId: `abort-parked-subscription-${engine}`, resourceId: 'user-1' };
+
+    const output = await agent.stream('What is the status of alpha?', {
+      requireToolApproval: true,
+      maxSteps: 5,
+      memory: { thread: thread.threadId, resource: thread.resourceId },
+      requestContext: new RequestContext([['tenant', 'acme']]),
+      closeOnSuspend: true,
+    });
+    for await (const _chunk of output.fullStream);
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onSuspend'));
+
+    const subscription = await agent.subscribeToThread(thread);
+    try {
+      await vi.waitFor(() => expect(subscription.activeRunId()).toBe(output.runId));
+      expect(subscription.abort()).toBe(true);
+    } finally {
+      subscription.unsubscribe();
+    }
+
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onAbort'));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onAbort']);
+    expect(log[1]!.event).toMatchObject({ runId: output.runId, eventId: `${output.runId}:abort`, ...thread });
+    expect(log[1]!.event.requestContext.get('tenant')).toBe('acme');
+  }, 30_000);
+
+  it("report a run aborted through another process's subscription to its thread once its stream ended waiting for approval", async () => {
+    const log: Logged[] = [];
+    const llm = getMock();
+    toolThenAnswer(llm);
+    const { agent, mastra } = await createSharedAgent(llm, {
+      engine,
+      tools: { lookup: lookupTool() },
+      runHooks: recordingHooks('agent', log),
+    });
+    const thread = { threadId: `abort-parked-remote-subscription-${engine}`, resourceId: 'user-1' };
+    // A second runtime on the same pubsub follows the thread as another server process does.
+    const subscription = await new AgentThreadStreamRuntime().subscribeToThread(agent, thread, mastra.pubsub);
+
+    try {
+      const output = await agent.stream('What is the status of alpha?', {
+        requireToolApproval: true,
+        maxSteps: 5,
+        memory: { thread: thread.threadId, resource: thread.resourceId },
+        requestContext: new RequestContext([['tenant', 'acme']]),
+        closeOnSuspend: true,
+      });
+      for await (const _chunk of output.fullStream);
+      await vi.waitFor(() => expect(sequence(log)).toContain('agent:onSuspend'));
+
+      await vi.waitFor(() => expect(subscription.activeRunId()).toBe(output.runId));
+      expect(subscription.abort()).toBe(true);
+
+      await vi.waitFor(() => expect(sequence(log)).toContain('agent:onAbort'));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onAbort']);
+      expect(log[1]!.event).toMatchObject({ runId: output.runId, eventId: `${output.runId}:abort`, ...thread });
+      expect(log[1]!.event.requestContext.get('tenant')).toBe('acme');
+    } finally {
+      subscription.unsubscribe();
+    }
+  }, 30_000);
+
+  // The process that aborts the parked run reads it from storage: model one that never held the run.
+  (isDurableEngineVariant(engine) ? it : it.skip)(
+    'report a parked run aborted where it is no longer held, with its request context',
+    async () => {
+      const log: Logged[] = [];
+      const llm = getMock();
+      toolThenAnswer(llm);
+      const { agent, mastra } = await createSharedAgent(llm, {
+        engine,
+        tools: { lookup: lookupTool() },
+        runHooks: recordingHooks('agent', log),
+      });
+
+      const output = await agent.stream('What is the status of alpha?', {
+        requireToolApproval: true,
+        maxSteps: 5,
+        memory: { thread: `abort-parked-cold-${engine}`, resource: 'user-1' },
+        requestContext: new RequestContext([['tenant', 'acme']]),
+        scopes: ['org:a'],
+      });
+      for await (const chunk of output.fullStream) {
+        if (chunk.type === 'tool-call-approval') break;
+      }
+      await vi.waitFor(() => expect(sequence(log)).toContain('agent:onSuspend'));
+      // Only a run whose park was saved can be aborted from its snapshot alone.
+      await vi.waitFor(
+        async () => {
+          const { runs } = await agent.listSuspendedRuns({
+            threadId: `abort-parked-cold-${engine}`,
+            resourceId: 'user-1',
+          });
+          expect(runs.map(run => run.runId)).toContain(output.runId);
+        },
+        { timeout: 10_000 },
+      );
+      deleteRunRegistryEntry(output.runId, mastra);
+
+      expect(agent.abortRunStream(output.runId)).toBe(true);
+
+      await vi.waitFor(() => expect(sequence(log)).toContain('agent:onAbort'));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onAbort']);
+      expect(log[1]!.event).toMatchObject({
+        runId: output.runId,
+        eventId: `${output.runId}:abort`,
+        threadId: `abort-parked-cold-${engine}`,
+        resourceId: 'user-1',
+      });
+      expect(log[1]!.event.requestContext.get('tenant')).toBe('acme');
+      expect(getRunAgentScopes(log[1]!.event.requestContext)).toContain('org:a');
+    },
+    30_000,
+  );
 
   it('keep counting totals from before the suspension once the run resumes', async () => {
     const log: Logged[] = [];

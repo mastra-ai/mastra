@@ -30,6 +30,7 @@ const RUNS_ON_WRAPPER = new Set([
   '__notifyBackgroundTaskFinished',
   '__registerExecutionEnginePolicy',
   '__registerPrimitives',
+  '__reportParkedRunAborted',
   '__runInputProcessors',
   '__runOutputProcessors',
   '__runProcessInputStep',

@@ -2709,10 +2709,15 @@ export class AgentThreadStreamRuntime {
             // A parked (suspended) run has no prepared run left, but abortRun's
             // parked branch releases it so the thread stops blocking on it, closing a
             // storage-backed one's stored signals as a direct abort does.
-            const agent = state.threadRunsById.get(data.runId)?.agent;
+            const record = state.threadRunsById.get(data.runId);
+            const agent = record?.agent;
+            // Unlike a local abort, which stops a parked durable run through its agent, this releases it here.
+            const parked =
+              record && !state.preparedRunsById.has(data.runId) ? { runId: data.runId, record } : undefined;
             this.abortRun(data.runId, resolvedPubSub, {
               closeStoredRun: agent && (runId => agent.__closeParkedRunSignals?.(runId)),
             });
+            this.#reportReleasedParkedRun(state, parked);
           } else {
             // Durable runs own their controller outside the thread runtime.
             state.threadRunsById.get(data.runId)?.agent.abortRunStream?.(data.runId);
@@ -4959,6 +4964,27 @@ export class AgentThreadStreamRuntime {
   /** Whether `runId` is parked on a tool suspension in this process. */
   isRunParked(runId: string, pubsub?: PubSub): boolean {
     return this.#isParkedRun(this.#getState(pubsub), runId);
+  }
+
+  /** A run on the regular loop parked on a tool suspension, read before an abort releases its record. */
+  #parkedLoopRun(state: AgentThreadRuntimeState, runId: string | undefined) {
+    const record = runId ? state.threadRunsById.get(runId) : undefined;
+    if (!runId || !record || state.preparedRunsById.has(runId) || !this.#isParkedRun(state, runId)) return undefined;
+    if (record.produced || record.agent.__hasDurableExecution?.()) return undefined;
+    return { runId, record };
+  }
+
+  /** Reports a parked run a thread abort released, since its agent's own abort, which reports one, didn't run. */
+  #reportReleasedParkedRun(
+    state: AgentThreadRuntimeState,
+    parked: { runId: string; record: AgentThreadRunRecord<any> } | undefined,
+  ) {
+    if (!parked || state.threadRunsById.get(parked.runId) === parked.record) return;
+    const { record } = parked;
+    void record.agent.__reportParkedRunAborted?.(parked.runId, {
+      resourceId: record.resourceId,
+      threadId: record.threadId,
+    });
   }
 
   #isParkedRun(state: AgentThreadRuntimeState, runId: string): boolean {
@@ -10309,14 +10335,15 @@ export class AgentThreadStreamRuntime {
       },
       abort: abortOptions => {
         const abort = { ...options, ...abortOptions };
+        if (abort.localOnly) return this.abortThread(abort, resolvedPubSub);
+        const parked = this.#parkedLoopRun(state, this.getActiveThreadRunId(abort, resolvedPubSub));
         // A parked storage-backed run is closed as the agent's own abort closes it.
-        return this.abortThread(
-          abort,
-          resolvedPubSub,
-          abort.localOnly
-            ? undefined
-            : runId => state.threadRunsById.get(runId)?.agent.__closeParkedRunSignals?.(runId),
+        const aborted = this.abortThread(abort, resolvedPubSub, runId =>
+          state.threadRunsById.get(runId)?.agent.__closeParkedRunSignals?.(runId),
         );
+        // Released here rather than by its agent's abort, which reports it, so it's reported once released.
+        if (aborted) this.#reportReleasedParkedRun(state, parked);
+        return aborted;
       },
       unsubscribe,
       stream: (async function* () {
