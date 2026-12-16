@@ -136,6 +136,36 @@ describe('Knowledge semantic search', () => {
       await m.maintain();
       expect(vector.indexes.size).toBe(1);
     });
+    it('reclaims an index created after maintenance drained its expired intent', async () => {
+      const m = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      const original = (await m.state())!.state;
+      const create = vector.createIndex.bind(vector);
+      vi.spyOn(vector, 'createIndex').mockImplementationOnce(async options => {
+        advance();
+        await m.maintain();
+        expect(await m.list('creating:', 1)).toEqual([]);
+        expect(await m.list('garbage:', 1)).toEqual([]);
+        await create(options);
+      });
+      await m.open(4, true);
+      await m.maintain();
+      expect(await vector.listIndexes()).toEqual([original.indexName]);
+      expect((await m.state())!.state).toEqual(original);
+    });
+    it('keeps the published index if its state commit loses the acknowledgement', async () => {
+      const m = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
+      const commit = m.commit.bind(m);
+      m.commit = async changes => {
+        const ok = await commit(changes);
+        if (ok && changes.some(c => c.key.startsWith('state:'))) throw new Error('lost acknowledgement');
+        return ok;
+      };
+      await expect(m.open(4, true)).rejects.toThrow('lost acknowledgement');
+      m.commit = commit;
+      const published = (await m.state())!.state.indexName;
+      await m.activate(published);
+      expect(await vector.listIndexes()).toEqual([published]);
+    });
     it('reaches rank 401 within the refill budget', async () => {
       const id = vector.ids()[0]!;
       vector.query = async ({ topK = 10 }) => {
