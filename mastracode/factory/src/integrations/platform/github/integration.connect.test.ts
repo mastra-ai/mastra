@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createBoardRegistry } from '../../../boards/index.js';
 import type { IntegrationContext } from '../../base.js';
-import { problem, startFakePlatform } from '../foundation/test-utils.js';
+import { problem, startEventsWorker, startFakePlatform } from '../foundation/test-utils.js';
 import type { FakePlatform } from '../foundation/test-utils.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
 import { FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
@@ -129,7 +130,15 @@ async function setup(
     mountApiRoutes(app as never, integration.routes(context));
     return app;
   };
-  return { platform, github, integration, asUser, generic, storage: seed.sourceControl.forIntegration('github') };
+  return {
+    platform,
+    github,
+    integration,
+    asUser,
+    generic,
+    seed,
+    storage: seed.sourceControl.forIntegration('github'),
+  };
 }
 
 const openPullRequest = (integration: PlatformGithubIntegration, actingUserId: string) =>
@@ -502,6 +511,81 @@ describe('PlatformGithubIntegration in connect mode', () => {
       expect(
         platform.requests.filter(request => request.method === 'POST' && request.path.endsWith('/connect-sessions')),
       ).toEqual([expect.objectContaining({ path: expect.stringContaining('/github/'), resourceId: 'user-1' })]);
+    });
+  });
+
+  describe('Connect events', () => {
+    /** Links acme/app (101) on installation 900 to a Factory project of org-1, and starts the events worker on its route. */
+    async function listening() {
+      const env = await setup();
+      const { seed, storage, integration, platform, generic } = env;
+      const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'App' } });
+      const installation = await storage.installations.upsert({
+        orgId: 'org-1',
+        connectedByUserId: 'user-1',
+        externalId: '900',
+      });
+      const repository = await storage.repositories.upsert({
+        orgId: 'org-1',
+        input: { installationId: installation.id, externalId: '101', slug: 'acme/app', defaultBranch: 'main' },
+      });
+      const repositoryConnection = await storage.connections.create({
+        orgId: 'org-1',
+        factoryProjectId: project.id,
+        installationId: installation.id,
+        createdByUserId: 'user-1',
+      });
+      await storage.projectRepositories.link({
+        orgId: 'org-1',
+        connectionId: repositoryConnection.id,
+        repositoryId: repository.id,
+      });
+      const context = {
+        controller: {},
+        storage: { generic, sourceControl: storage },
+        runtime: { configVersion: 'test-rules', workItems: seed.workItems, boards: createBoardRegistry() },
+      } as unknown as IntegrationContext;
+      await startEventsWorker(platform, [integration.connectEventRoute(context)!]);
+      // Pull request events are delivered by listing the pull request's subscriptions.
+      const listByTarget = vi.spyOn(integration.integrationStorage!.subscriptions, 'listByTarget');
+      return { ...env, listByTarget };
+    }
+
+    const pullRequestEdited = (sourceEventId: string, extra: { resourceId?: string; integrationId?: string } = {}) => ({
+      connectionId: 'conn-github',
+      integrationId: FACTORY_GITHUB_PROVIDER_KEY,
+      eventType: 'pull_request.edited',
+      sourceEventId,
+      payload: {
+        action: 'edited',
+        number: 7,
+        pull_request: rawPullRequest(7, 'grace'),
+        repository: { id: 101, full_name: 'acme/app' },
+        installation: { id: 900 },
+        sender: { login: 'grace' },
+      },
+      ...extra,
+    });
+
+    it('delivers `github` webhooks from the events service to the org that switched to the connection', async () => {
+      const { platform, listByTarget } = await listening();
+
+      platform.publishConnect(pullRequestEdited('delivery-1'));
+
+      await vi.waitFor(() => expect(listByTarget).toHaveBeenCalledTimes(1));
+    });
+
+    it('ignores events from end-user connections and from other providers', async () => {
+      const { platform, listByTarget } = await listening();
+
+      platform.publishConnect(pullRequestEdited('delivery-user', { resourceId: 'user-1' }));
+      platform.publishConnect(pullRequestEdited('delivery-linear', { integrationId: 'linear' }));
+      platform.publishConnect(pullRequestEdited('delivery-app'));
+
+      // Events of one connection are handled in order: the app's comes last.
+      await vi.waitFor(() => expect(listByTarget).toHaveBeenCalledTimes(1));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(listByTarget).toHaveBeenCalledTimes(1);
     });
   });
 });
