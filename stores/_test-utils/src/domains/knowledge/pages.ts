@@ -44,6 +44,60 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
       await store.dangerouslyClearAll();
     });
 
+    describe('semantic index manifest', () => {
+      const namespace = 'krev1';
+      const pending = { key: 'pending:1', expected: null, value: 'page' };
+      const hit = { key: 'hit:ab', expected: null, value: 'pending:1' };
+
+      it('commits a pending batch and its reverse lookup together or neither', async () => {
+        expect(store.getCapabilities().contractVersion).toBe(5);
+        expect(await store.commitIndexRecords({ namespace, changes: [pending, hit] })).toBe(true);
+        const keys = [hit.key, pending.key];
+        const before = await store.readIndexRecords({ namespace, keys });
+        expect(before).toEqual(
+          keys.map((key, i) => ({ key, value: i ? 'page' : 'pending:1', version: expect.any(String) })),
+        );
+        expect(
+          await store.commitIndexRecords({
+            namespace,
+            changes: [{ ...hit, value: null, expected: before[0]!.version }, pending],
+          }),
+        ).toBe(false);
+        expect(await store.readIndexRecords({ namespace, keys })).toEqual(before);
+        expect(await store.readIndexRecords({ namespace: 'krev2', keys })).toEqual([]);
+        expect(
+          await store.commitIndexRecords({
+            namespace,
+            changes: before.map(row => ({ key: row.key, expected: row.version, value: null })),
+          }),
+        ).toBe(true);
+        expect(await store.readIndexRecords({ namespace, keys })).toEqual([]);
+        expect(await store.commitIndexRecords({ namespace, changes: [hit] })).toBe(true);
+        expect(
+          await store.commitIndexRecords({
+            namespace,
+            changes: [{ ...hit, expected: before[0]!.version, value: null }],
+          }),
+        ).toBe(false);
+      });
+
+      it('pages cleanup by key and clears the manifest with Knowledge', async () => {
+        await store.commitIndexRecords({ namespace, changes: [pending, { ...hit, key: 'hit:cd' }, hit] });
+        const input = { namespace, prefix: 'hit:', limit: 1 };
+        const first = await store.listIndexRecords(input);
+        expect(first.map(row => row.key)).toEqual(['hit:ab']);
+        const next = await store.listIndexRecords({ ...input, after: first[0]!.key });
+        expect(next.map(row => row.key)).toEqual(['hit:cd']);
+        await store.dangerouslyClearAll();
+        expect(await store.listIndexRecords({ namespace, prefix: '', limit: 10 })).toEqual([]);
+      });
+
+      it('rejects repeated keys before applying any changes', async () => {
+        await expect(store.commitIndexRecords({ namespace, changes: [hit, hit] })).rejects.toThrow(/duplicate/i);
+        expect(await store.readIndexRecords({ namespace, keys: [hit.key] })).toEqual([]);
+      });
+    });
+
     const scope = async (address: string, declaration: string, parentId?: string | null) =>
       (await store.materializeScope({ address, declaration, name: address, parentId, provenance: host })).scope;
     const page = (
