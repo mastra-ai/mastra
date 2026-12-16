@@ -11031,14 +11031,17 @@ export class Agent<
    * @internal Release the state this process holds for a durable run that was ended without its stream finishing,
    * such as a parked run whose suspension was denied and whose snapshot was deleted.
    */
-  __releaseEndedDurableRun(runId: string): void {
+  async __releaseEndedDurableRun(runId: string): Promise<void> {
     // The thread still holds the parked run as its blocking run, and the run's options with it.
+    let closing: Promise<boolean> | undefined;
     if (agentThreadStreamRuntime.isRunParked(runId, this.getPubSub())) {
       agentThreadStreamRuntime.abortRun(runId, this.getPubSub(), {
-        closeStoredRun: parkedRunId => this.#closeParkedRunSignals(parkedRunId),
+        closeStoredRun: parkedRunId => (closing = this.#closeParkedRunSignals(parkedRunId)),
       });
     }
     for (const release of [...(this.#durableRunReleases.get(runId) ?? [])]) release();
+    // The close reads the run's snapshot, so the caller deletes the snapshot only after this settles.
+    if (closing) await closing;
   }
 
   /** @internal Abort the thread's run even when another process executes it, reporting whether one was asked to stop. */
@@ -14157,7 +14160,6 @@ export class Agent<
         },
       });
       const performCleanup = runCleanup.run;
-      this.#rememberDurableRunRelease(runId, performCleanup);
       const scheduleAutoCleanup = runCleanup.schedule;
 
       let workflow: ReturnType<DefaultAgentExecutionEngine['getWorkflow']>;
@@ -14192,6 +14194,7 @@ export class Agent<
       });
       const { output, cleanup: createdStreamCleanup, ready } = stream;
       streamCleanup = createdStreamCleanup;
+      this.#rememberDurableRunRelease(runId, performCleanup);
       // Now that the recovered output exists, let the cleanup closure above
       // revoke its continuation.
       cleanupOutput = output;
@@ -15007,7 +15010,6 @@ export class Agent<
         ...(methodType === 'generate' ? { releaseOnTimer: releaseRunState } : {}),
       });
       const performCleanup = runCleanup.run;
-      this.#rememberDurableRunRelease(runId, performCleanup);
       // Schedule automatic registry cleanup after stream ends
       const scheduleAutoCleanup = runCleanup.schedule;
 
@@ -15075,6 +15077,7 @@ export class Agent<
         messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
       });
       streamCleanup = createdStreamCleanup;
+      this.#rememberDurableRunRelease(runId, performCleanup);
 
       const producedThreadStream = this.#producesThreadStream(workflowInput.options?.callOutputProcessors === true);
       // Install thread controls and lease renewal before shared dispatch can hand renewal to a worker.
@@ -15886,7 +15889,6 @@ export class Agent<
       },
     });
     const performCleanup = runCleanup.run;
-    this.#rememberDurableRunRelease(runId, performCleanup);
     const scheduleAutoCleanup = runCleanup.schedule;
 
     const globalEntry = getRunRegistryEntry(runId, this.#mastra);
@@ -16025,6 +16027,7 @@ export class Agent<
       messageListFollowsStream: () => !this.executionEngine.executesStepsLocally,
     });
     streamCleanup = createdStreamCleanup;
+    this.#rememberDurableRunRelease(runId, performCleanup);
 
     // Wait for subscription to be ready, then resume workflow
     const requestContext = resolvedOptions.requestContext;
