@@ -125,19 +125,30 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isForegroundPrompt(entry: unknown, toolCallId: string, key?: string): entry is Record<string, unknown> {
+  // Background tasks own their prompts beyond the initial dispatch result.
+  return isPlainRecord(entry) && typeof entry.taskId !== 'string' && (entry.toolCallId ?? key) === toolCallId;
+}
+
 // Durable mapping can replay a snapshot taken before the tool step cleared its prompt.
-function clearResolvedToolPrompts(metadata: Record<string, unknown>, part: MastraToolInvocationPart) {
+function clearResolvedToolPrompts({ metadata, parts }: MastraDBMessage['content'], part: MastraToolInvocationPart) {
   const { state, toolCallId } = part.toolInvocation;
   if (part.preliminary || !isTerminalToolInvocationState(state)) return;
 
+  // Older snapshots can carry the prompt directly in the transcript.
+  for (const [index, prompt] of parts.entries()) {
+    if (prompt.type !== 'data-tool-call-suspended' && prompt.type !== 'data-tool-call-approval') continue;
+    if (!isForegroundPrompt(prompt.data, toolCallId) || prompt.data.resumed) continue;
+    parts[index] = { ...prompt, data: { ...prompt.data, resumed: true } };
+  }
+
+  if (!metadata) return;
   for (const key of ['suspendedTools', 'pendingToolApprovals']) {
     const prompts = metadata[key];
     if (!isPlainRecord(prompts)) continue;
     const remaining = { ...prompts };
     for (const [id, entry] of Object.entries(prompts)) {
-      // Background tasks own their prompts beyond the initial dispatch result.
-      if (!isPlainRecord(entry) || typeof entry.taskId === 'string') continue;
-      if ((entry.toolCallId ?? id) === toolCallId) delete remaining[id];
+      if (isForegroundPrompt(entry, toolCallId, id)) delete remaining[id];
     }
     if (Object.keys(remaining).length) metadata[key] = remaining;
     else delete metadata[key];
@@ -2444,7 +2455,7 @@ export class MessageList {
       ...incomingMeta,
       ...(backgroundTasks ? { backgroundTasks } : {}),
     };
-    clearResolvedToolPrompts(msg.content.metadata, mergedPart);
+    clearResolvedToolPrompts(msg.content, mergedPart);
 
     // Keep the legacy AIV4 `content.toolInvocations` array in sync so a later
     // transformMessageForTranscript() can still map this part back: carry over

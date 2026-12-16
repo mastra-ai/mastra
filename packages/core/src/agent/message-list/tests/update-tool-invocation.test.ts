@@ -40,13 +40,38 @@ describe('MessageList.updateToolInvocation', () => {
     });
   });
 
+  it.each(['data-tool-call-suspended', 'data-tool-call-approval'] as const)(
+    'marks the answered %s part resumed when the snapshot has no metadata',
+    type => {
+      const plan = { toolCallId: 'plan', toolName: 'submit_plan', args: {} };
+      const sibling = { ...plan, toolCallId: 'other' };
+      const message = makeAssistantMessage([
+        { type: 'tool-invocation', toolInvocation: { ...plan, state: 'call' } },
+        { type, data: plan },
+        { type, data: sibling },
+      ]);
+      const list = new MessageList().add(message, 'response');
+      list.updateToolInvocation({
+        type: 'tool-invocation',
+        toolInvocation: { ...plan, state: 'result', result: 'Done' },
+      });
+
+      const parts = list.drainUnsavedMessages()[0]?.content.parts;
+      expect(parts?.[1]).toMatchObject({ type, data: { ...plan, resumed: true } });
+      expect(parts?.[2]).not.toHaveProperty('data.resumed');
+    },
+  );
+
   it.each([
     { kind: 'preliminary result', preliminary: true, task: {} },
     { kind: 'background dispatch', preliminary: false, task: { taskId: 'running' } },
   ])('keeps an open suspension after a $kind', ({ preliminary, task }) => {
     const tool = { toolCallId: 'call', toolName: 'review', args: {} };
-    const message = makeAssistantMessage([{ type: 'tool-invocation', toolInvocation: { ...tool, state: 'call' } }]);
     const suspension = { ...tool, ...task };
+    const message = makeAssistantMessage([
+      { type: 'tool-invocation', toolInvocation: { ...tool, state: 'call' } },
+      { type: 'data-tool-call-suspended', data: suspension },
+    ]);
     message.content.metadata = { suspendedTools: { call: suspension } };
     const list = new MessageList().add(message, 'response');
     list.updateToolInvocation({
@@ -55,7 +80,10 @@ describe('MessageList.updateToolInvocation', () => {
       toolInvocation: { ...tool, state: 'result', result: 'Working' },
     });
 
-    expect(list.drainUnsavedMessages()[0]?.content.metadata?.suspendedTools).toEqual({ call: suspension });
+    const saved = list.drainUnsavedMessages()[0]?.content;
+    expect(saved?.metadata?.suspendedTools).toEqual({ call: suspension });
+    expect(saved?.parts[1]).toMatchObject({ type: 'data-tool-call-suspended', data: suspension });
+    expect(saved?.parts[1]).not.toHaveProperty('data.resumed');
   });
 
   it('should update a state:call tool invocation to state:result', () => {
