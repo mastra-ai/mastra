@@ -15,7 +15,7 @@ export type ExperimentsListProps = Pick<ExperimentsListContextValue, 'sort' | 'o
   showUsage?: boolean;
   /** Whether arrow-key roving listens on the document. Defaults to `true`. */
   keyboardGlobal?: boolean;
-  /** `ExperimentsList.Header`, `ExperimentsList.Rows`, then the footer the host picks (`NoMatch`, `NextPage`, `LoadingMore`). */
+  /** `ExperimentsList.Header`, `ExperimentsList.Rows`, then the footer the host picks (`NoMatch`, `NextPage`, the DS `LoadingMore`). */
   children: ReactNode;
 };
 

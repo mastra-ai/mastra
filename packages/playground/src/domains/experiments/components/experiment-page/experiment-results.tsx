@@ -1,4 +1,5 @@
 import type { DatasetExperiment, DatasetExperimentResult } from '@mastra/client-js';
+import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 import {
   ExperimentResultsList,
   costColumn,
@@ -99,7 +100,7 @@ export function ExperimentResults({ experiment, results, selection }: Experiment
             onResultClick={result => (result.itemId === currentItemId ? close() : openItem(result.itemId))}
           />
         )}
-        {results.isFetchingNextPage && <ExperimentResultsList.LoadingMore />}
+        <LoadingMore loading={results.isFetchingNextPage} label="Loading more results" />
         {results.hasNextPage && !results.isFetchingNextPage && (
           <ExperimentResultsList.NextPage setEndOfListElement={results.setEndOfListElement} />
         )}

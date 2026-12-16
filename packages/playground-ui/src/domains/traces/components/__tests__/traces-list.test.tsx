@@ -2,8 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-
 import { DEFAULT_TRACE_COLUMN_PREFERENCES } from '../../trace-list-columns';
+
 import { TraceErrorDetails, TraceErrorDetailsError, TraceErrorDetailsSkeleton } from '../trace-error-details';
 import { TracesList, traceListColumns } from '../traces-list';
 import type { TracesListColumn } from '../traces-list';
@@ -17,6 +17,7 @@ import {
   fullErrorMessage,
 } from './fixtures/trace-error-cell';
 import { DataList, TracesDataList } from '@/ds/components/DataList';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 
 // jsdom implements neither ResizeObserver nor element layout; without both the
 // virtualizer sees a zero-height scroll container and renders no rows. The stub
@@ -718,7 +719,7 @@ describe('TracesList — pagination footer', () => {
         <ComposedTracesList
           traces={[makeTrace({ traceId: 'a' })]}
           onTraceClick={vi.fn()}
-          footer={<TracesList.LoadingMore loading label="Loading more traces" />}
+          footer={<LoadingMore loading label="Loading more traces" />}
         />,
       );
 

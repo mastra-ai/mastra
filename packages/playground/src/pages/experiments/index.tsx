@@ -1,5 +1,6 @@
 import type { DatasetExperiment, DatasetRecord } from '@mastra/client-js';
 import { Button } from '@mastra/playground-ui/components/Button';
+import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 import {
   ExperimentsList,
   ExperimentsPageError,
@@ -94,7 +95,7 @@ function ExperimentsListBody({
         }}
       />
       {shown.length === 0 && !paging.hasNextPage && <ExperimentsList.NoMatch />}
-      {paging.isFetchingNextPage && <ExperimentsList.LoadingMore />}
+      <LoadingMore loading={paging.isFetchingNextPage} label="Loading more experiments" />
       {paging.hasNextPage && !paging.isFetchingNextPage && (
         <ExperimentsList.NextPage setEndOfListElement={paging.setEndOfListElement} />
       )}

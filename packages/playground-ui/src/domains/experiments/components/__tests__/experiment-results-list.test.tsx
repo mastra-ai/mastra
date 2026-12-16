@@ -3,7 +3,6 @@ import type { DatasetExperimentResult } from '@mastra/client-js';
 import { fireEvent, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-
 import {
   ExperimentResultsList,
   costColumn,
@@ -15,6 +14,7 @@ import {
   tagsColumn,
   tokensColumn,
 } from '../experiment-results-list';
+
 import type { ExperimentResultsListColumn, ExperimentResultsListSelection } from '../experiment-results-list';
 import { tracedItemUsage } from './fixtures/experiment-item-usage';
 import {
@@ -23,6 +23,7 @@ import {
   agentTracedResult,
   workflowResult,
 } from './fixtures/experiment-results';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 import { expectComputedTag } from '@/test/computed-tag';
 import { TestLinkProvider } from '@/test/link-provider';
 import { recordRequests } from '@/test/record-requests';
@@ -284,7 +285,7 @@ describe('ExperimentResultsList', () => {
 
   describe('when the host loads the next page', () => {
     it('announces more results as loading under the rows', () => {
-      renderList({ results: [makeResult('r-1')], footer: <ExperimentResultsList.LoadingMore /> });
+      renderList({ results: [makeResult('r-1')], footer: <LoadingMore loading label="Loading more results" /> });
 
       expect(screen.getByRole('status', { name: 'Loading more results' })).toBeTruthy();
     });

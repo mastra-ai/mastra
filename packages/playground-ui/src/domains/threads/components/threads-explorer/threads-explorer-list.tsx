@@ -7,7 +7,7 @@ import { TracesListRoot } from '@/domains/traces/components/traces-list/traces-l
 export type ThreadsExplorerListProps = {
   /**
    * The list's parts: `ThreadsExplorer.ListHeader`, `ThreadsExplorer.ListEmpty`, `ThreadsExplorer.ListRows`, then
-   * the paging footer (`ThreadsExplorer.LoadMore` while the host has another page, `ThreadsExplorer.LoadingMore`
+   * the paging footer (`ThreadsExplorer.LoadMore` while the host has another page, the DS `LoadingMore`
    * while it loads it).
    */
   children: ReactNode;

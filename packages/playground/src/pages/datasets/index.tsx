@@ -1,4 +1,5 @@
 import { CreateButton } from '@mastra/playground-ui/components/Button';
+import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 import {
   CreateDatasetDialog,
   DatasetsList,
@@ -112,7 +113,7 @@ function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
         <DatasetsList.Header />
         <DatasetsList.Rows summary={dataset => <DatasetExperimentsCell dataset={dataset} />} />
         {shown.length === 0 && !datasets.hasNextPage && <DatasetsList.NoMatch />}
-        {datasets.isFetchingNextPage && <DatasetsList.LoadingMore />}
+        <LoadingMore loading={datasets.isFetchingNextPage} label="Loading more datasets" />
         {datasets.hasNextPage && !datasets.isFetchingNextPage && (
           <DatasetsList.NextPage setEndOfListElement={datasets.setEndOfListElement} />
         )}

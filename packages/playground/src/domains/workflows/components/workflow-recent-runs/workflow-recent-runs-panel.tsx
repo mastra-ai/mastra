@@ -1,3 +1,4 @@
+import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 import { WorkflowRecentRuns } from '@mastra/playground-ui/domains/workflows/runs/workflow-recent-runs';
 import { useWorkflowRuns } from '@mastra/react/hooks/workflows';
 
@@ -64,9 +65,9 @@ export function WorkflowRecentRunsPanel({ workflowId, activeRunId }: WorkflowRec
             {run.runId === activeRunId && <OpenRunInput workflowId={workflowId} runId={run.runId} />}
           </WorkflowRecentRuns.Run>
         ))}
-        {isFetchingNextPage && <WorkflowRecentRuns.LoadingMore />}
         <WorkflowRecentRuns.EndOfList ref={setEndOfListElement} />
       </WorkflowRecentRuns.List>
+      <LoadingMore loading={isFetchingNextPage} label="Loading more runs" />
     </WorkflowRecentRuns>
   );
 }

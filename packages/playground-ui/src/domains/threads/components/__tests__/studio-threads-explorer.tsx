@@ -20,6 +20,7 @@ import { useHostSavedViewRecords } from '@/domains/observability/saved-views/__t
 import { ColumnsMenuSkeleton } from '@/domains/traces/components/columns-menu';
 import { useTraceColumnPreferences } from '@/domains/traces/hooks/use-trace-column-preferences';
 import { ActionRow } from '@/ds/components/ActionRow';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 
 /*
  * The threads page composed the way Studio composes it: the Studio data hooks, through the Mastra client,
@@ -65,7 +66,7 @@ function LoadedThreadsExplorer({
   const pageFailed = list.isFetchNextPageError && !list.isFetching;
   const footer = (
     <>
-      {list.isFetchingNextPage && <ThreadsExplorer.LoadingMore />}
+      <LoadingMore loading={list.isFetchingNextPage} label="Loading more threads" />
       {pageFailed && <ThreadsExplorer.LoadMoreError onRetry={list.fetchNextPage} />}
       {canLoadMore && <ThreadsExplorer.LoadMore onLoadMore={list.fetchNextPage} />}
     </>

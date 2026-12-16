@@ -13,7 +13,6 @@ import {
   SpansExplorerListError,
   SpansExplorerListSkeleton,
   SpansExplorerLoadMore,
-  SpansExplorerLoadingMore,
 } from './spans-explorer-parts';
 import { SpansExplorerRoot } from './spans-explorer-root';
 import { ObservabilityHistogramUpdating } from '@/domains/observability/components/observability-histogram';
@@ -73,7 +72,6 @@ export const SpansExplorer = Object.assign(SpansExplorerRoot, {
   ListError: SpansExplorerListError,
   LoadMore: SpansExplorerLoadMore,
   LoadMoreError: SpansExplorerLoadMoreError,
-  LoadingMore: SpansExplorerLoadingMore,
 });
 
 export { useSpansExplorer } from './spans-explorer-context';

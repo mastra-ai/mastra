@@ -3,10 +3,11 @@ import type { DatasetRecord } from '@mastra/client-js';
 import { fireEvent, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-
 import { DatasetsList } from '../index';
+
 import type { DatasetsListRowsProps } from '../index';
 import { datasets, experiments, mixedExperiments } from './fixtures/datasets';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 import { expectComputedTag } from '@/test/computed-tag';
 import { TestLinkProvider } from '@/test/link-provider';
 import { recordRequests } from '@/test/record-requests';
@@ -124,7 +125,7 @@ describe('DatasetsList', () => {
 
   describe('when the host loads the next page', () => {
     it('announces it under the rows', () => {
-      renderList({ footer: <DatasetsList.LoadingMore /> });
+      renderList({ footer: <LoadingMore loading label="Loading more datasets" /> });
 
       expect(screen.getByRole('status', { name: 'Loading more datasets' })).toBeTruthy();
     });

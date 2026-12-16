@@ -1,4 +1,5 @@
 import type { DatasetRecord } from '@mastra/client-js';
+import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 import {
   DatasetItems,
   DatasetItemsLayout,
@@ -121,7 +122,7 @@ export function DatasetItemsBody({ dataset, selection, addActions, menu, toolbar
             onSortChange={onSortChange}
           >
             {items.data.length === 0 && <DatasetItems.NoMatch />}
-            {items.isFetchingNextPage && <DatasetItems.LoadingMore />}
+            <LoadingMore loading={items.isFetchingNextPage} label="Loading more items" />
             {items.isFetchNextPageError && !items.isFetchingNextPage && (
               <DatasetItems.LoadMoreError onRetry={() => void items.fetchNextPage()} />
             )}

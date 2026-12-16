@@ -1,5 +1,6 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
+import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 import { useObservabilityListFilters } from '@mastra/playground-ui/domains/observability/hooks/use-observability-list-filters';
 import {
   readThreadSelection,
@@ -56,7 +57,7 @@ export function ThreadsExplorerPage({ capabilities }: { capabilities: GetObserva
   const pageFailed = list.isFetchNextPageError && !list.isFetching;
   const footer = (
     <>
-      {list.isFetchingNextPage && <ThreadsExplorer.LoadingMore />}
+      <LoadingMore loading={list.isFetchingNextPage} label="Loading more threads" />
       {pageFailed && <ThreadsExplorer.LoadMoreError onRetry={list.fetchNextPage} />}
       {canLoadMore && <ThreadsExplorer.LoadMore onLoadMore={list.fetchNextPage} />}
     </>

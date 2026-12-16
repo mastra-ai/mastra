@@ -1,5 +1,6 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
+import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 import { useObservabilityListFilters } from '@mastra/playground-ui/domains/observability/hooks/use-observability-list-filters';
 import { SPAN_LIST_SORT_FIELDS } from '@mastra/playground-ui/domains/observability/observability-list-url-state';
 import {
@@ -71,7 +72,7 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
   const pageFailed = list.isFetchNextPageError && !list.isFetching;
   const footer = (
     <>
-      {list.isFetchingNextPage && <SpansExplorer.LoadingMore />}
+      <LoadingMore loading={list.isFetchingNextPage} label="Loading more spans" />
       {pageFailed && <SpansExplorer.LoadMoreError onRetry={list.fetchNextPage} />}
       {canLoadMore && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />}
     </>

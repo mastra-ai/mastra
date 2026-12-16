@@ -1,4 +1,3 @@
-import { LogsListViewLoadingMore } from './logs-list-view-loading-more';
 import { LogsListViewNextPage } from './logs-list-view-next-page';
 import { LogsListViewRoot } from './logs-list-view-root';
 import { LogsListViewSkeleton } from './logs-list-view-skeleton';
@@ -15,18 +14,16 @@ import { LogsListViewSkeleton } from './logs-list-view-skeleton';
  *   logIdMap={logIdMap}
  *   onLogClick={handleLogClick}
  *   footer={
- *     logs.isFetchingNextPage ? (
- *       <LogsListView.LoadingMore setEndOfListElement={logs.setEndOfListElement} />
- *     ) : (
+ *     <>
+ *       <LoadingMore loading={logs.isFetchingNextPage} label="Loading more logs" />
  *       <LogsListView.NextPage setEndOfListElement={logs.setEndOfListElement} />
- *     )
+ *     </>
  *   }
  * />
  */
 export const LogsListView = Object.assign(LogsListViewRoot, {
   Skeleton: LogsListViewSkeleton,
   NextPage: LogsListViewNextPage,
-  LoadingMore: LogsListViewLoadingMore,
 });
 
 export type { LogsListViewProps } from './logs-list-view-root';

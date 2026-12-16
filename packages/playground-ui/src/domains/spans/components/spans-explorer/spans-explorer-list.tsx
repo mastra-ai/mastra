@@ -7,7 +7,7 @@ import { SPANS_LIST_ID } from './spans-explorer-list-id';
 export type SpansExplorerListProps = {
   /**
    * The list's parts: `SpansExplorer.ListHeader`, `SpansExplorer.ListEmpty`, `SpansExplorer.ListRows`, then the
-   * paging footer (`SpansExplorer.LoadMore` while the host has another page, `SpansExplorer.LoadingMore` while
+   * paging footer (`SpansExplorer.LoadMore` while the host has another page, the DS `LoadingMore` while
    * it loads it).
    */
   children: ReactNode;

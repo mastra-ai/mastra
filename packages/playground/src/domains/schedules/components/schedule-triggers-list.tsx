@@ -1,5 +1,6 @@
 import type { ScheduleTriggerResponse } from '@mastra/client-js';
 import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -155,12 +156,8 @@ export function ScheduleTriggersList({
           <DataList.RowStatic key={rowKey}>{cells}</DataList.RowStatic>
         );
       })}
-      <DataList.NextPageLoading
-        isLoading={isFetchingNextPage}
-        hasMore={hasNextPage}
-        label="Loading more triggers"
-        setEndOfListElement={setEndOfListElement}
-      />
+      <LoadingMore loading={isFetchingNextPage} label="Loading more triggers" />
+      <DataList.NextPageLoading hasMore={hasNextPage} setEndOfListElement={setEndOfListElement} />
     </DataList>
   );
 }

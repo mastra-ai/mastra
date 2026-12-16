@@ -13,7 +13,7 @@ const OVERSCAN = 8;
 export interface LogsListViewProps {
   /** The logs the host loaded. While it loads the first page, it renders `LogsListView.Skeleton` instead. */
   logs: LogRecord[];
-  /** Under the rows: `LogsListView.NextPage`, or `LogsListView.LoadingMore` while the host loads the next page. */
+  /** Under the rows: `LogsListView.NextPage`, after the DS `LoadingMore` the host flips while it loads the next page. */
   footer?: ReactNode;
   /** Stable per-render id for each log — used for React keys and for matching against `featuredLogId`.
    *  Build with `useLogsListNavigation`. */

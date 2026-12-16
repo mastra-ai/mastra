@@ -1,5 +1,6 @@
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { DateTimeRangePicker } from '@mastra/playground-ui/components/DateTimeRangePicker';
+import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PropertyFilterCreator } from '@mastra/playground-ui/components/PropertyFilter';
 import { LogDataPanel } from '@mastra/playground-ui/domains/logs/components/log-data-panel';
@@ -240,6 +241,10 @@ function LogsListFooter({
   isFetchingNextPage,
   setEndOfListElement,
 }: Pick<ReturnType<typeof useLogs>, 'isFetchingNextPage' | 'setEndOfListElement'>) {
-  if (isFetchingNextPage) return <LogsListView.LoadingMore setEndOfListElement={setEndOfListElement} />;
-  return <LogsListView.NextPage setEndOfListElement={setEndOfListElement} />;
+  return (
+    <>
+      <LoadingMore loading={isFetchingNextPage} label="Loading more logs" />
+      <LogsListView.NextPage setEndOfListElement={setEndOfListElement} />
+    </>
+  );
 }

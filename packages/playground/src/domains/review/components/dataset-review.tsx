@@ -16,6 +16,7 @@ import {
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
+import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
@@ -713,7 +714,7 @@ export function DatasetReview({
                 featuredResultId={featuredItemId ?? undefined}
                 onResultClick={item => handleRowClick(item.id)}
               />
-              {displayQuery.isFetchingNextPage && <ExperimentResultsList.LoadingMore />}
+              <LoadingMore loading={displayQuery.isFetchingNextPage} label="Loading more results" />
               {displayQuery.hasNextPage && !displayQuery.isFetchingNextPage && (
                 <ExperimentResultsList.NextPage setEndOfListElement={displayQuery.setEndOfListElement} />
               )}

@@ -6,7 +6,7 @@ import { useTraceUsageColumns, useTracesConfig, useTracesList } from './traces-e
 export type TracesExplorerListProps = {
   /**
    * The list's parts: `TracesExplorer.ListHeader`, `TracesExplorer.ListEmpty`, `TracesExplorer.ListRows`, then
-   * the paging footer (`TracesExplorer.LoadMore` while the host has another page, `TracesExplorer.LoadingMore`
+   * the paging footer (`TracesExplorer.LoadMore` while the host has another page, the DS `LoadingMore`
    * while it loads it).
    */
   children: ReactNode;

@@ -2,11 +2,12 @@
 import type { DatasetItem } from '@mastra/client-js';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-
 import { DatasetItems, DatasetItemsLayout } from '../index';
+
 import type { DatasetItemsSelectionMenuProps } from '../index';
 import { twoItems } from './fixtures/dataset-items';
 import { useItemSelection } from '@/domains/datasets/hooks/use-item-selection';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 import { TestLinkProvider } from '@/test/link-provider';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders } from '@/test/render';
@@ -363,7 +364,7 @@ describe('DatasetItems', () => {
         return (
           <DatasetItems items={twoItems} selection={selection} datasetName="My dataset">
             <DatasetItems.List selectable onItemClick={vi.fn()}>
-              <DatasetItems.LoadingMore />
+              <LoadingMore loading label="Loading more items" />
             </DatasetItems.List>
           </DatasetItems>
         );

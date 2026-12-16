@@ -1,4 +1,5 @@
 import type { EntityType } from '@mastra/core/observability';
+import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 import { TracesExplorer } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/components/traces-page-skeleton';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
@@ -91,7 +92,7 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
   const pageFailed = list.isFetchNextPageError && !list.isFetching;
   const footer = (
     <>
-      {list.isFetchingNextPage && <TracesExplorer.LoadingMore />}
+      <LoadingMore loading={list.isFetchingNextPage} label="Loading more traces" />
       {pageFailed && <TracesExplorer.LoadMoreError onRetry={list.fetchNextPage} />}
       {canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />}
     </>

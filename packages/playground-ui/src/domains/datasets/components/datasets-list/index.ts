@@ -2,7 +2,6 @@ import { DatasetsListExperimentsSummary } from './datasets-list-experiments-summ
 import { DatasetsListExperimentsSummaryError } from './datasets-list-experiments-summary-error';
 import { DatasetsListExperimentsSummarySkeleton } from './datasets-list-experiments-summary-skeleton';
 import { DatasetsListHeader } from './datasets-list-header';
-import { DatasetsListLoadingMore } from './datasets-list-loading-more';
 import { DatasetsListNextPage } from './datasets-list-next-page';
 import { DatasetsListNoMatch } from './datasets-list-no-match';
 import { DatasetsListRoot } from './datasets-list-root';
@@ -21,7 +20,8 @@ import { DatasetsListSkeleton } from './datasets-list-skeleton';
  *   <DatasetsList.Header />
  *   <DatasetsList.Rows summary={dataset => <ExperimentsCell dataset={dataset} />} />
  *   {shown.length === 0 && !datasets.hasNextPage && <DatasetsList.NoMatch />}
- *   {datasets.isFetchingNextPage ? <DatasetsList.LoadingMore /> : datasets.hasNextPage && (
+ *   <LoadingMore loading={datasets.isFetchingNextPage} label="Loading more datasets" />
+ *   {datasets.hasNextPage && !datasets.isFetchingNextPage && (
  *     <DatasetsList.NextPage setEndOfListElement={datasets.setEndOfListElement} />
  *   )}
  * </DatasetsList>
@@ -34,7 +34,6 @@ export const DatasetsList = Object.assign(DatasetsListRoot, {
   ExperimentsSummaryError: DatasetsListExperimentsSummaryError,
   NoMatch: DatasetsListNoMatch,
   NextPage: DatasetsListNextPage,
-  LoadingMore: DatasetsListLoadingMore,
   Skeleton: DatasetsListSkeleton,
 });
 

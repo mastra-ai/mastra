@@ -3,8 +3,8 @@ import type { ListWorkflowRunsResponse } from '@mastra/client-js';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-
 import { WorkflowRecentRuns } from '../workflow-recent-runs';
+
 import {
   oneSuccessfulRun,
   runWithInputById,
@@ -12,6 +12,7 @@ import {
   runsWithResource,
   workflowRun,
 } from './fixtures/workflow-runs';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 import { TestLinkProvider, stubLinkPaths } from '@/test/link-provider';
 import { recordRequests } from '@/test/record-requests';
 
@@ -232,16 +233,16 @@ describe('WorkflowRecentRuns', () => {
         <WorkflowRecentRuns count={<WorkflowRecentRuns.Count count={1} hasMore />}>
           <WorkflowRecentRuns.List>
             <WorkflowRecentRuns.Run workflowId={WORKFLOW_ID} run={workflowRun('run-success-1', 'success')} />
-            <WorkflowRecentRuns.LoadingMore />
             <WorkflowRecentRuns.EndOfList ref={endOfList} />
           </WorkflowRecentRuns.List>
+          <LoadingMore loading label="Loading more runs" />
         </WorkflowRecentRuns>,
       );
 
       const runs = screen.getByRole('navigation', { name: 'Workflow runs' });
       const end = endOfList.mock.calls[0]?.[0];
       expect(end && runs.contains(end)).toBe(true);
-      expect(within(runs).getByRole('status', { name: 'Loading more runs' })).not.toBeNull();
+      expect(screen.getByRole('status', { name: 'Loading more runs' }).textContent).toContain('Loading more…');
     });
   });
 

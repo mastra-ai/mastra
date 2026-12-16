@@ -1,6 +1,7 @@
 import type { ClientScoreRowData } from '@mastra/client-js';
 import { ScoresDataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
+import { LoadingMore } from '@mastra/playground-ui/components/LoadingMore';
 import { ScoreDataPanel } from '@mastra/playground-ui/domains/scores';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -157,12 +158,8 @@ export function ScoresList({
             </ScoresDataList.RowButton>
           ))}
 
-          <ScoresDataList.NextPageLoading
-            isLoading={isFetchingNextPage}
-            hasMore={hasNextPage}
-            label="Loading more scores"
-            setEndOfListElement={setEndOfListElement}
-          />
+          <LoadingMore loading={isFetchingNextPage} label="Loading more scores" />
+          <ScoresDataList.NextPageLoading hasMore={hasNextPage} setEndOfListElement={setEndOfListElement} />
         </ScoresDataList>
       </div>
 

@@ -5,7 +5,6 @@ import { TracesListLoadMoreError } from './traces-list-load-more-error';
 import { TracesListRoot } from './traces-list-root';
 import { TracesListRows } from './traces-list-rows';
 import { TracesListSkeleton } from './traces-list-skeleton';
-import { LoadingMore } from '@/ds/components/LoadingMore';
 
 /**
  * A virtualized list of traces, spans or threads, composed from its parts. The root takes the rows and the
@@ -29,7 +28,6 @@ export const TracesList = Object.assign(TracesListRoot, {
   Skeleton: TracesListSkeleton,
   LoadMore: TracesListLoadMore,
   LoadMoreError: TracesListLoadMoreError,
-  LoadingMore,
 });
 
 export type { TracesListProps } from './traces-list-root';
@@ -39,7 +37,6 @@ export type { TracesListRowsProps } from './traces-list-rows';
 export type { TracesListSkeletonProps } from './traces-list-skeleton';
 export type { TracesListLoadMoreProps } from './traces-list-load-more';
 export type { TracesListLoadMoreErrorProps } from './traces-list-load-more-error';
-export type { LoadingMoreProps as TracesListLoadingMoreProps } from '@/ds/components/LoadingMore';
 export type { TracesListColumn } from './traces-list-column';
 export { spanListColumns, threadListColumns, traceListColumns } from './trace-list-column-sets';
 export * as TRACE_LIST_COLUMNS from './trace-list-column-defs';

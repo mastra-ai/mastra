@@ -17,7 +17,7 @@ export interface DatasetItemsListProps {
   /** Server-side sort; the Created header sorts when `onSortChange` is given. */
   sort?: ListSort<DatasetItemsSortKey>;
   onSortChange?: (direction: 'asc' | 'desc', key: DatasetItemsSortKey) => void;
-  /** Under the rows: `DatasetItems.NoMatch`, `DatasetItems.NextPage` or `DatasetItems.LoadingMore`. */
+  /** Under the rows: `DatasetItems.NoMatch`, `DatasetItems.NextPage` and the DS `LoadingMore`. */
   children?: ReactNode;
 }
 

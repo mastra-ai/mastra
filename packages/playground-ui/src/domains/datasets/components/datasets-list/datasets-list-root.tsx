@@ -10,7 +10,7 @@ export type DatasetsListProps = Pick<DatasetsListContextValue, 'sort' | 'onSortC
   datasets: DatasetRecord[];
   /** Whether arrow-key roving listens on the document. Defaults to `true`. */
   keyboardGlobal?: boolean;
-  /** `DatasetsList.Header`, `DatasetsList.Rows`, then the footer the host picks (`NoMatch`, `NextPage`, `LoadingMore`). */
+  /** `DatasetsList.Header`, `DatasetsList.Rows`, then the footer the host picks (`NoMatch`, `NextPage`, the DS `LoadingMore`). */
   children: ReactNode;
 };
 

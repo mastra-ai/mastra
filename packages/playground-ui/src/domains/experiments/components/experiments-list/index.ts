@@ -5,7 +5,6 @@ import { ExperimentUsageCells } from '../experiment-usage-cells';
 import { ExperimentUsageCellsError } from '../experiment-usage-cells-error';
 import { ExperimentUsageCellsSkeleton } from '../experiment-usage-cells-skeleton';
 import { ExperimentsListHeader } from './experiments-list-header';
-import { ExperimentsListLoadingMore } from './experiments-list-loading-more';
 import { ExperimentsListNextPage } from './experiments-list-next-page';
 import { ExperimentsListNoMatch } from './experiments-list-no-match';
 import { ExperimentsListRoot } from './experiments-list-root';
@@ -29,9 +28,8 @@ import { ExperimentsListSkeleton } from './experiments-list-skeleton';
  *     )}
  *   />
  *   {shown.length === 0 && !hasNextPage && <ExperimentsList.NoMatch />}
- *   {isFetchingNextPage ? <ExperimentsList.LoadingMore /> : hasNextPage && (
- *     <ExperimentsList.NextPage setEndOfListElement={setEndOfListElement} />
- *   )}
+ *   <LoadingMore loading={isFetchingNextPage} label="Loading more experiments" />
+ *   {hasNextPage && !isFetchingNextPage && <ExperimentsList.NextPage setEndOfListElement={setEndOfListElement} />}
  * </ExperimentsList>
  */
 export const ExperimentsList = Object.assign(ExperimentsListRoot, {
@@ -45,7 +43,6 @@ export const ExperimentsList = Object.assign(ExperimentsListRoot, {
   ReviewError: ExperimentReviewCellError,
   NoMatch: ExperimentsListNoMatch,
   NextPage: ExperimentsListNextPage,
-  LoadingMore: ExperimentsListLoadingMore,
   Skeleton: ExperimentsListSkeleton,
 });
 

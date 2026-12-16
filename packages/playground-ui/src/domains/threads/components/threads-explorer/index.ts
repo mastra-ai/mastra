@@ -9,7 +9,6 @@ import { ThreadsExplorerListRows } from './threads-explorer-list-rows';
 import { ThreadsExplorerListSkeleton } from './threads-explorer-list-skeleton';
 import { ThreadsExplorerLoadMore } from './threads-explorer-load-more';
 import { ThreadsExplorerLoadMoreError } from './threads-explorer-load-more-error';
-import { ThreadsExplorerLoadingMore } from './threads-explorer-loading-more';
 import { ThreadsExplorerRoot } from './threads-explorer-root';
 
 /**
@@ -53,7 +52,6 @@ export const ThreadsExplorer = Object.assign(ThreadsExplorerRoot, {
   ListError: ThreadsExplorerListError,
   LoadMore: ThreadsExplorerLoadMore,
   LoadMoreError: ThreadsExplorerLoadMoreError,
-  LoadingMore: ThreadsExplorerLoadingMore,
 });
 
 export { useThreadsExplorer } from './threads-explorer-context';

@@ -83,11 +83,6 @@ export function TracesExplorerLoadMoreError({ onRetry }: { onRetry: () => void }
   return <TracesListLoadMoreError label="Could not load more traces." onRetry={onRetry} />;
 }
 
-/** Under the rows while the host loads the next page. */
-export function TracesExplorerLoadingMore() {
-  return <LoadingMore loading label="Loading more traces" />;
-}
-
 /** The histogram strip while the host loads the counts. */
 export function TracesExplorerHistogramSkeleton() {
   return <ObservabilityHistogramSkeleton label="Traces over time" />;

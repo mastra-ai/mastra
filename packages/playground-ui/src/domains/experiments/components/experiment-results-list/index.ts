@@ -2,7 +2,6 @@ import { CostCell } from './cost-cell';
 import { ExperimentResultsListEmpty } from './experiment-results-list-empty';
 import { ExperimentResultsListError } from './experiment-results-list-error';
 import { ExperimentResultsListHeader } from './experiment-results-list-header';
-import { ExperimentResultsListLoadingMore } from './experiment-results-list-loading-more';
 import { ExperimentResultsListNextPage } from './experiment-results-list-next-page';
 import { ExperimentResultsListRoot } from './experiment-results-list-root';
 import { ExperimentResultsListRows } from './experiment-results-list-rows';
@@ -25,7 +24,7 @@ import { UsageCellSkeleton } from './usage-cell-skeleton';
  *   {results.data.length === 0 ? <ExperimentResultsList.Empty /> : (
  *     <ExperimentResultsList.Rows onResultClick={open} featuredResultId={openId} />
  *   )}
- *   {results.isFetchingNextPage && <ExperimentResultsList.LoadingMore />}
+ *   <LoadingMore loading={results.isFetchingNextPage} label="Loading more results" />
  * </ExperimentResultsList>
  */
 export const ExperimentResultsList = Object.assign(ExperimentResultsListRoot, {
@@ -35,7 +34,6 @@ export const ExperimentResultsList = Object.assign(ExperimentResultsListRoot, {
   Error: ExperimentResultsListError,
   Skeleton: ExperimentResultsListSkeleton,
   NextPage: ExperimentResultsListNextPage,
-  LoadingMore: ExperimentResultsListLoadingMore,
   CostCell,
   TokensCell,
   UsageCellSkeleton,

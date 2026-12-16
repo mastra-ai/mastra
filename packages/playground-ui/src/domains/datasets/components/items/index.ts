@@ -3,7 +3,6 @@ import { DatasetItemsError } from './dataset-items-error';
 import { DatasetItemsList } from './dataset-items-list';
 import { DatasetItemsListSkeleton } from './dataset-items-list-skeleton';
 import { DatasetItemsLoadMoreError } from './dataset-items-load-more-error';
-import { DatasetItemsLoadingMore } from './dataset-items-loading-more';
 import { DatasetItemsNewItemMenu } from './dataset-items-new-item-menu';
 import { DatasetItemsNextPage } from './dataset-items-next-page';
 import { DatasetItemsNoMatch } from './dataset-items-no-match';
@@ -43,7 +42,6 @@ export const DatasetItems = Object.assign(DatasetItemsRoot, {
   SelectionMenu: DatasetItemsSelectionMenu,
   NoMatch: DatasetItemsNoMatch,
   NextPage: DatasetItemsNextPage,
-  LoadingMore: DatasetItemsLoadingMore,
   LoadMoreError: DatasetItemsLoadMoreError,
 });
 

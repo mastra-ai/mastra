@@ -64,6 +64,7 @@ import type { UseObservabilitySavedViewsArgs } from '@/domains/observability/sav
 import { useHostSavedViewRecords } from '@/domains/observability/saved-views/__tests__/fixtures/use-host-saved-view-records';
 import { StudioScoreAsItemDialog } from '@/domains/scores/components/__tests__/studio-score-as-item-dialog';
 import { TraceScoresListView } from '@/domains/scores/components/trace-scores-list-view';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 import { downloadJson } from '@/lib/file';
 import { useLinkComponent } from '@/lib/framework';
 
@@ -185,7 +186,7 @@ export function StudioTracesExplorer({
   const pageFailed = list.isFetchNextPageError && !list.isFetching;
   const footer = (
     <>
-      {list.isFetchingNextPage && <TracesExplorer.LoadingMore />}
+      <LoadingMore loading={list.isFetchingNextPage} label="Loading more traces" />
       {pageFailed && <TracesExplorer.LoadMoreError onRetry={list.fetchNextPage} />}
       {canLoadMore && <TracesExplorer.LoadMore onLoadMore={list.fetchNextPage} />}
     </>

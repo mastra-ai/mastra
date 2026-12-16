@@ -29,7 +29,6 @@ import {
   TracesExplorerListSkeleton,
   TracesExplorerLoadMore,
   TracesExplorerLoadMoreError,
-  TracesExplorerLoadingMore,
   TracesExplorerSkeleton,
 } from './traces-explorer-states';
 import { ObservabilityHistogramUpdating } from '@/domains/observability/components/observability-histogram';
@@ -39,7 +38,7 @@ import { ObservabilityHistogramUpdating } from '@/domains/observability/componen
  * the store supports and the listed rows; each part takes its own records; every action goes back to
  * the host through a callback. No part takes a loading or error flag: while the host loads a part's
  * records it renders that part's skeleton (`TracesExplorer.Skeleton`, `ListSkeleton`, `HistogramSkeleton`,
- * `LoadingMore`), and its error part when they failed (`ListError`, `LoadMoreError`, `HistogramError`). Studio loads the
+ * the DS `LoadingMore`), and its error part when they failed (`ListError`, `LoadMoreError`, `HistogramError`). Studio loads the
  * records with the `use-traces-*-query` hooks; any other host (e.g. an MCP server app) builds the same
  * records from its own transport.
  */
@@ -63,7 +62,6 @@ export const TracesExplorer = Object.assign(TracesExplorerRoot, {
   ListError: TracesExplorerListError,
   LoadMore: TracesExplorerLoadMore,
   LoadMoreError: TracesExplorerLoadMoreError,
-  LoadingMore: TracesExplorerLoadingMore,
   Panel: TracesExplorerPanel,
   PanelFrame: TracesExplorerPanelFrame,
   PanelNavigation: TracesExplorerPanelNavigation,

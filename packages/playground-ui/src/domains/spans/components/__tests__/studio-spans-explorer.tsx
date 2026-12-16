@@ -26,6 +26,7 @@ import { ColumnsMenuSkeleton } from '@/domains/traces/components/columns-menu';
 import { TracesPageSkeleton } from '@/domains/traces/components/traces-page-skeleton';
 import { useTraceColumnPreferences } from '@/domains/traces/hooks/use-trace-column-preferences';
 import { ActionRow } from '@/ds/components/ActionRow';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 
 /*
  * The spans page composed the way Studio composes it: the data hooks of `@mastra/react/hooks/traces`, through
@@ -94,7 +95,7 @@ function LoadedSpansExplorer({
   const pageFailed = list.isFetchNextPageError && !list.isFetching;
   const footer = (
     <>
-      {list.isFetchingNextPage && <SpansExplorer.LoadingMore />}
+      <LoadingMore loading={list.isFetchingNextPage} label="Loading more spans" />
       {pageFailed && <SpansExplorer.LoadMoreError onRetry={list.fetchNextPage} />}
       {canLoadMore && <SpansExplorer.LoadMore onLoadMore={list.fetchNextPage} />}
     </>

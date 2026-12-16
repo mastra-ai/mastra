@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { ThreadList, ThreadListItems } from '@/ds/components/ThreadList';
 
 export interface WorkflowRecentRunsListProps {
-  /** One `WorkflowRecentRuns.Run` per run, then the list's end: `LoadingMore` and `EndOfList`. */
+  /** One `WorkflowRecentRuns.Run` per run, then the list's end: `EndOfList`. */
   children: ReactNode;
 }
 

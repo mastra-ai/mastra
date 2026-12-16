@@ -4,10 +4,11 @@ import type { ExperimentListMetrics } from '@mastra/react/hooks/experiments';
 import { screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-
 import { completedExperiment, experiments } from '../../__tests__/fixtures/experiments';
+
 import { ExperimentsList, filterExperiments } from '../index';
 import type { ExperimentsListProps, ExperimentsListRowsProps } from '../index';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 import { TestLinkProvider } from '@/test/link-provider';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders } from '@/test/render';
@@ -167,7 +168,7 @@ describe('ExperimentsList', () => {
 
   describe('when the host loads the next page', () => {
     it('announces that more experiments are loading', () => {
-      renderList({ footer: <ExperimentsList.LoadingMore /> });
+      renderList({ footer: <LoadingMore loading label="Loading more experiments" /> });
 
       expect(screen.getByRole('status', { name: 'Loading more experiments' })).toBeTruthy();
     });

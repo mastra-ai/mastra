@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LogRecord } from '../types';
 import { LogsListView } from './logs-list-view';
+import { LoadingMore } from '@/ds/components/LoadingMore';
 
 const scrollToIndex = vi.fn();
 
@@ -94,7 +95,12 @@ describe('LogsListView paging footer', () => {
 
   describe('when the host loads the next page', () => {
     it('shows that more logs are loading under the rows', () => {
-      renderList(<LogsListView.LoadingMore setEndOfListElement={vi.fn()} />);
+      renderList(
+        <>
+          <LoadingMore loading label="Loading more logs" />
+          <LogsListView.NextPage setEndOfListElement={vi.fn()} />
+        </>,
+      );
 
       const loading = screen.getByRole('status', { name: 'Loading more logs' });
       expect(row(2).compareDocumentPosition(loading)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);

@@ -6,7 +6,6 @@ import { WorkflowRecentRunsEndOfList } from './workflow-recent-runs-end-of-list'
 import { WorkflowRecentRunsError } from './workflow-recent-runs-error';
 import { WorkflowRecentRunsLayout } from './workflow-recent-runs-layout';
 import { WorkflowRecentRunsList } from './workflow-recent-runs-list';
-import { WorkflowRecentRunsLoadingMore } from './workflow-recent-runs-loading-more';
 import { WorkflowRecentRunsSkeleton } from './workflow-recent-runs-skeleton';
 
 /**
@@ -17,9 +16,9 @@ import { WorkflowRecentRunsSkeleton } from './workflow-recent-runs-skeleton';
  * <WorkflowRecentRuns count={<WorkflowRecentRuns.Count count={runs.length} hasMore={hasNextPage} />}>
  *   <WorkflowRecentRuns.List>
  *     {runs.map(run => <WorkflowRecentRuns.Run key={run.runId} workflowId={workflowId} run={run} />)}
- *     {isFetchingNextPage && <WorkflowRecentRuns.LoadingMore />}
  *     <WorkflowRecentRuns.EndOfList ref={setEndOfListElement} />
  *   </WorkflowRecentRuns.List>
+ *   <LoadingMore loading={isFetchingNextPage} label="Loading more runs" />
  * </WorkflowRecentRuns>
  * ```
  */
@@ -31,7 +30,6 @@ export const WorkflowRecentRuns = Object.assign(WorkflowRecentRunsLayout, {
   List: WorkflowRecentRunsList,
   Run: WorkflowRecentRun,
   RunInput: WorkflowRecentRunInput,
-  LoadingMore: WorkflowRecentRunsLoadingMore,
   EndOfList: WorkflowRecentRunsEndOfList,
 });
 

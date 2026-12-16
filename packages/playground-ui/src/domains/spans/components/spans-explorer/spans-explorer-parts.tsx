@@ -158,8 +158,3 @@ export function SpansExplorerListError({ error, sessionExpired }: SpansExplorerL
 export function SpansExplorerLoadMore(props: TracesListLoadMoreProps) {
   return <TracesListLoadMore {...props} />;
 }
-
-/** Under the rows while the host loads the next page. */
-export function SpansExplorerLoadingMore() {
-  return <LoadingMore loading label="Loading more spans" />;
-}
