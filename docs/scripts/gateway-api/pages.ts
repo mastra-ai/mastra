@@ -77,6 +77,16 @@ export const GATEWAY_API_PAGES: Record<string, GatewayApiPage> = {
     title: 'Count message tokens',
     description: 'Count the tokens in an Anthropic Messages request with your Anthropic account.',
   },
+  generateContent: {
+    slug: 'generate-content',
+    title: 'Google generateContent',
+    description: 'Send a Gemini-compatible generateContent request to any Gateway model.',
+  },
+  streamGenerateContent: {
+    slug: 'stream-generate-content',
+    title: 'Google streamGenerateContent',
+    description: 'Stream a Gemini-compatible generateContent response from any Gateway model with server-sent events.',
+  },
   createEmbeddings: {
     slug: 'embeddings',
     compatibleWith: COMPATIBLE_APIS.embeddings,
@@ -149,6 +159,11 @@ export const GATEWAY_API_PAGES: Record<string, GatewayApiPage> = {
     compatibleWith: COMPATIBLE_APIS.models,
     title: 'Retrieve a model',
     description: 'Get one model from the Gateway catalog, including its pricing and capabilities.',
+  },
+  getCredits: {
+    slug: 'credits',
+    title: 'Get credits',
+    description: 'Read the credit balance, BYOK status, and top-up URL for a Gateway key.',
   },
   listAnthropicFiles: {
     slug: 'files',

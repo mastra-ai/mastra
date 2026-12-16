@@ -20,10 +20,11 @@ new ArizeExporter(config?: ArizeExporterConfig)
 ## `ArizeExporterConfig`
 
 ```typescript
-type ArizeExporterConfig = Omit<OtelExporterConfig, 'provider'> & {
+type ArizeExporterConfig = Omit<OtelExporterConfig, 'provider' | 'signals'> & {
   // Phoenix / OpenTelemetry configuration
   endpoint?: string
   apiKey?: string
+  signals?: OtelExporterConfig['signals'] & { feedback?: boolean }
 
   // Arize AX configuration
   spaceId?: string
@@ -34,7 +35,7 @@ type ArizeExporterConfig = Omit<OtelExporterConfig, 'provider'> & {
 }
 ```
 
-Inherits from `OtelExporterConfig` (excluding `provider`), which includes:
+Inherits the following options from `OtelExporterConfig`:
 
 - `timeout?: number` - Export timeout in milliseconds (default: 30000)
 - `batchSize?: number` - Number of spans per batch (default: 512)
@@ -52,6 +53,13 @@ Non-reserved span attributes are serialized into the OpenInference `metadata` pa
     type: 'string',
     description:
       'Collector endpoint for trace exports. Falls back to PHOENIX_COLLECTOR_ENDPOINT env var. Required for Phoenix.',
+    required: false,
+  },
+  {
+    name: 'signals.feedback',
+    type: 'boolean',
+    description:
+      'Send addFeedback() ratings and comments as human annotations to Phoenix. Defaults to true when the trace URL matches PHOENIX_COLLECTOR_ENDPOINT or its fallback PHOENIX_ENDPOINT, traces are enabled, and you use the built-in trace exporter. Set to true for a direct Phoenix URL ending in /v1/traces. Ignored for Arize AX.',
     required: false,
   },
   {
@@ -75,7 +83,7 @@ Non-reserved span attributes are serialized into the OpenInference `metadata` pa
   {
     name: 'headers',
     type: 'Record<string, string>',
-    description: 'Additional headers for OTLP requests',
+    description: 'Additional headers for OpenTelemetry requests and Phoenix annotations.',
     required: false,
   },
   {
@@ -93,7 +101,7 @@ Non-reserved span attributes are serialized into the OpenInference `metadata` pa
   {
     name: 'logLevel',
     type: "'debug' | 'info' | 'warn' | 'error'",
-    description: "Logger level (default: 'warn')",
+    description: "Logger level (default: 'info')",
     required: false,
   },
   {

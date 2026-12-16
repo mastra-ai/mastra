@@ -102,6 +102,13 @@ export interface AgentChatFeatures {
    */
   hideMemoryActivity?: boolean;
   /**
+   * Signal rows to leave out of the transcript, by name: a signal's tag, the id of the state it
+   * writes (which covers that state's snapshots and updates), or a notification's kind, such as
+   * `['knowledge-scopes']`. The model still receives them and they are still stored. Pass a stable
+   * array (a module constant): a new one each render redraws the transcript.
+   */
+  hiddenSignals?: readonly string[];
+  /**
    * Where context signals (state signals such as knowledge scopes) draw: `own-row` (the default) as messages of their
    * own, or `with-tools` as the first rows of the reply they lead into, beside its tool calls and folding with them,
    * their text and its copy inside the row.
