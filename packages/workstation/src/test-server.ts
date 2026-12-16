@@ -433,7 +433,7 @@ export async function startTestPlatform({
   /** Thread-list reads per agent, and the agents whose reads wait on a release. */
   const threadListReads = new Map<string, number>();
   const threadListHolds = new Map<string, Promise<void>>();
-  /** One-shot work run after an agent's next thread list is answered, before the next one is. */
+  /** One-shot work run after an agent's next thread list is read, before it's returned. */
   const afterThreadList = new Map<string, () => Promise<unknown>>();
   app.use(`${prefix}/memory/threads`, async (c, next) => {
     if (c.req.method !== 'GET') return next();
@@ -765,7 +765,7 @@ export async function startTestPlatform({
       if (status) threadListFailures.set(agentId, status);
       else threadListFailures.delete(agentId);
     },
-    /** Runs `work` once, right after the agent's next thread list is answered: a change between two pages. */
+    /** Runs `work` once, after the agent's next thread list is read and before it's returned: a change between two pages. */
     afterNextThreadList: (agentId: string, work: () => Promise<unknown>) => {
       afterThreadList.set(agentId, work);
     },
@@ -781,8 +781,8 @@ export async function startTestPlatform({
       };
     },
     /**
-     * A schedule made outside the Workstation, as the agent's own tool does: optionally pinned to a
-     * thread, cron or one-off, and without the Platform's default end.
+     * A schedule made outside the Workstation, optionally pinned to a thread, cron or one-off. It
+     * skips the Platform's default end, as a core server's schedules (or older Platform ones) do.
      */
     seedAgentSchedule: (
       input: { agentId: string; name: string; prompt: string; threadId?: string; resourceId?: string } & (
