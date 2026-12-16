@@ -436,6 +436,24 @@ export async function startTestPlatform({
     agentReadBackFailure = false;
     return c.json({ error: 'Agent not found' }, 404);
   });
+  /** Agent-list reads, and a hold they wait on until released. */
+  let agentListReads = 0;
+  let agentListHold: Promise<void> | undefined;
+  app.use(`${prefix}/agents`, async (c, next) => {
+    if (c.req.method !== 'GET' || new URL(c.req.url).pathname !== `${prefix}/agents`) return next();
+    agentListReads++;
+    await agentListHold;
+    return next();
+  });
+  /** Message reads per thread. */
+  const messageReads = new Map<string, number>();
+  app.use(`${prefix}/memory/threads/:threadId/messages`, async (c, next) => {
+    if (c.req.method === 'GET') {
+      const threadId = c.req.param('threadId');
+      messageReads.set(threadId, (messageReads.get(threadId) ?? 0) + 1);
+    }
+    return next();
+  });
   /** Agents whose thread lists fail, and how. */
   const threadListFailures = new Map<string, number>();
   /** Thread-list reads per agent, and the agents whose reads wait on a release. */
@@ -836,6 +854,19 @@ export async function startTestPlatform({
     /** Fails the next read of a created agent, as when the Platform has stored it but can't serve it yet. */
     failNextAgentReadBack: () => {
       agentReadBackFailure = true;
+    },
+    /** How many times a thread's messages have been read. */
+    messageReads: (threadId: string) => messageReads.get(threadId) ?? 0,
+    /** How many times the agent list has been read. */
+    agentListReads: () => agentListReads,
+    /** Delays agent-list reads until the returned function is called. */
+    holdAgentLists: () => {
+      let release = () => {};
+      agentListHold = new Promise<void>(resolve => (release = resolve));
+      return () => {
+        agentListHold = undefined;
+        release();
+      };
     },
     /** Delays agent creations until the returned function is called. */
     holdAgentCreates: () => {

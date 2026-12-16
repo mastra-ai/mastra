@@ -259,25 +259,135 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     expect(line(app, '▸ Support')).toMatch(/idle/);
   });
 
-  it('lets a slow read finish instead of starting it over on every tick, and gives up on one stuck for about a minute', async () => {
+  it('shows the rest of the fleet while one agent hangs, keeps waiting on that agent, and asks it again after about a minute', async () => {
     await seedFleet();
     // Only the interval is faked: the reads themselves are real requests to the stand-in.
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const app = await openFleet();
-      await press(app, '', 'owes 1');
+      await press(app, '', /▸ Support\s+owes 1/);
+      const release = server!.holdThreadLists('support');
+      const before = server!.threadListReads('support');
+      await server!.seedThread({
+        agentId: 'publisher',
+        threadId: 'publisher-2',
+        at: new Date(),
+        messages: [{ role: 'assistant', text: 'Release notes for 1.4 are drafted.' }],
+      });
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 1));
+
+      // The next tick stops waiting on Support: Publisher's news lands, Support keeps its last read.
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(frame(app)).toContain('Release notes for 1.4 are drafted.'));
+      expect(line(app, '▸ Support')).toMatch(/slow.*1 open, 1 due/);
+      expect(frame(app)).toContain('Support hasn’t answered yet · Showing its last read.');
+      expect(frame(app)).toContain('Looking into the stuck refunds now.');
+
+      // Later reads wait on the same Support read instead of asking again.
+      vi.advanceTimersByTime(POLL_MS * 2);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(server!.threadListReads('support')).toBe(before + 1);
+
+      // Stuck for about a minute: given up, Support is asked again, and the row says so.
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 2));
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() =>
+        expect(frame(app)).toContain(
+          'Support took about a minute without an answer; asked again · Showing its last read.',
+        ),
+      );
+
+      // Once Support answers, its row is current again and the next tick reads it afresh.
+      release();
+      await vi.waitFor(() => {
+        vi.advanceTimersByTime(POLL_MS);
+        expect(frame(app)).toMatch(/▸ Support\s+owes 1/);
+      });
+      expect(frame(app)).not.toContain('Showing its last read');
+      const settled = server!.threadListReads('support');
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(settled + 1));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts a failure that lands while an agent hangs, beside its last read', async () => {
+    await seedFleet();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const app = await openFleet();
+      await press(app, '', /▸ Support\s+owes 1/);
       const release = server!.holdThreadLists('support');
       const before = server!.threadListReads('support');
       vi.advanceTimersByTime(POLL_MS);
       await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 1));
-      // Ticks while that read waits leave it alone: no abort, no second read of the same lists.
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(line(app, '▸ Support')).toMatch(/slow/));
+
+      server!.indexFailure({ agentId: 'support', agentName: 'Support', traceId: 'trace-support-fail' });
+      vi.advanceTimersByTime(POLL_MS);
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(line(app, '▸ Support')).toMatch(/1 failed.*1 open, 1 due/));
+      expect(frame(app)).toContain('Support hasn’t answered yet · Showing its last read.');
+      expect(server!.threadListReads('support')).toBe(before + 1);
+      release();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops waiting on a hung agent when Fleet is left, and asks it afresh on return', async () => {
+    await seedFleet();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const app = await openFleet();
+      await press(app, '', /▸ Support\s+owes 1/);
+      const release = server!.holdThreadLists('support');
+      const before = server!.threadListReads('support');
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 1));
+
+      await press(app, keys.ctrlK, 'Go to');
+      await press(app, 'Traces', 'Traces');
+      await press(app, '\r', /Traces/);
+      await press(app, keys.ctrlK, 'Go to');
+      await press(app, 'Fleet', 'Fleet');
+      await press(app, '\r', /\d+ agents?\b/);
+      // The read started before leaving was dropped; Support is listed again, not waited on.
+      await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 2));
+
+      // Both lists answer; only the new read goes on to read the thread's messages.
+      const messages = server!.messageReads('support-1');
+      release();
+      await vi.waitFor(() => expect(server!.messageReads('support-1')).toBeGreaterThan(messages));
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(server!.messageReads('support-1')).toBe(messages + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a read stuck on the agent list finish, and gives it up after about a minute', async () => {
+    await seedFleet();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const app = await openFleet();
+      await press(app, '', /▸ Support\s+owes 1/);
+      const release = server!.holdAgentLists();
+      const before = server!.agentListReads();
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(server!.agentListReads()).toBe(before + 1));
+      // Ticks while that read waits leave it alone: no second read of the same list.
       vi.advanceTimersByTime(POLL_MS * 3);
       await new Promise(resolve => setTimeout(resolve, 200));
-      expect(server!.threadListReads('support')).toBe(before + 1);
+      expect(server!.agentListReads()).toBe(before + 1);
 
       // A read stuck for a minute is given up: the next tick starts over, and says so.
       vi.advanceTimersByTime(POLL_MS);
-      await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 2));
+      await vi.waitFor(() => expect(server!.agentListReads()).toBe(before + 2));
       await vi.waitFor(() =>
         expect(frame(app)).toContain('The last read took about a minute without an answer · Reading again.'),
       );
@@ -287,7 +397,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
       await vi.waitFor(() => expect(frame(app)).not.toContain('took about a minute'));
       await vi.waitFor(() => {
         vi.advanceTimersByTime(POLL_MS);
-        expect(server!.threadListReads('support')).toBe(before + 3);
+        expect(server!.agentListReads()).toBe(before + 3);
       });
     } finally {
       vi.useRealTimers();
@@ -457,6 +567,43 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     expect(frame(app)).toContain(`schedule fired — Your schedule "hourly" is running (${runs}).`);
     expect(frame(app)).not.toContain(`Hourly check ${runs - 1}:`);
   });
+
+  it.each([
+    { scheduled: true, pages: 2 },
+    { scheduled: false, pages: 1 },
+  ])(
+    'pages past newer conversations to a scheduled run only when the agent has a schedule (scheduled: $scheduled)',
+    async ({ scheduled, pages }) => {
+      server = await startTestPlatform();
+      if (scheduled)
+        await server.seedAgentSchedule({
+          agentId: 'support',
+          name: 'hourly',
+          prompt: 'Check the queue.',
+          cron: '0 * * * *',
+        });
+      await server.seedThread({
+        agentId: 'support',
+        threadId: 'run-1',
+        scheduleId: 'agent_hourly',
+        at: minutesAgo(300),
+        messages: [{ role: 'assistant', text: 'Hourly check 1: queue is clear.' }],
+      });
+      // A full page of conversations, all newer than the run.
+      for (let chat = 1; chat <= FLEET_THREADS * 4 + 1; chat++)
+        await server.seedThread({
+          agentId: 'support',
+          threadId: `chat-${chat}`,
+          at: minutesAgo(200 - chat),
+          messages: [{ role: 'assistant', text: `Answer ${chat}.` }],
+        });
+      const app = await openFleet();
+      await press(app, '', `Answer ${FLEET_THREADS * 4 + 1}.`);
+      expect(server.threadListReads('support')).toBe(pages);
+      if (scheduled) expect(frame(app)).toContain('Hourly check 1: queue is clear.');
+      else expect(frame(app)).not.toContain('Hourly check 1:');
+    },
+  );
 
   it('shows a delegation notice once, then gives the line back', async () => {
     await seedFleet();

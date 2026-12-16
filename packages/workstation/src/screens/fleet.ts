@@ -64,6 +64,8 @@ interface FleetAgent {
   failed?: number;
   /** Set when the agent's threads couldn't be read. */
   error?: string;
+  /** Set when the agent hadn't answered by the time the rest of the fleet had; its last read is shown. */
+  slow?: string;
 }
 
 interface FleetEvent {
@@ -87,6 +89,26 @@ interface Fleet {
   failuresError?: string;
   /** More failed runs than one read covers: the counts are a floor. */
   failuresCapped?: boolean;
+}
+
+/** One agent's part of a fleet read. */
+interface AgentRead {
+  agent: FleetAgent;
+  events: FleetEvent[];
+}
+
+/**
+ * Agent reads that outlive a fleet read. When `patience` fires, agents still reading are shown with
+ * their last read and the fleet lands; their reads carry over in `pending` and the next fleet read
+ * waits on them rather than asking again. One older than `maxAge` ticks is given up and asked again.
+ */
+export interface FleetCarry {
+  patience: AbortSignal;
+  pending: Map<string, { read: Promise<AgentRead>; abort: AbortController; tick: number }>;
+  /** The poll tick this read started on. */
+  tick: number;
+  maxAge: number;
+  previous?: Fleet;
 }
 
 type Pane = 'agents' | 'feed';
@@ -191,9 +213,15 @@ function threadEvents(agent: FleetAgent, threadId: string, messages: readonly Me
  * threads leave open, and their activity. Reads are bounded: `FLEET_AGENTS` agents, `FLEET_THREADS`
  * conversations and `FLEET_SCHEDULE_RUNS` scheduled runs each, found in at most `FLEET_THREAD_PAGES`
  * pages of the thread list, and the newest `FLEET_MESSAGES` messages of each — so a request opened
- * before that window isn't counted. One agent's failed read marks its row and leaves the rest.
+ * before that window isn't counted. One agent's failed read marks its row and leaves the rest; one
+ * still reading when `carry.patience` fires shows its last read and carries over to the next fleet read.
  */
-export async function readFleet(project: MastraProject, resourceId: string, signal: AbortSignal): Promise<Fleet> {
+export async function readFleet(
+  project: MastraProject,
+  resourceId: string,
+  signal: AbortSignal,
+  carry: FleetCarry = { patience: new AbortController().signal, pending: new Map(), tick: 0, maxAge: Infinity },
+): Promise<Fleet> {
   const [listed, schedules, failures] = await Promise.all([
     project.listAgents(),
     project.schedules.list().then(
@@ -224,10 +252,13 @@ export async function readFleet(project: MastraProject, resourceId: string, sign
       ),
   ]);
   const entries = Object.entries(listed);
-  const events: FleetEvent[] = [];
   // A Memory instance shared by several agents lists one thread under each; it counts once.
   const claimed = new Set<string>();
-  const agents = await pool(entries.slice(0, FLEET_AGENTS), CONCURRENCY, async ([id, summary]) => {
+  const patient = new Promise<'late'>(resolve => {
+    if (carry.patience.aborted) resolve('late');
+    else carry.patience.addEventListener('abort', () => resolve('late'), { once: true });
+  });
+  const reads = await pool(entries.slice(0, FLEET_AGENTS), CONCURRENCY, async ([id, summary]): Promise<AgentRead> => {
     const scheduled = schedules.rows.filter(row => 'agentId' in row && row.agentId === id);
     const agent: FleetAgent = {
       id,
@@ -241,78 +272,138 @@ export async function readFleet(project: MastraProject, resourceId: string, sign
         paused: scheduled.filter(row => row.status === 'paused').length,
       },
     };
-    if (signal.aborted) return agent;
-    try {
-      const platformAgent = await project.getAgent(id);
-      type Thread = Awaited<ReturnType<typeof platformAgent.listThreads>>['threads'][number];
-      // The Platform binds each thread to its agent in `metadata.agentId`; others' threads are skipped.
-      const mine = (thread: Thread) => {
-        const owner = (thread.metadata as { agentId?: unknown } | null | undefined)?.agentId;
-        return (owner === undefined || owner === id) && !claimed.has(thread.id);
-      };
-      // A schedule's runs each start a thread marked with its `scheduleId`; a busy schedule would
-      // otherwise push the person's own conversations, and the requests in them, out of the window,
-      // so pages are listed until enough conversations turn up, up to FLEET_THREAD_PAGES.
-      const run = (thread: Thread) =>
-        Boolean((thread.metadata as { scheduleId?: unknown } | null | undefined)?.scheduleId);
-      const own: Thread[] = [];
-      // Pages are offsets into a list sorted by last update, so a thread bumped between two reads
-      // comes back on the next page too; it's kept once.
-      const listedIds = new Set<string>();
-      for (let page = 0; page < FLEET_THREAD_PAGES && !signal.aborted; page++) {
-        const listed = await platformAgent.listThreads({ resourceId, page, perPage: THREAD_PAGE });
-        for (const thread of listed.threads) {
-          if (listedIds.has(thread.id) || !mine(thread)) continue;
-          listedIds.add(thread.id);
-          own.push(thread);
-        }
-        if (own.filter(thread => !run(thread)).length >= FLEET_THREADS) break;
-        if (!(listed.hasMore ?? listed.threads.length === THREAD_PAGE)) break;
-      }
-      // Checked again: an agent read alongside may have claimed some while the pages were listed.
-      const unclaimed = own.filter(thread => !claimed.has(thread.id));
-      const reading = [
-        ...unclaimed.filter(thread => !run(thread)).slice(0, FLEET_THREADS),
-        ...unclaimed.filter(run).slice(0, FLEET_SCHEDULE_RUNS),
-      ];
-      // Claimed before the reads below yield, so an agent read alongside can't take them too.
-      for (const thread of reading) claimed.add(thread.id);
-      for (const thread of reading) {
-        if (signal.aborted) break;
-        const { messages } = await platformAgent.listMessages(thread.id, {
-          resourceId,
-          perPage: FLEET_MESSAGES,
-          orderBy: { field: 'createdAt', direction: 'DESC' },
-        });
-        const oldestFirst = [...messages].reverse() as Message[];
-        const requests = signalRequestsIn(oldestFirst);
-        agent.open += requests.open.length;
-        agent.due += requests.due.length;
-        const threadActivity = threadEvents(agent, thread.id, oldestFirst);
-        events.push(...threadActivity);
-        // The thread's own time only when no message carries one: storage bumps it on writes that aren't activity.
-        const updated = Date.parse(String(thread.updatedAt));
-        const latest = threadActivity.length
-          ? Math.max(...threadActivity.map(event => event.at))
-          : Number.isFinite(updated)
-            ? updated
-            : 0;
-        if (latest > 0) agent.lastActivity = Math.max(agent.lastActivity ?? 0, latest);
-      }
-    } catch (error) {
-      agent.error = describeError(error);
+    if (signal.aborted) return { agent, events: [] };
+    let pending = carry.pending.get(id);
+    let note = 'hasn’t answered yet';
+    if (pending && carry.tick - pending.tick > carry.maxAge) {
+      // Stuck for about a minute: given up and asked again.
+      pending.abort.abort();
+      carry.pending.delete(id);
+      pending = undefined;
+      note = 'took about a minute without an answer; asked again';
     }
-    return agent;
+    if (!pending) {
+      const abort = new AbortController();
+      const read = readAgent(
+        project,
+        resourceId,
+        { ...agent, schedules: { ...agent.schedules } },
+        scheduled.length > 0,
+        claimed,
+        abort.signal,
+      );
+      pending = { read, abort, tick: carry.tick };
+      carry.pending.set(id, pending);
+      // Settled reads leave the carry, unless a newer read for the agent took their place.
+      const entry = pending;
+      void read.then(
+        () => carry.pending.get(id) === entry && carry.pending.delete(id),
+        () => carry.pending.get(id) === entry && carry.pending.delete(id),
+      );
+    }
+    // What this read knows afresh wins over a carried or earlier read's threads.
+    const current = ({ failed: _failed, slow: _slow, ...threads }: FleetAgent): FleetAgent => ({
+      ...threads,
+      name: agent.name,
+      model: agent.model,
+      schedules: agent.schedules,
+      ...(agent.failed === undefined ? {} : { failed: agent.failed }),
+    });
+    const outcome = await Promise.race([pending.read, patient]);
+    if (outcome !== 'late') return { agent: current(outcome.agent), events: outcome.events };
+    const before = carry.previous?.agents.find(row => row.id === id);
+    return {
+      agent: { ...current(before && !before.error ? before : agent), slow: note },
+      events: before ? (carry.previous?.events ?? []).filter(event => event.agentId === id) : [],
+    };
   });
-  events.sort((a, b) => b.at - a.at);
+  const events = reads.flatMap(read => read.events).sort((a, b) => b.at - a.at);
   return {
-    agents,
+    agents: reads.map(read => read.agent),
     total: entries.length,
     events: events.slice(0, FEED_LIMIT),
     ...(schedules.error ? { schedulesError: schedules.error } : {}),
     ...(failures.error ? { failuresError: failures.error } : {}),
     ...(failures.capped ? { failuresCapped: true } : {}),
   };
+}
+
+/** One agent's threads and the requests and activity in them; a failed read marks the row. */
+async function readAgent(
+  project: MastraProject,
+  resourceId: string,
+  agent: FleetAgent,
+  hasSchedules: boolean,
+  claimed: Set<string>,
+  signal: AbortSignal,
+): Promise<AgentRead> {
+  const id = agent.id;
+  const events: FleetEvent[] = [];
+  try {
+    const platformAgent = await project.getAgent(id);
+    type Thread = Awaited<ReturnType<typeof platformAgent.listThreads>>['threads'][number];
+    // The Platform binds each thread to its agent in `metadata.agentId`; others' threads are skipped.
+    const mine = (thread: Thread) => {
+      const owner = (thread.metadata as { agentId?: unknown } | null | undefined)?.agentId;
+      return (owner === undefined || owner === id) && !claimed.has(thread.id);
+    };
+    // A schedule's runs each start a thread marked with its `scheduleId`; a busy schedule would
+    // otherwise push the person's own conversations, and the requests in them, out of the window,
+    // so pages are listed until enough conversations, and for an agent on a schedule its newest
+    // runs, turn up, up to FLEET_THREAD_PAGES.
+    const run = (thread: Thread) =>
+      Boolean((thread.metadata as { scheduleId?: unknown } | null | undefined)?.scheduleId);
+    const own: Thread[] = [];
+    // Pages are offsets into a list sorted by last update, so a thread bumped between two reads
+    // comes back on the next page too; it's kept once.
+    const listedIds = new Set<string>();
+    for (let page = 0; page < FLEET_THREAD_PAGES; page++) {
+      if (signal.aborted) return { agent, events };
+      const listed = await platformAgent.listThreads({ resourceId, page, perPage: THREAD_PAGE });
+      for (const thread of listed.threads) {
+        if (listedIds.has(thread.id) || !mine(thread)) continue;
+        listedIds.add(thread.id);
+        own.push(thread);
+      }
+      const conversations = own.filter(thread => !run(thread)).length;
+      const runs = own.length - conversations;
+      if (conversations >= FLEET_THREADS && (!hasSchedules || runs >= FLEET_SCHEDULE_RUNS)) break;
+      if (!(listed.hasMore ?? listed.threads.length === THREAD_PAGE)) break;
+    }
+    // Checked again: an agent read alongside may have claimed some while the pages were listed.
+    const unclaimed = own.filter(thread => !claimed.has(thread.id));
+    const reading = [
+      ...unclaimed.filter(thread => !run(thread)).slice(0, FLEET_THREADS),
+      ...unclaimed.filter(run).slice(0, FLEET_SCHEDULE_RUNS),
+    ];
+    // Claimed before the reads below yield, so an agent read alongside can't take them too.
+    for (const thread of reading) claimed.add(thread.id);
+    for (const thread of reading) {
+      if (signal.aborted) break;
+      const { messages } = await platformAgent.listMessages(thread.id, {
+        resourceId,
+        perPage: FLEET_MESSAGES,
+        orderBy: { field: 'createdAt', direction: 'DESC' },
+      });
+      const oldestFirst = [...messages].reverse() as Message[];
+      const requests = signalRequestsIn(oldestFirst);
+      agent.open += requests.open.length;
+      agent.due += requests.due.length;
+      const threadActivity = threadEvents(agent, thread.id, oldestFirst);
+      events.push(...threadActivity);
+      // The thread's own time only when no message carries one: storage bumps it on writes that aren't activity.
+      const updated = Date.parse(String(thread.updatedAt));
+      const latest = threadActivity.length
+        ? Math.max(...threadActivity.map(event => event.at))
+        : Number.isFinite(updated)
+          ? updated
+          : 0;
+      if (latest > 0) agent.lastActivity = Math.max(agent.lastActivity ?? 0, latest);
+    }
+  } catch (error) {
+    agent.error = describeError(error);
+  }
+  return { agent, events };
 }
 
 function runEvents(runs: readonly CodingRunRecord[]): FleetEvent[] {
@@ -354,6 +445,11 @@ export class FleetView extends Screen {
   #reading = false;
   /** Poll ticks the read in flight has let pass. */
   #waited = 0;
+  /** Fires on the first tick a read is still waiting, so agents that answered aren't held up. */
+  #patience = new AbortController();
+  /** Agent reads still running after the fleet read that started them landed. */
+  #pending: FleetCarry['pending'] = new Map();
+  #ticks = 0;
   #revision = 0;
   #visible = false;
   #polls = 0;
@@ -378,10 +474,19 @@ export class FleetView extends Screen {
   }
 
   protected override effects(): void {
+    // Agent reads carried between fleet reads stop when the section is left or closed.
+    this.effect('carry', [this.#visible], () => () => {
+      for (const { abort } of this.#pending.values()) abort.abort();
+      this.#pending.clear();
+    });
     this.effect('poll', [this.#visible], () => {
       if (!this.#visible) return;
       const timer = setInterval(() => {
-        // A slow read is left to finish; one stuck for about a minute is given up and started over.
+        this.#ticks++;
+        // Agents still reading stop holding up the rest; the read lands with their last read shown.
+        this.#patience.abort();
+        // A read still waiting (on the agent list or schedules) is left to finish; one stuck for
+        // about a minute is given up and started over.
         if (this.#reading && this.#waited++ < PATIENT_TICKS) return;
         if (this.#reading && this.#fleet)
           this.#stale = 'The last read took about a minute without an answer · Reading again.';
@@ -395,7 +500,14 @@ export class FleetView extends Screen {
       const abort = new AbortController();
       this.#reading = true;
       this.#waited = 0;
-      void readFleet(this.project, this.resourceId, abort.signal)
+      this.#patience = new AbortController();
+      void readFleet(this.project, this.resourceId, abort.signal, {
+        patience: this.#patience.signal,
+        pending: this.#pending,
+        tick: this.#ticks,
+        maxAge: PATIENT_TICKS,
+        ...(this.#fleet ? { previous: this.#fleet } : {}),
+      })
         .then(fleet => {
           if (abort.signal.aborted) return;
           this.#reading = false;
@@ -475,6 +587,7 @@ export class FleetView extends Screen {
     if (agent.error) return { text: 'read failed', color: theme.error };
     if (agent.failed)
       return { text: `${agent.failed}${this.#fleet?.failuresCapped ? '+' : ''} failed`, color: theme.error };
+    if (agent.slow) return { text: 'slow', color: theme.warning };
     if (agent.due) return { text: `owes ${agent.due}`, color: theme.warning };
     if (agent.lastActivity && now - agent.lastActivity < ACTIVE_MS) return { text: 'active', color: theme.success };
     return { text: 'idle', color: theme.muted };
@@ -689,8 +802,12 @@ export class FleetView extends Screen {
       this.#targets[lines.length] = { pane: 'agents', index };
       lines.push(fitLine(line, width));
     });
-    const unread = agents.find((agent, index) => index === this.#agentCursor && agent.error);
+    const unread = agents.find((agent, index) => index === this.#agentCursor && (agent.error || agent.slow));
     if (unread?.error) lines.push(fitLine(paint(`  ${unread.name}: ${unread.error}`, { color: theme.error }), width));
+    else if (unread?.slow)
+      lines.push(
+        fitLine(paint(`  ${unread.name} ${unread.slow} · Showing its last read.`, { color: theme.warning }), width),
+      );
 
     lines.push('');
     lines.push(
