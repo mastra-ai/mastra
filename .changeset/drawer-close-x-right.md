@@ -2,7 +2,7 @@
 '@mastra/playground-ui': minor
 ---
 
-Improved drawer close buttons: every drawer now closes with an X at the right end of its header. Before, some closed with an X on the right and others with a ← on the left, which reads as "go back".
+Improved drawer close buttons: `DataPanel` and `SideDialog` drawers close with an X at the right end of the header, and arrows are left only for going back. Before, some closed with an X on the right and others with a ← on the left, which reads as "go back".
 
 - `DataPanel.CloseButton` is always an X. Its `icon`, `variant` and `className` props are removed; place it last in `DataPanel.HeaderActions`.
 - `DataPanel.BackButton` is new, for a panel that returns to the view it was opened from. It takes a required `label` naming where it goes.
