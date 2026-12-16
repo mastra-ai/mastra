@@ -2036,7 +2036,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       (host.allowBulkEdits
         ? 'op "delete": deletes `page` (needs owner on its scope); a page with child pages needs `withChildren` and `expectedPages`, and a scope page or a page declared in config can\'t be deleted. '
         : 'op "delete": deletes `page` (needs owner on its scope); a page with child pages, a scope page and a page declared in config can\'t be deleted. ') +
-      '`scope` is only for where content lands (create, move destination); edits and merges take none. ' +
+      '`scope` is only for where content lands (create, move destination); merges take none, and an edit takes none or only the scope, parent and key the page already has. ' +
       'Pages declared in config can be edited and merged into, but not moved, merged away or deleted.',
     inputSchema: {
       type: 'object',
@@ -2213,9 +2213,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'write') {
         if (args.page) {
-          if (args.scope || args.parent || args.key) {
-            throw new Error('Editing a page takes no scope, parent or key; use op "move" to relocate it.');
-          }
+          const placed = args.scope !== undefined || args.parent !== undefined || args.key !== undefined;
           if (
             args.name === undefined &&
             args.description === undefined &&
@@ -2224,8 +2222,30 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           ) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
-          const page = await run.page(args.page, 'editor');
-          await run.require(await run.scopeOf(page), 'editor', 'Editing a page');
+          const moved = () => new Error('Editing a page takes no scope, parent or key; use op "move" to relocate it.');
+          // With a scope, parent or key, nothing is created until they are known to name where the page already
+          // is. A held scope's page not yet written is created only when the edit names exactly that scope.
+          const page = placed
+            ? await run.page(args.page, undefined, { createsNothing: true }).catch(async error => {
+                if (args.scope !== args.page || args.parent !== undefined || args.key !== undefined) throw error;
+                return run.page(args.page!, 'editor').catch(() => Promise.reject(error));
+              })
+            : await run.page(args.page, 'editor');
+          const home = await run.scopeOf(page);
+          await run.require(home, 'editor', 'Editing a page');
+          // A scope, parent or key that names where the page already is changes nothing; anything else is a move.
+          if (
+            (args.scope !== undefined && args.scope !== home.address) ||
+            (args.key !== undefined && args.key !== page.key) ||
+            (args.parent !== undefined &&
+              (page.isScope ||
+                (await run.page(args.parent, undefined, { createsNothing: true }).then(
+                  parent => parent.id !== page.parentId,
+                  () => true,
+                ))))
+          ) {
+            throw moved();
+          }
           if (page.isScope && (args.name !== undefined || args.description !== undefined || occurredAt !== undefined)) {
             throw new Error(
               `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,
