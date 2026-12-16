@@ -717,6 +717,9 @@ describe('workstation assistant', () => {
     expect(redactForModel('{"Authorization": Bearer sk-live-123, "host": "x"}')).toBe(
       '{"Authorization": Bearer [redacted], "host": "x"}',
     );
+    expect(
+      redactForModel('{"api_key": sk-live-abc123, "Authorization": bearer eyJhbGciOi.x.y, "x-api-key": abc}'),
+    ).toBe('{"api_key": [redacted], "Authorization": bearer [redacted], "x-api-key": [redacted]}');
     // Usage counts explain failures such as an exceeded context; they aren't credentials.
     expect(redactForModel('{"usage":{"inputTokens":512,"max_tokens":1024,"tokenCount":9},"tokens":["t1"]}')).toBe(
       '{"usage":{"inputTokens":512,"max_tokens":1024,"tokenCount":9},"tokens":[redacted]}',
