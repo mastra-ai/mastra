@@ -2368,11 +2368,28 @@ export class WorkflowsLibSQL extends WorkflowsStorage {
   async loadWorkflowRunStatus({
     workflowName,
     runId,
+    storageVersion,
   }: {
     workflowName: string;
     runId: string;
+    storageVersion?: 1 | 2;
   }): Promise<WorkflowRunStatus | null> {
-    // A storage v2 run's header first, then a v1 snapshot, as `loadWorkflowSnapshot` looks.
+    // A storage v2 run's header first, then a v1 snapshot, as `loadWorkflowSnapshot` looks;
+    // a version hint reads only that store.
+    if (storageVersion === 1) {
+      const result = await this.#client.execute({
+        sql: `SELECT json_extract(snapshot, '$.status') AS status FROM ${TABLE_WORKFLOW_SNAPSHOT} WHERE workflow_name = ? AND run_id = ?`,
+        args: [workflowName, runId],
+      });
+      return (result.rows?.[0]?.status ?? null) as WorkflowRunStatus | null;
+    }
+    if (storageVersion === 2) {
+      const result = await this.#client.execute({
+        sql: `SELECT status FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?`,
+        args: [workflowName, runId],
+      });
+      return (result.rows?.[0]?.status ?? null) as WorkflowRunStatus | null;
+    }
     const result = await this.#client.execute({
       sql: `SELECT COALESCE(
           (SELECT status FROM ${TABLE_WORKFLOW_RUNS} WHERE workflow_name = ? AND run_id = ?),
