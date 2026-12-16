@@ -40,6 +40,7 @@ describe('knowledge_page edits that name where the page already is', () => {
     ['its own key', 'org:acme', 'guide', { key: 'guide' }],
     ['its own scope, parent and key', 'org:acme', 'guide', { scope: 'org:acme', parent: 'org:acme', key: 'guide' }],
     ['its own parent page', 'org:acme', 'guide/Setup', { parent: 'org:acme#guide' }],
+    ['its own parent scope on a nested scope page', 'team:acme:eng', undefined, { parent: 'org:acme' }],
   ])('accepts %s and changes only the body', async (_label, address, path, place) => {
     const { page, row } = await setup();
     const before = (await row(address, path))!;
@@ -55,6 +56,8 @@ describe('knowledge_page edits that name where the page already is', () => {
   it.each([
     ['another scope on a scope page', 'org:acme', undefined, { scope: 'team:acme:eng' }],
     ['a parent on a scope page', 'org:acme', undefined, { parent: 'org:acme' }],
+    ['itself as parent on a nested scope page', 'team:acme:eng', undefined, { parent: 'team:acme:eng' }],
+    ['another parent on a nested scope page', 'team:acme:eng', undefined, { parent: 'org:acme#guide' }],
     ['another scope', 'org:acme', 'guide', { scope: 'team:acme:eng' }],
     ['another key', 'org:acme', 'guide', { key: 'renamed' }],
     ['another parent', 'org:acme', 'guide/Setup', { parent: 'team:acme:eng' }],
@@ -107,6 +110,16 @@ describe('knowledge_page edits that name where the page already is', () => {
     await expect(
       page({ op: 'write', page: 'thread:t-1', scope: 'thread:t-1', body: 'x', occurredAt: '2026-12-01T00:00:00Z' }),
     ).rejects.toThrow(/scope page/);
+    expect(await row('thread:t-1')).toBeUndefined();
+  });
+
+  it("creates no held scope's page when an edit naming that scope expects a version", async () => {
+    const { page, row } = await setup();
+    for (const expectedVersion of [1, 2]) {
+      await expect(
+        page({ op: 'write', page: 'thread:t-1', scope: 'thread:t-1', body: 'x', expectedVersion }),
+      ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    }
     expect(await row('thread:t-1')).toBeUndefined();
   });
 
