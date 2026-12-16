@@ -935,16 +935,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
       // Preparation leaves the input signals to echo on its own process's registry entry. A process that claimed
       // the run's first step without preparing it rebuilds them from the serialized list, before this step adds
-      // signals of its own, so subscribers still see the signal that started the run. A request replacing a preempted
-      // first request is not the first: that request already echoed them.
+      // signals of its own, so subscribers still see the signal that started the run. Only the first request echoes
+      // them: a later one, or one replacing a preempted first request, may run where the first request did not, and
+      // drops the prepared echoes it finds there.
       const isFirstRequest = (inputData.stepIndex ?? 0) === 0 && !inputData.signalPreempted;
-      const preparedEchoes = signalRegistry?.initialSignalEchoes;
-      const initialEchoes = preparedEchoes
-        ? preparedEchoes.splice(0)
-        : isFirstRequest
-          ? getInitialSignalEchoes(messageList)
-          : [];
-      if (signalRegistry && !preparedEchoes) signalRegistry.initialSignalEchoes = [];
+      const preparedEchoes = signalRegistry?.initialSignalEchoes?.splice(0);
+      const initialEchoes = isFirstRequest ? (preparedEchoes ?? getInitialSignalEchoes(messageList)) : [];
+      if (signalRegistry) signalRegistry.initialSignalEchoes = [];
 
       // The abort reason from a processor-requested retry goes at the end of the conversation
       // as a reminder signal (mirrors the main loop). The response message id is rotated first
