@@ -147,11 +147,29 @@ describe('ThemeProvider — the class it puts on the page', () => {
     const { result } = renderHook(() => useTheme(), { wrapper: wrapperFor({ defaultTheme: 'dark' }) });
     expect(appended).not.toHaveBeenCalled();
 
-    act(() => result.current.setTheme('light'));
+    const atFlush: { theme: string; suppressed: boolean }[] = [];
+    Object.defineProperty(document.body, 'offsetHeight', {
+      configurable: true,
+      get: () => {
+        atFlush.push({
+          theme: document.documentElement.className,
+          suppressed: [...document.head.querySelectorAll('style')].some(s =>
+            s.textContent?.includes('transition:none!important'),
+          ),
+        });
+        return 0;
+      },
+    });
+
+    try {
+      act(() => result.current.setTheme('light'));
+    } finally {
+      delete (document.body as { offsetHeight?: number }).offsetHeight;
+    }
 
     expect(appended).toHaveBeenCalledTimes(1);
+    expect(atFlush).toEqual([{ theme: 'light', suppressed: true }]);
     const style = appended.mock.calls[0]?.[0] as HTMLStyleElement;
-    expect(style.textContent).toContain('transition:none!important');
     expect(style.isConnected).toBe(false);
   });
 
