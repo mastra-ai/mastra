@@ -167,6 +167,10 @@ const noSequences: { [Operation in SequenceOperation]: () => unknown } = {
 // pass what they checked, which the service rechecks under its locks.
 const sequenceWriteOperations = ['createSequencePage', 'writeSequenceItems'] as const;
 
+function own(target: object, key: string, value: unknown) {
+  Object.defineProperty(target, key, { value, configurable: true, writable: true });
+}
+
 function isUnknownOperation(error: unknown): boolean {
   return (error as { status?: unknown }).status === 404 && (error as Error).message === 'Knowledge operation not found';
 }
@@ -254,8 +258,6 @@ class RemoteKnowledgeSequences extends KnowledgeSequencesStorage {
   declare replaceItemLinks: KnowledgeSequencesStorage['replaceItemLinks'];
 }
 
-const inheritedThroughProxy = new Set(['getPageParents', 'lockSubtree']);
-
 class RemoteKnowledgeStorage extends KnowledgeStorage {
   readonly #unsupported = new Set<BatchOperation | ItemLinkOperation | 'getSchemas'>();
   readonly #sequences = new RemoteKnowledgeSequences(this);
@@ -271,31 +273,40 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     private readonly token: PlatformAccessToken,
   ) {
     super({ storageIsolationKey: endpoint });
-    return new Proxy(this, {
-      get(target, key, receiver) {
-        if (key === 'listPageActivity') return target.#listPageActivity.bind(target);
-        if (key === 'materializeScope') return target.#materializeScope.bind(target);
-        if (typeof key === 'string' && operations.includes(key as (typeof operations)[number])) {
-          return (input?: unknown) => target.request(key, input);
-        }
-        if (
-          typeof key === 'string' &&
-          sequenceWriteOperations.includes(key as (typeof sequenceWriteOperations)[number])
-        ) {
-          return (input: unknown) => target.#sequenceWrite(key, input);
-        }
-        if (typeof key === 'string' && batchOperations.includes(key as BatchOperation)) {
-          const operation = key as BatchOperation;
-          if (target.#unsupported.has(operation)) return undefined;
-          return (input: never) => target.#batch(operation, input);
-        }
-        const value: unknown = Reflect.get(target, key, target);
-        if (typeof value !== 'function') return value;
-        // These inherited helpers call forwarded operations on `this`; bound to the proxy, those calls
-        // reach the service. The rest stay bound to the store, whose private fields a proxy can't read.
-        return value.bind(inheritedThroughProxy.has(key as string) ? receiver : target);
-      },
-    });
+    // Forwarded operations are set on the instance itself, so every method, including ones it inherits
+    // from KnowledgeStorage, reaches the service when it calls them on `this`.
+    for (const operation of operations) {
+      if (operation === 'listPageActivity' || operation === 'materializeScope') continue;
+      own(this, operation, (input?: unknown) => this.request(operation, input));
+    }
+    own(this, 'listPageActivity', (input: Parameters<KnowledgeStorage['listPageActivity']>[0]) =>
+      this.#listPageActivity(input),
+    );
+    own(this, 'materializeScope', (input: Parameters<KnowledgeStorage['materializeScope']>[0]) =>
+      this.#materializeScope(input),
+    );
+    for (const operation of sequenceWriteOperations) {
+      own(this, operation, (input: unknown) => this.#sequenceWrite(operation, input));
+    }
+    // An optional batch read reads as absent once the service has answered that it doesn't have it.
+    for (const operation of batchOperations) {
+      Object.defineProperty(this, operation, {
+        get: () => (this.#unsupported.has(operation) ? undefined : (input: never) => this.#batch(operation, input)),
+        configurable: true,
+      });
+    }
+    // Methods keep working when taken off the store, as callers may pass them around.
+    for (
+      let proto = Object.getPrototypeOf(this);
+      proto && proto !== Object.prototype;
+      proto = Object.getPrototypeOf(proto)
+    ) {
+      for (const key of Object.getOwnPropertyNames(proto)) {
+        if (key === 'constructor' || Object.prototype.hasOwnProperty.call(this, key)) continue;
+        const value = Object.getOwnPropertyDescriptor(proto, key)?.value;
+        if (typeof value === 'function') own(this, key, value.bind(this));
+      }
+    }
   }
 
   private async request(operation: string, input?: unknown): Promise<unknown> {
