@@ -345,7 +345,7 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('index records'));
   }
   /**
-   * Commits up to 1,000 changes atomically (64 KiB UTF-8 per value). A conflict returns false without changing records.
+   * Commits up to 1,000 changes atomically (64 KiB UTF-8 per value, no U+0000). A conflict returns false without changing records.
    * On a transaction view, changes roll back with the surrounding transaction. Indexing must use the root store
    * outside page transactions: commit the pending record before upserting vectors, which cannot roll back with pages.
    * @experimental

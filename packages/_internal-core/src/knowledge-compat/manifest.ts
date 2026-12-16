@@ -38,6 +38,7 @@ export function checkIndexRequest(input: KnowledgeIndexRead | KnowledgeIndexList
   if ('changes' in input) {
     const encoder = new TextEncoder();
     for (const { value } of input.changes) {
+      if (value?.includes('\u0000')) throw new Error('Index record value cannot contain U+0000');
       if (value !== null && (value.length > 65536 || encoder.encode(value).byteLength > 65536))
         throw new Error('Index record values cannot exceed 65536 UTF-8 bytes');
     }
