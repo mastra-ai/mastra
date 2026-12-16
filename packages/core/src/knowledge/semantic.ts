@@ -115,6 +115,14 @@ export class KnowledgeSemanticIndex {
       this.backfill,
     );
   }
+  // Model IDs do not determine dimensions: providers also accept output-size options.
+  // Probe once before the first batch, without sending any Knowledge content.
+  async preflight(manifest: SemanticManifest) {
+    if (manifest.vector.knowledgeIndexOptions) {
+      const probe = await this.#retry(() => this.#embed('dimension'));
+      manifest.vector.knowledgeIndexOptions(probe.length);
+    }
+  }
   async #publish(revision: Revision, embeddings: number[][], offset = 0) {
     const manifest = await this.manifest();
     const { source, digest } = revision;

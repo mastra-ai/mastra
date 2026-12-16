@@ -20,7 +20,7 @@ export class SemanticManifest {
   readonly namespace: string;
   constructor(
     readonly store: KnowledgeStorage,
-    readonly vector: MastraVector,
+    readonly vector: MastraVector & { knowledgeIndexOptions?: (dimension: number) => object },
     private readonly identity: string,
     private readonly initiallyEmpty = true,
     private readonly backfill = false,
@@ -93,7 +93,7 @@ export class SemanticManifest {
       ready,
       previous: current ? [...(current.state.previous ?? []), current.state.indexName] : [],
     };
-    await this.vector.createIndex({ indexName, dimension });
+    await this.vector.createIndex({ ...this.vector.knowledgeIndexOptions?.(dimension), indexName, dimension });
     if (
       await this.commit([
         { ...add('state:' + this.identity, state), expected: current?.row.version ?? null },

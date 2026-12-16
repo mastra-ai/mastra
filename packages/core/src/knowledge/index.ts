@@ -570,6 +570,7 @@ export class Knowledge extends MastraBase {
     const full = options?.scope === undefined;
     const current = await manifest.state();
     let failed = false;
+    if (full && !cursor) await this.#semantic.preflight(manifest);
     if (full && cursor) {
       const [generation, status, position, ...rest] = cursor.split('.');
       if (
