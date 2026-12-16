@@ -211,7 +211,12 @@ const matrix: Array<{ keyword: string; input: JSONSchema7 | boolean; strict: Exp
     strict: SAME,
     nonStrict: SAME,
   },
-  { keyword: 'x- extension', input: { type: 'string', 'x-date': true } as JSONSchema7, strict: SAME, nonStrict: SAME },
+  {
+    keyword: 'x- extension',
+    input: { type: 'string', 'x-custom': 'note' } as JSONSchema7,
+    strict: SAME,
+    nonStrict: SAME,
+  },
 ];
 
 describe('OpenAI schema rules: keyword matrix', () => {
@@ -364,6 +369,38 @@ describe('OpenAI schema rules: unchanged schemas', () => {
 });
 
 describe('OpenAI schema rules: validation still checks the original schema', () => {
+  it('sends no Mastra markers, and still reads dates and left-out optional fields', async () => {
+    const schema = z.object({ when: z.date(), note: z.string().optional() });
+    for (const strict of [true, false]) {
+      const sent = JSON.stringify(layer(strict).processToJSONSchema(schema));
+      expect(sent).not.toContain('x-date');
+      expect(sent).not.toContain('x-optional');
+
+      const aiSdkSchema = layer(strict).processToAISDKSchema(schema) as any;
+      expect(JSON.stringify(aiSdkSchema.jsonSchema)).not.toContain('x-date');
+      const parsed = await aiSdkSchema.validate({ when: '2026-01-02T03:04:05.000Z', note: null });
+      expect(parsed).toEqual({ success: true, value: { when: new Date('2026-01-02T03:04:05.000Z'), note: undefined } });
+    }
+  });
+
+  it('reads null as left out for an optional field inside a recursive schema in strict mode', async () => {
+    type Node = { name: string; note?: string; children: Node[] };
+    const node: z.ZodType<Node> = z.lazy(() =>
+      z.object({ name: z.string(), note: z.string().optional(), children: z.array(node) }),
+    );
+    const schema = z.object({ root: node });
+    const sent = layer(true).processToJSONSchema(schema) as any;
+    expect(JSON.stringify(sent)).toContain('$ref');
+
+    const compat = layer(true).processToCompatSchema(schema);
+    const result = await compat['~standard'].validate({
+      root: { name: 'a', note: null, children: [{ name: 'b', note: null, children: [] }] },
+    });
+    expect(result).toEqual({
+      value: { root: { name: 'a', note: undefined, children: [{ name: 'b', note: undefined, children: [] }] } },
+    });
+  });
+
   it('rejects values the removed keywords forbid', async () => {
     const schema = z.object({
       tags: z.array(z.string()).refine(tags => new Set(tags).size === tags.length, 'unique'),
