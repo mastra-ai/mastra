@@ -177,6 +177,8 @@ describe('agent schedules', () => {
     });
     await press(app, '\x12', /▸● morning-refunds\s+active/);
     expect(frame(app)).toContain('t thread');
+    // Made by the agent's tool, with no end: it repeats until deleted.
+    expect(frame(app)).toMatch(/Ends\s+never/);
     await press(app, keys.down, /▸● teammate-payouts/);
     expect(frame(app)).not.toContain('t thread');
     await press(app, keys.up, /▸● morning-refunds/);

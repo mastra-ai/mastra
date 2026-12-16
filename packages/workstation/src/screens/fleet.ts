@@ -176,8 +176,9 @@ function threadEvents(agent: FleetAgent, threadId: string, messages: readonly Me
 /**
  * Reads the fleet: each agent's model, its most recent threads with the person, the requests those
  * threads leave open, and their activity. Reads are bounded: `FLEET_AGENTS` agents, `FLEET_THREADS`
- * threads each, the newest `FLEET_MESSAGES` messages of each — so a request opened before that window
- * isn't counted. One agent's failed read marks its row and leaves the rest.
+ * conversations and `FLEET_SCHEDULE_RUNS` scheduled runs each, found in at most `FLEET_THREAD_PAGES`
+ * pages of the thread list, and the newest `FLEET_MESSAGES` messages of each — so a request opened
+ * before that window isn't counted. One agent's failed read marks its row and leaves the rest.
  */
 export async function readFleet(project: MastraProject, resourceId: string, signal: AbortSignal): Promise<Fleet> {
   const [listed, schedules] = await Promise.all([
@@ -219,15 +220,24 @@ export async function readFleet(project: MastraProject, resourceId: string, sign
       const run = (thread: Thread) =>
         Boolean((thread.metadata as { scheduleId?: unknown } | null | undefined)?.scheduleId);
       const own: Thread[] = [];
+      // Pages are offsets into a list sorted by last update, so a thread bumped between two reads
+      // comes back on the next page too; it's kept once.
+      const listedIds = new Set<string>();
       for (let page = 0; page < FLEET_THREAD_PAGES && !signal.aborted; page++) {
         const listed = await platformAgent.listThreads({ resourceId, page, perPage: THREAD_PAGE });
-        own.push(...listed.threads.filter(mine));
+        for (const thread of listed.threads) {
+          if (listedIds.has(thread.id) || !mine(thread)) continue;
+          listedIds.add(thread.id);
+          own.push(thread);
+        }
         if (own.filter(thread => !run(thread)).length >= FLEET_THREADS) break;
         if (!(listed.hasMore ?? listed.threads.length === THREAD_PAGE)) break;
       }
+      // Checked again: an agent read alongside may have claimed some while the pages were listed.
+      const unclaimed = own.filter(thread => !claimed.has(thread.id));
       const reading = [
-        ...own.filter(thread => !run(thread)).slice(0, FLEET_THREADS),
-        ...own.filter(run).slice(0, FLEET_SCHEDULE_RUNS),
+        ...unclaimed.filter(thread => !run(thread)).slice(0, FLEET_THREADS),
+        ...unclaimed.filter(run).slice(0, FLEET_SCHEDULE_RUNS),
       ];
       // Claimed before the reads below yield, so an agent read alongside can't take them too.
       for (const thread of reading) claimed.add(thread.id);

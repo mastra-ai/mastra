@@ -433,13 +433,19 @@ export async function startTestPlatform({
   /** Thread-list reads per agent, and the agents whose reads wait on a release. */
   const threadListReads = new Map<string, number>();
   const threadListHolds = new Map<string, Promise<void>>();
+  /** One-shot work run after an agent's next thread list is answered, before the next one is. */
+  const afterThreadList = new Map<string, () => Promise<unknown>>();
   app.use(`${prefix}/memory/threads`, async (c, next) => {
     if (c.req.method !== 'GET') return next();
     const agentId = c.req.query('agentId') ?? '';
     threadListReads.set(agentId, (threadListReads.get(agentId) ?? 0) + 1);
     await threadListHolds.get(agentId);
     const status = threadListFailures.get(agentId);
-    return status ? c.json({ error: 'Memory is unavailable' }, status as 503) : next();
+    if (status) return c.json({ error: 'Memory is unavailable' }, status as 503);
+    await next();
+    const after = afterThreadList.get(agentId);
+    afterThreadList.delete(agentId);
+    await after?.();
   });
   // The Platform's rules on a schedule made over the API (`withScheduleLimits`, `createSchedule`):
   // each run starts a new conversation, so no thread or resource; a five-field cron; and a repeating
@@ -759,6 +765,10 @@ export async function startTestPlatform({
       if (status) threadListFailures.set(agentId, status);
       else threadListFailures.delete(agentId);
     },
+    /** Runs `work` once, right after the agent's next thread list is answered: a change between two pages. */
+    afterNextThreadList: (agentId: string, work: () => Promise<unknown>) => {
+      afterThreadList.set(agentId, work);
+    },
     /** How many times an agent's thread list has been read. */
     threadListReads: (agentId: string) => threadListReads.get(agentId) ?? 0,
     /** Delays an agent's thread lists until the returned function is called. */
@@ -770,7 +780,10 @@ export async function startTestPlatform({
         release();
       };
     },
-    /** A schedule the agent made with its own tool, pinned to one of its threads. */
+    /**
+     * A schedule made outside the Workstation, as the agent's own tool does: optionally pinned to a
+     * thread, cron or one-off, and without the Platform's default end.
+     */
     seedAgentSchedule: (
       input: { agentId: string; name: string; prompt: string; threadId?: string; resourceId?: string } & (
         | { cron: string }

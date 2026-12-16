@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
-import { FLEET_AGENTS, FLEET_THREADS, POLL_MS } from './fleet.js';
+import { FLEET_AGENTS, FLEET_THREAD_PAGES, FLEET_THREADS, POLL_MS } from './fleet.js';
 
 const keys = { escape: '\x1b', tab: '\t', down: '\x1b[B', ctrlK: '\x0b', ctrlR: '\x12' };
 
@@ -331,6 +331,78 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     expect(frame(app)).toContain('▸ Fleet');
     // The cursor now sits on a row that's there, and Enter acts on it.
     await press(app, '\r', '● Ready');
+  });
+
+  it('counts a conversation once when a new run shifts it onto the next page mid-read', async () => {
+    server = await startTestPlatform();
+    const runThread = (run: number, at: Date) =>
+      server!.seedThread({
+        agentId: 'support',
+        threadId: `run-${run}`,
+        scheduleId: 'agent_hourly',
+        at,
+        messages: [{ role: 'assistant', text: `Hourly check ${run}: queue is clear.` }],
+      });
+    for (let run = 1; run <= 3; run++) await runThread(run, minutesAgo(300 - run));
+    await server.seedThread({
+      agentId: 'support',
+      threadId: 'support-1',
+      at: minutesAgo(200),
+      messages: [
+        {
+          role: 'signal',
+          text: 'Which refunds are stuck?',
+          metadata: {
+            signal: {
+              type: 'user-message',
+              attributes: { fromAgentId: 'planner', fromThreadId: 'plan-1', requestId: 'req-7' },
+            },
+          },
+        },
+      ],
+    });
+    // The conversation is last on the first page, under the newer runs.
+    for (let run = 4; run < FLEET_THREADS * 4 + 3; run++) await runThread(run, minutesAgo(200 - run));
+    // Between the first page and the second, a new run lands on top and pushes it onto the second.
+    server.afterNextThreadList('support', () => runThread(99, new Date()));
+    const app = await openFleet();
+    await press(app, '', /▸ Support\s+owes 1/);
+    expect(server.threadListReads('support')).toBe(2);
+    expect(frame(app)).toContain('1 open, 1 due');
+    expect(frame(app).match(/was asked/g)).toHaveLength(1);
+  });
+
+  it(`stops after ${FLEET_THREAD_PAGES} pages, leaving a request behind more runs than that uncounted`, async () => {
+    server = await startTestPlatform();
+    await server.seedThread({
+      agentId: 'support',
+      threadId: 'support-1',
+      at: minutesAgo(600),
+      messages: [
+        {
+          role: 'signal',
+          text: 'Which refunds are stuck?',
+          metadata: {
+            signal: {
+              type: 'user-message',
+              attributes: { fromAgentId: 'planner', fromThreadId: 'plan-1', requestId: 'req-7' },
+            },
+          },
+        },
+      ],
+    });
+    for (let run = 1; run <= FLEET_THREAD_PAGES * FLEET_THREADS * 4 + 1; run++)
+      await server.seedThread({
+        agentId: 'support',
+        threadId: `run-${run}`,
+        scheduleId: 'agent_hourly',
+        at: minutesAgo(500 - run),
+        messages: [],
+      });
+    const app = await openFleet();
+    await press(app, '', /▸ Support\s+(active|idle)/);
+    expect(server.threadListReads('support')).toBe(FLEET_THREAD_PAGES);
+    expect(frame(app)).not.toContain('owes 1');
   });
 
   it('pages past a busy schedule to the request it hid, and shows a Platform fire as one', async () => {
