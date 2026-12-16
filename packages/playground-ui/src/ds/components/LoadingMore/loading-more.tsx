@@ -8,10 +8,10 @@ export type LoadingMoreProps = {
   label?: string;
 };
 
-/** Under a list's rows: empty and zero-height while idle, a spinner and "Loading more…" while the next page loads. */
+/** Under a list's rows: an empty region out of the layout while idle, a spinner and "Loading more…" while the next page loads. */
 export function LoadingMore({ loading, label = 'Loading more' }: LoadingMoreProps) {
   return (
-    <div role="status" aria-label={label} className="col-span-full">
+    <div role="status" aria-label={label} className={loading ? 'col-span-full' : 'sr-only'}>
       {loading && (
         <div className="flex items-center justify-center gap-2 py-4">
           <Spinner size="sm" tone="muted" aria-hidden />
