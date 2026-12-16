@@ -293,24 +293,59 @@ describe('GoogleSchemaCompatLayer', () => {
       expect(json).not.toContain('"propertyNames"');
     });
 
-    it('inlines $ref and drops definitions for recursive schemas', () => {
-      const Category: z.ZodType<{ name: string; children: any[] }> = z.object({
+    const refTarget = (schema: Record<string, any>, ref: string) => {
+      expect(ref).toMatch(/^#\/(definitions|\$defs)\/[^/]+$/);
+      const [, group, name] = ref.split('/');
+      return schema[group!][name!];
+    };
+
+    it('keeps a recursive schema as a $ref to a root-level definition', () => {
+      const Node: z.ZodType<{ name: string; children?: unknown[] }> = z.object({
+        name: z.string(),
+        get children() {
+          return z.array(Node).optional();
+        },
+      });
+      for (const result of [
+        layer.processToJSONSchema(z.object({ tree: Node })) as Record<string, any>,
+        layer.processToAISDKSchema(z.object({ tree: Node })).jsonSchema as Record<string, any>,
+      ]) {
+        const node = refTarget(result, result.properties.tree.$ref);
+        expect(node.properties.name.type).toBe('string');
+        expect(refTarget(result, node.properties.children.items.$ref)).toBe(node);
+      }
+    });
+
+    it('points a root self-reference at a root-level definition', () => {
+      const Category: z.ZodType<{ name: string; children: unknown[] }> = z.object({
         name: z.string(),
         children: z.lazy(() => z.array(Category)),
       });
+      for (const result of [
+        layer.processToJSONSchema(Category) as Record<string, any>,
+        layer.processToAISDKSchema(Category).jsonSchema as Record<string, any>,
+      ]) {
+        expect(JSON.stringify(result)).not.toContain('"$ref":"#"');
+        expect(result.type).toBe('object');
+        expect(result.properties.name.type).toBe('string');
+        const node = refTarget(result, result.properties.children.items.$ref);
+        expect(node.properties.name.type).toBe('string');
+        expect(refTarget(result, node.properties.children.items.$ref)).toBe(node);
+      }
+    });
 
-      const result = layer.processToJSONSchema(Category) as Record<string, any>;
-      const json = JSON.stringify(result);
-
-      // Must not contain $ref or definitions
-      expect(json).not.toContain('"$ref"');
-      expect(json).not.toContain('"definitions"');
-      expect(json).not.toContain('"$defs"');
-      // Should still have the basic structure
-      expect(result.type).toBe('object');
-      expect(result.properties.name.type).toBe('string');
-      // children should be an array with items collapsed to { type: 'object' } for self-ref
-      expect(result.properties.children.type).toBe('array');
+    it('reads dates at every depth of a recursive schema', async () => {
+      const Node: z.ZodType<{ at: Date; children?: unknown[] }> = z.object({
+        at: z.date(),
+        get children() {
+          return z.array(Node).optional();
+        },
+      });
+      const compat = layer.processToCompatSchema(z.object({ tree: Node }));
+      const at = '2026-01-02T03:04:05.000Z';
+      const result = await compat['~standard'].validate({ tree: { at, children: [{ at, children: [{ at }] }] } });
+      const when = new Date(at);
+      expect(result).toEqual({ value: { tree: { at: when, children: [{ at: when, children: [{ at: when }] }] } } });
     });
 
     it('handles record types by stripping additionalProperties', () => {

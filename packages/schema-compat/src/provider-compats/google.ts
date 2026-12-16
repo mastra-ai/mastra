@@ -66,6 +66,14 @@ function fixAISDKNullableUnionTypes(schema: Record<string, any>): Record<string,
     );
   }
 
+  for (const group of ['definitions', '$defs']) {
+    if (result[group] && typeof result[group] === 'object') {
+      result[group] = Object.fromEntries(
+        Object.entries(result[group]).map(([key, value]) => [key, fixAISDKNullableUnionTypes(value as any)]),
+      );
+    }
+  }
+
   if (result.items) {
     if (Array.isArray(result.items)) {
       result.items = result.items.map((item: any) => fixAISDKNullableUnionTypes(item));
@@ -179,82 +187,46 @@ function toGeminiEnum(s: Record<string, unknown>): void {
   nodesWithAllowedValuesNote.add(s);
 }
 
+const ROOT_DEFINITION = '__root';
+
 /**
- * Inline `$ref` pointers one level and drop `definitions`/`$defs`.
- * Gemini can't follow JSON Schema `$ref`s — they cause silent mis-fills.
- * Self-references (recursive schemas) are collapsed to `{ type: 'object' }`
- * to avoid infinite expansion.
+ * Points every root self-reference (`$ref: "#"`, which zod emits for a recursive root schema) at a copy of the root
+ * stored as a root-level definition. The AI SDK's Gemini conversion only follows references to root-level
+ * definitions and throws on `#`; Gemini itself accepts both. Other `$ref`s are kept as they are: inlining them
+ * collapses recursion, and Gemini then fills child nodes with empty objects.
  */
-function inlineRefsAndDropDefinitions(schema: Record<string, unknown>): void {
-  // Check for any $ref in the schema tree (may be nested, e.g. { properties: { x: { $ref: "#" } } })
-  const json = JSON.stringify(schema);
-  if (!json.includes('"$ref"')) return;
+function pointRootSelfRefsAtDefinition(schema: Record<string, unknown>): void {
+  if (!JSON.stringify(schema).includes('"$ref":"#"')) return;
 
-  const defs =
-    (schema['definitions'] as Record<string, Record<string, unknown>> | undefined) ??
-    (schema['$defs'] as Record<string, Record<string, unknown>> | undefined);
+  const group = schema['$defs'] ? '$defs' : 'definitions';
+  const ref = `#/${group}/${ROOT_DEFINITION}`;
+  const { $schema: _, definitions: _definitions, $defs: _defs, ...root } = structuredClone(schema);
+  const definitions = { ...((schema[group] as Record<string, unknown>) ?? {}), [ROOT_DEFINITION]: root };
+  schema[group] = definitions;
 
-  // Snapshot the original schema before any mutations so $ref: "#" resolves correctly
-  const snapshot = JSON.parse(json) as Record<string, unknown>;
-  const snapshotDefs =
-    (snapshot['definitions'] as Record<string, Record<string, unknown>> | undefined) ??
-    (snapshot['$defs'] as Record<string, Record<string, unknown>> | undefined);
-  resolveRefs(schema, snapshot, snapshotDefs ?? defs ?? {}, new Set());
-
-  delete schema['definitions'];
-  delete schema['$defs'];
+  const repoint = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) return node.forEach(repoint);
+    const record = node as Record<string, unknown>;
+    if (record['$ref'] === '#') record['$ref'] = ref;
+    Object.values(record).forEach(repoint);
+  };
+  repoint(schema);
 }
 
-function resolveRefs(
-  node: Record<string, unknown>,
-  rootSnapshot: Record<string, unknown>,
-  defs: Record<string, Record<string, unknown>>,
-  visiting: Set<string>,
-): void {
-  if (typeof node !== 'object' || node === null) return;
-
-  for (const [key, value] of Object.entries(node)) {
-    if (key === '$ref' && typeof value === 'string') {
-      const resolved = resolveRef(value, rootSnapshot, defs);
-      if (!resolved || visiting.has(value)) {
-        // Self-reference or unresolvable — collapse to plain object
-        delete node['$ref'];
-        node['type'] = 'object';
-      } else {
-        delete node['$ref'];
-        visiting.add(value);
-        // Deep-clone from the immutable snapshot, resolve nested refs, then merge
-        const clone = JSON.parse(JSON.stringify(resolved)) as Record<string, unknown>;
-        resolveRefs(clone, rootSnapshot, defs, visiting);
-        visiting.delete(value);
-        Object.assign(node, clone);
-      }
-    } else if (Array.isArray(value)) {
-      for (const item of value) {
-        if (typeof item === 'object' && item !== null) {
-          resolveRefs(item as Record<string, unknown>, rootSnapshot, defs, visiting);
-        }
-      }
-    } else if (typeof value === 'object' && value !== null) {
-      resolveRefs(value as Record<string, unknown>, rootSnapshot, defs, visiting);
+/** Follows a local `$ref` (`#/definitions/...`, `#/$defs/...`, `#`) to the schema it points at. */
+function derefLocal(schema: Record<string, unknown>, root: Record<string, unknown>): Record<string, unknown> {
+  let node = schema;
+  for (let hops = 0; node && typeof node['$ref'] === 'string' && node['$ref'].startsWith('#') && hops < 32; hops++) {
+    let target: unknown = root;
+    for (const part of (node['$ref'] as string).slice(1).split('/').filter(Boolean)) {
+      const key = decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');
+      target = target && typeof target === 'object' ? (target as Record<string, unknown>)[key] : undefined;
     }
+    if (!target || typeof target !== 'object') return node;
+    node = target as Record<string, unknown>;
   }
-}
-
-function resolveRef(
-  ref: string,
-  rootSnapshot: Record<string, unknown>,
-  defs: Record<string, Record<string, unknown>>,
-): Record<string, unknown> | undefined {
-  if (ref === '#') return rootSnapshot;
-
-  // Handle #/definitions/Foo or #/$defs/Foo
-  const match = ref.match(/^#\/(?:definitions|\$defs)\/(.+)$/);
-  if (match) {
-    return defs[match[1]!];
-  }
-
-  return undefined;
+  return node;
 }
 
 export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
@@ -319,7 +291,7 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
 
   public processToJSONSchema(schema: PublicSchema<any>, io?: 'input' | 'output'): JSONSchema7 {
     const result = super.processToJSONSchema(schema, io);
-    inlineRefsAndDropDefinitions(result as Record<string, unknown>);
+    pointRootSelfRefsAtDefinition(result as Record<string, unknown>);
     return result;
   }
 
@@ -330,7 +302,8 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
 
     return jsonSchema(fixedJsonSchema, {
       validate: (value: unknown) => {
-        const transformed = this.#traverse(value, fixedJsonSchema as Record<string, unknown>);
+        const root = fixedJsonSchema as Record<string, unknown>;
+        const transformed = this.#traverse(value, root, root);
         const result = zodSchema.safeParse(transformed);
         return result.success ? { success: true, value: result.data } : { success: false, error: result.error };
       },
@@ -346,7 +319,7 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
         vendor: 'mastra',
         validate: (value: unknown) => {
           const transformedJsonSchema = this.processToJSONSchema(schema, 'input') as Record<string, unknown>;
-          const transformed = this.#traverse(value, transformedJsonSchema);
+          const transformed = this.#traverse(value, transformedJsonSchema, transformedJsonSchema);
           return originalStandardSchema['~standard'].validate(transformed);
         },
         jsonSchema: {
@@ -495,8 +468,8 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
     }
   }
 
-  #traverse(value: unknown, schema: Record<string, unknown>): unknown {
-    const resolved = this.#resolveAnyOf(schema);
+  #traverse(value: unknown, schema: Record<string, unknown>, root: Record<string, unknown>): unknown {
+    const resolved = derefLocal(this.#resolveAnyOf(derefLocal(schema, root)), root);
 
     if (resolved['x-date'] === true && typeof value === 'string') {
       return new Date(value);
@@ -508,7 +481,7 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
       if (!Array.isArray(value)) {
         return value;
       }
-      return value.map(item => this.#traverse(item, resolved.items as Record<string, unknown>));
+      return value.map(item => this.#traverse(item, resolved.items as Record<string, unknown>, root));
     }
 
     const isObjectType =
@@ -525,7 +498,7 @@ export class GoogleSchemaCompatLayer extends SchemaCompatLayer {
     const obj = value as Record<string, unknown>;
     for (const key in obj) {
       if (properties[key]) {
-        obj[key] = this.#traverse(obj[key], properties[key]);
+        obj[key] = this.#traverse(obj[key], properties[key], root);
       }
     }
 
