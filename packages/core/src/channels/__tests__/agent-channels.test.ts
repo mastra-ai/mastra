@@ -1273,6 +1273,30 @@ describe('AgentChannels', () => {
         expect(edited).toContain('order 42');
       });
 
+      it.each([
+        ['tool_approve:tool-call-1', 'dispatchApproval'],
+        ['tool_deny:tool-call-1', 'dispatchDecline'],
+      ] as const)(
+        'resumes the run for the clicker when another instance posted the card (%s)',
+        async (action, dispatch) => {
+          const ctx = await setup({}, makeMastra(), 'anyone');
+
+          await ctx.click(action, 'bob');
+
+          const { requestContext } = ctx[dispatch].mock.calls[0]![0];
+          expect(requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY).requesterId).toBe('bob');
+        },
+      );
+
+      it('resumes the run for the requester, not another clicker', async () => {
+        const { dispatchApproval, click } = await setup({ requesterId: 'alice' }, makeMastra(), 'anyone');
+
+        await click('tool_approve:tool-call-1', 'bob');
+
+        const { requestContext } = dispatchApproval.mock.calls[0]![0];
+        expect(requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY).requesterId).toBe('alice');
+      });
+
       it('lets anyone answer by default', async () => {
         const { dispatchApproval, click } = await setup({ requesterId: 'alice' }, makeMastra(), 'default');
 

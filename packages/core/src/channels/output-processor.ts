@@ -48,6 +48,8 @@ export interface ChatChannelRenderContext {
   onAbort?: 'flush' | 'discard';
   /** Set on the run an Approve click resumes: the card, and who pressed Approve. */
   approvalContext?: { toolCallId: string; messageId: string; byUser?: string };
+  /** Who started the run, when a person did; tool messages may go to them alone. */
+  requesterId?: string;
 }
 
 /** Chunks that carry reply text, kept out of the channel by `textDisplay: 'hidden'`. */
@@ -317,6 +319,7 @@ export class ChatChannelOutputProcessor {
             typingGate: render.typingGate,
             formatError,
             textFormat: render.textFormat,
+            requesterId: render.requesterId,
           })
         : runStaticDriver({
             stream: wrapped,
@@ -332,6 +335,7 @@ export class ChatChannelOutputProcessor {
             formatError,
             textFormat: render.textFormat,
             onAbort: render.onAbort,
+            requesterId: render.requesterId,
           })
     ).catch(err => {
       // Prevent unhandled rejection if the driver fails before a terminal chunk

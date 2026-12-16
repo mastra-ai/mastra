@@ -432,6 +432,20 @@ const agent = new Agent({
 })
 ```
 
+### Private tool messages
+
+Add `visibility: 'requester'` to a `post` result to show the message only to the person whose message started the run. On Slack, it posts as an ephemeral message. On platforms without ephemeral messages, Mastra sends it as a DM. Because only the requester sees the buttons, nobody else in the channel can approve, deny, or open a link on their behalf.
+
+```typescript
+toolDisplay: event => {
+  if (event.kind !== 'approval') return undefined
+
+  return { kind: 'post', message: approvalCard(event), visibility: 'requester' }
+}
+```
+
+The message posts to everyone in a DM, and when no person started the run, such as a scheduled run. A private message is always a new post, so it doesn't replace a card everyone already sees. After the requester selects a button, the `approved` and `denied` messages and the tool result replace it for them only. Slack removes ephemeral messages when the requester reloads or switches devices.
+
 ## Generative UI cards
 
 :::warning[Experimental]

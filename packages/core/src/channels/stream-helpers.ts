@@ -11,7 +11,7 @@ import {
   formatToolRunning,
   stripToolPrefix,
 } from './formatting';
-import type { PostableMessage, ToolDisplayEvent } from './types';
+import type { PostableMessage, ToolDisplayEvent, ToolDisplayResult } from './types';
 
 /**
  * Approval card metadata stashed when a driver posts an approval card. The
@@ -342,12 +342,14 @@ export async function postFileAttachment(args: {
  */
 export async function editOrPostMessage(args: {
   adapter: Pick<Adapter<any, any>, 'editMessage'>;
-  chatThread: Pick<Thread, 'id' | 'post'>;
+  chatThread: Pick<Thread, 'id' | 'post' | 'postEphemeral'>;
   messageId: string | undefined;
   message: PostableMessage;
+  /** Posts only to this user (see {@link postToolMessage}). */
+  privateTo?: string;
   logger?: IMastraLogger;
 }): Promise<string | undefined> {
-  const { adapter, chatThread, messageId, message, logger } = args;
+  const { adapter, chatThread, messageId, message, privateTo, logger } = args;
   if (messageId) {
     try {
       await adapter.editMessage(chatThread.id, messageId, message);
@@ -357,12 +359,35 @@ export async function editOrPostMessage(args: {
     }
   }
   try {
-    const sent = await chatThread.post(message);
-    return sent?.id;
+    return await postToolMessage(chatThread, message, privateTo);
   } catch (e) {
     logger?.debug?.('[CHANNEL] edit-fallback post failed', { error: e });
     return undefined;
   }
+}
+
+/**
+ * The user a `{ kind: 'post' }` tool message goes to alone: the requester when
+ * it asks for `visibility: 'requester'` outside a DM, else `undefined` (everyone).
+ */
+export function privateRecipient(
+  result: ToolDisplayResult,
+  chatThread: Pick<Thread, 'isDM'>,
+  requesterId: string | undefined,
+): string | undefined {
+  return result?.kind === 'post' && result.visibility === 'requester' && !chatThread.isDM ? requesterId : undefined;
+}
+
+/** Posts a tool message to everyone, or ephemerally to `privateTo` (a DM where the platform can't). */
+export async function postToolMessage(
+  chatThread: Pick<Thread, 'post' | 'postEphemeral'>,
+  message: PostableMessage,
+  privateTo: string | undefined,
+): Promise<string | undefined> {
+  const sent = privateTo
+    ? await chatThread.postEphemeral(privateTo, message, { fallbackToDM: true })
+    : await chatThread.post(message);
+  return sent?.id;
 }
 
 /**

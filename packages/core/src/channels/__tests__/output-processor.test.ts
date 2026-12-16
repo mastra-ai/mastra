@@ -16,6 +16,7 @@ import { ChatChannelOutputProcessor, CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../
 
 type Call =
   | { kind: 'post'; arg: unknown }
+  | { kind: 'postEphemeral'; user: string; arg: unknown; options: unknown }
   | { kind: 'startTyping'; status: string | undefined }
   | { kind: 'editMessage'; threadId: string; messageId: string; content: unknown };
 
@@ -52,6 +53,10 @@ function createRecording() {
     post: vi.fn(async (content: unknown) => {
       calls.push({ kind: 'post', arg: content });
       return { id: `m${nextMessageId++}`, text: typeof content === 'string' ? content : '' };
+    }),
+    postEphemeral: vi.fn(async (user: string, content: unknown, options: unknown) => {
+      calls.push({ kind: 'postEphemeral', user, arg: content, options });
+      return { id: `e${nextMessageId++}`, threadId: 'test:c1:t1', usedFallback: false, raw: {} };
     }),
     startTyping: vi.fn(async (status: string | undefined) => {
       calls.push({ kind: 'startTyping', status });
@@ -106,8 +111,9 @@ async function drive(
   chatThread: any,
   approvalContext?: { toolCallId: string; messageId: string },
   requestContext: Map<string, unknown> = new Map(),
+  requesterId?: string,
 ) {
-  const render = (channels as any)._buildRenderContext(chatThread, 'test', { approvalContext });
+  const render = (channels as any)._buildRenderContext(chatThread, 'test', { approvalContext, requesterId });
   const processor = new ChatChannelOutputProcessor();
   requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, render);
   const state: Record<string, unknown> = {};
@@ -2157,6 +2163,74 @@ describe('ChatChannelOutputProcessor', () => {
         const posts = calls.filter(c => c.kind === 'post');
         expect(posts).toHaveLength(1);
         expect((posts[0] as Extract<Call, { kind: 'post' }>).arg).toBe('CUSTOM APPROVAL');
+      });
+    });
+
+    describe("visibility: 'requester'", () => {
+      const approvalChunks = [
+        { type: 'tool-call', payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } } },
+        { type: 'tool-call-approval', payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } } },
+      ] as any[];
+      const resultChunks = [
+        { type: 'tool-call', payload: { toolCallId: 't1', toolName: 'connect', args: {} } },
+        { type: 'tool-result', payload: { toolCallId: 't1', toolName: 'connect', args: {}, result: 'link' } },
+      ] as any[];
+      const privately = (event: any) =>
+        event.kind === 'running'
+          ? undefined
+          : { kind: 'post', message: `PRIVATE ${event.kind}`, visibility: 'requester' };
+
+      it.each([true, false])('shows the approval card only to the requester (streaming: %s)', async streaming => {
+        const { channels, calls, chatThread } = makeChannels({ streaming, toolDisplay: privately });
+        await drive(channels, approvalChunks, chatThread, undefined, new Map(), 'U1');
+
+        expect(calls.filter(c => c.kind === 'post' || c.kind === 'editMessage')).toEqual([]);
+        expect(calls.filter(c => c.kind === 'postEphemeral')).toEqual([
+          { kind: 'postEphemeral', user: 'U1', arg: 'PRIVATE approval', options: { fallbackToDM: true } },
+        ]);
+        expect((channels as any).pendingApprovalCards.get('t1')?.messageId).toMatch(/^e/);
+      });
+
+      it.each([true, false])('shows a tool result only to the requester (streaming: %s)', async streaming => {
+        const { channels, calls, chatThread } = makeChannels({ streaming, toolDisplay: privately });
+        await drive(channels, resultChunks, chatThread, undefined, new Map(), 'U1');
+
+        expect(calls.filter(c => c.kind === 'post')).toEqual([]);
+        expect(calls.filter(c => c.kind === 'postEphemeral').map(c => c.arg)).toEqual(['PRIVATE result']);
+      });
+
+      it.each([true, false])('never edits a card everyone sees into a private one (streaming: %s)', async streaming => {
+        const toolDisplay = (event: any) =>
+          event.kind === 'running' ? { kind: 'post', message: 'RUNNING' } : privately(event);
+        const { channels, calls, chatThread } = makeChannels({ streaming, toolDisplay });
+        await drive(channels, approvalChunks, chatThread, undefined, new Map(), 'U1');
+
+        expect(calls.filter(c => c.kind === 'editMessage')).toEqual([]);
+        expect(calls.filter(c => c.kind === 'postEphemeral').map(c => c.arg)).toEqual(['PRIVATE approval']);
+      });
+
+      it('edits the private card a click came from', async () => {
+        const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: privately });
+        // The click stores the card's id that edits it for the clicker (Slack: its response_url).
+        (channels as any).pendingApprovalCards.set('t1', { messageId: 'ephemeral:1' });
+        await drive(channels, [resultChunks[1]], chatThread, undefined, new Map(), 'U1');
+
+        expect(calls.filter(c => c.kind === 'post' || c.kind === 'postEphemeral')).toEqual([]);
+        expect(calls.filter(c => c.kind === 'editMessage')).toEqual([
+          { kind: 'editMessage', threadId: 'test:c1:t1', messageId: 'ephemeral:1', content: 'PRIVATE result' },
+        ]);
+      });
+
+      it.each([
+        ['in a DM', true, 'U1'],
+        ['when no person started the run', false, undefined],
+      ])('posts to everyone %s', async (_label, isDM, requesterId) => {
+        const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: privately });
+        chatThread.isDM = isDM;
+        await drive(channels, approvalChunks, chatThread, undefined, new Map(), requesterId);
+
+        expect(calls.filter(c => c.kind === 'postEphemeral')).toEqual([]);
+        expect(calls.filter(c => c.kind === 'post').map(c => (c as any).arg)).toEqual(['PRIVATE approval']);
       });
     });
 

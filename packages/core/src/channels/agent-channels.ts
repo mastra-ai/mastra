@@ -1003,6 +1003,9 @@ export class AgentChannels {
                 });
                 return;
               }
+              // Who the resumed run's private messages go to when the card's requester is no
+              // longer known here (another replica posted it): whoever answered it.
+              const resumedFor = requesterId ?? actorId;
 
               const cardKey = approvalCardKey(card);
               if (this.approvalsInFlight.has(cardKey)) {
@@ -1083,7 +1086,7 @@ export class AgentChannels {
                 const { requestContext } = handlerContext;
                 requestContext.set('channel', channelContext);
 
-                const renderContext = this._buildRenderContext(chatThread, platform, { requesterId });
+                const renderContext = this._buildRenderContext(chatThread, platform, { requesterId: resumedFor });
                 requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, renderContext);
 
                 try {
@@ -1134,7 +1137,7 @@ export class AgentChannels {
               if (stashed) this.pendingApprovalCards.set(toolCallId, { ...stashed, messageId, approval: { byUser } });
               const renderContext = this._buildRenderContext(chatThread, platform, {
                 approvalContext: { toolCallId, messageId, byUser },
-                requesterId,
+                requesterId: resumedFor,
               });
               requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, renderContext);
 
@@ -2401,6 +2404,7 @@ export class AgentChannels {
       generativeUI: platform === 'slack' && adapterConfig?.generativeUI === true,
       onAbort: adapterConfig?.onAbort,
       approvalContext,
+      requesterId,
     };
   }
 

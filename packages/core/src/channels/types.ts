@@ -330,7 +330,21 @@ export interface ToolDisplayContext {
 
 /** Return value from a {@link ToolDisplayFn}. */
 export type ToolDisplayResult =
-  | { kind: 'post'; message: PostableMessage }
+  | {
+      kind: 'post';
+      message: PostableMessage;
+      /**
+       * Who sees the message. `'requester'` shows it only to the person whose
+       * message started the run, as an ephemeral message (a DM where the
+       * platform has none), so only they can press its buttons. It posts to
+       * everyone in a DM, and when the run has no requester (schedules, Studio).
+       * Ephemeral messages are new posts: they can't replace a card posted to
+       * everyone, and only a button click can edit them afterwards.
+       *
+       * @default 'everyone'
+       */
+      visibility?: 'everyone' | 'requester';
+    }
   | {
       kind: 'stream';
       chunk: StreamChunk;
