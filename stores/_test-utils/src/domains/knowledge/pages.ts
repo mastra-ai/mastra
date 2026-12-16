@@ -51,6 +51,12 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
 
       it('commits a pending batch and its reverse lookup together or neither', async () => {
         expect(store.getCapabilities().contractVersion).toBe(5);
+        if (store.getCapabilities().supportsIndexRecords === false) {
+          await expect(store.commitIndexRecords({ namespace, changes: [pending, hit] })).rejects.toMatchObject({
+            name: 'KnowledgeUnsupportedCapabilityError',
+          });
+          return;
+        }
         expect(await store.commitIndexRecords({ namespace, changes: [pending, hit] })).toBe(true);
         const keys = [hit.key, pending.key];
         const before = await store.readIndexRecords({ namespace, keys });
@@ -82,6 +88,12 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
       });
 
       it('pages cleanup by key and clears the manifest with Knowledge', async () => {
+        if (store.getCapabilities().supportsIndexRecords === false) {
+          await expect(store.listIndexRecords({ namespace, prefix: '', limit: 1 })).rejects.toMatchObject({
+            name: 'KnowledgeUnsupportedCapabilityError',
+          });
+          return;
+        }
         await store.commitIndexRecords({ namespace, changes: [pending, { ...hit, key: 'hit:cd' }, hit] });
         const input = { namespace, prefix: 'hit:', limit: 1 };
         const first = await store.listIndexRecords(input);
@@ -93,6 +105,12 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
       });
 
       it('rejects repeated keys before applying any changes', async () => {
+        if (store.getCapabilities().supportsIndexRecords === false) {
+          await expect(store.readIndexRecords({ namespace, keys: [hit.key] })).rejects.toMatchObject({
+            name: 'KnowledgeUnsupportedCapabilityError',
+          });
+          return;
+        }
         await expect(store.commitIndexRecords({ namespace, changes: [hit, hit] })).rejects.toThrow(/duplicate/i);
         expect(await store.readIndexRecords({ namespace, keys: [hit.key] })).toEqual([]);
       });

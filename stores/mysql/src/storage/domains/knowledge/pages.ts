@@ -1,4 +1,7 @@
 import {
+  INDEX_MANIFEST,
+  manifestDDL,
+  sqlManifest,
   createKnowledgePagesCoreLoader,
   knowledgePageKeyProblem,
   compareKnowledgeSearchHits,
@@ -8,7 +11,12 @@ import {
   KnowledgeInvalidCursorError,
   knowledgeItemLinkLimit,
 } from '@internal/core/knowledge-compat';
-import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
+import type {
+  KnowledgeIndexCommit,
+  KnowledgeIndexList,
+  KnowledgeIndexRead,
+  KnowledgeSearchRank,
+} from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -137,6 +145,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     id VARCHAR(64) ${BIN} NOT NULL PRIMARY KEY,
     schemaVersion INT NOT NULL
   )`,
+  manifestDDL('mysql'),
   `CREATE TABLE IF NOT EXISTS ${T.pages} (
     id VARCHAR(255) ${BIN} NOT NULL PRIMARY KEY,
     scopeId VARCHAR(255) ${BIN} NOT NULL,
@@ -471,10 +480,32 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     this.#transaction = config.transaction;
   }
 
+  #manifest(client: PageExecutor) {
+    return sqlManifest('mysql', async (sql, args) => (await client.execute({ sql, args })).rows);
+  }
+  readIndexRecords(input: KnowledgeIndexRead) {
+    return this.#manifest(this.#read).read(input);
+  }
+  listIndexRecords(input: KnowledgeIndexList) {
+    return this.#manifest(this.#read).list(input);
+  }
+  commitIndexRecords(input: KnowledgeIndexCommit) {
+    return this.#transaction(tx => this.#manifest(tx).commit(input));
+  }
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity). */
   async clearAll(): Promise<void> {
     await this.#transaction(async tx => {
-      for (const table of [T.activity, T.pinAudiences, T.pins, T.mentions, T.stamps, T.notes, T.links, T.pages]) {
+      for (const table of [
+        INDEX_MANIFEST,
+        T.activity,
+        T.pinAudiences,
+        T.pins,
+        T.mentions,
+        T.stamps,
+        T.notes,
+        T.links,
+        T.pages,
+      ]) {
         await tx.execute({ sql: `DELETE FROM ${table}`, args: [] });
       }
     });

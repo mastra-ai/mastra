@@ -1,3 +1,10 @@
+import type {
+  KnowledgeIndexCommit,
+  KnowledgeIndexList,
+  KnowledgeIndexRead,
+  KnowledgeIndexRecord,
+} from '@internal/core/knowledge-compat';
+import { checkIndexRequest, matchesIndexVersions } from '@internal/core/knowledge-compat';
 import type { InMemoryDB } from '../inmemory-db';
 import { KNOWLEDGE_STORAGE_CONTRACT_VERSION, KNOWLEDGE_STORAGE_SCHEMA_VERSION, KnowledgeStorage } from './base';
 import { InMemoryKnowledgeImportersStorage } from './importers-inmemory';
@@ -9,6 +16,35 @@ import { InMemoryKnowledgeSequencesStorage } from './sequences-inmemory';
 const READ_ONLY = /^(get|list|search|count|find)[A-Z]/;
 
 export class InMemoryKnowledgeStorage extends KnowledgeStorage {
+  #manifest = new Map<string, KnowledgeIndexRecord>();
+  override async readIndexRecords(input: KnowledgeIndexRead) {
+    checkIndexRequest(input);
+    return input.keys.flatMap(key => {
+      const row = this.#manifest.get(`${input.namespace}/${key}`);
+      return row ? [{ ...row }] : [];
+    });
+  }
+  override async listIndexRecords(input: KnowledgeIndexList) {
+    checkIndexRequest(input);
+    return [...this.#manifest.keys()]
+      .filter(
+        id => id.startsWith(`${input.namespace}/${input.prefix}`) && id > `${input.namespace}/${input.after ?? ''}`,
+      )
+      .sort()
+      .slice(0, input.limit)
+      .map(id => ({ ...this.#manifest.get(id)! }));
+  }
+  override async commitIndexRecords(input: KnowledgeIndexCommit) {
+    checkIndexRequest(input);
+    const rows = input.changes.flatMap(({ key }) => this.#manifest.get(`${input.namespace}/${key}`) ?? []);
+    if (!matchesIndexVersions(input, rows)) return false;
+    for (const { key, value } of input.changes) {
+      const id = `${input.namespace}/${key}`;
+      if (value === null) this.#manifest.delete(id);
+      else this.#manifest.set(id, { key, value, version: crypto.randomUUID() });
+    }
+    return true;
+  }
   readonly #pageStore = new InMemoryKnowledgePageStore();
   readonly #importers = new InMemoryKnowledgeImportersStorage();
   readonly #sequences = new InMemoryKnowledgeSequencesStorage((id, read) => this.#pageStore.sequencePage(id, read), {
@@ -294,12 +330,14 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   }
 
   async #savepoint<T>(operation: () => Promise<T>): Promise<T> {
+    const manifestBefore = new Map(this.#manifest);
     const before = this.#pageStore.snapshot();
     const importersBefore = this.#importers.snapshot();
     const sequencesBefore = this.#sequences.snapshot();
     try {
       return await operation();
     } catch (error) {
+      this.#manifest = manifestBefore;
       this.#pageStore.restore(before);
       this.#importers.restore(importersBefore);
       this.#sequences.restore(sequencesBefore);
@@ -326,6 +364,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
     return {
       contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,
       schemaVersion: KNOWLEDGE_STORAGE_SCHEMA_VERSION,
+      supportsIndexRecords: true,
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
@@ -351,6 +390,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   }
 
   async dangerouslyClearAll(): Promise<void> {
+    this.#manifest.clear();
     this.#pageStore.clear();
     this.#sequences.clear();
   }

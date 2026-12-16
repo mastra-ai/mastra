@@ -1,4 +1,7 @@
 import {
+  INDEX_MANIFEST,
+  manifestDDL,
+  sqlManifest,
   assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
   knowledgePageWriteActivity,
@@ -16,7 +19,12 @@ import {
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
 } from '@internal/core/knowledge-compat';
-import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
+import type {
+  KnowledgeIndexCommit,
+  KnowledgeIndexList,
+  KnowledgeIndexRead,
+  KnowledgeSearchRank,
+} from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -94,6 +102,7 @@ export function pgKnowledgePagesDDL(schemaName?: string): string[] {
   const index = (name: string, table: string, columns: string, where = '', unique = false) =>
     `CREATE ${unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS "${name}" ON ${q(table)} (${columns})${where ? ` WHERE ${where}` : ''}`;
   return [
+    manifestDDL('pg', q(INDEX_MANIFEST)),
     `CREATE TABLE IF NOT EXISTS ${q(t.pages)} (
       "id" text PRIMARY KEY,
       "scopeId" text NOT NULL,
@@ -3160,11 +3169,25 @@ export class PgKnowledgePages implements KnowledgePageStore {
 
   /** Deletes every row but keeps the tables and the schema-version marker. */
   /** `alsoClear` (qualified names) go in the same `TRUNCATE`, so either every table clears or none does. */
+  #manifest(client: Pick<DbClient, 'query'>) {
+    return sqlManifest('pg', async (sql, args) => (await client.query(sql, args)).rows, this.#q(INDEX_MANIFEST));
+  }
+  readIndexRecords(input: KnowledgeIndexRead) {
+    return this.#manifest(this.#client).read(input);
+  }
+  listIndexRecords(input: KnowledgeIndexList) {
+    return this.#manifest(this.#client).list(input);
+  }
+  commitIndexRecords(input: KnowledgeIndexCommit) {
+    return this.#client.tx(tx => this.#manifest(tx).commit(input));
+  }
   async clearAll(alsoClear: string[] = []): Promise<void> {
     const t = PG_KNOWLEDGE_PAGES_TABLES;
     const tables = [
       ...alsoClear,
-      ...[t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages].map(name => this.#q(name)),
+      ...[INDEX_MANIFEST, t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages].map(name =>
+        this.#q(name),
+      ),
     ].join(', ');
     await this.#client.query(`TRUNCATE ${tables}`);
   }

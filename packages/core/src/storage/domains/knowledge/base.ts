@@ -1,3 +1,9 @@
+import type {
+  KnowledgeIndexCommit,
+  KnowledgeIndexList,
+  KnowledgeIndexRead,
+  KnowledgeIndexRecord,
+} from '@internal/core/knowledge-compat';
 import type { KnowledgeScopeDeclarations } from '../../../knowledge/declarations';
 import { StorageDomain } from '../base';
 import type { KnowledgeImportersStorage } from './importers';
@@ -31,7 +37,7 @@ import type {
 } from './sequences';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
-export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
+export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 5 as const;
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 
@@ -39,6 +45,8 @@ export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 export interface KnowledgeStorageCapabilities {
   contractVersion: typeof KNOWLEDGE_STORAGE_CONTRACT_VERSION;
   schemaVersion: 1 | typeof KNOWLEDGE_STORAGE_SCHEMA_VERSION;
+  /** @experimental Atomic revision manifests for semantic indexing. */
+  supportsIndexRecords?: boolean;
   supportsSchemaInspection: boolean;
   supportsExplicitReset: boolean;
   /**
@@ -328,6 +336,18 @@ export function createKnowledgeUlid(now = Date.now()): string {
 }
 
 export abstract class KnowledgeStorage extends StorageDomain implements KnowledgePageStore {
+  /** @experimental Results follow input order; missing keys are omitted. */
+  readIndexRecords(_input: KnowledgeIndexRead): Promise<KnowledgeIndexRecord[]> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('index records'));
+  }
+  /** @experimental Returns at most limit records by ascending key after the exclusive cursor. */
+  listIndexRecords(_input: KnowledgeIndexList): Promise<KnowledgeIndexRecord[]> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('index records'));
+  }
+  /** @experimental Commits all changes atomically. A version conflict returns false without changing any records. */
+  commitIndexRecords(_input: KnowledgeIndexCommit): Promise<boolean> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('index records'));
+  }
   readonly #storageIsolationKey: unknown;
 
   constructor(config: { storageIsolationKey?: unknown } = {}) {

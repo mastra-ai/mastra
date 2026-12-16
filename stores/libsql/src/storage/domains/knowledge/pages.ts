@@ -1,4 +1,7 @@
 import {
+  INDEX_MANIFEST,
+  manifestDDL,
+  sqlManifest,
   assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
   knowledgePageKeyProblem,
@@ -17,7 +20,12 @@ import {
   knowledgeItemLinkLimit,
   knowledgeItemLinkWindowShare,
 } from '@internal/core/knowledge-compat';
-import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
+import type {
+  KnowledgeIndexCommit,
+  KnowledgeIndexList,
+  KnowledgeIndexRead,
+  KnowledgeSearchRank,
+} from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -211,6 +219,7 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     id TEXT PRIMARY KEY,
     schemaVersion INTEGER NOT NULL
   )`,
+  manifestDDL('libsql'),
   `CREATE TABLE IF NOT EXISTS "${T.pages}" (
     id TEXT PRIMARY KEY,
     scopeId TEXT NOT NULL,
@@ -622,12 +631,25 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     this.#itemLinks = config.itemLinks;
   }
 
+  #manifest(client: PageExecutor) {
+    return sqlManifest('libsql', async (sql, args) => (await client.execute({ sql, args })).rows);
+  }
+  readIndexRecords(input: KnowledgeIndexRead) {
+    return this.#manifest(this.#read).read(input);
+  }
+  listIndexRecords(input: KnowledgeIndexList) {
+    return this.#manifest(this.#read).list(input);
+  }
+  commitIndexRecords(input: KnowledgeIndexCommit) {
+    return this.#transaction(tx => this.#manifest(tx).commit(input));
+  }
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity, links). */
   /** `alsoClear` empties in the same transaction, so either every table clears or none does. */
   async clearAll(alsoClear: string[] = []): Promise<void> {
     await this.#transaction(async tx => {
       for (const table of [
         ...alsoClear,
+        INDEX_MANIFEST,
         T.links,
         T.activity,
         T.pinAudiences,

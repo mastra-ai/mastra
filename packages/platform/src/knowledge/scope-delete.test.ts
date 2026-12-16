@@ -49,8 +49,8 @@ const input = {
 };
 
 describe('internal index records through PlatformKnowledge', () => {
-  it('refuses a missing manifest operation without treating it as an empty index', async () => {
-    const { storage } = await service(() => ({
+  it('keeps manifest records private to the service', async () => {
+    const { storage, calls } = await service(() => ({
       status: 404,
       body: { title: 'Not Found', detail: 'Knowledge operation not found' },
     }));
@@ -66,6 +66,7 @@ describe('internal index records through PlatformKnowledge', () => {
         changes: [{ key: 'hit:ab', expected: null, value: 'pending:1' }],
       }),
     ).rejects.toBeInstanceOf(KnowledgeUnsupportedCapabilityError);
+    expect(calls).toEqual([]);
   });
 });
 
