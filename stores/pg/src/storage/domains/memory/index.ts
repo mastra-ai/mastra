@@ -12,6 +12,7 @@ import type { UpdateActiveObservationsResult, UpdateBufferedObservationsResult }
 import { MessageList } from '@mastra/core/agent';
 import type { MastraMessageContentV2 } from '@mastra/core/agent';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
+import { MASTRA_THREAD_BRANCH_STATE_METADATA_KEY } from '@mastra/core/memory';
 import type { MastraMessageV1, MastraDBMessage, StorageThreadType } from '@mastra/core/memory';
 import {
   assertNotQueueThreadId,
@@ -845,6 +846,26 @@ export class MemoryPG extends MemoryStorage {
   }
 
   public async listThreads(args: StorageListThreadsInput): Promise<StorageListThreadsOutput> {
+    return this.listThreadsPage(args, false);
+  }
+
+  /**
+   * Internal fast path for `@mastra/memory`'s ordinary finite page: the same two statements as
+   * {@link listThreads}, minus the rows whose top-level branch state is `pending`. A subclass may
+   * override `listThreads` with its own visibility rules, so only this class answers here; every
+   * other store returns `undefined` and the caller keeps its general algorithm.
+   */
+  public async __mastraListThreadsWithoutPendingBranches(
+    args: StorageListThreadsInput,
+  ): Promise<StorageListThreadsOutput | undefined> {
+    if (this.constructor !== MemoryPG) return undefined;
+    return this.listThreadsPage(args, true);
+  }
+
+  private async listThreadsPage(
+    args: StorageListThreadsInput,
+    excludePendingBranches: boolean,
+  ): Promise<StorageListThreadsOutput> {
     const { page = 0, perPage: perPageInput, orderBy, filter } = args;
 
     try {
@@ -903,6 +924,14 @@ export class MemoryPG extends MemoryStorage {
           queryParams.push(toPgJson({ [key]: value }));
           paramIndex++;
         }
+      }
+
+      // A thread whose branch creation is still in flight is hidden from callers, so it is
+      // excluded in both statements instead of being read separately and subtracted.
+      if (excludePendingBranches) {
+        whereClauses.push(`(metadata IS NULL OR NOT metadata::jsonb @> $${paramIndex}::jsonb)`);
+        queryParams.push(toPgJson({ [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'pending' }));
+        paramIndex++;
       }
 
       const whereClause = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';

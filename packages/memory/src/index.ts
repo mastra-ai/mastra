@@ -1953,6 +1953,29 @@ export class Memory extends MastraMemory {
       return { threads, total: threads.length, page, perPage, hasMore: false };
     }
 
+    // A store that excludes pending branches in its own page read answers in one read, so the
+    // pending preflight below is not needed. Older `@mastra/core` versions in the peer range do
+    // not declare the hook, hence the local cast.
+    const withoutPendingBranches = (
+      memoryStore as {
+        __mastraListThreadsWithoutPendingBranches?: (
+          input: StorageListThreadsInput,
+        ) => Promise<StorageListThreadsOutput | undefined>;
+      }
+    ).__mastraListThreadsWithoutPendingBranches;
+    if (withoutPendingBranches) {
+      const result = await withoutPendingBranches.call(memoryStore, { ...args, page, perPage });
+      if (result) {
+        return {
+          threads: result.threads.filter(isVisible),
+          total: result.total,
+          page,
+          perPage,
+          hasMore: result.hasMore,
+        };
+      }
+    }
+
     // Pending branches are hidden. They exist only while branchThread runs, or after it crashed,
     // so listing them with the caller's filter is a short read. None (the usual case) means the
     // store's own page is already the right one.

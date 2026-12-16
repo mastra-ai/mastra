@@ -525,6 +525,21 @@ export abstract class MemoryStorage extends StorageDomain {
   abstract listThreads(args: StorageListThreadsInput): Promise<StorageListThreadsOutput>;
 
   /**
+   * List threads with the same shape as {@link listThreads}, minus the rows whose top-level branch
+   * state is `pending`.
+   *
+   * `@mastra/memory` calls this for an ordinary finite page, so a store that can exclude pending
+   * branches in one read lets the caller skip its separate pending-branch read. Adapters that
+   * cannot answer return `undefined`, and the caller keeps its existing algorithm.
+   * Implementations must apply the same filters, ordering and pagination as `listThreads`.
+   *
+   * @internal Framework callers only; not part of the public storage API.
+   */
+  __mastraListThreadsWithoutPendingBranches?(
+    args: StorageListThreadsInput,
+  ): Promise<StorageListThreadsOutput | undefined>;
+
+  /**
    * Copy a thread and its messages to a new independent thread without returning
    * the message payloads. Adapters should copy rows inside the store (e.g.
    * `INSERT … SELECT`) or stream them in pages so the whole thread never sits on

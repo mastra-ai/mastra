@@ -1,5 +1,6 @@
 import { withBufferedReflectionVerified } from '@internal/core/memory';
 import { MessageList } from '../../../agent/message-list';
+import { MASTRA_THREAD_BRANCH_STATE_METADATA_KEY } from '../../../memory/branching';
 import type { MastraDBMessage, StorageThreadType } from '../../../memory/types';
 import { normalizePerPage, calculatePagination } from '../../base';
 import { matchesRunFence, resolveRunFence, RunFenceConflictError } from '../../run-fencing';
@@ -660,6 +661,26 @@ export class InMemoryMemory extends MemoryStorage {
   }
 
   async listThreads(args: StorageListThreadsInput): Promise<StorageListThreadsOutput> {
+    return this.listThreadsPage(args, false);
+  }
+
+  /**
+   * Internal fast path for `@mastra/memory`'s ordinary finite page: the same read as
+   * {@link listThreads}, minus the rows whose top-level branch state is `pending`. A subclass may
+   * override `listThreads` with its own visibility rules, so only the built-in class answers here;
+   * every other store returns `undefined` and the caller keeps its general algorithm.
+   */
+  async __mastraListThreadsWithoutPendingBranches(
+    args: StorageListThreadsInput,
+  ): Promise<StorageListThreadsOutput | undefined> {
+    if (this.constructor !== InMemoryMemory) return undefined;
+    return this.listThreadsPage(args, true);
+  }
+
+  private async listThreadsPage(
+    args: StorageListThreadsInput,
+    excludePendingBranches: boolean,
+  ): Promise<StorageListThreadsOutput> {
     const { page = 0, perPage: perPageInput, orderBy, filter } = args;
     const { field, direction } = this.parseOrderBy(orderBy);
 
@@ -686,6 +707,12 @@ export class InMemoryMemory extends MemoryStorage {
         if (!thread.metadata) return false;
         return Object.entries(filter.metadata!).every(([key, value]) => jsonValueEquals(thread.metadata![key], value));
       });
+    }
+
+    // A thread whose branch creation is still in flight is hidden from callers, so it is dropped
+    // here instead of being read separately and subtracted from the page.
+    if (excludePendingBranches) {
+      threads = threads.filter(thread => thread.metadata?.[MASTRA_THREAD_BRANCH_STATE_METADATA_KEY] !== 'pending');
     }
 
     const sortedThreads = this.sortThreads(threads, field, direction);

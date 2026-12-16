@@ -234,6 +234,23 @@ describe('thread lists stay bounded', () => {
     }
   }
 
+  /** Four branches with two of them pending, next to the seven plain threads from `beforeEach`. */
+  async function seedBranchesAndPending() {
+    const branches = [];
+    for (let index = 0; index < 4; index += 1) {
+      vi.advanceTimersByTime(1);
+      branches.push(await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' }));
+    }
+    await markPending(branches[1]!.thread.id);
+    await markPending(branches[2]!.thread.id);
+    const pendingIds = [branches[1]!.thread.id, branches[2]!.thread.id];
+    const expected = (await store.listThreads({ filter: { resourceId }, perPage: false })).threads
+      .map(t => t.id)
+      .filter(id => !pendingIds.includes(id));
+    expect(expected).toHaveLength(9);
+    return expected;
+  }
+
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-02-01T00:00:00.000Z') });
     memory = new Memory({ storage: new InMemoryStore() });
@@ -275,6 +292,23 @@ describe('thread lists stay bounded', () => {
       [7, true],
       [7, false],
     ]);
+    // The built-in store answers each page in one read, so the public listing is never called.
+    expect(listInputs).toEqual([]);
+  });
+
+  it('keeps the page reads bounded when the store cannot exclude pending branches', async () => {
+    Object.defineProperty(store, '__mastraListThreadsWithoutPendingBranches', { configurable: true, value: undefined });
+    const expected = (await store.listThreads({ filter: { resourceId }, perPage: false })).threads.map(t => t.id);
+    listInputs.length = 0;
+
+    const pages = await readAllPages(3);
+
+    expect(pages.flatMap(page => page.threads.map(thread => thread.id))).toEqual(expected);
+    expect(pages.map(page => [page.total, page.hasMore])).toEqual([
+      [7, true],
+      [7, true],
+      [7, false],
+    ]);
     // Only the hidden-row lookup is unpaged, and it matches no rows here.
     const pageReads = listInputs.filter(
       input => input.filter?.metadata?.[MASTRA_THREAD_BRANCH_STATE_METADATA_KEY] !== 'pending',
@@ -283,18 +317,24 @@ describe('thread lists stay bounded', () => {
   });
 
   it('hides pending branches with exact totals and page boundaries', async () => {
-    const branches = [];
-    for (let index = 0; index < 4; index += 1) {
-      vi.advanceTimersByTime(1);
-      branches.push(await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' }));
-    }
-    await markPending(branches[1]!.thread.id);
-    await markPending(branches[2]!.thread.id);
-    const pendingIds = [branches[1]!.thread.id, branches[2]!.thread.id];
-    const expected = (await store.listThreads({ filter: { resourceId }, perPage: false })).threads
-      .map(t => t.id)
-      .filter(id => !pendingIds.includes(id));
-    expect(expected).toHaveLength(9);
+    const expected = await seedBranchesAndPending();
+    listInputs.length = 0;
+
+    const pages = await readAllPages(4);
+
+    expect(pages.flatMap(page => page.threads.map(thread => thread.id))).toEqual(expected);
+    expect(pages.map(page => [page.threads.length, page.total, page.hasMore])).toEqual([
+      [4, 9, true],
+      [4, 9, true],
+      [1, 9, false],
+    ]);
+    // Pending branches are excluded inside the page read; nothing lists them separately.
+    expect(listInputs).toEqual([]);
+  });
+
+  it('lists the pending branches first when the store cannot exclude them', async () => {
+    Object.defineProperty(store, '__mastraListThreadsWithoutPendingBranches', { configurable: true, value: undefined });
+    const expected = await seedBranchesAndPending();
     listInputs.length = 0;
 
     const pages = await readAllPages(4);
@@ -322,6 +362,8 @@ describe('thread lists stay bounded', () => {
     }
     await markPending(branch.thread.id);
 
+    // A store without the fast path keeps the two-read race this test covers.
+    Object.defineProperty(store, '__mastraListThreadsWithoutPendingBranches', { configurable: true, value: undefined });
     afterPendingRead = () => setBranchState(branch.thread.id, 'ready');
     const first = await memory.listThreads({ filter: { resourceId }, orderBy, page: 0, perPage: 3 });
     expect(afterPendingRead).toBeUndefined();
