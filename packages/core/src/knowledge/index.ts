@@ -589,19 +589,22 @@ export class Knowledge extends MastraBase {
         };
       }
     }
-    if (full) manifest.beginScan(current?.state.generation, !cursor);
+    let first = !cursor;
     if (full && cursor) {
       const [generation, status, position, ...rest] = cursor.split('.');
       if (
         !position ||
         rest.length ||
         generation !== (current?.state.generation ?? 'empty') ||
-        !['ok', 'failed'].includes(status!)
+        !['first', 'ok', 'failed'].includes(status!)
       )
         throw new Error('Invalid Knowledge reembed cursor. Restart knowledge.reembed().');
       cursor = position;
       failed = status === 'failed';
-    } else if (full && current && (await manifest.reconcile(current.state.indexName)) >= 1000) {
+      first = status === 'first';
+    }
+    if (full) manifest.beginScan(current?.state.generation, first);
+    if (full && !cursor && current && (await manifest.reconcile(current.state.indexName)) >= 1000) {
       await manifest.open(current.state.dimension, true);
     }
     const result = await reembedKnowledge(await this.getStorage(), index, { ...options, cursor });
@@ -609,9 +612,10 @@ export class Knowledge extends MastraBase {
     const state = (await manifest.state())?.state;
     manifest.checkScan(state);
     failed ||= result.failed.length > 0;
-    if (result.nextCursor)
-      result.nextCursor = `${state?.generation ?? 'empty'}.${failed ? 'failed' : 'ok'}.${result.nextCursor}`;
-    else if (state && !failed) await manifest.activate(state.indexName);
+    if (result.nextCursor) {
+      const status = failed ? 'failed' : manifest.awaitingFirstPublication ? 'first' : 'ok';
+      result.nextCursor = `${state?.generation ?? 'empty'}.${status}.${result.nextCursor}`;
+    } else if (state && !failed) await manifest.activate(state.indexName);
     return result;
   }
 

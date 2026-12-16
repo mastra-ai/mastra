@@ -75,6 +75,9 @@ export class SemanticManifest {
   beginScan(generation: string | undefined, first: boolean) {
     this.scan = { generation, first };
   }
+  get awaitingFirstPublication() {
+    return this.scan?.first === true;
+  }
   checkScan(state?: State) {
     if (this.scan && this.scan.generation !== state?.generation) throw new Error(MIGRATE);
   }
