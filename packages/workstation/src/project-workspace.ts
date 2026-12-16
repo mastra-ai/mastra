@@ -41,14 +41,14 @@ type Overlay = 'palette' | 'help' | undefined;
 const keyHelp = [
   ['Ctrl+K', 'Go to a section, environment, theme or help'],
   ['Tab', 'Next pane: chat → threads → navigation → content'],
-  ['Esc', 'Cancel, close details, then return to navigation'],
+  ['Esc', 'Back out one level: cancel, close details, then return to navigation'],
   ['↑↓', 'Move through projects and sections in the rail'],
   ['Enter', 'Open the highlighted item'],
   ['Mouse', 'Click to select and open; the wheel moves lists and scrolls details'],
   ['Ctrl+E', 'Editor: Neovim in the coding sandbox; Ctrl+\\ returns to the thread'],
   ['Ctrl+D', 'Diff what the latest coding run changed, in the editor'],
-  ['Ctrl+A', 'Managed agents'],
-  ['Ctrl+N', 'New conversation in the open agent; in the agent list, a new agent'],
+  ['Ctrl+A', 'Open the managed agent list'],
+  ['Ctrl+N', 'New thread with the open agent; in the agent list, a new agent'],
   ['Ctrl+T', 'The open agent’s schedules: recurring work on a cadence'],
   ['Ctrl+O', 'In Workstation, open the thread of the latest delegation'],
   ['f', 'In Traces or Fleet, have Operator diagnose the failed trace or agent'],
@@ -659,17 +659,16 @@ export class ProjectWorkspace extends Screen {
     if (this.#focus === 'rail')
       return '↑↓ move · Enter open · Tab content · Ctrl+K go to · ? help · Ctrl+P projects · Ctrl+Q quit';
     if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.configuring)
-      return 'Esc back to chat · Ctrl+A agents · Ctrl+K go to · Ctrl+Q quit';
+      return 'Ctrl+A agents · Ctrl+K go to · Ctrl+Q quit';
     if (this.#domain === 'agents' && this.#agents instanceof Workspace && this.#agents.scheduling)
-      return 'Esc back to chat · Ctrl+A agents · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
+      return 'Ctrl+A agents · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
     if (this.#domain === 'agents' && this.#agentId)
       return 'Enter send · Tab threads · Ctrl+N new thread · Ctrl+T schedules · Ctrl+A agents · Esc navigation';
-    if (this.#domain === 'agents')
-      return 'Type to filter · Enter open · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
+    if (this.#domain === 'agents') return 'Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit';
     if (this.#domain === 'fleet')
-      return '↑↓ move · Tab agents/activity · Enter open · d delegate · f diagnose · Esc back · Ctrl+R refresh · Ctrl+Q quit';
+      return '↑↓ move · Tab agents/activity · Enter open · d delegate · f diagnose · Esc navigation · Ctrl+R refresh · Ctrl+Q quit';
     if (['traces', 'infrastructure', 'development', 'knowledge', 'memory', 'connections'].includes(this.#domain))
-      return 'Esc back · Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit';
+      return 'Ctrl+K go to · Ctrl+R refresh · Ctrl+P projects · Ctrl+Q quit';
     if (this.#editing) return `${EDITOR_LEAVE} · Ctrl+Q quit`;
     return `${EDITOR_ENTER} · Ctrl+D run diff · Esc navigation · Ctrl+K go to · Ctrl+R refresh · Ctrl+Q quit`;
   }

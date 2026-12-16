@@ -217,7 +217,7 @@ export class Thread extends Screen {
         this.#scroll = Number.MAX_SAFE_INTEGER;
       } else if (text === '/trace') {
         if (!conversation.traceId && !conversation.lastRunId && !conversation.entries.length)
-          this.#notice = 'This conversation has no runs to trace yet.';
+          this.#notice = 'This thread has no runs to trace yet.';
         else if (!handlers.onTrace) this.#notice = 'Traces are not available here.';
         else handlers.onTrace({ threadId, traceId: conversation.traceId, runId: conversation.lastRunId });
       } else if (text === '/config') {
@@ -416,9 +416,10 @@ function entryLines(entry: Entry, width: number): string[] {
 /** The conversation as Mastra Code lays out its chat: one blank row between messages and tool calls. */
 function transcript(conversation: Conversation, width: number): string[] {
   if (!conversation.entries.length && !conversation.approvals.length)
-    return wrap('Start a conversation. Runs continue when you switch sections, threads or exit.', width - 2).map(
-      text => CHAT_INDENT_STR + theme.fg('muted', text),
-    );
+    return wrap(
+      'Send a message to start the thread. Runs keep going when you switch sections, threads or quit.',
+      width - 2,
+    ).map(text => CHAT_INDENT_STR + theme.fg('muted', text));
   const waiting = new Set(conversation.approvals.map(call => `tool:${call.id}`));
   const lines: string[] = [];
   const add = (block: string[]) => {

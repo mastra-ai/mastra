@@ -106,7 +106,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     expect(support).toMatch(/owes 1/);
     expect(support).toMatch(/1 open, 1 due/);
     expect(support).toMatch(/mock-provider\/mock-model-id/);
-    expect(support).toMatch(/29m \d+s ago/);
+    expect(support).toMatch(/29m ago/);
     const publisher = line(app, '  Publisher');
     expect(publisher).toMatch(/active/);
     expect(publisher).toMatch(/1 active$/);

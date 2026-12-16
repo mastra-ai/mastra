@@ -669,7 +669,7 @@ export class AgentConfig extends Screen {
   #hints(): string {
     switch (this.#mode.kind) {
       case 'fields':
-        return `↑↓ field · Enter edit · u revert field · Ctrl+S review & save · r reload${this.#conflict ? ' Platform values' : ''} · Esc back`;
+        return `↑↓ field · Enter edit · u revert field · Ctrl+S review & save · r reload${this.#conflict ? ' Platform values' : ''} · Esc back to chat`;
       case 'text':
       case 'block-text':
         return 'Enter new line · Esc done (kept in the draft, not saved)';

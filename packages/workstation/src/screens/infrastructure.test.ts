@@ -73,12 +73,12 @@ async function openInfrastructure(size?: { columns: number; rows: number }) {
   await press(app, '\x01', 'Managed agents');
   await see(app, () => expect(frame(app)).toContain('Support'));
   await press(app, keys.escape, '↑↓ move');
-  await press(app, '3', 'project-wide · 2 environments');
+  await press(app, '3', 'Project-wide · 2 environments');
   await press(app, '\r', 'Variables');
   return { app, infrastructure: server.infrastructure };
 }
 
-const order = ['Environments', 'Deploys', 'Databases', 'Files', 'Sandboxes', 'Browsers', 'Memory', 'Knowledge'];
+const order = ['Environments', 'Deploys', 'Databases', 'File systems', 'Sandboxes', 'Browsers', 'Memory', 'Knowledge'];
 const positions = new WeakMap<TestApp, number>();
 
 /** Moves through the category tabs with ←→ to `label`, then waits for `expected`. */
@@ -98,13 +98,11 @@ describe('Infrastructure', () => {
     const start = app.frames.length;
     expect(frame(app)).toContain('LOG_LEVEL, OPENAI_API_KEY (values');
 
-    await category(app, 'Deploys', 'needs an environment');
-    expect(frame(app)).toContain(
-      'Deploys belong to an environment. Press Ctrl+K and choose one; nothing has been loaded.',
-    );
+    await category(app, 'Deploys', 'belong to an environment, so nothing was read');
+    expect(frame(app)).toContain('Deploys belong to an environment, so nothing was read. Ctrl+K picks one.');
     expect(infrastructure.requests().some(request => request.includes('/deploys'))).toBe(false);
 
-    await jump(app, 'production', 'environment production · 3 deploys');
+    await jump(app, 'production', 'Environment production · 3 deploys');
     await press(app, keys.down, /ID\s+dep-2/);
     expect(frame(app)).toContain('Build failed: missing OPENAI_API_KEY');
     await press(app, '\r', 'Deploy logs');
@@ -119,7 +117,7 @@ describe('Infrastructure', () => {
     expect(flat(app)).toContain('redis://[redacted]@cache.internal:6379?token=[redacted]');
     expect(frame(app)).toContain('Not requested here; credentials are');
 
-    await category(app, 'Files', '2 file systems');
+    await category(app, 'File systems', '2 file systems');
     await press(app, keys.down, /ID\s+fs-broken/);
     expect(frame(app)).toContain('Bucket quota exceeded');
     expect(frame(app)).toContain('Browsable once the file system is ready.');
@@ -267,7 +265,7 @@ describe('Infrastructure', () => {
   it('browses a file system page by page and previews files within a byte limit', async () => {
     const { app, infrastructure } = await openInfrastructure();
     await jump(app, 'production', 'Environment: production');
-    await category(app, 'Files', '2 file systems');
+    await category(app, 'File systems', '2 file systems');
     const start = app.frames.length;
     await press(app, '\r', 'files · assets · / · page 1 · 7 entries');
 
@@ -359,7 +357,7 @@ describe('Infrastructure', () => {
     );
     await press(app, keys.escape, 'Enter logs');
 
-    await category(app, 'Files', '2 file systems');
+    await category(app, 'File systems', '2 file systems');
     await press(app, '\r', 'files · assets · / · page 1 · 7 entries');
     const select = async (name: string) => {
       const rows = frame(app).split('\n');

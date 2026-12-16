@@ -54,7 +54,7 @@ describe('agent schedules', () => {
   it('schedules an agent from a dialog; a rejected time zone keeps what was typed', async () => {
     const app = await openSchedules();
     await vi.waitFor(() => expect(frame(app)).toContain('No schedules. Ctrl+N gives this agent recurring work'));
-    expect(frame(app)).toContain('repeats end after 30 days unless set longer');
+    expect(frame(app)).toContain('Repeats end after 30 days unless set longer');
 
     await press(app, keys.ctrlN, 'Schedule Support');
     await press(app, 'nightly-triage', 'nightly-triage');
@@ -98,7 +98,7 @@ describe('agent schedules', () => {
   it('refuses a six-field cron and an out-of-range lifetime, keeping the form; a lifetime sets the end', async () => {
     const app = await openSchedules();
     await press(app, keys.ctrlN, 'Runs for (days, optional)');
-    expect(frame(app)).toContain('for 30 days unless you set');
+    expect(frame(app)).toContain('Repeats end after 30 days unless set, up to');
     await press(app, 'quarterly', 'quarterly');
     app.stdin.write(keys.tab);
     await press(app, '0 0 6 * * 1', '0 0 6 * * 1');
@@ -229,7 +229,7 @@ describe('agent schedules', () => {
 
     // Ctrl+R reads the list again; the survivor is deleted after asking.
     await press(app, '\x12', '1 schedule');
-    await press(app, 'x', 'removed for good');
+    await press(app, 'x', 'removed for everyone in the project;');
     await press(app, '\r', /Deleted \w+\./);
     await vi.waitFor(() => expect(frame(app)).toContain('No schedules.'));
     expect(await schedules()).toEqual([]);

@@ -740,7 +740,7 @@ export class FleetView extends Screen {
         paint(
           note
             ? safeText(note)
-            : `Requests and activity from your ${FLEET_THREADS} latest conversations with each agent and its newest scheduled run.`,
+            : `Requests and activity from your ${FLEET_THREADS} latest threads with each agent, plus its newest scheduled run.`,
           {
             color: this.#stale || fleet.schedulesError ? theme.warning : theme.muted,
           },
@@ -755,7 +755,7 @@ export class FleetView extends Screen {
     const status = 11;
     const last = 13;
     const requests = 14;
-    const header = `  ${fit('Agent', name)} ${fit('Status', status)} ${fit('Model', model)} ${fit('Last activity', last)} ${fit('Requests', requests)} Schedules`;
+    const header = `  ${fit('Agent', name)} ${fit('Status', status)} ${fit('Model', model)} ${fit('Last active', last)} ${fit('Requests', requests)} Schedules`;
     lines.push(fitLine(paint(header, { color: theme.muted }), width));
 
     const feedMin = 6;

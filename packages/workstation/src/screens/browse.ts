@@ -120,6 +120,11 @@ export abstract class BrowseScreen extends Screen {
   /** The line under the status: what this section reads and what it never does. */
   protected abstract note(): string;
 
+  /** What Esc does at the top level, where the section gives it back to the workspace. */
+  protected get rootEscape(): string {
+    return 'Esc navigation';
+  }
+
   protected override onRefresh(): void {
     if (this.#visible) this.#current().reloads++;
   }
@@ -459,8 +464,7 @@ export abstract class BrowseScreen extends Screen {
       data?.next ? 'n next page' : '',
       current.page > 0 ? 'p previous page' : '',
       'PgUp/PgDn scroll',
-      'r refresh',
-      this.#revealed || this.#stack.length > 1 ? 'Esc back' : 'Esc navigation',
+      this.#revealed || this.#stack.length > 1 ? 'Esc back' : this.rootEscape,
     ]
       .filter(Boolean)
       .join(' · ');

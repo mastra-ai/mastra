@@ -86,7 +86,7 @@ describe('Project workspace navigation', () => {
     await vi.waitFor(() => expect(frame(app)).toContain('agent run: Support'));
     expect(frame(app)).toContain('us region · all environments');
     await press(app, '3', '│ Infrastructure');
-    await vi.waitFor(() => expect(frame(app)).toContain('project-wide · 2 environments'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Project-wide · 2 environments'));
     await press(app, '4', '│ Knowledge');
     await vi.waitFor(() => expect(frame(app)).toMatch(/Knowledge · \d+ instances/));
     expect(frame(app)).toContain('Knowledge instances are project-wide.');
@@ -97,7 +97,7 @@ describe('Project workspace navigation', () => {
     await vi.waitFor(() => expect(frame(app)).toMatch(/Connect · 4 scopes/));
     expect(frame(app)).toContain('Project, personal and agent-owned; environments do not filter them.');
     await press(app, '7', '│ Datasets');
-    await vi.waitFor(() => expect(frame(app)).toMatch(/datasets · \d+ datasets/));
+    await vi.waitFor(() => expect(frame(app)).toMatch(/Datasets · \d+ datasets/));
     expect(frame(app)).toContain('Datasets and experiments are project-wide.');
     await press(app, '2', 'All project traces, including managed agents.');
     // The rail cursor browses without opening; Enter opens the entry, Deploys landing on its category.
@@ -152,14 +152,14 @@ describe('Project workspace navigation', () => {
     await press(app, '\r', 'Enter send');
     expect(frame(app)).toMatch(/half-written\s/);
 
-    await press(app, keys.ctrlA, '1 unsent message in Local project will be discarded. Press Ctrl+A again');
+    await press(app, keys.ctrlA, '1 unsent message in Local project will be discarded. Ctrl+A again');
     expect(frame(app)).toContain('half-written');
     app.stdin.write(keys.escape);
     await gone(app, 'will be discarded');
     expect(frame(app)).toContain('Enter send');
     expect(frame(app)).toMatch(/half-written\s/);
 
-    await press(app, keys.ctrlQ, 'Press Ctrl+Q again to quit');
+    await press(app, keys.ctrlQ, 'Ctrl+Q again to quit');
     app.stdin.write(keys.escape);
     await gone(app, 'again to quit');
     // Switching projects keeps this one as it is, so Ctrl+P needs no confirmation.
@@ -170,7 +170,7 @@ describe('Project workspace navigation', () => {
     expect(frame(app)).toContain('Local project');
     expect(frame(app)).toMatch(/half-written\s/);
 
-    await press(app, keys.ctrlA, 'Press Ctrl+A again');
+    await press(app, keys.ctrlA, 'Ctrl+A again');
     app.stdin.write(keys.ctrlA);
     await gone(app, 'half-written');
     expect(frame(app)).not.toContain('Threads');
@@ -191,7 +191,7 @@ describe('Project workspace navigation', () => {
     app.stdin.write(keys.tab);
     await new Promise(resolve => setTimeout(resolve, 50));
     app.stdin.write('zz');
-    await press(app, keys.down, /▸ (?!\+ New conversation)/);
+    await press(app, keys.down, /▸ (?!\+ New thread)/);
     expect(frame(app)).not.toContain('zz');
     await press(app, keys.tab, '↑↓ move');
     await press(app, keys.tab, 'Enter send');
@@ -203,7 +203,7 @@ describe('Project workspace navigation', () => {
 
     await press(app, '/help', '/help');
     await press(app, '\r', '/approve toolCallId');
-    await press(app, keys.escape, 'Start a conversation');
+    await press(app, keys.escape, 'Send a message to start the thread');
     expect(frame(app)).toContain('Enter send');
     await press(app, keys.escape, '↑↓ move');
   });
@@ -251,7 +251,7 @@ describe('Project workspace navigation', () => {
     click(app, rowOf(app, 'Databases', true), 4);
     await vi.waitFor(() => expect(frame(app)).toContain('3 databases'));
     click(app, rowOf(app, '‹'), 40);
-    await vi.waitFor(() => expect(frame(app)).toContain('‹ Files 4/8 ›'));
+    await vi.waitFor(() => expect(frame(app)).toContain('‹ File systems 4/8 ›'));
 
     // A click on another project in the rail switches to it.
     click(app, rowOf(app, 'Second project', true), 4);

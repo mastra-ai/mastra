@@ -51,9 +51,9 @@ describe('Managed agent workspace', () => {
       expect(app.lastFrame()).not.toContain(reply);
     });
     app.stdin.write('\t');
-    await vi.waitFor(() => expect(app.lastFrame()).toContain('▸ + New conversation'));
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('▸ + New thread'));
     app.stdin.write('\x1b[B');
-    await vi.waitFor(() => expect(app.lastFrame()).not.toContain('▸ + New conversation'));
+    await vi.waitFor(() => expect(app.lastFrame()).not.toContain('▸ + New thread'));
     app.stdin.write('\r');
     await vi.waitFor(() => expect(app.lastFrame()).toContain(reply));
     expect(app.lastFrame()?.match(/Hello from the terminal/g)).toHaveLength(1);

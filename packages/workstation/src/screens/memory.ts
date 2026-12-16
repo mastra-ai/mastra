@@ -117,7 +117,7 @@ export class Memory extends BrowseScreen {
         if (!instanceId) {
           this.banner = {
             kind: 'pending',
-            message: "The managed agents' memory is not set up yet, so this conversation has no hosted memory to read.",
+            message: "The managed agents' memory is not set up yet, so this thread has no hosted memory to read.",
           };
         } else {
           this.banner = undefined;

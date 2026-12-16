@@ -215,7 +215,7 @@ describe('Assistant', () => {
       await ask(app, 'delegate to support: Triage the inbox.', 'Allow?');
       await press(app, 'y', 'Delegated; the agent is working on it.');
       await press(app, '\x0f', 'Triage the inbox.');
-      await see(app, () => expect(frame(app)).toContain('1 threads'));
+      await see(app, () => expect(frame(app)).toContain('1 thread'));
     });
 
     it('continues a named thread, and declining sends nothing', async () => {

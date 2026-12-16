@@ -272,8 +272,8 @@ describe('Traces', () => {
     await vi.waitFor(() => expect(frame(app)).toContain('● Ready'));
 
     await press(app, '/trace', '/trace');
-    await press(app, '\r', 'No trace is indexed for this conversation’s latest run yet');
-    expect(frame(app)).toContain('linked conversation · all environments');
+    await press(app, '\r', 'No trace is indexed for this thread’s latest run yet');
+    expect(frame(app)).toContain('this thread · all environments');
     // Another Support trace exists, but it belongs to a different thread: it is not substituted.
     expect(frame(app)).not.toContain('agent run: Support');
     const lookup = requests().at(-1)!;
@@ -288,7 +288,7 @@ describe('Traces', () => {
 
     // Leaving the linked trace steps back through the lookup to the selected environment's traces.
     await escape(app, `trace ${traceId}`);
-    expect(frame(app)).toContain('linked conversation · all environments');
+    expect(frame(app)).toContain('this thread · all environments');
     await press(app, keys.escape, 'us region · environment staging');
     await vi.waitFor(() => expect(frame(app)).toContain('agent run: Publisher'));
   });

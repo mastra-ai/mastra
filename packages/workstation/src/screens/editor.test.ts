@@ -278,11 +278,7 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     await press(app, keys.ctrlE, /NVIM v\d/);
     await type(app, ':', ...'e draft.txt', keys.enter, 'i', ...'not yet saved', keys.escape);
     // Quit straight after typing, before the editor has asked Neovim on its own.
-    await press(
-      app,
-      keys.ctrlQ,
-      'an unsaved Neovim buffer in Local project will be discarded. Press Ctrl+Q again to quit',
-    );
+    await press(app, keys.ctrlQ, 'an unsaved Neovim buffer in Local project will be discarded. Ctrl+Q again to quit');
     expect(frame(app)).toContain('not yet saved');
     expect(frame(app)).toContain('Neovim · sbx-1 · 1 unsaved');
 
@@ -320,7 +316,7 @@ describe.skipIf(!hasNvim)('editor view', { timeout: 60_000 }, () => {
     app.stdin.write(keys.ctrlQ);
     app.stdin.write('x');
     release();
-    await press(app, '', 'an unsaved Neovim buffer in Local project will be discarded. Press Ctrl+Q again to quit');
+    await press(app, '', 'an unsaved Neovim buffer in Local project will be discarded. Ctrl+Q again to quit');
     let quit = false;
     void app.done.then(() => (quit = true));
     await type(app, keys.escape);

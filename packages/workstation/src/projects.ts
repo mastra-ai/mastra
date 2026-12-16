@@ -25,10 +25,15 @@ export class Agents extends Screen {
     private readonly onNew: () => void,
   ) {
     super(env);
-    this.#picker = new Picker('Managed agents', 'Enter chat · Ctrl+N new agent · Ctrl+E configure · /refresh', {
-      onSelect: choice => onSelect(choice.id),
-      onCommand: value => void this.#command(value),
-    });
+    this.#picker = new Picker(
+      'Managed agents',
+      '↑↓ select · Enter open · type to filter · Ctrl+N new agent · Ctrl+E configure',
+      '',
+      {
+        onSelect: choice => onSelect(choice.id),
+        onCommand: value => void this.#command(value),
+      },
+    );
     this.#picker.state = { kind: 'loading', message: 'Loading agents…' };
     this.changed();
   }
@@ -88,15 +93,12 @@ export class Agents extends Screen {
       this.changed();
     };
     try {
-      if (value === '/refresh') {
-        this.#revision++;
-        this.changed();
-      } else if (value === '/setup yes') {
+      if (value === '/setup yes') {
         notice('Provisioning managed agents…');
         await this.project.setupAgents();
         this.#revision++;
         this.changed();
-      } else notice('Ctrl+N new agent · /setup yes · /refresh');
+      } else notice(`${value} is not a command here; /setup yes enables managed agents.`);
     } catch (error) {
       notice(describeError(error));
     } finally {

@@ -27,6 +27,8 @@ export class Picker {
 
   constructor(
     private readonly title: string,
+    /** The keys this list answers to, shown under it. */
+    private readonly keys: string,
     notice: string,
     handlers: { onSelect: (choice: Choice) => void; onCommand: (value: string) => void },
   ) {
@@ -139,7 +141,7 @@ export class Picker {
       '',
       ...block(body, listHeight),
       filter,
-      paint(fitLine('↑↓ select · Enter open · type to filter', width), { color: theme.muted }),
+      paint(fitLine(this.keys, width), { color: theme.muted }),
     ];
   }
 }

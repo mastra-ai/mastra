@@ -75,9 +75,9 @@ it('renders tool runs, failures and markdown replies like Mastra Code, live and 
   app.stdin.write('\x0e'); // Ctrl+N
   await vi.waitFor(() => expect(app.lastFrame()).not.toContain('Refunds take'));
   app.stdin.write('\t');
-  await vi.waitFor(() => expect(app.lastFrame()).toContain('▸ + New conversation'));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('▸ + New thread'));
   app.stdin.write('\x1b[B');
-  await vi.waitFor(() => expect(app.lastFrame()).not.toContain('▸ + New conversation'));
+  await vi.waitFor(() => expect(app.lastFrame()).not.toContain('▸ + New thread'));
   app.stdin.write('\r');
   await vi.waitFor(() => expect(transcript(app)).toBe(live));
 });

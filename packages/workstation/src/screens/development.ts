@@ -279,14 +279,19 @@ export class Development extends Screen {
     const current = this.#level();
     const cursor = this.#cursor();
     const rows = current.rows;
-    const crumbs = ['datasets', ...current.path].map(clean).join(' › ');
+    const crumbs = ['Datasets', ...current.path].map(clean).join(' › ');
     const pages =
       current.page > 0 || current.hasMore ? ` · page ${current.page + 1}${current.hasMore ? ', more' : ''}` : '';
     const count = current.total != null ? ` · ${current.total} ${nouns[current.kind]}` : '';
     const updated = current.loadedAt ? ` · updated ${formatAgo(current.loadedAt)}` : '';
     const loading = current.pending && rows.length ? ' · refreshing…' : '';
     const status = fitLine(paint(`${crumbs}${count}${pages}${updated}${loading}`, { color: theme.muted }), width);
-    const note = fitLine(paint('Deploy history and logs: Infrastructure › Deploys.', { color: theme.muted }), width);
+    const note = fitLine(
+      paint('Read-only. Experiments run a dataset version; results hold each item and its scores.', {
+        color: theme.muted,
+      }),
+      width,
+    );
     const stale = current.staleReason
       ? wrapLines(`● Stale: refresh failed — ${current.staleReason}`, width - 1)
           .slice(0, 2)
@@ -328,7 +333,6 @@ export class Development extends Screen {
       current.hasMore ? 'n next page' : '',
       current.page > 0 ? 'p previous page' : '',
       'PgUp/PgDn scroll',
-      'r refresh',
       this.#payload || this.#stack.length > 1 ? 'Esc back' : 'Esc navigation',
     ]
       .filter(Boolean)

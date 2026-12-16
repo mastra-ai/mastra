@@ -167,7 +167,7 @@ export class Workspace extends Screen {
   }
 
   #choices() {
-    return [{ id: '', title: '+ New conversation' as string | undefined }, ...this.#threads];
+    return [{ id: '', title: '+ New thread' as string | undefined }, ...this.#threads];
   }
 
   /** Shows one of the agent's threads with the person, in the conversation rather than the configuration. */
@@ -256,7 +256,10 @@ export class Workspace extends Screen {
       '',
       ...block(rows, count),
       fitLine(paint(this.#error, { color: theme.error }), inner),
-      paint(this.#hasMore ? 'm more threads' : `${this.#threads.length} threads`, { color: theme.muted }),
+      paint(
+        this.#hasMore ? 'm more threads' : `${this.#threads.length} thread${this.#threads.length === 1 ? '' : 's'}`,
+        { color: theme.muted },
+      ),
     ];
     const border = paint('│', { color: sideActive ? theme.accent : theme.borderMuted });
     const sideLines = block(side, height).map(line => `${fitLine(line, inner, true)} ${border}`);

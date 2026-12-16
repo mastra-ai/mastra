@@ -115,7 +115,7 @@ export class Workstation implements Component {
         } else
           this.#confirmation = {
             key,
-            message: `${unsaved} will be discarded. Press Ctrl+${key.toUpperCase()} again to ${action}, Esc to stay`,
+            message: `${unsaved} will be discarded. Ctrl+${key.toUpperCase()} again to ${action}, Esc to stay`,
           };
         this.#syncNotice();
         host.requestRender();

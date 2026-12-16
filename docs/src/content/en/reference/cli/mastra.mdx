@@ -36,7 +36,7 @@ The Workstation section's agent, Operator, also takes coding tasks. After you ap
 
 Ctrl+E in the Workstation section swaps the thread for Neovim running in the same coding sandbox, and Ctrl+\ swaps back; Neovim keeps running, and your draft and the thread stay as they were. Every other key except Ctrl+Q goes to Neovim. Neovim follows each file a coding run edits, and stays put when your buffer has unsaved changes or you're typing. Select **Follow on** in its status row to turn following off. Ctrl+D opens each file the latest run changed in its own tab, diffed against `HEAD`. Quitting with unsaved Neovim buffers asks first. The editor connects over SSH through a Platform lease: `mastra workstation` keeps an ed25519 key in `~/.mastra/workstation-ssh`, sends only its public half, and installs Neovim in the sandbox on first use if the image has none, checking the download against a pinned SHA-256. It needs `ssh` on your machine.
 
-Ctrl+N in the agent list creates a managed agent from a dialog and opens a conversation with it. Ask Operator to delegate a task to an agent and, after you approve, it posts the task as your message in a new thread with that agent, and Ctrl+O opens the thread. Operator can also send a note into a thread an agent already has. Ctrl+T in a conversation lists the agent's schedules: Ctrl+N schedules a prompt on a cron cadence, and each run starts a new conversation for whoever made the schedule. A repeating schedule ends after 30 days unless you set up to 90. Space pauses or resumes, `x` deletes a schedule, and each change asks first. The **Fleet** section shows up to 30 managed agents with each one's status, model, last activity, the signal requests it owes, and its schedules, above recent activity from your threads with them, newest first. Enter opens the agent or an event's thread, and `d` delegates to the selected agent.
+Ctrl+N in the agent list creates a managed agent from a dialog and opens a thread with it. Ask Operator to delegate a task to an agent and, after you approve, it posts the task as your message in a new thread with that agent, and Ctrl+O opens the thread. Operator can also send a note into a thread an agent already has. Ctrl+T in a conversation lists the agent's schedules: Ctrl+N schedules a prompt on a cron cadence, and each run starts a new conversation for whoever made the schedule. A repeating schedule ends after 30 days unless you set up to 90. Space pauses or resumes, `x` deletes a schedule, and each change asks first. The **Fleet** section shows up to 30 managed agents with each one's status, model, last activity, the signal requests it owes, and its schedules, above recent activity from your threads with them, newest first. Enter opens the agent or an event's thread, and `d` delegates to the selected agent.
 
 On a failed trace in Traces, or an agent Fleet marks with failed runs in the last 24 hours, `f` opens the Workstation thread with a diagnosis prompt for Operator. Operator answers from read-only tools that list failed and low-scored runs, read one trace's evidence (failing spans with their errors and inputs, slow spans, model usage, error logs and scores), and compare a failing run with a passing one. Nothing asks for approval, results are capped however large the trace, and credentials are redacted before the model sees them.
 
@@ -54,21 +54,21 @@ A rail on the left names your organization, lists your projects, then the shown 
 | Ctrl+D | In the Workstation section, diff what the latest coding run changed against `HEAD` |
 | Ctrl+N | Start a new thread. In the agent list, create an agent; in schedules, create a schedule |
 | Ctrl+O | In the Workstation section, open the thread of the latest delegation |
-| Ctrl+T | In an agent conversation, list the agent's schedules |
+| Ctrl+T | In an agent thread, list the agent's schedules |
 | `f` | In Traces or Fleet, have Operator diagnose the selected failed trace or failing agent |
 | Ctrl+R | Refresh the current list |
 | Tab | Move focus between the message input, the thread list and the rail |
-| Page Up / Page Down | Scroll conversation text or details |
+| Page Up / Page Down | Scroll thread text or details |
 | Escape | Close details or help, then move focus back towards the rail |
 | Ctrl+Q | Exit |
 
-In the agent picker, `/setup yes` enables managed agents for the selected project. Use `/refresh` to check provisioning progress.
+In the agent picker, `/setup yes` enables managed agents for the selected project. Ctrl+R checks provisioning progress.
 
 ### Conversation commands
 
 | Command | Action |
 | - | - |
-| `/help` | Show conversation commands |
+| `/help` | Show thread commands |
 | `/info` | Show agent details |
 | `/config` | Edit the agent's stored configuration, with a review before saving |
 | `/trace` | Open the trace of the latest run |
@@ -84,7 +84,7 @@ In the agent picker, `/setup yes` enables managed agents for the selected projec
 
 `/rename`, `/model` and `/instructions` save the same way as the configuration editor: only the changed field is sent, and the save is refused when someone changed that field on the Platform since it was read.
 
-Switching sections, threads or exiting disconnects the observer without stopping the remote run. Use `/stop` to cancel it explicitly. The conversation loads the latest 100 stored messages; when older messages exist, the workspace shows a notice. The workspace displays text and tool events, not image or file attachments.
+Switching sections, threads or exiting disconnects the observer without stopping the remote run. Use `/stop` to cancel it explicitly. The thread loads the latest 100 stored messages; when older messages exist, the workspace shows a notice. The workspace displays text and tool events, not image or file attachments.
 
 ## `mastra dev`
 

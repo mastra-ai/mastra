@@ -92,10 +92,14 @@ export class Schedules extends BrowseScreen {
     return row ? this.#schedules.get(row.id) : undefined;
   }
 
+  protected override get rootEscape(): string {
+    return 'Esc back to chat';
+  }
+
   protected note(): string {
     return (
       this.#notice ||
-      `Runs start a conversation for the maker, or go to a pinned thread; repeats end after ${DEFAULT_DAYS} days unless set longer.`
+      `Each run posts to a pinned thread or a new one. Repeats end after ${DEFAULT_DAYS} days unless set longer.`
     );
   }
 
@@ -179,7 +183,7 @@ export class Schedules extends BrowseScreen {
   #create() {
     const close = this.handlers.openDialog({
       title: `Schedule ${clean(this.agent.name)}`,
-      note: `On this cadence the agent starts a new conversation of yours with the prompt, for ${DEFAULT_DAYS} days unless you set up to ${MAX_DAYS}.`,
+      note: `Each run starts a new thread of yours with the prompt. Repeats end after ${DEFAULT_DAYS} days unless set, up to ${MAX_DAYS}.`,
       fields: [
         { id: 'name', label: 'Name', required: true, placeholder: 'nightly-triage' },
         { id: 'cron', label: 'Cadence (cron)', required: true, placeholder: '0 6 * * 1-5' },
@@ -230,7 +234,7 @@ export class Schedules extends BrowseScreen {
     const name = clean(schedule.name ?? schedule.id);
     this.#confirm(
       `Delete ${name}?`,
-      'The schedule is removed for good, for everyone in the project; the conversations it started stay.',
+      'The schedule is removed for everyone in the project; threads it started stay.',
       'Delete',
       async () => {
         await this.project.schedules.delete(schedule.id);
