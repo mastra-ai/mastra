@@ -776,11 +776,23 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
       expect(JSON.stringify(result)).toContain('appears more than once');
     });
 
-    // A strict: false tool opts out of every rewrite, so its arguments are checked against the schema as written.
-    it('rejects entries for a strict: false tool instead of passing an empty map', async () => {
+    // A strict: false tool is sent as written, but an AI SDK v5 OpenAI request made strict by another tool still
+    // sends it strict, with its map as entries. Its schema may not be the user's to change, so entries are read back.
+    it('passes the map to execute for a strict: false tool too, and sends its schema as written', async () => {
       const { execute, result } = await runLabel(false, entries);
-      expect(execute).not.toHaveBeenCalled();
-      expect(result).toHaveProperty('error', true);
+      expect(result).not.toHaveProperty('error');
+      expect(execute).toHaveBeenCalledWith({ item: 7, tags: { color: 'red' } }, expect.any(Object));
+
+      const tool = createTool({
+        id: 'label',
+        description: 'Labels an item',
+        inputSchema: z.object({ item: z.number(), tags: z.record(z.string(), z.string()) }),
+        strict: false,
+        execute: async () => ({}),
+      });
+      const sent = (buildCoreTool(tool, 'label', responsesModel).parameters as any).jsonSchema;
+      expect(sent.properties.tags.type).toBe('object');
+      expect(sent.properties.tags.additionalProperties).toEqual({ type: 'string' });
     });
   });
 
