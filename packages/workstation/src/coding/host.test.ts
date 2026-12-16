@@ -31,7 +31,8 @@ function host() {
   return { coding, events };
 }
 
-describe('coding host', () => {
+// Each test sets up a sandbox with real processes; under a loaded machine that has taken past 5s.
+describe('coding host', { timeout: 30_000 }, () => {
   it('starts one run when two tasks arrive while the first is still setting up', async () => {
     server.sandboxes.state.scenario = 'hang';
     const { coding } = host();
