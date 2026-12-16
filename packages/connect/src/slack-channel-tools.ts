@@ -74,7 +74,7 @@ import { unpinMessageTool } from './providers/slack/tools/unpin-message.js';
 import { updateMessageTool } from './providers/slack/tools/update-message.js';
 import type { PlatformProxy } from './runtime/platform-proxy.js';
 import { createSlackDirectProxy } from './runtime/slack-direct-proxy.js';
-import { applyToolFilter } from './toolset.js';
+import { applyToolFilter, expandToolPatterns } from './toolset.js';
 
 /**
  * Generated Slack tools that can never run as a channel app: their Web API
@@ -427,10 +427,13 @@ export function slackChannelTools(options?: SlackChannelToolsOptions) {
     slack_unpin_message: bind('slack_unpin_message', unpinMessageTool, post('channel_id')),
     slack_update_message: bind('slack_update_message', updateMessageTool, post('channel_id')),
   };
-  // slack_invite_shared was removed; drop it from filters so existing configs that name it keep working.
-  const withoutRetired = (names?: string[]) => names?.filter(name => name !== 'slack_invite_shared');
+  // slack_invite_shared was removed. Expand filters against the former keys so names and globs that
+  // matched only it keep working, then drop it.
+  const formerKeys = [...Object.keys(tools), 'slack_invite_shared'];
+  const withoutRetired = (names: string[] | undefined, label: string) =>
+    names && expandToolPatterns(names, formerKeys, label).filter(name => name !== 'slack_invite_shared');
   return applyToolFilter(tools, {
-    allowTools: withoutRetired(allowTools),
-    disallowTools: withoutRetired(disallowTools),
+    allowTools: withoutRetired(allowTools, 'allowTools'),
+    disallowTools: withoutRetired(disallowTools, 'disallowTools'),
   });
 }

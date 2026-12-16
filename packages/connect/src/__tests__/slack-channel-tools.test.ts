@@ -77,6 +77,10 @@ describe('slackChannelTools', () => {
       const allowed = slackChannelTools({ allowTools: ['slack_post_message', 'slack_invite_shared'] });
       expect(Object.keys(allowed)).toEqual(['slack_post_message']);
       expect(Object.keys(slackChannelTools({ disallowTools: ['slack_invite_shared'] }))).toHaveLength(47);
+      const globAllowed = slackChannelTools({ allowTools: ['slack_post_message', 'slack_invite_shared*'] });
+      expect(Object.keys(globAllowed)).toEqual(['slack_post_message']);
+      expect(Object.keys(slackChannelTools({ disallowTools: ['slack_invite_shared*'] }))).toHaveLength(47);
+      expect(() => slackChannelTools({ allowTools: ['slack_nope*'] })).toThrow(/matched no tools/);
     });
 
     it('keeps the 47 channel-app tools of the generated 52', () => {
