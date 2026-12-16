@@ -1612,73 +1612,59 @@ describe('CoreToolBuilder Output Schema', () => {
   });
 
   describe('agent-as-tools schema serialization (#13324)', () => {
-    it('should produce valid JSON Schema with type keys for all properties including resumeData: z.any()', async () => {
-      // Simulate what CoreToolBuilder does: inject resumeData and suspendedToolRunId
-      // into agent tool schemas. The resumeData field uses z.any() which serializes
-      // to {} (no type key) via Zod v4's toJSONSchema. OpenAI rejects schemas
-      // without a type key on every property.
-      const agentTool = createTool({
-        id: 'agent-subAgent',
-        description: 'A sub-agent tool',
-        inputSchema: z.object({
-          prompt: z.string().describe('The prompt for the agent'),
-          suspendedToolRunId: z.string().describe('The runId of the suspended tool').nullable().optional(),
-          resumeData: z
-            .any()
-            .describe('The resumeData object created from the resumeSchema of suspended tool')
-            .optional(),
-        }),
-        execute: async () => 'result',
-      });
-      const mockModel = {
-        modelId: 'openai/gpt-4.1-mini',
-        provider: 'openrouter',
-        specificationVersion: 'v2',
-        supportsStructuredOutputs: false,
-      } as any;
+    const agentTool = createTool({
+      id: 'agent-subAgent',
+      description: 'A sub-agent tool',
+      inputSchema: z.object({
+        prompt: z.string().describe('The prompt for the agent'),
+        suspendedToolRunId: z.string().describe('The runId of the suspended tool').nullable().optional(),
+        resumeData: z
+          .any()
+          .describe('The resumeData object created from the resumeSchema of suspended tool')
+          .optional(),
+      }),
+      execute: async () => 'result',
+    });
 
-      const toolDef = new CoreToolBuilder({
-        originalTool: agentTool,
+    const build = (model: Record<string, unknown>, strict?: boolean) =>
+      new CoreToolBuilder({
+        originalTool: strict === undefined ? agentTool : { ...agentTool, strict },
         options: {
           name: 'weather-tool',
           logger: console as any,
           description: 'Get weather information',
           requestContext: new RequestContext(),
           tracingContext: {},
-          model: mockModel,
+          model: model as any,
         },
       }).buildV5();
 
-      expect(toolDef.type).toBe('function');
+    const openRouterModel = {
+      modelId: 'openai/gpt-4.1-mini',
+      provider: 'openrouter',
+      specificationVersion: 'v2',
+      supportsStructuredOutputs: false,
+    };
 
-      // The critical assertion: every property in the schema must have a 'type' key.
-      // OpenAI rejects schemas where properties lack a 'type' key.
-      // buildV5() wraps the schema via AI SDK's jsonSchema(), so inputSchema is
-      // an AI SDK Schema object { _type, jsonSchema, validate } — access .jsonSchema directly.
-      const properties = (toolDef.inputSchema as any).jsonSchema.properties;
-      expect(properties).toBeDefined();
+    // OpenAI accepts a property without a type when the tool is not strict (checked live on gpt-4o-mini,
+    // gpt-4.1-mini and gpt-6-luna), so a non-strict tool sends resumeData as written.
+    it('sends resumeData: z.any() as written when the tool is not strict', () => {
+      const toolDef = build(openRouterModel);
+      expect(toolDef.strict).toBe(false);
+      expect((toolDef.inputSchema as any).jsonSchema.properties.resumeData).toEqual({
+        description: 'The resumeData object created from the resumeSchema of suspended tool',
+      });
+    });
 
-      for (const [propName, propSchema] of Object.entries(properties)) {
-        const schema = propSchema as Record<string, any>;
-        const hasTypeKey = 'type' in schema;
-        const hasRef = '$ref' in schema;
-        const hasAnyOf = 'anyOf' in schema;
-        const hasOneOf = 'oneOf' in schema;
-        const hasAllOf = 'allOf' in schema;
+    // Strict mode rejects a property without a type, but accepts `true` (any value) as a property schema.
+    it('sends a typeless property as true when the tool is strict', () => {
+      const toolDef = build(openRouterModel, true);
+      const jsonSchema = (toolDef.inputSchema as any).jsonSchema;
 
-        expect(
-          hasTypeKey || hasRef || hasAnyOf || hasOneOf || hasAllOf,
-          `Property '${propName}' in agent tool schema must have a 'type', '$ref', 'anyOf', 'oneOf', or 'allOf' key. Got: ${JSON.stringify(schema)}`,
-        ).toBe(true);
-
-        // OpenAI requires 'items' when 'array' is in the type union
-        if (Array.isArray(schema.type) && schema.type.includes('array')) {
-          expect(
-            schema.items,
-            `Property '${propName}' includes 'array' in type but is missing 'items'. OpenAI requires 'items' for array types. Got: ${JSON.stringify(schema)}`,
-          ).toBeDefined();
-        }
-      }
+      expect(toolDef.strict).toBe(true);
+      expect(jsonSchema.properties.resumeData).toBe(true);
+      expect(jsonSchema.required).toEqual(Object.keys(jsonSchema.properties));
+      expect(jsonSchema.required).toEqual(expect.arrayContaining(['prompt', 'suspendedToolRunId', 'resumeData']));
     });
   });
 });

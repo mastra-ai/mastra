@@ -7,7 +7,6 @@
 
 import { isOpenAICompatibleModel, OpenAISchemaCompatLayer } from './provider-compats/openai';
 import { OpenAIReasoningSchemaCompatLayer } from './provider-compats/openai-reasoning';
-import { toStandardSchema } from './standard-schema/standard-schema';
 import type { StandardSchemaWithJSON } from './standard-schema/standard-schema.types';
 import type { ModelInformation } from './types';
 import { isZodType } from './utils';
@@ -46,7 +45,7 @@ export function extractZodSchema(schema: unknown): unknown {
  * ```typescript
  * const schema = z.object({
  *   name: z.string(),
- *   age: z.number().optional(), // Will be converted to .nullable().transform()
+ *   age: z.number().optional(), // Sent as required and nullable; null is read as undefined
  * });
  *
  * const processed = applyOpenAICompatTransforms(schema, {
@@ -78,13 +77,9 @@ export function applyOpenAICompatTransforms<T>(schema: T, modelInfo: ModelInform
     return schema;
   }
 
-  // Process the Zod schema with OpenAI-specific transforms
-  // processZodType expects and returns a Zod schema
-  const processedZodSchema = compatLayer.processZodType(zodSchema as any);
-
-  // Re-wrap as StandardSchemaWithJSON and return
-  // Type assertion is safe because we're returning StandardSchemaWithJSON
-  return toStandardSchema(processedZodSchema) as any;
+  // The JSON Schema follows OpenAI's strict rules; validation reads null for a left-out optional field as undefined
+  // and then checks the original schema.
+  return compatLayer.processToCompatSchema(zodSchema as any);
 }
 
 /**

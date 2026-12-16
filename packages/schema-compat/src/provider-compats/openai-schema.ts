@@ -1,0 +1,465 @@
+import type { JSONSchema7, JSONSchema7Definition, JSONSchema7Type, JSONSchema7TypeName } from 'json-schema';
+import { mergeAllOfSubschemas } from '../zod-to-json';
+
+/**
+ * OpenAI function-tool and structured-output schema rules.
+ *
+ * Every rule here was checked against live OpenAI requests (Chat Completions and Responses) with and without
+ * `strict`, and against the documented subset:
+ * @see https://platform.openai.com/docs/guides/structured-outputs#supported-schemas
+ *
+ * - Without strict mode OpenAI accepts any JSON Schema keyword, but it parses `pattern` as a Python regular
+ *   expression, so JavaScript-only regex syntax is rejected and the pattern is removed.
+ * - With strict mode every property is required (optional ones become nullable), every object is closed with
+ *   `additionalProperties: false`, and keywords strict mode rejects are removed or rewritten.
+ *
+ * Mastra validates tool arguments against the original schema, so a removed keyword is still enforced.
+ */
+
+/** String formats strict mode accepts. Any other format is rejected. */
+export const OPENAI_STRICT_STRING_FORMATS = [
+  'date-time',
+  'time',
+  'date',
+  'duration',
+  'email',
+  'hostname',
+  'ipv4',
+  'ipv6',
+  'uuid',
+] as const;
+
+/** Keywords strict mode rejects and that have no strict equivalent, so they are removed. */
+const STRICT_UNSUPPORTED_KEYWORDS = [
+  'not',
+  'if',
+  'then',
+  'else',
+  'dependentRequired',
+  'dependentSchemas',
+  'dependencies',
+  'propertyNames',
+  'minProperties',
+  'maxProperties',
+  'unevaluatedProperties',
+  'unevaluatedItems',
+  'uniqueItems',
+  'contains',
+  'minContains',
+  'maxContains',
+  'additionalItems',
+] as const;
+
+/** Keywords fine-tuned models (`ft:` model IDs) reject in strict mode. */
+const FINE_TUNED_UNSUPPORTED_KEYWORDS = [
+  'minLength',
+  'maxLength',
+  'pattern',
+  'format',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+  'multipleOf',
+  'patternProperties',
+  'minItems',
+  'maxItems',
+] as const;
+
+/** Strict mode allows at most this many object properties in one schema. */
+export const OPENAI_STRICT_MAX_PROPERTIES = 5000;
+/** Strict mode allows at most this many levels of nested objects, counting the root object. */
+export const OPENAI_STRICT_MAX_NESTING = 10;
+
+/** A value of any type, for positions where strict mode needs a typed schema (array items, `anyOf` branches). */
+const ANY_VALUE_SCHEMA: JSONSchema7 = { type: ['string', 'number', 'boolean', 'null'] };
+
+export interface OpenAIJSONSchemaOptions {
+  /** Apply the strict-mode rules. */
+  strict: boolean;
+  /** The model is fine-tuned (`ft:` model ID), which rejects length, range, pattern and format keywords. */
+  fineTuned?: boolean;
+  /** Throw when the schema is larger than strict mode allows. Off for providers without OpenAI's limits. */
+  enforceLimits?: boolean;
+}
+
+/** Thrown when a strict schema is larger or deeper than OpenAI strict mode allows. */
+export class OpenAISchemaLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OpenAISchemaLimitError';
+  }
+}
+
+/**
+ * Describes how a regular expression parses for OpenAI.
+ * `pythonIncompatible`: OpenAI rejects it in every mode ("is not a 'regex'").
+ * `strictUnsupported`: strict mode also rejects it (lookaround, word boundaries, backreferences).
+ */
+export function classifyOpenAIPattern(pattern: string): { pythonIncompatible: boolean; strictUnsupported: boolean } {
+  let pythonIncompatible = false;
+  let strictUnsupported = false;
+  let inClass = false;
+
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i];
+    if (char === '\\') {
+      const next = pattern[i + 1];
+      const after = pattern[i + 2];
+      if ((next === 'p' || next === 'P' || next === 'u') && after === '{') pythonIncompatible = true;
+      if (next === 'k' && after === '<') pythonIncompatible = true;
+      if (!inClass && (next === 'b' || next === 'B')) strictUnsupported = true;
+      if (!inClass && next !== undefined && next >= '1' && next <= '9') strictUnsupported = true;
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (char === ']') inClass = false;
+      continue;
+    }
+    if (char === '[') {
+      inClass = true;
+      continue;
+    }
+    if (char === '(' && pattern[i + 1] === '?') {
+      const kind = pattern[i + 2];
+      if (kind === '=' || kind === '!') strictUnsupported = true;
+      if (kind === '<') {
+        const sub = pattern[i + 3];
+        if (sub === '=' || sub === '!') strictUnsupported = true;
+        else pythonIncompatible = true;
+      }
+    }
+  }
+
+  return { pythonIncompatible, strictUnsupported };
+}
+
+/**
+ * Returns a copy of `schema` that OpenAI accepts, following {@link OpenAIJSONSchemaOptions}.
+ * Strict output marks properties that were optional in `x-optional`, so a `null` sent for them can be read as "left out".
+ * The marker is for validation only: remove it with {@link withoutOptionalMarkers} before sending the schema.
+ */
+export function toOpenAIJSONSchema(schema: JSONSchema7, options: OpenAIJSONSchemaOptions): JSONSchema7 {
+  const copy = structuredClone(schema);
+  rootToObject(copy);
+  removeRejectedInEveryMode(copy);
+  if (!options.strict) {
+    return copy;
+  }
+
+  const result = toStrictNode(copy, 'root', options) as JSONSchema7;
+  if (options.enforceLimits) {
+    checkStrictLimits(result);
+  }
+  return result;
+}
+
+/**
+ * OpenAI requires the root to be `type: "object"` in every mode. A root union of objects (for example
+ * `z.discriminatedUnion()`) becomes one object holding every branch's properties; a property is required only
+ * when every branch requires it, and one defined differently across branches accepts any of its definitions.
+ * Validation still checks the original union.
+ */
+function rootToObject(root: JSONSchema7): void {
+  if (root.type !== undefined) return;
+  const branches = Array.isArray(root.anyOf) ? root.anyOf : Array.isArray(root.oneOf) ? root.oneOf : undefined;
+  if (!branches) {
+    if (isSchemaObject(root.properties)) root.type = 'object';
+    return;
+  }
+  if (!branches.length || !branches.every(branch => isSchemaObject(branch) && hasType(branch, 'object'))) return;
+
+  const definitions = new Map<string, JSONSchema7Definition[]>();
+  let required: Set<string> | undefined;
+  for (const branch of branches as JSONSchema7[]) {
+    for (const [key, value] of Object.entries(branch.properties ?? {})) {
+      const known = definitions.get(key) ?? [];
+      if (!known.some(existing => JSON.stringify(existing) === JSON.stringify(value))) known.push(value);
+      definitions.set(key, known);
+    }
+    const branchRequired = new Set(branch.required ?? []);
+    required = required ? new Set([...required].filter(key => branchRequired.has(key))) : branchRequired;
+  }
+
+  delete root.anyOf;
+  delete root.oneOf;
+  root.type = 'object';
+  root.properties = Object.fromEntries(
+    [...definitions].map(([key, values]) => [key, values.length === 1 ? values[0]! : { anyOf: values }]),
+  );
+  root.required = [...(required ?? [])];
+  if ((branches as JSONSchema7[]).every(branch => branch.additionalProperties === false)) {
+    root.additionalProperties = false;
+  }
+}
+
+const SUBSCHEMA_MAP_KEYWORDS = ['properties', 'patternProperties', 'dependentSchemas', '$defs', 'definitions'] as const;
+const SUBSCHEMA_KEYWORDS = [
+  'additionalProperties',
+  'items',
+  'additionalItems',
+  'contains',
+  'not',
+  'if',
+  'then',
+  'else',
+  'propertyNames',
+] as const;
+const SUBSCHEMA_LIST_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems', 'items'] as const;
+
+/** Returns a copy of `schema` without the `x-optional` markers {@link toOpenAIJSONSchema} adds for validation. */
+export function withoutOptionalMarkers(schema: JSONSchema7): JSONSchema7 {
+  const copy = structuredClone(schema);
+  const strip = (node: JSONSchema7) => {
+    delete (node as Record<string, unknown>)['x-optional'];
+    forEachSubschema(node, strip);
+  };
+  strip(copy);
+  return copy;
+}
+
+function forEachSubschema(node: JSONSchema7, visit: (child: JSONSchema7) => void, skipDefinitions = false): void {
+  const record = node as Record<string, unknown>;
+  for (const keyword of SUBSCHEMA_MAP_KEYWORDS) {
+    if (skipDefinitions && (keyword === '$defs' || keyword === 'definitions')) continue;
+    const map = record[keyword];
+    if (map && typeof map === 'object') {
+      for (const child of Object.values(map)) if (isSchemaObject(child)) visit(child);
+    }
+  }
+  for (const keyword of SUBSCHEMA_KEYWORDS) {
+    if (isSchemaObject(record[keyword])) visit(record[keyword] as JSONSchema7);
+  }
+  for (const keyword of SUBSCHEMA_LIST_KEYWORDS) {
+    const list = record[keyword];
+    if (Array.isArray(list)) for (const child of list) if (isSchemaObject(child)) visit(child);
+  }
+}
+
+function isSchemaObject(value: unknown): value is JSONSchema7 {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isPrimitive(value: unknown): boolean {
+  return value === null || typeof value !== 'object';
+}
+
+/** Keywords OpenAI rejects with or without strict mode: JavaScript-only regex syntax, and object or array enum values. */
+function removeRejectedInEveryMode(node: JSONSchema7): void {
+  if (typeof node.pattern === 'string' && classifyOpenAIPattern(node.pattern).pythonIncompatible) {
+    delete node.pattern;
+  }
+  if (node.const !== undefined && !isPrimitive(node.const)) delete node.const;
+  if (Array.isArray(node.enum) && !node.enum.every(isPrimitive)) delete node.enum;
+  forEachSubschema(node, removeRejectedInEveryMode);
+}
+
+function hasType(node: JSONSchema7, type: JSONSchema7TypeName): boolean {
+  return Array.isArray(node.type) ? node.type.includes(type) : node.type === type;
+}
+
+function typeOfValue(value: JSONSchema7Type): JSONSchema7TypeName {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  if (typeof value === 'number') return Number.isInteger(value) ? 'integer' : 'number';
+  return typeof value as JSONSchema7TypeName;
+}
+
+type Position = 'root' | 'property' | 'other';
+
+function toStrictNode(
+  input: JSONSchema7Definition,
+  position: Position,
+  options: OpenAIJSONSchemaOptions,
+): JSONSchema7Definition {
+  if (typeof input === 'boolean') {
+    // `true` (any value) is accepted as a property schema but not as array items or an `anyOf` branch.
+    return input && position !== 'property' ? { ...ANY_VALUE_SCHEMA } : input;
+  }
+
+  const node = input as JSONSchema7 & Record<string, unknown>;
+
+  if (Array.isArray(node.allOf)) {
+    const branches = node.allOf.filter(isSchemaObject);
+    delete node.allOf;
+    mergeAllOfSubschemas(node, branches);
+  }
+  if (Array.isArray(node.oneOf)) {
+    // Strict mode has no `oneOf`; `anyOf` accepts the same values, and validation still checks the original.
+    if (!node.anyOf) node.anyOf = node.oneOf;
+    delete node.oneOf;
+  }
+  for (const keyword of STRICT_UNSUPPORTED_KEYWORDS) delete node[keyword];
+  if (options.fineTuned) {
+    for (const keyword of FINE_TUNED_UNSUPPORTED_KEYWORDS) delete node[keyword];
+  }
+
+  for (const keyword of ['$defs', 'definitions'] as const) {
+    const defs = node[keyword];
+    if (isSchemaObject(defs)) {
+      for (const [name, def] of Object.entries(defs)) {
+        (defs as Record<string, JSONSchema7Definition>)[name] = toStrictNode(
+          def as JSONSchema7Definition,
+          'root',
+          options,
+        );
+      }
+    }
+  }
+
+  if (node.$ref !== undefined) {
+    // Strict mode rejects any keyword next to `$ref`.
+    return { $ref: node.$ref };
+  }
+
+  if (node.type === undefined && !Array.isArray(node.anyOf)) {
+    const values = node.const !== undefined ? [node.const] : Array.isArray(node.enum) ? node.enum : undefined;
+    if (values?.length) {
+      const types = [...new Set(values.map(value => typeOfValue(value as JSONSchema7Type)))];
+      node.type = types.length === 1 ? types[0] : types;
+    } else if (position === 'property' && !node.properties) {
+      // A schema with no type (for example `z.any()`) is accepted as `true`, which also allows null.
+      return true;
+    } else if (node.properties) {
+      node.type = 'object';
+    } else {
+      Object.assign(node, ANY_VALUE_SCHEMA);
+    }
+  }
+
+  if (Array.isArray(node.anyOf)) {
+    node.anyOf = node.anyOf.map(branch => toStrictNode(branch, 'other', options));
+  }
+
+  if (hasType(node, 'string')) {
+    if (typeof node.format === 'string' && !(OPENAI_STRICT_STRING_FORMATS as readonly string[]).includes(node.format)) {
+      delete node.format;
+    }
+    if (typeof node.pattern === 'string') {
+      const { pythonIncompatible, strictUnsupported } = classifyOpenAIPattern(node.pattern);
+      if (pythonIncompatible || strictUnsupported) delete node.pattern;
+    }
+  }
+
+  if (hasType(node, 'array')) {
+    const tuple = Array.isArray(node.prefixItems)
+      ? node.prefixItems
+      : Array.isArray(node.items)
+        ? node.items
+        : undefined;
+    delete node.prefixItems;
+    if (tuple) {
+      // Strict mode has no tuples; each position accepts any member type, and validation still checks the order.
+      node.items = tuple.length === 1 ? tuple[0] : { anyOf: tuple as JSONSchema7Definition[] };
+    }
+    node.items = toStrictNode((node.items as JSONSchema7Definition | undefined) ?? true, 'other', options);
+  } else {
+    delete node.items;
+    delete node.prefixItems;
+  }
+
+  if (hasType(node, 'object')) {
+    const properties = (node.properties ?? {}) as Record<string, JSONSchema7Definition>;
+    const required = new Set(Array.isArray(node.required) ? node.required : []);
+    const optional: string[] = [];
+    for (const [key, value] of Object.entries(properties)) {
+      const strictValue = toStrictNode(value, 'property', options);
+      if (required.has(key)) {
+        properties[key] = strictValue;
+      } else {
+        optional.push(key);
+        properties[key] = withNull(strictValue);
+      }
+    }
+    if (isSchemaObject(node.patternProperties)) {
+      for (const [key, value] of Object.entries(node.patternProperties)) {
+        node.patternProperties[key] = toStrictNode(value, 'other', options);
+      }
+    }
+    node.properties = properties;
+    node.required = Object.keys(properties);
+    // Free-form objects (`z.record()`, `additionalProperties: {...}`) cannot be expressed in strict mode and are closed.
+    node.additionalProperties = false;
+    if (optional.length) {
+      node['x-optional'] = optional;
+    } else {
+      delete node['x-optional'];
+    }
+  } else {
+    delete node.properties;
+    delete node.required;
+    delete node.additionalProperties;
+    delete node.patternProperties;
+  }
+
+  return node;
+}
+
+/** Lets an optional property be sent as `null`, which strict mode needs because every property is required. */
+function withNull(schema: JSONSchema7Definition): JSONSchema7Definition {
+  if (typeof schema === 'boolean') return schema;
+  const node = schema as JSONSchema7 & Record<string, unknown>;
+
+  if (node.$ref !== undefined) {
+    return { anyOf: [node, { type: 'null' }] };
+  }
+  if (Array.isArray(node.anyOf) && !node.anyOf.some(branch => isSchemaObject(branch) && branch.type === 'null')) {
+    node.anyOf = [...node.anyOf, { type: 'null' }];
+  }
+  if (node.type !== undefined && !hasType(node, 'null')) {
+    node.type = [...(Array.isArray(node.type) ? node.type : [node.type]), 'null'];
+  }
+  if (node.const !== undefined) {
+    node.enum = [node.const, null];
+    delete node.const;
+  } else if (Array.isArray(node.enum) && !node.enum.includes(null)) {
+    node.enum = [...node.enum, null];
+  }
+  return node;
+}
+
+function checkStrictLimits(schema: JSONSchema7): void {
+  // Both limits apply to the root and to each `$defs` entry on its own: definitions do not add to the root's counts.
+  const roots = [schema];
+  for (const keyword of ['$defs', 'definitions'] as const) {
+    const defs = (schema as Record<string, unknown>)[keyword];
+    if (isSchemaObject(defs)) for (const def of Object.values(defs)) if (isSchemaObject(def)) roots.push(def);
+  }
+
+  const countProperties = (node: JSONSchema7): number => {
+    let count = isSchemaObject(node.properties) ? Object.keys(node.properties).length : 0;
+    forEachSubschema(node, child => (count += countProperties(child)), true);
+    return count;
+  };
+  const properties = Math.max(...roots.map(countProperties));
+  if (properties > OPENAI_STRICT_MAX_PROPERTIES) {
+    throw new OpenAISchemaLimitError(
+      `OpenAI strict mode allows at most ${OPENAI_STRICT_MAX_PROPERTIES} object properties in a schema; this schema has ${properties}. Split it, or send it without strict mode.`,
+    );
+  }
+
+  // Nesting counts objects only: arrays and `anyOf` add no level.
+  const depthOf = (node: JSONSchema7): number => {
+    let deepest = 0;
+    const visitChild = (child: JSONSchema7) => {
+      deepest = Math.max(deepest, depthOf(child));
+    };
+    const record = node as Record<string, unknown>;
+    for (const keyword of ['properties', 'patternProperties'] as const) {
+      const map = record[keyword];
+      if (isSchemaObject(map)) for (const child of Object.values(map)) if (isSchemaObject(child)) visitChild(child);
+    }
+    for (const keyword of ['items', 'additionalProperties'] as const) {
+      if (isSchemaObject(record[keyword])) visitChild(record[keyword] as JSONSchema7);
+    }
+    if (Array.isArray(node.anyOf)) for (const branch of node.anyOf) if (isSchemaObject(branch)) visitChild(branch);
+    return deepest + (hasType(node, 'object') ? 1 : 0);
+  };
+  const nesting = Math.max(...roots.map(depthOf));
+  if (nesting > OPENAI_STRICT_MAX_NESTING) {
+    throw new OpenAISchemaLimitError(
+      `OpenAI strict mode allows at most ${OPENAI_STRICT_MAX_NESTING} levels of nested objects; this schema has ${nesting}. Flatten it, or send it without strict mode.`,
+    );
+  }
+}

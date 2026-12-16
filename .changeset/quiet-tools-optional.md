@@ -3,11 +3,21 @@
 '@mastra/schema-compat': minor
 ---
 
-OpenAI tools now keep their optional fields optional. Before, Mastra listed every optional tool field as required and nullable for OpenAI models, and some models then filled fields they should have left out with placeholder values, such as `"."` or `false`. A tool without `strict` is now sent with `strict: false`, and its optional fields and fields with a default stay out of `required`. Set `strict: true` on a tool to keep the strict rewrite. Mastra still removes string formats and patterns OpenAI doesn't accept, and still turns a `null` sent for an optional field into `undefined`.
+OpenAI tool schemas are now sent as written when OpenAI accepts them, and changed only where OpenAI would reject them. Before, Mastra listed every optional tool field as required and nullable and moved formats, patterns, lengths and number bounds into the description, and some models then filled fields they should have left out with placeholder values such as `"."` or `false`.
 
-When a request to a native OpenAI model is strict anyway (another tool sets `strict: true`, or strict structured output is on), Mastra prepares the other tools for strict mode too, so OpenAI accepts the request. Groq models keep the strict rewrite, because Groq validates tool calls strictly. So do AI SDK v4 OpenAI models with structured outputs, which send every tool strict.
+A tool without `strict` is now sent with `strict: false`. Its optional fields and fields with a default stay out of `required`, and its formats, patterns, lengths and bounds stay in the schema. Mastra only removes what OpenAI rejects in every mode: JavaScript-only regex syntax such as `\p{L}` or `(?<name>...)`, and object or array `enum` and `const` values. A root union of objects becomes one object, because OpenAI requires an object at the root.
 
-`OpenAISchemaCompatLayer` and `OpenAIReasoningSchemaCompatLayer` take a new `{ strict }` option. It defaults to `true`, the current behaviour.
+For a strict tool (`strict: true`, Groq models, AI SDK v4 OpenAI models with structured outputs, or a native OpenAI request that is strict for another reason) Mastra applies OpenAI's strict-mode rules and nothing more:
+
+- every property is required, and an optional property also accepts `null`, which Mastra turns back into `undefined` before the tool runs
+- every object gets `additionalProperties: false`
+- keywords strict mode rejects are removed: `allOf` (merged), `oneOf` (sent as `anyOf`), `not`, `if`/`then`/`else`, `uniqueItems`, `contains`, `minProperties`/`maxProperties`, `propertyNames`, `dependentRequired`, `dependentSchemas`, string formats other than the nine OpenAI supports, regex lookaround and backreferences, and keywords next to `$ref`
+- fine-tuned (`ft:`) models also lose length, range, pattern and format keywords
+- a schema over OpenAI's limits (10 levels of nesting, 5,000 properties, 1,000 enum values) throws an error that says which limit it exceeds
+
+Mastra still validates tool arguments against the original schema, so removed keywords are still checked.
+
+`OpenAISchemaCompatLayer` and `OpenAIReasoningSchemaCompatLayer` take a new `{ strict }` option. It defaults to `true`.
 
 ```ts
 const layer = new OpenAISchemaCompatLayer(modelInfo, { strict: false });

@@ -789,7 +789,7 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
       expect(buildFor(false)).toEqual({ required: [], strict: false });
     });
 
-    it('still removes string checks OpenAI rejects when the tool is not strict', () => {
+    it('removes the emoji pattern OpenAI rejects and keeps the format it accepts when the tool is not strict', () => {
       const tool = createTool({
         id: 'emoji-tool',
         description: 'Takes an emoji',
@@ -798,8 +798,9 @@ describe('CoreToolBuilder - Schema Compatibility in Validation', () => {
       });
       const coreTool = buildCoreTool(tool, 'emojiTool', openaiModelConfig);
       const icon = ((coreTool.parameters as any).jsonSchema ?? coreTool.parameters).properties.icon;
+      // gpt-4.1-mini rejects the \p{...} regex syntax with or without strict mode; only strict mode checks formats.
       expect(icon).not.toHaveProperty('pattern');
-      expect(icon.format).not.toBe('emoji');
+      expect(icon.format).toBe('emoji');
     });
   });
 });

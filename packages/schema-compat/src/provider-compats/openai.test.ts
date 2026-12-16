@@ -88,90 +88,78 @@ describe('OpenAISchemaCompatLayer', () => {
       required: ['query'],
     };
 
-    it('keeps recursive object structure only in the object branch', () => {
+    it('adds null to a multi-type optional property and keeps its keywords in place', () => {
       const result = compat.processToJSONSchema(structuredClone(searchToolSchema) as any) as Record<string, any>;
-      const filter = result.properties.filter;
 
-      expect(filter).not.toHaveProperty('properties');
-      expect(filter).not.toHaveProperty('required');
-      expect(filter).not.toHaveProperty('additionalProperties');
-      expect(filter).not.toHaveProperty('x-optional');
-      expect(filter).not.toHaveProperty('type');
-
-      const types = filter.anyOf.map((b: any) => b.type);
-      expect(types).toEqual(['string', 'object', 'null']);
-
-      expect(filter.description).toBe('Filter object or saved filter name');
-      const objectBranch = filter.anyOf.find((b: any) => b.type === 'object');
-      expect(objectBranch.properties.field).toEqual({ type: 'string' });
-      expect(objectBranch.additionalProperties).toBe(false);
-      expect(objectBranch.required).toEqual(['field', 'note']);
-      expect(objectBranch['x-optional']).toEqual(['note']);
-
-      const stringBranch = filter.anyOf.find((b: any) => b.type === 'string');
-      expect(stringBranch).toEqual({ type: 'string' });
-      expect(JSON.stringify(result).split('Filter object or saved filter name').length - 1).toBe(1);
-
-      expect(result.required).toContain('filter');
-      expect(result['x-optional']).toContain('filter');
-      expect(result.additionalProperties).toBe(false);
+      expect(result.properties.filter).toEqual({
+        type: ['string', 'object', 'null'],
+        description: 'Filter object or saved filter name',
+        properties: { field: { type: 'string' }, note: { type: ['string', 'null'] } },
+        required: ['field', 'note'],
+        additionalProperties: false,
+      });
+      expect(result.required).toEqual(['query', 'filter']);
+      expect(JSON.stringify(result)).not.toContain('x-optional');
     });
 
-    it('keeps numeric format and range keywords only in the typed branch', () => {
-      const schema = {
+    it('adds null to the enum of an optional enum or const property', () => {
+      const result = compat.processToJSONSchema({
         type: 'object',
         properties: {
-          pageSize: { type: 'integer', format: 'int32', description: 'Max files.' },
-          ratio: { type: 'number', minimum: 0, maximum: 1, multipleOf: 0.5 },
-          count: { type: ['integer', 'null'], format: 'int64', exclusiveMinimum: 0 },
+          mode: { type: ['string', 'integer'], enum: ['fast', 'slow', 1, 2] },
+          encoding: { type: 'string', enum: ['utf8', 'base64'] },
+          kind: { type: 'string', const: 'input' },
+          requiredKind: { type: 'string', const: 'input' },
         },
-      };
-      const result = compat.processToJSONSchema(structuredClone(schema) as any) as Record<string, any>;
-      const { pageSize, ratio, count } = result.properties;
+        required: ['requiredKind'],
+      } as any) as Record<string, any>;
 
-      expect(pageSize).toEqual({
-        description: 'Max files.',
-        anyOf: [{ type: 'integer', format: 'int32', description: 'Max files.' }, { type: 'null' }],
+      expect(result.properties.mode).toEqual({
+        type: ['string', 'integer', 'null'],
+        enum: ['fast', 'slow', 1, 2, null],
       });
-      for (const keyword of ['minimum', 'maximum', 'multipleOf', 'format']) {
-        expect(ratio).not.toHaveProperty(keyword);
+      expect(result.properties.encoding).toEqual({ type: ['string', 'null'], enum: ['utf8', 'base64', null] });
+      expect(result.properties.kind).toEqual({ type: ['string', 'null'], enum: ['input', null] });
+      expect(result.properties.requiredKind).toEqual({ type: 'string', const: 'input' });
+
+      const validate = new Ajv({ strict: false }).compile(result);
+      expect(validate({ mode: null, encoding: null, kind: null, requiredKind: 'input' })).toBe(true);
+      expect(validate({ mode: 'other', encoding: null, kind: null, requiredKind: 'input' })).toBe(false);
+    });
+
+    it('grows linearly with nesting depth for multi-type optional properties', () => {
+      function nested(depth: number): Record<string, any> {
+        if (depth === 0) {
+          return {
+            type: 'object',
+            properties: { sentinel: { type: 'string', description: 'SENTINEL_MARKER' } },
+            required: ['sentinel'],
+            additionalProperties: false,
+          };
+        }
+        return {
+          type: 'object',
+          properties: {
+            filter: {
+              type: ['object', 'string'],
+              properties: { child: nested(depth - 1) },
+              required: ['child'],
+              additionalProperties: false,
+            },
+          },
+          required: [],
+          additionalProperties: false,
+        };
       }
-      expect(ratio.anyOf.map((b: any) => b.type)).toEqual(['number', 'null']);
-      expect(ratio.description).toContain('greater than or equal to 0');
-      expect(ratio.description).toContain('lower than or equal to 1');
-      expect(ratio.description).toContain('multiple of 0.5');
-      expect(count).toEqual({
-        description: 'constraints: greater than 0',
-        anyOf: [{ type: 'integer', format: 'int64' }, { type: 'null' }],
+
+      // Each level adds two objects; depth 4 is 9 levels, inside OpenAI's limit of 10.
+      const sizes = [1, 2, 4].map(depth => {
+        const json = JSON.stringify(compat.processToJSONSchema(nested(depth) as any));
+        expect(json.split('SENTINEL_MARKER').length - 1).toBe(1);
+        return json.length;
       });
-    });
-
-    it('keeps a string format on the string branch of a mixed string/integer type', () => {
-      const schema = {
-        type: 'object',
-        properties: { when: { type: ['string', 'integer'], format: 'date-time' } },
-      };
-      const result = compat.processToJSONSchema(structuredClone(schema) as any) as Record<string, any>;
-      const { when } = result.properties;
-
-      expect(when).not.toHaveProperty('format');
-      const [stringBranch, integerBranch, nullBranch] = when.anyOf;
-      expect(stringBranch.type).toBe('string');
-      expect(integerBranch).toEqual({ type: 'integer' });
-      expect(nullBranch).toEqual({ type: 'null' });
-      expect(stringBranch.format ?? stringBranch.description).toContain('date-time');
-    });
-
-    it('keeps a numeric format on the integer branch of a mixed string/integer type', () => {
-      const schema = {
-        type: 'object',
-        properties: { size: { type: ['string', 'integer'], format: 'int32' } },
-      };
-      const result = compat.processToJSONSchema(structuredClone(schema) as any) as Record<string, any>;
-      const { size } = result.properties;
-
-      expect(size).not.toHaveProperty('format');
-      expect(size.anyOf).toEqual([{ type: 'string' }, { type: 'integer', format: 'int32' }, { type: 'null' }]);
+      const perLevel = sizes[1]! - sizes[0]!;
+      expect(sizes[2]!).toBe(sizes[1]! + 2 * perLevel);
     });
 
     it('still accepts an object, a string, and null through the compat validation path', async () => {
@@ -199,367 +187,6 @@ describe('OpenAISchemaCompatLayer', () => {
       });
       expect(result).not.toHaveProperty('issues');
       expect(result.value.filter.note).toBeUndefined();
-    });
-
-    it('keeps recursive object structure only in the object branch for single-type properties', () => {
-      const result = compat.processToJSONSchema({
-        type: 'object',
-        properties: {
-          filter: {
-            type: 'object',
-            description: 'Nested filter',
-            properties: {
-              field: { type: 'string', description: 'SINGLE_OBJECT_SENTINEL' },
-              operator: { type: 'string' },
-            },
-            required: ['field', 'operator'],
-            additionalProperties: false,
-            anyOf: [
-              {
-                type: 'object',
-                properties: {
-                  operator: { type: 'string' },
-                  field: { description: 'SINGLE_OBJECT_SENTINEL', type: 'string' },
-                },
-                required: ['operator', 'field'],
-                additionalProperties: false,
-              },
-              { type: 'null' },
-            ],
-          },
-        },
-        required: [],
-      } as any) as Record<string, any>;
-
-      const filter = result.properties.filter;
-      expect(filter).not.toHaveProperty('properties');
-      expect(filter).not.toHaveProperty('required');
-      expect(filter).not.toHaveProperty('additionalProperties');
-      expect(filter).not.toHaveProperty('x-optional');
-      expect(filter).not.toHaveProperty('type');
-      expect(filter.description).toBe('Nested filter');
-
-      const objectBranch = filter.anyOf.find((b: any) => b.type === 'object');
-      expect(objectBranch.properties).toEqual({
-        field: {
-          type: 'string',
-          description: 'SINGLE_OBJECT_SENTINEL',
-        },
-        operator: { type: 'string' },
-      });
-      expect(objectBranch.required).toEqual(['field', 'operator']);
-      expect(objectBranch.additionalProperties).toBe(false);
-      expect(filter.anyOf.find((b: any) => b.type === 'null')).toEqual({ type: 'null' });
-      expect(JSON.stringify(filter).split('SINGLE_OBJECT_SENTINEL').length - 1).toBe(1);
-    });
-
-    it('keeps enum and const constraints out of the null branch for single-type properties', async () => {
-      const schema = {
-        type: 'object',
-        properties: {
-          filter: {
-            type: 'object',
-            enum: [{ field: 'name' }],
-            properties: { field: { type: 'string' } },
-            required: ['field'],
-            additionalProperties: false,
-          },
-          tags: {
-            type: 'array',
-            const: ['stable'],
-            items: { type: 'string' },
-          },
-        },
-        required: [],
-      } as any;
-      const compatSchema = compat.processToCompatSchema(schema);
-      const result = compatSchema['~standard'].jsonSchema.input({ target: 'draft-07' }) as Record<string, any>;
-
-      const filter = result.properties.filter;
-      expect(filter).not.toHaveProperty('enum');
-      expect(filter.anyOf).toEqual([
-        {
-          type: 'object',
-          enum: [{ field: 'name' }],
-          properties: { field: { type: 'string' } },
-          required: ['field'],
-          additionalProperties: false,
-        },
-        { type: 'null' },
-      ]);
-
-      const tags = result.properties.tags;
-      expect(tags).not.toHaveProperty('const');
-      expect(tags.anyOf).toEqual([{ type: 'array', items: { type: 'string' }, const: ['stable'] }, { type: 'null' }]);
-
-      const nullResult: any = await compatSchema['~standard'].validate({ filter: null, tags: null });
-      expect(nullResult).not.toHaveProperty('issues');
-      expect(nullResult.value).toEqual({ filter: undefined, tags: undefined });
-    });
-
-    it('preserves meaningful anyOf and oneOf constraints inside the non-null branch', () => {
-      const result = compat.processToJSONSchema({
-        type: 'object',
-        properties: {
-          anyFilter: {
-            type: 'object',
-            anyOf: [
-              { properties: { kind: { const: 'x' } }, required: ['kind'] },
-              { properties: { kind: { const: 'y' } }, required: ['kind'] },
-            ],
-            properties: { kind: { type: 'string' } },
-            required: ['kind'],
-            additionalProperties: false,
-          },
-          oneFilter: {
-            type: 'object',
-            oneOf: [
-              { properties: { kind: { const: 'x' } }, required: ['kind'] },
-              { properties: { kind: { const: 'y' } }, required: ['kind'] },
-            ],
-            properties: { kind: { type: 'string' } },
-            required: ['kind'],
-            additionalProperties: false,
-          },
-          arrayFilter: {
-            type: 'array',
-            items: { type: 'string' },
-            anyOf: [{ maxItems: 0 }, { minItems: 2 }],
-          },
-        },
-        required: [],
-      } as any) as Record<string, any>;
-
-      const anyObjectBranch = result.properties.anyFilter.anyOf.find((branch: any) => branch.type === 'object');
-      expect(anyObjectBranch.anyOf).toHaveLength(2);
-      expect(result.properties.anyFilter).not.toHaveProperty('oneOf');
-
-      const oneObjectBranch = result.properties.oneFilter.anyOf.find((branch: any) => branch.type === 'object');
-      expect(oneObjectBranch.oneOf).toHaveLength(2);
-      expect(result.properties.oneFilter).not.toHaveProperty('oneOf');
-
-      const arrayObjectBranch = result.properties.arrayFilter.anyOf.find((branch: any) => branch.type === 'array');
-      expect(arrayObjectBranch.anyOf).toHaveLength(2);
-
-      const validate = new Ajv({ strict: false }).compile(result);
-      expect(validate({ anyFilter: null, oneFilter: null, arrayFilter: null })).toBe(true);
-      expect(validate({ anyFilter: { kind: 'x' }, oneFilter: { kind: 'y' }, arrayFilter: ['a', 'b'] })).toBe(true);
-      expect(validate({ anyFilter: null, oneFilter: null, arrayFilter: [] })).toBe(true);
-      expect(validate({ anyFilter: { kind: 'z' }, oneFilter: { kind: 'x' }, arrayFilter: null })).toBe(false);
-      expect(validate({ anyFilter: { kind: 'x' }, oneFilter: { kind: 'z' }, arrayFilter: null })).toBe(false);
-      expect(validate({ anyFilter: null, oneFilter: null, arrayFilter: ['a'] })).toBe(false);
-    });
-
-    it('keeps items only in the array branch for array/string unions', () => {
-      const result = compat.processToJSONSchema({
-        type: 'object',
-        properties: {
-          tags: {
-            type: ['array', 'string'],
-            items: { type: 'string' },
-          },
-        },
-        required: [],
-      } as any) as Record<string, any>;
-
-      const tags = result.properties.tags;
-      expect(tags).not.toHaveProperty('items');
-
-      const arrayBranch = tags.anyOf.find((b: any) => b.type === 'array');
-      expect(arrayBranch.items).toEqual({ type: 'string' });
-
-      const stringBranch = tags.anyOf.find((b: any) => b.type === 'string');
-      expect(stringBranch).toEqual({ type: 'string' });
-    });
-
-    it('preserves meaningful constraints for nullable multi-type properties', () => {
-      const result = compat.processToJSONSchema({
-        type: 'object',
-        properties: {
-          unionValue: {
-            type: ['object', 'string'],
-            properties: { kind: { const: 'x' } },
-            required: ['kind'],
-            additionalProperties: false,
-            anyOf: [
-              { type: 'string', enum: ['ok', 'blocked'] },
-              {
-                type: 'object',
-                properties: { kind: { const: 'x' } },
-                required: ['kind'],
-                additionalProperties: false,
-              },
-            ],
-          },
-          oneValue: {
-            type: ['object', 'string'],
-            properties: { kind: { const: 'x' } },
-            required: ['kind'],
-            additionalProperties: false,
-            oneOf: [
-              { type: 'string', const: 'ok' },
-              {
-                type: 'object',
-                properties: { kind: { const: 'x' } },
-                required: ['kind'],
-                additionalProperties: false,
-              },
-            ],
-          },
-          notValue: {
-            type: ['string', 'number'],
-            not: { const: 'blocked' },
-          },
-          conditionalValue: {
-            type: ['string', 'number'],
-            if: { type: 'string' },
-            then: { minLength: 2 },
-            else: { minimum: 2 },
-          },
-        },
-        required: [],
-      } as any) as Record<string, any>;
-
-      for (const property of Object.values(result.properties) as any[]) {
-        expect(property.anyOf.find((branch: any) => branch.type === 'null')).toEqual({ type: 'null' });
-      }
-      for (const branch of result.properties.unionValue.anyOf.filter((branch: any) => branch.type !== 'null')) {
-        expect(branch.anyOf).toHaveLength(2);
-      }
-      for (const branch of result.properties.oneValue.anyOf.filter((branch: any) => branch.type !== 'null')) {
-        expect(branch.oneOf).toHaveLength(2);
-      }
-      for (const branch of result.properties.notValue.anyOf.filter((branch: any) => branch.type !== 'null')) {
-        expect(branch.not).toEqual(expect.any(Object));
-      }
-      for (const branch of result.properties.conditionalValue.anyOf.filter((branch: any) => branch.type !== 'null')) {
-        expect(branch.if).toEqual(expect.any(Object));
-        expect(branch.then).toEqual(expect.any(Object));
-        expect(branch.else).toEqual(expect.any(Object));
-      }
-
-      const validate = new Ajv({ strict: false }).compile(result);
-      expect(validate({ unionValue: null, oneValue: null, notValue: null, conditionalValue: null })).toBe(true);
-      expect(validate({ unionValue: { kind: 'x' }, oneValue: 'ok', notValue: 'ok', conditionalValue: 'ok' })).toBe(
-        true,
-      );
-      expect(validate({ unionValue: 'blocked', oneValue: { kind: 'x' }, notValue: 2, conditionalValue: 2 })).toBe(true);
-      expect(validate({ unionValue: 'invalid', oneValue: null, notValue: null, conditionalValue: null })).toBe(false);
-      expect(validate({ unionValue: null, oneValue: 'invalid', notValue: null, conditionalValue: null })).toBe(false);
-      expect(validate({ unionValue: null, oneValue: null, notValue: 'blocked', conditionalValue: null })).toBe(false);
-      expect(validate({ unionValue: null, oneValue: null, notValue: null, conditionalValue: 'x' })).toBe(false);
-      expect(validate({ unionValue: null, oneValue: null, notValue: null, conditionalValue: 1 })).toBe(false);
-    });
-
-    it('keeps semantically equal object const and enum values for nullable multi-type properties', () => {
-      const result = compat.processToJSONSchema({
-        type: 'object',
-        properties: {
-          value: {
-            type: ['object', 'string'],
-            const: { first: 1, second: 2 },
-            enum: [{ second: 2, first: 1 }],
-            properties: {
-              first: { type: 'number' },
-              second: { type: 'number' },
-            },
-            required: ['first', 'second'],
-            additionalProperties: false,
-          },
-        },
-        required: [],
-      } as any) as Record<string, any>;
-
-      expect(result.properties.value.enum).toEqual([{ first: 1, second: 2 }, null]);
-      const validate = new Ajv({ strict: false }).compile(result);
-      expect(validate({ value: null })).toBe(true);
-      expect(validate({ value: { second: 2, first: 1 } })).toBe(true);
-      expect(validate({ value: { first: 1, second: 3 } })).toBe(false);
-    });
-
-    it('compares const JSON values without treating nested keys as schema keywords', () => {
-      const result = compat.processToJSONSchema({
-        type: 'object',
-        properties: {
-          value: {
-            type: 'object',
-            properties: {
-              required: { type: 'array', items: { type: 'string' } },
-            },
-            required: ['required'],
-            additionalProperties: false,
-            const: { required: ['first', 'second'] },
-            anyOf: [
-              {
-                type: 'object',
-                properties: {
-                  required: { type: 'array', items: { type: 'string' } },
-                },
-                required: ['required'],
-                additionalProperties: false,
-                const: { required: ['second', 'first'] },
-              },
-              { type: 'null' },
-            ],
-          },
-        },
-        required: [],
-      } as any) as Record<string, any>;
-
-      const objectBranch = result.properties.value.anyOf.find((branch: any) => branch.type === 'object');
-      expect(objectBranch.anyOf).toHaveLength(2);
-
-      const validate = new Ajv({ strict: false }).compile(result);
-      expect(validate({ value: null })).toBe(true);
-      expect(validate({ value: { required: ['first', 'second'] } })).toBe(false);
-      expect(validate({ value: { required: ['second', 'first'] } })).toBe(false);
-    });
-
-    it('preserves meaningful constraints for nullable single-type primitive properties', () => {
-      const result = compat.processToJSONSchema({
-        type: 'object',
-        properties: {
-          choice: {
-            type: 'string',
-            anyOf: [{ const: 'a' }, { const: 'b' }],
-          },
-          excluded: {
-            type: 'string',
-            not: { const: 'blocked' },
-          },
-        },
-        required: [],
-      } as any) as Record<string, any>;
-
-      const choiceBranch = result.properties.choice.anyOf.find((branch: any) => branch.type === 'string');
-      expect(choiceBranch.anyOf).toHaveLength(2);
-      const excludedBranch = result.properties.excluded.anyOf.find((branch: any) => branch.type === 'string');
-      expect(excludedBranch.not).toEqual(expect.any(Object));
-      expect(result.properties.excluded).not.toHaveProperty('not');
-
-      const validate = new Ajv({ strict: false }).compile(result);
-      expect(validate({ choice: null, excluded: null })).toBe(true);
-      expect(validate({ choice: 'a', excluded: 'ok' })).toBe(true);
-      expect(validate({ choice: 'b', excluded: 'allowed' })).toBe(true);
-      expect(validate({ choice: 'c', excluded: null })).toBe(false);
-      expect(validate({ choice: null, excluded: 'blocked' })).toBe(false);
-    });
-
-    it('handles type arrays that already include null', () => {
-      const result = compat.processToJSONSchema({
-        type: 'object',
-        properties: {
-          value: { type: ['string', 'null'], minLength: 2 },
-        },
-        required: [],
-      } as any) as Record<string, any>;
-
-      const value = result.properties.value;
-      // string constraints were already folded into the description by preprocessing
-      expect(value.anyOf).toEqual([{ type: 'string' }, { type: 'null' }]);
-      expect(value.description).toContain('minimum length 2');
-      expect(value).not.toHaveProperty('type');
-      expect(value).not.toHaveProperty('minLength');
     });
 
     it('preserves parent date metadata when traversing a multi-type property', async () => {
@@ -592,173 +219,6 @@ describe('OpenAISchemaCompatLayer', () => {
       const result: any = await compatSchema['~standard'].validate({ timestamp: '2026-08-12T12:00:00.000Z' });
       expect(result).not.toHaveProperty('issues');
       expect(result.value.timestamp).toEqual(new Date('2026-08-12T12:00:00.000Z'));
-    });
-
-    it('keeps multi-type enum constraints once while accepting optional nulls', async () => {
-      const compatSchema = compat.processToCompatSchema({
-        type: 'object',
-        properties: {
-          mode: { type: ['string', 'integer'], enum: ['fast', 'slow', 1, 2] },
-        },
-        required: [],
-      } as any);
-      const result = compatSchema['~standard'].jsonSchema.input({ target: 'draft-07' }) as Record<string, any>;
-
-      const mode = result.properties.mode;
-      expect(mode.enum).toEqual(['fast', 'slow', 1, 2, null]);
-      expect(mode.anyOf).toEqual([{ type: 'string' }, { type: 'integer' }, { type: 'null' }]);
-      expect(JSON.stringify(mode).split('"enum"').length - 1).toBe(1);
-
-      const nullResult: any = await compatSchema['~standard'].validate({ mode: null });
-      expect(nullResult).not.toHaveProperty('issues');
-      expect(nullResult.value).toEqual({ mode: undefined });
-
-      const validResult: any = await compatSchema['~standard'].validate({ mode: 'fast' });
-      expect(validResult).not.toHaveProperty('issues');
-      const invalidResult: any = await compatSchema['~standard'].validate({ mode: 'invalid' });
-      expect(invalidResult).toHaveProperty('issues');
-    });
-
-    it('grows linearly for reordered nested single-type optional objects', () => {
-      function reverseSchemaOrder(value: unknown): unknown {
-        if (Array.isArray(value)) return value.map(reverseSchemaOrder).reverse();
-        if (!value || typeof value !== 'object') return value;
-        return Object.fromEntries(
-          Object.entries(value)
-            .reverse()
-            .map(([key, child]) => [key, reverseSchemaOrder(child)]),
-        );
-      }
-
-      function nested(depth: number): Record<string, any> {
-        if (depth === 0) {
-          return {
-            type: 'object',
-            properties: {
-              sentinel: { type: 'string', description: 'SINGLE_TYPE_SENTINEL' },
-              sibling: { type: 'number' },
-            },
-            required: ['sentinel', 'sibling'],
-            additionalProperties: false,
-          };
-        }
-        const child = nested(depth - 1);
-        return {
-          type: 'object',
-          properties: {
-            filter: {
-              type: 'object',
-              properties: { child },
-              required: ['child'],
-              additionalProperties: false,
-              anyOf: [
-                {
-                  type: 'object',
-                  properties: { child: reverseSchemaOrder(child) },
-                  required: ['child'],
-                  additionalProperties: false,
-                },
-                { type: 'null' },
-              ],
-            },
-          },
-          required: [],
-          additionalProperties: false,
-        };
-      }
-
-      const sizes: number[] = [];
-      for (const depth of [1, 2, 8]) {
-        const json = JSON.stringify(compat.processToJSONSchema(nested(depth) as any));
-        expect(json.split('SINGLE_TYPE_SENTINEL').length - 1).toBe(1);
-        sizes.push(json.length);
-      }
-
-      const perLevel = sizes[1]! - sizes[0]!;
-      expect(sizes[2]!).toBe(sizes[1]! + 6 * perLevel);
-    });
-
-    it('grows linearly for nested multi-type optional properties', () => {
-      function nested(depth: number): Record<string, any> {
-        if (depth === 0) {
-          return {
-            type: 'object',
-            properties: { sentinel: { type: 'string', description: 'SENTINEL_MARKER' } },
-            required: ['sentinel'],
-            additionalProperties: false,
-          };
-        }
-        return {
-          type: 'object',
-          properties: {
-            filter: {
-              type: ['object', 'string'],
-              properties: { child: nested(depth - 1) },
-              required: ['child'],
-              additionalProperties: false,
-            },
-          },
-          required: [],
-          additionalProperties: false,
-        };
-      }
-
-      const sizes: number[] = [];
-      for (const depth of [1, 2, 8]) {
-        const json = JSON.stringify(compat.processToJSONSchema(nested(depth) as any));
-        expect(json.split('SENTINEL_MARKER').length - 1).toBe(1);
-        sizes.push(json.length);
-      }
-
-      const perLevel = sizes[1]! - sizes[0]!;
-      expect(sizes[2]!).toBe(sizes[1]! + 6 * perLevel);
-    });
-
-    it('allows null for optional typed scalar enum and const properties', async () => {
-      const schema = {
-        type: 'object',
-        properties: {
-          encoding: { type: 'string', enum: ['utf8', 'base64'] },
-          kind: { type: 'string', const: 'input' },
-          requiredEncoding: { type: 'string', enum: ['utf8', 'base64'] },
-          requiredKind: { type: 'string', const: 'input' },
-        },
-        required: ['requiredEncoding', 'requiredKind'],
-      } as const;
-      const compatSchema = compat.processToCompatSchema(schema);
-      const result = compatSchema['~standard'].jsonSchema.input({ target: 'draft-07' }) as Record<string, any>;
-
-      const encoding = result.properties.encoding;
-      expect(encoding).not.toHaveProperty('enum');
-      expect(encoding.anyOf).toEqual([{ type: 'string', enum: ['utf8', 'base64'] }, { type: 'null' }]);
-
-      const kind = result.properties.kind;
-      expect(kind).not.toHaveProperty('const');
-      expect(kind.anyOf).toEqual([{ type: 'string', const: 'input' }, { type: 'null' }]);
-
-      const validate = new Ajv({ strict: false }).compile(result);
-      expect(validate({ encoding: null, kind: null, requiredEncoding: 'utf8', requiredKind: 'input' })).toBe(true);
-      expect(validate({ encoding: 'base64', kind: 'input', requiredEncoding: 'utf8', requiredKind: 'input' })).toBe(
-        true,
-      );
-      expect(validate({ encoding: 'hex', kind: 'output', requiredEncoding: 'utf8', requiredKind: 'input' })).toBe(
-        false,
-      );
-      expect(validate({ encoding: null, kind: null, requiredEncoding: null, requiredKind: null })).toBe(false);
-
-      const nullResult: any = await compatSchema['~standard'].validate({
-        encoding: null,
-        kind: null,
-        requiredEncoding: 'utf8',
-        requiredKind: 'input',
-      });
-      expect(nullResult).not.toHaveProperty('issues');
-      expect(nullResult.value).toEqual({
-        encoding: undefined,
-        kind: undefined,
-        requiredEncoding: 'utf8',
-        requiredKind: 'input',
-      });
     });
   });
 
@@ -1077,14 +537,20 @@ describe('OpenAISchemaCompatLayer without strict mode', () => {
     expect(result.properties.filters.additionalProperties).toEqual({ type: 'string' });
   });
 
-  it('still removes string checks and formats OpenAI rejects', () => {
-    const compat = new OpenAISchemaCompatLayer(modelInfo, { strict: false });
-    const result = compat.processToAISDKSchema(z.object({ icon: z.string().emoji(), code: z.string().regex(/^a/) }))
-      .jsonSchema as Record<string, any>;
+  it('keeps string formats and patterns as written, since OpenAI only checks them in strict mode', () => {
+    const schema = z.object({
+      email: z.string().email(),
+      icon: z.string().emoji(),
+      code: z.string().regex(/^[a-z]+$/),
+    });
+    const result = new OpenAISchemaCompatLayer(
+      { provider: 'openai', modelId: 'gpt-4.1-mini', supportsStructuredOutputs: false },
+      { strict: false },
+    ).processToJSONSchema(schema) as any;
 
-    expect(result.properties.icon).not.toHaveProperty('pattern');
-    expect(result.properties.icon.format).toBeUndefined();
-    expect(result.properties.code).not.toHaveProperty('pattern');
+    expect(result.properties.email.format).toBe('email');
+    expect(result.properties.icon.format).toBe('emoji');
+    expect(result.properties.code.pattern).toBe('^[a-z]+$');
   });
 
   it('accepts a call that leaves optional fields out', () => {

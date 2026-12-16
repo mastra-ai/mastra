@@ -191,7 +191,7 @@ describe('AISDKV5LanguageModel', () => {
       const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
       expect(call.providerOptions.openai.strictJsonSchema).toBe(true);
       expect(call.tools[0].inputSchema.required).toEqual(['query', 'limit']);
-      expect(call.tools[0].inputSchema.properties.limit.anyOf).toContainEqual({ type: 'null' });
+      expect(call.tools[0].inputSchema.properties.limit).toEqual({ type: ['number', 'null'] });
       expect(call.tools[0].inputSchema.additionalProperties).toBe(false);
       expect(call.tools[1].inputSchema).toEqual(strictReadySchema);
     });

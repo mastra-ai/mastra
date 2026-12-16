@@ -1,0 +1,462 @@
+import type { JSONSchema7 } from 'json-schema';
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
+import { OpenAISchemaCompatLayer } from './openai';
+import { OpenAISchemaLimitError } from './openai-schema';
+
+// Every row was sent live to OpenAI (Chat Completions and Responses; gpt-4.1-mini, gpt-5.4-mini, gpt-6-luna) with and
+// without strict mode. A row keeps a keyword unchanged when OpenAI accepted it, and changes it only when OpenAI
+// rejected it. `SAME` means the property is sent exactly as written.
+const SAME = Symbol('same');
+type Expected = JSONSchema7 | boolean | typeof SAME;
+
+const layer = (strict: boolean, modelId = 'gpt-6-luna', provider = 'openai.responses') =>
+  new OpenAISchemaCompatLayer({ provider, modelId, supportsStructuredOutputs: false }, { strict });
+
+// What Mastra sends for a schema when no compat layer applies.
+const asConverted = (schema: unknown) =>
+  standardSchemaToJSONSchema(toStandardSchema(schema as any), { target: 'draft-07', io: 'input' }) as any;
+
+const rootFor = (prop: JSONSchema7 | boolean) =>
+  ({ type: 'object', properties: { v: prop }, required: ['v'], additionalProperties: false }) as JSONSchema7;
+
+function sentProperty(prop: JSONSchema7 | boolean, strict: boolean, modelId?: string) {
+  return (layer(strict, modelId).processToJSONSchema(rootFor(prop) as any) as any).properties.v;
+}
+
+/** Root-level output without the `$schema` marker the conversion adds. */
+function sentRoot(schema: unknown, strict: boolean) {
+  const { $schema: _, ...rest } = layer(strict).processToJSONSchema(schema as any) as any;
+  return rest;
+}
+
+const S: JSONSchema7 = { type: 'string' };
+const closed = (properties: Record<string, JSONSchema7>, extra: JSONSchema7 = {}): JSONSchema7 => ({
+  type: 'object',
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+  ...extra,
+});
+
+const matrix: Array<{ keyword: string; input: JSONSchema7 | boolean; strict: Expected; nonStrict: Expected }> = [
+  // strings
+  { keyword: 'minLength', input: { type: 'string', minLength: 3 }, strict: SAME, nonStrict: SAME },
+  { keyword: 'maxLength', input: { type: 'string', maxLength: 20 }, strict: SAME, nonStrict: SAME },
+  { keyword: 'pattern', input: { type: 'string', pattern: '^[a-z]+$' }, strict: SAME, nonStrict: SAME },
+  { keyword: 'pattern \\p{...}', input: { type: 'string', pattern: '^\\p{L}+$' }, strict: S, nonStrict: S },
+  { keyword: 'pattern \\u{...}', input: { type: 'string', pattern: '^\\u{1F600}$' }, strict: S, nonStrict: S },
+  { keyword: 'pattern (?<name>)', input: { type: 'string', pattern: '^(?<y>\\d{4})$' }, strict: S, nonStrict: S },
+  { keyword: 'pattern \\k<name>', input: { type: 'string', pattern: '^(?P<y>a)\\k<y>$' }, strict: S, nonStrict: S },
+  {
+    keyword: 'pattern (?P<name>)',
+    input: { type: 'string', pattern: '^(?P<y>\\d{4})$' },
+    strict: SAME,
+    nonStrict: SAME,
+  },
+  { keyword: 'pattern lookahead', input: { type: 'string', pattern: '^(?!x)[a-z]+$' }, strict: S, nonStrict: SAME },
+  { keyword: 'pattern lookbehind', input: { type: 'string', pattern: '(?<=a)b' }, strict: S, nonStrict: SAME },
+  { keyword: 'pattern \\b', input: { type: 'string', pattern: '\\bfoo\\b' }, strict: S, nonStrict: SAME },
+  { keyword: 'pattern backreference', input: { type: 'string', pattern: '^(a)\\1$' }, strict: S, nonStrict: SAME },
+  { keyword: 'pattern escaped \\\\b', input: { type: 'string', pattern: '^a\\\\b$' }, strict: SAME, nonStrict: SAME },
+  { keyword: 'pattern [\\b]', input: { type: 'string', pattern: '^[\\b]$' }, strict: SAME, nonStrict: SAME },
+  ...(['date-time', 'time', 'date', 'duration', 'email', 'hostname', 'ipv4', 'ipv6', 'uuid'] as const).map(format => ({
+    keyword: `format ${format}`,
+    input: { type: 'string', format } as JSONSchema7,
+    strict: SAME as Expected,
+    nonStrict: SAME as Expected,
+  })),
+  ...(['uri', 'emoji', 'regex', 'cuid', 'base64', 'e164', 'jwt', 'not-a-format'] as const).map(format => ({
+    keyword: `format ${format}`,
+    input: { type: 'string', format } as JSONSchema7,
+    strict: S as Expected,
+    nonStrict: SAME as Expected,
+  })),
+  { keyword: 'contentEncoding', input: { type: 'string', contentEncoding: 'base64' }, strict: SAME, nonStrict: SAME },
+  // numbers
+  { keyword: 'minimum', input: { type: 'number', minimum: 1 }, strict: SAME, nonStrict: SAME },
+  { keyword: 'maximum', input: { type: 'number', maximum: 10 }, strict: SAME, nonStrict: SAME },
+  { keyword: 'exclusiveMinimum', input: { type: 'number', exclusiveMinimum: 0 }, strict: SAME, nonStrict: SAME },
+  { keyword: 'exclusiveMaximum', input: { type: 'number', exclusiveMaximum: 100 }, strict: SAME, nonStrict: SAME },
+  { keyword: 'multipleOf', input: { type: 'number', multipleOf: 5 }, strict: SAME, nonStrict: SAME },
+  { keyword: 'integer format int32', input: { type: 'integer', format: 'int32' }, strict: SAME, nonStrict: SAME },
+  // arrays
+  { keyword: 'minItems', input: { type: 'array', items: S, minItems: 1 }, strict: SAME, nonStrict: SAME },
+  { keyword: 'maxItems', input: { type: 'array', items: S, maxItems: 3 }, strict: SAME, nonStrict: SAME },
+  {
+    keyword: 'uniqueItems',
+    input: { type: 'array', items: S, uniqueItems: true },
+    strict: { type: 'array', items: S },
+    nonStrict: SAME,
+  },
+  {
+    keyword: 'contains',
+    input: { type: 'array', items: S, contains: { const: 'x' }, minContains: 1 },
+    strict: { type: 'array', items: S },
+    nonStrict: SAME,
+  },
+  {
+    keyword: 'tuple items',
+    input: { type: 'array', items: [S, { type: 'number' }], additionalItems: false },
+    strict: { type: 'array', items: { anyOf: [S, { type: 'number' }] } },
+    nonStrict: SAME,
+  },
+  {
+    keyword: 'missing items',
+    input: { type: 'array' },
+    strict: { type: 'array', items: { type: ['string', 'number', 'boolean', 'null'] } },
+    nonStrict: SAME,
+  },
+  // objects
+  {
+    keyword: 'additionalProperties schema',
+    input: { type: 'object', additionalProperties: S },
+    strict: { type: 'object', properties: {}, required: [], additionalProperties: false },
+    nonStrict: SAME,
+  },
+  {
+    keyword: 'additionalProperties missing',
+    input: { type: 'object', properties: { a: S }, required: ['a'] },
+    strict: closed({ a: S }),
+    nonStrict: SAME,
+  },
+  {
+    keyword: 'optional property',
+    input: { type: 'object', properties: { a: S, b: S }, required: ['a'], additionalProperties: false },
+    strict: {
+      type: 'object',
+      properties: { a: S, b: { type: ['string', 'null'] } },
+      required: ['a', 'b'],
+      additionalProperties: false,
+    } as JSONSchema7,
+    nonStrict: SAME,
+  },
+  {
+    keyword: 'patternProperties',
+    input: closed({ a: S }, { patternProperties: { '^x': S } }),
+    strict: SAME,
+    nonStrict: SAME,
+  },
+  {
+    keyword: 'minProperties',
+    input: closed({ a: S }, { minProperties: 1 }),
+    strict: closed({ a: S }),
+    nonStrict: SAME,
+  },
+  {
+    keyword: 'maxProperties',
+    input: closed({ a: S }, { maxProperties: 3 }),
+    strict: closed({ a: S }),
+    nonStrict: SAME,
+  },
+  {
+    keyword: 'propertyNames',
+    input: { type: 'object', propertyNames: { pattern: '^[a-z]+$' }, additionalProperties: S },
+    strict: { type: 'object', properties: {}, required: [], additionalProperties: false },
+    nonStrict: SAME,
+  },
+  {
+    keyword: 'dependentRequired',
+    input: closed({ a: S, b: S }, { dependentRequired: { a: ['b'] } } as JSONSchema7),
+    strict: closed({ a: S, b: S }),
+    nonStrict: SAME,
+  },
+  {
+    keyword: 'dependentSchemas',
+    input: closed({ a: S, b: S }, { dependentSchemas: { a: { required: ['b'] } } } as JSONSchema7),
+    strict: closed({ a: S, b: S }),
+    nonStrict: SAME,
+  },
+  {
+    keyword: 'dependencies',
+    input: closed({ a: S, b: S }, { dependencies: { a: ['b'] } }),
+    strict: closed({ a: S, b: S }),
+    nonStrict: SAME,
+  },
+  // composition
+  { keyword: 'anyOf', input: { anyOf: [S, { type: 'number' }] }, strict: SAME, nonStrict: SAME },
+  {
+    keyword: 'oneOf',
+    input: { oneOf: [S, { type: 'number' }] },
+    strict: { anyOf: [S, { type: 'number' }] },
+    nonStrict: SAME,
+  },
+  { keyword: 'allOf', input: { allOf: [closed({ a: S })] }, strict: closed({ a: S }), nonStrict: SAME },
+  { keyword: 'not', input: { type: 'string', not: { const: 'x' } }, strict: S, nonStrict: SAME },
+  {
+    keyword: 'if/then/else',
+    input: { type: 'string', if: { const: 'a' }, then: { minLength: 1 }, else: { maxLength: 5 } },
+    strict: S,
+    nonStrict: SAME,
+  },
+  { keyword: 'enum', input: { type: 'string', enum: ['a', 'b'] }, strict: SAME, nonStrict: SAME },
+  { keyword: 'const', input: { type: 'string', const: 'a' }, strict: SAME, nonStrict: SAME },
+  { keyword: 'const without type', input: { const: 'a' }, strict: { const: 'a', type: 'string' }, nonStrict: SAME },
+  {
+    keyword: 'object enum value',
+    input: closed({ first: { type: 'number' } }, { enum: [{ first: 1 }] }),
+    strict: closed({ first: { type: 'number' } }),
+    nonStrict: closed({ first: { type: 'number' } }),
+  },
+  { keyword: 'type array', input: { type: ['string', 'number'] }, strict: SAME, nonStrict: SAME },
+  { keyword: 'no type', input: {}, strict: true, nonStrict: SAME },
+  { keyword: 'true', input: true, strict: SAME, nonStrict: SAME },
+  { keyword: 'null', input: { type: 'null' }, strict: SAME, nonStrict: SAME },
+  // annotations
+  { keyword: 'default', input: { type: 'string', default: 'x' }, strict: SAME, nonStrict: SAME },
+  {
+    keyword: 'title/description/examples',
+    input: { type: 'string', title: 'T', description: 'd', examples: ['x'] },
+    strict: SAME,
+    nonStrict: SAME,
+  },
+  { keyword: 'x- extension', input: { type: 'string', 'x-date': true } as JSONSchema7, strict: SAME, nonStrict: SAME },
+];
+
+describe('OpenAI schema rules: keyword matrix', () => {
+  for (const mode of ['strict', 'nonStrict'] as const) {
+    it.each(matrix)(`${mode}: $keyword`, row => {
+      const expected = row[mode] === SAME ? asConverted(rootFor(structuredClone(row.input))).properties.v : row[mode];
+      expect(sentProperty(structuredClone(row.input), mode === 'strict')).toEqual(expected);
+    });
+  }
+
+  it('sends a $ref without sibling keywords in strict mode', () => {
+    const root = {
+      type: 'object',
+      properties: { v: { $ref: '#/$defs/x', description: 'd' } },
+      required: ['v'],
+      additionalProperties: false,
+      $defs: { x: closed({ a: S }) },
+    };
+    expect((layer(true).processToJSONSchema(structuredClone(root) as any) as any).properties.v).toEqual({
+      $ref: '#/$defs/x',
+    });
+    expect(layer(false).processToJSONSchema(structuredClone(root) as any)).toEqual(asConverted(root));
+  });
+
+  it('makes an optional $ref nullable with anyOf in strict mode', () => {
+    const root = {
+      type: 'object',
+      properties: { v: { $ref: '#/$defs/x' } },
+      required: [],
+      additionalProperties: false,
+      $defs: { x: closed({ a: S }) },
+    };
+    expect((layer(true).processToJSONSchema(root as any) as any).properties.v).toEqual({
+      anyOf: [{ $ref: '#/$defs/x' }, { type: 'null' }],
+    });
+  });
+
+  it('lets an optional enum, const or union accept null in strict mode', () => {
+    const root = {
+      type: 'object',
+      properties: {
+        e: { type: 'string', enum: ['a', 'b'] },
+        c: { type: 'string', const: 'a' },
+        u: { anyOf: [S, { type: 'number' }], enum: ['a', 1] },
+      },
+      additionalProperties: false,
+    };
+    const sent = (layer(true).processToJSONSchema(root as any) as any).properties;
+    expect(sent.e).toEqual({ type: ['string', 'null'], enum: ['a', 'b', null] });
+    expect(sent.c).toEqual({ type: ['string', 'null'], enum: ['a', null] });
+    expect(sent.u).toEqual({ anyOf: [S, { type: 'number' }, { type: 'null' }], enum: ['a', 1, null] });
+  });
+
+  it('turns a root union of objects into one object, in both modes', () => {
+    const root = {
+      oneOf: [
+        closed({ kind: { type: 'string', const: 'a' }, a: S }),
+        closed({ kind: { type: 'string', const: 'b' }, b: { type: 'number' } }),
+      ],
+    };
+    expect(sentRoot(structuredClone(root), false)).toEqual({
+      type: 'object',
+      properties: {
+        kind: {
+          anyOf: [
+            { type: 'string', const: 'a' },
+            { type: 'string', const: 'b' },
+          ],
+        },
+        a: S,
+        b: { type: 'number' },
+      },
+      required: ['kind'],
+      additionalProperties: false,
+    });
+    expect(sentRoot(structuredClone(root), true)).toEqual({
+      type: 'object',
+      properties: {
+        kind: {
+          anyOf: [
+            { type: 'string', const: 'a' },
+            { type: 'string', const: 'b' },
+          ],
+        },
+        a: { type: ['string', 'null'] },
+        b: { type: ['number', 'null'] },
+      },
+      required: ['kind', 'a', 'b'],
+      additionalProperties: false,
+    });
+  });
+
+  it('removes length, range, pattern and format keywords for fine-tuned models in strict mode only', () => {
+    const prop = { type: 'string', minLength: 1, maxLength: 5, pattern: '^a', format: 'email' } as JSONSchema7;
+    expect(sentProperty(structuredClone(prop), true, 'ft:gpt-4.1-mini:acme::abc123')).toEqual(S);
+    expect(sentProperty(structuredClone(prop), false, 'ft:gpt-4.1-mini:acme::abc123')).toEqual(prop);
+    const num = { type: 'number', minimum: 1, maximum: 5, multipleOf: 1 } as JSONSchema7;
+    expect(sentProperty(structuredClone(num), true, 'ft:gpt-4.1-mini:acme::abc123')).toEqual({ type: 'number' });
+    const arr = { type: 'array', items: S, minItems: 1, maxItems: 3 } as JSONSchema7;
+    expect(sentProperty(structuredClone(arr), true, 'ft:gpt-4.1-mini:acme::abc123')).toEqual({
+      type: 'array',
+      items: S,
+    });
+  });
+});
+
+describe('OpenAI schema rules: unchanged schemas', () => {
+  const compliant = z.object({
+    query: z.string().min(1).max(200).describe('What to search for'),
+    page: z.number().int().min(1).max(50),
+    when: z.string().datetime(),
+    email: z.string().email().optional(),
+    tags: z.array(z.string()).max(5),
+    mode: z.enum(['fast', 'slow']),
+    nested: z.object({ a: z.boolean() }),
+  });
+
+  it('sends a schema without strict mode exactly as written', () => {
+    const written = z.object({ query: z.string(), limit: z.number().min(1).optional(), label: z.string().url() });
+    const baseline = asConverted(written);
+    expect(layer(false).processToJSONSchema(written)).toEqual(baseline);
+  });
+
+  it('sends a strict-compliant schema exactly as written in strict mode', () => {
+    const strictCompliant = z
+      .object({
+        query: z.string().min(1).max(200),
+        page: z.number().int().min(1).max(50),
+        when: z.string().datetime(),
+        tags: z.array(z.string()).max(5),
+        mode: z.enum(['fast', 'slow']),
+        maybe: z.string().nullable(),
+        nested: z.object({ a: z.boolean() }).strict(),
+      })
+      .strict();
+    const baseline = asConverted(strictCompliant);
+    expect(layer(true).processToJSONSchema(strictCompliant)).toEqual(baseline);
+  });
+
+  it('changes only optional fields when a Zod schema is otherwise strict-compliant', () => {
+    const sent = layer(true).processToJSONSchema(compliant) as any;
+    const baseline = asConverted(compliant);
+    expect(sent.properties.query).toEqual(baseline.properties.query);
+    expect(sent.properties.page).toEqual(baseline.properties.page);
+    expect(sent.properties.when).toEqual(baseline.properties.when);
+    expect(sent.properties.email).toEqual({ ...baseline.properties.email, type: ['string', 'null'] });
+    expect(sent.required).toEqual(Object.keys(baseline.properties));
+    expect(JSON.stringify(sent)).not.toContain('x-optional');
+  });
+});
+
+describe('OpenAI schema rules: validation still checks the original schema', () => {
+  it('rejects values the removed keywords forbid', async () => {
+    const schema = z.object({
+      tags: z.array(z.string()).refine(tags => new Set(tags).size === tags.length, 'unique'),
+      ids: z.array(z.string()).length(2),
+      note: z.string().optional(),
+    });
+    for (const strict of [true, false]) {
+      const compat = layer(strict, 'ft:gpt-4.1-mini:acme::abc123').processToCompatSchema(schema);
+      const ok = await compat['~standard'].validate({ tags: ['a', 'b'], ids: ['x', 'y'], note: null });
+      expect(ok).toEqual({ value: { tags: ['a', 'b'], ids: ['x', 'y'], note: undefined } });
+      const bad = await compat['~standard'].validate({ tags: ['a', 'a'], ids: ['x'], note: null });
+      expect('issues' in bad && bad.issues?.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('still checks a uniqueItems keyword strict mode removes', async () => {
+    const jsonSchema = {
+      type: 'object',
+      properties: { tags: { type: 'array', items: S, uniqueItems: true } },
+      required: ['tags'],
+      additionalProperties: false,
+    };
+    const compat = layer(true).processToCompatSchema(jsonSchema as any);
+    expect((compat['~standard'].jsonSchema.input({ target: 'draft-07' }) as any).properties.tags).toEqual({
+      type: 'array',
+      items: S,
+    });
+    expect('issues' in (await compat['~standard'].validate({ tags: ['a', 'a'] }))).toBe(true);
+    expect('value' in (await compat['~standard'].validate({ tags: ['a', 'b'] }))).toBe(true);
+  });
+
+  it('keeps a date-time string a string', async () => {
+    const compat = layer(true).processToCompatSchema(z.object({ at: z.string().datetime() }));
+    expect(await compat['~standard'].validate({ at: '2026-12-16T00:00:00Z' })).toEqual({
+      value: { at: '2026-12-16T00:00:00Z' },
+    });
+  });
+
+  it('still turns a z.date() string into a Date', async () => {
+    const compat = layer(true).processToCompatSchema(z.object({ at: z.date() }));
+    const result = (await compat['~standard'].validate({ at: '2026-12-16T00:00:00Z' })) as { value: { at: Date } };
+    expect(result.value.at).toBeInstanceOf(Date);
+  });
+});
+
+describe('OpenAI schema rules: strict limits', () => {
+  const nested = (levels: number): JSONSchema7 => {
+    let node: JSONSchema7 = S;
+    for (let i = 0; i < levels; i++) node = closed({ n: node });
+    return node;
+  };
+  const wide = (count: number): JSONSchema7 => {
+    const groups: Record<string, JSONSchema7> = {};
+    let left = count;
+    for (let g = 0; left > 0; g++) {
+      const size = Math.min(99, left - 1);
+      const props: Record<string, JSONSchema7> = {};
+      for (let i = 0; i < size; i++) props[`p${i}`] = S;
+      groups[`g${g}`] = closed(props);
+      left -= size + 1;
+    }
+    return closed(groups);
+  };
+
+  it('accepts 10 levels of objects and rejects 11 with a clear error', () => {
+    expect(() => layer(true).processToJSONSchema(nested(10) as any)).not.toThrow();
+    expect(() => layer(true).processToJSONSchema(nested(11) as any)).toThrow(OpenAISchemaLimitError);
+    expect(() => layer(true).processToJSONSchema(nested(11) as any)).toThrow(
+      'OpenAI strict mode allows at most 10 levels of nested objects; this schema has 11.',
+    );
+  });
+
+  it('does not count arrays, anyOf or $defs as extra levels', () => {
+    const viaArray = closed({ list: { type: 'array', items: nested(9) } });
+    expect(() => layer(true).processToJSONSchema(viaArray as any)).not.toThrow();
+    const viaDefs = { ...closed({ r: { $ref: '#/$defs/d' } }), $defs: { d: nested(10) } };
+    expect(() => layer(true).processToJSONSchema(viaDefs as any)).not.toThrow();
+  });
+
+  it('accepts 5000 properties and rejects more with a clear error', () => {
+    expect(() => layer(true).processToJSONSchema(wide(5000) as any)).not.toThrow();
+    expect(() => layer(true).processToJSONSchema(wide(5002) as any)).toThrow(
+      'OpenAI strict mode allows at most 5000 object properties in a schema; this schema has 5002.',
+    );
+  });
+
+  it('applies no limits without strict mode or on Groq', () => {
+    expect(() => layer(false).processToJSONSchema(nested(11) as any)).not.toThrow();
+    const groq = new OpenAISchemaCompatLayer({
+      provider: 'groq.chat',
+      modelId: 'openai/gpt-oss-120b',
+      supportsStructuredOutputs: false,
+    });
+    expect(() => groq.processToJSONSchema(nested(11) as any)).not.toThrow();
+  });
+});
