@@ -71,3 +71,5 @@ it('publishes PlatformKnowledge types that take nothing from @mastra/core older 
   expect(fromCore.size).toBeGreaterThan(0);
   expect([...fromCore].filter(name => !ALLOWED_CORE_TYPES.has(name))).toEqual([]);
 }, 60_000);
+
+// Temporary: selects this file in CI; reverted in the next commit.

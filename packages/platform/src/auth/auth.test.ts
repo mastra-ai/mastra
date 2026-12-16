@@ -210,3 +210,5 @@ it('honors an abort during bind', async () => {
   controller.abort(new Error('cancelled during startup'));
   await expect(pending).rejects.toThrow('cancelled during startup');
 });
+
+// Temporary: selects this file in CI; reverted in the next commit.
