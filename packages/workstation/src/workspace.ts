@@ -144,7 +144,7 @@ export class Workspace extends Screen {
 
   #openSchedules(agent: PlatformAgent) {
     this.#configOpen = false;
-    this.#schedules ??= new Schedules(this.env, this.project, agent, this.resourceId, {
+    this.#schedules ??= new Schedules(this.env, this.project, agent, {
       openDialog: this.handlers.openDialog,
       onThread: threadId => this.openThread(threadId),
     });

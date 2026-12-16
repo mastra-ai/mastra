@@ -93,14 +93,6 @@ export class PlatformSchedules {
     return this.#client.request<AnySchedule>(this.#path(scheduleId, '/resume'), { method: 'POST' });
   }
 
-  /**
-   * Fires a schedule once now, outside its cadence; `nextFireAt` stays as it was. The fire is queued,
-   * so its trigger row and run arrive shortly after this returns. Needs execute access to the agent.
-   */
-  async run(scheduleId: string): Promise<{ scheduleId: string; claimId: string; scheduledFireAt: number }> {
-    return this.#client.request(this.#path(scheduleId, '/run'), { method: 'POST' });
-  }
-
   /** Reads a schedule's trigger history — one audit row per fire attempt, with its outcome. */
   async listTriggers(scheduleId: string): Promise<PlatformScheduleTrigger[]> {
     const { triggers } = await this.#client.request<{ triggers: PlatformScheduleTrigger[] }>(

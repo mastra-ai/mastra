@@ -50,6 +50,7 @@ const keyHelp = [
   ['Ctrl+A', 'Managed agents'],
   ['Ctrl+N', 'New conversation in the open agent; in the agent list, a new agent'],
   ['Ctrl+T', 'The open agent’s schedules: standing work on a cadence'],
+  ['Ctrl+O', 'In Workstation, open the thread of the latest delegation'],
   ['Ctrl+R', 'Refresh the visible data'],
   ['Ctrl+P', 'Projects: ↑↓ then Enter switches; each keeps its place'],
   ['Ctrl+Q', 'Quit: agent runs keep going on Platform; a coding run is stopped'],

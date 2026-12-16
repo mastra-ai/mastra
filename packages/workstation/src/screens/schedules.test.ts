@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { projectId, reply, resourceId, startTestPlatform } from '../test-server.js';
+import { projectId, resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
 import { formatUntil } from './schedules.js';
@@ -42,7 +42,7 @@ async function openSchedules() {
 const schedules = () => server!.platform.getProject(projectId).schedules.list({ agentId: 'support' });
 
 describe('agent schedules', () => {
-  it('schedules an agent from a dialog into a thread of yours; a rejected cadence keeps what was typed', async () => {
+  it('schedules an agent from a dialog; a rejected time zone keeps what was typed', async () => {
     const app = await openSchedules();
     await vi.waitFor(() => expect(frame(app)).toContain('No schedules. Ctrl+N gives this agent standing work'));
 
@@ -72,31 +72,11 @@ describe('agent schedules', () => {
       timezone: 'Europe/Berlin',
       prompt: 'Triage the refunds opened today',
       status: 'active',
-      resourceId,
     });
-    // Its thread already exists, titled for the schedule: a fire into a missing thread would delete it.
-    const agent = await server!.platform.getProject(projectId).getAgent('support');
-    const { threads } = await agent.listThreads({ resourceId });
-    expect(threads).toContainEqual(
-      expect.objectContaining({ id: (created as { threadId: string }).threadId, title: 'Schedule · nightly-triage' }),
-    );
-  });
-
-  it('takes the schedule back when its thread cannot be made, and a retry schedules it once', async () => {
-    const app = await openSchedules();
-    await press(app, keys.ctrlN, 'Schedule Support');
-    await press(app, 'hourly', 'hourly');
-    app.stdin.write(keys.tab);
-    await press(app, '0 * * * *', '0 * * * *');
-    app.stdin.write(keys.tab);
-    await press(app, 'Watch the queue', 'Watch the queue');
-    server!.failNextThreadCreate(503);
-    await press(app, '\r', 'Memory is unavailable (503)');
-    // No schedule is left behind to fire into a thread that doesn't exist.
-    expect(await schedules()).toEqual([]);
-
-    await press(app, '\r', 'Scheduled hourly');
-    expect(await schedules()).toHaveLength(1);
+    // Each run starts a new conversation, as on the Platform, which refuses a pinned thread or resource.
+    expect(created).not.toHaveProperty('threadId');
+    expect(created).not.toHaveProperty('resourceId');
+    expect(frame(app)).not.toContain('fire now');
   });
 
   it('pauses and resumes after asking, and Escape asks nothing of the server', async () => {
@@ -125,36 +105,28 @@ describe('agent schedules', () => {
     expect((await schedules())[0]!.status).toBe('active');
   });
 
-  it('fires a schedule now: the fire is listed, and t opens the thread the agent answered in', async () => {
+  it('opens the conversation a schedule the agent pinned runs in, with t', async () => {
     const app = await openSchedules();
-    await press(app, keys.ctrlN, 'Schedule Support');
-    await press(app, 'smoke', 'smoke');
-    app.stdin.write(keys.tab);
-    await press(app, '0 3 * * *', '0 3 * * *');
-    app.stdin.write(keys.tab);
-    await press(app, 'Check the queue', 'Check the queue');
-    await press(app, '\r', /smoke\s+active/);
-
-    await press(app, 'f', 'Fire smoke now?');
-    await press(app, '\r', 'Fired smoke; Enter shows its fires, t its thread.');
-    const project = server!.platform.getProject(projectId);
-    const [schedule] = await schedules();
-    await vi.waitFor(async () => expect(await project.schedules.listTriggers(schedule!.id)).toHaveLength(1), {
-      timeout: 10_000,
+    await server!.seedThread({
+      agentId: 'support',
+      threadId: 'triage-1',
+      title: 'Refund triage',
+      at: new Date(Date.now() - 60_000),
+      messages: [{ role: 'user', text: 'Keep an eye on refunds every morning.' }],
     });
-
-    await press(app, '\r', /fires · 1 fire/);
-    await vi.waitFor(() => expect(frame(app)).toMatch(/Outcome\s+\w+/));
-    // Each key on its own: Escape and t written together read as Alt+T.
-    app.stdin.write(keys.escape);
-    await gone(app, '› fires');
+    await server!.seedAgentSchedule({
+      agentId: 'support',
+      name: 'morning-refunds',
+      cron: '0 7 * * *',
+      prompt: 'Check refunds',
+      threadId: 'triage-1',
+    });
+    await press(app, '\x12', /morning-refunds\s+active/);
+    expect(frame(app)).toContain('t thread');
+    expect(frame(app)).toMatch(/Thread\s+triage-1/);
     await press(app, 't', '● Ready');
-    // The conversation, not the schedules, has the content area, with the agent's answer to the fire.
     await gone(app, 'Schedules · Support');
-    await vi.waitFor(() => expect(frame(app)).toContain(reply), { timeout: 10_000 });
-    expect(frame(app)).toContain('Check the queue');
-    // The thread list is read again, so the schedule's thread is there by its title.
-    await vi.waitFor(() => expect(frame(app)).toContain('Schedule · smoke'));
+    await vi.waitFor(() => expect(frame(app)).toContain('Keep an eye on refunds every morning.'));
   });
 
   it('deletes after asking; a schedule gone from the server shows the failure in the dialog', async () => {

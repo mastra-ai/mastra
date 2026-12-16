@@ -20,7 +20,7 @@ export const FLEET_THREADS = 5;
 export const FLEET_MESSAGES = 30;
 /** Reads in flight at once, across the fleet. */
 const CONCURRENCY = 4;
-const POLL_MS = 15_000;
+export const POLL_MS = 15_000;
 const FEED_LIMIT = 200;
 /** Activity this recent counts as the agent being active. */
 const ACTIVE_MS = 10 * 60_000;
@@ -275,6 +275,11 @@ export class FleetView extends Screen {
   #pane: Pane = 'agents';
   #agentCursor = 0;
   #feedCursor = 0;
+  /** What the cursors are on, so a refresh that reorders rows keeps them there. */
+  #agentKey?: string;
+  #feedKey?: string;
+  /** A read is in flight; poll ticks wait for it rather than abort it. */
+  #reading = false;
   #revision = 0;
   #visible = false;
   #polls = 0;
@@ -302,6 +307,7 @@ export class FleetView extends Screen {
     this.effect('poll', [this.#visible], () => {
       if (!this.#visible) return;
       const timer = setInterval(() => {
+        if (this.#reading) return;
         this.#polls++;
         this.changed();
       }, POLL_MS);
@@ -310,9 +316,11 @@ export class FleetView extends Screen {
     this.effect('read', [this.#visible, this.#revision, this.#polls, this.refreshes], () => {
       if (!this.#visible) return;
       const abort = new AbortController();
+      this.#reading = true;
       void readFleet(this.project, this.resourceId, abort.signal)
         .then(fleet => {
           if (abort.signal.aborted) return;
+          this.#reading = false;
           this.#fleet = fleet;
           this.#state = undefined;
           this.#stale = '';
@@ -320,12 +328,26 @@ export class FleetView extends Screen {
         })
         .catch((error: unknown) => {
           if (abort.signal.aborted) return;
+          this.#reading = false;
           if (this.#fleet) this.#stale = `${describeError(error)} · Showing the last read.`;
           else this.#state = errorState(error);
           this.changed();
         });
-      return () => abort.abort();
+      return () => {
+        abort.abort();
+        this.#reading = false;
+      };
     });
+  }
+
+  /** Puts the cursors back on the rows they were on, then clamps them to the lists. */
+  #place(agents: readonly FleetAgent[], events: readonly FleetEvent[]) {
+    const agentAt = agents.findIndex(agent => agent.id === this.#agentKey);
+    const feedAt = events.findIndex(event => event.key === this.#feedKey);
+    this.#agentCursor = Math.max(0, Math.min(agents.length - 1, agentAt >= 0 ? agentAt : this.#agentCursor));
+    this.#feedCursor = Math.max(0, Math.min(events.length - 1, feedAt >= 0 ? feedAt : this.#feedCursor));
+    this.#agentKey = agents[this.#agentCursor]?.id;
+    this.#feedKey = events[this.#feedCursor]?.key;
   }
 
   #agents(): (FleetAgent & { operator?: CodingRunRecord })[] {
@@ -359,7 +381,7 @@ export class FleetView extends Screen {
       return agent.operator.status === 'running'
         ? { text: 'running', color: theme.success }
         : { text: 'idle', color: theme.muted };
-    if (agent.error) return { text: 'unread', color: theme.error };
+    if (agent.error) return { text: 'read failed', color: theme.error };
     if (agent.due) return { text: `owes ${agent.due}`, color: theme.warning };
     if (agent.lastActivity && now - agent.lastActivity < ACTIVE_MS) return { text: 'active', color: theme.success };
     return { text: 'idle', color: theme.muted };
@@ -368,6 +390,12 @@ export class FleetView extends Screen {
   handleKey(data: string): boolean {
     const agents = this.#agents();
     const events = this.#events();
+    this.#place(agents, events);
+    // A notice is read once; the next key gives the line back to the scope note.
+    if (this.#notice) {
+      this.#notice = '';
+      this.changed();
+    }
     if (isKey(data, 'tab')) {
       this.#pane = this.#pane === 'agents' ? 'feed' : 'agents';
       this.changed();
@@ -378,6 +406,8 @@ export class FleetView extends Screen {
       if (this.#pane === 'agents')
         this.#agentCursor = Math.max(0, Math.min(agents.length - 1, this.#agentCursor + step));
       else this.#feedCursor = Math.max(0, Math.min(events.length - 1, this.#feedCursor + step));
+      this.#agentKey = agents[this.#agentCursor]?.id;
+      this.#feedKey = events[this.#feedCursor]?.key;
       this.changed();
       return true;
     }
@@ -398,8 +428,13 @@ export class FleetView extends Screen {
     const target = this.#targets[row];
     if (!target) return false;
     this.#pane = target.pane;
-    if (target.pane === 'agents') this.#agentCursor = target.index;
-    else this.#feedCursor = target.index;
+    if (target.pane === 'agents') {
+      this.#agentCursor = target.index;
+      this.#agentKey = this.#agents()[target.index]?.id;
+    } else {
+      this.#feedCursor = target.index;
+      this.#feedKey = this.#events()[target.index]?.key;
+    }
     this.#open(target.pane, target.index);
     return true;
   }
@@ -428,12 +463,11 @@ export class FleetView extends Screen {
       onSubmit: async ({ values }) => {
         const threadId = `delegation-${randomUUID()}`;
         const platformAgent = await this.project.getAgent(agent.id);
-        const response = await platformAgent.conversation.sendMessage({
+        await platformAgent.conversation.sendMessage({
           resourceId: this.resourceId,
           threadId,
           message: { contents: values.task! },
         });
-        if (!response.accepted) throw new Error(`${agent.name} did not accept the task.`);
         close();
         this.#notice = `Sent to ${agent.name} in thread ${threadId}.`;
         this.#revision++;
@@ -449,8 +483,7 @@ export class FleetView extends Screen {
     const fleet = this.#fleet;
     const agents = this.#agents();
     const events = this.#events();
-    this.#agentCursor = Math.max(0, Math.min(agents.length - 1, this.#agentCursor));
-    this.#feedCursor = Math.max(0, Math.min(events.length - 1, this.#feedCursor));
+    this.#place(agents, events);
 
     const owing = agents.filter(agent => agent.due).length;
     const scheduled = agents.filter(agent => agent.schedules.active).length;
@@ -458,7 +491,7 @@ export class FleetView extends Screen {
       ? [
           `${fleet.total} ${fleet.total === 1 ? 'agent' : 'agents'}`,
           fleet.total > fleet.agents.length ? `reading the first ${fleet.agents.length}` : '',
-          owing ? `${owing} owe a reply` : '',
+          owing ? `${owing} ${owing === 1 ? 'owes' : 'owe'} a reply` : '',
           scheduled ? `${scheduled} on a schedule` : '',
         ]
           .filter(Boolean)
@@ -486,7 +519,7 @@ export class FleetView extends Screen {
 
     const name = Math.max(10, Math.min(20, Math.floor(width * 0.2)));
     const model = Math.max(10, Math.min(28, Math.floor(width * 0.24)));
-    const status = 9;
+    const status = 11;
     const last = 13;
     const requests = 14;
     const header = `  ${fit('Agent', name)} ${fit('Status', status)} ${fit('Model', model)} ${fit('Last activity', last)} ${fit('Requests', requests)} Schedules`;

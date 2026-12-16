@@ -3,9 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectId, reply, resourceId, startTestPlatform } from '../test-server.js';
 import { renderApp } from '../test-terminal.js';
 import type { TestApp } from '../test-terminal.js';
-import { FLEET_AGENTS } from './fleet.js';
+import { FLEET_AGENTS, POLL_MS } from './fleet.js';
 
-const keys = { escape: '\x1b', tab: '\t', down: '\x1b[B', ctrlK: '\x0b' };
+const keys = { escape: '\x1b', tab: '\t', down: '\x1b[B', ctrlK: '\x0b', ctrlR: '\x12' };
 
 const apps: TestApp[] = [];
 let server: Awaited<ReturnType<typeof startTestPlatform>> | undefined;
@@ -27,6 +27,12 @@ const line = (app: TestApp, text: string) =>
   frame(app)
     .split('\n')
     .find(row => row.includes(text)) ?? '';
+
+/** The activity row the cursor is on. */
+const selectedEvent = (app: TestApp) =>
+  frame(app)
+    .split('\n')
+    .find(row => /▸ [\dms ]+ago/.test(row)) ?? '';
 
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
 
@@ -94,7 +100,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
   it('shows each agent with what it owes, its schedules and model, over activity newest first', async () => {
     await seedFleet();
     const app = await openFleet();
-    await press(app, '', '2 agents · 1 owe a reply · 1 on a schedule');
+    await press(app, '', '2 agents · 1 owes a reply · 1 on a schedule');
 
     const support = line(app, '▸ Support');
     expect(support).toMatch(/owes 1/);
@@ -180,7 +186,7 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     const platform = await seedFleet();
     platform.failThreadLists('support', 503);
     const app = await openFleet();
-    await press(app, '', /▸ Support\s+unread/);
+    await press(app, '', /▸ Support\s+read failed/);
     expect(frame(app)).toContain('Support: Memory is unavailable (503)');
     expect(line(app, '  Publisher')).toMatch(/active/);
     expect(frame(app)).toContain('you → Draft the release notes for 1.4.');
@@ -251,5 +257,64 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     const app = await openFleet();
     await press(app, '', 'Nothing yet in your threads with these agents.');
     expect(line(app, '▸ Support')).toMatch(/idle/);
+  });
+
+  it('lets a slow read finish instead of starting it over on every refresh tick', async () => {
+    await seedFleet();
+    // Only the interval is faked: the reads themselves are real requests to the stand-in.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const app = await openFleet();
+      await press(app, '', 'owes 1');
+      const release = server!.holdThreadLists('support');
+      const before = server!.threadListReads('support');
+      vi.advanceTimersByTime(POLL_MS);
+      await vi.waitFor(() => expect(server!.threadListReads('support')).toBe(before + 1));
+      // Ticks while that read waits leave it alone: no abort, no second read of the same lists.
+      vi.advanceTimersByTime(POLL_MS * 3);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(server!.threadListReads('support')).toBe(before + 1);
+
+      // Once it lands, the next tick reads again.
+      release();
+      await vi.waitFor(() => {
+        vi.advanceTimersByTime(POLL_MS);
+        expect(server!.threadListReads('support')).toBe(before + 2);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the selection on the same event when newer activity arrives above it', async () => {
+    await seedFleet();
+    const app = await openFleet();
+    await press(app, '', 'owes 1');
+    await press(app, keys.tab, /▸ [\dms ]+ago\s+Publisher/);
+    // Down to Support's reply, three events below the newest.
+    for (let step = 0; step < 4; step++) app.stdin.write(keys.down);
+    await vi.waitFor(() => expect(selectedEvent(app)).toMatch(/Support\s+replied Looking into the stuck refunds/));
+
+    await server!.seedThread({
+      agentId: 'publisher',
+      threadId: 'publisher-2',
+      at: new Date(),
+      messages: [{ role: 'assistant', text: 'Release notes for 1.4 are drafted.' }],
+    });
+    await press(app, keys.ctrlR, 'Release notes for 1.4 are drafted.');
+    expect(selectedEvent(app)).toMatch(/Support\s+replied Looking into the stuck refunds/);
+    await press(app, '\r', 'Looking into the stuck refunds now.');
+    expect(frame(app)).toContain('Which refunds are stuck?');
+  });
+
+  it('shows a delegation notice once, then gives the line back', async () => {
+    await seedFleet();
+    const app = await openFleet();
+    await press(app, '', 'owes 1');
+    await press(app, 'd', 'Delegate to Support');
+    await press(app, 'Close out invoice 88.', 'invoice 88');
+    await press(app, '\r', /Sent to Support in thread delegation-/);
+    await press(app, keys.down, 'Requests and activity from your');
+    expect(frame(app)).not.toContain('Sent to Support');
   });
 });

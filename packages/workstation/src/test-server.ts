@@ -426,16 +426,25 @@ export async function startTestPlatform({
   });
   /** Agents whose thread lists fail, and how. */
   const threadListFailures = new Map<string, number>();
+  /** Thread-list reads per agent, and the agents whose reads wait on a release. */
+  const threadListReads = new Map<string, number>();
+  const threadListHolds = new Map<string, Promise<void>>();
   app.use(`${prefix}/memory/threads`, async (c, next) => {
-    const status = c.req.method === 'GET' ? threadListFailures.get(c.req.query('agentId') ?? '') : undefined;
+    if (c.req.method !== 'GET') return next();
+    const agentId = c.req.query('agentId') ?? '';
+    threadListReads.set(agentId, (threadListReads.get(agentId) ?? 0) + 1);
+    await threadListHolds.get(agentId);
+    const status = threadListFailures.get(agentId);
     return status ? c.json({ error: 'Memory is unavailable' }, status as 503) : next();
   });
-  let threadCreateFailure: number | undefined;
-  app.use(`${prefix}/memory/threads`, async (c, next) => {
-    if (c.req.method !== 'POST' || !threadCreateFailure) return next();
-    const status = threadCreateFailure;
-    threadCreateFailure = undefined;
-    return c.json({ error: 'Memory is unavailable' }, status as 503);
+  // As the Platform does: a schedule made over the API starts a new conversation each run, so it
+  // takes no thread or resource. Only an agent's own schedule tool can pin a thread.
+  app.use(`${prefix}/schedules`, async (c, next) => {
+    if (c.req.method !== 'POST') return next();
+    const body = (await c.req.raw.clone().json()) as { threadId?: unknown; resourceId?: unknown };
+    if (body.threadId !== undefined || body.resourceId !== undefined)
+      return c.json({ error: 'Schedules made here start a new conversation; leave out threadId and resourceId' }, 400);
+    return next();
   });
   app.post(`${prefix}/agents`, async c => {
     await agentCreateHold;
@@ -725,9 +734,20 @@ export async function startTestPlatform({
       else threadListFailures.delete(agentId);
     },
     /** Fails the next thread creation with `status`. */
-    failNextThreadCreate: (status: number) => {
-      threadCreateFailure = status;
+    /** How many times an agent's thread list has been read. */
+    threadListReads: (agentId: string) => threadListReads.get(agentId) ?? 0,
+    /** Delays an agent's thread lists until the returned function is called. */
+    holdThreadLists: (agentId: string) => {
+      let release = () => {};
+      threadListHolds.set(agentId, new Promise<void>(resolve => (release = resolve)));
+      return () => {
+        threadListHolds.delete(agentId);
+        release();
+      };
     },
+    /** A schedule the agent made with its own tool, pinned to one of its threads. */
+    seedAgentSchedule: (input: { agentId: string; name: string; cron: string; prompt: string; threadId: string }) =>
+      mastra.schedules.create({ ...input, resourceId }),
     /** Fails the next read of a created agent, as when the Platform has stored it but can't serve it yet. */
     failNextAgentReadBack: () => {
       agentReadBackFailure = true;

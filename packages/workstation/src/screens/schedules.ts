@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { MastraProject, PlatformAgent, PlatformScheduleTrigger } from '@mastra/platform';
 import type { DialogOptions } from '../components/dialog.js';
 import type { Env } from '../components/screen.js';
@@ -14,7 +13,7 @@ type Schedule = Extract<Awaited<ReturnType<MastraProject['schedules']['list']>>[
 
 export interface SchedulesHandlers {
   openDialog: (options: Omit<DialogOptions, 'onCancel' | 'onChange'>) => () => void;
-  /** Shows the thread a schedule's fires land in. */
+  /** Shows the thread a schedule the agent pinned to one of its conversations runs in. */
   onThread: (threadId: string) => void;
 }
 
@@ -31,9 +30,9 @@ const tone = (status: string) =>
 
 /**
  * An agent's schedules: the standing work that makes it a long-running participant — a nightly
- * triage pass, a weekly release summary. Each schedule wakes the agent with its prompt in one thread
- * of the person who made it, so the runs read as a conversation. Every write asks first; nothing is
- * created, paused or deleted on a read.
+ * triage pass, a weekly release summary. On the Platform each run of a schedule made here starts a
+ * new conversation for the person who made it, so runs show up in their thread list with the agent.
+ * Every write asks first; nothing is created, paused or deleted on a read.
  */
 export class Schedules extends BrowseScreen {
   #busy = false;
@@ -45,7 +44,6 @@ export class Schedules extends BrowseScreen {
     env: Env,
     private readonly project: MastraProject,
     private readonly agent: PlatformAgent,
-    private readonly resourceId: string,
     private readonly handlers: SchedulesHandlers,
   ) {
     super(env, {
@@ -67,7 +65,6 @@ export class Schedules extends BrowseScreen {
           applies: row => this.#schedule(row)?.status !== 'completed',
           run: row => this.#toggle(this.#schedule(row)),
         },
-        { key: 'f', label: 'f fire now', run: row => this.#fireNow(this.#schedule(row)) },
         { key: 'x', label: 'x delete', run: row => this.#delete(this.#schedule(row)) },
         {
           key: 't',
@@ -85,7 +82,7 @@ export class Schedules extends BrowseScreen {
   }
 
   protected note(): string {
-    return this.#notice || 'Standing work: each fire wakes the agent with its prompt in one thread of yours.';
+    return this.#notice || 'Standing work: each run starts a new conversation of yours with the agent.';
   }
 
   override handleKey(data: string): boolean {
@@ -128,7 +125,7 @@ export class Schedules extends BrowseScreen {
         ...wrapLines(clean(schedule.prompt), width),
       ],
       open: () => this.#history(schedule),
-      openLabel: 'Enter fires',
+      openLabel: 'Enter fire history',
     };
   }
 
@@ -166,7 +163,7 @@ export class Schedules extends BrowseScreen {
   #create() {
     const close = this.handlers.openDialog({
       title: `Schedule ${clean(this.agent.name)}`,
-      note: 'A standing task: the agent wakes on this cadence and works the prompt in one thread of yours.',
+      note: 'A standing task: on this cadence the agent starts a new conversation of yours with the prompt.',
       fields: [
         { id: 'name', label: 'Name', required: true, placeholder: 'nightly-triage' },
         { id: 'cron', label: 'Cadence (cron)', required: true, placeholder: '0 6 * * 1-5' },
@@ -175,29 +172,15 @@ export class Schedules extends BrowseScreen {
       ],
       submitLabel: 'Schedule',
       onSubmit: async ({ values }) => {
-        const threadId = `schedule-${randomUUID()}`;
-        // The schedule first, so the server checks the cadence and zone before anything exists.
         const schedule = await this.project.schedules.create({
           agentId: this.agent.id,
           name: values.name!,
           cron: values.cron!,
           prompt: values.prompt!,
           ...(values.timezone ? { timezone: values.timezone } : {}),
-          resourceId: this.resourceId,
-          threadId,
         });
-        // A fire into a missing thread deletes its schedule, so the thread must exist before the first.
-        try {
-          await this.agent.createThread({
-            resourceId: this.resourceId,
-            threadId,
-            title: `Schedule · ${values.name!}`,
-          });
-        } catch (error) {
-          await this.project.schedules.delete(schedule.id).catch(() => {});
-          throw error;
-        }
         close();
+        if (this.disposed) return;
         this.#say(`Scheduled ${clean(schedule.name ?? schedule.id)}; next fire ${formatUntil(schedule.nextFireAt)}.`);
         this.refreshCurrent();
       },
@@ -221,26 +204,12 @@ export class Schedules extends BrowseScreen {
     );
   }
 
-  #fireNow(schedule: Schedule | undefined) {
-    if (!schedule || this.#busy) return;
-    const name = clean(schedule.name ?? schedule.id);
-    this.#confirm(
-      `Fire ${name} now?`,
-      'The agent runs the prompt once now, in the schedule’s thread; the cadence is unchanged.',
-      'Fire',
-      async () => {
-        await this.project.schedules.run(schedule.id);
-        this.#say(`Fired ${name}; Enter shows its fires, t its thread.`);
-      },
-    );
-  }
-
   #delete(schedule: Schedule | undefined) {
     if (!schedule || this.#busy) return;
     const name = clean(schedule.name ?? schedule.id);
     this.#confirm(
       `Delete ${name}?`,
-      'The schedule is removed for good; its thread and past runs stay.',
+      'The schedule is removed for good; the conversations it started stay.',
       'Delete',
       async () => {
         await this.project.schedules.delete(schedule.id);
