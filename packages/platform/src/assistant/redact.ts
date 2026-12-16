@@ -63,7 +63,9 @@ const MEMBER_START = /(\\{0,15})"([^"\\]{1,64})\1"\s*:\s*/g;
 /** The start of a JSON value other than a string or null. */
 const JSON_VALUE = /^(?:[-\d{[]|true\b|false\b)/;
 /** An auth scheme at the start of a loose value, in any case. */
-const LEADING_SCHEME = new RegExp(String.raw`^(?:${ANY_SCHEME})\s+`);
+const LEADING_SCHEME = new RegExp(String.raw`(?:${ANY_SCHEME})\s+`, 'y');
+/** A JSON null, which says nothing and stays. */
+const NULL = /^null\b/;
 /** Where a number, boolean or loose value ends. */
 const LITERAL_END = /[,}\]\s\\]/g;
 
@@ -124,10 +126,11 @@ function maskJsonMembers(text: string): string {
       // A number, boolean, object or array under a secret name is masked whole, as structured values are.
       out += text.slice(from, at) + REDACTED;
       from = valueEnd(text, at, depth);
-    } else if (!text.startsWith('null', at)) {
+    } else if (!NULL.test(text.slice(at, at + 5))) {
       // Not JSON: a loose log or template (`"apiKey": sk-…`, `"Authorization": bearer …`). The value
       // runs to the next separator; a leading scheme stays readable.
-      const scheme = LEADING_SCHEME.exec(text.slice(at, at + 16))?.[0] ?? '';
+      LEADING_SCHEME.lastIndex = at;
+      const scheme = LEADING_SCHEME.exec(text)?.[0] ?? '';
       out += text.slice(from, at + scheme.length) + REDACTED;
       LITERAL_END.lastIndex = at + scheme.length;
       from = LITERAL_END.exec(text)?.index ?? text.length;

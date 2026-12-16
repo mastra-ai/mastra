@@ -713,13 +713,17 @@ describe('workstation assistant', () => {
     // Clients that copy an OAuth token_type write the scheme in lowercase.
     expect(redactForModel('authorization: bearer eyJhbGciOi.eyJzdWIi.sig')).toBe('authorization: bearer [redacted]');
     expect(redactForModel('Authorization=bearer xyz')).toBe('Authorization=bearer [redacted]');
-    // A loose log quotes the header name but not its value; the text patterns still mask the value.
+    // A loose log or template quotes a secret's name but not its value; the value is masked, a scheme kept.
     expect(redactForModel('{"Authorization": Bearer sk-live-123, "host": "x"}')).toBe(
       '{"Authorization": Bearer [redacted], "host": "x"}',
     );
     expect(
-      redactForModel('{"api_key": sk-live-abc123, "Authorization": bearer eyJhbGciOi.x.y, "x-api-key": abc}'),
-    ).toBe('{"api_key": [redacted], "Authorization": bearer [redacted], "x-api-key": [redacted]}');
+      redactForModel(
+        '{"api_key": sk-live-abc123, "Authorization": bearer\t\t\t\t\t\t\t\t\t\t\t\t\teyJhbGciOi.x.y, "x-api-key": nullsk-9}',
+      ),
+    ).toBe(
+      '{"api_key": [redacted], "Authorization": bearer\t\t\t\t\t\t\t\t\t\t\t\t\t[redacted], "x-api-key": [redacted]}',
+    );
     // Usage counts explain failures such as an exceeded context; they aren't credentials.
     expect(redactForModel('{"usage":{"inputTokens":512,"max_tokens":1024,"tokenCount":9},"tokens":["t1"]}')).toBe(
       '{"usage":{"inputTokens":512,"max_tokens":1024,"tokenCount":9},"tokens":[redacted]}',
