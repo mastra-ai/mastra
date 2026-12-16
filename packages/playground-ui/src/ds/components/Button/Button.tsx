@@ -495,13 +495,19 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(
     const recipe = buttonVariants({ variant, size: resolvedSize, align, wrap, grip, numeric });
     const isLinkVariant = resolvedVariant === 'link';
 
+    // The deprecated `as` API keeps its original element path rather than going through
+    // Base UI. Routing it through `render` drops props Base UI does not know about — a
+    // router link loses its `to` and stops navigating — and Base UI warns that a
+    // non-<button> contradicts `nativeButton`.
+    const LegacyComponent = render ? undefined : asProp;
+
     const sharedProps = {
       disabled,
       // Base UI renders `type="button"` when the prop is absent, which would quietly stop
       // a form button that relied on the native `submit` default from submitting. Passing
       // it through, `undefined` included, keeps native semantics: absent stays absent.
       // A link-styled button is never a form's submit action, so it defaults to `button`.
-      type: type ?? (isLinkVariant ? 'button' : undefined),
+      type: type ?? (isLinkVariant && !LegacyComponent ? 'button' : undefined),
       'aria-label': ariaLabel,
       // Expose the variant so a parent ButtonsGroup can detect FILLED segments in CSS
       // (filled buttons have an opaque background that hides a border seam, so the group
@@ -514,12 +520,6 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(
       ...props,
       ...(loading ? BUTTON_LOADING_PROPS : undefined),
     };
-
-    // The deprecated `as` API keeps its original element path rather than going through
-    // Base UI. Routing it through `render` drops props Base UI does not know about — a
-    // router link loses its `to` and stops navigating — and Base UI warns that a
-    // non-<button> contradicts `nativeButton`.
-    const LegacyComponent = render ? undefined : asProp;
 
     // Only forward what the caller actually set. Passing `href={undefined}` through to a
     // router link overwrites the href that link derives from `to`, leaving an anchor that

@@ -386,6 +386,19 @@ describe('Button', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       expect(onSubmit).toHaveBeenCalledTimes(1);
     });
+
+    it('keeps the native submit default on the deprecated as API', () => {
+      const onSubmit = vi.fn(e => e.preventDefault());
+      render(
+        <Form onSubmit={onSubmit}>
+          <Button variant="link" as="button">
+            Save
+          </Button>
+        </Form>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
   });
   describe('link renders', () => {
     it('renders an anchor without a Base UI button warning', () => {
