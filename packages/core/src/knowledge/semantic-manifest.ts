@@ -69,9 +69,29 @@ export class SemanticManifest {
     }
     throw new Error('Concurrent Knowledge index publications. Retry indexing.');
   }
+  // A full scan may select a new dimension only on its first publication.
+  // After that, even a successful concurrent rebuild must invalidate the scan.
+  private scan?: { generation?: string; first: boolean };
+  beginScan(generation: string | undefined, first: boolean) {
+    this.scan = { generation, first };
+  }
+  checkScan(state?: State) {
+    if (this.scan && this.scan.generation !== state?.generation) throw new Error(MIGRATE);
+  }
+  private async abandon(intent: KnowledgeIndexRecord, indexName: string) {
+    const key = 'garbage:' + indexName;
+    // If the state commit succeeded but its acknowledgement was lost, the
+    // intent is already gone and this CAS cannot retire the live index.
+    if (await this.commit([drop(intent), add(key, [indexName])])) {
+      const [debt] = await this.read([key]);
+      if (debt && (await this.drain(indexName))) await this.commit([drop(debt)]);
+    }
+  }
   async open(dimension: number, rebuild = false) {
     const current = await this.state();
+    this.checkScan(current?.state);
     if (current && current.state.dimension === dimension && !rebuild) return current.state;
+    if (current && !rebuild && (!this.backfill || !this.scan?.first)) throw new Error(MIGRATE);
     const [active] = await this.read(['active']);
     if (!current && active && !this.backfill) throw new Error(MIGRATE);
     const indexes = await this.vector.listIndexes();
@@ -93,16 +113,29 @@ export class SemanticManifest {
       ready,
       previous: current ? [...(current.state.previous ?? []), current.state.indexName] : [],
     };
-    await this.vector.createIndex({ ...this.vector.knowledgeIndexOptions?.(dimension), indexName, dimension });
-    if (
-      await this.commit([
-        { ...add('state:' + this.identity, state), expected: current?.row.version ?? null },
-        ...(ready ? [add('active', this.identity)] : []),
-      ])
-    )
-      return state;
-    await this.vector.deleteIndex({ indexName });
+    const key = 'creating:' + indexName;
+    if (!(await this.commit([add(key, Date.now() + GRACE_MS)]))) throw new Error(MIGRATE);
+    const [intent] = await this.read([key]);
+    if (!intent) throw new Error(MIGRATE);
+    try {
+      await this.vector.createIndex({ ...this.vector.knowledgeIndexOptions?.(dimension), indexName, dimension });
+      if (
+        await this.commit([
+          drop(intent),
+          { ...add('state:' + this.identity, state), expected: current?.row.version ?? null },
+          ...(ready ? [add('active', this.identity)] : []),
+        ])
+      ) {
+        if (this.scan) this.scan.generation = state.generation;
+        return state;
+      }
+    } catch (error) {
+      await this.abandon(intent, indexName).catch(() => {});
+      throw error;
+    }
+    await this.abandon(intent, indexName);
     const winner = await this.state();
+    this.checkScan(winner?.state);
     if (!winner || winner.state.dimension !== dimension) throw new Error(MIGRATE);
     return winner.state;
   }
@@ -152,6 +185,9 @@ export class SemanticManifest {
     try {
       const current = await this.state();
       if (!current?.state.ready) return;
+      const [creating] = await this.list('creating:', 1);
+      if (creating && Number(creating.value) <= Date.now())
+        await this.abandon(creating, creating.key.slice('creating:'.length));
       const previous = current.state.previous ?? [];
       for (const old of previous.slice(0, 2)) {
         if (!(await this.drain(old))) return;
@@ -165,7 +201,7 @@ export class SemanticManifest {
       if (!active || JSON.parse(active.value) !== this.identity) return;
       let [debt] = await this.list('garbage:', 1);
       if (!debt) {
-        const [ticket] = await this.list('retire:', 1);
+        const [ticket] = (await this.list('retire:', 1000)).sort((a, b) => Number(a.value) - Number(b.value));
         if (!ticket || Number(ticket.value) > Date.now()) return;
         const identity = ticket.key.slice('retire:'.length);
         const old = await this.state(identity);
@@ -243,6 +279,7 @@ export class SemanticManifest {
     const dimension = embeddings[0]!.length;
     if (embeddings.some(e => e.length !== dimension)) throw new Error('Inconsistent embedding dimensions');
     const state = await this.open(dimension);
+    if (this.scan) this.scan.first = false;
     const { indexName } = state;
     if (state.ready) await this.maintain();
     if ((await this.reconcile(indexName)) >= 1000)
@@ -271,13 +308,20 @@ export class SemanticManifest {
       vectors: embeddings,
       metadata: ids.map((_, n) => ({ ...revision.source, chunk: offset + n })),
     });
+    const verifyPublication = async () => {
+      if (!(await live())) return;
+      if ((await this.state())?.state.indexName !== indexName) throw new Error(MIGRATE);
+      const winner = (await this.active(revision.source, indexName)).batch;
+      if (winner?.digest !== revision.digest || winner.ids.length < offset + embeddings.length)
+        throw new Error('Failed to publish the live Knowledge revision. Retry indexing.');
+    };
     if (!(await this.read([pending])).length) {
       // Recovery may have deleted these IDs before the vector adapter finished the upsert.
       await this.vector.deleteVectors({ indexName, ids }).catch(async () => {
         if ((await this.state())?.state.indexName === indexName)
           await this.commitFor(indexName, [add('debt:' + indexName + ':' + nonce, next)]);
       });
-      return;
+      return verifyPublication();
     }
     if (returned.length !== ids.length || ids.some((id, i) => returned[i] !== id))
       throw new Error('Knowledge requires a vector adapter that preserves supplied IDs');
@@ -290,7 +334,7 @@ export class SemanticManifest {
     if (replaced.length) changes.push(add(debt, { ...batch, ids: replaced }));
     if (!(await live()) || !(await this.commitFor(indexName, changes))) {
       if (await this.commitFor(indexName, [drop(reservation), add(debt, next)])) await this.cleanup(debt);
-      return;
+      return verifyPublication();
     }
     if (replaced.length) await this.cleanup(debt);
   }

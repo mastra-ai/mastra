@@ -565,9 +565,10 @@ export class Knowledge extends MastraBase {
    */
   async reembed(options?: KnowledgeReembedOptions): Promise<KnowledgeReembedResult> {
     if (!this.#semantic) throw new Error('Knowledge has no `vector` and `embedder` to embed into.');
-    const manifest = await this.#semantic.manifest();
     let cursor = options?.cursor;
     const full = options?.scope === undefined;
+    const index = full ? this.#semantic.forBackfill() : this.#semantic;
+    const manifest = await index.manifest();
     const current = await manifest.state();
     let failed = false;
     // A throttled probe has no page position yet. Bind its retry to this generation
@@ -588,6 +589,7 @@ export class Knowledge extends MastraBase {
         };
       }
     }
+    if (full) manifest.beginScan(current?.state.generation, !cursor);
     if (full && cursor) {
       const [generation, status, position, ...rest] = cursor.split('.');
       if (
@@ -602,13 +604,10 @@ export class Knowledge extends MastraBase {
     } else if (full && current && (await manifest.reconcile(current.state.indexName)) >= 1000) {
       await manifest.open(current.state.dimension, true);
     }
-    const result = await reembedKnowledge(
-      await this.getStorage(),
-      full ? this.#semantic.forBackfill() : this.#semantic,
-      { ...options, cursor },
-    );
+    const result = await reembedKnowledge(await this.getStorage(), index, { ...options, cursor });
     if (!full) return result;
     const state = (await manifest.state())?.state;
+    manifest.checkScan(state);
     failed ||= result.failed.length > 0;
     if (result.nextCursor)
       result.nextCursor = `${state?.generation ?? 'empty'}.${failed ? 'failed' : 'ok'}.${result.nextCursor}`;

@@ -232,7 +232,9 @@ describe('Knowledge semantic search', () => {
         return commit(changes);
       };
       const source = { kind: 'page' as const, id: 'late' };
-      await old.publish({ source, digest: 'late' }, [[1, 0, 0, 0]], async () => true);
+      await expect(old.publish({ source, digest: 'late' }, [[1, 0, 0, 0]], async () => true)).rejects.toThrow(
+        /reembed/,
+      );
       expect((await old.active(source, name)).batch).toBeUndefined();
       expect(await old.list('debt:' + name + ':', 1)).toEqual([]);
     });

@@ -100,8 +100,10 @@ export class KnowledgeSemanticIndex {
     this.initiallyEmpty = (await storage.listChildScopes({ parentId: null, limit: 1 })).pages.length === 0;
   }
 
+  private scanManifest?: SemanticManifest;
   async manifest() {
-    return new SemanticManifest(
+    if (this.scanManifest) return this.scanManifest;
+    const manifest = new SemanticManifest(
       await this.storage(),
       this.vector,
       hash([
@@ -114,6 +116,8 @@ export class KnowledgeSemanticIndex {
       this.initiallyEmpty,
       this.backfill,
     );
+    if (this.backfill) this.scanManifest = manifest;
+    return manifest;
   }
   // Model IDs do not determine dimensions: providers also accept output-size options.
   // Probe once before the first batch, without sending any Knowledge content.
@@ -341,7 +345,9 @@ export class KnowledgeSemanticIndex {
     const checked = new Set<string>();
     let remaining = MAX_CANDIDATES;
     for (let round = 0; round < 8 && remaining > 0; round++) {
-      const topK = Math.min(remaining, limit * OVERFETCH * 2 ** round);
+      // A smaller final prefix cannot reach any new ranks. Spend it now.
+      const target = limit * OVERFETCH * 2 ** round;
+      const topK = remaining <= 2 * target ? remaining : target;
       const results = await this.vector.query({ indexName, queryVector: embedding, topK });
       remaining -= topK;
       for (const { source, digest } of await manifest.candidates(
