@@ -952,11 +952,8 @@ export class InngestRun<
     const { readable, writable } = new TransformStream<StreamEvent, StreamEvent>();
 
     const writer = writable.getWriter();
-    void writer.write({
-      // @ts-expect-error - stream event type mismatch
-      type: 'start',
-      payload: { runId: this.runId },
-    });
+    // The legacy stream's start event is not part of the StreamEvent union.
+    void writer.write({ type: 'start', payload: { runId: this.runId } } as unknown as StreamEvent);
 
     const unwatch = this.watch(async event => {
       try {
