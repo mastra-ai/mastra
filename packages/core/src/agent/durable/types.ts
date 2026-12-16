@@ -15,7 +15,7 @@ import type { AgentBackgroundConfig } from '../../background-tasks/types';
 import type { ScoringFilter } from '../../evals/predicate';
 import type { MastraLanguageModel, MastraModelConfig, SharedProviderOptions } from '../../llm/model/shared.types';
 import type { ToolResultCommitOutcome } from '../../loop/shared/steps/tool-result-commit-core';
-import type { ToolCallConcurrency } from '../../loop/types';
+import type { LoopConfig, ToolCallConcurrency } from '../../loop/types';
 import type { Mastra } from '../../mastra';
 import type { RunScope } from '../../mastra/run-scope';
 import type { MastraMemory } from '../../memory/memory';
@@ -42,6 +42,8 @@ import type {
   ChunkType,
   MastraOnFinishCallback,
   MastraStreamTransformOptions,
+  ReasoningChunk,
+  SourceChunk,
   StepTripwireData,
 } from '../../stream/types';
 import type { ToolPayloadTransformMetadata } from '../../tools/payload-transform';
@@ -464,6 +466,10 @@ export interface DurableLLMStepOutput {
   };
   /** Provider id and serving model of this step's response; absent when the provider sent none */
   response?: ResponseRecord;
+  /** This step's reasoning entries, as the regular loop reports them; absent when it had none */
+  reasoning?: ReasoningChunk[];
+  /** This step's sources; absent when it had none */
+  sources?: SourceChunk[];
   /** Processor retry count */
   processorRetryCount?: number;
   /** Processor retry feedback message */
@@ -666,6 +672,8 @@ export interface DurableAgenticExecutionOutput {
     steps: unknown[]; // StepResult is complex, we'll serialize what we need
     /** Model content of this step, as reported on the step-finish chunk */
     content?: unknown[];
+    reasoning?: DurableLLMStepOutput['reasoning'];
+    sources?: DurableLLMStepOutput['sources'];
   };
   /** Updated state */
   state: SerializableDurableState;
@@ -1141,6 +1149,20 @@ export interface RunRegistryEntry {
   streamThreadTitle?: boolean;
   /** `memory.onTitleGenerated` from the call options. Non-serializable, like generateThreadTitle. */
   onTitleGenerated?: (title: string) => void | Promise<void>;
+  /**
+   * The run's `options.optionSources`, for the steps here that report without the workflow input. After a
+   * resume, an option is the defaults' only when the resume took it from them too.
+   */
+  optionSources?: RunOptionSources;
+  /**
+   * The report callbacks the run took from the Agent's `defaultOptions`. The process running a step
+   * fires them, as it fires run hooks. A callback the call passed is never held here: the caller's
+   * stream fires it.
+   */
+  defaultOnStepFinish?: LoopConfig<any>['onStepFinish'];
+  defaultOnFinish?: LoopConfig<any>['onFinish'];
+  defaultOnError?: LoopConfig<any>['onError'];
+  defaultOnAbort?: LoopConfig<any>['onAbort'];
   /**
    * Signal messages already present in the `messageList` at run start (from
    * persisted history). These are echoed as `data-signal` stream data parts

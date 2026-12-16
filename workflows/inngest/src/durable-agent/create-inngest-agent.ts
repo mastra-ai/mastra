@@ -65,6 +65,8 @@ import {
   validateModelTimeoutSettings,
   DurableStepIds,
   fireDurableErrorHooks,
+  callerReportCallbacks,
+  runOptionSources,
 } from '@mastra/core/agent/durable';
 import type {
   AgentStepFinishEventData,
@@ -1461,7 +1463,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
           ...memory,
           requestContext: entry?.requestContext ?? new RequestContext(),
         },
-        { agent, logger: mastra?.getLogger?.() },
+        { agent, logger: mastra?.getLogger?.(), entry },
         error,
         entry?.completedStepsUsage,
       ),
@@ -1708,6 +1710,9 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         deleteRunRegistryEntry(runId, mastra);
       };
 
+      // The run's step fires a default report callback the run took from `defaultOptions`.
+      const reportCallbacks = callerReportCallbacks(callbackOptions, workflowInput.options?.optionSources);
+
       // 2. Create the durable agent stream (subscribes to pubsub)
       const {
         output,
@@ -1736,17 +1741,17 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
           if (chunk.type === 'tool-call-approval' || chunk.type === 'tool-call-suspended') stopForwardingAbort?.();
           return callbackOptions.onChunk?.(chunk);
         },
-        onStepFinish: callbackOptions.onStepFinish,
+        onStepFinish: reportCallbacks.onStepFinish,
         onFinish: async result => {
           try {
-            await callbackOptions.onFinish?.(result);
+            await reportCallbacks.onFinish?.(result);
           } finally {
             finalizeGlobalRegistry();
           }
         },
         onError: async errorArg => {
           try {
-            await callbackOptions.onError?.(errorArg);
+            await reportCallbacks.onError?.(errorArg);
           } finally {
             finalizeGlobalRegistry();
           }
@@ -1758,7 +1763,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         },
         onAbort: async data => {
           try {
-            await (callbackOptions.onAbort as ((event: any) => void | Promise<void>) | undefined)?.(data);
+            await (reportCallbacks.onAbort as ((event: any) => void | Promise<void>) | undefined)?.(data);
           } finally {
             finalizeGlobalRegistry();
           }
@@ -2019,15 +2024,14 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
             : (await resumableSnapshot.catch(() => undefined))?.snapshot?.requestContext,
         ),
       );
-      const callbackOptions = (
-        await withDefaultOptions(agent, {
-          ...resumeOptions,
-          requestContext: new RequestContext([
-            ...savedRequestContext,
-            ...(resumeOptions?.requestContext?.entries() ?? []),
-          ]),
-        })
-      ).options;
+      const resumeMerge = await withDefaultOptions(agent, {
+        ...resumeOptions,
+        requestContext: new RequestContext([
+          ...savedRequestContext,
+          ...(resumeOptions?.requestContext?.entries() ?? []),
+        ]),
+      });
+      const callbackOptions = resumeMerge.options;
       validateModelTimeoutSettings(callbackOptions.modelSettings?.timeout);
       const {
         hasStore,
@@ -2251,6 +2255,13 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
       // and must not close (or be reported by) this stream.
       let resumedChunkSeen = false;
       const resumeSegmentSpan = existingEntry.resumeAgentSpan ?? existingEntry.agentSpan;
+      // The run's step fires a default report callback the run took from `defaultOptions`. This resume's
+      // reader still fires a callback the resume passed.
+      const reportCallbacks = callerReportCallbacks(
+        callbackOptions,
+        resumedInput?.options?.optionSources ?? existingRegistryEntry?.optionSources,
+        runOptionSources(callbackOptions, resumeMerge.defaults),
+      );
       // Re-subscribe to the stream
       const {
         output,
@@ -2289,17 +2300,17 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
           }
           return callbackOptions.onChunk?.(chunk);
         },
-        onStepFinish: callbackOptions.onStepFinish,
+        onStepFinish: reportCallbacks.onStepFinish,
         onFinish: async result => {
           try {
-            await callbackOptions.onFinish?.(result);
+            await reportCallbacks.onFinish?.(result);
           } finally {
             finalizeResumeRegistry();
           }
         },
         onError: async errorArg => {
           try {
-            await callbackOptions.onError?.(errorArg);
+            await reportCallbacks.onError?.(errorArg);
           } finally {
             finalizeResumeRegistry();
           }
@@ -2316,7 +2327,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         },
         onAbort: async data => {
           try {
-            await (callbackOptions.onAbort as ((event: any) => void | Promise<void>) | undefined)?.(data);
+            await (reportCallbacks.onAbort as ((event: any) => void | Promise<void>) | undefined)?.(data);
           } finally {
             finalizeResumeRegistry();
           }

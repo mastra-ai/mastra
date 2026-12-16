@@ -82,7 +82,7 @@ import type {
   RunRegistryEntry,
   SerializableStructuredOutput,
 } from './types';
-import { runOptionSources } from './utils/run-defaults';
+import { defaultReportCallbacks, runOptionSources } from './utils/run-defaults';
 import {
   createWorkflowInput,
   serializeClientTools,
@@ -1134,6 +1134,8 @@ async function prepareInScope<OUTPUT>(
     generateThreadTitle: memory ? async args => generateDurableThreadTitle({ agent, memory, ...args }) : undefined,
     streamThreadTitle,
     onTitleGenerated: execOptions?.memory?.onTitleGenerated,
+    optionSources,
+    ...defaultReportCallbacks(execOptions, optionSources),
     // Signal messages already in the messageList at run start (from persisted
     // history). Echoed as data-signal parts on the first LLM step so the client
     // sees them without refetching. Spliced once, never re-emitted.
