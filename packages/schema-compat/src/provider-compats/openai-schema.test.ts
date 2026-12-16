@@ -484,6 +484,64 @@ describe('OpenAI schema rules: validation still checks the original schema', () 
     const result = (await compat['~standard'].validate({ at: '2026-12-16T00:00:00Z' })) as { value: { at: Date } };
     expect(result.value.at).toBeInstanceOf(Date);
   });
+  it('passes array entries through when the array has no item schema without strict mode', async () => {
+    const schema = {
+      type: 'object',
+      properties: { tags: { type: 'array' } },
+      required: ['tags'],
+    } as JSONSchema7;
+    const compat = layer(false).processToCompatSchema(schema);
+    const result = await compat['~standard'].validate({ tags: ['a', 1, { b: null }] });
+    expect(result).toEqual({ value: { tags: ['a', 1, { b: null }] } });
+  });
+
+  it('reads null as left out on the union branch the arguments match in strict mode', async () => {
+    const schema = z.object({
+      shape: z.union([
+        z.object({ kind: z.literal('circle'), radius: z.number().optional() }),
+        z.object({ kind: z.literal('square'), color: z.string().optional() }),
+      ]),
+    });
+    const compat = layer(true).processToCompatSchema(schema);
+    expect(await compat['~standard'].validate({ shape: { kind: 'circle', radius: null } })).toEqual({
+      value: { shape: { kind: 'circle', radius: undefined } },
+    });
+    expect(await compat['~standard'].validate({ shape: { kind: 'square', color: null } })).toEqual({
+      value: { shape: { kind: 'square', color: undefined } },
+    });
+  });
+
+  it('follows a $ref to a definition with an empty name', async () => {
+    const schema = {
+      type: 'object',
+      properties: { item: { $ref: '#/$defs/' } },
+      required: ['item'],
+      $defs: {
+        '': { type: 'object', properties: { id: { type: 'string' }, note: { type: 'string' } }, required: ['id'] },
+      },
+    } as JSONSchema7;
+    const compat = layer(false).processToCompatSchema(schema);
+    const result = await compat['~standard'].validate({ item: { id: 'a', note: null } });
+    expect(result).toEqual({ value: { item: { id: 'a', note: undefined } } });
+  });
+
+  it('lets an optional false property be left out with null in strict mode, and keeps a required one false', async () => {
+    const schema = {
+      type: 'object',
+      properties: { name: { type: 'string' }, never: false, forbidden: false },
+      required: ['name', 'forbidden'],
+    } as JSONSchema7;
+    const sent = layer(true).processToJSONSchema(schema) as any;
+    expect(sent.required).toEqual(['name', 'never', 'forbidden']);
+    expect(sent.properties.never).toEqual({ type: 'null' });
+    expect(sent.properties.forbidden).toBe(false);
+
+    // A required false property admits no arguments at all, so validation is checked without it.
+    const { forbidden: _, ...properties } = schema.properties!;
+    const compat = layer(true).processToCompatSchema({ ...schema, properties, required: ['name'] } as JSONSchema7);
+    const result = await compat['~standard'].validate({ name: 'a', never: null });
+    expect(result).toEqual({ value: { name: 'a', never: undefined } });
+  });
 });
 
 describe('OpenAI schema rules: strict limits', () => {
