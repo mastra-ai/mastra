@@ -142,7 +142,7 @@ export function classifyOpenAIPattern(pattern: string): { pythonIncompatible: bo
 /**
  * Returns a copy of `schema` that OpenAI accepts, following {@link OpenAIJSONSchemaOptions}.
  * Strict output marks properties that were optional in `x-optional`, so a `null` sent for them can be read as "left out".
- * The marker is for validation only: remove it with {@link withoutOptionalMarkers} before sending the schema.
+ * The marker is for validation only: remove it with {@link withoutMastraMarkers} before sending the schema.
  */
 export function toOpenAIJSONSchema(schema: JSONSchema7, options: OpenAIJSONSchemaOptions): JSONSchema7 {
   const copy = structuredClone(schema);
@@ -212,11 +212,17 @@ const SUBSCHEMA_KEYWORDS = [
 ] as const;
 const SUBSCHEMA_LIST_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems', 'items'] as const;
 
-/** Returns a copy of `schema` without the `x-optional` markers {@link toOpenAIJSONSchema} adds for validation. */
-export function withoutOptionalMarkers(schema: JSONSchema7): JSONSchema7 {
+/**
+ * Mastra's own markers, used to read the model's arguments: `x-optional` (added by {@link toOpenAIJSONSchema}) and
+ * `x-date` (added when a date schema is converted). They are not part of the user's schema, so they are not sent.
+ */
+const MASTRA_MARKERS = ['x-optional', 'x-date'] as const;
+
+/** Returns a copy of `schema` without Mastra's validation markers, ready to send. */
+export function withoutMastraMarkers(schema: JSONSchema7): JSONSchema7 {
   const copy = structuredClone(schema);
   const strip = (node: JSONSchema7) => {
-    delete (node as Record<string, unknown>)['x-optional'];
+    for (const marker of MASTRA_MARKERS) delete (node as Record<string, unknown>)[marker];
     forEachSubschema(node, strip);
   };
   strip(copy);

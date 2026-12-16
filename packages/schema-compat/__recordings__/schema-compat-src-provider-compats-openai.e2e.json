@@ -5,11 +5,11 @@
     "testName": "OpenAI e2e test",
     "model": "gpt-4.1",
     "createdAt": "2026-03-24T13:36:54.661Z",
-    "updatedAt": "2026-12-16T04:43:07.343Z"
+    "updatedAt": "2026-12-16T05:00:13.236Z"
   },
   "recordings": [
     {
-      "hash": "aa89fc72f5ae4dab",
+      "hash": "2f678f2cf0e46821",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -140,26 +140,22 @@
                   "date": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateAfter": {
                     "description": "a valid sample date after 2024-01-01",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateBefore": {
                     "description": "a valid sample date before today",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "actualData": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": true
+                    "format": "date-time"
                   },
                   "object": {
                     "type": "object",
@@ -346,7 +342,7 @@
             }
           }
         },
-        "timestamp": 1797396168872
+        "timestamp": 1797397201319
       },
       "response": {
         "status": 200,
@@ -355,11 +351,11 @@
           "access-control-expose-headers": "X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason, CF-Ray, CF-Ray",
           "alt-svc": "h3=\":443\"; ma=86400",
           "cf-cache-status": "DYNAMIC",
-          "cf-ray": "a6ab0608d9442c5e-YVR",
+          "cf-ray": "a6ab1f3d2f96da76-YVR",
           "connection": "keep-alive",
           "content-type": "application/json",
-          "date": "Wed, 16 Dec 2026 04:42:51 GMT",
-          "openai-processing-ms": "1892",
+          "date": "Wed, 16 Dec 2026 05:00:03 GMT",
+          "openai-processing-ms": "2461",
           "openai-version": "2020-10-01",
           "server": "cloudflare",
           "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -367,22 +363,22 @@
           "x-ratelimit-limit-requests": "10000",
           "x-ratelimit-limit-tokens": "2000000",
           "x-ratelimit-remaining-requests": "9999",
-          "x-ratelimit-remaining-tokens": "1999715",
+          "x-ratelimit-remaining-tokens": "1999712",
           "x-ratelimit-reset-requests": "6ms",
           "x-ratelimit-reset-tokens": "8ms",
-          "x-request-id": "req_22f36f43c5bf4cf59c9f565521ded0cd"
+          "x-request-id": "req_64362708d47b4987b8fc4356ae234420"
         },
         "body": {
-          "id": "resp_0396451201fa25ad006b2216c92c9887d0b2af019853fe9f14",
+          "id": "resp_062d5b43b61ae67b006b221ad18c3087d0bf1e5e640a16ba05",
           "object": "response",
-          "created_at": 1797396169,
+          "created_at": 1797397201,
           "status": "completed",
           "access_programs": null,
           "background": false,
           "billing": {
             "payer": "openai"
           },
-          "completed_at": 1797396170,
+          "completed_at": 1797397203,
           "error": null,
           "frequency_penalty": 0,
           "image": {
@@ -397,7 +393,7 @@
           "moderation": null,
           "output": [
             {
-              "id": "msg_0396451201fa25ad006b2216c9a85487d0a3db7a7a92ed271b",
+              "id": "msg_062d5b43b61ae67b006b221ad2124887d0b5c7e52cabaf14d0",
               "type": "message",
               "status": "completed",
               "content": [
@@ -405,7 +401,7 @@
                   "type": "output_text",
                   "annotations": [],
                   "logprobs": [],
-                  "text": "{\"string\":\"Sample text\",\"stringMin\":\"hello\",\"stringMax\":\"short txt\",\"stringEmail\":\"example@email.com\",\"stringEmoji\":\"😀\",\"stringUrl\":\"https://example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"cjk0qjyqd0000jxv7smz5r8z2\",\"stringRegex\":\"test-123\",\"number\":1.23,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":42,\"exampleArray\":[\"apple\",\"banana\",\"cherry\"],\"arrayMin\":[\"element\"],\"arrayMax\":[\"one\",\"two\",\"three\",\"four\",\"five\"],\"date\":\"2023-12-31T00:00:00Z\",\"dateAfter\":\"2024-03-01T00:00:00Z\",\"dateBefore\":\"2024-05-15T00:00:00Z\",\"actualData\":\"2024-06-15T12:00:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":99},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":30}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"A\",\"unionPrimitives\":\"sample\",\"unionObjects\":{\"amount\":10,\"inventoryItemName\":\"widget\"},\"default\":\"\"}"
+                  "text": "{\"string\":\"Example text\",\"stringMin\":\"hello\",\"stringMax\":\"short\",\"stringEmail\":\"sample@example.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"cjn0v3k9u0000qxop65i0z2l6\",\"stringRegex\":\"test-123\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":8,\"numberInt\":10,\"exampleArray\":[\"example\",\"array\",\"of\",\"strings\"],\"arrayMin\":[\"minArray\"],\"arrayMax\":[\"a\",\"b\",\"c\",\"d\",\"e\"],\"date\":\"2024-06-12T12:34:56Z\",\"dateAfter\":\"2024-02-15T00:00:00Z\",\"dateBefore\":\"2024-06-10T00:00:00Z\",\"actualData\":\"2024-06-12T12:34:56Z\",\"object\":{\"foo\":\"sample foo\",\"bar\":7},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":30}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"Union text\",\"unionObjects\":{\"amount\":200,\"inventoryItemName\":\"Widget\"},\"default\":\"\"}"
                 }
               ],
               "role": "assistant"
@@ -538,26 +534,22 @@
                   "date": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateAfter": {
                     "description": "a valid sample date after 2024-01-01",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateBefore": {
                     "description": "a valid sample date before today",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "actualData": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": true
+                    "format": "date-time"
                   },
                   "object": {
                     "type": "object",
@@ -769,7 +761,7 @@
           "top_p": 1,
           "truncation": "disabled",
           "usage": {
-            "input_tokens": 819,
+            "input_tokens": 803,
             "input_tokens_details": {
               "cache_write_tokens": 0,
               "cache_write_tokens_details": {
@@ -778,11 +770,11 @@
               },
               "cached_tokens": 0
             },
-            "output_tokens": 304,
+            "output_tokens": 307,
             "output_tokens_details": {
               "reasoning_tokens": 0
             },
-            "total_tokens": 1123
+            "total_tokens": 1110
           },
           "user": null,
           "metadata": {}
@@ -791,7 +783,7 @@
       }
     },
     {
-      "hash": "91e5f389426ddf36",
+      "hash": "1263e5e3e6f78bf9",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -922,26 +914,22 @@
                   "date": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateAfter": {
                     "description": "a valid sample date after 2024-01-01",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateBefore": {
                     "description": "a valid sample date before today",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "actualData": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": true
+                    "format": "date-time"
                   },
                   "object": {
                     "type": "object",
@@ -1129,7 +1117,7 @@
           ],
           "tool_choice": "auto"
         },
-        "timestamp": 1797396170992
+        "timestamp": 1797397203935
       },
       "response": {
         "status": 200,
@@ -1138,11 +1126,11 @@
           "access-control-expose-headers": "X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason, CF-Ray, CF-Ray",
           "alt-svc": "h3=\":443\"; ma=86400",
           "cf-cache-status": "DYNAMIC",
-          "cf-ray": "a6ab0615d8f02c5e-YVR",
+          "cf-ray": "a6ab1f4d1ef5da76-YVR",
           "connection": "keep-alive",
           "content-type": "application/json",
-          "date": "Wed, 16 Dec 2026 04:42:53 GMT",
-          "openai-processing-ms": "2079",
+          "date": "Wed, 16 Dec 2026 05:00:05 GMT",
+          "openai-processing-ms": "1691",
           "openai-version": "2020-10-01",
           "server": "cloudflare",
           "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -1150,22 +1138,22 @@
           "x-ratelimit-limit-requests": "10000",
           "x-ratelimit-limit-tokens": "2000000",
           "x-ratelimit-remaining-requests": "9999",
-          "x-ratelimit-remaining-tokens": "1999919",
+          "x-ratelimit-remaining-tokens": "1999920",
           "x-ratelimit-reset-requests": "6ms",
           "x-ratelimit-reset-tokens": "2ms",
-          "x-request-id": "req_f9cc473bbca8413b8b9fc19504038f86"
+          "x-request-id": "req_a8a8af00695a48f4816e3cb6869ba196"
         },
         "body": {
-          "id": "resp_0885e9d1150406ca006b2216cb3d9087d09024a2c6b5c00cd1",
+          "id": "resp_07f4efb635d2be6e006b221ad4125087d0994ae81c32f715ea",
           "object": "response",
-          "created_at": 1797396171,
+          "created_at": 1797397204,
           "status": "completed",
           "access_programs": null,
           "background": false,
           "billing": {
             "payer": "openai"
           },
-          "completed_at": 1797396173,
+          "completed_at": 1797397205,
           "error": null,
           "frequency_penalty": 0,
           "image": {
@@ -1180,11 +1168,11 @@
           "moderation": null,
           "output": [
             {
-              "id": "fc_0885e9d1150406ca006b2216cbc3d887d093550ddc88e9c21f",
+              "id": "fc_07f4efb635d2be6e006b221ad4719887d09f013628ccb8de0b",
               "type": "function_call",
               "status": "completed",
-              "arguments": "{\"string\":\"Hello, world!\",\"stringMin\":\"Hello\",\"stringMax\":\"shortText\",\"stringEmail\":\"sample@example.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-value\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"item1\",\"item2\"],\"arrayMin\":[\"minItem\"],\"arrayMax\":[\"a\",\"b\",\"c\"],\"date\":\"2023-05-15T10:00:00Z\",\"dateAfter\":\"2024-06-10T12:00:00Z\",\"dateBefore\":\"2023-01-01T10:00:00Z\",\"actualData\":\"2021-12-01T15:30:00Z\",\"object\":{\"foo\":\"barString\",\"bar\":100},\"objectNested\":{\"user\":{\"name\":\"Jane\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"unionText\",\"unionObjects\":{\"amount\":500,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}",
-              "call_id": "call_hVlv3j1463KSRJFYaFcL101e",
+              "arguments": "{\"string\":\"Sample text\",\"stringMin\":\"Hello World\",\"stringMax\":\"ShortText\",\"stringEmail\":\"sample@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c1234567\",\"stringRegex\":\"test-abc\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"one\",\"two\",\"three\"],\"arrayMin\":[\"first\"],\"arrayMax\":[\"A\",\"B\",\"C\"],\"date\":\"2024-06-03T12:34:56Z\",\"dateAfter\":\"2024-06-15T10:00:00Z\",\"dateBefore\":\"2024-06-01T10:10:10Z\",\"actualData\":\"2024-06-05T09:00:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":99},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"test value\",\"unionObjects\":{\"amount\":100,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}",
+              "call_id": "call_trRyUNJ2rykZUYeFVMCX1yYk",
               "name": "manySchemasTool"
             }
           ],
@@ -1342,26 +1330,22 @@
                   "date": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateAfter": {
                     "description": "a valid sample date after 2024-01-01",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateBefore": {
                     "description": "a valid sample date before today",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "actualData": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": true
+                    "format": "date-time"
                   },
                   "object": {
                     "type": "object",
@@ -1561,11 +1545,11 @@
               },
               "cached_tokens": 0
             },
-            "output_tokens": 298,
+            "output_tokens": 297,
             "output_tokens_details": {
               "reasoning_tokens": 0
             },
-            "total_tokens": 1232
+            "total_tokens": 1231
           },
           "user": null,
           "metadata": {}
@@ -1574,7 +1558,7 @@
       }
     },
     {
-      "hash": "fec521f7497f412e",
+      "hash": "5d47a1827bbda860",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -1592,14 +1576,14 @@
             },
             {
               "type": "function_call",
-              "call_id": "call_hVlv3j1463KSRJFYaFcL101e",
+              "call_id": "call_trRyUNJ2rykZUYeFVMCX1yYk",
               "name": "manySchemasTool",
-              "arguments": "{\"string\":\"Hello, world!\",\"stringMin\":\"Hello\",\"stringMax\":\"shortText\",\"stringEmail\":\"sample@example.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-value\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"item1\",\"item2\"],\"arrayMin\":[\"minItem\"],\"arrayMax\":[\"a\",\"b\",\"c\"],\"date\":\"2023-05-15T10:00:00Z\",\"dateAfter\":\"2024-06-10T12:00:00Z\",\"dateBefore\":\"2023-01-01T10:00:00Z\",\"actualData\":\"2021-12-01T15:30:00Z\",\"object\":{\"foo\":\"barString\",\"bar\":100},\"objectNested\":{\"user\":{\"name\":\"Jane\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"unionText\",\"unionObjects\":{\"amount\":500,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
+              "arguments": "{\"string\":\"Sample text\",\"stringMin\":\"Hello World\",\"stringMax\":\"ShortText\",\"stringEmail\":\"sample@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c1234567\",\"stringRegex\":\"test-abc\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"one\",\"two\",\"three\"],\"arrayMin\":[\"first\"],\"arrayMax\":[\"A\",\"B\",\"C\"],\"date\":\"2024-06-03T12:34:56Z\",\"dateAfter\":\"2024-06-15T10:00:00Z\",\"dateBefore\":\"2024-06-01T10:10:10Z\",\"actualData\":\"2024-06-05T09:00:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":99},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"test value\",\"unionObjects\":{\"amount\":100,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
             },
             {
               "type": "function_call_output",
-              "call_id": "call_hVlv3j1463KSRJFYaFcL101e",
-              "output": "{\"string\":\"Hello, world!\",\"stringMin\":\"Hello\",\"stringMax\":\"shortText\",\"stringEmail\":\"sample@example.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-value\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"item1\",\"item2\"],\"arrayMin\":[\"minItem\"],\"arrayMax\":[\"a\",\"b\",\"c\"],\"date\":\"2023-05-15T10:00:00Z\",\"dateAfter\":\"2024-06-10T12:00:00Z\",\"dateBefore\":\"2023-01-01T10:00:00Z\",\"actualData\":\"2021-12-01T15:30:00Z\",\"object\":{\"foo\":\"barString\",\"bar\":100},\"objectNested\":{\"user\":{\"name\":\"Jane\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"unionText\",\"unionObjects\":{\"amount\":500,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
+              "call_id": "call_trRyUNJ2rykZUYeFVMCX1yYk",
+              "output": "{\"string\":\"Sample text\",\"stringMin\":\"Hello World\",\"stringMax\":\"ShortText\",\"stringEmail\":\"sample@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c1234567\",\"stringRegex\":\"test-abc\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"one\",\"two\",\"three\"],\"arrayMin\":[\"first\"],\"arrayMax\":[\"A\",\"B\",\"C\"],\"date\":\"2024-06-03T12:34:56Z\",\"dateAfter\":\"2024-06-15T10:00:00Z\",\"dateBefore\":\"2024-06-01T10:10:10Z\",\"actualData\":\"2024-06-05T09:00:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":99},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"test value\",\"unionObjects\":{\"amount\":100,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
             }
           ],
           "tools": [
@@ -1716,26 +1700,22 @@
                   "date": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateAfter": {
                     "description": "a valid sample date after 2024-01-01",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateBefore": {
                     "description": "a valid sample date before today",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "actualData": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": true
+                    "format": "date-time"
                   },
                   "object": {
                     "type": "object",
@@ -1923,7 +1903,7 @@
           ],
           "tool_choice": "auto"
         },
-        "timestamp": 1797396173240
+        "timestamp": 1797397205696
       },
       "response": {
         "status": 200,
@@ -1932,11 +1912,11 @@
           "access-control-expose-headers": "X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason, CF-Ray, CF-Ray",
           "alt-svc": "h3=\":443\"; ma=86400",
           "cf-cache-status": "DYNAMIC",
-          "cf-ray": "a6ab06235c832c5e-YVR",
+          "cf-ray": "a6ab1f581a5fda76-YVR",
           "connection": "keep-alive",
           "content-type": "application/json",
-          "date": "Wed, 16 Dec 2026 04:42:55 GMT",
-          "openai-processing-ms": "1737",
+          "date": "Wed, 16 Dec 2026 05:00:08 GMT",
+          "openai-processing-ms": "2759",
           "openai-version": "2020-10-01",
           "server": "cloudflare",
           "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -1944,22 +1924,22 @@
           "x-ratelimit-limit-requests": "10000",
           "x-ratelimit-limit-tokens": "2000000",
           "x-ratelimit-remaining-requests": "9999",
-          "x-ratelimit-remaining-tokens": "1999841",
+          "x-ratelimit-remaining-tokens": "1999850",
           "x-ratelimit-reset-requests": "6ms",
           "x-ratelimit-reset-tokens": "4ms",
-          "x-request-id": "req_e2f559fbfd4e49969616ab356c6152e2"
+          "x-request-id": "req_e69b2486f5914d63a195ce52092039f1"
         },
         "body": {
-          "id": "resp_07a1abc96abaebb1006b2216cd655c87d09154dc7f2b45e97b",
+          "id": "resp_0cfeb2bff632f8bd006b221ad5dac887d187c23143ea8923d0",
           "object": "response",
-          "created_at": 1797396173,
+          "created_at": 1797397205,
           "status": "completed",
           "access_programs": null,
           "background": false,
           "billing": {
             "payer": "openai"
           },
-          "completed_at": 1797396174,
+          "completed_at": 1797397208,
           "error": null,
           "frequency_penalty": 0,
           "image": {
@@ -1974,7 +1954,7 @@
           "moderation": null,
           "output": [
             {
-              "id": "msg_07a1abc96abaebb1006b2216cdbde887d0a5c33f257fc7cd71",
+              "id": "msg_0cfeb2bff632f8bd006b221ad6944887d1aeca3fe7cc05d92c",
               "type": "message",
               "status": "completed",
               "content": [
@@ -1982,7 +1962,7 @@
                   "type": "output_text",
                   "annotations": [],
                   "logprobs": [],
-                  "text": "The manySchemasTool was called successfully with valid sample data:\n\n- string: \"Hello, world!\"\n- stringMin: \"Hello\"\n- stringMax: \"shortText\"\n- stringEmail: \"sample@example.com\"\n- stringEmoji: \"😊\"\n- stringUrl: \"https://example.com\"\n- stringUuid: \"123e4567-e89b-12d3-a456-426614174000\"\n- stringCuid: \"c123abcde\"\n- stringRegex: \"test-value\"\n- number: 42\n- numberGt: 4\n- numberLt: 5\n- numberGte: 1\n- numberLte: 1\n- numberMultipleOf: 4\n- numberInt: 10\n- exampleArray: [\"item1\", \"item2\"]\n- arrayMin: [\"minItem\"]\n- arrayMax: [\"a\", \"b\", \"c\"]\n- date: \"2023-05-15T10:00:00Z\"\n- dateAfter: \"2024-06-10T12:00:00Z\"\n- dateBefore: \"2023-01-01T10:00:00Z\"\n- actualData: \"2021-12-01T15:30:00Z\"\n- object: { foo: \"barString\", bar: 100 }\n- objectNested: { user: { name: \"Jane\", age: 25 } }\n- objectPassthrough: {}\n- objectLoose: {}\n- optional: null\n- nullable: null\n- enum: \"A\"\n- nativeEnum: \"B\"\n- unionPrimitives: \"unionText\"\n- unionObjects: { amount: 500, inventoryItemName: \"Widget\" }\n- default: \"test\"\n\nAll schema fields were populated with valid data!"
+                  "text": "Here is a call to the manySchemasTool tool with valid sample data:\n\n- string: \"Sample text\"\n- stringMin: \"Hello World\"\n- stringMax: \"ShortText\"\n- stringEmail: \"sample@email.com\"\n- stringEmoji: 😊\n- stringUrl: https://www.example.com\n- stringUuid: 123e4567-e89b-12d3-a456-426614174000\n- stringCuid: c1234567\n- stringRegex: test-abc\n- number: 42\n- numberGt: 4\n- numberLt: 5\n- numberGte: 1\n- numberLte: 1\n- numberMultipleOf: 4\n- numberInt: 10\n- exampleArray: [\"one\", \"two\", \"three\"]\n- arrayMin: [\"first\"]\n- arrayMax: [\"A\", \"B\", \"C\"]\n- date: 2024-06-03T12:34:56Z\n- dateAfter: 2024-06-15T10:00:00Z\n- dateBefore: 2024-06-01T10:10:10Z\n- actualData: 2024-06-05T09:00:00Z\n- object: { foo: \"bar\", bar: 99 }\n- objectNested: { user: { name: \"Alice\", age: 25 } }\n- objectPassthrough: {}\n- objectLoose: {}\n- optional: null\n- nullable: null\n- enum: \"A\"\n- nativeEnum: \"B\"\n- unionPrimitives: \"test value\"\n- unionObjects: { amount: 100, inventoryItemName: \"Widget\" }\n- default: \"test\""
                 }
               ],
               "role": "assistant"
@@ -2142,26 +2122,22 @@
                   "date": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateAfter": {
                     "description": "a valid sample date after 2024-01-01",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateBefore": {
                     "description": "a valid sample date before today",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "actualData": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": true
+                    "format": "date-time"
                   },
                   "object": {
                     "type": "object",
@@ -2352,7 +2328,7 @@
           "top_p": 1,
           "truncation": "disabled",
           "usage": {
-            "input_tokens": 1528,
+            "input_tokens": 1526,
             "input_tokens_details": {
               "cache_write_tokens": 0,
               "cache_write_tokens_details": {
@@ -2361,11 +2337,11 @@
               },
               "cached_tokens": 0
             },
-            "output_tokens": 376,
+            "output_tokens": 367,
             "output_tokens_details": {
               "reasoning_tokens": 0
             },
-            "total_tokens": 1904
+            "total_tokens": 1893
           },
           "user": null,
           "metadata": {}
@@ -2374,7 +2350,7 @@
       }
     },
     {
-      "hash": "759eadc0b822ee59",
+      "hash": "99841d79d81ca637",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -2505,26 +2481,22 @@
                   "date": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateAfter": {
                     "description": "a valid sample date after 2024-01-01",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateBefore": {
                     "description": "a valid sample date before today",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "actualData": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": true
+                    "format": "date-time"
                   },
                   "object": {
                     "type": "object",
@@ -2712,7 +2684,7 @@
           ],
           "tool_choice": "auto"
         },
-        "timestamp": 1797396175054
+        "timestamp": 1797397208552
       },
       "response": {
         "status": 200,
@@ -2721,11 +2693,11 @@
           "access-control-expose-headers": "X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason, CF-Ray, CF-Ray",
           "alt-svc": "h3=\":443\"; ma=86400",
           "cf-cache-status": "DYNAMIC",
-          "cf-ray": "a6ab062ebbdb2c5e-YVR",
+          "cf-ray": "a6ab1f69fcb4da76-YVR",
           "connection": "keep-alive",
           "content-type": "application/json",
-          "date": "Wed, 16 Dec 2026 04:42:57 GMT",
-          "openai-processing-ms": "1823",
+          "date": "Wed, 16 Dec 2026 05:00:10 GMT",
+          "openai-processing-ms": "2174",
           "openai-version": "2020-10-01",
           "server": "cloudflare",
           "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -2733,22 +2705,22 @@
           "x-ratelimit-limit-requests": "10000",
           "x-ratelimit-limit-tokens": "2000000",
           "x-ratelimit-remaining-requests": "9999",
-          "x-ratelimit-remaining-tokens": "1999919",
+          "x-ratelimit-remaining-tokens": "1999922",
           "x-ratelimit-reset-requests": "6ms",
           "x-ratelimit-reset-tokens": "2ms",
-          "x-request-id": "req_14e8d57b7b89488f9b950e21ea3e9793"
+          "x-request-id": "req_7d7141958a0244c58bfe6f5311bcd996"
         },
         "body": {
-          "id": "resp_05ae60fbba453559006b2216cf36a087d0a5a906f224e9bf56",
+          "id": "resp_0c9c0dc2feb36964006b221ad8b32c87d29cd161929f457a58",
           "object": "response",
-          "created_at": 1797396175,
+          "created_at": 1797397208,
           "status": "completed",
           "access_programs": null,
           "background": false,
           "billing": {
             "payer": "openai"
           },
-          "completed_at": 1797396176,
+          "completed_at": 1797397210,
           "error": null,
           "frequency_penalty": 0,
           "image": {
@@ -2763,11 +2735,11 @@
           "moderation": null,
           "output": [
             {
-              "id": "fc_05ae60fbba453559006b2216cfb51087d0b2e3cfee3211567e",
+              "id": "fc_0c9c0dc2feb36964006b221ad93f2087d29f6240db523b8609",
               "type": "function_call",
               "status": "completed",
-              "arguments": "{\"string\":\"Sample text here\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"sample@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-pattern\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"apple\",\"banana\",\"cherry\"],\"arrayMin\":[\"item1\"],\"arrayMax\":[\"one\",\"two\",\"three\"],\"date\":\"2023-09-15T12:00:00Z\",\"dateAfter\":\"2024-02-01T00:00:00Z\",\"dateBefore\":\"2023-12-31T23:59:59Z\",\"actualData\":\"2024-06-01T10:30:00Z\",\"object\":{\"foo\":\"hello\",\"bar\":100},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":30}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"Union text\",\"unionObjects\":{\"amount\":55,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}",
-              "call_id": "call_iQxNmWmHgXo208H1CirFMcfZ",
+              "arguments": "{\"string\":\"Sample text\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"example@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-value\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":2,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":6,\"exampleArray\":[\"one\",\"two\",\"three\"],\"arrayMin\":[\"item\"],\"arrayMax\":[\"a\",\"b\",\"c\"],\"date\":\"2023-11-01T10:00:00Z\",\"dateAfter\":\"2024-01-02T10:00:00Z\",\"dateBefore\":\"2023-06-01T10:00:00Z\",\"actualData\":\"2022-03-04T12:30:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":10},\"objectNested\":{\"user\":{\"name\":\"John\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":100,\"unionObjects\":{\"amount\":15,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}",
+              "call_id": "call_0bdQIDpAqMuNiozdpZtGgh7d",
               "name": "manySchemasTool"
             }
           ],
@@ -2925,26 +2897,22 @@
                   "date": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateAfter": {
                     "description": "a valid sample date after 2024-01-01",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateBefore": {
                     "description": "a valid sample date before today",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "actualData": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": true
+                    "format": "date-time"
                   },
                   "object": {
                     "type": "object",
@@ -3144,11 +3112,11 @@
               },
               "cached_tokens": 0
             },
-            "output_tokens": 298,
+            "output_tokens": 295,
             "output_tokens_details": {
               "reasoning_tokens": 0
             },
-            "total_tokens": 1238
+            "total_tokens": 1235
           },
           "user": null,
           "metadata": {}
@@ -3157,7 +3125,7 @@
       }
     },
     {
-      "hash": "f50da0620dead399",
+      "hash": "f1ffde70dc7e534c",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -3175,14 +3143,14 @@
             },
             {
               "type": "function_call",
-              "call_id": "call_iQxNmWmHgXo208H1CirFMcfZ",
+              "call_id": "call_0bdQIDpAqMuNiozdpZtGgh7d",
               "name": "manySchemasTool",
-              "arguments": "{\"string\":\"Sample text here\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"sample@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-pattern\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"apple\",\"banana\",\"cherry\"],\"arrayMin\":[\"item1\"],\"arrayMax\":[\"one\",\"two\",\"three\"],\"date\":\"2023-09-15T12:00:00Z\",\"dateAfter\":\"2024-02-01T00:00:00Z\",\"dateBefore\":\"2023-12-31T23:59:59Z\",\"actualData\":\"2024-06-01T10:30:00.000Z\",\"object\":{\"foo\":\"hello\",\"bar\":100},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":30}},\"objectPassthrough\":{},\"objectLoose\":{},\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"Union text\",\"unionObjects\":{\"amount\":55,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
+              "arguments": "{\"string\":\"Sample text\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"example@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-value\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":2,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":6,\"exampleArray\":[\"one\",\"two\",\"three\"],\"arrayMin\":[\"item\"],\"arrayMax\":[\"a\",\"b\",\"c\"],\"date\":\"2023-11-01T10:00:00Z\",\"dateAfter\":\"2024-01-02T10:00:00Z\",\"dateBefore\":\"2023-06-01T10:00:00Z\",\"actualData\":\"2022-03-04T12:30:00.000Z\",\"object\":{\"foo\":\"bar\",\"bar\":10},\"objectNested\":{\"user\":{\"name\":\"John\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":100,\"unionObjects\":{\"amount\":15,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
             },
             {
               "type": "function_call_output",
-              "call_id": "call_iQxNmWmHgXo208H1CirFMcfZ",
-              "output": "{\"string\":\"Sample text here\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"sample@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-pattern\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"apple\",\"banana\",\"cherry\"],\"arrayMin\":[\"item1\"],\"arrayMax\":[\"one\",\"two\",\"three\"],\"date\":\"2023-09-15T12:00:00.000Z\",\"dateAfter\":\"2024-02-01T00:00:00.000Z\",\"dateBefore\":\"2023-12-31T23:59:59.000Z\",\"actualData\":\"2024-06-01T10:30:00.000Z\",\"object\":{\"foo\":\"hello\",\"bar\":100},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":30}},\"objectPassthrough\":{},\"objectLoose\":{},\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"Union text\",\"unionObjects\":{\"amount\":55,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
+              "call_id": "call_0bdQIDpAqMuNiozdpZtGgh7d",
+              "output": "{\"string\":\"Sample text\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"example@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-value\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":2,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":6,\"exampleArray\":[\"one\",\"two\",\"three\"],\"arrayMin\":[\"item\"],\"arrayMax\":[\"a\",\"b\",\"c\"],\"date\":\"2023-11-01T10:00:00.000Z\",\"dateAfter\":\"2024-01-02T10:00:00.000Z\",\"dateBefore\":\"2023-06-01T10:00:00.000Z\",\"actualData\":\"2022-03-04T12:30:00.000Z\",\"object\":{\"foo\":\"bar\",\"bar\":10},\"objectNested\":{\"user\":{\"name\":\"John\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":100,\"unionObjects\":{\"amount\":15,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
             }
           ],
           "tools": [
@@ -3299,26 +3267,22 @@
                   "date": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateAfter": {
                     "description": "a valid sample date after 2024-01-01",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateBefore": {
                     "description": "a valid sample date before today",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "actualData": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": true
+                    "format": "date-time"
                   },
                   "object": {
                     "type": "object",
@@ -3506,7 +3470,7 @@
           ],
           "tool_choice": "auto"
         },
-        "timestamp": 1797396176952
+        "timestamp": 1797397210819
       },
       "response": {
         "status": 200,
@@ -3515,11 +3479,11 @@
           "access-control-expose-headers": "X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason, CF-Ray, CF-Ray",
           "alt-svc": "h3=\":443\"; ma=86400",
           "cf-cache-status": "DYNAMIC",
-          "cf-ray": "a6ab063a9ced2c5e-YVR",
+          "cf-ray": "a6ab1f782d61da76-YVR",
           "connection": "keep-alive",
           "content-type": "application/json",
-          "date": "Wed, 16 Dec 2026 04:43:07 GMT",
-          "openai-processing-ms": "10268",
+          "date": "Wed, 16 Dec 2026 05:00:13 GMT",
+          "openai-processing-ms": "2235",
           "openai-version": "2020-10-01",
           "server": "cloudflare",
           "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -3527,22 +3491,22 @@
           "x-ratelimit-limit-requests": "10000",
           "x-ratelimit-limit-tokens": "2000000",
           "x-ratelimit-remaining-requests": "9999",
-          "x-ratelimit-remaining-tokens": "1999806",
+          "x-ratelimit-remaining-tokens": "1999848",
           "x-ratelimit-reset-requests": "6ms",
-          "x-ratelimit-reset-tokens": "5ms",
-          "x-request-id": "req_8367ea322ad54b46ad9ec2c28fe8a1ab"
+          "x-ratelimit-reset-tokens": "4ms",
+          "x-request-id": "req_18b6bb9ffbf44636a9e707514e1864e3"
         },
         "body": {
-          "id": "resp_0f45f77e8c1dd39d006b2216d12a9c87d0adbe0eb41a9cc73c",
+          "id": "resp_00c8f2186b7cc6fa006b221adb169887d0a667bfdb6647a291",
           "object": "response",
-          "created_at": 1797396177,
+          "created_at": 1797397211,
           "status": "completed",
           "access_programs": null,
           "background": false,
           "billing": {
             "payer": "openai"
           },
-          "completed_at": 1797396187,
+          "completed_at": 1797397213,
           "error": null,
           "frequency_penalty": 0,
           "image": {
@@ -3557,7 +3521,7 @@
           "moderation": null,
           "output": [
             {
-              "id": "msg_0f45f77e8c1dd39d006b2216d40bdc87d0a23fe3141d9fc644",
+              "id": "msg_00c8f2186b7cc6fa006b221adbb25087d09abfff75148e0e0a",
               "type": "message",
               "status": "completed",
               "content": [
@@ -3565,7 +3529,7 @@
                   "type": "output_text",
                   "annotations": [],
                   "logprobs": [],
-                  "text": "Here is the validated tool output from the manySchemasTool using valid sample data:\n\n{\n  \"string\": \"Sample text here\",\n  \"stringMin\": \"Hello!\",\n  \"stringMax\": \"ShortText\",\n  \"stringEmail\": \"sample@email.com\",\n  \"stringEmoji\": \"😊\",\n  \"stringUrl\": \"https://example.com\",\n  \"stringUuid\": \"123e4567-e89b-12d3-a456-426614174000\",\n  \"stringCuid\": \"c123abcde\",\n  \"stringRegex\": \"test-pattern\",\n  \"number\": 42,\n  \"numberGt\": 4,\n  \"numberLt\": 5,\n  \"numberGte\": 1,\n  \"numberLte\": 1,\n  \"numberMultipleOf\": 4,\n  \"numberInt\": 10,\n  \"exampleArray\": [\"apple\", \"banana\", \"cherry\"],\n  \"arrayMin\": [\"item1\"],\n  \"arrayMax\": [\"one\", \"two\", \"three\"],\n  \"date\": \"2023-09-15T12:00:00.000Z\",\n  \"dateAfter\": \"2024-02-01T00:00:00.000Z\",\n  \"dateBefore\": \"2023-12-31T23:59:59.000Z\",\n  \"actualData\": \"2024-06-01T10:30:00.000Z\",\n  \"object\": {\"foo\": \"hello\", \"bar\": 100},\n  \"objectNested\": {\"user\": {\"name\": \"Alice\", \"age\": 30}},\n  \"objectPassthrough\": {},\n  \"objectLoose\": {},\n  \"nullable\": null,\n  \"enum\": \"A\",\n  \"nativeEnum\": \"B\",\n  \"unionPrimitives\": \"Union text\",\n  \"unionObjects\": {\"amount\": 55, \"inventoryItemName\": \"Widget\"},\n  \"default\": \"test\"\n}"
+                  "text": "Here is the validated tool output with valid sample data:\n\n- string: Sample text\n- stringMin: Hello!\n- stringMax: ShortText\n- stringEmail: example@email.com\n- stringEmoji: 😊\n- stringUrl: https://www.example.com\n- stringUuid: 123e4567-e89b-12d3-a456-426614174000\n- stringCuid: c123abcde\n- stringRegex: test-value\n- number: 42\n- numberGt: 4\n- numberLt: 5\n- numberGte: 2\n- numberLte: 1\n- numberMultipleOf: 4\n- numberInt: 6\n- exampleArray: [\"one\", \"two\", \"three\"]\n- arrayMin: [\"item\"]\n- arrayMax: [\"a\", \"b\", \"c\"]\n- date: 2023-11-01T10:00:00.000Z\n- dateAfter: 2024-01-02T10:00:00.000Z\n- dateBefore: 2023-06-01T10:00:00.000Z\n- actualData: 2022-03-04T12:30:00.000Z\n- object: { foo: \"bar\", bar: 10 }\n- objectNested: { user: { name: \"John\", age: 25 } }\n- objectPassthrough: {}\n- objectLoose: {}\n- nullable: null\n- enum: A\n- nativeEnum: B\n- unionPrimitives: 100\n- unionObjects: { amount: 15, inventoryItemName: \"Widget\" }\n- default: test\n\nLet me know if you need the data in a specific format!"
                 }
               ],
               "role": "assistant"
@@ -3725,26 +3689,22 @@
                   "date": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateAfter": {
                     "description": "a valid sample date after 2024-01-01",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "dateBefore": {
                     "description": "a valid sample date before today",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": false
+                    "format": "date-time"
                   },
                   "actualData": {
                     "description": "a valid sample date",
                     "type": "string",
-                    "format": "date-time",
-                    "x-date": true
+                    "format": "date-time"
                   },
                   "object": {
                     "type": "object",
@@ -3935,7 +3895,7 @@
           "top_p": 1,
           "truncation": "disabled",
           "usage": {
-            "input_tokens": 1540,
+            "input_tokens": 1534,
             "input_tokens_details": {
               "cache_write_tokens": 0,
               "cache_write_tokens_details": {
@@ -3944,11 +3904,11 @@
               },
               "cached_tokens": 0
             },
-            "output_tokens": 411,
+            "output_tokens": 369,
             "output_tokens_details": {
               "reasoning_tokens": 0
             },
-            "total_tokens": 1951
+            "total_tokens": 1903
           },
           "user": null,
           "metadata": {}

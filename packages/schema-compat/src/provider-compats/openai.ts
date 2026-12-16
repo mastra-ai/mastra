@@ -9,7 +9,7 @@ import type { PublicSchema, ZodType } from '../schema.types';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
 import type { StandardSchemaWithJSON } from '../standard-schema/standard-schema.types';
 import type { ModelInformation } from '../types';
-import { toOpenAIJSONSchema, withoutOptionalMarkers } from './openai-schema';
+import { toOpenAIJSONSchema, withoutMastraMarkers } from './openai-schema';
 
 export function isOpenAICompatibleModel(model: { provider?: string; modelId?: string }): boolean {
   const provider = model.provider ?? '';
@@ -75,7 +75,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
    * unchanged; otherwise only what the rules require is changed (see `toOpenAIJSONSchema`).
    */
   processToJSONSchema(schema: PublicSchema<any>, io: 'input' | 'output' = 'input'): JSONSchema7 {
-    return withoutOptionalMarkers(this.#markedJSONSchema(schema, io));
+    return withoutMastraMarkers(this.#markedJSONSchema(schema, io));
   }
 
   /** The schema sent to OpenAI, with `x-optional` markers for the properties strict mode made required. */
@@ -99,9 +99,10 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     // The input view leaves fields with a default optional: the model may leave them out and validation applies the default.
     const markedJsonSchema = this.#markedJSONSchema(zodSchema, 'input');
 
-    return jsonSchema(withoutOptionalMarkers(markedJsonSchema), {
+    return jsonSchema(withoutMastraMarkers(markedJsonSchema), {
       validate: (value: unknown) => {
-        const transformed = this.#traverse(value, markedJsonSchema as Record<string, unknown>);
+        const root = markedJsonSchema as Record<string, unknown>;
+        const transformed = this.#traverse(value, root, root);
         const result = zodSchema.safeParse(transformed);
         return result.success ? { success: true, value: result.data } : { success: false, error: result.error };
       },
@@ -118,7 +119,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
         validate: (value: unknown) => {
           const transformedJsonSchema = this.#markedJSONSchema(schema, 'input') as Record<string, unknown>;
           // null for a left-out optional field becomes undefined, date strings become Dates
-          const transformed = this.#traverse(value, transformedJsonSchema);
+          const transformed = this.#traverse(value, transformedJsonSchema, transformedJsonSchema);
 
           // Then validate against the original schema
           return originalStandardSchema['~standard'].validate(transformed);
@@ -135,9 +136,9 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     };
   }
 
-  #traverse(value: unknown, schema: Record<string, unknown>): unknown {
+  #traverse(value: unknown, schema: Record<string, unknown>, root: Record<string, unknown>): unknown {
     // If schema uses anyOf, find the variant matching the value for traversal
-    const resolved = this.#resolveAnyOf(schema, value);
+    const resolved = this.#resolveAnyOf(derefLocal(schema, root), value, root);
 
     if (resolved['x-date'] === true && typeof value === 'string') {
       return new Date(value);
@@ -149,7 +150,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (!Array.isArray(value)) {
         return value;
       }
-      return value.map(item => this.#traverse(item, resolved.items as Record<string, unknown>));
+      return value.map(item => this.#traverse(item, resolved.items as Record<string, unknown>, root));
     }
 
     const isObjectType =
@@ -173,7 +174,7 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (optionalProperties.includes(key) && obj[key] === null) {
         obj[key] = undefined;
       } else if (properties[key]) {
-        obj[key] = this.#traverse(obj[key], properties[key]);
+        obj[key] = this.#traverse(obj[key], properties[key], root);
       }
     }
 
@@ -185,9 +186,15 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
    * (branches are type-specific), falling back to the first non-null variant.
    * Otherwise return the schema itself.
    */
-  #resolveAnyOf(schema: Record<string, unknown>, value?: unknown): Record<string, unknown> {
+  #resolveAnyOf(
+    schema: Record<string, unknown>,
+    value: unknown,
+    root: Record<string, unknown>,
+  ): Record<string, unknown> {
     if (Array.isArray(schema.anyOf)) {
-      const nonNullVariants = (schema.anyOf as Record<string, unknown>[]).filter(s => s && s.type !== 'null');
+      const nonNullVariants = (schema.anyOf as Record<string, unknown>[])
+        .map(s => derefLocal(s, root))
+        .filter(s => s && s.type !== 'null');
 
       const valueType = Array.isArray(value)
         ? 'array'
@@ -222,4 +229,19 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
 
     return schema;
   }
+}
+
+/** Follows a local `$ref` (`#/$defs/...`, `#/definitions/...`, `#`) to the schema it points at. */
+function derefLocal(schema: Record<string, unknown>, root: Record<string, unknown>): Record<string, unknown> {
+  let node = schema;
+  for (let hops = 0; node && typeof node.$ref === 'string' && node.$ref.startsWith('#') && hops < 32; hops++) {
+    let target: unknown = root;
+    for (const part of node.$ref.slice(1).split('/').filter(Boolean)) {
+      const key = decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');
+      target = target && typeof target === 'object' ? (target as Record<string, unknown>)[key] : undefined;
+    }
+    if (!target || typeof target !== 'object') return node;
+    node = target as Record<string, unknown>;
+  }
+  return node;
 }
