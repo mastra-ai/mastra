@@ -6,6 +6,7 @@
  */
 
 import { isOpenAICompatibleModel, OpenAISchemaCompatLayer } from './provider-compats/openai';
+import type { OpenAISchemaCompatOptions } from './provider-compats/openai';
 import { OpenAIReasoningSchemaCompatLayer } from './provider-compats/openai-reasoning';
 import type { StandardSchemaWithJSON } from './standard-schema/standard-schema.types';
 import type { ModelInformation } from './types';
@@ -34,11 +35,13 @@ export function extractZodSchema(schema: unknown): unknown {
 /**
  * Applies OpenAI schema compatibility transforms to a schema.
  *
- * For OpenAI models, converts `.optional()` fields to `.nullable().transform()`
- * to work around OpenAI's limitation with optional fields in structured outputs.
+ * The JSON Schema follows OpenAI's rules for the request: strict rules by default (every field required, optional
+ * fields nullable, objects closed), or with `{ strict: false }` only what OpenAI rejects in every mode is changed.
+ * Validation still checks the original schema.
  *
  * @param schema - The schema to process (raw Zod or StandardSchemaWithJSON)
  * @param modelInfo - Information about the target model
+ * @param options - `strict: false` for a request that is not sent in strict mode
  * @returns The processed schema as StandardSchemaWithJSON, or original if not applicable
  *
  * @example
@@ -55,7 +58,11 @@ export function extractZodSchema(schema: unknown): unknown {
  * });
  * ```
  */
-export function applyOpenAICompatTransforms<T>(schema: T, modelInfo: ModelInformation): T | StandardSchemaWithJSON {
+export function applyOpenAICompatTransforms<T>(
+  schema: T,
+  modelInfo: ModelInformation,
+  options?: OpenAISchemaCompatOptions,
+): T | StandardSchemaWithJSON {
   // Only apply to OpenAI models
   if (!isOpenAICompatibleModel(modelInfo)) {
     return schema;
@@ -69,16 +76,17 @@ export function applyOpenAICompatTransforms<T>(schema: T, modelInfo: ModelInform
   }
 
   // Use the same reasoning-model detection as the layers, so Azure deployment names like `my-o3-deployment` match
-  const reasoningLayer = new OpenAIReasoningSchemaCompatLayer(modelInfo);
-  const compatLayer = reasoningLayer.isReasoningModel() ? reasoningLayer : new OpenAISchemaCompatLayer(modelInfo);
+  const reasoningLayer = new OpenAIReasoningSchemaCompatLayer(modelInfo, options);
+  const compatLayer = reasoningLayer.isReasoningModel()
+    ? reasoningLayer
+    : new OpenAISchemaCompatLayer(modelInfo, options);
 
   if (!compatLayer.shouldApply()) {
     // Compat layer determined it's not needed
     return schema;
   }
 
-  // The JSON Schema follows OpenAI's strict rules; validation reads null for a left-out optional field as undefined
-  // and then checks the original schema.
+  // Validation reads null for a left-out optional field as undefined, then checks the original schema.
   return compatLayer.processToCompatSchema(zodSchema as any);
 }
 
@@ -89,6 +97,7 @@ export function applyOpenAICompatTransforms<T>(schema: T, modelInfo: ModelInform
  *
  * @param tools - The toolset to process
  * @param modelInfo - Information about the target model
+ * @param options - `strict: false` for a request that is not sent in strict mode
  * @returns The processed toolset with transformed schemas
  *
  * @example
@@ -97,7 +106,7 @@ export function applyOpenAICompatTransforms<T>(schema: T, modelInfo: ModelInform
  *   getTodo: {
  *     inputSchema: z.object({
  *       id: z.string(),
- *       includeCompleted: z.boolean().optional(), // Will be transformed
+ *       includeCompleted: z.boolean().optional(), // Required and nullable under strict rules
  *     }),
  *     execute: async (input) => { ... },
  *   },
@@ -113,6 +122,7 @@ export function applyOpenAICompatTransforms<T>(schema: T, modelInfo: ModelInform
 export function applyOpenAICompatToTools<T extends Record<string, any>>(
   tools: T | undefined,
   modelInfo: ModelInformation,
+  options?: OpenAISchemaCompatOptions,
 ): T | undefined {
   if (!tools) {
     return tools;
@@ -123,7 +133,7 @@ export function applyOpenAICompatToTools<T extends Record<string, any>>(
   for (const [name, tool] of Object.entries(tools)) {
     if (tool.inputSchema) {
       // Apply transforms to the tool's input schema
-      const processedSchema = applyOpenAICompatTransforms(tool.inputSchema, modelInfo);
+      const processedSchema = applyOpenAICompatTransforms(tool.inputSchema, modelInfo, options);
 
       transformedTools[name] = {
         ...tool,

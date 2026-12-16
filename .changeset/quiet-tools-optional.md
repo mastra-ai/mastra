@@ -17,8 +17,9 @@ For a strict tool (`strict: true`, Groq models, AI SDK v4 OpenAI models with str
 
 Mastra still validates tool arguments against the original schema, so removed keywords are still checked. Mastra's own `x-optional` and `x-date` markers are no longer sent to OpenAI, and a `null` sent for an optional field inside a recursive schema is now read as left out, like any other optional field.
 
-`OpenAISchemaCompatLayer` and `OpenAIReasoningSchemaCompatLayer` take a new `{ strict }` option. It defaults to `true`.
+`OpenAISchemaCompatLayer`, `OpenAIReasoningSchemaCompatLayer`, `applyOpenAICompatTransforms` and `applyOpenAICompatToTools` take a new `{ strict }` option. It defaults to `true`.
 
 ```ts
 const layer = new OpenAISchemaCompatLayer(modelInfo, { strict: false });
+const tools = applyOpenAICompatToTools(myTools, modelInfo, { strict: false });
 ```
