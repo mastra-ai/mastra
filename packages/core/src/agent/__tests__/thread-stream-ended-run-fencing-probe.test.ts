@@ -82,5 +82,15 @@ describe('the lease check of a storage-backed run that ended here', () => {
 
     expect(unhandled).toEqual([]);
     expect(workflows.getRunOwnership).not.toHaveBeenCalled();
+
+    // Once the store answers, the next check releases the listener and stops checking.
+    workflows.supportsRunFencing.mockImplementation(async () => false);
+    const callsBeforeAnswer = workflows.supportsRunFencing.mock.calls.length;
+    await vi.waitFor(() => expect(workflows.supportsRunFencing.mock.calls.length).toBeGreaterThan(callsBeforeAnswer), {
+      timeout: 1_000,
+    });
+    const callsAfterRelease = workflows.supportsRunFencing.mock.calls.length;
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(workflows.supportsRunFencing).toHaveBeenCalledTimes(callsAfterRelease);
   });
 });
