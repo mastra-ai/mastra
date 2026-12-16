@@ -46,7 +46,6 @@ const rows: Row[] = [
     input: { type: 'object', properties: { a: { type: 'string' } }, required: ['a'], additionalProperties: false },
     expected: SAME,
   },
-  { name: 'record', input: { type: 'object', additionalProperties: { type: 'string' } }, expected: SAME },
   {
     name: 'anyOf of objects',
     input: {
@@ -125,6 +124,70 @@ const rows: Row[] = [
     name: 'exact item count',
     input: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 2 },
     expected: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 2, description: 'Exactly 2 items.' },
+  },
+  // Gemini ignored these on both senders; in paired runs the description made every call valid.
+  {
+    name: 'record (values ignored in strict mode on v6)',
+    input: { type: 'object', additionalProperties: { type: 'string' } },
+    expected: {
+      type: 'object',
+      additionalProperties: { type: 'string' },
+      description: 'Every value in this object must be a string.',
+    },
+  },
+  {
+    name: 'closed object without properties (Gemini adds properties)',
+    input: { type: 'object', additionalProperties: false },
+    expected: {
+      type: 'object',
+      additionalProperties: false,
+      description: 'Must be an empty object: {}. Do not add any properties.',
+    },
+  },
+  {
+    name: 'patternProperties (ignored)',
+    input: { type: 'object', patternProperties: { '^x': { type: 'string' } }, additionalProperties: false },
+    expected: {
+      type: 'object',
+      patternProperties: { '^x': { type: 'string' } },
+      additionalProperties: false,
+      description: 'Every property name must match ^x, and its value must be a string. No other properties.',
+    },
+  },
+  {
+    name: 'propertyNames (ignored)',
+    input: { type: 'object', propertyNames: { pattern: '^[a-z]+$' } },
+    expected: {
+      type: 'object',
+      propertyNames: { pattern: '^[a-z]+$', description: 'Must match the regular expression ^[a-z]+$.' },
+      description: 'Every property name must match ^[a-z]+$.',
+    },
+  },
+  {
+    name: 'if/then/else (ignored)',
+    input: { type: 'string', if: { type: 'string', const: 'a' }, then: { minLength: 1 }, else: { maxLength: 5 } },
+    expected: {
+      type: 'string',
+      if: { type: 'string', const: 'a', enum: ['a'] },
+      then: { minLength: 1 },
+      else: { maxLength: 5, description: 'At most 5 characters.' },
+      description:
+        'If the value matches {"type":"string","const":"a"}, it must also match {"minLength":1}; otherwise it must match {"maxLength":5}.',
+    },
+  },
+  {
+    name: 'duration format (ignored)',
+    input: { type: 'string', format: 'duration' },
+    expected: { type: 'string', format: 'duration', description: 'An ISO 8601 duration, for example P3DT4H.' },
+  },
+  {
+    name: 'relative-json-pointer format (ignored)',
+    input: { type: 'string', format: 'relative-json-pointer' },
+    expected: {
+      type: 'string',
+      format: 'relative-json-pointer',
+      description: 'A relative JSON Pointer, for example 0/foo or 1#.',
+    },
   },
   {
     name: 'uniqueItems',
