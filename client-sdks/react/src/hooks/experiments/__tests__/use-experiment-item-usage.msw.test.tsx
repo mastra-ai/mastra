@@ -50,6 +50,11 @@ const useBreakdownHandler = (gate?: Promise<void>) => {
   );
 };
 
+/** The baseline's breakdown without its judges' groups: what a run without an LLM judge reports. */
+const runOnly = {
+  groups: baselineBreakdown.groups.filter(group => group.dimensions.rootEntityType !== 'scorer'),
+};
+
 const completedExperiments = [
   { id: BASELINE_EXPERIMENT_ID, status: 'completed' as const },
   { id: CONTENDER_EXPERIMENT_ID, status: 'completed' as const },
@@ -312,9 +317,6 @@ describe('useExperimentsItemUsage', () => {
     it('retries and reports the judge cost once it lands', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       let calls = 0;
-      const runOnly = {
-        groups: baselineBreakdown.groups.filter(group => group.dimensions.rootEntityType !== 'scorer'),
-      };
       server.use(
         http.post(`${BASE_URL}/api/observability/metrics/breakdown`, () => {
           calls += 1;
@@ -325,7 +327,7 @@ describe('useExperimentsItemUsage', () => {
       const { result } = renderHook(
         () =>
           useExperimentsItemUsage({
-            experiments: [{ id: BASELINE_EXPERIMENT_ID, status: 'completed' }],
+            experiments: [{ id: BASELINE_EXPERIMENT_ID, status: 'completed', completedAt: new Date() }],
             supportsMetrics: true,
           }),
         { wrapper: makeWrapper() },
@@ -337,6 +339,38 @@ describe('useExperimentsItemUsage', () => {
       await waitFor(() => expect(result.current.data[BASELINE_EXPERIMENT_ID]?.judge.estimatedCost).toBe(0.005));
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(calls).toBe(2);
+    });
+  });
+
+  describe('when an experiment without an LLM judge finished long ago', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('fetches its usage once', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let calls = 0;
+      server.use(
+        http.post(`${BASE_URL}/api/observability/metrics/breakdown`, () => {
+          calls += 1;
+          return HttpResponse.json(runOnly);
+        }),
+      );
+      const anHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+
+      const { result } = renderHook(
+        () =>
+          useExperimentsItemUsage({
+            experiments: [{ id: BASELINE_EXPERIMENT_ID, status: 'completed', completedAt: anHourAgo }],
+            supportsMetrics: true,
+          }),
+        { wrapper: makeWrapper() },
+      );
+      await waitFor(() => expect(result.current.data[BASELINE_EXPERIMENT_ID]?.summary.estimatedCost).toBe(0.003));
+
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+
+      expect(calls).toBe(1);
     });
   });
 

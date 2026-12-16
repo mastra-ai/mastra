@@ -61,10 +61,20 @@ function toExperimentUsage(response: GetMetricBreakdownResponse): ExperimentUsag
 /** How many breakdowns to fetch after completion while the exporter may still be flushing metrics. */
 const MAX_EMPTY_ATTEMPTS = 5;
 
+/**
+ * How long after completion metrics may still be flushing. Wide enough for a browser clock that is
+ * a little off the server's.
+ */
+const FLUSH_WINDOW_MS = 60_000;
+
+// Without a completion time, assume the experiment just finished.
+const mayStillFlush = (completedAt?: Date | string) =>
+  !completedAt || Date.now() - new Date(completedAt).getTime() < FLUSH_WINDOW_MS;
+
 const hasNoTokens = (usage: ExperimentItemUsage) => usage.inputTokens === undefined && usage.outputTokens === undefined;
 
 // The judges score after the target runs, so their metrics land last. A run without an LLM judge
-// retries until the attempts run out.
+// retries until the attempts run out or the flush window closes.
 const isIncompleteUsage = (usage: ExperimentUsage | undefined) =>
   !usage || (Object.keys(usage.traces).length === 0 && hasNoTokens(usage.summary)) || hasNoTokens(usage.judge);
 
@@ -74,20 +84,22 @@ const isIncompleteUsage = (usage: ExperimentUsage | undefined) =>
  * Sends one metric breakdown request per experiment, filtered by its id rather than by trace ids,
  * so it does not wait for the experiment results. Usage is only fetched once an experiment has
  * finished; while the breakdown is still empty or holds no judge usage yet (metrics flushing), it retries
- * every 2 seconds up to 5 attempts. No request is made when the observability store cannot serve metrics.
+ * every 2 seconds up to 5 attempts, and only within a minute of the experiment's `completedAt`.
+ * No request is made when the observability store cannot serve metrics.
  */
 export const useExperimentsItemUsage = ({
   experiments,
   supportsMetrics,
 }: {
-  experiments: ExperimentRef[];
+  /** `completedAt` bounds how long usage is re-polled after an experiment finishes. */
+  experiments: (ExperimentRef & { completedAt?: Date | string })[];
   supportsMetrics: boolean;
 }): ExperimentQueriesResult<ExperimentUsage> => {
   const client = useMastraClient();
   const combine = useCombineByIds<ExperimentUsage>(experiments.map(experiment => experiment.id));
 
   return useQueries({
-    queries: experiments.map(({ id, status }) => {
+    queries: experiments.map(({ id, status, completedAt }) => {
       const finished = status !== 'running' && status !== 'pending';
       return {
         queryKey: ['experiment-item-usage', id, finished],
@@ -102,7 +114,9 @@ export const useExperimentsItemUsage = ({
           ),
         enabled: supportsMetrics && finished,
         refetchInterval: (query: Query<ExperimentUsage>) =>
-          isIncompleteUsage(query.state.data) && query.state.dataUpdateCount < MAX_EMPTY_ATTEMPTS
+          isIncompleteUsage(query.state.data) &&
+          query.state.dataUpdateCount < MAX_EMPTY_ATTEMPTS &&
+          mayStillFlush(completedAt)
             ? POLL_INTERVAL_MS
             : false,
       };

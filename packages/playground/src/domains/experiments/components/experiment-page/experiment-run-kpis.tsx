@@ -11,7 +11,7 @@ type SettledExperiment = Pick<
 /** The run's usage totals: the same request as the results' usage, so the totals match the rows. */
 function useRunUsage(experiment: SettledExperiment) {
   const { data, error } = useExperimentsItemUsage({
-    experiments: [{ id: experiment.id, status: experiment.status }],
+    experiments: [{ id: experiment.id, status: experiment.status, completedAt: experiment.completedAt ?? undefined }],
     supportsMetrics: true,
   });
   const usage = data[experiment.id];

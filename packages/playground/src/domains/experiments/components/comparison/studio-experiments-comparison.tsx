@@ -40,7 +40,12 @@ export function StudioExperimentsComparison({
   });
 
   const experimentRefs = useMemo(
-    () => experimentIds.map(id => ({ id, status: experimentsById[id]?.status })),
+    () =>
+      experimentIds.map(id => ({
+        id,
+        status: experimentsById[id]?.status,
+        completedAt: experimentsById[id]?.completedAt ?? undefined,
+      })),
     [experimentIds, experimentsById],
   );
 

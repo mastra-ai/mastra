@@ -20,7 +20,7 @@ import type { useExperimentResultsSelection } from '@/domains/experiments/hooks/
 /** The Cost and Tokens columns: skeleton cells until the run's usage record arrives, then each result's usage. */
 function useUsageColumns(experiment: DatasetExperiment, supportsMetrics: boolean): ExperimentResultsListColumn[] {
   const usage = useExperimentsItemUsage({
-    experiments: [{ id: experiment.id, status: experiment.status }],
+    experiments: [{ id: experiment.id, status: experiment.status, completedAt: experiment.completedAt ?? undefined }],
     supportsMetrics,
   });
   if (!supportsMetrics) return [];
