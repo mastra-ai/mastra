@@ -143,6 +143,12 @@ function mark(status: PlatformTraceStatus, theme: Theme): { text: string; color:
 }
 
 /** Trace list, span tree with payload tabs, and logs for the project's observability region. */
+/** A failed trace the person asked Operator to diagnose. */
+export interface DiagnoseTrace {
+  traceId: string;
+  name: string;
+}
+
 export class Traces extends Screen {
   /** Ctrl+R reloads only while this section is on screen. */
   visible = false;
@@ -185,11 +191,14 @@ export class Traces extends Screen {
   #logInfo?: PlatformObservabilityPage<PlatformLogRecord>;
   #logState?: ViewState;
   #logCursor = 0;
+  /** Where the last render drew `f diagnose`, so a click on it diagnoses too. */
+  #diagnoseAt?: { row: number; start: number; end: number };
 
   constructor(
     env: Env,
     private readonly project: MastraProject,
     scope: WorkspaceScope,
+    private readonly onDiagnose?: (trace: DiagnoseTrace) => void,
   ) {
     super(env);
     this.#scope = scope;
@@ -425,14 +434,35 @@ export class Traces extends Screen {
   }
 
   handleKey(data: string): boolean {
+    // A notice is read once; the next key gives the line back to the hints.
+    const noticed = Boolean(this.#notice);
+    this.#notice = '';
     const consumed = this.#key(data);
-    if (consumed) this.changed();
+    if (consumed || noticed) this.changed();
     return consumed;
+  }
+
+  /** The failed trace under the cursor (list) or on screen (trace), which `f` hands to Operator. */
+  #failed(): DiagnoseTrace | undefined {
+    if (!this.onDiagnose || this.#editing) return undefined;
+    if (this.#mode === 'list') {
+      const item = this.#traces?.items[this.#cursor];
+      return item?.status === 'error' ? { traceId: item.traceId, name: item.name } : undefined;
+    }
+    if (this.#mode !== 'trace' || !this.#traceId || !this.#timeline) return undefined;
+    const spans = this.#timeline.spans;
+    if (!spans.some(span => span.status === 'error')) return undefined;
+    const root = spans.find(span => !span.parentSpanId) ?? spans[0];
+    return { traceId: this.#traceId, name: root?.name ?? this.#traceId };
   }
 
   /** A click selects the trace or span under it; a second click on the selected trace opens it. */
   click(row: number, col: number): boolean {
     if (this.#editing) return false;
+    const diagnose = this.#diagnoseAt;
+    if (diagnose && row === diagnose.row && col >= diagnose.start && col < diagnose.end) {
+      return this.handleKey('f');
+    }
     const layout = this.#listLayout;
     if (!layout || col >= layout.listWidth) return false;
     if (row < layout.top || row >= layout.top + layout.count) return false;
@@ -472,6 +502,14 @@ export class Traces extends Screen {
     }
     if (this.#editing) return this.#filterField.handleKey(data);
     if (data === 'r') return (this.#retry(), true);
+    if (data === 'f' && this.#mode !== 'logs') {
+      const failed = this.#failed();
+      if (failed) this.onDiagnose!(failed);
+      else
+        this.#notice =
+          this.#mode === 'list' ? 'Only a failed trace (✕) can be diagnosed.' : 'This trace has no failed span.';
+      return true;
+    }
     const nextPage = data === 'n' || isKey(data, 'pageDown');
     const previousPage = data === 'p' || isKey(data, 'pageUp');
     if (this.#mode === 'list') {
@@ -642,11 +680,20 @@ export class Traces extends Screen {
         };
       }
     }
+    // A failed trace offers Operator's diagnosis first, where the eye lands.
+    const diagnose = this.#failed() ? 'f diagnose' : '';
+    const notice = this.#notice ? `${this.#notice} · ` : '';
+    this.#diagnoseAt = diagnose
+      ? { row: 1 + bodyHeight, start: notice.length, end: notice.length + diagnose.length }
+      : undefined;
     return [
       fitLine(paint(safeText(status), { color: theme.muted }), width),
       ...block(body, bodyHeight).map(line => fitLine(line, width)),
       fitLine(
-        (this.#notice ? paint(`${this.#notice} · `, { color: theme.warning }) : '') +
+        (notice ? paint(notice, { color: theme.warning }) : '') +
+          (diagnose
+            ? paint(diagnose, { color: theme.accent, bold: true }) + paint(' · ', { color: theme.muted })
+            : '') +
           paint(hints, { color: theme.muted }),
         width,
       ),

@@ -469,3 +469,58 @@ describe('fleet overview', { timeout: 30_000 }, () => {
     expect(frame(app)).not.toContain('Sent to Support');
   });
 });
+
+describe('diagnosing a failing agent from the fleet', { timeout: 30_000 }, () => {
+  it('marks an agent whose runs failed and hands it to Operator, which finds and reads the failure', async () => {
+    await seedFleet();
+    server!.indexFailure({ agentId: 'support', agentName: 'Support', traceId: 'trace-support-fail' });
+    // A failed workflow run that shares Publisher's id is not Publisher's failure.
+    server!.indexFailure({
+      agentId: 'publisher',
+      agentName: 'publisher',
+      traceId: 'trace-workflow-fail',
+      entityType: 'workflow_run',
+    });
+    const app = renderApp(
+      { platform: server!.platform, resourceId, assistant: server!.assistantGateway },
+      { columns: 140, rows: 40 },
+    );
+    apps.push(app);
+    await press(app, '', 'Ask in plain language');
+    await press(app, keys.ctrlK, 'Go to');
+    await press(app, 'Fleet', 'Fleet');
+    await press(app, '\r', '2 agents · 1 with failed runs in 24h');
+    expect(line(app, 'Support')).toContain('1 failed');
+    expect(line(app, 'Publisher')).not.toContain('failed');
+    // The failure outranks the reply Support owes; the owed request still shows in its column.
+    expect(line(app, 'Support')).toContain('1 open, 1 due');
+
+    // Publisher has nothing to diagnose.
+    await press(app, keys.down, '▸ Publisher');
+    await press(app, 'f', 'Publisher has no failed runs in the last 24 hours.');
+    expect(server!.gatewayCalls).toHaveLength(0);
+
+    app.stdin.write('\x1b[A');
+    await press(app, 'f', 'Diagnose agent support: why are its recent runs failing?');
+    expect(frame(app)).toContain('Enter asks Operator to diagnose Support; it only reads.');
+    await press(app, '\r', /Diagnosis: /, 10_000);
+    const flat = frame(app).replace(/[\s│]+/g, '');
+    expect(flat).toContain('tool:lookup-order');
+    expect(flat).toContain('lookup-ordertimedoutafter30s');
+    expect(frame(app)).toContain('list_failing_runs');
+    expect(frame(app)).toContain('inspect_failure');
+    expect(frame(app)).not.toContain('Allow?');
+    expect(server!.gatewayCalls).toHaveLength(3);
+    for (const call of server!.gatewayCalls) expect(call.wire).not.toContain('sk-fixture-secret');
+  });
+
+  it('says why failures are not counted when traces cannot be read, and keeps the rest of the fleet', async () => {
+    await seedFleet();
+    server!.failObservability(projectId, 403);
+    const app = await openFleet();
+    await press(app, '', '2 agents · 1 owes a reply');
+    expect(frame(app)).not.toContain('failed runs in 24h');
+    await press(app, 'f', "Failed runs couldn't be read: ");
+    expect(frame(app)).toContain('Project access denied');
+  });
+});

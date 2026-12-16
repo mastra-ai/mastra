@@ -122,6 +122,10 @@ export class Assistant extends Screen {
   /** The thread the latest delegation went to; Ctrl+O opens it. */
   #delegated?: { agentId: string; threadId: string };
   readonly #field: TextField;
+  /** The draft a prefilled prompt took the place of; it comes back once that prompt is sent. */
+  #setAside?: string;
+  /** The last prompt put in the field from outside, while it's still unsent and unedited. */
+  #prefilled?: string;
 
   constructor(
     env: Env,
@@ -276,6 +280,21 @@ export class Assistant extends Screen {
     return entry;
   }
 
+  /**
+   * Puts `prompt` in the field for the person to send (or edit first). A draft already there is set
+   * aside rather than lost, and comes back after the prompt is sent.
+   */
+  prefill(prompt: string, notice: string): void {
+    // An earlier prompt still unsent is replaced; only the person's own draft is kept.
+    const draft = this.#field.value;
+    if (draft.trim() && draft !== this.#prefilled) this.#setAside ??= draft;
+    this.#field.value = prompt;
+    this.#prefilled = prompt;
+    this.env.dirty.set('assistant', 'an assistant prompt');
+    this.#notice = this.#setAside ? `${notice} Your draft comes back after it's sent.` : notice;
+    this.changed();
+  }
+
   #submit(value: string) {
     const text = value.trim();
     if (!text) return;
@@ -284,8 +303,11 @@ export class Assistant extends Screen {
       this.changed();
       return;
     }
-    this.#field.value = '';
-    this.env.dirty.set('assistant', undefined);
+    const setAside = this.#setAside;
+    this.#setAside = undefined;
+    this.#prefilled = undefined;
+    this.#field.value = setAside ?? '';
+    this.env.dirty.set('assistant', setAside ? 'an assistant prompt' : undefined);
     this.#notice = '';
     this.#scroll = 0;
     void this.#run(text);

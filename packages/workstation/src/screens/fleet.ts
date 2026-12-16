@@ -33,12 +33,18 @@ const FEED_LIMIT = 200;
 /** Activity this recent counts as the agent being active. */
 const ACTIVE_MS = 10 * 60_000;
 const OPERATOR = 'operator';
+/** Failed runs this recent mark an agent as failing. */
+export const FAILURE_WINDOW_MS = 24 * 60 * 60_000;
+/** Failed traces read per load to count each agent's failures. */
+export const FAILURE_SCAN = 100;
 
 export interface FleetHandlers {
   onOpenAgent: (agentId: string) => void;
   onOpenThread: (agentId: string, threadId: string) => void;
   /** The Operator row: the Workstation section, where coding runs report. */
   onOpenOperator: () => void;
+  /** Hands an agent with recent failed runs to Operator to diagnose. */
+  onDiagnose: (agent: { id: string; name: string }) => void;
   openDialog: (options: Omit<DialogOptions, 'onCancel' | 'onChange'>) => () => void;
   /** This session's coding runs, newest first. */
   codingRuns: () => readonly CodingRunRecord[];
@@ -53,6 +59,8 @@ interface FleetAgent {
   open: number;
   due: number;
   schedules: { active: number; paused: number };
+  /** Failed runs in the last `FAILURE_WINDOW_MS`; undefined when the traces couldn't be read. */
+  failed?: number;
   /** Set when the agent's threads couldn't be read. */
   error?: string;
 }
@@ -74,6 +82,10 @@ interface Fleet {
   events: FleetEvent[];
   /** Why the schedules column is empty, when the read failed. */
   schedulesError?: string;
+  /** Why failures aren't counted, when the traces read failed. */
+  failuresError?: string;
+  /** More failed runs than one read covers: the counts are a floor. */
+  failuresCapped?: boolean;
 }
 
 type Pane = 'agents' | 'feed';
@@ -181,12 +193,34 @@ function threadEvents(agent: FleetAgent, threadId: string, messages: readonly Me
  * before that window isn't counted. One agent's failed read marks its row and leaves the rest.
  */
 export async function readFleet(project: MastraProject, resourceId: string, signal: AbortSignal): Promise<Fleet> {
-  const [listed, schedules] = await Promise.all([
+  const [listed, schedules, failures] = await Promise.all([
     project.listAgents(),
     project.schedules.list().then(
       rows => ({ rows, error: undefined as string | undefined }),
       (error: unknown) => ({ rows: [], error: describeError(error) }),
     ),
+    // One read of recent failed traces, across environments, counted per agent.
+    project
+      .getObservability({ signal })
+      .then(observability =>
+        observability.listTraces({
+          status: 'error',
+          startedAfter: new Date(Date.now() - FAILURE_WINDOW_MS),
+          allEnvironments: true,
+          perPage: FAILURE_SCAN,
+          signal,
+        }),
+      )
+      .then(
+        page => {
+          const counts = new Map<string, number>();
+          for (const trace of page.items)
+            if (trace.entityType === 'agent' && trace.entityId)
+              counts.set(trace.entityId, (counts.get(trace.entityId) ?? 0) + 1);
+          return { counts, capped: page.hasMore, error: undefined as string | undefined };
+        },
+        (error: unknown) => ({ counts: undefined, capped: false, error: describeError(error) }),
+      ),
   ]);
   const entries = Object.entries(listed);
   const events: FleetEvent[] = [];
@@ -200,6 +234,7 @@ export async function readFleet(project: MastraProject, resourceId: string, sign
       model: safeText([summary.provider, summary.modelId].filter(Boolean).join('/') || '—'),
       open: 0,
       due: 0,
+      ...(failures.counts ? { failed: failures.counts.get(id) ?? 0 } : {}),
       schedules: {
         active: scheduled.filter(row => row.status === 'active').length,
         paused: scheduled.filter(row => row.status === 'paused').length,
@@ -274,6 +309,8 @@ export async function readFleet(project: MastraProject, resourceId: string, sign
     total: entries.length,
     events: events.slice(0, FEED_LIMIT),
     ...(schedules.error ? { schedulesError: schedules.error } : {}),
+    ...(failures.error ? { failuresError: failures.error } : {}),
+    ...(failures.capped ? { failuresCapped: true } : {}),
   };
 }
 
@@ -435,6 +472,8 @@ export class FleetView extends Screen {
         ? { text: 'running', color: theme.success }
         : { text: 'idle', color: theme.muted };
     if (agent.error) return { text: 'read failed', color: theme.error };
+    if (agent.failed)
+      return { text: `${agent.failed}${this.#fleet?.failuresCapped ? '+' : ''} failed`, color: theme.error };
     if (agent.due) return { text: `owes ${agent.due}`, color: theme.warning };
     if (agent.lastActivity && now - agent.lastActivity < ACTIVE_MS) return { text: 'active', color: theme.success };
     return { text: 'idle', color: theme.muted };
@@ -450,7 +489,7 @@ export class FleetView extends Screen {
       this.changed();
     }
     // The selected row left in a refresh: show where the cursor is now rather than act on it.
-    if (lost && (isKey(data, 'enter') || data === 'd')) {
+    if (lost && (isKey(data, 'enter') || data === 'd' || data === 'f')) {
       this.#notice = `The ${lost === 'agents' ? 'agent' : 'event'} you had selected is gone after a refresh; the cursor moved.`;
       this.changed();
       return true;
@@ -472,6 +511,20 @@ export class FleetView extends Screen {
     }
     if (isKey(data, 'enter')) {
       this.#open(this.#pane, this.#pane === 'agents' ? this.#agentCursor : this.#feedCursor);
+      return true;
+    }
+    if (data === 'f') {
+      const agentId = this.#pane === 'agents' ? agents[this.#agentCursor]?.id : events[this.#feedCursor]?.agentId;
+      const agent = agents.find(row => row.id === agentId);
+      if (!agent || agent.id === OPERATOR) return true;
+      if (agent.failed) this.handlers.onDiagnose({ id: agent.id, name: agent.name });
+      else {
+        this.#notice =
+          agent.failed === 0
+            ? `${agent.name} has no failed runs in the last 24 hours.`
+            : `Failed runs couldn't be read: ${this.#fleet?.failuresError ?? 'no traces yet'}`;
+        this.changed();
+      }
       return true;
     }
     if (data === 'd') {
@@ -546,10 +599,12 @@ export class FleetView extends Screen {
 
     const owing = agents.filter(agent => agent.due).length;
     const scheduled = agents.filter(agent => agent.schedules.active).length;
+    const failing = agents.filter(agent => agent.failed).length;
     const summary = fleet
       ? [
           `${fleet.total} ${fleet.total === 1 ? 'agent' : 'agents'}`,
           fleet.total > fleet.agents.length ? `reading the first ${fleet.agents.length}` : '',
+          failing ? `${failing} with failed runs in 24h` : '',
           owing ? `${owing} ${owing === 1 ? 'owes' : 'owe'} a reply` : '',
           scheduled ? `${scheduled} on a schedule` : '',
         ]
