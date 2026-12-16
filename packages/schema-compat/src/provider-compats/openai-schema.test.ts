@@ -331,7 +331,7 @@ describe('OpenAI schema rules: keyword matrix', () => {
     expect(sentProperty(structuredClone(arr), true, 'ft:gpt-4.1-mini:acme::abc123')).toEqual({
       type: 'array',
       items: S,
-      description: 'At least 1 item. At most 3 items.',
+      description: 'At least 1 item.',
     });
   });
 });
@@ -562,7 +562,8 @@ describe('OpenAI schema rules: validation still checks the original schema', () 
 // strict, 5 calls each, 20 per side): arguments valid against the original schema without and with the note.
 // uri format 12→20, lookahead pattern 0→11, uniqueItems 3→10, not 0→15, contains 0→4, if/then/else 0→15;
 // for fine-tuned models (same keywords removed on a base model): pattern 0→18, multipleOf 0→14, maxLength 0→13,
-// maxItems 0→12, minLength 2→9. No note where it did not help: maximum 0→1, dependentRequired 20→20.
+// maxItems 0→12, minLength 2→9. No note where it did not help: maximum 0→1, dependentRequired 20→20. maxItems
+// gets no note either: with an auto tool choice the note made models silently drop requested items (see below).
 describe('OpenAI schema rules: a note for a constraint strict mode removes', () => {
   it.each<[string, JSONSchema7, string | undefined, string?]>([
     [
@@ -617,9 +618,28 @@ describe('OpenAI schema rules: a note for a constraint strict mode removes', () 
       type: 'integer',
       description: 'Must be a multiple of 5.',
     });
-    expect(sent({ type: 'array', items: S, minItems: 1, maxItems: 2 }).description).toBe(
-      'At least 1 item. At most 2 items.',
-    );
+    expect(sent({ type: 'array', items: S, minItems: 1, maxItems: 2 }).description).toBe('At least 1 item.');
+  });
+
+  // With an auto tool choice, a maxItems note made models drop an item the user asked for (4 invitees, at most 3:
+  // 14 of 20 calls sent 3 and said nothing) where without it they sent all 4 and Mastra's validation rejected the
+  // call. So a fine-tuned model gets maxItems as removed, with no note, and validation still enforces it.
+  it('sends maxItems to a fine-tuned model without a note, as if no note were written', () => {
+    const ft = 'ft:gpt-4.1-mini:acme::abc123';
+    const prop = { type: 'array', items: S, maxItems: 3, description: 'Addresses to invite' } as JSONSchema7;
+    expect(sentProperty(structuredClone(prop), true, ft)).toEqual({
+      type: 'array',
+      items: S,
+      description: 'Addresses to invite',
+    });
+    expect(sentProperty({ type: 'array', items: S, maxItems: 3 } as JSONSchema7, true, ft)).toEqual({
+      type: 'array',
+      items: S,
+    });
+    const v = layer(true, ft)
+      .processToCompatSchema(rootFor(prop) as any)
+      ['~standard'].validate({ v: ['a', 'b', 'c', 'd'] });
+    expect((v as any).issues?.length).toBeGreaterThan(0);
   });
 
   it('adds no note when nothing is removed, and describes a pattern removed in every mode', () => {
