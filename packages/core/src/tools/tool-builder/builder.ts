@@ -1246,7 +1246,23 @@ export class CoreToolBuilder extends MastraBase {
       parameters && !isZodType(parameters) && !isStandardSchemaWithJSON(parameters)
         ? toStandardSchema(parameters)
         : parameters;
-    const inputValidationSchema = this.buildCompatValidationSchema(originalSchema, schemaCompatLayers);
+    // A `strict: false` tool is sent as written, but an AI SDK v5 OpenAI request made strict by another tool sends it
+    // with the strict rewrite anyway (maps as key/value entries, null for left-out fields). Its schema may not be the
+    // user's to change, so its arguments are read the way OpenAI sends them; the schema sent is unchanged.
+    const validationLayers =
+      model && optsOutOfStrictSchemas && this.options.toolSchemaCompat !== false
+        ? [
+            new OpenAIReasoningSchemaCompatLayer(
+              { modelId: model.modelId, provider: model.provider, supportsStructuredOutputs: false },
+              { strict: false },
+            ),
+            new OpenAISchemaCompatLayer(
+              { modelId: model.modelId, provider: model.provider, supportsStructuredOutputs: false },
+              { strict: false },
+            ),
+          ]
+        : schemaCompatLayers;
+    const inputValidationSchema = this.buildCompatValidationSchema(originalSchema, validationLayers);
     let processedInputSchema: Schema | undefined;
 
     if (originalSchema) {
