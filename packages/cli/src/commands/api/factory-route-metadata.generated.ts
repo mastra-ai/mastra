@@ -684,6 +684,7 @@ export const FACTORY_API_ROUTE_METADATA = {
       "id"
     ],
     "queryParams": [
+      "buckets",
       "since"
     ],
     "bodyParams": [],
@@ -7212,23 +7213,37 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       "type": "object",
       "properties": {
         "since": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          "$ref": "#/$defs/__schema0"
+        },
+        "buckets": {
+          "$ref": "#/$defs/__schema1"
         }
       },
       "required": [
         "since"
-      ]
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        "__schema1": {
+          "$ref": "#/$defs/__schema2"
+        },
+        "__schema2": {
+          "type": "string",
+          "maxLength": 1200,
+          "pattern": "^\\d+(,\\d+)*$"
+        }
+      }
     },
     "response": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "total": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
+          "$ref": "#/$defs/__schema0"
         },
         "createdAt": {
           "type": "array",
@@ -7241,13 +7256,58 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "items": {
             "type": "string"
           }
+        },
+        "buckets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "cameIn": {
+                "$ref": "#/$defs/__schema0"
+              },
+              "shipped": {
+                "$ref": "#/$defs/__schema0"
+              },
+              "ran": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/__schema0"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "start",
+              "cameIn",
+              "shipped",
+              "ran"
+            ]
+          }
+        },
+        "supportsSessionActivity": {
+          "type": "boolean"
         }
       },
       "required": [
         "total",
         "createdAt",
         "doneAt"
-      ]
+      ],
+      "$defs": {
+        "__schema0": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
     }
   },
   "GET /web/factory/projects/:id/work-items/filter-options": {
