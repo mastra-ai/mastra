@@ -173,6 +173,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
       const seeded = reviewed.find(phase => phase.key === stored.key)!;
       expect({ key: stored.key, ...fieldsOf(stored) }).toEqual({ key: stored.key, ...fieldsOf(seeded) });
     }
+    expect(row.phases.find(phase => phase.key === 'pr-review')?.outcomes).toEqual([
+      expect.objectContaining({ key: 'approve', to: 'pr-review' }),
+      expect.objectContaining({ key: 'request-changes', to: 'execute' }),
+      { key: 'author-changes', label: 'Changes requested from the author', to: 'pr-review' },
+    ]);
     expect(registry.get('work')!.phases.execute).toMatchObject({
       runner: { skill: 'factory-build', context: 'work', goal: { maxRuns: 20 } },
     });
