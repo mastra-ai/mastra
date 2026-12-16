@@ -11,7 +11,7 @@ import type { SwapBufferedToActiveResult } from '@mastra/core/storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BufferingCoordinator } from '../buffering-coordinator';
-import { getOMLockKey, isInOMCommit, runOMCommit, waitingOMCommits } from '../commit-queue';
+import { getOMFlagWriteKey, getOMLockKey, isInOMCommit, runOMCommit, waitingOMCommits } from '../commit-queue';
 import { AsyncBufferObservationStrategy } from '../observation-strategies/async-buffer';
 import { ObservationalMemory } from '../observational-memory';
 
@@ -135,7 +135,7 @@ afterEach(() => {
 });
 
 describe('OM commit queue with real ObservationalMemory', () => {
-  it("a step's pending-token write does not wait behind a buffering-flag write", async () => {
+  it("a step's pending-token write lands without queuing behind a buffering-flag write, and the step ends once both land", async () => {
     const storage = new InMemoryMemory({ db: new InMemoryDB() });
     const om = createOM(storage);
     const ids = await setupThread(storage);
@@ -159,12 +159,17 @@ describe('OM commit queue with real ObservationalMemory', () => {
       resourceId: ids.resourceId,
       pendingTokens: 1_234,
     });
-    const outcome = await Promise.race([pendingWrite.then(() => 'written'), sleep(500).then(() => 'blocked')]);
-    expect(outcome).toBe('written');
-    expect((await storage.getObservationalMemory(ids.threadId, ids.resourceId))!.pendingMessageTokens).toBe(1_234);
+    // The pending-token write itself does not wait for the flag write...
+    await vi.waitFor(async () =>
+      expect((await storage.getObservationalMemory(ids.threadId, ids.resourceId))!.pendingMessageTokens).toBe(1_234),
+    );
+    // ...but the step does not end until the flag has landed too, so the next step sees it.
+    const outcome = await Promise.race([pendingWrite.then(() => 'ended'), sleep(300).then(() => 'waiting')]);
+    expect(outcome).toBe('waiting');
 
     flagGate.resolve();
     await pendingWrite;
+    expect((await storage.getObservationalMemory(ids.threadId, ids.resourceId))!.isBufferingObservation).toBe(true);
     observerGate.resolve();
     expect((await buffering).buffered).toBe(true);
   });

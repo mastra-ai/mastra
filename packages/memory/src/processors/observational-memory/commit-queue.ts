@@ -166,7 +166,9 @@ export function runOMCommit<T>(
 /**
  * Runs a write of the observation-buffering flag (`setBufferingObservationFlag`) for the thread or
  * resource `key`. Flag writes run in order among themselves, on a queue of their own, so the commits
- * a step waits on (saving pending tokens, appending a chunk, activating) never queue behind one.
+ * a step makes (saving pending tokens, appending a chunk, activating) never queue behind one. Only
+ * the step's end waits for this queue, alongside its pending-token write, so the next step sees the
+ * flag even when it runs in another process.
  *
  * Nothing else writes the flag or `lastBufferedAtTokens` after a record is created, and storage
  * redirects a write to a retired record onto its head, so a flag write landing between another

@@ -3474,6 +3474,12 @@ ${formattedMessages}
 
   /**
    * Save the pending message token count on a record, under the record's commit lock.
+   *
+   * This is the step's last write, so it also waits for this process's queued buffering-flag
+   * writes. The next step can run in another process, which knows a buffer is running only from
+   * the stored flag and `lastBufferedAtTokens`; if they had not landed it would start a second
+   * buffer over the same messages. The two queues run side by side, so the step waits for the
+   * slower of the two writes, not both in turn.
    * @internal
    */
   async setPendingMessageTokens(opts: {
@@ -3484,11 +3490,11 @@ ${formattedMessages}
     abortSignal?: AbortSignal;
   }): Promise<void> {
     const { recordId, threadId, resourceId, pendingTokens, abortSignal } = opts;
-    await runOMCommit(
-      this.buffering.getLockKey(threadId, resourceId),
-      () => this.storage.setPendingMessageTokens(recordId, pendingTokens),
-      { abortSignal },
-    );
+    const lockKey = this.buffering.getLockKey(threadId, resourceId);
+    await Promise.all([
+      runOMCommit(lockKey, () => this.storage.setPendingMessageTokens(recordId, pendingTokens), { abortSignal }),
+      runOMFlagWrite(lockKey, async () => {}, { abortSignal }),
+    ]);
   }
 
   /**
