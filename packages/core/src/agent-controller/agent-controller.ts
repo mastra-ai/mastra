@@ -593,6 +593,9 @@ export class AgentController<TState = {}> {
       getAgents: () => this.backingAgents(),
       getRunScope: runId => this.getMastra()?.__getRunScope(runId),
       releaseSuspendedRun: async runId => {
+        // The parked stream never finishes, so its own cleanup never frees the run's
+        // state, which holds this session through the run's request context (#30743).
+        for (const agent of this.backingAgents()) agent.__releaseEndedDurableRun(runId);
         const mastra = this.getMastra();
         if (!mastra) return;
         mastra.__unregisterInternalWorkflow(AGENTIC_LOOP_WORKFLOW_ID, runId);
