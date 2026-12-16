@@ -14,6 +14,7 @@ import { z } from 'zod';
 
 import { ChatProvider } from '../chat-provider';
 import { Thread } from '../thread';
+import { emptyMcpServers } from './fixtures/mcp-servers';
 import { useChatSend } from '@/domains/chat/context/chat-context';
 import { server } from '@/test/msw-server';
 
@@ -85,7 +86,7 @@ function serveHeldRun() {
     },
   });
   server.use(
-    http.get(`${BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json({ servers: [], totalCount: 0 })),
+    http.get(`${BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json(emptyMcpServers)),
     http.post(`${BASE_URL}/api/agents/support/stream`, async ({ request }) => {
       const body: StreamParams = await request.json();
       await beforeStart.opened;

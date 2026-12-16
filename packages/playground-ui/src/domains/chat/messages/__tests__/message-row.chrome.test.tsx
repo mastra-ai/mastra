@@ -80,12 +80,14 @@ describe('MessageRow chrome', () => {
         />
         <MessageRow
           message={baseMessage({ id: 'a', content: { format: 2, parts: [{ type: 'text', text: 'An answer' }] } })}
+          onReadAloud={() => {}}
         />
       </>,
-      { wrapper: Providers },
+      { wrapper: ({ children }) => <Providers datasetEnabled>{children}</Providers> },
     );
 
-    expect(screen.getByText('An answer')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /save to dataset/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Read aloud' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /copy/i })).toBeNull();
   });
 

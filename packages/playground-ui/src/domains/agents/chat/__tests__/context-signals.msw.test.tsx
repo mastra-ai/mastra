@@ -19,6 +19,7 @@ import { ChatProvider } from '../chat-provider';
 import { AgentChatFeaturesProvider } from '../features';
 import type { AgentChatFeatures } from '../features';
 import { Thread } from '../thread';
+import { emptyMcpServers } from './fixtures/mcp-servers';
 import { useChatMessages, useChatRunning, useChatSend } from '@/domains/chat/context/chat-context';
 import { MessageRow } from '@/domains/chat/messages/message-row';
 import { server } from '@/test/msw-server';
@@ -329,7 +330,7 @@ describe('a context signal streamed into a run', () => {
 
 describe('a context signal the reply then takes in', () => {
   it('keeps its row on screen, as the same element, when the reply starts', { timeout: 30_000 }, async () => {
-    server.use(http.get(`${BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json({ servers: [], totalCount: 0 })));
+    server.use(http.get(`${BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json(emptyMcpServers)));
     let replyStarts = () => {};
     serveRunWithContextSignal(
       Promise.resolve(),
