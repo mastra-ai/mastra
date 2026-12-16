@@ -128,7 +128,8 @@ const stream = await agent.stream('message for agent')
                   {
                     name: 'context.maxIterations',
                     type: 'number | undefined',
-                    description: 'Maximum iterations allowed (if set).',
+                    description:
+                      'Step limit the run stops at: `maxSteps`, or 5 when neither `maxSteps` nor `stopWhen` is set.',
                   },
                 ],
               },
@@ -165,6 +166,16 @@ const stream = await agent.stream('message for agent')
                     name: 'context.toolCalls',
                     type: 'ToolCall[]',
                     description: 'Tool calls made in this iteration.',
+                  },
+                ],
+              },
+              {
+                parameters: [
+                  {
+                    name: 'context.toolResults',
+                    type: 'Array<{ id: string; name: string; result: unknown; error?: Error }>',
+                    description:
+                      'Tool results from this iteration. A tool that failed has `error` set, and `result` holds the error message the model received.',
                   },
                 ],
               },

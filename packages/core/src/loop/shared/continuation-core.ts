@@ -14,7 +14,7 @@ export type ContinuationStopCause = (typeof CONTINUATION_STOP_CAUSES)[number];
 
 type StopCondition = Exclude<NonNullable<LoopOptions['stopWhen']>, readonly unknown[]>;
 
-const stepBudgetConditions = new WeakSet<StopCondition>();
+const stepBudgets = new WeakMap<StopCondition, number>();
 
 /**
  * Marks a stop condition that only enforces `maxSteps`. The default engine
@@ -22,9 +22,15 @@ const stepBudgetConditions = new WeakSet<StopCondition>();
  * matches on every last allowed step, so the ladder needs to tell it apart from a
  * caller's condition that matched there too.
  */
-export function markStepBudgetCondition<C extends StopCondition>(condition: C): C {
-  stepBudgetConditions.add(condition);
+export function markStepBudgetCondition<C extends StopCondition>(condition: C, maxSteps: number): C {
+  stepBudgets.set(condition, maxSteps);
   return condition;
+}
+
+/** The step limit a marked `maxSteps` condition among the run's stop conditions enforces. */
+export function stepBudgetOf(stopWhen: LoopOptions['stopWhen']): number | undefined {
+  const conditions: StopCondition[] = !stopWhen ? [] : Array.isArray(stopWhen) ? stopWhen : [stopWhen];
+  return conditions.map(condition => stepBudgets.get(condition)).find(budget => budget !== undefined);
 }
 
 interface StopWhenEvaluation {
@@ -64,8 +70,8 @@ async function evaluateStopWhen({
   // shapes differ slightly (rawFinishReason, finishReason format) but are
   // compatible at runtime for stop condition evaluation.
   const stepsForConditions = steps as any;
-  const budgetConditions = conditions.filter(condition => stepBudgetConditions.has(condition));
-  const callerConditions = conditions.filter(condition => !stepBudgetConditions.has(condition));
+  const budgetConditions = conditions.filter(condition => stepBudgets.has(condition));
+  const callerConditions = conditions.filter(condition => !stepBudgets.has(condition));
   const budgetMatched = (
     await Promise.all(budgetConditions.map(async condition => Boolean(await condition({ steps: stepsForConditions }))))
   ).some(Boolean);

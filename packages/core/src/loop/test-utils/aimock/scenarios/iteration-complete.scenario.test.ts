@@ -1,7 +1,7 @@
 import { it, expect } from 'vitest';
 import { z } from 'zod/v4';
 import { createTool } from '../../../../tools';
-import { runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
+import { createSharedAgent, runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
 import type { IterationCompleteContext } from '../../../../agent';
 
 /**
@@ -190,5 +190,58 @@ describeForAllEngines('AIMock loop scenario: onIterationComplete hook', engine =
     expect(iterations).toHaveLength(2);
     expect(iterations[0].toolCalls[0].name).toBe('search');
     expect(iterations[1].isFinal).toBe(true);
+  });
+
+  async function streamWithHook(
+    options: { tools?: Record<string, ReturnType<typeof createTool>>; maxSteps?: number },
+    prompt: string,
+  ) {
+    const { agent } = await createSharedAgent(getMock(), { engine, tools: options.tools, errorProcessors: [] });
+    const iterations: IterationCompleteContext[] = [];
+    const result: any = await agent.stream(prompt, {
+      ...(options.maxSteps ? { maxSteps: options.maxSteps } : {}),
+      onIterationComplete: async (context: IterationCompleteContext) => {
+        iterations.push(context);
+      },
+    });
+    await ('output' in result ? result.output : result).consumeStream();
+    return iterations;
+  }
+
+  itFailsOnInngest('tells the hook which tool failed and why', async () => {
+    getMock().on(
+      { endpoint: 'chat', sequenceIndex: 0 },
+      { toolCalls: [{ id: 'call_lookup_1', name: 'lookup', arguments: { orderId: 'A-1' } }] },
+    );
+    getMock().on(
+      { endpoint: 'chat', toolCallId: 'call_lookup_1', hasToolResult: true },
+      { content: 'The order service is down, try again later.' },
+    );
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'Look up an order',
+      inputSchema: z.object({ orderId: z.string() }),
+      execute: async () => {
+        throw new Error('order service down');
+      },
+    });
+
+    const iterations = await streamWithHook({ tools: { lookup } }, 'Where is order A-1?');
+
+    const [failed] = iterations[0].toolResults;
+    expect(failed).toMatchObject({ id: 'call_lookup_1', name: 'lookup', result: 'order service down' });
+    expect(failed.error).toBeInstanceOf(Error);
+    expect(failed.error?.message).toBe('order service down');
+  });
+
+  itFailsOnInngest.each([
+    { label: 'the default step limit', maxSteps: undefined, expected: 5 },
+    { label: 'the caller step limit', maxSteps: 3, expected: 3 },
+  ])('tells the hook $label', async ({ maxSteps, expected }) => {
+    getMock().on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Done.' });
+
+    const iterations = await streamWithHook({ maxSteps }, 'Say done.');
+
+    expect(iterations.map(iteration => iteration.maxIterations)).toEqual([expected]);
   });
 });

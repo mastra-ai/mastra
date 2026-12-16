@@ -36,7 +36,7 @@ describe.each(['default', 'durable'] as const)('OBS-724 continuation cause (%s)'
   });
 
   // The default engine gets maxSteps as a marked stop condition; durable gets only the caller's.
-  const stepBudget = () => (mode === 'default' ? [markStepBudgetCondition(() => true)] : []);
+  const stepBudget = () => (mode === 'default' ? [markStepBudgetCondition(() => true, 1)] : []);
 
   it('does not attribute a hook stop on the last allowed step to the step-count stop condition', async () => {
     expect(

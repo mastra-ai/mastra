@@ -28,6 +28,7 @@ import type { MastraModelOptions } from './shared.types';
 function llmStepCountIs(maxSteps: number): StopCondition<any> {
   return markStepBudgetCondition<StopCondition<any>>(
     ({ steps }) => steps.filter(step => (step.finishReason as string) !== 'retry').length >= maxSteps,
+    maxSteps,
   );
 }
 
