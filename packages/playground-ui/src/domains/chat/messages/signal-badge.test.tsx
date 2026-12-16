@@ -44,14 +44,14 @@ describe('SignalBadge', () => {
         />,
       );
 
-      expect(screen.getByText('git')).not.toBeNull();
+      expect(screen.getByText('Git')).not.toBeNull();
       expect(screen.getByText('watch')).not.toBeNull();
       expect(screen.getByText('Branch: main')).not.toBeNull();
     });
 
     it('falls back to attributes and then to a generic label', () => {
       const { rerender } = render(<SignalBadge signal={{ type: 'state', attributes: { id: 'from-attr' } }} />);
-      expect(screen.getByText('from-attr')).not.toBeNull();
+      expect(screen.getByText('From attr')).not.toBeNull();
 
       rerender(<SignalBadge signal={{ type: 'state' }} />);
       expect(screen.getByText('State signal')).not.toBeNull();
@@ -81,7 +81,7 @@ describe('SignalBadge', () => {
     it('shows the tag name and text contents', () => {
       render(<SignalBadge signal={{ type: 'reactive', tagName: 'deploy-status', contents: 'Deployed v2' }} />);
 
-      expect(screen.getByText('deploy-status')).not.toBeNull();
+      expect(screen.getByText('Deploy status')).not.toBeNull();
       expect(screen.getByText('Deployed v2')).not.toBeNull();
     });
 
