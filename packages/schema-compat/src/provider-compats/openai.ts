@@ -267,7 +267,9 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     const compat = this.processToCompatSchema(zodSchema);
 
     // Apply the same JSON Schema fixes as processToJSONSchema
-    const transformedJsonSchema = standardSchemaToJSONSchema(compat);
+    // Without strict mode the input view leaves fields with a Zod default out of `required`: they are optional to the
+    // caller, and listing them makes the model fill them in. Validation runs on the original schema, which applies the default.
+    const transformedJsonSchema = standardSchemaToJSONSchema(compat, this.strictMode ? {} : { io: 'input' });
 
     // Post-process the raw LLM value: strip falsy optional fields and convert
     // date strings back to Date objects, then validate against the original Zod schema.
@@ -355,14 +357,6 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
 
     // The rewrites below exist only for strict mode, which needs every field required and every object closed.
     if (!this.strictMode) {
-      // A field with a default is optional to the caller; listing it as required makes the model fill it in.
-      if (isObjectSchema(schema) && schema.properties && schema.required) {
-        const properties = schema.properties;
-        schema.required = schema.required.filter(key => {
-          const prop = properties[key];
-          return typeof prop !== 'object' || !('default' in prop);
-        });
-      }
       return;
     }
 
