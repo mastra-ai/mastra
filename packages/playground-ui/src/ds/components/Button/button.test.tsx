@@ -190,6 +190,21 @@ describe('Button', () => {
       expect(link.querySelector('[data-slot="button-label"]')?.textContent).toBe('Docs');
     });
 
+    it('renders a real button when there is no link to follow', () => {
+      const onClick = vi.fn();
+      render(
+        <Button variant="link" onClick={onClick}>
+          Change size
+        </Button>,
+      );
+
+      const button = screen.getByRole('button', { name: 'Change size' });
+      expect(button.tagName).toBe('BUTTON');
+      expect(button.querySelector('[data-slot="button-label"]')?.textContent).toBe('Change size');
+      fireEvent.click(button);
+      expect(onClick).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps a disabled link an anchor with its href', () => {
       render(
         <Button variant="link" disabled render={<a href="/usage" />}>
