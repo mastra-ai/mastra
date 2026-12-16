@@ -329,6 +329,39 @@ describe('DatadogBridge', () => {
       await bridge.shutdown();
     });
 
+    it('starts a live scorer run in its own trace, linked to the run it scored', async () => {
+      const bridge = new DatadogBridge({ mlApp: 'test', agentless: false, flushGraceMs: 0 });
+      const tracing = new DefaultObservabilityInstance({
+        serviceName: 'live-scorer',
+        name: 'live-scorer-instance',
+        sampling: { type: SamplingStrategyType.ALWAYS },
+        bridge,
+      });
+      const scored = { traceId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', spanId: 'cccccccccccccccc' };
+      const requestSpan = {
+        context: () => ({ toSpanId: () => 'aaaaaaaaaaaaaaaa', toTraceId: () => scored.traceId }),
+      };
+
+      // A live scorer starts after the scored run, with that run's request span still the active scope.
+      const span = mockScopeActivate(requestSpan, () =>
+        tracing.startSpan({
+          type: SpanType.SCORER_RUN,
+          name: "scorer run: 'answered'",
+          metadata: { targetTraceId: scored.traceId, targetSpanId: scored.spanId },
+        }),
+      )!;
+
+      expect(span.traceId).not.toBe(scored.traceId);
+      expect(span.exportSpan().externalParentSpanId).toBeUndefined();
+      expect(capturedApmSpans[0]._options.links).toEqual([
+        { context: { fromTraceparent: `00-${scored.traceId}-${scored.spanId}-01` } },
+      ]);
+
+      span.end();
+      await tracing.flush();
+      await bridge.shutdown();
+    });
+
     it('does not start a dd span for types dropped by excludeSpanTypes, so the trace still finishes', async () => {
       const bridge = new DatadogBridge({ mlApp: 'test', agentless: false, flushGraceMs: 0 });
       const tracing = new DefaultObservabilityInstance({

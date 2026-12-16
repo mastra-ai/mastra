@@ -268,7 +268,12 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
         }
       }
 
-      if (!apmParentDdSpan) {
+      // A scorer run with no Mastra parent is its own trace. A live scorer starts after the
+      // scored run, still inside that run's async context, so the active scope would put it
+      // in the scored run's trace as a second root span. It links to the scored span instead.
+      const startsOwnTrace = options.type === SpanTypeEnum.SCORER_RUN && !options.parent;
+
+      if (!apmParentDdSpan && !startsOwnTrace) {
         apmParentDdSpan = tracer.scope().active() ?? undefined;
         if (apmParentDdSpan) {
           parentSource = 'active-scope';
@@ -279,14 +284,15 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
         llmobsParentDdSpan = apmParentDdSpan;
       }
 
-      const links = toDatadogLinks(options.links);
+      const spanLinks = [...(options.links ?? []), ...(startsOwnTrace ? scoredSpanLink(options.metadata) : [])];
+      const links = toDatadogLinks(spanLinks);
       const ddSpan = tracer.startSpan(options.name, {
         ...(apmParentDdSpan ? { childOf: apmParentDdSpan } : {}),
         ...(options.startTime ? { startTime: toDate(options.startTime).getTime() } : {}),
         ...(links.length > 0 ? { links } : {}),
       });
-      if (options.links?.length) {
-        this.startLinkKeys.set(ddSpan, new Set(options.links.map(link => `${link.traceId}:${link.spanId}`)));
+      if (spanLinks.length) {
+        this.startLinkKeys.set(ddSpan, new Set(spanLinks.map(link => `${link.traceId}:${link.spanId}`)));
       }
 
       const ddContext = ddSpan.context?.() as
@@ -811,6 +817,12 @@ export class DatadogBridge extends BaseExporter implements ObservabilityBridge {
 
     await super.shutdown();
   }
+}
+
+/** The span a scorer run scored, which core records in the scorer run's metadata. */
+function scoredSpanLink(metadata: Record<string, any> | undefined): { traceId: string; spanId: string }[] {
+  const { targetTraceId: traceId, targetSpanId: spanId } = metadata ?? {};
+  return typeof traceId === 'string' && typeof spanId === 'string' ? [{ traceId, spanId }] : [];
 }
 
 function firstString(...values: Array<unknown>): string | undefined {
