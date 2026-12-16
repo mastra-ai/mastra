@@ -2331,7 +2331,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
     method: 'PUT',
     path: '/web/intake/bindings',
     description:
-      'Make a synced source feed a Factory project, or stop it with factoryProjectId null. Jira takes labels to share a source between Factories. Organization admins only',
+      'Make a synced source feed a Factory project. To stop it, pass factoryProjectId null, except for Jira and Mastra Alerts: they share a source between Factories by labels, so stop one with factory_intake_binding_delete. Organization admins only',
     bodySchema: z.object({
       ...intakeBindingSourceSchema,
       factoryProjectId: intakeFactoryProjectIdSchema.nullable(),
@@ -2341,7 +2341,7 @@ export const FACTORY_ROUTE_CONTRACTS = {
         .nullable()
         .optional()
         .describe(
-          'Jira only: the labels whose issues this Factory takes; null takes all, leaving it out keeps the filter',
+          'Jira and Mastra Alerts only: the labels whose items this Factory takes; null takes all, leaving it out keeps the filter',
         ),
     }),
     responseSchema: intakeBindingsResponseSchema,

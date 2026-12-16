@@ -1213,7 +1213,8 @@ Target:
     routePlacement: 'origin',
   });
   addAction(factoryIntakeBinding, 'set', FACTORY_API_ROUTE_CATALOG.intakeBindingSet, {
-    description: 'Make a source feed a Factory project, or stop it with factoryProjectId null',
+    description:
+      'Make a source feed a Factory project, or stop it with factoryProjectId null (for Jira and Mastra Alerts, use intake-binding delete)',
     input: 'required',
     routePlacement: 'origin',
     examples: [
