@@ -544,6 +544,83 @@ describe('OpenAI schema rules: validation still checks the original schema', () 
   });
 });
 
+// Paired live runs (gpt-5.4-mini and gpt-6-luna on Responses, gpt-5.4-mini and gpt-4.1-mini on Chat Completions,
+// strict, 5 calls each, 20 per side): arguments valid against the original schema without and with the note.
+// uri format 12→20, lookahead pattern 0→11, uniqueItems 3→10, not 0→15, contains 0→4, if/then/else 0→15;
+// for fine-tuned models (same keywords removed on a base model): pattern 0→18, multipleOf 0→14, maxLength 0→13,
+// maxItems 0→12, minLength 2→9. No note where it did not help: maximum 0→1, dependentRequired 20→20.
+describe('OpenAI schema rules: a note for a constraint strict mode removes', () => {
+  it.each<[string, JSONSchema7, string | undefined, string?]>([
+    [
+      'a uri format',
+      { type: 'string', format: 'uri', description: 'Link.' },
+      'Link. Must be a URI, for example https://example.com/page.',
+    ],
+    ['an unsupported format', { type: 'string', format: 'cuid' }, 'Must be a valid cuid.'],
+    [
+      'a lookahead pattern',
+      { type: 'string', pattern: '^(?!0)\\d+$' },
+      'Must match the regular expression ^(?!0)\\d+$.',
+    ],
+    ['uniqueItems', { type: 'array', items: S, uniqueItems: true }, 'Items must be unique.'],
+    ['not with a const', { type: 'string', not: { const: 'black' } }, 'Must not be "black".'],
+    ['not with a schema', { type: 'string', not: { enum: ['a', 'b'] } }, 'Must not match {"enum":["a","b"]}.'],
+    [
+      'contains with a const',
+      { type: 'array', items: { type: 'integer' }, contains: { const: 0 } },
+      'Must contain at least one item equal to 0.',
+    ],
+    [
+      'dependentRequired',
+      { type: 'object', properties: { a: S, b: S }, required: ['a', 'b'], dependentRequired: { a: ['b'] } },
+      undefined,
+    ],
+  ])('describes %s', (_name, prop, description) => {
+    expect(sentProperty(prop, true).description).toBe(description);
+  });
+
+  it('describes if/then/else on the object it sits on', () => {
+    const schema = {
+      ...closed({ kind: S, amount: { type: 'number' } }),
+      if: { properties: { kind: { const: 'pct' } } },
+      then: { properties: { amount: { maximum: 100 } } },
+    } as JSONSchema7;
+    expect(sentRoot(schema, true).description).toBe(
+      'If it matches {"properties":{"kind":{"const":"pct"}}}, it must also match {"properties":{"amount":{"maximum":100}}}.',
+    );
+  });
+
+  it('describes what a fine-tuned model loses, except number ranges', () => {
+    const sent = (prop: JSONSchema7) =>
+      (layer(true, 'ft:gpt-4.1-mini:acme::abc123').processToJSONSchema(rootFor(prop) as any) as any).properties.v;
+    expect(sent({ type: 'string', minLength: 5, maxLength: 10 }).description).toBe(
+      'At least 5 characters long. At most 10 characters long.',
+    );
+    expect(sent({ type: 'string', pattern: '^[A-Z]{3}$' }).description).toBe(
+      'Must match the regular expression ^[A-Z]{3}$.',
+    );
+    expect(sent({ type: 'integer', multipleOf: 5, minimum: 0, maximum: 10 })).toEqual({
+      type: 'integer',
+      description: 'Must be a multiple of 5.',
+    });
+    expect(sent({ type: 'array', items: S, minItems: 1, maxItems: 2 }).description).toBe(
+      'At least 1 item. At most 2 items.',
+    );
+  });
+
+  it('adds no note when nothing is removed, and describes a pattern removed in every mode', () => {
+    expect(sentProperty({ type: 'string', format: 'email', pattern: '^a' }, true)).toEqual({
+      type: 'string',
+      format: 'email',
+      pattern: '^a',
+    });
+    expect(sentProperty({ type: 'string', pattern: '^\\p{L}+$' }, false)).toEqual({
+      type: 'string',
+      description: 'Must match the regular expression ^\\p{L}+$.',
+    });
+  });
+});
+
 describe('OpenAI schema rules: strict limits', () => {
   const nested = (levels: number): JSONSchema7 => {
     let node: JSONSchema7 = S;
