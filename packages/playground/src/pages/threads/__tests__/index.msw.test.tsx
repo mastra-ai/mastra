@@ -310,7 +310,7 @@ describe('Threads page', () => {
         http.get(`${TEST_BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json(emptyMcpServers)),
         http.post(TRACES_QUERY_URL, () => HttpResponse.json(supportThreadTurns)),
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(supportTurnSpans)),
-        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/scores`, () =>
           HttpResponse.json(supportTurnScores),
         ),
       );

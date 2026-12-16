@@ -358,10 +358,10 @@ const result = await agent.generate('message for agent')
           },
           {
             name: 'requireToolApproval',
-            type: 'boolean',
+            type: 'boolean | ((ctx: { toolName: string; args: Record<string, unknown>; requestContext?: Record<string, unknown>; workspace?: Workspace }) => boolean | Promise<boolean>)',
             isOptional: true,
             description:
-              "When true, all tool calls require explicit approval before execution. The generate() method will return with `finishReason: 'suspended'` and include a `suspendPayload` with tool call details (`toolCallId`, `toolName`, `args`). Use `approveToolCallGenerate()` or `declineToolCallGenerate()` to proceed. See [Agent Approval](/docs/agents/human-in-the-loop#tool-approval-with-generate) for details.",
+              "When true, all tool calls require explicit approval before execution. Pass a function to decide per tool call; return `true` to require approval for that call. The generate() method will return with `finishReason: 'suspended'` and include a `suspendPayload` with tool call details (`toolCallId`, `toolName`, `args`). Use `approveToolCallGenerate()` or `declineToolCallGenerate()` to proceed. See [Agent Approval](/docs/agents/human-in-the-loop#tool-approval-with-generate) for details.",
           },
           {
             name: 'autoResumeSuspendedTools',
@@ -387,7 +387,8 @@ const result = await agent.generate('message for agent')
             name: 'structuredOutput',
             type: 'StructuredOutputOptions<S extends ZodTypeAny = ZodTypeAny>',
             isOptional: true,
-            description: 'Options to fine tune your structured output generation.',
+            description:
+              'Options to fine tune your structured output generation. Pass `structuredOutput: { schema }` to get a parsed `object`. The `output` option was removed in v1, see the [v1 migration guide](/reference/migrations/upgrade-to-v1/agent#output-to-structuredoutputschema).',
             properties: [
               {
                 type: 'StructuredOutputOptions<S extends ZodTypeAny = ZodTypeAny>',
@@ -428,7 +429,8 @@ const result = await agent.generate('message for agent')
                     name: 'fallbackValue',
                     type: '<S extends ZodTypeAny>',
                     isOptional: true,
-                    description: "Fallback value to use when schema validation fails and errorStrategy is 'fallback'.",
+                    description:
+                      "Fallback value to use when schema validation fails. Required when errorStrategy is 'fallback'.",
                   },
                 ],
               },
@@ -509,13 +511,6 @@ const result = await agent.generate('message for agent')
             isOptional: true,
             description:
               "Custom system message(s) to include in the prompt. Can be a single string, message object, or array of either. System messages provide additional context or behavior instructions that supplement the agent's main instructions.",
-          },
-          {
-            name: 'output',
-            type: 'Zod schema | JsonSchema7',
-            isOptional: true,
-            description:
-              '**Deprecated.** Use structuredOutput without a model to achieve the same thing. Defines the expected structure of the output. Can be a JSON Schema object or a Zod schema.',
           },
           {
             name: 'scopes',

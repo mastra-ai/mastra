@@ -1,6 +1,7 @@
 {
-  "attachment": ["MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash-Preview", "MiniMax-M4"],
+  "attachment": ["DeepSeek-Flash", "MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash-Preview", "MiniMax-M4"],
   "temperature": [
+    "DeepSeek-Flash",
     "MiniMax-M2",
     "MiniMax-M2.1",
     "MiniMax-M2.5",
@@ -18,9 +19,19 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "MiniMax-M3": [
+    "MiniMax-M3.1-Flash-Preview": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "DeepSeek-Flash": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "MiniMax-M4": [
@@ -29,10 +40,9 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "MiniMax-M3.1-Flash-Preview": [
+    "MiniMax-M3": [
       {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "type": "toggle"
       }
     ]
   }

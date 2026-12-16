@@ -108,6 +108,11 @@ import { runPrune, resolveTargets } from '../../retention';
 const SIGNAL_THREAD_COLUMNS = {
   signalRunId: { type: 'text', nullable: true },
 } satisfies Record<string, StorageColumn>;
+/**
+ * Context-window branches joined into one `UNION ALL`. SQLite rejects more than 500 compound terms,
+ * and each branch binds up to four parameters, so 200 also keeps a batch under the 999-variable cap of older builds.
+ */
+const INCLUDE_UNION_BATCH_SIZE = 200;
 /** The thread's current resource id, read in the same statement as its signal rows. Binds the thread id. */
 const THREAD_RESOURCE_ID_COLUMN = `(SELECT "resourceId" FROM "${TABLE_THREADS}" WHERE id = ?) AS "threadResourceId"`;
 
@@ -472,83 +477,102 @@ export class MemoryLibSQL extends MemoryStorage {
   }) {
     if (!include || include.length === 0) return null;
 
-    // Phase 1: Batch-fetch metadata for all target messages in a single query.
-    // This eliminates the correlated subselects that previously ran per-subquery.
-    const targetIds = include.map(inc => inc.id).filter(Boolean);
-    if (targetIds.length === 0) return null;
-
-    const resourceCondition = resourceId ? ` AND "resourceId" = ?` : '';
-    const idPlaceholders = targetIds.map(() => '?').join(', ');
-    // Found by message id, so without a resource a queued row named here is returned as stored.
-    const targetResult = await this.#client.execute({
-      sql: `SELECT id, thread_id, "createdAt" FROM "${TABLE_MESSAGES}" WHERE id IN (${idPlaceholders})${resourceCondition}`,
-      args: resourceId ? [...targetIds, resourceId] : targetIds,
-    });
-
-    if (!targetResult.rows || targetResult.rows.length === 0) return null;
-
-    const targetMap = new Map(
-      targetResult.rows.map((r: any) => [r.id as string, { threadId: r.thread_id as string, createdAt: r.createdAt }]),
-    );
-
-    // Phase 2: Build cursor-based subqueries using materialized constants from Phase 1.
-    // Uses "createdAt" directly so the (thread_id, createdAt) index covers the query.
-    const unionQueries: string[] = [];
-    const params: any[] = [];
-
+    const exactIds = new Set<string>();
+    const windowed: NonNullable<StorageListMessagesInput['include']> = [];
     for (const inc of include) {
-      const { id, withPreviousMessages = 0, withNextMessages = 0 } = inc;
-      const target = targetMap.get(id);
-      if (!target) continue;
+      if (!inc.id) continue;
+      if ((inc.withPreviousMessages ?? 0) > 0 || (inc.withNextMessages ?? 0) > 0) windowed.push(inc);
+      else exactIds.add(inc.id);
+    }
+    if (exactIds.size === 0 && windowed.length === 0) return null;
 
-      // Fetch the target message itself plus previous messages.
-      // Wrap in SELECT * FROM (...) because SQLite does not allow ORDER BY
-      // inside compound-select members (UNION ALL) directly.
-      unionQueries.push(`SELECT * FROM (
-        SELECT id, content, role, type, "createdAt", thread_id, "resourceId"
-        FROM "${TABLE_MESSAGES}"
-        WHERE thread_id = ?
-          AND "createdAt" <= ?${resourceCondition}
-        ORDER BY "createdAt" DESC, id DESC
-        LIMIT ?
-      )`);
-      params.push(target.threadId, target.createdAt);
-      if (resourceId) params.push(resourceId);
-      params.push(withPreviousMessages + 1);
+    const columns = `id, content, role, type, "createdAt", thread_id, "resourceId"`;
+    const resourceCondition = resourceId ? ` AND "resourceId" = ?` : '';
+    // Ids are bound as one JSON array so the statement stays under SQLite's bound-parameter cap
+    // however many ids a caller passes.
+    const idsInJson = `id IN (SELECT value FROM json_each(?))`;
+    const rows: any[] = [];
 
-      // Fetch messages after the target (only if requested)
-      if (withNextMessages > 0) {
-        unionQueries.push(`SELECT * FROM (
-          SELECT id, content, role, type, "createdAt", thread_id, "resourceId"
-          FROM "${TABLE_MESSAGES}"
-          WHERE thread_id = ?
-            AND "createdAt" > ?${resourceCondition}
-          ORDER BY "createdAt" ASC, id ASC
-          LIMIT ?
-        )`);
-        params.push(target.threadId, target.createdAt);
-        if (resourceId) params.push(resourceId);
-        params.push(withNextMessages);
+    // Includes without context are plain primary-key reads: no cursor window, no UNION.
+    // Found by message id, so without a resource a queued row named here is returned as stored.
+    if (exactIds.size > 0) {
+      const result = await this.#client.execute({
+        sql: `SELECT ${columns} FROM "${TABLE_MESSAGES}" WHERE ${idsInJson}${resourceCondition}`,
+        args: resourceId ? [JSON.stringify([...exactIds]), resourceId] : [JSON.stringify([...exactIds])],
+      });
+      rows.push(...(result.rows ?? []));
+    }
+
+    if (windowed.length > 0) {
+      // Phase 1: Batch-fetch metadata for all windowed targets in a single query.
+      const targetResult = await this.#client.execute({
+        sql: `SELECT id, thread_id, "createdAt" FROM "${TABLE_MESSAGES}" WHERE ${idsInJson}${resourceCondition}`,
+        args: resourceId
+          ? [JSON.stringify(windowed.map(inc => inc.id)), resourceId]
+          : [JSON.stringify(windowed.map(inc => inc.id))],
+      });
+      const targetMap = new Map(
+        (targetResult.rows ?? []).map((r: any) => [
+          r.id as string,
+          { threadId: r.thread_id as string, createdAt: r.createdAt },
+        ]),
+      );
+
+      // Phase 2: Cursor-based subqueries using materialized constants from Phase 1.
+      // Uses "createdAt" directly so the (thread_id, createdAt) index covers the query.
+      // Wrapped in SELECT * FROM (...) because SQLite does not allow ORDER BY inside
+      // compound-select members (UNION ALL) directly.
+      const branches: { sql: string; args: any[] }[] = [];
+      for (const { id, withPreviousMessages = 0, withNextMessages = 0 } of windowed) {
+        const target = targetMap.get(id);
+        if (!target) continue;
+
+        // The target message itself plus previous messages.
+        branches.push({
+          sql: `SELECT * FROM (
+            SELECT ${columns} FROM "${TABLE_MESSAGES}"
+            WHERE thread_id = ? AND "createdAt" <= ?${resourceCondition}
+            ORDER BY "createdAt" DESC, id DESC
+            LIMIT ?
+          )`,
+          args: [target.threadId, target.createdAt, ...(resourceId ? [resourceId] : []), withPreviousMessages + 1],
+        });
+
+        if (withNextMessages > 0) {
+          branches.push({
+            sql: `SELECT * FROM (
+              SELECT ${columns} FROM "${TABLE_MESSAGES}"
+              WHERE thread_id = ? AND "createdAt" > ?${resourceCondition}
+              ORDER BY "createdAt" ASC, id ASC
+              LIMIT ?
+            )`,
+            args: [target.threadId, target.createdAt, ...(resourceId ? [resourceId] : []), withNextMessages],
+          });
+        }
+      }
+
+      // SQLite rejects a compound SELECT with more than 500 terms, so run the branches in batches.
+      for (let i = 0; i < branches.length; i += INCLUDE_UNION_BATCH_SIZE) {
+        const batch = branches.slice(i, i + INCLUDE_UNION_BATCH_SIZE);
+        const result = await this.#client.execute({
+          sql: batch.map(b => b.sql).join(' UNION ALL '),
+          args: batch.flatMap(b => b.args),
+        });
+        rows.push(...(result.rows ?? []));
       }
     }
 
-    if (unionQueries.length === 0) return null;
+    if (rows.length === 0) return null;
 
-    let finalQuery: string;
-    if (unionQueries.length === 1) {
-      finalQuery = unionQueries[0]!;
-    } else {
-      finalQuery = `${unionQueries.join(' UNION ALL ')} ORDER BY "createdAt" ASC, id ASC`;
-    }
-    const includedResult = await this.#client.execute({ sql: finalQuery, args: params });
-    const includedRows = includedResult.rows?.map(row => this.parseRow(row));
     const seen = new Set<string>();
-    const dedupedRows = includedRows.filter(row => {
-      if (seen.has(row.id)) return false;
-      seen.add(row.id);
-      return true;
-    });
-    return dedupedRows;
+    return rows
+      .map(row => this.parseRow(row))
+      .filter(message => {
+        if (seen.has(message.id)) return false;
+        seen.add(message.id);
+        return true;
+      })
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
 
   public async listMessagesById({ messageIds }: { messageIds: string[] }): Promise<{ messages: MastraDBMessage[] }> {

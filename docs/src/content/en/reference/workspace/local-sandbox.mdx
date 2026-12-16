@@ -79,7 +79,8 @@ const response = await agent.generate('Run npm install')
   {
     name: 'timeout',
     type: 'number',
-    description: 'Default timeout for operations in milliseconds',
+    description:
+      'Default timeout for `executeCommand` in milliseconds. Use `0` to disable. Does not apply to `processes.spawn`.',
     isOptional: true,
     defaultValue: '30000',
   },

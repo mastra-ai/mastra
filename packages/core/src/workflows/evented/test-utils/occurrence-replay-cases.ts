@@ -13,6 +13,7 @@ import type { WorkflowOptions, WorkflowRunState } from '../../index';
 import { createStep, createWorkflow as createEventedWorkflow } from '../index';
 import { drainHandlers } from './redelivery-contract';
 import { RedeliveryDriver } from './redelivery-driver';
+import { WorkflowEventProcessor } from '../workflow-event-processor';
 
 export function describeOccurrenceReplayCases({
   getStorage,
@@ -1110,6 +1111,116 @@ export function describeOccurrenceReplayCases({
         }
       }
     }, 20_000);
+
+    // Two copies of a step run at once: the first bails, the second returns a result. The second
+    // loses the completion to the saved bail and must end the run with it, not continue to the next
+    // step or, for a loop body, the next iteration. (COR-1667)
+    it.each(['step', 'loop'] as const)(
+      'does not continue past a bail when an overlapping copy of a %s finishes after it',
+      async shape => {
+        const driver = new RedeliveryDriver();
+        const schema = z.object({ n: z.number() });
+        const releases: Array<() => void> = [];
+        const held = [0, 1].map(() => new Promise<void>(resolve => releases.push(resolve)));
+        let calls = 0;
+        let afterCalls = 0;
+        const bails = createStep({
+          id: 'bails',
+          inputSchema: schema,
+          outputSchema: schema,
+          execute: async ({ bail }) => {
+            const call = ++calls;
+            await held[call - 1];
+            return call === 1 ? bail({ n: 1 }) : { n: 2 };
+          },
+        });
+        const first = createWorkflow({
+          id: `overlap-bail-success-${randomUUID()}`,
+          inputSchema: schema,
+          outputSchema: schema,
+        });
+        const workflow = (shape === 'step' ? first.then(bails) : first.dowhile(bails, async () => true))
+          .then(
+            createStep({
+              id: 'after',
+              inputSchema: schema,
+              outputSchema: schema,
+              execute: async () => {
+                afterCalls++;
+                return { n: 3 };
+              },
+            }),
+          )
+          .commit();
+        const mastra = new Mastra({ storage, pubsub: driver.pubsub, workflows: { [workflow.id]: workflow } });
+        // Hold the bail's run end so the run is still open when the second copy's step end arrives.
+        let releaseEnd!: () => void;
+        const endHeld = new Promise<void>(resolve => {
+          releaseEnd = resolve;
+        });
+        let endReached!: () => void;
+        const endStarted = new Promise<void>(resolve => {
+          endReached = resolve;
+        });
+        const prototype = WorkflowEventProcessor.prototype as any;
+        const endWorkflow = prototype.endWorkflow;
+        let endHeldOnce = false;
+        const slowEnd = vi.spyOn(prototype, 'endWorkflow').mockImplementation(async function (this: any, ...args) {
+          if (!endHeldOnce) {
+            endHeldOnce = true;
+            endReached();
+            await endHeld;
+          }
+          return endWorkflow.apply(this, args);
+        });
+        const stepEnds: Promise<unknown>[] = [];
+        const processStepEnd = prototype.processWorkflowStepEnd;
+        const trackedStepEnd = vi.spyOn(prototype, 'processWorkflowStepEnd').mockImplementation(function (
+          this: any,
+          ...args
+        ) {
+          const handled = processStepEnd.apply(this, args);
+          stepEnds.push(handled);
+          return handled;
+        });
+        try {
+          await mastra.startWorkers();
+          const run = await workflow.createRun();
+          const result = run.start({ inputData: { n: 0 } });
+          await expect.poll(() => calls).toBe(1);
+          const original = driver.stepRuns({ spec: '0', runId: run.runId })[0]!;
+          const copy = driver.redeliverEvent(original);
+          await expect.poll(() => calls).toBe(2);
+          releases[0]!();
+          await endStarted;
+          releases[1]!();
+          await copy;
+          // A step's result is handled by its step end, a loop body's by the step run itself.
+          if (shape === 'step') await expect.poll(() => stepEnds.length).toBeGreaterThanOrEqual(1);
+          await Promise.allSettled(stepEnds);
+          // The adopting copy ends the run itself, while the original's end is still held.
+          expect(await result).toMatchObject({ status: 'success', result: { n: 1 } });
+          releaseEnd();
+          await drainHandlers();
+          expect(afterCalls).toBe(0);
+          expect(calls).toBe(2);
+          // The original step run and its copy, and no further iteration of a loop body.
+          expect(driver.stepRuns({ spec: '0', runId: run.runId })).toHaveLength(2);
+          expect(driver.stepRuns({ spec: '1', runId: run.runId })).toHaveLength(0);
+        } finally {
+          releases.forEach(resolve => resolve());
+          releaseEnd();
+          slowEnd.mockRestore();
+          trackedStepEnd.mockRestore();
+          try {
+            await mastra.stopWorkers();
+          } finally {
+            driver.dispose();
+          }
+        }
+      },
+      20_000,
+    );
 
     /**
      * Steps that count their executions. `held` waits inside its first execution until released,

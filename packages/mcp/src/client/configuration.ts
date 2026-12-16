@@ -171,6 +171,8 @@ export class MCPClient<TServers extends MCPClientServers<TServers> = MCPServerMa
   private defaultTimeout: number;
   private defaultClientInfo?: MCPClientInfo;
   private readonly registerProcessHooks: boolean;
+  /** Set by {@link toMCPServerProxies} when lifecycle is delegated to a Mastra instance. */
+  private lifecycleDelegated = false;
   private webhook?: EventsWebhookSetup;
   private mcpClientsById = new Map<string, InternalMastraMCPClient>();
   private disconnectPromise: Promise<void> | null = null;
@@ -1867,6 +1869,13 @@ To fix this you have three different options:
    * `mcpServers` config so that external (non-Mastra) servers appear in Studio
    * alongside local MCPServer instances.
    *
+   * Calling this method delegates lifecycle ownership to the Mastra instance
+   * that receives the proxies: process-exit hooks are disabled so the MCP
+   * client does not preempt the host's graceful shutdown, and each proxy's
+   * `close()` disconnects the underlying MCP connection. Mastra calls
+   * `close()` during its own `shutdown()`, so MCP transports are torn down
+   * as part of the managed lifecycle rather than by a competing signal handler.
+   *
    * @returns Record mapping server names to proxy instances
    *
    * @example
@@ -1885,10 +1894,26 @@ To fix this you have three different options:
    * ```
    */
   public toMCPServerProxies(): Record<string, MCPServerBase> {
+    // Lifecycle is now delegated to Mastra: disable the process-exit hooks so
+    // they cannot preempt the host's graceful shutdown (e.g. the deployer's
+    // HTTP drain and core teardown). Mastra.shutdown() will call close() on
+    // each proxy, which disconnects the underlying MCP connection.
+    this.lifecycleDelegated = true;
+
+    // Release hooks on clients that were already connected (e.g. the caller
+    // ran listTools() before creating Mastra). This only releases the process
+    // listeners; it does not disconnect active transports.
+    for (const client of this.mcpClientsById.values()) {
+      client.__transferLifecycle();
+    }
+
+    const disconnect = () => this.disconnect();
     const proxies: Record<string, MCPServerBase> = {};
     for (const serverName of Object.keys(this.serverConfigs)) {
-      proxies[serverName] = new MCPClientServerProxy({ name: serverName, id: serverName }, () =>
-        this.getConnectedClientForServer(serverName),
+      proxies[serverName] = new MCPClientServerProxy(
+        { name: serverName, id: serverName },
+        () => this.getConnectedClientForServer(serverName),
+        disconnect,
       );
     }
     return proxies;
@@ -1940,7 +1965,7 @@ To fix this you have three different options:
       name,
       server: config,
       timeout: config.timeout ?? this.defaultTimeout,
-      registerProcessHooks: this.registerProcessHooks,
+      registerProcessHooks: this.lifecycleDelegated ? false : this.registerProcessHooks,
       clientInfo: {
         name: config.clientInfo?.name ?? this.defaultClientInfo?.name,
         version: config.clientInfo?.version ?? this.defaultClientInfo?.version,

@@ -100,7 +100,7 @@ describe('ExperimentsComparison', () => {
         ),
       });
 
-      expect(within(summaryOf('Baseline')).getByText('Total cost')).toBeTruthy();
+      expect(within(summaryOf('Baseline')).getByText('Agent cost')).toBeTruthy();
     });
   });
 

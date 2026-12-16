@@ -453,6 +453,14 @@ export function assertKnowledgeNoteTextWithinBound(text: string): void {
 
 export { KnowledgeInvalidCursorError, KnowledgeInvalidSearchError } from '@internal/core/knowledge-compat';
 
+/** @experimental A scope delete would remove more than {@link MAX_KNOWLEDGE_DELETE_PAGES} pages. */
+export class KnowledgeScopeDeleteTooLargeError extends Error {
+  constructor(readonly address: string) {
+    super(`Scope ${address} exceeds the deletion page limit of ${MAX_KNOWLEDGE_DELETE_PAGES} pages.`);
+    this.name = 'KnowledgeScopeDeleteTooLargeError';
+  }
+}
+
 /** @experimental */
 export class KnowledgeMoveTooLargeError extends Error {
   constructor(

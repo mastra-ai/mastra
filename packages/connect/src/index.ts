@@ -1,4 +1,6 @@
 export { tools } from './tools.js';
+export { slackChannelTools, SLACK_CHANNEL_TOOLS_EXCLUDED } from './slack-channel-tools.js';
+export type { SlackChannelToolsOptions } from './slack-channel-tools.js';
 export type {
   ToolsOptions,
   ToolsOptionsInput,

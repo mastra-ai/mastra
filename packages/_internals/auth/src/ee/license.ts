@@ -517,3 +517,17 @@ export function isEEEnabled(): boolean {
   }
   return isLicenseValid();
 }
+
+/**
+ * Throws when agent identity is configured in production without a valid EE license.
+ * Development and test environments stay enabled, matching the other EE features.
+ */
+export function assertAgentIdentityLicensed(): void {
+  if (isEEEnabled()) return;
+  throw new Error(
+    '[mastra/auth-ee] Agent identity is configured but no valid EE license was found.\n' +
+      'Agent identity requires a Mastra Enterprise License for production use.\n' +
+      'Set the MASTRA_EE_LICENSE environment variable with your license key.\n' +
+      'Learn more: https://github.com/mastra-ai/mastra/blob/main/ee/LICENSE',
+  );
+}
