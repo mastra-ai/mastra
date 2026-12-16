@@ -365,6 +365,21 @@ export interface SendAgentStreamResumeResult {
   toolCallId?: string;
 }
 
+/**
+ * @internal Optional capability for agents (e.g. the Inngest durable wrapper)
+ * that report a tool suspension before `listSuspendedRuns()` can see it.
+ * Resolves `true` once the exact suspended tool call is listed, or `false`
+ * after a bounded wait. It never resumes or claims the run.
+ */
+export interface SuspendedRunVisibilityWaiter {
+  __waitForSuspendedRunVisibility(address: {
+    threadId: string;
+    resourceId: string;
+    runId: string;
+    toolCallId: string;
+  }): Promise<boolean>;
+}
+
 export type SendAgentStateSignalOptions<OUTPUT = unknown> = SendAgentSignalOptions<OUTPUT>;
 
 export type SendAgentStateSignalResult<OUTPUT = unknown> =
