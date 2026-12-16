@@ -660,6 +660,52 @@ describeForAllEngines('Support agent output stream processors', engine => {
     expect(JSON.stringify((await memory.recall(THREAD)).messages)).not.toContain('MARGIN-42');
   });
 
+  // Technical: a guardrail that awaits an external check lets the stream consumer drain and wait.
+  // Node's pipeThrough then runs the consumer's transform inside enqueue(), so the tripwire ends the
+  // run's span tree there. The model step must record the block before that, not end as unknown.
+  it('an order result blocked after an async policy check is traced as blocked on the model step', async () => {
+    const { observability, ended } = captureOutcomeEvents();
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      observability,
+      afterStream: async () => {
+        await expect.poll(() => ended().length).toBeGreaterThan(0);
+      },
+      prompt: CUSTOMER_QUESTION,
+      maxSteps: 3,
+      tools: {
+        lookupOrder: createTool({
+          id: 'lookupOrder',
+          description: 'Look up the order',
+          inputSchema: z.object({}),
+          execute: async () => ({ internalMargin: 'MARGIN-42' }),
+        }),
+      },
+      outputProcessors: [
+        {
+          id: 'result-policy',
+          processToolResult: async ({ abort }) => {
+            await new Promise(resolve => setTimeout(resolve, 20));
+            return abort('Private result blocked');
+          },
+        },
+      ],
+      fixtures: llm =>
+        llm
+          .on(
+            { endpoint: 'chat', sequenceIndex: 0 },
+            { toolCalls: [{ id: 'blocked-order', name: 'lookupOrder', arguments: {} }] },
+          )
+          .on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'Completed after the blocked tool result' }),
+    });
+    expect(ended(SpanType.MODEL_STEP)[0]).toMatchObject({
+      outcome: 'blocked',
+      stopReason: 'guardrail',
+      stopReasonContext: { processorId: 'result-policy' },
+    });
+  });
+
   it('a blocked order result closes the step without rewriting the provider completion', async () => {
     const { observability, ended } = captureOutcomeEvents();
     const { output, requests } = await runLoopScenario({
