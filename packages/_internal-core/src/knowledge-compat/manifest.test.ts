@@ -1,34 +1,37 @@
 import { expect, it } from 'vitest';
 import { commitIndexBatch } from './manifest';
+import type { KnowledgeIndexRecord } from './manifest';
 
-it('locks before reading versions and checks the entire batch before the first mutation', async () => {
-  const calls: string[] = [];
-  const batch = {
-    namespace: 'test',
-    changes: [
-      { key: 'new', value: 'pending', expected: null },
-      { key: 'old', value: null, expected: 'v1' },
-    ],
-  };
-  const commit = (version: string) =>
-    commitIndexBatch(batch, {
-      async lock() {
-        calls.push('lock');
+it('rejects the whole batch when a concurrent writer wins the namespace lock', async () => {
+  const records = new Map<string, KnowledgeIndexRecord>();
+  const winner = { key: 'old', value: 'concurrent', version: 'v2' };
+  records.set('old', { ...winner, version: 'v1' });
+  const commit = (expected: string) =>
+    commitIndexBatch(
+      {
+        namespace: 'test',
+        changes: [
+          { key: 'new', value: 'pending', expected: null },
+          { key: 'old', value: null, expected },
+        ],
       },
-      async read(keys) {
-        calls.push(`read:${keys.join(',')}`);
-        return [{ key: 'old', value: 'existing', version }];
+      {
+        async lock() {
+          records.set('old', winner);
+        },
+        async read(keys) {
+          return keys.flatMap(key => records.get(key) ?? []);
+        },
+        async put(record) {
+          records.set(record.key, record);
+        },
+        async remove(key) {
+          records.delete(key);
+        },
       },
-      async put(record) {
-        calls.push(`put:${record.key}`);
-      },
-      async remove(key) {
-        calls.push(`remove:${key}`);
-      },
-    });
-  await expect(commit('v2')).resolves.toBe(false);
-  expect(calls).toEqual(['lock', 'read:new,old']);
-  calls.length = 0;
-  await expect(commit('v1')).resolves.toBe(true);
-  expect(calls).toEqual(['lock', 'read:new,old', 'put:new', 'remove:old']);
+    );
+  await expect(commit('v1')).resolves.toBe(false);
+  expect([...records.values()]).toEqual([winner]);
+  await expect(commit('v2')).resolves.toBe(true);
+  expect([...records.values()]).toEqual([{ key: 'new', value: 'pending', version: expect.any(String) }]);
 });

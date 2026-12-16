@@ -52,77 +52,45 @@ export function matchesIndexVersions(input: KnowledgeIndexCommit, rows: Knowledg
   return input.changes.every(c => (versions.get(c.key) ?? null) === c.expected);
 }
 
-type Dialect = 'mysql' | 'pg' | 'libsql';
-export function manifestDDL(dialect: Dialect, table: string = INDEX_MANIFEST) {
-  const text =
-    dialect === 'mysql'
-      ? 'VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin'
-      : dialect === 'pg'
-        ? 'TEXT COLLATE "C"'
-        : 'TEXT';
-  return `CREATE TABLE IF NOT EXISTS ${table} (ns ${text} NOT NULL, record_key ${text} NOT NULL, payload ${dialect === 'mysql' ? 'LONGTEXT' : 'TEXT'} NOT NULL, revision ${text} NOT NULL, PRIMARY KEY(ns,record_key))${dialect === 'mysql' ? ' ENGINE=InnoDB' : ''}`;
+// The adapter supplies one transaction, including a namespace lock for absent keys.
+export async function commitIndexBatch(
+  input: KnowledgeIndexCommit,
+  tx: {
+    lock(): Promise<void>;
+    read(keys: string[]): Promise<KnowledgeIndexRecord[]>;
+    put(record: KnowledgeIndexRecord): Promise<void>;
+    remove(key: string): Promise<void>;
+  },
+) {
+  checkIndexRequest(input);
+  await tx.lock();
+  const current = await tx.read(input.changes.map(c => c.key));
+  if (!matchesIndexVersions(input, current)) return false;
+  for (const { key, value } of input.changes) {
+    if (value === null) await tx.remove(key);
+    else await tx.put({ key, value, version: crypto.randomUUID() });
+  }
+  return true;
 }
 
-type Execute = (sql: string, args: string[]) => Promise<readonly unknown[]>;
-export function sqlManifest(dialect: Dialect, execute: Execute, table: string = INDEX_MANIFEST) {
-  const run = (sql: string, args: string[]) => {
-    let n = 0;
-    return execute(dialect === 'pg' ? sql.replaceAll('?', () => `$${++n}`) : sql, args);
-  };
-  const records = async (where: string, args: string[]) => {
-    const rows = await run(`SELECT record_key,payload,revision FROM ${table} WHERE ns=? AND ${where}`, args);
-    return rows.map(row => {
-      if (
-        !row ||
-        typeof row !== 'object' ||
-        !('record_key' in row) ||
-        !('payload' in row) ||
-        !('revision' in row) ||
-        typeof row.record_key !== 'string' ||
-        typeof row.payload !== 'string' ||
-        typeof row.revision !== 'string'
-      )
-        throw new Error('Invalid index record');
-      return { key: row.record_key, value: row.payload, version: row.revision };
-    });
-  };
-  async function read(input: KnowledgeIndexRead) {
-    checkIndexRequest(input);
-    if (!input.keys.length) return [];
-    const rows = await records(`record_key IN (${input.keys.map(() => '?').join(',')})`, [
-      input.namespace,
-      ...input.keys,
-    ]);
-    const byKey = new Map(rows.map(row => [row.key, row]));
-    return input.keys.flatMap(key => byKey.get(key) ?? []);
-  }
-  return {
-    read,
-    async list(input: KnowledgeIndexList) {
-      checkIndexRequest(input);
-      return records(`record_key>=? AND record_key<? AND record_key>? ORDER BY record_key LIMIT ${input.limit}`, [
-        input.namespace,
-        input.prefix,
-        input.prefix + '~',
-        input.after ?? '',
-      ]);
-    },
-    // Run on a transaction client. The reserved empty key serializes even inserts of absent keys.
-    async commit(input: KnowledgeIndexCommit) {
-      checkIndexRequest(input);
-      const put =
-        `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES (?,?,?,?) ` +
-        (dialect === 'mysql'
-          ? 'ON DUPLICATE KEY UPDATE payload=VALUES(payload), revision=VALUES(revision)'
-          : 'ON CONFLICT(ns,record_key) DO UPDATE SET payload=excluded.payload, revision=excluded.revision');
-      await run(put, [input.namespace, '', '', '']);
-      const current = await read({ namespace: input.namespace, keys: input.changes.map(c => c.key) });
-      if (!matchesIndexVersions(input, current)) return false;
-      for (const { key, value } of input.changes) {
-        if (value === null) await run(`DELETE FROM ${table} WHERE ns=? AND record_key=?`, [input.namespace, key]);
-        else await run(put, [input.namespace, key, value, crypto.randomUUID()]);
-      }
-      return true;
-    },
-  };
+export function indexRecords(rows: readonly unknown[]): KnowledgeIndexRecord[] {
+  return rows.map(row => {
+    if (
+      !row ||
+      typeof row !== 'object' ||
+      !('record_key' in row) ||
+      !('payload' in row) ||
+      !('revision' in row) ||
+      typeof row.record_key !== 'string' ||
+      typeof row.payload !== 'string' ||
+      typeof row.revision !== 'string'
+    )
+      throw new Error('Invalid index record');
+    return { key: row.record_key, value: row.payload, version: row.revision };
+  });
+}
+
+export function orderIndexRecords(keys: string[], rows: KnowledgeIndexRecord[]) {
+  const byKey = new Map(rows.map(row => [row.key, row]));
+  return keys.flatMap(key => byKey.get(key) ?? []);
 }

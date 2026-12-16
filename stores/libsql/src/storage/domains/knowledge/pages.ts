@@ -1,7 +1,9 @@
 import {
   INDEX_MANIFEST,
-  manifestDDL,
-  sqlManifest,
+  checkIndexRequest,
+  commitIndexBatch,
+  indexRecords,
+  orderIndexRecords,
   assertKnowledgePageWritesBatchable,
   createKnowledgePagesCoreLoader,
   knowledgePageKeyProblem,
@@ -219,7 +221,13 @@ export const KNOWLEDGE_PAGE_DDL: string[] = [
     id TEXT PRIMARY KEY,
     schemaVersion INTEGER NOT NULL
   )`,
-  manifestDDL('libsql'),
+  `CREATE TABLE IF NOT EXISTS ${INDEX_MANIFEST} (
+      ns TEXT NOT NULL,
+      record_key TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      PRIMARY KEY(ns,record_key)
+    )`,
   `CREATE TABLE IF NOT EXISTS "${T.pages}" (
     id TEXT PRIMARY KEY,
     scopeId TEXT NOT NULL,
@@ -632,7 +640,48 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   }
 
   #manifest(client: PageExecutor) {
-    return sqlManifest('libsql', async (sql, args) => (await client.execute({ sql, args })).rows);
+    const table = INDEX_MANIFEST;
+    const run = async (sql: string, args: string[]) => (await client.execute({ sql, args })).rows;
+    const select = `SELECT record_key,payload,revision FROM ${table} WHERE ns=? AND`;
+    const read = async ({ namespace, keys }: KnowledgeIndexRead) => {
+      if (!keys.length) return [];
+      const placeholders = keys.map(() => '?').join(',');
+      const rows = await run(`${select} record_key IN (${placeholders})`, [namespace, ...keys]);
+      return orderIndexRecords(keys, indexRecords(rows));
+    };
+    return {
+      async read(input: KnowledgeIndexRead) {
+        checkIndexRequest(input);
+        return read(input);
+      },
+      async list(input: KnowledgeIndexList) {
+        checkIndexRequest(input);
+        return indexRecords(
+          await run(
+            `${select} record_key >= ? AND record_key < ? AND record_key > ? ORDER BY record_key LIMIT ${input.limit}`,
+            [input.namespace, input.prefix, input.prefix + '~', input.after ?? ''],
+          ),
+        );
+      },
+      commit(input: KnowledgeIndexCommit) {
+        const { namespace } = input;
+        const put = async (key: string, value: string, version: string) => {
+          await run(
+            `INSERT INTO ${table} (ns,record_key,payload,revision) VALUES (?,?,?,?)
+            ON CONFLICT(ns,record_key) DO UPDATE SET payload=excluded.payload, revision=excluded.revision`,
+            [namespace, key, value, version],
+          );
+        };
+        return commitIndexBatch(input, {
+          lock: () => put('', '', ''),
+          read: keys => read({ namespace, keys }),
+          put: row => put(row.key, row.value, row.version),
+          async remove(key) {
+            await run(`DELETE FROM ${table} WHERE ns=? AND record_key=?`, [namespace, key]);
+          },
+        });
+      },
+    };
   }
   readIndexRecords(input: KnowledgeIndexRead) {
     return this.#manifest(this.#read).read(input);
