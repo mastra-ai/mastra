@@ -1050,6 +1050,21 @@ describe('OpenAISchemaCompatLayer without strict mode', () => {
     });
   });
 
+  it('keeps a required field with a default in an external JSON Schema required', () => {
+    const compat = new OpenAISchemaCompatLayer(modelInfo, { strict: false });
+    const input = {
+      type: 'object',
+      properties: { query: { type: 'string' }, limit: { type: 'number', default: 10 } },
+      required: ['query', 'limit'],
+    } as any;
+    const sent = compat.processToJSONSchema(input) as Record<string, any>;
+    const validate = compat.processToCompatSchema(input)['~standard'].validate;
+
+    expect(sent.required).toEqual(['query', 'limit']);
+    expect(validate({ query: 'refunds' })).toMatchObject({ issues: expect.any(Array) });
+    expect(validate({ query: 'refunds', limit: 5 })).toEqual({ value: { query: 'refunds', limit: 5 } });
+  });
+
   it('keeps optional fields out of required for an external JSON Schema', () => {
     const compat = new OpenAISchemaCompatLayer(modelInfo, { strict: false });
     const result = compat.processToJSONSchema({
