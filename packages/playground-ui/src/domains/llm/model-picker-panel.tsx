@@ -1,5 +1,5 @@
 import { useDeferredValue, useState } from 'react';
-import type { KeyboardEvent, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import {
   byNewest,
   featuredEntries,
@@ -22,14 +22,15 @@ import type {
 } from './model-picker-types';
 import { Button } from '@/ds/components/Button';
 import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-  CommandSeparator,
-} from '@/ds/components/Command';
+  ComboboxEmpty,
+  ComboboxGroup,
+  ComboboxItem,
+  ComboboxLabel,
+  ComboboxList,
+  ComboboxRoot,
+  ComboboxSearch,
+  ComboboxSeparator,
+} from '@/ds/components/Combobox';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
@@ -41,6 +42,11 @@ const MAX_SEARCH_RESULTS = 50;
 /** "Show all" folds away only a real remainder: more than this many models, from a list longer than the next. */
 const MAX_UNFOLDED_REST = 5;
 const MAX_UNFOLDED_LIST = 12;
+
+// The action rows' values, beside the models' `provider/model` ones.
+const SHOW_ALL = 'action:show-all';
+const CUSTOM = 'action:custom';
+const RESET = 'action:reset';
 
 const isSameModel = (a: ModelPickerValue | undefined, provider: string, model: string) =>
   a?.provider === provider && a.model === model;
@@ -96,11 +102,6 @@ export interface ModelPickerPanelProps {
   sheet: boolean;
 }
 
-/** The "+" in the search row sits inside the command root: its keys stop here so Enter presses it, not a model. */
-const keepKeysFromList = (event: KeyboardEvent) => {
-  if (event.key !== 'Escape' && event.key !== 'Tab') event.stopPropagation();
-};
-
 /**
  * Search, one provider's models by the lab that made them, the provider they run on, and the selected model's
  * settings. The list opens on each lab's featured models; one row at its end shows the rest.
@@ -145,135 +146,140 @@ export function ModelPickerPanel({
     .filter(model => !isModelAlias(model.id) || isSameModel(value, providerId, model.id))
     .map(model => ({ model, lab: modelLab(providerId, model.id) }));
   const custom = deferredQuery === query && query ? customModel?.(query.trim()) : undefined;
-  const pick = (entry: ModelPickerEntry) => onSelect({ provider: providerId, model: entry.model.id });
+  const modelValue = (model: string) => `${providerId}/${model}`;
   const row = (entry: ModelPickerEntry) => (
     <ModelPickerOption
       key={entry.model.id}
+      value={modelValue(entry.model.id)}
       providerId={providerId}
       entry={entry}
-      selected={isSameModel(value, providerId, entry.model.id)}
       isDefault={isSameModel(defaultModel, providerId, entry.model.id)}
-      onSelect={() => pick(entry)}
+      onSelect={() => onSelect({ provider: providerId, model: entry.model.id })}
       sheet={sheet}
     />
   );
 
-  let list: ReactNode;
+  // The list's blocks in order: groups of models, and the row that folds the rest away.
+  type Block = { key: string; heading?: string; entries: ModelPickerEntry[] } | 'show-all';
+  let blocks: Block[];
+  let refine = false;
+  let total = 0;
   if (deferredQuery) {
     const matches = searchEntries(entries, deferredQuery, providerId);
-    list = (
-      <CommandGroup>
-        {matches.slice(0, MAX_SEARCH_RESULTS).map(row)}
-        {matches.length > MAX_SEARCH_RESULTS ? (
-          <Txt as="p" variant="caption" tone="muted" className={modelPickerStyles.note}>
-            Refine the search to see more.
-          </Txt>
-        ) : null}
-      </CommandGroup>
-    );
+    refine = matches.length > MAX_SEARCH_RESULTS;
+    blocks = [{ key: 'matches', entries: matches.slice(0, MAX_SEARCH_RESULTS) }];
   } else {
     const labs = groupByLab(entries, featured);
     const { top, rest, topLabs } = splitFeatured(labs, featured);
     // A picked alias is listed but isn't one of the provider's models: it doesn't count toward folding.
     const countModels = (list: ModelPickerEntry[]) => list.filter(entry => !isModelAlias(entry.model.id)).length;
-    const total = countModels(entries);
+    total = countModels(entries);
     const hidden = rest.reduce((count, lab) => count + countModels(lab.entries), 0);
     // Nothing featured (a provider of unknown labs), or too little to fold away: the whole list, by lab.
     const collapsible = top.length > 0 && hidden > MAX_UNFOLDED_REST && total > MAX_UNFOLDED_LIST;
-    const group = (lab: ModelPickerLab, heading = lab.name, key = lab.id, models = lab.entries) => (
-      <CommandGroup key={key} heading={heading}>
-        {models.map(row)}
-      </CommandGroup>
-    );
     const [onlyLab] = labs;
-    list =
-      labs.length === 1 && onlyLab ? (
-        // One lab (a direct provider): all its models, featured families first, then newest first.
-        <CommandGroup>{orderedByFeatured(onlyLab, featured).map(row)}</CommandGroup>
-      ) : collapsible ? (
-        <>
-          {top.map(lab => group(lab))}
-          <CommandGroup>
-            <CommandItem value="action:show-all" aria-expanded={showAll} onSelect={() => setShowAll(!showAll)}>
-              <DisclosureChevron tone="muted" />
-              <span className="text-muted-foreground">{showAll ? 'Show fewer' : `Show all ${total} models`}</span>
-            </CommandItem>
-          </CommandGroup>
-          {showAll
-            ? rest.map(lab => group(lab, topLabs.has(lab.id) ? `More from ${lab.name}` : lab.name, `rest:${lab.id}`))
-            : null}
-        </>
-      ) : (
-        labs.map(lab => group(lab, lab.name, lab.id, orderedByFeatured(lab, featured)))
-      );
+    blocks =
+      labs.length === 1 && onlyLab
+        ? // One lab (a direct provider): all its models, featured families first, then newest first.
+          [{ key: onlyLab.id, entries: orderedByFeatured(onlyLab, featured) }]
+        : collapsible
+          ? [
+              ...top.map(lab => ({ key: lab.id, heading: lab.name, entries: lab.entries })),
+              'show-all' as const,
+              ...(showAll
+                ? rest.map(lab => ({
+                    key: `rest:${lab.id}`,
+                    heading: topLabs.has(lab.id) ? `More from ${lab.name}` : lab.name,
+                    entries: lab.entries,
+                  }))
+                : []),
+            ]
+          : labs.map(lab => ({ key: lab.id, heading: lab.name, entries: orderedByFeatured(lab, featured) }));
   }
+  const showReset = reset && !deferredQuery;
+  // Every row's value, in the order they show: the list is filtered here, so the combobox keeps it as it is.
+  const items = [
+    ...blocks.flatMap(block =>
+      block === 'show-all' ? [SHOW_ALL] : block.entries.map(entry => modelValue(entry.model.id)),
+    ),
+    ...(custom ? [CUSTOM] : []),
+    ...(showReset ? [RESET] : []),
+  ];
 
   return (
     <>
       {header}
-      <Command
-        loop
-        shouldFilter={false}
-        data-heading-case="sentence"
-        className={cn(modelPickerStyles.command, sheet ? modelPickerStyles.sheet : modelPickerStyles.popoverCommand)}
+      <ComboboxRoot
+        inline
+        open
+        items={items}
+        filter={null}
+        autoHighlight
+        value={value ? `${value.provider}/${value.model}` : null}
+        // Rows act on their own click; the host owns the picked model, so a pick never changes the search.
+        onValueChange={(_, details) => details.cancel()}
+        inputValue={query}
+        onInputValueChange={setQuery}
       >
-        <div className={modelPickerStyles.header}>
-          <CommandInput
-            placeholder="Search models"
-            value={query}
-            onValueChange={setQuery}
-            wrapperClassName={modelPickerStyles.searchWrapper}
-            className={modelPickerStyles.searchInput}
-            rightSlot={
-              addProvider ? (
-                <Button
-                  onKeyDown={keepKeysFromList}
-                  variant="ghost"
-                  size="icon-sm"
-                  // Sits 4px into the search row's inset, so the button's edge lines up with the rows below.
-                  className={cn('-mr-1 shrink-0', sheet && 'size-11')}
-                  aria-label={addProvider.label}
-                  tooltip={addProvider.label}
-                  render={addProvider.render}
-                  onClick={onClose}
-                >
-                  <IconPlusMedium aria-hidden />
-                </Button>
-              ) : undefined
-            }
-          />
-        </div>
-        <CommandList
-          scrollArea
-          className={modelPickerStyles.list}
-          scrollAreaClassName={modelPickerStyles.listScrollArea}
-          scrollAreaViewportClassName={cn(modelPickerStyles.listViewport, sheet && 'max-h-[45dvh]')}
-        >
-          <CommandEmpty className={modelPickerStyles.empty}>No matching model.</CommandEmpty>
-          {list}
-          {custom ? (
-            <CommandGroup>
-              <CommandItem value={`custom:${custom.provider}/${custom.model}`} onSelect={() => onSelect(custom)}>
+        <div className={sheet ? modelPickerStyles.sheet : 'contents'}>
+          <ComboboxSearch placeholder="Search models" aria-label="Search models">
+            {addProvider ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                // Sits 4px into the search row's inset, so the button's edge lines up with the rows below.
+                className={cn('-mr-1 shrink-0', sheet && 'size-11')}
+                aria-label={addProvider.label}
+                tooltip={addProvider.label}
+                render={addProvider.render}
+                onClick={onClose}
+              >
+                <IconPlusMedium aria-hidden />
+              </Button>
+            ) : null}
+          </ComboboxSearch>
+          <ComboboxEmpty>No matching model.</ComboboxEmpty>
+          <ComboboxList maxHeight={sheet ? '45dvh' : undefined}>
+            {blocks.map(block =>
+              block === 'show-all' ? (
+                <ComboboxGroup key={SHOW_ALL}>
+                  <ComboboxItem value={SHOW_ALL} aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+                    <DisclosureChevron tone="muted" />
+                    <span className="text-muted-foreground">{showAll ? 'Show fewer' : `Show all ${total} models`}</span>
+                  </ComboboxItem>
+                </ComboboxGroup>
+              ) : (
+                <ComboboxGroup key={block.key}>
+                  {block.heading ? <ComboboxLabel>{block.heading}</ComboboxLabel> : null}
+                  {block.entries.map(row)}
+                </ComboboxGroup>
+              ),
+            )}
+            {refine ? (
+              <Txt as="p" variant="caption" tone="muted" className={modelPickerStyles.note}>
+                Refine the search to see more.
+              </Txt>
+            ) : null}
+            {custom ? (
+              <ComboboxItem value={CUSTOM} onClick={() => onSelect(custom)}>
                 <IconPlusMedium aria-hidden />
                 <span className="truncate">
                   Use {custom.provider}/{custom.model}
                 </span>
-              </CommandItem>
-            </CommandGroup>
-          ) : null}
-          {reset && !deferredQuery ? (
-            <>
-              <CommandSeparator className="-mx-1 my-1" />
-              <CommandGroup>
-                <CommandItem value="action:reset" keywords={['reset', 'default', 'model']} onSelect={reset.onClick}>
+              </ComboboxItem>
+            ) : null}
+            {showReset ? (
+              <>
+                <ComboboxSeparator />
+                <ComboboxItem value={RESET} onClick={reset.onClick}>
                   <IconArrowRotateCounterClockwise aria-hidden />
                   <span>{reset.label}</span>
-                </CommandItem>
-              </CommandGroup>
-            </>
-          ) : null}
-        </CommandList>
-      </Command>
+                </ComboboxItem>
+              </>
+            ) : null}
+          </ComboboxList>
+        </div>
+      </ComboboxRoot>
       <ModelPickerProviderBar
         providers={menuProviders}
         value={providerId}

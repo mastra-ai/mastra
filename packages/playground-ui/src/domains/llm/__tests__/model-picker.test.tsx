@@ -59,12 +59,15 @@ const optionNames = (list: HTMLElement) =>
     .map(option => option.querySelector('.truncate')?.textContent ?? option.textContent);
 
 const groupHeadings = (list: HTMLElement) =>
-  [...list.querySelectorAll('[cmdk-group-heading]')].map(heading => heading.textContent);
+  [...list.querySelectorAll('[data-slot=combobox-label]')].map(heading => heading.textContent);
+
+// The list's empty state is a live region too, always mounted.
+const providerNotice = () => screen.queryAllByRole('status').find(status => status.dataset.slot !== 'combobox-empty');
 
 describe('ModelPicker', () => {
   beforeEach(() => {
     Element.prototype.scrollIntoView ??= () => {};
-    // cmdk measures its list.
+    // The list's ScrollArea measures itself.
     vi.stubGlobal(
       'ResizeObserver',
       class {
@@ -123,7 +126,7 @@ describe('ModelPicker', () => {
 
     expect(optionNames(list)).toEqual(['Claude Opus 4.7', 'Claude Sonnet 4.6', 'GPT-6 Sol', 'Show all 13 models']);
     fireEvent.click(within(list).getByRole('option', { name: 'Show all 13 models' }));
-    expect(within(list).getByRole('option', { name: 'GPT-5 Mini' }).getAttribute('aria-current')).toBe('true');
+    expect(within(list).getByRole('option', { name: 'GPT-5 Mini' }).getAttribute('aria-selected')).toBe('true');
   });
 
   it('given a featured lab with none of its families, features its newest few so it stays in the list', () => {
@@ -210,7 +213,7 @@ describe('ModelPicker', () => {
     const list = openPicker([gateway], { value: alias }, { trigger: /Claude Opus Latest/ });
     fireEvent.click(within(list).getByRole('option', { name: /^Show all/ }));
 
-    expect(within(list).getByRole('option', { name: 'Claude Opus Latest' }).getAttribute('aria-current')).toBe('true');
+    expect(within(list).getByRole('option', { name: 'Claude Opus Latest' }).getAttribute('aria-selected')).toBe('true');
     cleanup();
 
     const unpicked = openPicker([gateway]);
@@ -352,7 +355,8 @@ describe('ModelPicker', () => {
       openPicker([blocked, openai]);
 
       expect(screen.getByRole('button', { name: 'Model: Claude Sonnet 4.6', description: "Can't run" })).toBeTruthy();
-      const status = screen.getByRole('status');
+      const status = providerNotice();
+      if (!status) throw new Error('No provider notice');
       expect(status.textContent).toContain('No API key');
 
       fireEvent.click(within(status).getByRole('link', { name: 'How to set it up?' }));
@@ -368,7 +372,7 @@ describe('ModelPicker', () => {
     it('given a provider that runs, shows no notice', () => {
       openPicker([gateway, openai]);
 
-      expect(screen.queryByRole('status')).toBeNull();
+      expect(providerNotice()).toBeUndefined();
       expect(screen.queryByRole('button', { description: "Can't run" })).toBeNull();
     });
   });

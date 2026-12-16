@@ -2,15 +2,15 @@ import type { ModelPickerEntry } from './model-picker-labs';
 import { modelPath } from './model-picker-labs';
 import { ProviderLogo } from './provider-logo';
 import { Badge } from '@/ds/components/Badge';
-import { CommandItem } from '@/ds/components/Command';
+import { ComboboxItem } from '@/ds/components/Combobox';
 import { Txt } from '@/ds/components/Txt';
 import { formatModelName } from '@/utils/model';
 
 interface ModelPickerOptionProps {
+  /** `provider/model`: the picked model's row shows a check. */
+  value: string;
   providerId: string;
   entry: ModelPickerEntry;
-  /** The picked model. Unmarked to the eye (the trigger names it), but announced as current. */
-  selected: boolean;
   isDefault: boolean;
   onSelect: () => void;
   /** The phone sheet's rows are touch-sized, so their logos grow with them. */
@@ -18,15 +18,10 @@ interface ModelPickerOptionProps {
 }
 
 /** A model: its lab's logo and its name, then its id, muted, where the picker is wide enough for it. */
-export function ModelPickerOption({ providerId, entry, selected, isDefault, onSelect, sheet }: ModelPickerOptionProps) {
+export function ModelPickerOption({ value, providerId, entry, isDefault, onSelect, sheet }: ModelPickerOptionProps) {
   const path = modelPath(providerId, entry.model.id);
   return (
-    <CommandItem
-      value={`${providerId}/${entry.model.id}`}
-      title={path}
-      aria-current={selected || undefined}
-      onSelect={onSelect}
-    >
+    <ComboboxItem value={value} title={path} onClick={onSelect}>
       <span aria-hidden className="flex shrink-0">
         <ProviderLogo providerId={entry.lab} size={sheet ? 18 : 14} />
       </span>
@@ -47,6 +42,6 @@ export function ModelPickerOption({ providerId, entry, selected, isDefault, onSe
       >
         {path}
       </Txt>
-    </CommandItem>
+    </ComboboxItem>
   );
 }

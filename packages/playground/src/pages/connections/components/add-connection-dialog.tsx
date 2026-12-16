@@ -1,11 +1,11 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import {
-  Command,
-  CommandEmpty,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from '@mastra/playground-ui/components/Command';
+  ComboboxEmpty,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxRoot,
+  ComboboxSearch,
+} from '@mastra/playground-ui/components/Combobox';
 import {
   Dialog,
   DialogBody,
@@ -32,6 +32,8 @@ import {
   usePendingConnect,
 } from '@mastra/playground-ui/domains/connect';
 import { useEffect, useState } from 'react';
+
+const providerName = (provider: UserConnectProvider) => provider.displayName ?? provider.id;
 
 export interface AddConnectionDialogProps {
   providers: UserConnectProvider[];
@@ -121,38 +123,44 @@ export function AddConnectionDialog({ providers, open, onOpenChange }: AddConnec
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent>
+      {/* A fixed height while picking keeps the dialog still as the search filters the list. */}
+      <DialogContent className={attempt ? undefined : 'h-134'}>
         <DialogHeader>
           <DialogTitle>Add connection</DialogTitle>
           <DialogDescription>
             {attempt
               ? collecting
-                ? `Enter the ${attempt.displayName ?? attempt.id} details to link it to your account.`
-                : `Authorize ${attempt.displayName ?? attempt.id} to link it to your account.`
+                ? `Enter the ${providerName(attempt)} details to link it to your account.`
+                : `Authorize ${providerName(attempt)} to link it to your account.`
               : 'Connect one of your own accounts to this project.'}
           </DialogDescription>
         </DialogHeader>
 
         {!attempt ? (
           <DialogBody layout="fill" flush>
-            <Command loop label="Search providers">
-              <CommandInput aria-label="Search providers" placeholder="Search providers" />
-              <CommandList inset scrollArea scrollAreaMask scrollAreaClassName="h-[min(26rem,calc(100dvh-16rem))]">
-                <CommandEmpty>No providers match your search.</CommandEmpty>
-                {providers.map(provider => (
-                  <CommandItem
-                    key={provider.id}
-                    value={provider.displayName ?? provider.id}
-                    onSelect={() => startConnect(provider)}
-                  >
-                    <ProviderLogo logoUrl={provider.logoUrl} />
-                    <Txt as="span" variant="body-sm" tone="ink" truncate className="min-w-0">
-                      {provider.displayName ?? provider.id}
-                    </Txt>
-                  </CommandItem>
-                ))}
-              </CommandList>
-            </Command>
+            <ComboboxRoot
+              inline
+              open
+              items={providers}
+              autoHighlight
+              itemToStringLabel={providerName}
+              value={null}
+              onValueChange={provider => provider && startConnect(provider)}
+            >
+              {/* One block, so the body's gap stays out of the search row and its list. */}
+              <div className="flex min-h-0 flex-1 flex-col">
+                <ComboboxSearch aria-label="Search providers" placeholder="Search providers" />
+                <ComboboxEmpty>No providers match your search.</ComboboxEmpty>
+                <ComboboxList maxHeight="none">
+                  {(provider: UserConnectProvider) => (
+                    <ComboboxItem key={provider.id} value={provider}>
+                      <ProviderLogo logoUrl={provider.logoUrl} />
+                      <span className="truncate">{providerName(provider)}</span>
+                    </ComboboxItem>
+                  )}
+                </ComboboxList>
+              </div>
+            </ComboboxRoot>
           </DialogBody>
         ) : collecting ? (
           <>
@@ -208,7 +216,7 @@ export function AddConnectionDialog({ providers, open, onOpenChange }: AddConnec
                   Waiting for authorization
                 </Txt>
                 <Txt as="p" variant="body-sm" tone="muted">
-                  Finish signing in to {attempt.displayName ?? attempt.id} in the provider window.
+                  Finish signing in to {providerName(attempt)} in the provider window.
                 </Txt>
                 {pending?.provider === attempt.id && pending.fallbackUrl ? (
                   <a

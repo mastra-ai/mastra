@@ -20,7 +20,6 @@ import {
   CommandShortcut,
 } from './command';
 import { IconBox } from '@/ds/icons/central/IconBox';
-import { IconBranch } from '@/ds/icons/central/IconBranch';
 import { IconCalculator } from '@/ds/icons/central/IconCalculator';
 import { IconCalendar1 } from '@/ds/icons/central/IconCalendar1';
 import { IconChart6 } from '@/ds/icons/central/IconChart6';
@@ -32,9 +31,7 @@ import { IconFolder1 } from '@/ds/icons/central/IconFolder1';
 import { IconMaintenance } from '@/ds/icons/central/IconMaintenance';
 import { IconRescueRing } from '@/ds/icons/central/IconRescueRing';
 import { IconRobot } from '@/ds/icons/central/IconRobot';
-import { IconRocket } from '@/ds/icons/central/IconRocket';
 import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
-import { IconShield } from '@/ds/icons/central/IconShield';
 import { IconUser } from '@/ds/icons/central/IconUser';
 
 const meta: Meta<typeof Command> = {
@@ -50,25 +47,6 @@ type Story = StoryObj<typeof Command>;
 
 // No ink: an item gives its icon the control's icon ink, muted at rest and full when highlighted.
 const iconClassName = 'shrink-0';
-
-const InlineResult = ({
-  icon,
-  title,
-  subtitle,
-  value,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  subtitle: string;
-  value: string;
-}) => (
-  <CommandItem value={value} className="group">
-    <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-card text-muted-foreground group-data-[selected=true]:text-foreground [&>svg]:size-4">
-      {icon}
-    </span>
-    <CommandItemText title={title} description={subtitle} />
-  </CommandItem>
-);
 
 export const Default: Story = {
   render: () => (
@@ -110,60 +88,6 @@ export const Default: Story = {
         </CommandGroup>
       </CommandList>
     </Command>
-  ),
-};
-
-export const InlineVercelStyle: Story = {
-  render: () => (
-    <div className="w-sm overflow-hidden rounded-xl bg-card shadow-raised">
-      <Command>
-        <CommandInput placeholder="Find" rightSlot={<Kbd size="sm">Esc</Kbd>} />
-        <CommandList inset scrollArea scrollAreaClassName="max-h-[22rem]">
-          <CommandEmpty>No results found.</CommandEmpty>
-          <CommandGroup heading="Projects">
-            <InlineResult
-              icon={<IconSettingsGear5 className="size-3.5" />}
-              title="Settings"
-              subtitle="Mastra"
-              value="settings mastra account billing"
-            />
-            <InlineResult
-              icon={<IconRocket className="size-3.5" />}
-              title="mastra-cloud-admin"
-              subtitle="Project"
-              value="mastra cloud admin project"
-            />
-            <InlineResult
-              icon={<IconBranch className="size-3.5" />}
-              title="codex/eu-residency-ux-plan"
-              subtitle="platform-admin-portal"
-              value="codex eu residency ux plan platform admin portal"
-            />
-          </CommandGroup>
-          <CommandSeparator />
-          <CommandGroup heading="Commands">
-            <InlineResult
-              icon={<IconShield className="size-3.5" />}
-              title="Deployments"
-              subtitle="mastra-docs-1.x"
-              value="deployments mastra docs"
-            />
-            <InlineResult
-              icon={<IconSettingsGear5 className="size-3.5" />}
-              title="On-Demand Concurrent Builds"
-              subtitle="Mastra / Build and Deployment / Settings"
-              value="on demand concurrent builds mastra build deployment settings"
-            />
-            <InlineResult
-              icon={<IconRobot className="size-3.5" />}
-              title="Navigation Assistant"
-              subtitle="Search projects, routes, and commands"
-              value="navigation assistant search projects routes commands"
-            />
-          </CommandGroup>
-        </CommandList>
-      </Command>
-    </div>
   ),
 };
 

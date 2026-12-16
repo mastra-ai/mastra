@@ -223,10 +223,11 @@ function ComboboxInput({
 }
 
 /**
- * The search row at the top of the popup, for a compact `ComboboxTrigger`. The same row as today's
- * Combobox: a search icon, a borderless input and a hairline under it.
+ * The search row at the top of the popup, for a compact `ComboboxTrigger`, or above an inline list. The same row as
+ * today's Combobox: a search icon, a borderless input and a hairline under it. `children` end the row, e.g. an action
+ * button.
  */
-function ComboboxSearch({ className, ...props }: BaseCombobox.Input.Props) {
+function ComboboxSearch({ className, children, ...props }: BaseCombobox.Input.Props) {
   return (
     <div data-slot="combobox-search" className={comboboxStyles.searchContainer}>
       <IconMagnifyingGlass className={comboboxStyles.searchIcon} />
@@ -235,6 +236,7 @@ function ComboboxSearch({ className, ...props }: BaseCombobox.Input.Props) {
         {...passwordManagerOptOutProps}
         {...props}
       />
+      {children}
     </div>
   );
 }
@@ -287,11 +289,19 @@ function ComboboxContent({
   );
 }
 
-/** The scrolling list. Children: a render function per item (or per group), like Base UI's List. */
-function ComboboxList({ className, ...props }: BaseCombobox.List.Props) {
+type ComboboxListProps = BaseCombobox.List.Props & {
+  /** A menu's height by default. An inline list in a sized container passes `none` and fills it. */
+  maxHeight?: string;
+};
+
+/**
+ * The scrolling list. Children: a render function per item (or per group), like Base UI's List. Inline (a root with
+ * `inline open`, no ComboboxContent), it takes the room left in a flex column and shrinks before its siblings do.
+ */
+function ComboboxList({ className, maxHeight = 'var(--spacing-dropdown)', ...props }: ComboboxListProps) {
   return (
-    <ScrollArea maxHeight="var(--spacing-dropdown)">
-      <ScrollAreaViewport className="scroll-py-8">
+    <ScrollArea maxHeight={maxHeight} className="flex min-h-0 flex-1 flex-col">
+      <ScrollAreaViewport className="min-h-0 scroll-py-8">
         <BaseCombobox.List data-slot="combobox-list" className={cn(comboboxStyles.list, className)} {...props} />
       </ScrollAreaViewport>
     </ScrollArea>
@@ -712,7 +722,14 @@ function ComboboxChipsInput({ className, onFocus, ...props }: BaseCombobox.Input
   );
 }
 
-export type { ComboboxTriggerProps, ComboboxInputProps, ComboboxContentProps, ComboboxChipsProps, ComboboxChipProps };
+export type {
+  ComboboxTriggerProps,
+  ComboboxInputProps,
+  ComboboxContentProps,
+  ComboboxListProps,
+  ComboboxChipsProps,
+  ComboboxChipProps,
+};
 
 export {
   ComboboxRoot,
