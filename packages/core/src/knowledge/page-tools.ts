@@ -2223,11 +2223,25 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             throw new Error('Editing a page needs at least one of name, description, body or occurredAt.');
           }
           const moved = () => new Error('Editing a page takes no scope, parent or key; use op "move" to relocate it.');
+          const configOwned = () =>
+            new Error(
+              `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,
+            );
           // With a scope, parent or key, nothing is created until they are known to name where the page already
-          // is. A held scope's page not yet written is created only when the edit names exactly that scope.
+          // is. A held scope's page not yet written is created only when the edit names exactly that held
+          // address, and only for a write its scope page accepts.
           const page = placed
             ? await run.page(args.page, undefined, { createsNothing: true }).catch(async error => {
-                if (args.scope !== args.page || args.parent !== undefined || args.key !== undefined) throw error;
+                const heldFirstWrite =
+                  args.scope === args.page &&
+                  args.parent === undefined &&
+                  args.key === undefined &&
+                  run.principals.includes(args.page!) &&
+                  run.runtime.defersOnWrite(args.page!);
+                if (!heldFirstWrite) throw error;
+                if (args.name !== undefined || args.description !== undefined || occurredAt !== undefined) {
+                  throw configOwned();
+                }
                 return run.page(args.page!, 'editor').catch(() => Promise.reject(error));
               })
             : await run.page(args.page, 'editor');
@@ -2247,9 +2261,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             throw moved();
           }
           if (page.isScope && (args.name !== undefined || args.description !== undefined || occurredAt !== undefined)) {
-            throw new Error(
-              `"${args.page}" is a scope page; its name and description come from config, so only its body can be written.`,
-            );
+            throw configOwned();
           }
           const updated = await storage.updatePage({
             id: page.id,
