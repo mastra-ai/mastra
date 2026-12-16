@@ -170,7 +170,9 @@ export class MCPClient<TServers extends MCPClientServers<TServers> = MCPServerMa
   private id: string;
   private defaultTimeout: number;
   private defaultClientInfo?: MCPClientInfo;
-  private registerProcessHooks: boolean;
+  private readonly registerProcessHooks: boolean;
+  /** Set by {@link toMCPServerProxies} when lifecycle is delegated to a Mastra instance. */
+  private lifecycleDelegated = false;
   private webhook?: EventsWebhookSetup;
   private mcpClientsById = new Map<string, InternalMastraMCPClient>();
   private disconnectPromise: Promise<void> | null = null;
@@ -1896,7 +1898,14 @@ To fix this you have three different options:
     // they cannot preempt the host's graceful shutdown (e.g. the deployer's
     // HTTP drain and core teardown). Mastra.shutdown() will call close() on
     // each proxy, which disconnects the underlying MCP connection.
-    this.registerProcessHooks = false;
+    this.lifecycleDelegated = true;
+
+    // Release hooks on clients that were already connected (e.g. the caller
+    // ran listTools() before creating Mastra). This only releases the process
+    // listeners; it does not disconnect active transports.
+    for (const client of this.mcpClientsById.values()) {
+      client.__transferLifecycle();
+    }
 
     const disconnect = () => this.disconnect();
     const proxies: Record<string, MCPServerBase> = {};
@@ -1956,7 +1965,7 @@ To fix this you have three different options:
       name,
       server: config,
       timeout: config.timeout ?? this.defaultTimeout,
-      registerProcessHooks: this.registerProcessHooks,
+      registerProcessHooks: this.lifecycleDelegated ? false : this.registerProcessHooks,
       clientInfo: {
         name: config.clientInfo?.name ?? this.defaultClientInfo?.name,
         version: config.clientInfo?.version ?? this.defaultClientInfo?.version,

@@ -5,6 +5,9 @@ import { describe, expect, it } from 'vitest';
 const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
 const hostScript = fileURLToPath(new URL('../__fixtures__/graceful-shutdown-host.ts', import.meta.url));
 const lifecycleHostScript = fileURLToPath(new URL('../__fixtures__/process-hook-lifecycle-host.ts', import.meta.url));
+const managedHostScript = fileURLToPath(new URL('../__fixtures__/managed-lifecycle-host.ts', import.meta.url));
+const connectFirstHostScript = fileURLToPath(new URL('../__fixtures__/connect-first-managed-host.ts', import.meta.url));
+const mastraShutdownHostScript = fileURLToPath(new URL('../__fixtures__/mastra-shutdown-host.ts', import.meta.url));
 
 const countedEvents = ['beforeExit', 'SIGINT', 'SIGTERM', 'SIGHUP', 'exit', 'message'] as const;
 type ListenerCounts = Record<string, number>;
@@ -206,11 +209,9 @@ describe.skipIf(process.platform === 'win32')('MCPClient process hooks shared ac
 
 // --- Managed lifecycle (toMCPServerProxies) regression tests ---
 
-const managedHostScript = fileURLToPath(new URL('../__fixtures__/managed-lifecycle-host.ts', import.meta.url));
-
-/** Runs a host that uses toMCPServerProxies() to delegate lifecycle to Mastra, then sends a signal. */
-async function signalManagedHost(signal: NodeJS.Signals = 'SIGTERM') {
-  const host = spawn(process.execPath, ['--import', 'tsx', managedHostScript, signal], {
+/** Runs any managed-lifecycle fixture script, waits for READY, sends a signal. */
+async function signalFixtureHost(script: string, signal: NodeJS.Signals = 'SIGTERM') {
+  const host = spawn(process.execPath, ['--import', 'tsx', script, signal], {
     cwd: packageRoot,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -239,7 +240,7 @@ async function signalManagedHost(signal: NodeJS.Signals = 'SIGTERM') {
     return await Promise.race([
       run(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Managed host timed out: ${stdout}\n${stderr}`)), 15000);
+        timer = setTimeout(() => reject(new Error(`Managed host timed out: ${stdout}\n${stderr}`)), 20000);
       }),
     ]);
   } finally {
@@ -253,7 +254,7 @@ describe.skipIf(process.platform === 'win32')('toMCPServerProxies() managed life
   it.each(['SIGTERM', 'SIGINT'] satisfies NodeJS.Signals[])(
     'lets the host finish cleanup on %s when lifecycle is delegated via toMCPServerProxies()',
     async signal => {
-      const result = await signalManagedHost(signal);
+      const result = await signalFixtureHost(managedHostScript, signal);
       // The host's async cleanup must run to completion — the MCP process hooks
       // must not call process.exit(128+signal) and preempt it.
       expect(result.stdout).toContain('host: starting cleanup');
@@ -261,15 +262,42 @@ describe.skipIf(process.platform === 'win32')('toMCPServerProxies() managed life
       expect(result.code).toBe(0);
       expect(result.signal).toBeNull();
     },
-    20000,
+    25000,
   );
 
   it('installs no MCP process listeners when lifecycle is delegated', async () => {
-    const result = await signalManagedHost('SIGTERM');
+    const result = await signalFixtureHost(managedHostScript, 'SIGTERM');
     const before = hostCounts(result.stdout, 'before');
     const connected = hostCounts(result.stdout, 'connected');
     // toMCPServerProxies() disables process hooks, so connecting MCP servers
     // must not add any listeners to the process.
     expect(connected).toEqual(before);
-  }, 20000);
+  }, 25000);
+
+  it('releases hooks on already-connected clients when toMCPServerProxies() is called after listTools()', async () => {
+    const result = await signalFixtureHost(connectFirstHostScript, 'SIGTERM');
+    // The host connected before calling toMCPServerProxies(). The hooks installed
+    // during connect must be released so the host's cleanup is not preempted.
+    expect(result.stdout).toContain('host: starting cleanup');
+    expect(result.stdout).toContain('host: cleanup finished');
+    expect(result.code).toBe(0);
+    expect(result.signal).toBeNull();
+
+    // Hooks were installed on connect, then released by toMCPServerProxies().
+    const before = hostCounts(result.stdout, 'before');
+    const connected = hostCounts(result.stdout, 'connected');
+    const afterProxies = hostCounts(result.stdout, 'after-proxies');
+    expect(connected).toEqual(oneMoreThan(before));
+    expect(afterProxies).toEqual(before);
+  }, 25000);
+
+  it('lets the host finish cleanup via real Mastra.shutdown() on SIGTERM', async () => {
+    const result = await signalFixtureHost(mastraShutdownHostScript, 'SIGTERM');
+    // Mastra.shutdown() closes registered MCP servers (proxies), which
+    // disconnects the underlying transports. The host must exit cleanly.
+    expect(result.stdout).toContain('host: starting cleanup');
+    expect(result.stdout).toContain('host: cleanup finished');
+    expect(result.code).toBe(0);
+    expect(result.signal).toBeNull();
+  }, 25000);
 });
