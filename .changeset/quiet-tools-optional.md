@@ -15,7 +15,7 @@ For a strict tool (`strict: true`, Groq models, AI SDK v4 OpenAI models with str
 - fine-tuned (`ft:`) models also lose length, range, pattern and format keywords
 - a schema over OpenAI's strict limits (10 levels of nesting, 5,000 properties, and on Chat Completions 1,000 enum values) throws an error that says which limit it exceeds
 
-Mastra still validates tool arguments against the original schema, so removed keywords are still checked.
+Mastra still validates tool arguments against the original schema, so removed keywords are still checked. Mastra's own `x-optional` and `x-date` markers are no longer sent to OpenAI, and a `null` sent for an optional field inside a recursive schema is now read as left out, like any other optional field.
 
 `OpenAISchemaCompatLayer` and `OpenAIReasoningSchemaCompatLayer` take a new `{ strict }` option. It defaults to `true`.
 
