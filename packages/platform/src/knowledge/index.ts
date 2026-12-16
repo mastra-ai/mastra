@@ -171,10 +171,9 @@ function isUnknownOperation(error: unknown): boolean {
   return (error as { status?: unknown }).status === 404 && (error as Error).message === 'Knowledge operation not found';
 }
 
-// Dates and Maps cross the wire as one-key tag objects. Caller JSON (item properties, page
-// metadata) can hold an object of exactly that shape; it is sent inside `__knowledgeLiteral` so the
-// other side returns it unchanged. Only values a tag-reading decoder would turn into something else
-// are wrapped, so every other value is sent as plain JSON.
+// Dates and Maps cross the wire as one-key tag objects. A value inside a `__knowledgeLiteral`
+// wrapper is returned as sent, never revived, so a peer can escape caller JSON shaped like a tag.
+// This client does not send the wrapper yet: the service as deployed would store it as written.
 function plainObject(value: unknown): value is Record<string, unknown> {
   return (
     !!value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
@@ -210,17 +209,10 @@ function tagShaped(value: unknown): boolean {
 }
 
 function encode(value: unknown): string {
-  const escaped = new WeakSet<object>();
   return JSON.stringify(value, function (key, item: unknown) {
     const original: unknown = key ? (this as Record<string, unknown>)[key] : item;
     if (original instanceof Date) return { __knowledgeDate: original.toISOString() };
-    if (original instanceof Map) return { __knowledgeMap: [...original] };
-    if (plainObject(original) && !escaped.has(original) && tagShaped(original)) {
-      const copy = { ...original };
-      escaped.add(copy);
-      return { __knowledgeLiteral: copy };
-    }
-    return item;
+    return original instanceof Map ? { __knowledgeMap: [...original] } : item;
   });
 }
 
