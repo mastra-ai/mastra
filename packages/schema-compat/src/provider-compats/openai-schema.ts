@@ -304,7 +304,10 @@ function toStrictNode(
   const notes = describeRemovedConstraints(node, options);
   for (const keyword of STRICT_UNSUPPORTED_KEYWORDS) delete node[keyword];
   if (options.fineTuned) {
-    for (const keyword of FINE_TUNED_UNSUPPORTED_KEYWORDS) delete node[keyword];
+    // A fine-tuned model also loses `pattern` and `format`; the string rules below remove them, so a value every
+    // model rejects gets the one note every model gets.
+    for (const keyword of FINE_TUNED_UNSUPPORTED_KEYWORDS)
+      if (keyword !== 'pattern' && keyword !== 'format') delete node[keyword];
   }
 
   for (const keyword of ['$defs', 'definitions'] as const) {
@@ -345,17 +348,23 @@ function toStrictNode(
   }
 
   if (hasType(node, 'string')) {
-    if (typeof node.format === 'string' && !(OPENAI_STRICT_STRING_FORMATS as readonly string[]).includes(node.format)) {
+    if (
+      typeof node.format === 'string' &&
+      (options.fineTuned || !(OPENAI_STRICT_STRING_FORMATS as readonly string[]).includes(node.format))
+    ) {
       notes.push(formatNote(node.format));
       delete node.format;
     }
     if (typeof node.pattern === 'string') {
       const { pythonIncompatible, strictUnsupported } = classifyOpenAIPattern(node.pattern);
-      if (pythonIncompatible || strictUnsupported) {
-        notes.push(patternNote(node.pattern));
-        delete node.pattern;
-      }
+      // No note for a pattern only a fine-tuned model loses: models given one invented or rewrote values to match it.
+      if (pythonIncompatible || strictUnsupported) notes.push(patternNote(node.pattern));
+      if (pythonIncompatible || strictUnsupported || options.fineTuned) delete node.pattern;
     }
+  }
+  if (options.fineTuned) {
+    delete node.pattern;
+    delete node.format;
   }
 
   if (hasType(node, 'array')) {
@@ -446,8 +455,6 @@ function describeRemovedConstraints(node: JSONSchema7 & Record<string, unknown>,
     const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
     if (typeof node.minLength === 'number') notes.push(`At least ${count(node.minLength, 'character')} long.`);
     if (typeof node.maxLength === 'number') notes.push(`At most ${count(node.maxLength, 'character')} long.`);
-    if (typeof node.pattern === 'string') notes.push(patternNote(node.pattern));
-    if (typeof node.format === 'string') notes.push(formatNote(node.format));
     if (typeof node.minItems === 'number') notes.push(`At least ${count(node.minItems, 'item')}.`);
     // No maxItems or multipleOf note: models given one changed what the user asked for (dropped an item, rounded a
     // count) rather than send arguments validation rejects.
