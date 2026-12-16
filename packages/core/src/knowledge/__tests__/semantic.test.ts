@@ -106,6 +106,41 @@ describe('Knowledge semantic search', () => {
       expect(vector.indexes.size).toBe(1);
       expect(await next.searchPages(query)).toHaveLength(1);
     });
+    it('activates despite a foreground publication between reading and committing the staged generation', async () => {
+      const model = { ...conceptEmbedder(embedder), modelId: 'replacement' };
+      const manifest = await new KnowledgeSemanticIndex(vector, model, async () => store).forBackfill().manifest();
+      const staged = await manifest.open(4);
+      const commit = manifest.commit.bind(manifest);
+      manifest.commit = async changes => {
+        if (changes.some(c => c.key === 'active')) {
+          manifest.commit = commit;
+          await manifest.publish(
+            { source: { kind: 'page', id: 'parallel' }, digest: 'parallel' },
+            [[1, 0, 0, 0]],
+            async () => true,
+          );
+        }
+        return commit(changes);
+      };
+      await manifest.activate(staged.indexName);
+      expect((await manifest.state())?.state.ready).toBe(true);
+      advance();
+      await manifest.maintain();
+      expect(await vector.listIndexes()).toEqual([staged.indexName]);
+    });
+    it('publishes 32 independent sources under the same generation fence', async () => {
+      const manifest = await new KnowledgeSemanticIndex(
+        vector,
+        conceptEmbedder(embedder),
+        async () => store,
+      ).manifest();
+      const name = (await manifest.state())!.state.indexName;
+      const sources = Array.from({ length: 32 }, (_, i) => ({ kind: 'page' as const, id: `parallel-${i}` }));
+      await Promise.all(
+        sources.map(source => manifest.publish({ source, digest: source.id }, [[1, 0, 0, 0]], async () => true)),
+      );
+      for (const source of sources) expect((await manifest.active(source, name)).batch?.digest).toBe(source.id);
+    });
     it('fences a late publication after detach even if the old vector index still exists', async () => {
       const old = await new KnowledgeSemanticIndex(vector, conceptEmbedder(embedder), async () => store).manifest();
       const name = (await old.state())!.state.indexName;
