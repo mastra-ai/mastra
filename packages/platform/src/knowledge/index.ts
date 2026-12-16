@@ -383,6 +383,10 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
 
   async sequenceRequest(operation: SequenceOperation, input: unknown): Promise<unknown> {
     if (this.#missingSequenceOps.has(operation)) return noSequences[operation]();
+    // Without replaceItemLinks no item-link rewrite can succeed. Reporting no revisions makes Core
+    // skip those items, as it does on a store without sequences, instead of retrying a write that
+    // looks lost.
+    if (operation === 'getItemLinkRevisions' && this.#missingSequenceOps.has('replaceItemLinks')) return new Map();
     try {
       const result = await this.request(`sequences.${operation}`, input);
       return mapResults.has(operation) ? mapResult(result) : result;
