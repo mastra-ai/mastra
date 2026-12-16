@@ -679,6 +679,61 @@ describe('convertMastraMessagesToGenAIMessages', () => {
     ]);
   });
 
+  it('keeps reasoning and provider-executed tool calls with their results', () => {
+    expect(
+      convert({
+        text: '',
+        reasoningText: 'Search first.',
+        toolCalls: [
+          { toolCallId: 'ws-1', toolName: 'web_search', args: { query: 'Paris weather' }, providerExecuted: true },
+          { toolCallId: 'call-1', toolName: 'get_weather', args: { city: 'Paris' } },
+        ],
+        toolResults: [{ toolCallId: 'ws-1', toolName: 'web_search', result: { answer: 'Sunny' } }],
+      }),
+    ).toEqual([
+      {
+        role: 'assistant',
+        parts: [
+          { type: 'reasoning', content: 'Search first.' },
+          {
+            type: 'server_tool_call',
+            id: 'ws-1',
+            name: 'web_search',
+            server_tool_call: { type: 'web_search', arguments: JSON.stringify({ query: 'Paris weather' }) },
+          },
+          {
+            type: 'server_tool_call_response',
+            id: 'ws-1',
+            server_tool_call_response: { type: 'web_search', response: JSON.stringify({ answer: 'Sunny' }) },
+          },
+          { type: 'tool_call', id: 'call-1', name: 'get_weather', arguments: JSON.stringify({ city: 'Paris' }) },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps a provider tool result that arrives in a later call than its tool call', () => {
+    expect(
+      convert({
+        text: 'Sunny.',
+        toolCalls: [],
+        toolResults: [{ toolCallId: 'ws-1', toolName: 'web_search', result: { answer: 'Sunny' } }],
+      }),
+    ).toEqual([
+      {
+        role: 'assistant',
+        parts: [
+          {
+            type: 'server_tool_call_response',
+            id: 'ws-1',
+            server_tool_call_response: { type: 'web_search', response: JSON.stringify({ answer: 'Sunny' }) },
+          },
+          { type: 'text', content: 'Sunny.' },
+        ],
+      },
+    ]);
+  });
+
   it('still emits a text part for a text-only output, even when empty', () => {
     expect(convert({ text: 'hello', toolCalls: [] })).toEqual([
       { role: 'assistant', parts: [{ type: 'text', content: 'hello' }] },

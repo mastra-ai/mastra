@@ -24,6 +24,21 @@ type GenAIMessagePart =
       id: string;
       name: string;
       response: string;
+    }
+  | {
+      type: 'reasoning';
+      content: string;
+    }
+  | {
+      type: 'server_tool_call';
+      id: string;
+      name: string;
+      server_tool_call: { type: string; arguments: string };
+    }
+  | {
+      type: 'server_tool_call_response';
+      id: string;
+      server_tool_call_response: { type: string; response: string };
     };
 
 /**
@@ -118,30 +133,48 @@ const toGenAIMessage = (m: MastraMessage, finishReason?: string): GenAIMessage =
 
 /**
  * Model output as recorded on MODEL_STEP / MODEL_INFERENCE spans: `{ text, toolCalls }`.
- * A tool-only step has `text: ''` and one or more tool calls.
+ * A tool-only step has `text: ''` and one or more tool calls. MODEL_INFERENCE also
+ * records `reasoningText` and the `toolResults` of provider-executed tools.
  */
 type MastraModelOutput = {
   text?: unknown;
   toolCalls?: unknown;
+  reasoningText?: unknown;
+  toolResults?: unknown;
 };
 
 const toGenAIOutputMessage = (output: MastraModelOutput, finishReason?: string): GenAIMessage => {
-  const parts: GenAIMessagePart[] = [];
-  const toolCalls = Array.isArray(output.toolCalls) ? output.toolCalls : [];
+  const toolCalls = (Array.isArray(output.toolCalls) ? output.toolCalls : []).filter(
+    (call): call is Record<string, unknown> => typeof call === 'object' && call != null,
+  );
   const text = typeof output.text === 'string' ? output.text : undefined;
+  const responses = (Array.isArray(output.toolResults) ? output.toolResults : []).map(result => {
+    const r = (result ?? {}) as { toolCallId?: unknown; toolName?: unknown; result?: unknown };
+    return {
+      type: 'server_tool_call_response' as const,
+      id: String(r.toolCallId ?? ''),
+      server_tool_call_response: { type: String(r.toolName ?? ''), response: JSON.stringify(r.result) },
+    };
+  });
+  // A result the provider delivers in a later call than its tool call opens that response.
+  const parts: GenAIMessagePart[] = responses.filter(r => !toolCalls.some(call => call.toolCallId === r.id));
+  if (typeof output.reasoningText === 'string' && output.reasoningText.length > 0) {
+    parts.push({ type: 'reasoning', content: output.reasoningText });
+  }
   // Keep the text part unless it is empty and the step was tool-only.
   if (text !== undefined && (text.length > 0 || toolCalls.length === 0)) {
     parts.push({ type: 'text', content: text });
   }
   for (const call of toolCalls) {
-    if (typeof call !== 'object' || call == null) continue;
-    const c = call as { toolCallId?: unknown; toolName?: unknown; args?: unknown; input?: unknown };
-    parts.push({
-      type: 'tool_call',
-      id: String(c.toolCallId ?? ''),
-      name: String(c.toolName ?? ''),
-      arguments: JSON.stringify(c.args ?? c.input),
-    });
+    const id = String(call.toolCallId ?? '');
+    const name = String(call.toolName ?? '');
+    const args = JSON.stringify(call.args ?? call.input);
+    if (call.providerExecuted !== true) {
+      parts.push({ type: 'tool_call', id, name, arguments: args });
+      continue;
+    }
+    parts.push({ type: 'server_tool_call', id, name, server_tool_call: { type: name, arguments: args } });
+    parts.push(...responses.filter(r => r.id === id));
   }
   return withFinishReason({ role: 'assistant', parts }, finishReason);
 };

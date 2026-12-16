@@ -13,6 +13,7 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { Agent } from '@mastra/core/agent';
 import { createDurableAgent } from '@mastra/core/agent/durable';
 import { Mastra } from '@mastra/core/mastra';
+import type { OutputProcessor } from '@mastra/core/processors';
 import { MockStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
 import { describe, it, expect } from 'vitest';
@@ -108,6 +109,69 @@ function crossStepProviderToolModel() {
   });
 }
 
+/**
+ * Step 1: reasoning, a provider tool-call with its result, and a client tool-call.
+ * The result carries no `providerExecuted` flag, as with AI SDK v3+ providers.
+ * Step 2: final text.
+ */
+function reasoningProviderToolModel() {
+  let call = 0;
+  return new MockLanguageModelV2({
+    doStream: async () => {
+      const first = call++ === 0;
+      return {
+        stream: convertArrayToReadableStream(
+          first
+            ? [
+                { type: 'stream-start', warnings: [] },
+                { type: 'response-metadata', id: 'resp-1', modelId: 'mock-model', timestamp: new Date(0) },
+                { type: 'reasoning-start', id: 'reasoning-1' },
+                { type: 'reasoning-delta', id: 'reasoning-1', delta: 'Search first.' },
+                { type: 'reasoning-end', id: 'reasoning-1' },
+                {
+                  type: 'tool-call',
+                  toolCallId: 'srvtoolu_4',
+                  toolName: 'web_search',
+                  input: '{"query":"Paris weather"}',
+                  providerExecuted: true,
+                },
+                {
+                  type: 'tool-result',
+                  toolCallId: 'srvtoolu_4',
+                  toolName: 'web_search',
+                  result: { answer: 'partial' },
+                  preliminary: true,
+                },
+                {
+                  type: 'tool-result',
+                  toolCallId: 'srvtoolu_4',
+                  toolName: 'web_search',
+                  result: { answer: 'Sunny' },
+                },
+                {
+                  type: 'tool-call',
+                  toolCallId: 'call-client-1',
+                  toolName: 'get_weather',
+                  input: '{"city":"Paris"}',
+                },
+                { type: 'finish', finishReason: 'tool-calls', usage: testUsage },
+              ]
+            : [
+                { type: 'stream-start', warnings: [] },
+                { type: 'response-metadata', id: 'resp-2', modelId: 'mock-model', timestamp: new Date(0) },
+                { type: 'text-start', id: 'text-1' },
+                { type: 'text-delta', id: 'text-1', delta: 'done' },
+                { type: 'text-end', id: 'text-1' },
+                { type: 'finish', finishReason: 'stop', usage: testUsage },
+              ],
+        ),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+      };
+    },
+  });
+}
+
 /** Provider tool-call whose result never arrives before the run finishes. */
 function abandonedProviderToolModel() {
   return new MockLanguageModelV2({
@@ -141,7 +205,7 @@ const weatherTool = createTool({
   execute: async ({ city }: { city: string }) => ({ city, tempC: 21 }),
 });
 
-function buildAgent(model: MockLanguageModelV2) {
+function buildAgent(model: MockLanguageModelV2, outputProcessors?: OutputProcessor[]) {
   const testExporter = new TestExporter();
   const agent = new Agent({
     id: 'provider-tool-agent',
@@ -149,6 +213,7 @@ function buildAgent(model: MockLanguageModelV2) {
     instructions: 'test',
     model,
     tools: { get_weather: weatherTool },
+    outputProcessors,
   });
   const mastra = new Mastra({
     agents: { agent },
@@ -267,5 +332,49 @@ describe('PROVIDER_TOOL_CALL span placement', () => {
     const providerSpans = testExporter.getSpansByType('provider_tool_call' as any);
     expect(providerSpans).toHaveLength(1);
     expect(providerSpans[0].output).toEqual({ answer: 'late results' });
+  });
+});
+
+describe('MODEL_INFERENCE output', () => {
+  const inferenceOutputs = (testExporter: TestExporter) =>
+    testExporter
+      .getSpansByType('model_inference' as any)
+      .sort((a, b) => new Date(a.startTime!).getTime() - new Date(b.startTime!).getTime())
+      .map(span => span.output);
+
+  it.each([
+    ['agent loop', buildAgent],
+    ['durable agent loop', buildDurableAgent],
+  ])('keeps the reasoning and the provider tool result of a model call in the %s', async (_loop, build) => {
+    const { agent, testExporter } = build(reasoningProviderToolModel());
+    await runToCompletion(agent, testExporter);
+
+    const [first, second] = inferenceOutputs(testExporter);
+    expect(first).toMatchObject({
+      reasoningText: 'Search first.',
+      toolCalls: [{ toolCallId: 'srvtoolu_4', providerExecuted: true }, { toolCallId: 'call-client-1' }],
+      toolResults: [{ toolCallId: 'srvtoolu_4', toolName: 'web_search', result: { answer: 'Sunny' } }],
+    });
+    expect(second).toEqual({ text: 'done', toolCalls: [] });
+  });
+
+  it('drops the reasoning and the provider tool result of a response an output processor rejects', async () => {
+    const { agent, testExporter } = buildAgent(reasoningProviderToolModel(), [
+      { id: 'reject-step', processOutputStep: async ({ abort }) => abort('rejected') },
+    ]);
+    await runToCompletion(agent, testExporter);
+
+    expect(inferenceOutputs(testExporter)).toEqual([{ text: '', toolCalls: [] }]);
+  });
+
+  it('keeps a deferred provider tool result on the model call that delivers it', async () => {
+    const { agent, testExporter } = buildAgent(crossStepProviderToolModel());
+    await runToCompletion(agent, testExporter);
+
+    const [first, second] = inferenceOutputs(testExporter);
+    expect(first).not.toHaveProperty('toolResults');
+    expect(second).toMatchObject({
+      toolResults: [{ toolCallId: 'srvtoolu_2', toolName: 'web_search', result: { answer: 'late results' } }],
+    });
   });
 });
