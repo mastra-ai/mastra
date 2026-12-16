@@ -661,8 +661,9 @@ describeForAllEngines('Support agent output stream processors', engine => {
   });
 
   // Technical: a guardrail that awaits an external check lets the stream consumer drain and wait.
-  // Node's pipeThrough then runs the consumer's transform inside enqueue(), so the tripwire ends the
-  // run's span tree there. The model step must record the block before that, not end as unknown.
+  // On Node 22 and Node 24 before 24.15, pipeThrough then runs the consumer's transform inside
+  // enqueue(), so the tripwire ends the run's span tree there. The model step must record the block
+  // before that, not end as unknown. Newer Node defers the transform, so this passes there either way.
   it('an order result blocked after an async policy check is traced as blocked on the model step', async () => {
     const { observability, ended } = captureOutcomeEvents();
     await runLoopScenario({

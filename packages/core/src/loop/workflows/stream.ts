@@ -73,8 +73,9 @@ export function workflowLoopStream<Tools extends ToolSet = ToolSet, OUTPUT = und
             return;
           }
           if (getChunkProducedAt(chunk) === undefined) stampChunkProducedAt(chunk, Date.now());
-          // Trace before enqueueing: a waiting reader can handle a tripwire synchronously and end the
-          // run's span tree, which would close the open model step before it records its outcome.
+          // Trace before enqueueing: on Node 22 and Node 24 before 24.15, a waiting pipeThrough reader
+          // handles a tripwire inside enqueue() and ends the run's span tree, which would close the open
+          // model step before it records its outcome.
           try {
             rest.modelSpanTracker?.recordChunk?.(chunk);
           } catch {
