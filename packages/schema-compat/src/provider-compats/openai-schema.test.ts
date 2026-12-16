@@ -223,7 +223,12 @@ describe('OpenAI schema rules: keyword matrix', () => {
   for (const mode of ['strict', 'nonStrict'] as const) {
     it.each(matrix)(`${mode}: $keyword`, row => {
       const expected = row[mode] === SAME ? asConverted(rootFor(structuredClone(row.input))).properties.v : row[mode];
-      expect(sentProperty(structuredClone(row.input), mode === 'strict')).toEqual(expected);
+      const sent = sentProperty(structuredClone(row.input), mode === 'strict');
+      // A removed keyword leaves a note in the description; the notes have their own tests below.
+      if (row[mode] !== SAME && typeof sent === 'object' && !(row.input as JSONSchema7).description) {
+        delete sent.description;
+      }
+      expect(sent).toEqual(expected);
     });
   }
 
@@ -311,14 +316,22 @@ describe('OpenAI schema rules: keyword matrix', () => {
 
   it('removes length, range, pattern and format keywords for fine-tuned models in strict mode only', () => {
     const prop = { type: 'string', minLength: 1, maxLength: 5, pattern: '^a', format: 'email' } as JSONSchema7;
-    expect(sentProperty(structuredClone(prop), true, 'ft:gpt-4.1-mini:acme::abc123')).toEqual(S);
+    expect(sentProperty(structuredClone(prop), true, 'ft:gpt-4.1-mini:acme::abc123')).toEqual({
+      ...S,
+      description:
+        'At least 1 character long. At most 5 characters long. Must match the regular expression ^a. Must be a valid email.',
+    });
     expect(sentProperty(structuredClone(prop), false, 'ft:gpt-4.1-mini:acme::abc123')).toEqual(prop);
     const num = { type: 'number', minimum: 1, maximum: 5, multipleOf: 1 } as JSONSchema7;
-    expect(sentProperty(structuredClone(num), true, 'ft:gpt-4.1-mini:acme::abc123')).toEqual({ type: 'number' });
+    expect(sentProperty(structuredClone(num), true, 'ft:gpt-4.1-mini:acme::abc123')).toEqual({
+      type: 'number',
+      description: 'Must be a multiple of 1.',
+    });
     const arr = { type: 'array', items: S, minItems: 1, maxItems: 3 } as JSONSchema7;
     expect(sentProperty(structuredClone(arr), true, 'ft:gpt-4.1-mini:acme::abc123')).toEqual({
       type: 'array',
       items: S,
+      description: 'At least 1 item. At most 3 items.',
     });
   });
 });
@@ -467,6 +480,7 @@ describe('OpenAI schema rules: validation still checks the original schema', () 
     expect((compat['~standard'].jsonSchema.input({ target: 'draft-07' }) as any).properties.tags).toEqual({
       type: 'array',
       items: S,
+      description: 'Items must be unique.',
     });
     expect('issues' in (await compat['~standard'].validate({ tags: ['a', 'a'] }))).toBe(true);
     expect('value' in (await compat['~standard'].validate({ tags: ['a', 'b'] }))).toBe(true);

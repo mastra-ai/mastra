@@ -24,13 +24,17 @@ const isNativeOpenAIModel = (provider: string) => /^openai(\.|$)/.test(provider)
  * preparing would move into descriptions.
  */
 export function prepareAzureStrictToolSchemas(options: LanguageModelV2CallOptions): LanguageModelV2CallOptions {
-  return prepareStrictToolSchemas(options, () => true, prepareJsonSchemaForOpenAIStrictMode);
+  return prepareStrictToolSchemas(options, () => true, prepareAzureSchema);
 }
+
+// Preparing a free-form object (`z.record()`) would leave it no allowed keys, so it is sent as before.
+const prepareAzureSchema = (schema: JSONSchema7) =>
+  hasFreeFormObject(schema) ? schema : prepareJsonSchemaForOpenAIStrictMode(schema);
 
 function prepareStrictToolSchemas(
   options: LanguageModelV2CallOptions,
   shouldPrepare: (toolName: string) => boolean,
-  prepare: (schema: JSONSchema7) => JSONSchema7,
+  prepare: (schema: JSONSchema7, toolName: string) => JSONSchema7,
   rethrow: (error: unknown) => boolean = () => false,
 ): LanguageModelV2CallOptions {
   if (!options.tools?.length || options.providerOptions?.openai?.strictJsonSchema !== true) {
@@ -40,12 +44,11 @@ function prepareStrictToolSchemas(
   return {
     ...options,
     tools: options.tools.map(tool => {
-      // Preparing a free-form object (`z.record()`) would leave it no allowed keys, so it is sent as before.
-      if (tool.type !== 'function' || !shouldPrepare(tool.name) || hasFreeFormObject(tool.inputSchema)) {
+      if (tool.type !== 'function' || !shouldPrepare(tool.name)) {
         return tool;
       }
       try {
-        return { ...tool, inputSchema: prepare(tool.inputSchema) };
+        return { ...tool, inputSchema: prepare(tool.inputSchema, tool.name) };
       } catch (error) {
         if (rethrow(error)) throw error;
         // Schemas strict mode cannot express (such as conflicting `allOf` branches) are sent as before.
@@ -112,8 +115,17 @@ function applyStrictForV2(
     }
   }
 
+  // A tool Mastra sent with `strict: false` keeps an open map (`z.record()`) as written. In a strict request OpenAI
+  // rejects it, so the strict layer closes it as an empty object, as the tool would have been built for strict mode.
+  const strictLayer = new OpenAISchemaCompatLayer({ provider, modelId, supportsStructuredOutputs: false });
+  const toStrict = (schema: JSONSchema7) => strictLayer.processToJSONSchema(structuredClone(schema)) as JSONSchema7;
   if (isAzureOpenAIModel(provider)) {
-    return prepareAzureStrictToolSchemas(result);
+    return prepareStrictToolSchemas(
+      result,
+      () => true,
+      (schema, name) =>
+        nonStrictTools.has(name) && hasFreeFormObject(schema) ? toStrict(schema) : prepareAzureSchema(schema),
+    );
   }
   // Native OpenAI models also copy `strictJsonSchema` into every tool. A tool sent with `strict: false` keeps its
   // optional fields, so when the request is strict anyway (strict structured output, or another tool that asked for
@@ -122,11 +134,10 @@ function applyStrictForV2(
   if (!isNativeOpenAIModel(provider) || nonStrictTools.size === 0) {
     return result;
   }
-  const strictLayer = new OpenAISchemaCompatLayer({ provider, modelId, supportsStructuredOutputs: false });
   return prepareStrictToolSchemas(
     result,
     name => nonStrictTools.has(name),
-    schema => strictLayer.processToJSONSchema(structuredClone(schema)) as JSONSchema7,
+    toStrict,
     // OpenAI rejects a strict schema over its limits, so sending it unchanged would only fail at the API.
     error => error instanceof OpenAISchemaLimitError,
   );

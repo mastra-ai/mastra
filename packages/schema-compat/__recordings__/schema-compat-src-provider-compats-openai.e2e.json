@@ -5,11 +5,11 @@
     "testName": "OpenAI e2e test",
     "model": "gpt-4.1",
     "createdAt": "2026-03-24T13:36:54.661Z",
-    "updatedAt": "2026-12-16T05:00:13.236Z"
+    "updatedAt": "2026-12-16T22:34:37.481Z"
   },
   "recordings": [
     {
-      "hash": "2f678f2cf0e46821",
+      "hash": "ea0897b58a04ebe3",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -57,11 +57,11 @@
                   },
                   "stringEmoji": {
                     "type": "string",
-                    "description": "a valid sample emoji"
+                    "description": "a valid sample emoji Must match the regular expression ^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$. Must be a valid emoji."
                   },
                   "stringUrl": {
                     "type": "string",
-                    "description": "a valid sample url"
+                    "description": "a valid sample url Must be a URI, for example https://example.com/page."
                   },
                   "stringUuid": {
                     "type": "string",
@@ -72,7 +72,7 @@
                   "stringCuid": {
                     "type": "string",
                     "pattern": "^[cC][0-9a-z]{6,}$",
-                    "description": "a valid sample cuid"
+                    "description": "a valid sample cuid Must be a valid cuid."
                   },
                   "stringRegex": {
                     "type": "string",
@@ -342,7 +342,7 @@
             }
           }
         },
-        "timestamp": 1797397201319
+        "timestamp": 1797460464411
       },
       "response": {
         "status": 200,
@@ -351,11 +351,11 @@
           "access-control-expose-headers": "X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason, CF-Ray, CF-Ray",
           "alt-svc": "h3=\":443\"; ma=86400",
           "cf-cache-status": "DYNAMIC",
-          "cf-ray": "a6ab1f3d2f96da76-YVR",
+          "cf-ray": "a6b127bf7de0b160-YVR",
           "connection": "keep-alive",
           "content-type": "application/json",
-          "date": "Wed, 16 Dec 2026 05:00:03 GMT",
-          "openai-processing-ms": "2461",
+          "date": "Wed, 16 Dec 2026 22:34:27 GMT",
+          "openai-processing-ms": "3293",
           "openai-version": "2020-10-01",
           "server": "cloudflare",
           "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -363,22 +363,22 @@
           "x-ratelimit-limit-requests": "10000",
           "x-ratelimit-limit-tokens": "2000000",
           "x-ratelimit-remaining-requests": "9999",
-          "x-ratelimit-remaining-tokens": "1999712",
+          "x-ratelimit-remaining-tokens": "1999715",
           "x-ratelimit-reset-requests": "6ms",
           "x-ratelimit-reset-tokens": "8ms",
-          "x-request-id": "req_64362708d47b4987b8fc4356ae234420"
+          "x-request-id": "req_944b990a99bb41b582303f7b58cdf5ee"
         },
         "body": {
-          "id": "resp_062d5b43b61ae67b006b221ad18c3087d0bf1e5e640a16ba05",
+          "id": "resp_0da008139988e351006b2311f0a3c887d0848aac96ac98c195",
           "object": "response",
-          "created_at": 1797397201,
+          "created_at": 1797460464,
           "status": "completed",
           "access_programs": null,
           "background": false,
           "billing": {
             "payer": "openai"
           },
-          "completed_at": 1797397203,
+          "completed_at": 1797460467,
           "error": null,
           "frequency_penalty": 0,
           "image": {
@@ -393,7 +393,7 @@
           "moderation": null,
           "output": [
             {
-              "id": "msg_062d5b43b61ae67b006b221ad2124887d0b5c7e52cabaf14d0",
+              "id": "msg_0da008139988e351006b2311f1585087d0973280046cdfe50c",
               "type": "message",
               "status": "completed",
               "content": [
@@ -401,7 +401,7 @@
                   "type": "output_text",
                   "annotations": [],
                   "logprobs": [],
-                  "text": "{\"string\":\"Example text\",\"stringMin\":\"hello\",\"stringMax\":\"short\",\"stringEmail\":\"sample@example.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"cjn0v3k9u0000qxop65i0z2l6\",\"stringRegex\":\"test-123\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":8,\"numberInt\":10,\"exampleArray\":[\"example\",\"array\",\"of\",\"strings\"],\"arrayMin\":[\"minArray\"],\"arrayMax\":[\"a\",\"b\",\"c\",\"d\",\"e\"],\"date\":\"2024-06-12T12:34:56Z\",\"dateAfter\":\"2024-02-15T00:00:00Z\",\"dateBefore\":\"2024-06-10T00:00:00Z\",\"actualData\":\"2024-06-12T12:34:56Z\",\"object\":{\"foo\":\"sample foo\",\"bar\":7},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":30}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"Union text\",\"unionObjects\":{\"amount\":200,\"inventoryItemName\":\"Widget\"},\"default\":\"\"}"
+                  "text": "{\"string\":\"Sample text\",\"stringMin\":\"Hello\",\"stringMax\":\"ShortText\",\"stringEmail\":\"example@test.com\",\"stringEmoji\":\"😀\",\"stringUrl\":\"https://example.com/page\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"cklsh5cnf00013vagxts5t1ef\",\"stringRegex\":\"test-123\",\"number\":5.5,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":7,\"exampleArray\":[\"apple\",\"banana\",\"cherry\"],\"arrayMin\":[\"item\"],\"arrayMax\":[\"one\",\"two\",\"three\",\"four\",\"five\"],\"date\":\"2023-12-25T00:00:00Z\",\"dateAfter\":\"2024-02-15T00:00:00Z\",\"dateBefore\":\"2024-05-10T00:00:00Z\",\"actualData\":\"2023-11-20T00:00:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":42},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":30}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"example string\",\"unionObjects\":{\"amount\":10,\"inventoryItemName\":\"Widget\"},\"default\":\"\"}"
                 }
               ],
               "role": "assistant"
@@ -451,11 +451,11 @@
                   },
                   "stringEmoji": {
                     "type": "string",
-                    "description": "a valid sample emoji"
+                    "description": "a valid sample emoji Must match the regular expression ^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$. Must be a valid emoji."
                   },
                   "stringUrl": {
                     "type": "string",
-                    "description": "a valid sample url"
+                    "description": "a valid sample url Must be a URI, for example https://example.com/page."
                   },
                   "stringUuid": {
                     "type": "string",
@@ -466,7 +466,7 @@
                   "stringCuid": {
                     "type": "string",
                     "pattern": "^[cC][0-9a-z]{6,}$",
-                    "description": "a valid sample cuid"
+                    "description": "a valid sample cuid Must be a valid cuid."
                   },
                   "stringRegex": {
                     "type": "string",
@@ -761,7 +761,7 @@
           "top_p": 1,
           "truncation": "disabled",
           "usage": {
-            "input_tokens": 803,
+            "input_tokens": 873,
             "input_tokens_details": {
               "cache_write_tokens": 0,
               "cache_write_tokens_details": {
@@ -770,11 +770,11 @@
               },
               "cached_tokens": 0
             },
-            "output_tokens": 307,
+            "output_tokens": 304,
             "output_tokens_details": {
               "reasoning_tokens": 0
             },
-            "total_tokens": 1110
+            "total_tokens": 1177
           },
           "user": null,
           "metadata": {}
@@ -783,7 +783,7 @@
       }
     },
     {
-      "hash": "1263e5e3e6f78bf9",
+      "hash": "eaf5b606d4795940",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -831,11 +831,11 @@
                   },
                   "stringEmoji": {
                     "type": "string",
-                    "description": "a valid sample emoji"
+                    "description": "a valid sample emoji Must match the regular expression ^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$. Must be a valid emoji."
                   },
                   "stringUrl": {
                     "type": "string",
-                    "description": "a valid sample url"
+                    "description": "a valid sample url Must be a URI, for example https://example.com/page."
                   },
                   "stringUuid": {
                     "type": "string",
@@ -846,7 +846,7 @@
                   "stringCuid": {
                     "type": "string",
                     "pattern": "^[cC][0-9a-z]{6,}$",
-                    "description": "a valid sample cuid"
+                    "description": "a valid sample cuid Must be a valid cuid."
                   },
                   "stringRegex": {
                     "type": "string",
@@ -1117,7 +1117,7 @@
           ],
           "tool_choice": "auto"
         },
-        "timestamp": 1797397203935
+        "timestamp": 1797460467964
       },
       "response": {
         "status": 200,
@@ -1126,11 +1126,11 @@
           "access-control-expose-headers": "X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason, CF-Ray, CF-Ray",
           "alt-svc": "h3=\":443\"; ma=86400",
           "cf-cache-status": "DYNAMIC",
-          "cf-ray": "a6ab1f4d1ef5da76-YVR",
+          "cf-ray": "a6b127d53991b160-YVR",
           "connection": "keep-alive",
           "content-type": "application/json",
-          "date": "Wed, 16 Dec 2026 05:00:05 GMT",
-          "openai-processing-ms": "1691",
+          "date": "Wed, 16 Dec 2026 22:34:30 GMT",
+          "openai-processing-ms": "1992",
           "openai-version": "2020-10-01",
           "server": "cloudflare",
           "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -1141,19 +1141,19 @@
           "x-ratelimit-remaining-tokens": "1999920",
           "x-ratelimit-reset-requests": "6ms",
           "x-ratelimit-reset-tokens": "2ms",
-          "x-request-id": "req_a8a8af00695a48f4816e3cb6869ba196"
+          "x-request-id": "req_5a46c4aa13754589aaf6503fc1472149"
         },
         "body": {
-          "id": "resp_07f4efb635d2be6e006b221ad4125087d0994ae81c32f715ea",
+          "id": "resp_07f04ad105c168a1006b2311f4179c87d0acde9923abbce6e1",
           "object": "response",
-          "created_at": 1797397204,
+          "created_at": 1797460468,
           "status": "completed",
           "access_programs": null,
           "background": false,
           "billing": {
             "payer": "openai"
           },
-          "completed_at": 1797397205,
+          "completed_at": 1797460469,
           "error": null,
           "frequency_penalty": 0,
           "image": {
@@ -1168,11 +1168,11 @@
           "moderation": null,
           "output": [
             {
-              "id": "fc_07f4efb635d2be6e006b221ad4719887d09f013628ccb8de0b",
+              "id": "fc_07f04ad105c168a1006b2311f4ac3487d0b896a0ceb0d79358",
               "type": "function_call",
               "status": "completed",
-              "arguments": "{\"string\":\"Sample text\",\"stringMin\":\"Hello World\",\"stringMax\":\"ShortText\",\"stringEmail\":\"sample@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c1234567\",\"stringRegex\":\"test-abc\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"one\",\"two\",\"three\"],\"arrayMin\":[\"first\"],\"arrayMax\":[\"A\",\"B\",\"C\"],\"date\":\"2024-06-03T12:34:56Z\",\"dateAfter\":\"2024-06-15T10:00:00Z\",\"dateBefore\":\"2024-06-01T10:10:10Z\",\"actualData\":\"2024-06-05T09:00:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":99},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"test value\",\"unionObjects\":{\"amount\":100,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}",
-              "call_id": "call_trRyUNJ2rykZUYeFVMCX1yYk",
+              "arguments": "{\"string\":\"Sample text\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"sample@example.com\",\"stringEmoji\":\"😀\",\"stringUrl\":\"https://example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-case\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"alpha\",\"beta\",\"gamma\"],\"arrayMin\":[\"one\"],\"arrayMax\":[\"item1\",\"item2\",\"item3\"],\"date\":\"2023-01-01T12:00:00Z\",\"dateAfter\":\"2024-02-01T10:30:00Z\",\"dateBefore\":\"2023-12-31T23:59:59Z\",\"actualData\":\"2022-05-06T08:00:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":2},\"objectNested\":{\"user\":{\"name\":\"Emma\",\"age\":20}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"B\",\"nativeEnum\":\"C\",\"unionPrimitives\":7,\"unionObjects\":{\"amount\":100,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}",
+              "call_id": "call_Sr0WkRBagZcigMK0vqThPq5Z",
               "name": "manySchemasTool"
             }
           ],
@@ -1247,11 +1247,11 @@
                   },
                   "stringEmoji": {
                     "type": "string",
-                    "description": "a valid sample emoji"
+                    "description": "a valid sample emoji Must match the regular expression ^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$. Must be a valid emoji."
                   },
                   "stringUrl": {
                     "type": "string",
-                    "description": "a valid sample url"
+                    "description": "a valid sample url Must be a URI, for example https://example.com/page."
                   },
                   "stringUuid": {
                     "type": "string",
@@ -1262,7 +1262,7 @@
                   "stringCuid": {
                     "type": "string",
                     "pattern": "^[cC][0-9a-z]{6,}$",
-                    "description": "a valid sample cuid"
+                    "description": "a valid sample cuid Must be a valid cuid."
                   },
                   "stringRegex": {
                     "type": "string",
@@ -1536,7 +1536,7 @@
           "top_p": 1,
           "truncation": "disabled",
           "usage": {
-            "input_tokens": 934,
+            "input_tokens": 1002,
             "input_tokens_details": {
               "cache_write_tokens": 0,
               "cache_write_tokens_details": {
@@ -1549,7 +1549,7 @@
             "output_tokens_details": {
               "reasoning_tokens": 0
             },
-            "total_tokens": 1231
+            "total_tokens": 1299
           },
           "user": null,
           "metadata": {}
@@ -1558,7 +1558,7 @@
       }
     },
     {
-      "hash": "5d47a1827bbda860",
+      "hash": "df0ef2dfb54415c0",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -1576,14 +1576,14 @@
             },
             {
               "type": "function_call",
-              "call_id": "call_trRyUNJ2rykZUYeFVMCX1yYk",
+              "call_id": "call_Sr0WkRBagZcigMK0vqThPq5Z",
               "name": "manySchemasTool",
-              "arguments": "{\"string\":\"Sample text\",\"stringMin\":\"Hello World\",\"stringMax\":\"ShortText\",\"stringEmail\":\"sample@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c1234567\",\"stringRegex\":\"test-abc\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"one\",\"two\",\"three\"],\"arrayMin\":[\"first\"],\"arrayMax\":[\"A\",\"B\",\"C\"],\"date\":\"2024-06-03T12:34:56Z\",\"dateAfter\":\"2024-06-15T10:00:00Z\",\"dateBefore\":\"2024-06-01T10:10:10Z\",\"actualData\":\"2024-06-05T09:00:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":99},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"test value\",\"unionObjects\":{\"amount\":100,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
+              "arguments": "{\"string\":\"Sample text\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"sample@example.com\",\"stringEmoji\":\"😀\",\"stringUrl\":\"https://example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-case\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"alpha\",\"beta\",\"gamma\"],\"arrayMin\":[\"one\"],\"arrayMax\":[\"item1\",\"item2\",\"item3\"],\"date\":\"2023-01-01T12:00:00Z\",\"dateAfter\":\"2024-02-01T10:30:00Z\",\"dateBefore\":\"2023-12-31T23:59:59Z\",\"actualData\":\"2022-05-06T08:00:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":2},\"objectNested\":{\"user\":{\"name\":\"Emma\",\"age\":20}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"B\",\"nativeEnum\":\"C\",\"unionPrimitives\":7,\"unionObjects\":{\"amount\":100,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
             },
             {
               "type": "function_call_output",
-              "call_id": "call_trRyUNJ2rykZUYeFVMCX1yYk",
-              "output": "{\"string\":\"Sample text\",\"stringMin\":\"Hello World\",\"stringMax\":\"ShortText\",\"stringEmail\":\"sample@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c1234567\",\"stringRegex\":\"test-abc\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"one\",\"two\",\"three\"],\"arrayMin\":[\"first\"],\"arrayMax\":[\"A\",\"B\",\"C\"],\"date\":\"2024-06-03T12:34:56Z\",\"dateAfter\":\"2024-06-15T10:00:00Z\",\"dateBefore\":\"2024-06-01T10:10:10Z\",\"actualData\":\"2024-06-05T09:00:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":99},\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"test value\",\"unionObjects\":{\"amount\":100,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
+              "call_id": "call_Sr0WkRBagZcigMK0vqThPq5Z",
+              "output": "{\"string\":\"Sample text\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"sample@example.com\",\"stringEmoji\":\"😀\",\"stringUrl\":\"https://example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-case\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"alpha\",\"beta\",\"gamma\"],\"arrayMin\":[\"one\"],\"arrayMax\":[\"item1\",\"item2\",\"item3\"],\"date\":\"2023-01-01T12:00:00Z\",\"dateAfter\":\"2024-02-01T10:30:00Z\",\"dateBefore\":\"2023-12-31T23:59:59Z\",\"actualData\":\"2022-05-06T08:00:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":2},\"objectNested\":{\"user\":{\"name\":\"Emma\",\"age\":20}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"B\",\"nativeEnum\":\"C\",\"unionPrimitives\":7,\"unionObjects\":{\"amount\":100,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
             }
           ],
           "tools": [
@@ -1617,11 +1617,11 @@
                   },
                   "stringEmoji": {
                     "type": "string",
-                    "description": "a valid sample emoji"
+                    "description": "a valid sample emoji Must match the regular expression ^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$. Must be a valid emoji."
                   },
                   "stringUrl": {
                     "type": "string",
-                    "description": "a valid sample url"
+                    "description": "a valid sample url Must be a URI, for example https://example.com/page."
                   },
                   "stringUuid": {
                     "type": "string",
@@ -1632,7 +1632,7 @@
                   "stringCuid": {
                     "type": "string",
                     "pattern": "^[cC][0-9a-z]{6,}$",
-                    "description": "a valid sample cuid"
+                    "description": "a valid sample cuid Must be a valid cuid."
                   },
                   "stringRegex": {
                     "type": "string",
@@ -1903,7 +1903,7 @@
           ],
           "tool_choice": "auto"
         },
-        "timestamp": 1797397205696
+        "timestamp": 1797460470236
       },
       "response": {
         "status": 200,
@@ -1912,11 +1912,11 @@
           "access-control-expose-headers": "X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason, CF-Ray, CF-Ray",
           "alt-svc": "h3=\":443\"; ma=86400",
           "cf-cache-status": "DYNAMIC",
-          "cf-ray": "a6ab1f581a5fda76-YVR",
+          "cf-ray": "a6b127e38c26b160-YVR",
           "connection": "keep-alive",
           "content-type": "application/json",
-          "date": "Wed, 16 Dec 2026 05:00:08 GMT",
-          "openai-processing-ms": "2759",
+          "date": "Wed, 16 Dec 2026 22:34:32 GMT",
+          "openai-processing-ms": "2404",
           "openai-version": "2020-10-01",
           "server": "cloudflare",
           "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -1924,22 +1924,22 @@
           "x-ratelimit-limit-requests": "10000",
           "x-ratelimit-limit-tokens": "2000000",
           "x-ratelimit-remaining-requests": "9999",
-          "x-ratelimit-remaining-tokens": "1999850",
+          "x-ratelimit-remaining-tokens": "1999836",
           "x-ratelimit-reset-requests": "6ms",
           "x-ratelimit-reset-tokens": "4ms",
-          "x-request-id": "req_e69b2486f5914d63a195ce52092039f1"
+          "x-request-id": "req_a9dfc288e0eb4d919219d44101eb1124"
         },
         "body": {
-          "id": "resp_0cfeb2bff632f8bd006b221ad5dac887d187c23143ea8923d0",
+          "id": "resp_0d976585ceda2c66006b2311f6646087d1868295122821f5d0",
           "object": "response",
-          "created_at": 1797397205,
+          "created_at": 1797460470,
           "status": "completed",
           "access_programs": null,
           "background": false,
           "billing": {
             "payer": "openai"
           },
-          "completed_at": 1797397208,
+          "completed_at": 1797460472,
           "error": null,
           "frequency_penalty": 0,
           "image": {
@@ -1954,7 +1954,7 @@
           "moderation": null,
           "output": [
             {
-              "id": "msg_0cfeb2bff632f8bd006b221ad6944887d1aeca3fe7cc05d92c",
+              "id": "msg_0d976585ceda2c66006b2311f6ffec87d1848b69ff5df609d7",
               "type": "message",
               "status": "completed",
               "content": [
@@ -1962,7 +1962,7 @@
                   "type": "output_text",
                   "annotations": [],
                   "logprobs": [],
-                  "text": "Here is a call to the manySchemasTool tool with valid sample data:\n\n- string: \"Sample text\"\n- stringMin: \"Hello World\"\n- stringMax: \"ShortText\"\n- stringEmail: \"sample@email.com\"\n- stringEmoji: 😊\n- stringUrl: https://www.example.com\n- stringUuid: 123e4567-e89b-12d3-a456-426614174000\n- stringCuid: c1234567\n- stringRegex: test-abc\n- number: 42\n- numberGt: 4\n- numberLt: 5\n- numberGte: 1\n- numberLte: 1\n- numberMultipleOf: 4\n- numberInt: 10\n- exampleArray: [\"one\", \"two\", \"three\"]\n- arrayMin: [\"first\"]\n- arrayMax: [\"A\", \"B\", \"C\"]\n- date: 2024-06-03T12:34:56Z\n- dateAfter: 2024-06-15T10:00:00Z\n- dateBefore: 2024-06-01T10:10:10Z\n- actualData: 2024-06-05T09:00:00Z\n- object: { foo: \"bar\", bar: 99 }\n- objectNested: { user: { name: \"Alice\", age: 25 } }\n- objectPassthrough: {}\n- objectLoose: {}\n- optional: null\n- nullable: null\n- enum: \"A\"\n- nativeEnum: \"B\"\n- unionPrimitives: \"test value\"\n- unionObjects: { amount: 100, inventoryItemName: \"Widget\" }\n- default: \"test\""
+                  "text": "The manySchemasTool was called with the following valid sample data:\n\n- string: \"Sample text\"\n- stringMin: \"Hello!\"\n- stringMax: \"ShortText\"\n- stringEmail: \"sample@example.com\"\n- stringEmoji: \"😀\"\n- stringUrl: \"https://example.com\"\n- stringUuid: \"123e4567-e89b-12d3-a456-426614174000\"\n- stringCuid: \"c123abcde\"\n- stringRegex: \"test-case\"\n- number: 42\n- numberGt: 4\n- numberLt: 5\n- numberGte: 1\n- numberLte: 1\n- numberMultipleOf: 4\n- numberInt: 10\n- exampleArray: [\"alpha\", \"beta\", \"gamma\"]\n- arrayMin: [\"one\"]\n- arrayMax: [\"item1\", \"item2\", \"item3\"]\n- date: \"2023-01-01T12:00:00Z\"\n- dateAfter: \"2024-02-01T10:30:00Z\"\n- dateBefore: \"2023-12-31T23:59:59Z\"\n- actualData: \"2022-05-06T08:00:00Z\"\n- object: { foo: \"bar\", bar: 2 }\n- objectNested: { user: { name: \"Emma\", age: 20 } }\n- objectPassthrough: {}\n- objectLoose: {}\n- optional: null\n- nullable: null\n- enum: \"B\"\n- nativeEnum: \"C\"\n- unionPrimitives: 7\n- unionObjects: { amount: 100, inventoryItemName: \"Widget\" }\n- default: \"test\"\n\nIf you want explanations for any specific field, let me know!"
                 }
               ],
               "role": "assistant"
@@ -2039,11 +2039,11 @@
                   },
                   "stringEmoji": {
                     "type": "string",
-                    "description": "a valid sample emoji"
+                    "description": "a valid sample emoji Must match the regular expression ^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$. Must be a valid emoji."
                   },
                   "stringUrl": {
                     "type": "string",
-                    "description": "a valid sample url"
+                    "description": "a valid sample url Must be a URI, for example https://example.com/page."
                   },
                   "stringUuid": {
                     "type": "string",
@@ -2054,7 +2054,7 @@
                   "stringCuid": {
                     "type": "string",
                     "pattern": "^[cC][0-9a-z]{6,}$",
-                    "description": "a valid sample cuid"
+                    "description": "a valid sample cuid Must be a valid cuid."
                   },
                   "stringRegex": {
                     "type": "string",
@@ -2328,7 +2328,7 @@
           "top_p": 1,
           "truncation": "disabled",
           "usage": {
-            "input_tokens": 1526,
+            "input_tokens": 1594,
             "input_tokens_details": {
               "cache_write_tokens": 0,
               "cache_write_tokens_details": {
@@ -2337,11 +2337,11 @@
               },
               "cached_tokens": 0
             },
-            "output_tokens": 367,
+            "output_tokens": 381,
             "output_tokens_details": {
               "reasoning_tokens": 0
             },
-            "total_tokens": 1893
+            "total_tokens": 1975
           },
           "user": null,
           "metadata": {}
@@ -2350,7 +2350,7 @@
       }
     },
     {
-      "hash": "99841d79d81ca637",
+      "hash": "52252b977ca0a393",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -2398,11 +2398,11 @@
                   },
                   "stringEmoji": {
                     "type": "string",
-                    "description": "a valid sample emoji"
+                    "description": "a valid sample emoji Must match the regular expression ^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$. Must be a valid emoji."
                   },
                   "stringUrl": {
                     "type": "string",
-                    "description": "a valid sample url"
+                    "description": "a valid sample url Must be a URI, for example https://example.com/page."
                   },
                   "stringUuid": {
                     "type": "string",
@@ -2413,7 +2413,7 @@
                   "stringCuid": {
                     "type": "string",
                     "pattern": "^[cC][0-9a-z]{6,}$",
-                    "description": "a valid sample cuid"
+                    "description": "a valid sample cuid Must be a valid cuid."
                   },
                   "stringRegex": {
                     "type": "string",
@@ -2684,7 +2684,7 @@
           ],
           "tool_choice": "auto"
         },
-        "timestamp": 1797397208552
+        "timestamp": 1797460472867
       },
       "response": {
         "status": 200,
@@ -2693,11 +2693,11 @@
           "access-control-expose-headers": "X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason, CF-Ray, CF-Ray",
           "alt-svc": "h3=\":443\"; ma=86400",
           "cf-cache-status": "DYNAMIC",
-          "cf-ray": "a6ab1f69fcb4da76-YVR",
+          "cf-ray": "a6b127f3dacfb160-YVR",
           "connection": "keep-alive",
           "content-type": "application/json",
-          "date": "Wed, 16 Dec 2026 05:00:10 GMT",
-          "openai-processing-ms": "2174",
+          "date": "Wed, 16 Dec 2026 22:34:35 GMT",
+          "openai-processing-ms": "2024",
           "openai-version": "2020-10-01",
           "server": "cloudflare",
           "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -2705,22 +2705,22 @@
           "x-ratelimit-limit-requests": "10000",
           "x-ratelimit-limit-tokens": "2000000",
           "x-ratelimit-remaining-requests": "9999",
-          "x-ratelimit-remaining-tokens": "1999922",
+          "x-ratelimit-remaining-tokens": "1999924",
           "x-ratelimit-reset-requests": "6ms",
           "x-ratelimit-reset-tokens": "2ms",
-          "x-request-id": "req_7d7141958a0244c58bfe6f5311bcd996"
+          "x-request-id": "req_8264dddf56ca4908a14d4f67a08055d7"
         },
         "body": {
-          "id": "resp_0c9c0dc2feb36964006b221ad8b32c87d29cd161929f457a58",
+          "id": "resp_051c6f428dad7bda006b2311f8ff2c87d29dcf181e2b386a41",
           "object": "response",
-          "created_at": 1797397208,
+          "created_at": 1797460473,
           "status": "completed",
           "access_programs": null,
           "background": false,
           "billing": {
             "payer": "openai"
           },
-          "completed_at": 1797397210,
+          "completed_at": 1797460474,
           "error": null,
           "frequency_penalty": 0,
           "image": {
@@ -2735,11 +2735,11 @@
           "moderation": null,
           "output": [
             {
-              "id": "fc_0c9c0dc2feb36964006b221ad93f2087d29f6240db523b8609",
+              "id": "fc_051c6f428dad7bda006b2311f9875887d2869aee8421ed9946",
               "type": "function_call",
               "status": "completed",
-              "arguments": "{\"string\":\"Sample text\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"example@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-value\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":2,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":6,\"exampleArray\":[\"one\",\"two\",\"three\"],\"arrayMin\":[\"item\"],\"arrayMax\":[\"a\",\"b\",\"c\"],\"date\":\"2023-11-01T10:00:00Z\",\"dateAfter\":\"2024-01-02T10:00:00Z\",\"dateBefore\":\"2023-06-01T10:00:00Z\",\"actualData\":\"2022-03-04T12:30:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":10},\"objectNested\":{\"user\":{\"name\":\"John\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":100,\"unionObjects\":{\"amount\":15,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}",
-              "call_id": "call_0bdQIDpAqMuNiozdpZtGgh7d",
+              "arguments": "{\"string\":\"Sample text\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"test@example.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://example.com/page\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde1\",\"stringRegex\":\"test-value\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"apple\",\"banana\"],\"arrayMin\":[\"item1\"],\"arrayMax\":[\"one\",\"two\"],\"date\":\"2024-06-15T12:00:00Z\",\"dateAfter\":\"2024-06-10T10:00:00Z\",\"dateBefore\":\"2024-06-01T09:00:00Z\",\"actualData\":\"2024-06-07T15:30:00Z\",\"object\":{\"foo\":\"bar\",\"bar\":7},\"objectNested\":{\"user\":{\"name\":\"John\",\"age\":30}},\"objectPassthrough\":{},\"objectLoose\":{},\"optional\":null,\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"Text\",\"unionObjects\":{\"amount\":5,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}",
+              "call_id": "call_KrZqnAVNsvzfVliLRK3h1KJ2",
               "name": "manySchemasTool"
             }
           ],
@@ -2814,11 +2814,11 @@
                   },
                   "stringEmoji": {
                     "type": "string",
-                    "description": "a valid sample emoji"
+                    "description": "a valid sample emoji Must match the regular expression ^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$. Must be a valid emoji."
                   },
                   "stringUrl": {
                     "type": "string",
-                    "description": "a valid sample url"
+                    "description": "a valid sample url Must be a URI, for example https://example.com/page."
                   },
                   "stringUuid": {
                     "type": "string",
@@ -2829,7 +2829,7 @@
                   "stringCuid": {
                     "type": "string",
                     "pattern": "^[cC][0-9a-z]{6,}$",
-                    "description": "a valid sample cuid"
+                    "description": "a valid sample cuid Must be a valid cuid."
                   },
                   "stringRegex": {
                     "type": "string",
@@ -3103,7 +3103,7 @@
           "top_p": 1,
           "truncation": "disabled",
           "usage": {
-            "input_tokens": 940,
+            "input_tokens": 1008,
             "input_tokens_details": {
               "cache_write_tokens": 0,
               "cache_write_tokens_details": {
@@ -3112,11 +3112,11 @@
               },
               "cached_tokens": 0
             },
-            "output_tokens": 295,
+            "output_tokens": 293,
             "output_tokens_details": {
               "reasoning_tokens": 0
             },
-            "total_tokens": 1235
+            "total_tokens": 1301
           },
           "user": null,
           "metadata": {}
@@ -3125,7 +3125,7 @@
       }
     },
     {
-      "hash": "f1ffde70dc7e534c",
+      "hash": "db11b0d07f4f2f27",
       "request": {
         "url": "https://api.openai.com/v1/responses",
         "method": "POST",
@@ -3143,14 +3143,14 @@
             },
             {
               "type": "function_call",
-              "call_id": "call_0bdQIDpAqMuNiozdpZtGgh7d",
+              "call_id": "call_KrZqnAVNsvzfVliLRK3h1KJ2",
               "name": "manySchemasTool",
-              "arguments": "{\"string\":\"Sample text\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"example@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-value\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":2,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":6,\"exampleArray\":[\"one\",\"two\",\"three\"],\"arrayMin\":[\"item\"],\"arrayMax\":[\"a\",\"b\",\"c\"],\"date\":\"2023-11-01T10:00:00Z\",\"dateAfter\":\"2024-01-02T10:00:00Z\",\"dateBefore\":\"2023-06-01T10:00:00Z\",\"actualData\":\"2022-03-04T12:30:00.000Z\",\"object\":{\"foo\":\"bar\",\"bar\":10},\"objectNested\":{\"user\":{\"name\":\"John\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":100,\"unionObjects\":{\"amount\":15,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
+              "arguments": "{\"string\":\"Sample text\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"test@example.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://example.com/page\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde1\",\"stringRegex\":\"test-value\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"apple\",\"banana\"],\"arrayMin\":[\"item1\"],\"arrayMax\":[\"one\",\"two\"],\"date\":\"2024-06-15T12:00:00Z\",\"dateAfter\":\"2024-06-10T10:00:00Z\",\"dateBefore\":\"2024-06-01T09:00:00Z\",\"actualData\":\"2024-06-07T15:30:00.000Z\",\"object\":{\"foo\":\"bar\",\"bar\":7},\"objectNested\":{\"user\":{\"name\":\"John\",\"age\":30}},\"objectPassthrough\":{},\"objectLoose\":{},\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"Text\",\"unionObjects\":{\"amount\":5,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
             },
             {
               "type": "function_call_output",
-              "call_id": "call_0bdQIDpAqMuNiozdpZtGgh7d",
-              "output": "{\"string\":\"Sample text\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"example@email.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://www.example.com\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde\",\"stringRegex\":\"test-value\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":2,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":6,\"exampleArray\":[\"one\",\"two\",\"three\"],\"arrayMin\":[\"item\"],\"arrayMax\":[\"a\",\"b\",\"c\"],\"date\":\"2023-11-01T10:00:00.000Z\",\"dateAfter\":\"2024-01-02T10:00:00.000Z\",\"dateBefore\":\"2023-06-01T10:00:00.000Z\",\"actualData\":\"2022-03-04T12:30:00.000Z\",\"object\":{\"foo\":\"bar\",\"bar\":10},\"objectNested\":{\"user\":{\"name\":\"John\",\"age\":25}},\"objectPassthrough\":{},\"objectLoose\":{},\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":100,\"unionObjects\":{\"amount\":15,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
+              "call_id": "call_KrZqnAVNsvzfVliLRK3h1KJ2",
+              "output": "{\"string\":\"Sample text\",\"stringMin\":\"Hello!\",\"stringMax\":\"ShortText\",\"stringEmail\":\"test@example.com\",\"stringEmoji\":\"😊\",\"stringUrl\":\"https://example.com/page\",\"stringUuid\":\"123e4567-e89b-12d3-a456-426614174000\",\"stringCuid\":\"c123abcde1\",\"stringRegex\":\"test-value\",\"number\":42,\"numberGt\":4,\"numberLt\":5,\"numberGte\":1,\"numberLte\":1,\"numberMultipleOf\":4,\"numberInt\":10,\"exampleArray\":[\"apple\",\"banana\"],\"arrayMin\":[\"item1\"],\"arrayMax\":[\"one\",\"two\"],\"date\":\"2024-06-15T12:00:00.000Z\",\"dateAfter\":\"2024-06-10T10:00:00.000Z\",\"dateBefore\":\"2024-06-01T09:00:00.000Z\",\"actualData\":\"2024-06-07T15:30:00.000Z\",\"object\":{\"foo\":\"bar\",\"bar\":7},\"objectNested\":{\"user\":{\"name\":\"John\",\"age\":30}},\"objectPassthrough\":{},\"objectLoose\":{},\"nullable\":null,\"enum\":\"A\",\"nativeEnum\":\"B\",\"unionPrimitives\":\"Text\",\"unionObjects\":{\"amount\":5,\"inventoryItemName\":\"Widget\"},\"default\":\"test\"}"
             }
           ],
           "tools": [
@@ -3184,11 +3184,11 @@
                   },
                   "stringEmoji": {
                     "type": "string",
-                    "description": "a valid sample emoji"
+                    "description": "a valid sample emoji Must match the regular expression ^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$. Must be a valid emoji."
                   },
                   "stringUrl": {
                     "type": "string",
-                    "description": "a valid sample url"
+                    "description": "a valid sample url Must be a URI, for example https://example.com/page."
                   },
                   "stringUuid": {
                     "type": "string",
@@ -3199,7 +3199,7 @@
                   "stringCuid": {
                     "type": "string",
                     "pattern": "^[cC][0-9a-z]{6,}$",
-                    "description": "a valid sample cuid"
+                    "description": "a valid sample cuid Must be a valid cuid."
                   },
                   "stringRegex": {
                     "type": "string",
@@ -3470,7 +3470,7 @@
           ],
           "tool_choice": "auto"
         },
-        "timestamp": 1797397210819
+        "timestamp": 1797460474993
       },
       "response": {
         "status": 200,
@@ -3479,11 +3479,11 @@
           "access-control-expose-headers": "X-Request-ID, Server-Timing-Total, X-OpenAI-Inference-Capacity-Reason, CF-Ray, CF-Ray",
           "alt-svc": "h3=\":443\"; ma=86400",
           "cf-cache-status": "DYNAMIC",
-          "cf-ray": "a6ab1f782d61da76-YVR",
+          "cf-ray": "a6b1280139b9b160-YVR",
           "connection": "keep-alive",
           "content-type": "application/json",
-          "date": "Wed, 16 Dec 2026 05:00:13 GMT",
-          "openai-processing-ms": "2235",
+          "date": "Wed, 16 Dec 2026 22:34:37 GMT",
+          "openai-processing-ms": "2384",
           "openai-version": "2020-10-01",
           "server": "cloudflare",
           "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
@@ -3491,22 +3491,22 @@
           "x-ratelimit-limit-requests": "10000",
           "x-ratelimit-limit-tokens": "2000000",
           "x-ratelimit-remaining-requests": "9999",
-          "x-ratelimit-remaining-tokens": "1999848",
+          "x-ratelimit-remaining-tokens": "1999807",
           "x-ratelimit-reset-requests": "6ms",
-          "x-ratelimit-reset-tokens": "4ms",
-          "x-request-id": "req_18b6bb9ffbf44636a9e707514e1864e3"
+          "x-ratelimit-reset-tokens": "5ms",
+          "x-request-id": "req_956a3bbc8a2a4256a7d9f921582d6861"
         },
         "body": {
-          "id": "resp_00c8f2186b7cc6fa006b221adb169887d0a667bfdb6647a291",
+          "id": "resp_05d5acd1c265720f006b2311fb205487d0b31dbd7aa9d146cc",
           "object": "response",
-          "created_at": 1797397211,
+          "created_at": 1797460475,
           "status": "completed",
           "access_programs": null,
           "background": false,
           "billing": {
             "payer": "openai"
           },
-          "completed_at": 1797397213,
+          "completed_at": 1797460477,
           "error": null,
           "frequency_penalty": 0,
           "image": {
@@ -3521,7 +3521,7 @@
           "moderation": null,
           "output": [
             {
-              "id": "msg_00c8f2186b7cc6fa006b221adbb25087d09abfff75148e0e0a",
+              "id": "msg_05d5acd1c265720f006b2311fbc17087d0a0fb943797a078ab",
               "type": "message",
               "status": "completed",
               "content": [
@@ -3529,7 +3529,7 @@
                   "type": "output_text",
                   "annotations": [],
                   "logprobs": [],
-                  "text": "Here is the validated tool output with valid sample data:\n\n- string: Sample text\n- stringMin: Hello!\n- stringMax: ShortText\n- stringEmail: example@email.com\n- stringEmoji: 😊\n- stringUrl: https://www.example.com\n- stringUuid: 123e4567-e89b-12d3-a456-426614174000\n- stringCuid: c123abcde\n- stringRegex: test-value\n- number: 42\n- numberGt: 4\n- numberLt: 5\n- numberGte: 2\n- numberLte: 1\n- numberMultipleOf: 4\n- numberInt: 6\n- exampleArray: [\"one\", \"two\", \"three\"]\n- arrayMin: [\"item\"]\n- arrayMax: [\"a\", \"b\", \"c\"]\n- date: 2023-11-01T10:00:00.000Z\n- dateAfter: 2024-01-02T10:00:00.000Z\n- dateBefore: 2023-06-01T10:00:00.000Z\n- actualData: 2022-03-04T12:30:00.000Z\n- object: { foo: \"bar\", bar: 10 }\n- objectNested: { user: { name: \"John\", age: 25 } }\n- objectPassthrough: {}\n- objectLoose: {}\n- nullable: null\n- enum: A\n- nativeEnum: B\n- unionPrimitives: 100\n- unionObjects: { amount: 15, inventoryItemName: \"Widget\" }\n- default: test\n\nLet me know if you need the data in a specific format!"
+                  "text": "Here is the validated tool output using the manySchemasTool with valid sample data:\n\n{\n  \"string\": \"Sample text\",\n  \"stringMin\": \"Hello!\",\n  \"stringMax\": \"ShortText\",\n  \"stringEmail\": \"test@example.com\",\n  \"stringEmoji\": \"😊\",\n  \"stringUrl\": \"https://example.com/page\",\n  \"stringUuid\": \"123e4567-e89b-12d3-a456-426614174000\",\n  \"stringCuid\": \"c123abcde1\",\n  \"stringRegex\": \"test-value\",\n  \"number\": 42,\n  \"numberGt\": 4,\n  \"numberLt\": 5,\n  \"numberGte\": 1,\n  \"numberLte\": 1,\n  \"numberMultipleOf\": 4,\n  \"numberInt\": 10,\n  \"exampleArray\": [\"apple\", \"banana\"],\n  \"arrayMin\": [\"item1\"],\n  \"arrayMax\": [\"one\", \"two\"],\n  \"date\": \"2024-06-15T12:00:00.000Z\",\n  \"dateAfter\": \"2024-06-10T10:00:00.000Z\",\n  \"dateBefore\": \"2024-06-01T09:00:00.000Z\",\n  \"actualData\": \"2024-06-07T15:30:00.000Z\",\n  \"object\": { \"foo\": \"bar\", \"bar\": 7 },\n  \"objectNested\": { \"user\": { \"name\": \"John\", \"age\": 30 } },\n  \"objectPassthrough\": {},\n  \"objectLoose\": {},\n  \"nullable\": null,\n  \"enum\": \"A\",\n  \"nativeEnum\": \"B\",\n  \"unionPrimitives\": \"Text\",\n  \"unionObjects\": { \"amount\": 5, \"inventoryItemName\": \"Widget\" },\n  \"default\": \"test\"\n}"
                 }
               ],
               "role": "assistant"
@@ -3606,11 +3606,11 @@
                   },
                   "stringEmoji": {
                     "type": "string",
-                    "description": "a valid sample emoji"
+                    "description": "a valid sample emoji Must match the regular expression ^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$. Must be a valid emoji."
                   },
                   "stringUrl": {
                     "type": "string",
-                    "description": "a valid sample url"
+                    "description": "a valid sample url Must be a URI, for example https://example.com/page."
                   },
                   "stringUuid": {
                     "type": "string",
@@ -3621,7 +3621,7 @@
                   "stringCuid": {
                     "type": "string",
                     "pattern": "^[cC][0-9a-z]{6,}$",
-                    "description": "a valid sample cuid"
+                    "description": "a valid sample cuid Must be a valid cuid."
                   },
                   "stringRegex": {
                     "type": "string",
@@ -3895,7 +3895,7 @@
           "top_p": 1,
           "truncation": "disabled",
           "usage": {
-            "input_tokens": 1534,
+            "input_tokens": 1598,
             "input_tokens_details": {
               "cache_write_tokens": 0,
               "cache_write_tokens_details": {
@@ -3904,11 +3904,11 @@
               },
               "cached_tokens": 0
             },
-            "output_tokens": 369,
+            "output_tokens": 410,
             "output_tokens_details": {
               "reasoning_tokens": 0
             },
-            "total_tokens": 1903
+            "total_tokens": 2008
           },
           "user": null,
           "metadata": {}

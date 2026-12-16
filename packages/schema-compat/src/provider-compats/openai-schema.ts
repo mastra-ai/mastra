@@ -258,6 +258,7 @@ function isPrimitive(value: unknown): boolean {
 /** Keywords OpenAI rejects with or without strict mode: JavaScript-only regex syntax, and object or array enum values. */
 function removeRejectedInEveryMode(node: JSONSchema7): void {
   if (typeof node.pattern === 'string' && classifyOpenAIPattern(node.pattern).pythonIncompatible) {
+    addNote(node, patternNote(node.pattern));
     delete node.pattern;
   }
   if (node.const !== undefined && !isPrimitive(node.const)) delete node.const;
@@ -300,6 +301,7 @@ function toStrictNode(
     if (!node.anyOf) node.anyOf = node.oneOf;
     delete node.oneOf;
   }
+  const notes = describeRemovedConstraints(node, options);
   for (const keyword of STRICT_UNSUPPORTED_KEYWORDS) delete node[keyword];
   if (options.fineTuned) {
     for (const keyword of FINE_TUNED_UNSUPPORTED_KEYWORDS) delete node[keyword];
@@ -344,11 +346,15 @@ function toStrictNode(
 
   if (hasType(node, 'string')) {
     if (typeof node.format === 'string' && !(OPENAI_STRICT_STRING_FORMATS as readonly string[]).includes(node.format)) {
+      notes.push(formatNote(node.format));
       delete node.format;
     }
     if (typeof node.pattern === 'string') {
       const { pythonIncompatible, strictUnsupported } = classifyOpenAIPattern(node.pattern);
-      if (pythonIncompatible || strictUnsupported) delete node.pattern;
+      if (pythonIncompatible || strictUnsupported) {
+        notes.push(patternNote(node.pattern));
+        delete node.pattern;
+      }
     }
   }
 
@@ -403,7 +409,60 @@ function toStrictNode(
     delete node.patternProperties;
   }
 
+  for (const note of notes) addNote(node, note);
   return node;
+}
+
+/**
+ * Notes for the constraints strict mode removes from this node, so the model still follows them. Only where a paired
+ * live run showed the note helps: number ranges and `dependentRequired` were followed no better with a note.
+ */
+function describeRemovedConstraints(node: JSONSchema7 & Record<string, unknown>, options: OpenAIJSONSchemaOptions) {
+  const notes: string[] = [];
+  const json = (value: unknown) => JSON.stringify(value);
+  if (isSchemaObject(node.if) && (node.then !== undefined || node.else !== undefined)) {
+    let note = `If it matches ${json(node.if)}`;
+    if (node.then !== undefined) note += `, it must also match ${json(node.then)}`;
+    if (node.else !== undefined)
+      note += `${node.then !== undefined ? '; otherwise' : ', otherwise'} it must match ${json(node.else)}`;
+    notes.push(`${note}.`);
+  }
+  if (node.not !== undefined) {
+    notes.push(
+      isSchemaObject(node.not) && 'const' in node.not && Object.keys(node.not).length === 1
+        ? `Must not be ${json(node.not.const)}.`
+        : `Must not match ${json(node.not)}.`,
+    );
+  }
+  if (node.uniqueItems === true) notes.push('Items must be unique.');
+  if (node.contains !== undefined) {
+    notes.push(
+      isSchemaObject(node.contains) && 'const' in node.contains && Object.keys(node.contains).length === 1
+        ? `Must contain at least one item equal to ${json(node.contains.const)}.`
+        : `Must contain at least one item matching ${json(node.contains)}.`,
+    );
+  }
+  if (options.fineTuned) {
+    const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
+    if (typeof node.minLength === 'number') notes.push(`At least ${count(node.minLength, 'character')} long.`);
+    if (typeof node.maxLength === 'number') notes.push(`At most ${count(node.maxLength, 'character')} long.`);
+    if (typeof node.pattern === 'string') notes.push(patternNote(node.pattern));
+    if (typeof node.format === 'string') notes.push(formatNote(node.format));
+    if (typeof node.multipleOf === 'number') notes.push(`Must be a multiple of ${node.multipleOf}.`);
+    if (typeof node.minItems === 'number') notes.push(`At least ${count(node.minItems, 'item')}.`);
+    if (typeof node.maxItems === 'number') notes.push(`At most ${count(node.maxItems, 'item')}.`);
+  }
+  return notes;
+}
+
+const patternNote = (pattern: string) => `Must match the regular expression ${pattern}.`;
+const formatNote = (format: string) =>
+  ['uri', 'url', 'uri-reference', 'iri', 'iri-reference'].includes(format)
+    ? 'Must be a URI, for example https://example.com/page.'
+    : `Must be a valid ${format}.`;
+
+function addNote(node: JSONSchema7, note: string): void {
+  node.description = node.description ? `${node.description} ${note}` : note;
 }
 
 /** Lets an optional property be sent as `null`, which strict mode needs because every property is required. */
