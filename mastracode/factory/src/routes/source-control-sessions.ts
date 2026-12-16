@@ -23,7 +23,7 @@ import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { isSandboxGoneError } from '../sandbox/session-retirement.js';
 import type { SessionRetirementCoordinator } from '../sandbox/session-retirement.js';
 import { resolveSessionWorkdir } from '../sandbox/session-sandbox.js';
-import { acquireCheckoutHold } from '../session/checkout-hold.js';
+import { acquireCheckoutHold, isCheckoutHeld } from '../session/checkout-hold.js';
 import { seedSessionOrg } from '../session/org-seed.js';
 import {
   isRunBound,
@@ -671,6 +671,7 @@ async function newestOwnThread(
 
 export function buildSourceControlSessionRoutes(options: SourceControlSessionRoutesOptions): ApiRoute[] {
   const nameSession = createSessionNaming();
+  const sandboxBusy = () => json({ error: 'Wait for the rebase to finish before replacing the sandbox.' }, 409);
   const backgroundRebases = new Map<string, BackgroundRebase>();
   const rememberResult = (sessionId: string, result: BackgroundRebase) => {
     backgroundRebases.set(sessionId, result);
@@ -884,6 +885,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
             } catch (error) {
               if (!isSandboxGoneError(error)) throw error;
               // Its files are gone with it, so a fresh sandbox loses nothing more.
+              if (isCheckoutHeld(session.sessionId)) return sandboxBusy();
               if ((await sessionRetirement.recreateSessionSandbox(sandboxTarget)) === 'not-found') {
                 return json({ error: 'Session not found' }, 404);
               }
@@ -923,12 +925,16 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
             return json({ error: 'Recreating sandboxes is not available on this server.' }, 503);
           }
 
+          // Avoid aborting a run waiting behind a rebase. Recheck after the asynchronous abort
+          // so the destructive request cannot be queued for later if a rebase started meanwhile.
+          if (isCheckoutHeld(session.sessionId)) return sandboxBusy();
           const aborted = await abortActiveRun(
             options.controller,
             session.sessionId,
             options.abortSettleTimeoutMs ?? ABORT_SETTLE_TIMEOUT_MS,
           );
           try {
+            if (isCheckoutHeld(session.sessionId)) return sandboxBusy();
             const outcome = await sessionRetirement.recreateSessionSandbox({
               sourceControl: match.sourceControl,
               orgId: session.orgId,
@@ -1038,33 +1044,35 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
           }
         }
 
-        let live: Awaited<ReturnType<typeof controller.getSession>>;
-        try {
-          live =
-            (await controller.getSession(session.sessionId)) ??
-            (await startUserSessionConversation(
-              controller,
-              session,
-              await sessionMemoryResourceId(controller, session, options.workItems),
-            ));
-        } catch (error) {
-          console.error('[Factory Sessions] Failed to bring the session online for a rebase', {
-            sessionId: session.sessionId,
-            error,
-          });
-          return c.json({ error: errorMessage(error) }, 500);
-        }
-        // A rebase moves the branch under the agent; it must not be mid-step. The idle check and the
-        // hold are taken with no `await` between them, and the hold then keeps every later agent step
-        // (and a second rebase) waiting until the checkout has followed GitLab, or the attempt failed.
-        if (live?.stream.isActive()) {
-          return c.json({ error: 'The agent is working. Wait for it to finish, or stop it, then rebase.' }, 409);
+        // Reserve the checkout before resolving the live session. A replacement could
+        // otherwise finish during getSession and leave us holding a destroyed instance.
+        if (options.sessionRetirement?.hasPendingSandboxOperation(session.sessionId)) {
+          return c.json({ error: 'The sandbox is changing. Wait for it to finish before rebasing.' }, 409);
         }
         const release = acquireCheckoutHold(session.sessionId);
         if (!release) return c.json({ error: 'This session is already being rebased.' }, 409);
         // Set when a rebase the code host has not finished keeps the hold past this request.
         let handedOff = false;
         try {
+          let live: Awaited<ReturnType<typeof controller.getSession>>;
+          try {
+            live =
+              (await controller.getSession(session.sessionId)) ??
+              (await startUserSessionConversation(
+                controller,
+                session,
+                await sessionMemoryResourceId(controller, session, options.workItems),
+              ));
+          } catch (error) {
+            console.error('[Factory Sessions] Failed to bring the session online for a rebase', {
+              sessionId: session.sessionId,
+              error,
+            });
+            return c.json({ error: errorMessage(error) }, 500);
+          }
+          if (live?.stream.isActive()) {
+            return c.json({ error: 'The agent is working. Wait for it to finish, or stop it, then rebase.' }, 409);
+          }
           let sandbox: ExecutableSandbox & { start?: () => Promise<void> };
           let workdir: string;
           let access: Awaited<ReturnType<VersionControl['getRepositoryAccess']>>;

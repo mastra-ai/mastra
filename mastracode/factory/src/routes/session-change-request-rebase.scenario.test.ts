@@ -3,11 +3,14 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { RequestContext } from '@mastra/core/request-context';
+import type { ProviderStatus } from '@mastra/core/workspace';
+import { FactorySandbox, MastraSandbox } from '@mastra/core/workspace';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GitLabApiClient } from '../integrations/gitlab/api.js';
 import { buildGitLabVersionControl } from '../integrations/gitlab/version-control.js';
+import { SessionRetirementCoordinator } from '../sandbox/session-retirement.js';
 import { FactoryCheckoutHoldProcessor } from '../session/checkout-hold.js';
 import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
@@ -494,6 +497,82 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     ]);
     return outcome === held;
   }
+
+  async function enableSandboxReplacement(onDestroy?: () => Promise<void>) {
+    await sourceControl.sessions.setSandbox({ id: session.id, sandboxId: 'vm-1', sandboxWorkdir: checkout });
+    class RemoteSandbox extends MastraSandbox {
+      readonly id = 'vm-1';
+      readonly name = 'Remote test sandbox';
+      status: ProviderStatus = 'pending';
+      readonly provider = 'test';
+      async restart() {
+        throw Object.assign(new Error('Sandbox gone'), { status: 410 });
+      }
+      async destroy() {
+        await onDestroy?.();
+      }
+    }
+    class RemoteProvider extends FactorySandbox {
+      readonly provider = 'test';
+      create() {
+        return new RemoteSandbox({ name: 'Remote test sandbox' });
+      }
+    }
+    app = factoryServer({
+      sessionRetirement: new SessionRetirementCoordinator({ sandbox: new RemoteProvider() }),
+      sandboxRestartSupported: true,
+      sandboxRecreateSupported: true,
+    });
+  }
+
+  const sandboxRequest = (action: 'recreate' | 'restart') =>
+    app.request(`/web/user-sessions/${session.sessionId}/sandbox/${action}`, {
+      method: 'POST',
+      headers: { 'x-test-user': OWNER.workosId },
+    });
+
+  it.each(['recreate', 'restart'] as const)(
+    'keeps the original checkout for a pending rebase when %s would replace the VM',
+    async action => {
+      await enableSandboxReplacement();
+      slowGitLabJob = true;
+      expect((await rebase()).status).toBe(202);
+
+      try {
+        const response = await sandboxRequest(action);
+        expect(response.status).toBe(409);
+        expect((await sourceControl.sessions.getBySessionId(session.sessionId))?.sandboxId).toBe('vm-1');
+      } finally {
+        finishGitLabJob!();
+        await agentReachesItsNextStep();
+      }
+
+      expect(remoteHead()).not.toBe(pushedHead);
+      expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead());
+      expect((await sandboxRequest(action)).status).toBe(200);
+      expect((await sourceControl.sessions.getBySessionId(session.sessionId))?.sandboxId).toBeNull();
+    },
+  );
+
+  it('does not start a rebase while the old sandbox is being destroyed', async () => {
+    const destroying = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    await enableSandboxReplacement(() => {
+      destroying.resolve();
+      return finish.promise;
+    });
+
+    const replacement = sandboxRequest('recreate');
+    await destroying.promise;
+    try {
+      expect((await rebase()).status).toBe(409);
+      expect(gitlabRequests.some(entry => entry.startsWith('PUT'))).toBe(false);
+      expect(remoteHead()).toBe(pushedHead);
+    } finally {
+      finish.resolve();
+      expect((await replacement).status).toBe(200);
+    }
+  });
 
   // Technical: GitLab's job outlives the request's wait. Releasing the hold then would leave the
   // checkout on the replaced head, and a retry would refuse it as "never pushed".

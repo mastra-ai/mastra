@@ -7,6 +7,7 @@ import {
 } from '../integrations/github/sandbox-release.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, runTeardownCommand } from '../integrations/github/sandbox.js';
 import { factoryMetrics } from '../metrics/metrics.js';
+import { waitForCheckoutHold } from '../session/checkout-hold.js';
 import { clearSessionSandboxNote, peekSessionEnvironmentTeardown } from '../session/environment-state-processor.js';
 import type {
   ProjectRepository,
@@ -191,9 +192,19 @@ export class SessionRetirementCoordinator {
     });
   }
 
+  /** Checked synchronously before taking the checkout hold, including while a replacement is queued. */
+  hasPendingSandboxOperation(sessionId: string): boolean {
+    return this.#locks.has(sessionId);
+  }
+
   async #withSessionLock<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
     const previous = this.#locks.get(sessionId) ?? Promise.resolve();
-    const current = previous.catch(() => {}).then(run);
+    // Register before yielding so a rebase cannot start during teardown. Lifecycle work
+    // arriving during a rebase must let the original checkout follow the remote first.
+    const current = previous
+      .catch(() => {})
+      .then(() => waitForCheckoutHold(sessionId))
+      .then(run);
     this.#locks.set(sessionId, current);
     try {
       return await current;

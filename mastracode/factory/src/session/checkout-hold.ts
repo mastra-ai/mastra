@@ -10,6 +10,10 @@ const HOLD_ID = 'factory-checkout-hold';
 // refuses deployments with several processes.
 const holds = new Map<string, Promise<void>>();
 
+export function isCheckoutHeld(sessionId: string): boolean {
+  return holds.has(sessionId);
+}
+
 /**
  * Take the session's checkout for a server-side operation that rewrites it,
  * such as following a rebase. Returns the function that gives it back, or
