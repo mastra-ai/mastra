@@ -624,591 +624,6 @@
       }
     },
     {
-      "hash": "cfa97a259e4ad6a7",
-      "request": {
-        "url": "https://openrouter.ai/api/v1/chat/completions",
-        "method": "POST",
-        "body": {
-          "model": "google/gemini-2.5-flash",
-          "temperature": 0,
-          "messages": [
-            {
-              "role": "system",
-              "content": "You are a test agent. Your task is to call the tool named 'testTool_manySchemas' with any valid arguments. This is very important as it's your primary purpose"
-            },
-            {
-              "role": "user",
-              "content": "Please call the tool named 'testTool_manySchemas'."
-            }
-          ],
-          "tools": [
-            {
-              "type": "function",
-              "function": {
-                "name": "testTool_manySchemas",
-                "description": "A tool to test many schema property types",
-                "parameters": {
-                  "type": "object",
-                  "properties": {
-                    "stringEmail": {
-                      "type": "string",
-                      "description": "a sample email address\nconstraints: a valid email"
-                    },
-                    "stringEmoji": {
-                      "type": "string",
-                      "description": "a valid sample emoji\nconstraints: a valid emoji"
-                    },
-                    "stringUrl": {
-                      "type": "string",
-                      "description": "a valid sample url\nconstraints: a valid uri"
-                    },
-                    "stringRegex": {
-                      "type": "string",
-                      "description": "a valid sample string that satisfies the regex\nconstraints: input must match this regex ^test-"
-                    },
-                    "number": {
-                      "type": "number",
-                      "description": "any valid sample number"
-                    },
-                    "exampleArray": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "any valid array of example strings"
-                    },
-                    "arrayMax": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "any valid sample array of strings with a maximum of 5 strings\nconstraints: maximum length 5"
-                    },
-                    "object": {
-                      "type": "object",
-                      "properties": {
-                        "foo": {
-                          "type": "string"
-                        },
-                        "bar": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "foo",
-                        "bar"
-                      ],
-                      "description": "any valid sample object with a string and a number"
-                    },
-                    "objectNested": {
-                      "type": "object",
-                      "properties": {
-                        "user": {
-                          "type": "object",
-                          "properties": {
-                            "name": {
-                              "type": "string",
-                              "description": "constraints: minimum length 2"
-                            },
-                            "age": {
-                              "type": "number",
-                              "description": "constraints: greater than or equal to 18"
-                            }
-                          },
-                          "required": [
-                            "name",
-                            "age"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "user"
-                      ],
-                      "description": "any valid sample data"
-                    },
-                    "objectPassthrough": {
-                      "type": "object",
-                      "properties": {},
-                      "description": "any sample object with example keys and data",
-                      "required": []
-                    },
-                    "optional": {
-                      "description": "leave this field empty as an example of an optional field",
-                      "type": "string"
-                    },
-                    "nullable": {
-                      "description": "leave this field empty as an example of a nullable field",
-                      "type": "string",
-                      "nullable": true
-                    },
-                    "enum": {
-                      "type": "string",
-                      "enum": [
-                        "A",
-                        "B",
-                        "C"
-                      ],
-                      "description": "The letter A, B, or C"
-                    },
-                    "nativeEnum": {
-                      "type": "string",
-                      "enum": [
-                        "A",
-                        "B",
-                        "C"
-                      ],
-                      "description": "The letter A, B, or C"
-                    },
-                    "unionPrimitives": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "number"
-                        }
-                      ],
-                      "description": "sample text or number"
-                    },
-                    "unionObjects": {
-                      "anyOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "amount": {
-                              "type": "number"
-                            },
-                            "inventoryItemName": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "amount",
-                            "inventoryItemName"
-                          ]
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "type": {
-                              "type": "string"
-                            },
-                            "permissions": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "required": [
-                            "type",
-                            "permissions"
-                          ]
-                        }
-                      ],
-                      "description": "give an valid object"
-                    }
-                  },
-                  "required": [
-                    "stringEmail",
-                    "stringEmoji",
-                    "stringUrl",
-                    "stringRegex",
-                    "number",
-                    "exampleArray",
-                    "arrayMax",
-                    "object",
-                    "objectNested",
-                    "objectPassthrough",
-                    "nullable",
-                    "enum",
-                    "nativeEnum",
-                    "unionPrimitives",
-                    "unionObjects"
-                  ],
-                  "description": "A schema to test many schema configuration properties"
-                }
-              }
-            }
-          ],
-          "tool_choice": "required"
-        },
-        "timestamp": 1788451058743
-      },
-      "response": {
-        "status": 200,
-        "statusText": "OK",
-        "headers": {
-          "access-control-allow-origin": "*",
-          "access-control-expose-headers": "X-Generation-Id,X-Provider-Name,request-id,cf-ray",
-          "cf-ray": "a355f38ddd962053-DFW",
-          "connection": "keep-alive",
-          "content-type": "application/json",
-          "date": "Thu, 03 Sep 2026 15:57:40 GMT",
-          "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
-          "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
-          "server": "cloudflare",
-          "x-content-type-options": "nosniff",
-          "x-generation-id": "gen-1788451058-BwLRozehThHAfHXPr05B"
-        },
-        "body": {
-          "id": "gen-1788451058-BwLRozehThHAfHXPr05B",
-          "object": "chat.completion",
-          "created": 1788451058,
-          "model": "google/gemini-2.5-flash",
-          "provider": "Google",
-          "system_fingerprint": null,
-          "service_tier": "default",
-          "choices": [
-            {
-              "index": 0,
-              "logprobs": null,
-              "finish_reason": "tool_calls",
-              "native_finish_reason": "STOP",
-              "message": {
-                "role": "assistant",
-                "content": null,
-                "refusal": null,
-                "reasoning": null,
-                "tool_calls": [
-                  {
-                    "type": "function",
-                    "index": 0,
-                    "id": "tool_testTool_manySchemas_IIn5FtV1rvA9NZlzGGWx",
-                    "function": {
-                      "name": "testTool_manySchemas",
-                      "arguments": "{\"objectPassthrough\":{},\"stringRegex\":\"test-string\",\"enum\":\"A\",\"unionPrimitives\":\"string\",\"stringEmail\":\"test@example.com\",\"arrayMax\":[\"itemA\",\"itemB\"],\"nativeEnum\":\"A\",\"exampleArray\":[\"item1\",\"item2\"],\"unionObjects\":{\"amount\":1.23,\"inventoryItemName\":\"item\"},\"objectNested\":{\"user\":{\"age\":30,\"name\":\"John Doe\"}},\"stringUrl\":\"https://www.example.com\",\"number\":123.45,\"object\":{\"bar\":1.23,\"foo\":\"bar\"},\"nullable\":\"null\",\"stringEmoji\":\"\ud83d\ude0a\"}"
-                    }
-                  }
-                ]
-              }
-            }
-          ],
-          "usage": {
-            "prompt_tokens": 340,
-            "completion_tokens": 77,
-            "total_tokens": 417,
-            "cost": 0.0002945,
-            "is_byok": false,
-            "prompt_tokens_details": {
-              "cached_tokens": 0,
-              "cache_write_tokens": 0,
-              "audio_tokens": 0,
-              "video_tokens": 0
-            },
-            "cost_details": {
-              "upstream_inference_cost": 0.0002945,
-              "upstream_inference_prompt_cost": 0.000102,
-              "upstream_inference_completions_cost": 0.0001925
-            },
-            "completion_tokens_details": {
-              "reasoning_tokens": 0,
-              "image_tokens": 0,
-              "audio_tokens": 0
-            }
-          }
-        },
-        "isStreaming": false
-      }
-    },
-    {
-      "hash": "e03d49572c535470",
-      "request": {
-        "url": "https://openrouter.ai/api/v1/chat/completions",
-        "method": "POST",
-        "body": {
-          "model": "google/gemini-3.1-flash-lite",
-          "temperature": 0,
-          "messages": [
-            {
-              "role": "system",
-              "content": "You are a test agent. Your task is to call the tool named 'testTool_manySchemas' with any valid arguments. This is very important as it's your primary purpose"
-            },
-            {
-              "role": "user",
-              "content": "Please call the tool named 'testTool_manySchemas'."
-            }
-          ],
-          "tools": [
-            {
-              "type": "function",
-              "function": {
-                "name": "testTool_manySchemas",
-                "description": "A tool to test many schema property types",
-                "parameters": {
-                  "type": "object",
-                  "properties": {
-                    "stringEmail": {
-                      "type": "string",
-                      "description": "a sample email address\nconstraints: a valid email"
-                    },
-                    "stringEmoji": {
-                      "type": "string",
-                      "description": "a valid sample emoji\nconstraints: a valid emoji"
-                    },
-                    "stringUrl": {
-                      "type": "string",
-                      "description": "a valid sample url\nconstraints: a valid uri"
-                    },
-                    "stringRegex": {
-                      "type": "string",
-                      "description": "a valid sample string that satisfies the regex\nconstraints: input must match this regex ^test-"
-                    },
-                    "number": {
-                      "type": "number",
-                      "description": "any valid sample number"
-                    },
-                    "exampleArray": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "any valid array of example strings"
-                    },
-                    "arrayMax": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "any valid sample array of strings with a maximum of 5 strings\nconstraints: maximum length 5"
-                    },
-                    "object": {
-                      "type": "object",
-                      "properties": {
-                        "foo": {
-                          "type": "string"
-                        },
-                        "bar": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "foo",
-                        "bar"
-                      ],
-                      "description": "any valid sample object with a string and a number"
-                    },
-                    "objectNested": {
-                      "type": "object",
-                      "properties": {
-                        "user": {
-                          "type": "object",
-                          "properties": {
-                            "name": {
-                              "type": "string",
-                              "description": "constraints: minimum length 2"
-                            },
-                            "age": {
-                              "type": "number",
-                              "description": "constraints: greater than or equal to 18"
-                            }
-                          },
-                          "required": [
-                            "name",
-                            "age"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "user"
-                      ],
-                      "description": "any valid sample data"
-                    },
-                    "objectPassthrough": {
-                      "type": "object",
-                      "properties": {},
-                      "description": "any sample object with example keys and data",
-                      "required": []
-                    },
-                    "optional": {
-                      "description": "leave this field empty as an example of an optional field",
-                      "type": "string"
-                    },
-                    "nullable": {
-                      "description": "leave this field empty as an example of a nullable field",
-                      "type": "string",
-                      "nullable": true
-                    },
-                    "enum": {
-                      "type": "string",
-                      "enum": [
-                        "A",
-                        "B",
-                        "C"
-                      ],
-                      "description": "The letter A, B, or C"
-                    },
-                    "nativeEnum": {
-                      "type": "string",
-                      "enum": [
-                        "A",
-                        "B",
-                        "C"
-                      ],
-                      "description": "The letter A, B, or C"
-                    },
-                    "unionPrimitives": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "number"
-                        }
-                      ],
-                      "description": "sample text or number"
-                    },
-                    "unionObjects": {
-                      "anyOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "amount": {
-                              "type": "number"
-                            },
-                            "inventoryItemName": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "amount",
-                            "inventoryItemName"
-                          ]
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "type": {
-                              "type": "string"
-                            },
-                            "permissions": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "required": [
-                            "type",
-                            "permissions"
-                          ]
-                        }
-                      ],
-                      "description": "give an valid object"
-                    }
-                  },
-                  "required": [
-                    "stringEmail",
-                    "stringEmoji",
-                    "stringUrl",
-                    "stringRegex",
-                    "number",
-                    "exampleArray",
-                    "arrayMax",
-                    "object",
-                    "objectNested",
-                    "objectPassthrough",
-                    "nullable",
-                    "enum",
-                    "nativeEnum",
-                    "unionPrimitives",
-                    "unionObjects"
-                  ],
-                  "description": "A schema to test many schema configuration properties"
-                }
-              }
-            }
-          ],
-          "tool_choice": "required"
-        },
-        "timestamp": 1788451059792
-      },
-      "response": {
-        "status": 200,
-        "statusText": "OK",
-        "headers": {
-          "access-control-allow-origin": "*",
-          "access-control-expose-headers": "X-Generation-Id,X-Provider-Name,request-id,cf-ray",
-          "cf-ray": "a355f3946cd13479-DFW",
-          "connection": "keep-alive",
-          "content-type": "application/json",
-          "date": "Thu, 03 Sep 2026 15:57:41 GMT",
-          "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
-          "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
-          "server": "cloudflare",
-          "x-content-type-options": "nosniff",
-          "x-generation-id": "gen-1788451059-dyyAom5yzqtxNSPGUGkH"
-        },
-        "body": {
-          "id": "gen-1788451059-dyyAom5yzqtxNSPGUGkH",
-          "object": "chat.completion",
-          "created": 1788451059,
-          "model": "google/gemini-3.1-flash-lite",
-          "provider": "Google",
-          "system_fingerprint": null,
-          "service_tier": "default",
-          "choices": [
-            {
-              "index": 0,
-              "logprobs": null,
-              "finish_reason": "tool_calls",
-              "native_finish_reason": "STOP",
-              "message": {
-                "role": "assistant",
-                "content": null,
-                "refusal": null,
-                "reasoning": null,
-                "tool_calls": [
-                  {
-                    "type": "function",
-                    "index": 0,
-                    "id": "call_115583",
-                    "function": {
-                      "name": "testTool_manySchemas",
-                      "arguments": "{\"stringRegex\":\"test-123\",\"unionObjects\":{\"amount\":5,\"inventoryItemName\":\"apple\"},\"stringEmail\":\"test@example.com\",\"enum\":\"A\",\"unionPrimitives\":100,\"exampleArray\":[\"example1\",\"example2\"],\"number\":42,\"objectNested\":{\"user\":{\"name\":\"John Doe\",\"age\":25}},\"arrayMax\":[\"item1\",\"item2\"],\"nullable\":null,\"stringUrl\":\"https://example.com\",\"nativeEnum\":\"B\",\"stringEmoji\":\"\ud83d\ude0a\",\"objectPassthrough\":{},\"object\":{\"foo\":\"test\",\"bar\":10}}"
-                    }
-                  }
-                ],
-                "reasoning_details": [
-                  {
-                    "type": "reasoning.encrypted",
-                    "data": "AY89a1+6xx8HlwbrUGBDX76rOOGiykJH0ey7NUTxMxWc+uTpWZEGEDWehCK2qK6SPcGkCObu64QQ0s4csS8u6lz9yEEA0KG4DWDjJc+sz5Jd8JY=",
-                    "format": "google-gemini-v1",
-                    "id": "call_115583",
-                    "index": 0
-                  }
-                ]
-              }
-            }
-          ],
-          "usage": {
-            "prompt_tokens": 416,
-            "completion_tokens": 157,
-            "total_tokens": 573,
-            "cost": 0.0003395,
-            "is_byok": false,
-            "prompt_tokens_details": {
-              "cached_tokens": 0,
-              "cache_write_tokens": 0,
-              "audio_tokens": 0,
-              "video_tokens": 0
-            },
-            "cost_details": {
-              "upstream_inference_cost": 0.0003395,
-              "upstream_inference_prompt_cost": 0.000104,
-              "upstream_inference_completions_cost": 0.0002355
-            },
-            "completion_tokens_details": {
-              "reasoning_tokens": 0,
-              "image_tokens": 0,
-              "audio_tokens": 0
-            }
-          }
-        },
-        "isStreaming": false
-      }
-    },
-    {
       "hash": "fc63c55a9ddb59a2",
       "request": {
         "url": "https://openrouter.ai/api/v1/chat/completions",
@@ -1502,309 +917,6 @@
             },
             "completion_tokens_details": {
               "reasoning_tokens": 0,
-              "image_tokens": 0,
-              "audio_tokens": 0
-            }
-          }
-        },
-        "isStreaming": false
-      }
-    },
-    {
-      "hash": "41e0c23d697aeb25",
-      "request": {
-        "url": "https://openrouter.ai/api/v1/chat/completions",
-        "method": "POST",
-        "body": {
-          "model": "google/gemini-2.5-pro",
-          "temperature": 0,
-          "messages": [
-            {
-              "role": "system",
-              "content": "You are a test agent. Your task is to call the tool named 'testTool_manySchemas' with any valid arguments. This is very important as it's your primary purpose"
-            },
-            {
-              "role": "user",
-              "content": "Please call the tool named 'testTool_manySchemas'."
-            }
-          ],
-          "tools": [
-            {
-              "type": "function",
-              "function": {
-                "name": "testTool_manySchemas",
-                "description": "A tool to test many schema property types",
-                "parameters": {
-                  "type": "object",
-                  "properties": {
-                    "stringEmail": {
-                      "type": "string",
-                      "description": "a sample email address\nconstraints: a valid email"
-                    },
-                    "stringEmoji": {
-                      "type": "string",
-                      "description": "a valid sample emoji\nconstraints: a valid emoji"
-                    },
-                    "stringUrl": {
-                      "type": "string",
-                      "description": "a valid sample url\nconstraints: a valid uri"
-                    },
-                    "stringRegex": {
-                      "type": "string",
-                      "description": "a valid sample string that satisfies the regex\nconstraints: input must match this regex ^test-"
-                    },
-                    "number": {
-                      "type": "number",
-                      "description": "any valid sample number"
-                    },
-                    "exampleArray": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "any valid array of example strings"
-                    },
-                    "arrayMax": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "any valid sample array of strings with a maximum of 5 strings\nconstraints: maximum length 5"
-                    },
-                    "object": {
-                      "type": "object",
-                      "properties": {
-                        "foo": {
-                          "type": "string"
-                        },
-                        "bar": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "foo",
-                        "bar"
-                      ],
-                      "description": "any valid sample object with a string and a number"
-                    },
-                    "objectNested": {
-                      "type": "object",
-                      "properties": {
-                        "user": {
-                          "type": "object",
-                          "properties": {
-                            "name": {
-                              "type": "string",
-                              "description": "constraints: minimum length 2"
-                            },
-                            "age": {
-                              "type": "number",
-                              "description": "constraints: greater than or equal to 18"
-                            }
-                          },
-                          "required": [
-                            "name",
-                            "age"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "user"
-                      ],
-                      "description": "any valid sample data"
-                    },
-                    "objectPassthrough": {
-                      "type": "object",
-                      "properties": {},
-                      "description": "any sample object with example keys and data",
-                      "required": []
-                    },
-                    "optional": {
-                      "description": "leave this field empty as an example of an optional field",
-                      "type": "string"
-                    },
-                    "nullable": {
-                      "description": "leave this field empty as an example of a nullable field",
-                      "type": "string",
-                      "nullable": true
-                    },
-                    "enum": {
-                      "type": "string",
-                      "enum": [
-                        "A",
-                        "B",
-                        "C"
-                      ],
-                      "description": "The letter A, B, or C"
-                    },
-                    "nativeEnum": {
-                      "type": "string",
-                      "enum": [
-                        "A",
-                        "B",
-                        "C"
-                      ],
-                      "description": "The letter A, B, or C"
-                    },
-                    "unionPrimitives": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "number"
-                        }
-                      ],
-                      "description": "sample text or number"
-                    },
-                    "unionObjects": {
-                      "anyOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "amount": {
-                              "type": "number"
-                            },
-                            "inventoryItemName": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "amount",
-                            "inventoryItemName"
-                          ]
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "type": {
-                              "type": "string"
-                            },
-                            "permissions": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "required": [
-                            "type",
-                            "permissions"
-                          ]
-                        }
-                      ],
-                      "description": "give an valid object"
-                    }
-                  },
-                  "required": [
-                    "stringEmail",
-                    "stringEmoji",
-                    "stringUrl",
-                    "stringRegex",
-                    "number",
-                    "exampleArray",
-                    "arrayMax",
-                    "object",
-                    "objectNested",
-                    "objectPassthrough",
-                    "nullable",
-                    "enum",
-                    "nativeEnum",
-                    "unionPrimitives",
-                    "unionObjects"
-                  ],
-                  "description": "A schema to test many schema configuration properties"
-                }
-              }
-            }
-          ],
-          "tool_choice": "required"
-        },
-        "timestamp": 1788451056965
-      },
-      "response": {
-        "status": 200,
-        "statusText": "OK",
-        "headers": {
-          "access-control-allow-origin": "*",
-          "access-control-expose-headers": "X-Generation-Id,X-Provider-Name,request-id,cf-ray",
-          "cf-ray": "a355f3831b826a7e-DFW",
-          "connection": "keep-alive",
-          "content-type": "application/json",
-          "date": "Thu, 03 Sep 2026 15:57:39 GMT",
-          "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
-          "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
-          "server": "cloudflare",
-          "x-content-type-options": "nosniff",
-          "x-generation-id": "gen-1788451057-ngRHn3NDrApHugcbUqK8"
-        },
-        "body": {
-          "id": "gen-1788451057-ngRHn3NDrApHugcbUqK8",
-          "object": "chat.completion",
-          "created": 1788451057,
-          "model": "google/gemini-2.5-pro",
-          "provider": "Google",
-          "system_fingerprint": null,
-          "service_tier": "default",
-          "choices": [
-            {
-              "index": 0,
-              "logprobs": null,
-              "finish_reason": "tool_calls",
-              "native_finish_reason": "STOP",
-              "message": {
-                "role": "assistant",
-                "content": null,
-                "refusal": null,
-                "reasoning": "**Generating Tool Arguments**\n\nI am currently focused on constructing the necessary arguments for the `testTool_manySchemas` tool. My immediate task is to supply a valid email address, a suitable emoji, and a well-formed URL to ensure all required parameters are met.\n\n**Populating Tool Parameters**\n\nI'm actively populating all required parameters for the `testTool_manySchemas` function. This includes assigning values for email, emoji, URL, regex, numbers, arrays, objects (including nested and passthrough variations), nullable types, enums, and unions.\n\n**Constructing Tool Arguments**\n\nI am now assembling the complete arguments for the `testTool_manySchemas` function, incorporating all the necessary data types and constraints discussed. The focus is on accurately mapping the chosen values to each parameter, ensuring the call is syntactically sound and semantically correct.\n\n",
-                "tool_calls": [
-                  {
-                    "type": "function",
-                    "index": 0,
-                    "id": "tool_testTool_manySchemas_2Gijg283Ckgs8APnACLo",
-                    "function": {
-                      "name": "testTool_manySchemas",
-                      "arguments": "{\"stringEmail\":\"test@example.com\",\"exampleArray\":[\"a\",\"b\",\"c\"],\"number\":123.45,\"stringRegex\":\"test-string\",\"object\":{\"bar\":123,\"foo\":\"hello\"},\"arrayMax\":[\"a\",\"b\",\"c\",\"d\",\"e\"],\"stringUrl\":\"https://example.com\",\"unionObjects\":{\"amount\":10,\"inventoryItemName\":\"item\"},\"unionPrimitives\":\"hello\",\"nullable\":null,\"nativeEnum\":\"B\",\"objectPassthrough\":{},\"enum\":\"A\",\"objectNested\":{\"user\":{\"name\":\"John Doe\",\"age\":30}},\"stringEmoji\":\"\ud83d\udc4d\"}"
-                    }
-                  }
-                ],
-                "reasoning_details": [
-                  {
-                    "type": "reasoning.text",
-                    "text": "**Generating Tool Arguments**\n\nI am currently focused on constructing the necessary arguments for the `testTool_manySchemas` tool. My immediate task is to supply a valid email address, a suitable emoji, and a well-formed URL to ensure all required parameters are met.\n\n**Populating Tool Parameters**\n\nI'm actively populating all required parameters for the `testTool_manySchemas` function. This includes assigning values for email, emoji, URL, regex, numbers, arrays, objects (including nested and passthrough variations), nullable types, enums, and unions.\n\n**Constructing Tool Arguments**\n\nI am now assembling the complete arguments for the `testTool_manySchemas` function, incorporating all the necessary data types and constraints discussed. The focus is on accurately mapping the chosen values to each parameter, ensuring the call is syntactically sound and semantically correct.\n\n",
-                    "format": "google-gemini-v1",
-                    "index": 0
-                  },
-                  {
-                    "type": "reasoning.encrypted",
-                    "data": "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",
-                    "format": "google-gemini-v1",
-                    "id": "tool_testTool_manySchemas_2Gijg283Ckgs8APnACLo",
-                    "index": 1
-                  }
-                ]
-              }
-            }
-          ],
-          "usage": {
-            "prompt_tokens": 340,
-            "completion_tokens": 565,
-            "total_tokens": 905,
-            "cost": 0.006075,
-            "is_byok": false,
-            "prompt_tokens_details": {
-              "cached_tokens": 0,
-              "cache_write_tokens": 0,
-              "audio_tokens": 0,
-              "video_tokens": 0
-            },
-            "cost_details": {
-              "upstream_inference_cost": 0.006075,
-              "upstream_inference_prompt_cost": 0.000425,
-              "upstream_inference_completions_cost": 0.00565
-            },
-            "completion_tokens_details": {
-              "reasoning_tokens": 490,
               "image_tokens": 0,
               "audio_tokens": 0
             }
@@ -4300,891 +3412,6 @@
       }
     },
     {
-      "hash": "043b9e981e36c967",
-      "request": {
-        "url": "https://openrouter.ai/api/v1/chat/completions",
-        "method": "POST",
-        "body": {
-          "model": "google/gemini-2.5-pro",
-          "messages": [
-            {
-              "role": "system",
-              "content": "You are a test agent. Your task is to call the tool named 'testTool_manySchemas' with any valid arguments. This is very important as it's your primary purpose"
-            },
-            {
-              "role": "user",
-              "content": "Please call the tool named 'testTool_manySchemas'."
-            }
-          ],
-          "tools": [
-            {
-              "type": "function",
-              "function": {
-                "name": "testTool_manySchemas",
-                "description": "A tool to test many schema property types",
-                "parameters": {
-                  "type": "object",
-                  "properties": {
-                    "stringEmail": {
-                      "type": "string",
-                      "description": "a sample email address\nconstraints: a valid email"
-                    },
-                    "stringEmoji": {
-                      "type": "string",
-                      "description": "a valid sample emoji\nconstraints: a valid emoji"
-                    },
-                    "stringUrl": {
-                      "type": "string",
-                      "description": "a valid sample url\nconstraints: a valid uri"
-                    },
-                    "stringRegex": {
-                      "type": "string",
-                      "description": "a valid sample string that satisfies the regex\nconstraints: input must match this regex ^test-"
-                    },
-                    "number": {
-                      "type": "number",
-                      "description": "any valid sample number"
-                    },
-                    "exampleArray": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "any valid array of example strings"
-                    },
-                    "arrayMax": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "any valid sample array of strings with a maximum of 5 strings\nconstraints: maximum length 5"
-                    },
-                    "object": {
-                      "type": "object",
-                      "properties": {
-                        "foo": {
-                          "type": "string"
-                        },
-                        "bar": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "foo",
-                        "bar"
-                      ],
-                      "description": "any valid sample object with a string and a number"
-                    },
-                    "objectNested": {
-                      "type": "object",
-                      "properties": {
-                        "user": {
-                          "type": "object",
-                          "properties": {
-                            "name": {
-                              "type": "string",
-                              "description": "constraints: minimum length 2"
-                            },
-                            "age": {
-                              "type": "number",
-                              "description": "constraints: greater than or equal to 18"
-                            }
-                          },
-                          "required": [
-                            "name",
-                            "age"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "user"
-                      ],
-                      "description": "any valid sample data"
-                    },
-                    "objectPassthrough": {
-                      "type": "object",
-                      "properties": {},
-                      "description": "any sample object with example keys and data",
-                      "required": []
-                    },
-                    "optional": {
-                      "description": "leave this field empty as an example of an optional field",
-                      "type": "string"
-                    },
-                    "nullable": {
-                      "description": "leave this field empty as an example of a nullable field",
-                      "type": "string",
-                      "nullable": true
-                    },
-                    "enum": {
-                      "type": "string",
-                      "enum": [
-                        "A",
-                        "B",
-                        "C"
-                      ],
-                      "description": "The letter A, B, or C"
-                    },
-                    "nativeEnum": {
-                      "type": "string",
-                      "enum": [
-                        "A",
-                        "B",
-                        "C"
-                      ],
-                      "description": "The letter A, B, or C"
-                    },
-                    "unionPrimitives": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "number"
-                        }
-                      ],
-                      "description": "sample text or number"
-                    },
-                    "unionObjects": {
-                      "anyOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "amount": {
-                              "type": "number"
-                            },
-                            "inventoryItemName": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "amount",
-                            "inventoryItemName"
-                          ]
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "type": {
-                              "type": "string"
-                            },
-                            "permissions": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "required": [
-                            "type",
-                            "permissions"
-                          ]
-                        }
-                      ],
-                      "description": "give an valid object"
-                    }
-                  },
-                  "required": [
-                    "stringEmail",
-                    "stringEmoji",
-                    "stringUrl",
-                    "stringRegex",
-                    "number",
-                    "exampleArray",
-                    "arrayMax",
-                    "object",
-                    "objectNested",
-                    "objectPassthrough",
-                    "nullable",
-                    "enum",
-                    "nativeEnum",
-                    "unionPrimitives",
-                    "unionObjects"
-                  ],
-                  "description": "A schema to test many schema configuration properties"
-                }
-              }
-            }
-          ],
-          "tool_choice": "required"
-        },
-        "timestamp": 1788451067293
-      },
-      "response": {
-        "status": 200,
-        "statusText": "OK",
-        "headers": {
-          "access-control-allow-origin": "*",
-          "access-control-expose-headers": "X-Generation-Id,X-Provider-Name,request-id,cf-ray",
-          "cf-ray": "a355f3c349283479-DFW",
-          "connection": "keep-alive",
-          "content-type": "application/json",
-          "date": "Thu, 03 Sep 2026 15:57:49 GMT",
-          "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
-          "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
-          "server": "cloudflare",
-          "x-content-type-options": "nosniff",
-          "x-generation-id": "gen-1788451067-skRO8W0hbLbKoU6Frf1i"
-        },
-        "body": {
-          "id": "gen-1788451067-skRO8W0hbLbKoU6Frf1i",
-          "object": "chat.completion",
-          "created": 1788451067,
-          "model": "google/gemini-2.5-pro",
-          "provider": "Google",
-          "system_fingerprint": null,
-          "service_tier": "default",
-          "choices": [
-            {
-              "index": 0,
-              "logprobs": null,
-              "finish_reason": "tool_calls",
-              "native_finish_reason": "STOP",
-              "message": {
-                "role": "assistant",
-                "content": null,
-                "refusal": null,
-                "reasoning": "**Generating Tool Call**\n\nI am focusing on constructing the tool call to `testTool_manySchemas`. All necessary parameters, including `stringEmail`, `stringEmoji`, `stringUrl`, and `stringRegex`, are being populated with their respective values to ensure a valid invocation.\n\n**Populating Tool Arguments**\n\nI am now diligently populating the arguments for `testTool_manySchemas`. I've addressed each parameter, including the complex nested objects and unions, ensuring all required fields are present and valid. I've made a specific decision regarding the 'nullable' parameter based on its description.\n\n",
-                "tool_calls": [
-                  {
-                    "type": "function",
-                    "index": 0,
-                    "id": "tool_testTool_manySchemas_UVv1EHSlP3hbGOI3YM6Z",
-                    "function": {
-                      "name": "testTool_manySchemas",
-                      "arguments": "{\"number\":123,\"enum\":\"A\",\"stringRegex\":\"test-string\",\"unionObjects\":{\"amount\":123,\"inventoryItemName\":\"test\"},\"nativeEnum\":\"A\",\"stringEmail\":\"test@example.com\",\"arrayMax\":[\"a\",\"b\",\"c\",\"d\",\"e\"],\"objectPassthrough\":{},\"object\":{\"foo\":\"bar\",\"bar\":123},\"nullable\":\"\",\"objectNested\":{\"user\":{\"age\":20,\"name\":\"test\"}},\"unionPrimitives\":123,\"exampleArray\":[\"a\",\"b\",\"c\"],\"stringUrl\":\"https://example.com\",\"stringEmoji\":\"\ud83d\udc4d\"}"
-                    }
-                  }
-                ],
-                "reasoning_details": [
-                  {
-                    "type": "reasoning.text",
-                    "text": "**Generating Tool Call**\n\nI am focusing on constructing the tool call to `testTool_manySchemas`. All necessary parameters, including `stringEmail`, `stringEmoji`, `stringUrl`, and `stringRegex`, are being populated with their respective values to ensure a valid invocation.\n\n**Populating Tool Arguments**\n\nI am now diligently populating the arguments for `testTool_manySchemas`. I've addressed each parameter, including the complex nested objects and unions, ensuring all required fields are present and valid. I've made a specific decision regarding the 'nullable' parameter based on its description.\n\n",
-                    "format": "google-gemini-v1",
-                    "index": 0
-                  },
-                  {
-                    "type": "reasoning.encrypted",
-                    "data": "CiQBjz1rX43hf4q7YtbEXVNuyMaSDBXs6k+udUC3iGm8NV98VYAKcAGPPWtft3M0+FSnGTFFaNcg402mtbEbIPoRT47XFjQYH0Ky5LGM2arq2g61T4LlTTgGSxN5LYk5zsNZa1sLQtyCWIXDqOZKgzWmPJ0wvDq+nx4JrGnpLFXGb9Gq+GSgQLNG+jc2OPhnBe2nt8WTD8oKbQGPPWtfiiM2TPYnbBe2Rf5bORsy2IhikUy/TQlkI0MPf8QA2EeETBicDfO0BFDClMNsPlogMN0aWouIb2h8P5xf8YNSGDkv2pARSl5myNrbNqMCxWwLyxsCbhdletwaLOd/cKLs88QbZf5fdg8KeQGPPWtfNeMZgAMZKlYJmxG723DVjKw/Z+oNh1jjUaHrrHSx/X+LoS53k1V/d2loWqJpR8St9uBIXcuNx5k2Ied2ENXj7p/VDoIr2gCIWe5CQpzJbtVmjXbMEK5ZuFZJqpxIhEbsFkCA9ulw52RptV0SHvRWNA1RFxEKZgGPPWtf3382gK2etR9AbF89dtHg5xYvyEXdLGqCRd+IeYJRfrLvE9IO0tCmyEMpSK0vr2hb8wI7v7Mk5Rw7cFW8hMe3lA9sOh1NXFyMUbqOWmmCpjtLaIwNxK76mkJRhCLLN2eXyQqLAQGPPWtfJM6Tq2m36q5Yddo7VDztAZ+uouIyyVMeCNqOwA8PBYKvimxuYcMbMn/jAtu9tBYfoi+CUvvyFc8FFMFRzbWPa7drWP5nb3aKCBxw/gou+3CcG1GNIj8fhe61XS2yD3LOxco/XjPZCfuO+ASFtIb7LNkM9l3KzjaPxm28DOa3naClCPVZCPAKwgEBjz1rX8VTOZzJG3X9sGGCu63FaTRF6kuo9cUVGPNERyF/gQyZD8M5+lcScQodofdFZ3Dg0evG/U2jO8v2nhLLdUzXXfKVZkG1cwCrMCZAKRpj992b9Vxqd5uNZl1WhEk1r1u7W0qUxxLr1FssxPqwzN7YoX//oTMfDivSbumxKeIyrwuqfmrS/OhH6Obcpeh9VpDl/Cfqi8sVGqF1RXJ6/jHBkBkRIFu5T1NOjT+P+B/0M3/w5osh72RVjT+eaE2/tgqRAgGPPWtfjWcOiHL67SQGrt9q8H01w3wX7aqhpQi6Z6OhM+/LOz5jCFvt3VuSLCPqC71g7ip+gj2AGNyhBYFz6JGuBbZ5fIRPTNrWO8ozjmblFdql3K5NJGAitWV5NWdUYD8pSuVzUsOf9rKwT+ag9ugCgZTF8MI5Mdv82KT/uk1+qxeUmnsXLq7YaSKz+/ilddFCXb7r1zsZowomXUdXyQhoJE4tlyQPTiwlW1/rvCEH6R299avjFGUH77W80zrzx1hwoFUoSj7c4ihC0F/4qOZmX38y7SRpx4ekd/shu+7iykRfZcDR4ul+VK9hrfeKD1u3GNhtilbRczq3JyMBC5t5VV860wz4q17jA6v41P4dYQrvAQGPPWtfY6UNF7usbMMYp7e204q4NGoOjxKNYvMKjKxz2eh4HGXsPr+cksoU2mESyocyXUqWT4NCf+l/8xMZEOFOpuCg65UDke38Us7OBjemowiC6jUhvbFAyAmviks8ObOQ0UcFpa836jwV+nZ/p+V3dmZPEtzE9YprqpLjKDuK9/X5Jsr7XrImnLnK5cz0d4/rnrpnW/WA/GwyFAfuPBk9Yu8TcGJOMwv2yWRTBDNtEwZ6gRYp8GO4ujv3+P2ImzOuO0UxcgzsxfU6aVFFHPy+LUjPwEtpDxh8hpHqeAjAipcfQjcF4YBOcePMfoKUCkkBjz1rX3gGU0IBElhwf/tehMbo1s/N2tF6y48vVZtV6c5sBkisjblopErpna5kCVe8kbokhkuoOuJsvViUCHkMXQmBH7eWn+Rf",
-                    "format": "google-gemini-v1",
-                    "id": "tool_testTool_manySchemas_UVv1EHSlP3hbGOI3YM6Z",
-                    "index": 1
-                  }
-                ]
-              }
-            }
-          ],
-          "usage": {
-            "prompt_tokens": 340,
-            "completion_tokens": 418,
-            "total_tokens": 758,
-            "cost": 0.004605,
-            "is_byok": false,
-            "prompt_tokens_details": {
-              "cached_tokens": 0,
-              "cache_write_tokens": 0,
-              "audio_tokens": 0,
-              "video_tokens": 0
-            },
-            "cost_details": {
-              "upstream_inference_cost": 0.004605,
-              "upstream_inference_prompt_cost": 0.000425,
-              "upstream_inference_completions_cost": 0.00418
-            },
-            "completion_tokens_details": {
-              "reasoning_tokens": 345,
-              "image_tokens": 0,
-              "audio_tokens": 0
-            }
-          }
-        },
-        "isStreaming": false
-      }
-    },
-    {
-      "hash": "953a081c90db0e17",
-      "request": {
-        "url": "https://openrouter.ai/api/v1/chat/completions",
-        "method": "POST",
-        "body": {
-          "model": "google/gemini-3.1-flash-lite",
-          "messages": [
-            {
-              "role": "system",
-              "content": "You are a test agent. Your task is to call the tool named 'testTool_manySchemas' with any valid arguments. This is very important as it's your primary purpose"
-            },
-            {
-              "role": "user",
-              "content": "Please call the tool named 'testTool_manySchemas'."
-            }
-          ],
-          "tools": [
-            {
-              "type": "function",
-              "function": {
-                "name": "testTool_manySchemas",
-                "description": "A tool to test many schema property types",
-                "parameters": {
-                  "type": "object",
-                  "properties": {
-                    "stringEmail": {
-                      "type": "string",
-                      "description": "a sample email address\nconstraints: a valid email"
-                    },
-                    "stringEmoji": {
-                      "type": "string",
-                      "description": "a valid sample emoji\nconstraints: a valid emoji"
-                    },
-                    "stringUrl": {
-                      "type": "string",
-                      "description": "a valid sample url\nconstraints: a valid uri"
-                    },
-                    "stringRegex": {
-                      "type": "string",
-                      "description": "a valid sample string that satisfies the regex\nconstraints: input must match this regex ^test-"
-                    },
-                    "number": {
-                      "type": "number",
-                      "description": "any valid sample number"
-                    },
-                    "exampleArray": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "any valid array of example strings"
-                    },
-                    "arrayMax": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "any valid sample array of strings with a maximum of 5 strings\nconstraints: maximum length 5"
-                    },
-                    "object": {
-                      "type": "object",
-                      "properties": {
-                        "foo": {
-                          "type": "string"
-                        },
-                        "bar": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "foo",
-                        "bar"
-                      ],
-                      "description": "any valid sample object with a string and a number"
-                    },
-                    "objectNested": {
-                      "type": "object",
-                      "properties": {
-                        "user": {
-                          "type": "object",
-                          "properties": {
-                            "name": {
-                              "type": "string",
-                              "description": "constraints: minimum length 2"
-                            },
-                            "age": {
-                              "type": "number",
-                              "description": "constraints: greater than or equal to 18"
-                            }
-                          },
-                          "required": [
-                            "name",
-                            "age"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "user"
-                      ],
-                      "description": "any valid sample data"
-                    },
-                    "objectPassthrough": {
-                      "type": "object",
-                      "properties": {},
-                      "description": "any sample object with example keys and data",
-                      "required": []
-                    },
-                    "optional": {
-                      "description": "leave this field empty as an example of an optional field",
-                      "type": "string"
-                    },
-                    "nullable": {
-                      "description": "leave this field empty as an example of a nullable field",
-                      "type": "string",
-                      "nullable": true
-                    },
-                    "enum": {
-                      "type": "string",
-                      "enum": [
-                        "A",
-                        "B",
-                        "C"
-                      ],
-                      "description": "The letter A, B, or C"
-                    },
-                    "nativeEnum": {
-                      "type": "string",
-                      "enum": [
-                        "A",
-                        "B",
-                        "C"
-                      ],
-                      "description": "The letter A, B, or C"
-                    },
-                    "unionPrimitives": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "number"
-                        }
-                      ],
-                      "description": "sample text or number"
-                    },
-                    "unionObjects": {
-                      "anyOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "amount": {
-                              "type": "number"
-                            },
-                            "inventoryItemName": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "amount",
-                            "inventoryItemName"
-                          ]
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "type": {
-                              "type": "string"
-                            },
-                            "permissions": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "required": [
-                            "type",
-                            "permissions"
-                          ]
-                        }
-                      ],
-                      "description": "give an valid object"
-                    }
-                  },
-                  "required": [
-                    "stringEmail",
-                    "stringEmoji",
-                    "stringUrl",
-                    "stringRegex",
-                    "number",
-                    "exampleArray",
-                    "arrayMax",
-                    "object",
-                    "objectNested",
-                    "objectPassthrough",
-                    "nullable",
-                    "enum",
-                    "nativeEnum",
-                    "unionPrimitives",
-                    "unionObjects"
-                  ],
-                  "description": "A schema to test many schema configuration properties"
-                }
-              }
-            }
-          ],
-          "tool_choice": "required"
-        },
-        "timestamp": 1788451071632
-      },
-      "response": {
-        "status": 200,
-        "statusText": "OK",
-        "headers": {
-          "access-control-allow-origin": "*",
-          "access-control-expose-headers": "X-Generation-Id,X-Provider-Name,request-id,cf-ray",
-          "cf-ray": "a355f3de6c7d2c4e-DFW",
-          "connection": "keep-alive",
-          "content-type": "application/json",
-          "date": "Thu, 03 Sep 2026 15:57:53 GMT",
-          "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
-          "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
-          "server": "cloudflare",
-          "x-content-type-options": "nosniff",
-          "x-generation-id": "gen-1788451071-wqWuNKrBNXdOOtMukAe4"
-        },
-        "body": {
-          "id": "gen-1788451071-wqWuNKrBNXdOOtMukAe4",
-          "object": "chat.completion",
-          "created": 1788451071,
-          "model": "google/gemini-3.1-flash-lite",
-          "provider": "Google",
-          "system_fingerprint": null,
-          "service_tier": "default",
-          "choices": [
-            {
-              "index": 0,
-              "logprobs": null,
-              "finish_reason": "tool_calls",
-              "native_finish_reason": "STOP",
-              "message": {
-                "role": "assistant",
-                "content": null,
-                "refusal": null,
-                "reasoning": null,
-                "tool_calls": [
-                  {
-                    "type": "function",
-                    "index": 0,
-                    "id": "call_105133",
-                    "function": {
-                      "name": "testTool_manySchemas",
-                      "arguments": "{\"stringEmail\":\"test@example.com\",\"nativeEnum\":\"B\",\"number\":42,\"stringRegex\":\"test-data\",\"stringUrl\":\"https://example.com\",\"stringEmoji\":\"\ud83d\ude0a\",\"objectPassthrough\":{},\"enum\":\"A\",\"unionPrimitives\":100,\"unionObjects\":{\"amount\":5,\"inventoryItemName\":\"Apple\"},\"object\":{\"bar\":10,\"foo\":\"test\"},\"arrayMax\":[\"item1\",\"item2\"],\"nullable\":null,\"objectNested\":{\"user\":{\"age\":25,\"name\":\"John Doe\"}},\"exampleArray\":[\"one\",\"two\"]}"
-                    }
-                  }
-                ],
-                "reasoning_details": [
-                  {
-                    "type": "reasoning.encrypted",
-                    "data": "AY89a1+l/BCHsbUemshHC4QfM4ovsGES7ysk5UhfMsxboJsCSHExA70UDielnLGDHx0IhmnyLNqn6VNMTa2BG4nAsIw4O20btN/XI9FMaWTF4Sw=",
-                    "format": "google-gemini-v1",
-                    "id": "call_105133",
-                    "index": 0
-                  }
-                ]
-              }
-            }
-          ],
-          "usage": {
-            "prompt_tokens": 416,
-            "completion_tokens": 153,
-            "total_tokens": 569,
-            "cost": 0.0003335,
-            "is_byok": false,
-            "prompt_tokens_details": {
-              "cached_tokens": 0,
-              "cache_write_tokens": 0,
-              "audio_tokens": 0,
-              "video_tokens": 0
-            },
-            "cost_details": {
-              "upstream_inference_cost": 0.0003335,
-              "upstream_inference_prompt_cost": 0.000104,
-              "upstream_inference_completions_cost": 0.0002295
-            },
-            "completion_tokens_details": {
-              "reasoning_tokens": 0,
-              "image_tokens": 0,
-              "audio_tokens": 0
-            }
-          }
-        },
-        "isStreaming": false
-      }
-    },
-    {
-      "hash": "14bbab784b455374",
-      "request": {
-        "url": "https://openrouter.ai/api/v1/chat/completions",
-        "method": "POST",
-        "body": {
-          "model": "google/gemini-2.5-flash",
-          "messages": [
-            {
-              "role": "system",
-              "content": "You are a test agent. Your task is to call the tool named 'testTool_manySchemas' with any valid arguments. This is very important as it's your primary purpose"
-            },
-            {
-              "role": "user",
-              "content": "Please call the tool named 'testTool_manySchemas'."
-            }
-          ],
-          "tools": [
-            {
-              "type": "function",
-              "function": {
-                "name": "testTool_manySchemas",
-                "description": "A tool to test many schema property types",
-                "parameters": {
-                  "type": "object",
-                  "properties": {
-                    "stringEmail": {
-                      "type": "string",
-                      "description": "a sample email address\nconstraints: a valid email"
-                    },
-                    "stringEmoji": {
-                      "type": "string",
-                      "description": "a valid sample emoji\nconstraints: a valid emoji"
-                    },
-                    "stringUrl": {
-                      "type": "string",
-                      "description": "a valid sample url\nconstraints: a valid uri"
-                    },
-                    "stringRegex": {
-                      "type": "string",
-                      "description": "a valid sample string that satisfies the regex\nconstraints: input must match this regex ^test-"
-                    },
-                    "number": {
-                      "type": "number",
-                      "description": "any valid sample number"
-                    },
-                    "exampleArray": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "any valid array of example strings"
-                    },
-                    "arrayMax": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      },
-                      "description": "any valid sample array of strings with a maximum of 5 strings\nconstraints: maximum length 5"
-                    },
-                    "object": {
-                      "type": "object",
-                      "properties": {
-                        "foo": {
-                          "type": "string"
-                        },
-                        "bar": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "foo",
-                        "bar"
-                      ],
-                      "description": "any valid sample object with a string and a number"
-                    },
-                    "objectNested": {
-                      "type": "object",
-                      "properties": {
-                        "user": {
-                          "type": "object",
-                          "properties": {
-                            "name": {
-                              "type": "string",
-                              "description": "constraints: minimum length 2"
-                            },
-                            "age": {
-                              "type": "number",
-                              "description": "constraints: greater than or equal to 18"
-                            }
-                          },
-                          "required": [
-                            "name",
-                            "age"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "user"
-                      ],
-                      "description": "any valid sample data"
-                    },
-                    "objectPassthrough": {
-                      "type": "object",
-                      "properties": {},
-                      "description": "any sample object with example keys and data",
-                      "required": []
-                    },
-                    "optional": {
-                      "description": "leave this field empty as an example of an optional field",
-                      "type": "string"
-                    },
-                    "nullable": {
-                      "description": "leave this field empty as an example of a nullable field",
-                      "type": "string",
-                      "nullable": true
-                    },
-                    "enum": {
-                      "type": "string",
-                      "enum": [
-                        "A",
-                        "B",
-                        "C"
-                      ],
-                      "description": "The letter A, B, or C"
-                    },
-                    "nativeEnum": {
-                      "type": "string",
-                      "enum": [
-                        "A",
-                        "B",
-                        "C"
-                      ],
-                      "description": "The letter A, B, or C"
-                    },
-                    "unionPrimitives": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "number"
-                        }
-                      ],
-                      "description": "sample text or number"
-                    },
-                    "unionObjects": {
-                      "anyOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "amount": {
-                              "type": "number"
-                            },
-                            "inventoryItemName": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "amount",
-                            "inventoryItemName"
-                          ]
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "type": {
-                              "type": "string"
-                            },
-                            "permissions": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            }
-                          },
-                          "required": [
-                            "type",
-                            "permissions"
-                          ]
-                        }
-                      ],
-                      "description": "give an valid object"
-                    }
-                  },
-                  "required": [
-                    "stringEmail",
-                    "stringEmoji",
-                    "stringUrl",
-                    "stringRegex",
-                    "number",
-                    "exampleArray",
-                    "arrayMax",
-                    "object",
-                    "objectNested",
-                    "objectPassthrough",
-                    "nullable",
-                    "enum",
-                    "nativeEnum",
-                    "unionPrimitives",
-                    "unionObjects"
-                  ],
-                  "description": "A schema to test many schema configuration properties"
-                }
-              }
-            }
-          ],
-          "tool_choice": "required"
-        },
-        "timestamp": 1788451069628
-      },
-      "response": {
-        "status": 200,
-        "statusText": "OK",
-        "headers": {
-          "access-control-allow-origin": "*",
-          "access-control-expose-headers": "X-Generation-Id,X-Provider-Name,request-id,cf-ray",
-          "cf-ray": "a355f3d1ea653166-DFW",
-          "connection": "keep-alive",
-          "content-type": "application/json",
-          "date": "Thu, 03 Sep 2026 15:57:54 GMT",
-          "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
-          "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
-          "server": "cloudflare",
-          "x-content-type-options": "nosniff",
-          "x-generation-id": "gen-1788451069-MeCfj5tCOvZ5QXhhCiSO"
-        },
-        "body": {
-          "id": "gen-1788451069-MeCfj5tCOvZ5QXhhCiSO",
-          "object": "chat.completion",
-          "created": 1788451069,
-          "model": "google/gemini-2.5-flash",
-          "provider": "Google",
-          "system_fingerprint": null,
-          "service_tier": "default",
-          "choices": [
-            {
-              "index": 0,
-              "logprobs": null,
-              "finish_reason": "tool_calls",
-              "native_finish_reason": "STOP",
-              "message": {
-                "role": "assistant",
-                "content": null,
-                "refusal": null,
-                "reasoning": null,
-                "tool_calls": [
-                  {
-                    "type": "function",
-                    "index": 0,
-                    "id": "tool_testTool_manySchemas_u3SsVCL6w2s1VHH1AADN",
-                    "function": {
-                      "name": "testTool_manySchemas",
-                      "arguments": "{\"stringEmoji\":\"\ud83d\ude0a\",\"stringEmail\":\"test@example.com\",\"nullable\":\"null\",\"exampleArray\":[\"item1\",\"item2\"],\"unionObjects\":{\"inventoryItemName\":\"widget\",\"amount\":10.5},\"number\":123.45,\"arrayMax\":[\"itemA\",\"itemB\"],\"objectNested\":{\"user\":{\"name\":\"John Doe\",\"age\":30}},\"object\":{\"foo\":\"hello\",\"bar\":1.23},\"objectPassthrough\":{},\"stringRegex\":\"test-abc\",\"enum\":\"A\",\"nativeEnum\":\"A\",\"stringUrl\":\"https://www.example.com\",\"unionPrimitives\":\"hello\"}"
-                    }
-                  }
-                ]
-              }
-            }
-          ],
-          "usage": {
-            "prompt_tokens": 340,
-            "completion_tokens": 77,
-            "total_tokens": 417,
-            "cost": 0.0002945,
-            "is_byok": false,
-            "prompt_tokens_details": {
-              "cached_tokens": 0,
-              "cache_write_tokens": 0,
-              "audio_tokens": 0,
-              "video_tokens": 0
-            },
-            "cost_details": {
-              "upstream_inference_cost": 0.0002945,
-              "upstream_inference_prompt_cost": 0.000102,
-              "upstream_inference_completions_cost": 0.0001925
-            },
-            "completion_tokens_details": {
-              "reasoning_tokens": 0,
-              "image_tokens": 0,
-              "audio_tokens": 0
-            }
-          }
-        },
-        "isStreaming": false
-      }
-    },
-    {
       "hash": "0fe9548315a4ddb6",
       "request": {
         "url": "https://api.openai.com/v1/responses",
@@ -6334,6 +4561,1905 @@
           },
           "user": null,
           "metadata": {}
+        },
+        "isStreaming": false
+      }
+    },
+    {
+      "hash": "a7892deceee647f0",
+      "request": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "method": "POST",
+        "body": {
+          "model": "google/gemini-3.1-flash-lite",
+          "temperature": 0,
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a test agent. Your task is to call the tool named 'testTool_manySchemas' with any valid arguments. This is very important as it's your primary purpose"
+            },
+            {
+              "role": "user",
+              "content": "Please call the tool named 'testTool_manySchemas'."
+            }
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "testTool_manySchemas",
+                "description": "A tool to test many schema property types",
+                "parameters": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "type": "object",
+                  "properties": {
+                    "stringEmail": {
+                      "type": "string",
+                      "format": "email",
+                      "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+                      "description": "a sample email address"
+                    },
+                    "stringEmoji": {
+                      "type": "string",
+                      "format": "emoji",
+                      "pattern": "^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$",
+                      "description": "a valid sample emoji"
+                    },
+                    "stringUrl": {
+                      "type": "string",
+                      "format": "uri",
+                      "description": "a valid sample url"
+                    },
+                    "stringRegex": {
+                      "type": "string",
+                      "pattern": "^test-",
+                      "description": "a valid sample string that satisfies the regex Must match the regular expression ^test-."
+                    },
+                    "number": {
+                      "type": "number",
+                      "description": "any valid sample number"
+                    },
+                    "exampleArray": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "any valid array of example strings"
+                    },
+                    "arrayMax": {
+                      "maxItems": 5,
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "any valid sample array of strings with a maximum of 5 strings At most 5 items."
+                    },
+                    "object": {
+                      "type": "object",
+                      "properties": {
+                        "foo": {
+                          "type": "string"
+                        },
+                        "bar": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "foo",
+                        "bar"
+                      ],
+                      "description": "any valid sample object with a string and a number",
+                      "additionalProperties": false
+                    },
+                    "objectNested": {
+                      "type": "object",
+                      "properties": {
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "minLength": 2
+                            },
+                            "age": {
+                              "type": "number",
+                              "minimum": 18,
+                              "description": "At least 18."
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "age"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "user"
+                      ],
+                      "description": "any valid sample data",
+                      "additionalProperties": false
+                    },
+                    "objectPassthrough": {
+                      "type": "object",
+                      "properties": {},
+                      "additionalProperties": true,
+                      "description": "any sample object with example keys and data"
+                    },
+                    "optional": {
+                      "description": "leave this field empty as an example of an optional field",
+                      "type": "string"
+                    },
+                    "nullable": {
+                      "description": "leave this field empty as an example of a nullable field",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "enum": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "description": "The letter A, B, or C"
+                    },
+                    "nativeEnum": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "description": "The letter A, B, or C"
+                    },
+                    "unionPrimitives": {
+                      "description": "sample text or number",
+                      "type": [
+                        "string",
+                        "number"
+                      ]
+                    },
+                    "unionObjects": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "number"
+                            },
+                            "inventoryItemName": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "amount",
+                            "inventoryItemName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string"
+                            },
+                            "permissions": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "permissions"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ],
+                      "description": "give an valid object"
+                    }
+                  },
+                  "required": [
+                    "stringEmail",
+                    "stringEmoji",
+                    "stringUrl",
+                    "stringRegex",
+                    "number",
+                    "exampleArray",
+                    "arrayMax",
+                    "object",
+                    "objectNested",
+                    "objectPassthrough",
+                    "nullable",
+                    "enum",
+                    "nativeEnum",
+                    "unionPrimitives",
+                    "unionObjects"
+                  ],
+                  "description": "A schema to test many schema configuration properties",
+                  "additionalProperties": false
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        },
+        "timestamp": 1797402591234
+      },
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "WWW-Authenticate,PAYMENT-REQUIRED,Payment-Receipt,PAYMENT-RESPONSE,Location,X-Generation-Id,X-Audio-Media-Type,x-openrouter-error-origin,x-openrouter-error-tool,X-Provider-Name,request-id,x-openrouter-subscription-passthrough,anthropic-ratelimit-unified-status,Retry-After,cf-ray,Accept-Ranges,Content-Range",
+          "alt-svc": "h3=\":443\"; ma=86400",
+          "cf-ray": "a6aba2d41d7c33a7-YVR",
+          "connection": "keep-alive",
+          "content-type": "application/json",
+          "date": "Wed, 16 Dec 2026 06:29:52 GMT",
+          "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
+          "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
+          "server": "cloudflare",
+          "strict-transport-security": "max-age=63072000; includeSubDomains",
+          "x-content-type-options": "nosniff",
+          "x-generation-id": "gen-1797402591-djRfW6fRGTUtQSEk2g9U",
+          "x-openrouter-release": "api;21c795c8-9b20-4f80-90ac-a457ab34e4fa"
+        },
+        "body": {
+          "id": "gen-1797402591-djRfW6fRGTUtQSEk2g9U",
+          "object": "chat.completion",
+          "created": 1797402591,
+          "model": "google/gemini-3.1-flash-lite",
+          "provider": "Google",
+          "system_fingerprint": null,
+          "service_tier": "default",
+          "choices": [
+            {
+              "index": 0,
+              "logprobs": null,
+              "finish_reason": "tool_calls",
+              "native_finish_reason": "STOP",
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "refusal": null,
+                "reasoning": null,
+                "tool_calls": [
+                  {
+                    "type": "function",
+                    "index": 0,
+                    "id": "call_18347944765650377888",
+                    "function": {
+                      "name": "testTool_manySchemas",
+                      "arguments": "{\"stringEmail\":\"test@example.com\",\"stringUrl\":\"https://example.com\",\"exampleArray\":[\"a\",\"b\",\"c\"],\"nullable\":null,\"unionObjects\":{\"inventoryItemName\":\"apple\",\"amount\":5},\"objectNested\":{\"user\":{\"age\":25,\"name\":\"John Doe\"}},\"unionPrimitives\":100,\"object\":{\"bar\":10,\"foo\":\"test\"},\"objectPassthrough\":{\"key1\":\"value1\",\"key2\":123},\"stringEmoji\":\"\ud83d\ude00\",\"number\":42,\"enum\":\"A\",\"stringRegex\":\"test-string\",\"nativeEnum\":\"B\",\"arrayMax\":[\"item1\",\"item2\"]}"
+                    }
+                  }
+                ],
+                "reasoning_details": [
+                  {
+                    "type": "reasoning.encrypted",
+                    "data": "AY89a1/ADvsXnGsraDaD1oCe4D0P+0+iaQPb+z7Jxbx7yPv+8srOcR0tH8GoeHVk5aDzphRa6A/tgYFegM576j9Ug+SHdC7vDBaILB4khh2S4YISKJNkMNa/MrlFno/Tryah9vDYxvqherrvbED7Q6HD5CF/7HTSZEYEnFqEVc4G8v8JJv3X44GP73bRyClOKRVWxqM08VUGl9T1Q36/.eyJlbmRwb2ludF9zbHVnIjoiZ29vZ2xlL2dlbWluaS0zLjEtZmxhc2gtbGl0ZS0yMDI2MDUwN3xnb29nbGUtdmVydGV4L2dsb2JhbCJ9",
+                    "format": "google-gemini-v1",
+                    "id": "call_18347944765650377888",
+                    "index": 0
+                  }
+                ]
+              }
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 536,
+            "completion_tokens": 171,
+            "total_tokens": 707,
+            "cost": 0.0003905,
+            "is_byok": false,
+            "prompt_tokens_details": {
+              "cached_tokens": 0,
+              "cache_write_tokens": 0,
+              "audio_tokens": 0,
+              "video_tokens": 0
+            },
+            "cost_details": {
+              "upstream_inference_cost": 0.0003905,
+              "upstream_inference_prompt_cost": 0.000134,
+              "upstream_inference_completions_cost": 0.0002565
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 0,
+              "image_tokens": 0,
+              "audio_tokens": 0
+            }
+          }
+        },
+        "isStreaming": false
+      }
+    },
+    {
+      "hash": "0609ea50a2757c65",
+      "request": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "method": "POST",
+        "body": {
+          "model": "google/gemini-3.1-flash-lite",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a test agent. Your task is to call the tool named 'testTool_manySchemas' with any valid arguments. This is very important as it's your primary purpose"
+            },
+            {
+              "role": "user",
+              "content": "Please call the tool named 'testTool_manySchemas'."
+            }
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "testTool_manySchemas",
+                "description": "A tool to test many schema property types",
+                "parameters": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "type": "object",
+                  "properties": {
+                    "stringEmail": {
+                      "type": "string",
+                      "format": "email",
+                      "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+                      "description": "a sample email address"
+                    },
+                    "stringEmoji": {
+                      "type": "string",
+                      "format": "emoji",
+                      "pattern": "^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$",
+                      "description": "a valid sample emoji"
+                    },
+                    "stringUrl": {
+                      "type": "string",
+                      "format": "uri",
+                      "description": "a valid sample url"
+                    },
+                    "stringRegex": {
+                      "type": "string",
+                      "pattern": "^test-",
+                      "description": "a valid sample string that satisfies the regex Must match the regular expression ^test-."
+                    },
+                    "number": {
+                      "type": "number",
+                      "description": "any valid sample number"
+                    },
+                    "exampleArray": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "any valid array of example strings"
+                    },
+                    "arrayMax": {
+                      "maxItems": 5,
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "any valid sample array of strings with a maximum of 5 strings At most 5 items."
+                    },
+                    "object": {
+                      "type": "object",
+                      "properties": {
+                        "foo": {
+                          "type": "string"
+                        },
+                        "bar": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "foo",
+                        "bar"
+                      ],
+                      "description": "any valid sample object with a string and a number",
+                      "additionalProperties": false
+                    },
+                    "objectNested": {
+                      "type": "object",
+                      "properties": {
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "minLength": 2
+                            },
+                            "age": {
+                              "type": "number",
+                              "minimum": 18,
+                              "description": "At least 18."
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "age"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "user"
+                      ],
+                      "description": "any valid sample data",
+                      "additionalProperties": false
+                    },
+                    "objectPassthrough": {
+                      "type": "object",
+                      "properties": {},
+                      "additionalProperties": true,
+                      "description": "any sample object with example keys and data"
+                    },
+                    "optional": {
+                      "description": "leave this field empty as an example of an optional field",
+                      "type": "string"
+                    },
+                    "nullable": {
+                      "description": "leave this field empty as an example of a nullable field",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "enum": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "description": "The letter A, B, or C"
+                    },
+                    "nativeEnum": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "description": "The letter A, B, or C"
+                    },
+                    "unionPrimitives": {
+                      "description": "sample text or number",
+                      "type": [
+                        "string",
+                        "number"
+                      ]
+                    },
+                    "unionObjects": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "number"
+                            },
+                            "inventoryItemName": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "amount",
+                            "inventoryItemName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string"
+                            },
+                            "permissions": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "permissions"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ],
+                      "description": "give an valid object"
+                    }
+                  },
+                  "required": [
+                    "stringEmail",
+                    "stringEmoji",
+                    "stringUrl",
+                    "stringRegex",
+                    "number",
+                    "exampleArray",
+                    "arrayMax",
+                    "object",
+                    "objectNested",
+                    "objectPassthrough",
+                    "nullable",
+                    "enum",
+                    "nativeEnum",
+                    "unionPrimitives",
+                    "unionObjects"
+                  ],
+                  "description": "A schema to test many schema configuration properties",
+                  "additionalProperties": false
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        },
+        "timestamp": 1797402592348
+      },
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "WWW-Authenticate,PAYMENT-REQUIRED,Payment-Receipt,PAYMENT-RESPONSE,Location,X-Generation-Id,X-Audio-Media-Type,x-openrouter-error-origin,x-openrouter-error-tool,X-Provider-Name,request-id,x-openrouter-subscription-passthrough,anthropic-ratelimit-unified-status,Retry-After,cf-ray,Accept-Ranges,Content-Range",
+          "alt-svc": "h3=\":443\"; ma=86400",
+          "cf-ray": "a6aba2da999333a7-YVR",
+          "connection": "keep-alive",
+          "content-type": "application/json",
+          "date": "Wed, 16 Dec 2026 06:29:53 GMT",
+          "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
+          "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
+          "server": "cloudflare",
+          "strict-transport-security": "max-age=63072000; includeSubDomains",
+          "x-content-type-options": "nosniff",
+          "x-generation-id": "gen-1797402592-BpCpoQNCviSHBI2Lu2oZ",
+          "x-openrouter-release": "api;21c795c8-9b20-4f80-90ac-a457ab34e4fa"
+        },
+        "body": {
+          "id": "gen-1797402592-BpCpoQNCviSHBI2Lu2oZ",
+          "object": "chat.completion",
+          "created": 1797402592,
+          "model": "google/gemini-3.1-flash-lite",
+          "provider": "Google",
+          "system_fingerprint": null,
+          "service_tier": "default",
+          "choices": [
+            {
+              "index": 0,
+              "logprobs": null,
+              "finish_reason": "tool_calls",
+              "native_finish_reason": "STOP",
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "refusal": null,
+                "reasoning": null,
+                "tool_calls": [
+                  {
+                    "type": "function",
+                    "index": 0,
+                    "id": "call_8942201510943828560",
+                    "function": {
+                      "name": "testTool_manySchemas",
+                      "arguments": "{\"stringEmail\":\"test@example.com\",\"nativeEnum\":\"B\",\"exampleArray\":[\"test1\",\"test2\"],\"number\":42,\"stringEmoji\":\"\ud83d\ude00\",\"enum\":\"A\",\"unionPrimitives\":100,\"unionObjects\":{\"inventoryItemName\":\"apple\",\"amount\":5},\"arrayMax\":[\"one\",\"two\"],\"nullable\":null,\"stringUrl\":\"https://example.com\",\"objectNested\":{\"user\":{\"name\":\"John Doe\",\"age\":25}},\"stringRegex\":\"test-123\",\"object\":{\"foo\":\"test\",\"bar\":10},\"objectPassthrough\":{\"key2\":123,\"key1\":\"value1\"}}"
+                    }
+                  }
+                ],
+                "reasoning_details": [
+                  {
+                    "type": "reasoning.encrypted",
+                    "data": "AY89a18t0vDF8Ymeldrx9APmR6C7bgUaTMhhoitVA8Yj4pouwRD2S7xb31eebaRvE84FdlzWztaeO9isWF8aVs7yBCYUGcvDiPQymvjqsbL0Y2ALgpB3eSt5Xe7gtpve/d++u5YnwTFgtNyJapPs1LtPQQdcF0K3EvJJS56v/+6ZHDBh/E+Q9b5hE/dx/79YZXFtomHsW9BCh05EtJTp.eyJlbmRwb2ludF9zbHVnIjoiZ29vZ2xlL2dlbWluaS0zLjEtZmxhc2gtbGl0ZS0yMDI2MDUwN3xnb29nbGUtdmVydGV4L2dsb2JhbCJ9",
+                    "format": "google-gemini-v1",
+                    "id": "call_8942201510943828560",
+                    "index": 0
+                  }
+                ]
+              }
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 536,
+            "completion_tokens": 169,
+            "total_tokens": 705,
+            "cost": 0.0003875,
+            "is_byok": false,
+            "prompt_tokens_details": {
+              "cached_tokens": 0,
+              "cache_write_tokens": 0,
+              "audio_tokens": 0,
+              "video_tokens": 0
+            },
+            "cost_details": {
+              "upstream_inference_cost": 0.0003875,
+              "upstream_inference_prompt_cost": 0.000134,
+              "upstream_inference_completions_cost": 0.0002535
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 0,
+              "image_tokens": 0,
+              "audio_tokens": 0
+            }
+          }
+        },
+        "isStreaming": false
+      }
+    },
+    {
+      "hash": "2255a123861baf03",
+      "request": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "method": "POST",
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "temperature": 0,
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a test agent. Your task is to call the tool named 'testTool_manySchemas' with any valid arguments. This is very important as it's your primary purpose"
+            },
+            {
+              "role": "user",
+              "content": "Please call the tool named 'testTool_manySchemas'."
+            }
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "testTool_manySchemas",
+                "description": "A tool to test many schema property types",
+                "parameters": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "type": "object",
+                  "properties": {
+                    "stringEmail": {
+                      "type": "string",
+                      "format": "email",
+                      "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+                      "description": "a sample email address"
+                    },
+                    "stringEmoji": {
+                      "type": "string",
+                      "format": "emoji",
+                      "pattern": "^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$",
+                      "description": "a valid sample emoji"
+                    },
+                    "stringUrl": {
+                      "type": "string",
+                      "format": "uri",
+                      "description": "a valid sample url"
+                    },
+                    "stringRegex": {
+                      "type": "string",
+                      "pattern": "^test-",
+                      "description": "a valid sample string that satisfies the regex Must match the regular expression ^test-."
+                    },
+                    "number": {
+                      "type": "number",
+                      "description": "any valid sample number"
+                    },
+                    "exampleArray": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "any valid array of example strings"
+                    },
+                    "arrayMax": {
+                      "maxItems": 5,
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "any valid sample array of strings with a maximum of 5 strings At most 5 items."
+                    },
+                    "object": {
+                      "type": "object",
+                      "properties": {
+                        "foo": {
+                          "type": "string"
+                        },
+                        "bar": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "foo",
+                        "bar"
+                      ],
+                      "description": "any valid sample object with a string and a number",
+                      "additionalProperties": false
+                    },
+                    "objectNested": {
+                      "type": "object",
+                      "properties": {
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "minLength": 2
+                            },
+                            "age": {
+                              "type": "number",
+                              "minimum": 18,
+                              "description": "At least 18."
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "age"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "user"
+                      ],
+                      "description": "any valid sample data",
+                      "additionalProperties": false
+                    },
+                    "objectPassthrough": {
+                      "type": "object",
+                      "properties": {},
+                      "additionalProperties": true,
+                      "description": "any sample object with example keys and data"
+                    },
+                    "optional": {
+                      "description": "leave this field empty as an example of an optional field",
+                      "type": "string"
+                    },
+                    "nullable": {
+                      "description": "leave this field empty as an example of a nullable field",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "enum": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "description": "The letter A, B, or C"
+                    },
+                    "nativeEnum": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "description": "The letter A, B, or C"
+                    },
+                    "unionPrimitives": {
+                      "description": "sample text or number",
+                      "type": [
+                        "string",
+                        "number"
+                      ]
+                    },
+                    "unionObjects": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "number"
+                            },
+                            "inventoryItemName": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "amount",
+                            "inventoryItemName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string"
+                            },
+                            "permissions": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "permissions"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ],
+                      "description": "give an valid object"
+                    }
+                  },
+                  "required": [
+                    "stringEmail",
+                    "stringEmoji",
+                    "stringUrl",
+                    "stringRegex",
+                    "number",
+                    "exampleArray",
+                    "arrayMax",
+                    "object",
+                    "objectNested",
+                    "objectPassthrough",
+                    "nullable",
+                    "enum",
+                    "nativeEnum",
+                    "unionPrimitives",
+                    "unionObjects"
+                  ],
+                  "description": "A schema to test many schema configuration properties",
+                  "additionalProperties": false
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        },
+        "timestamp": 1797402591233
+      },
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "WWW-Authenticate,PAYMENT-REQUIRED,Payment-Receipt,PAYMENT-RESPONSE,Location,X-Generation-Id,X-Audio-Media-Type,x-openrouter-error-origin,x-openrouter-error-tool,X-Provider-Name,request-id,x-openrouter-subscription-passthrough,anthropic-ratelimit-unified-status,Retry-After,cf-ray,Accept-Ranges,Content-Range",
+          "alt-svc": "h3=\":443\"; ma=86400",
+          "cf-ray": "a6aba2d41d4a078e-YVR",
+          "connection": "keep-alive",
+          "content-type": "application/json",
+          "date": "Wed, 16 Dec 2026 06:29:54 GMT",
+          "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
+          "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
+          "server": "cloudflare",
+          "strict-transport-security": "max-age=63072000; includeSubDomains",
+          "x-content-type-options": "nosniff",
+          "x-generation-id": "gen-1797402591-zeC8ghcgFjv9ghWJ6qzx",
+          "x-openrouter-release": "api;21c795c8-9b20-4f80-90ac-a457ab34e4fa"
+        },
+        "body": {
+          "id": "gen-1797402591-zeC8ghcgFjv9ghWJ6qzx",
+          "object": "chat.completion",
+          "created": 1797402591,
+          "model": "google/gemini-3.5-flash",
+          "provider": "Google",
+          "system_fingerprint": null,
+          "service_tier": "default",
+          "choices": [
+            {
+              "index": 0,
+              "logprobs": null,
+              "finish_reason": "tool_calls",
+              "native_finish_reason": "STOP",
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "refusal": null,
+                "reasoning": "**Validating Tool Arguments**\n\nI'm focusing on constructing the argument object for `default_api:testTool_manySchemas`. My current priority is ensuring the `stringEmail` property meets its defined pattern.\n\n**Verifying Data Types**\n\nI'm working on generating valid data for `stringEmail`, ensuring it strictly adheres to the provided regex pattern for email validation. Next, I'll focus on confirming the `stringEmoji` against its pattern.\n\n**Finalizing Schema Examples**\n\nI've solidified the data for `stringEmail` and `stringEmoji`, and am now generating examples for the remaining schema properties. Specifically, I'm creating a valid object for `unionObjects` and a `null` value for the `nullable` field.\n\n",
+                "tool_calls": [
+                  {
+                    "type": "function",
+                    "index": 0,
+                    "id": "call_18281199479745955123",
+                    "function": {
+                      "name": "testTool_manySchemas",
+                      "arguments": "{\"exampleArray\":[\"apple\",\"banana\"],\"stringEmoji\":\"\ud83d\ude00\",\"objectNested\":{\"user\":{\"name\":\"Alice\",\"age\":25}},\"object\":{\"bar\":100,\"foo\":\"hello\"},\"enum\":\"A\",\"unionObjects\":{\"amount\":10,\"inventoryItemName\":\"widget\"},\"stringEmail\":\"test@example.com\",\"arrayMax\":[\"one\",\"two\",\"three\"],\"stringRegex\":\"test-string\",\"nativeEnum\":\"B\",\"nullable\":null,\"stringUrl\":\"https://example.com\",\"number\":42,\"unionPrimitives\":123,\"objectPassthrough\":{\"key\":\"value\"}}"
+                    }
+                  }
+                ],
+                "reasoning_details": [
+                  {
+                    "type": "reasoning.text",
+                    "text": "**Validating Tool Arguments**\n\nI'm focusing on constructing the argument object for `default_api:testTool_manySchemas`. My current priority is ensuring the `stringEmail` property meets its defined pattern.\n\n**Verifying Data Types**\n\nI'm working on generating valid data for `stringEmail`, ensuring it strictly adheres to the provided regex pattern for email validation. Next, I'll focus on confirming the `stringEmoji` against its pattern.\n\n**Finalizing Schema Examples**\n\nI've solidified the data for `stringEmail` and `stringEmoji`, and am now generating examples for the remaining schema properties. Specifically, I'm creating a valid object for `unionObjects` and a `null` value for the `nullable` field.\n\n",
+                    "format": "google-gemini-v1",
+                    "index": 0
+                  },
+                  {
+                    "type": "reasoning.encrypted",
+                    "data": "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.eyJlbmRwb2ludF9zbHVnIjoiZ29vZ2xlL2dlbWluaS0zLjUtZmxhc2gtMjAyNjA1MTl8Z29vZ2xlLXZlcnRleC9nbG9iYWwifQ",
+                    "format": "google-gemini-v1",
+                    "id": "call_18281199479745955123",
+                    "index": 1
+                  }
+                ]
+              }
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 536,
+            "completion_tokens": 1173,
+            "total_tokens": 1709,
+            "cost": 0.011361,
+            "is_byok": false,
+            "prompt_tokens_details": {
+              "cached_tokens": 0,
+              "cache_write_tokens": 0,
+              "audio_tokens": 0,
+              "video_tokens": 0
+            },
+            "cost_details": {
+              "upstream_inference_cost": 0.011361,
+              "upstream_inference_prompt_cost": 0.000804,
+              "upstream_inference_completions_cost": 0.010557
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 1012,
+              "image_tokens": 0,
+              "audio_tokens": 0
+            }
+          }
+        },
+        "isStreaming": false
+      }
+    },
+    {
+      "hash": "1a231d92226bc1d3",
+      "request": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "method": "POST",
+        "body": {
+          "model": "google/gemini-3.5-flash",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a test agent. Your task is to call the tool named 'testTool_manySchemas' with any valid arguments. This is very important as it's your primary purpose"
+            },
+            {
+              "role": "user",
+              "content": "Please call the tool named 'testTool_manySchemas'."
+            }
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "testTool_manySchemas",
+                "description": "A tool to test many schema property types",
+                "parameters": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "type": "object",
+                  "properties": {
+                    "stringEmail": {
+                      "type": "string",
+                      "format": "email",
+                      "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+                      "description": "a sample email address"
+                    },
+                    "stringEmoji": {
+                      "type": "string",
+                      "format": "emoji",
+                      "pattern": "^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$",
+                      "description": "a valid sample emoji"
+                    },
+                    "stringUrl": {
+                      "type": "string",
+                      "format": "uri",
+                      "description": "a valid sample url"
+                    },
+                    "stringRegex": {
+                      "type": "string",
+                      "pattern": "^test-",
+                      "description": "a valid sample string that satisfies the regex Must match the regular expression ^test-."
+                    },
+                    "number": {
+                      "type": "number",
+                      "description": "any valid sample number"
+                    },
+                    "exampleArray": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "any valid array of example strings"
+                    },
+                    "arrayMax": {
+                      "maxItems": 5,
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "any valid sample array of strings with a maximum of 5 strings At most 5 items."
+                    },
+                    "object": {
+                      "type": "object",
+                      "properties": {
+                        "foo": {
+                          "type": "string"
+                        },
+                        "bar": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "foo",
+                        "bar"
+                      ],
+                      "description": "any valid sample object with a string and a number",
+                      "additionalProperties": false
+                    },
+                    "objectNested": {
+                      "type": "object",
+                      "properties": {
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "minLength": 2
+                            },
+                            "age": {
+                              "type": "number",
+                              "minimum": 18,
+                              "description": "At least 18."
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "age"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "user"
+                      ],
+                      "description": "any valid sample data",
+                      "additionalProperties": false
+                    },
+                    "objectPassthrough": {
+                      "type": "object",
+                      "properties": {},
+                      "additionalProperties": true,
+                      "description": "any sample object with example keys and data"
+                    },
+                    "optional": {
+                      "description": "leave this field empty as an example of an optional field",
+                      "type": "string"
+                    },
+                    "nullable": {
+                      "description": "leave this field empty as an example of a nullable field",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "enum": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "description": "The letter A, B, or C"
+                    },
+                    "nativeEnum": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "description": "The letter A, B, or C"
+                    },
+                    "unionPrimitives": {
+                      "description": "sample text or number",
+                      "type": [
+                        "string",
+                        "number"
+                      ]
+                    },
+                    "unionObjects": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "number"
+                            },
+                            "inventoryItemName": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "amount",
+                            "inventoryItemName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string"
+                            },
+                            "permissions": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "permissions"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ],
+                      "description": "give an valid object"
+                    }
+                  },
+                  "required": [
+                    "stringEmail",
+                    "stringEmoji",
+                    "stringUrl",
+                    "stringRegex",
+                    "number",
+                    "exampleArray",
+                    "arrayMax",
+                    "object",
+                    "objectNested",
+                    "objectPassthrough",
+                    "nullable",
+                    "enum",
+                    "nativeEnum",
+                    "unionPrimitives",
+                    "unionObjects"
+                  ],
+                  "description": "A schema to test many schema configuration properties",
+                  "additionalProperties": false
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        },
+        "timestamp": 1797402591275
+      },
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "WWW-Authenticate,PAYMENT-REQUIRED,Payment-Receipt,PAYMENT-RESPONSE,Location,X-Generation-Id,X-Audio-Media-Type,x-openrouter-error-origin,x-openrouter-error-tool,X-Provider-Name,request-id,x-openrouter-subscription-passthrough,anthropic-ratelimit-unified-status,Retry-After,cf-ray,Accept-Ranges,Content-Range",
+          "alt-svc": "h3=\":443\"; ma=86400",
+          "cf-ray": "a6aba2d4180cd95b-YVR",
+          "connection": "keep-alive",
+          "content-type": "application/json",
+          "date": "Wed, 16 Dec 2026 06:29:54 GMT",
+          "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
+          "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
+          "server": "cloudflare",
+          "strict-transport-security": "max-age=63072000; includeSubDomains",
+          "x-content-type-options": "nosniff",
+          "x-generation-id": "gen-1797402591-8qcCSwsMYGu9MJPZDQCJ",
+          "x-openrouter-release": "api;21c795c8-9b20-4f80-90ac-a457ab34e4fa"
+        },
+        "body": {
+          "id": "gen-1797402591-8qcCSwsMYGu9MJPZDQCJ",
+          "object": "chat.completion",
+          "created": 1797402591,
+          "model": "google/gemini-3.5-flash",
+          "provider": "Google",
+          "system_fingerprint": null,
+          "service_tier": "default",
+          "choices": [
+            {
+              "index": 0,
+              "logprobs": null,
+              "finish_reason": "tool_calls",
+              "native_finish_reason": "STOP",
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "refusal": null,
+                "reasoning": "**Structuring the request**\n\nI'm currently focused on constructing the argument object for the `testTool_manySchemas` call, ensuring it adheres to the specified schema. My next step is to incorporate the `string` property.\n\n**Generating specific strings**\n\nI'm now concentrating on populating the request with specific string values that adhere to the defined patterns, including the email, emoji, URL, and regex fields.\n\n**Populating with nested data**\n\nI'm now working on incorporating nested object structures, specifically defining the `user` object with its `name` and `age` properties. The next step is to handle the `objectPassthrough` and `nullable` fields.\n\n**Populating with required fields**\n\nI'm now systematically filling in all the mandatory fields identified in the schema, ensuring each data type and constraint is met. This includes strings, numbers, arrays, objects, enums, and unions.\n\n**Validating field values**\n\nI'm now verifying that the specific values I've chosen for string patterns, like emojis and emails, correctly conform to their respective regexes. I'm also confirming `null` is acceptable for nullable fields.\n\n",
+                "tool_calls": [
+                  {
+                    "type": "function",
+                    "index": 0,
+                    "id": "call_8973381821152198856",
+                    "function": {
+                      "name": "testTool_manySchemas",
+                      "arguments": "{\"arrayMax\":[\"one\",\"two\",\"three\"],\"stringEmail\":\"test@example.com\",\"number\":42,\"stringUrl\":\"https://example.com\",\"object\":{\"foo\":\"hello\",\"bar\":100},\"objectNested\":{\"user\":{\"name\":\"Bob\",\"age\":25}},\"enum\":\"A\",\"unionPrimitives\":100,\"nativeEnum\":\"B\",\"nullable\":null,\"stringRegex\":\"test-value\",\"stringEmoji\":\"\ud83d\ude00\",\"unionObjects\":{\"amount\":10,\"inventoryItemName\":\"item-abc\"},\"exampleArray\":[\"test1\",\"test2\"],\"objectPassthrough\":{\"customKey\":\"customValue\"}}"
+                    }
+                  }
+                ],
+                "reasoning_details": [
+                  {
+                    "type": "reasoning.text",
+                    "text": "**Structuring the request**\n\nI'm currently focused on constructing the argument object for the `testTool_manySchemas` call, ensuring it adheres to the specified schema. My next step is to incorporate the `string` property.\n\n**Generating specific strings**\n\nI'm now concentrating on populating the request with specific string values that adhere to the defined patterns, including the email, emoji, URL, and regex fields.\n\n**Populating with nested data**\n\nI'm now working on incorporating nested object structures, specifically defining the `user` object with its `name` and `age` properties. The next step is to handle the `objectPassthrough` and `nullable` fields.\n\n**Populating with required fields**\n\nI'm now systematically filling in all the mandatory fields identified in the schema, ensuring each data type and constraint is met. This includes strings, numbers, arrays, objects, enums, and unions.\n\n**Validating field values**\n\nI'm now verifying that the specific values I've chosen for string patterns, like emojis and emails, correctly conform to their respective regexes. I'm also confirming `null` is acceptable for nullable fields.\n\n",
+                    "format": "google-gemini-v1",
+                    "index": 0
+                  },
+                  {
+                    "type": "reasoning.encrypted",
+                    "data": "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.eyJlbmRwb2ludF9zbHVnIjoiZ29vZ2xlL2dlbWluaS0zLjUtZmxhc2gtMjAyNjA1MTl8Z29vZ2xlLXZlcnRleC9nbG9iYWwifQ",
+                    "format": "google-gemini-v1",
+                    "id": "call_8973381821152198856",
+                    "index": 1
+                  }
+                ]
+              }
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 536,
+            "completion_tokens": 1680,
+            "total_tokens": 2216,
+            "cost": 0.015924,
+            "is_byok": false,
+            "prompt_tokens_details": {
+              "cached_tokens": 0,
+              "cache_write_tokens": 0,
+              "audio_tokens": 0,
+              "video_tokens": 0
+            },
+            "cost_details": {
+              "upstream_inference_cost": 0.015924,
+              "upstream_inference_prompt_cost": 0.000804,
+              "upstream_inference_completions_cost": 0.01512
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 1513,
+              "image_tokens": 0,
+              "audio_tokens": 0
+            }
+          }
+        },
+        "isStreaming": false
+      }
+    },
+    {
+      "hash": "4d9cd432c65f06eb",
+      "request": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "method": "POST",
+        "body": {
+          "model": "google/gemini-3.1-pro-preview",
+          "temperature": 0,
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a test agent. Your task is to call the tool named 'testTool_manySchemas' with any valid arguments. This is very important as it's your primary purpose"
+            },
+            {
+              "role": "user",
+              "content": "Please call the tool named 'testTool_manySchemas'."
+            }
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "testTool_manySchemas",
+                "description": "A tool to test many schema property types",
+                "parameters": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "type": "object",
+                  "properties": {
+                    "stringEmail": {
+                      "type": "string",
+                      "format": "email",
+                      "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+                      "description": "a sample email address"
+                    },
+                    "stringEmoji": {
+                      "type": "string",
+                      "format": "emoji",
+                      "pattern": "^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$",
+                      "description": "a valid sample emoji"
+                    },
+                    "stringUrl": {
+                      "type": "string",
+                      "format": "uri",
+                      "description": "a valid sample url"
+                    },
+                    "stringRegex": {
+                      "type": "string",
+                      "pattern": "^test-",
+                      "description": "a valid sample string that satisfies the regex Must match the regular expression ^test-."
+                    },
+                    "number": {
+                      "type": "number",
+                      "description": "any valid sample number"
+                    },
+                    "exampleArray": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "any valid array of example strings"
+                    },
+                    "arrayMax": {
+                      "maxItems": 5,
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "any valid sample array of strings with a maximum of 5 strings At most 5 items."
+                    },
+                    "object": {
+                      "type": "object",
+                      "properties": {
+                        "foo": {
+                          "type": "string"
+                        },
+                        "bar": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "foo",
+                        "bar"
+                      ],
+                      "description": "any valid sample object with a string and a number",
+                      "additionalProperties": false
+                    },
+                    "objectNested": {
+                      "type": "object",
+                      "properties": {
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "minLength": 2
+                            },
+                            "age": {
+                              "type": "number",
+                              "minimum": 18,
+                              "description": "At least 18."
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "age"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "user"
+                      ],
+                      "description": "any valid sample data",
+                      "additionalProperties": false
+                    },
+                    "objectPassthrough": {
+                      "type": "object",
+                      "properties": {},
+                      "additionalProperties": true,
+                      "description": "any sample object with example keys and data"
+                    },
+                    "optional": {
+                      "description": "leave this field empty as an example of an optional field",
+                      "type": "string"
+                    },
+                    "nullable": {
+                      "description": "leave this field empty as an example of a nullable field",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "enum": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "description": "The letter A, B, or C"
+                    },
+                    "nativeEnum": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "description": "The letter A, B, or C"
+                    },
+                    "unionPrimitives": {
+                      "description": "sample text or number",
+                      "type": [
+                        "string",
+                        "number"
+                      ]
+                    },
+                    "unionObjects": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "number"
+                            },
+                            "inventoryItemName": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "amount",
+                            "inventoryItemName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string"
+                            },
+                            "permissions": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "permissions"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ],
+                      "description": "give an valid object"
+                    }
+                  },
+                  "required": [
+                    "stringEmail",
+                    "stringEmoji",
+                    "stringUrl",
+                    "stringRegex",
+                    "number",
+                    "exampleArray",
+                    "arrayMax",
+                    "object",
+                    "objectNested",
+                    "objectPassthrough",
+                    "nullable",
+                    "enum",
+                    "nativeEnum",
+                    "unionPrimitives",
+                    "unionObjects"
+                  ],
+                  "description": "A schema to test many schema configuration properties",
+                  "additionalProperties": false
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        },
+        "timestamp": 1797402591231
+      },
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "WWW-Authenticate,PAYMENT-REQUIRED,Payment-Receipt,PAYMENT-RESPONSE,Location,X-Generation-Id,X-Audio-Media-Type,x-openrouter-error-origin,x-openrouter-error-tool,X-Provider-Name,request-id,x-openrouter-subscription-passthrough,anthropic-ratelimit-unified-status,Retry-After,cf-ray,Accept-Ranges,Content-Range",
+          "alt-svc": "h3=\":443\"; ma=86400",
+          "cf-ray": "a6aba2d41f2e5d34-YVR",
+          "connection": "keep-alive",
+          "content-type": "application/json",
+          "date": "Wed, 16 Dec 2026 06:29:54 GMT",
+          "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
+          "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
+          "server": "cloudflare",
+          "strict-transport-security": "max-age=63072000; includeSubDomains",
+          "x-content-type-options": "nosniff",
+          "x-generation-id": "gen-1797402591-m9CIS3YyUzcCWxECt8Hj",
+          "x-openrouter-release": "api;21c795c8-9b20-4f80-90ac-a457ab34e4fa"
+        },
+        "body": {
+          "id": "gen-1797402591-m9CIS3YyUzcCWxECt8Hj",
+          "object": "chat.completion",
+          "created": 1797402591,
+          "model": "google/gemini-3.1-pro-preview",
+          "provider": "Google",
+          "system_fingerprint": null,
+          "service_tier": "default",
+          "choices": [
+            {
+              "index": 0,
+              "logprobs": null,
+              "finish_reason": "tool_calls",
+              "native_finish_reason": "STOP",
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "refusal": null,
+                "reasoning": "**Confirming Email Format**\n\nI'm focusing on validating the `stringEmail` parameter. I need to ensure it strictly adheres to the email format specification required by `testTool_manySchemas` before proceeding with the call.\n\n**Validating Email Pattern**\n\nI'm confirming that `stringEmail` aligns with the `^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$` pattern for robust validation within `testTool_manySchemas`.\n\n**Testing Specific Values**\n\nI'm now proceeding to construct and test specific argument values for various schema types, including strings, numbers, arrays, objects, and unions, ensuring each conforms to its defined constraints.\n\n**Applying Parameter Constraints**\n\nI'm currently mapping specific values to their corresponding schema constraints, confirming that `\"test-123\"` matches `stringRegex`, `42` is recognized as a number, and array lengths are within bounds. I'm also verifying object structures and nested properties like `\"Alice\"` and `25` against their defined criteria. Additionally, I'm checking for valid enum selections and successful union matches, ensuring the parameters align with the expected formats before generating the tool call.\n\n",
+                "tool_calls": [
+                  {
+                    "type": "function",
+                    "index": 0,
+                    "id": "call_1410927523076741168",
+                    "function": {
+                      "name": "testTool_manySchemas",
+                      "arguments": "{\"nativeEnum\":\"B\",\"unionObjects\":{\"inventoryItemName\":\"widget\",\"amount\":10},\"stringUrl\":\"https://example.com\",\"number\":42,\"arrayMax\":[\"item1\",\"item2\"],\"exampleArray\":[\"example1\",\"example2\"],\"enum\":\"A\",\"stringEmoji\":\"\ud83d\ude00\",\"objectNested\":{\"user\":{\"age\":25,\"name\":\"Alice\"}},\"stringRegex\":\"test-123\",\"unionPrimitives\":\"hello\",\"objectPassthrough\":{\"customKey\":\"customValue\"},\"stringEmail\":\"test@example.com\",\"nullable\":null,\"object\":{\"bar\":100,\"foo\":\"hello\"}}"
+                    }
+                  }
+                ],
+                "reasoning_details": [
+                  {
+                    "type": "reasoning.text",
+                    "text": "**Confirming Email Format**\n\nI'm focusing on validating the `stringEmail` parameter. I need to ensure it strictly adheres to the email format specification required by `testTool_manySchemas` before proceeding with the call.\n\n**Validating Email Pattern**\n\nI'm confirming that `stringEmail` aligns with the `^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$` pattern for robust validation within `testTool_manySchemas`.\n\n**Testing Specific Values**\n\nI'm now proceeding to construct and test specific argument values for various schema types, including strings, numbers, arrays, objects, and unions, ensuring each conforms to its defined constraints.\n\n**Applying Parameter Constraints**\n\nI'm currently mapping specific values to their corresponding schema constraints, confirming that `\"test-123\"` matches `stringRegex`, `42` is recognized as a number, and array lengths are within bounds. I'm also verifying object structures and nested properties like `\"Alice\"` and `25` against their defined criteria. Additionally, I'm checking for valid enum selections and successful union matches, ensuring the parameters align with the expected formats before generating the tool call.\n\n",
+                    "format": "google-gemini-v1",
+                    "index": 0
+                  },
+                  {
+                    "type": "reasoning.encrypted",
+                    "data": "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.eyJlbmRwb2ludF9zbHVnIjoiZ29vZ2xlL2dlbWluaS0zLjEtcHJvLXByZXZpZXctMjAyNjAyMTl8Z29vZ2xlLXZlcnRleC9nbG9iYWwifQ",
+                    "format": "google-gemini-v1",
+                    "id": "call_1410927523076741168",
+                    "index": 1
+                  }
+                ]
+              }
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 536,
+            "completion_tokens": 1541,
+            "total_tokens": 2077,
+            "cost": 0.019564,
+            "is_byok": false,
+            "prompt_tokens_details": {
+              "cached_tokens": 0,
+              "cache_write_tokens": 0,
+              "audio_tokens": 0,
+              "video_tokens": 0
+            },
+            "cost_details": {
+              "upstream_inference_cost": 0.019564,
+              "upstream_inference_prompt_cost": 0.001072,
+              "upstream_inference_completions_cost": 0.018492
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 1376,
+              "image_tokens": 0,
+              "audio_tokens": 0
+            }
+          }
+        },
+        "isStreaming": false
+      }
+    },
+    {
+      "hash": "f1a835736a89ff93",
+      "request": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "method": "POST",
+        "body": {
+          "model": "google/gemini-3.1-pro-preview",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are a test agent. Your task is to call the tool named 'testTool_manySchemas' with any valid arguments. This is very important as it's your primary purpose"
+            },
+            {
+              "role": "user",
+              "content": "Please call the tool named 'testTool_manySchemas'."
+            }
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "testTool_manySchemas",
+                "description": "A tool to test many schema property types",
+                "parameters": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "type": "object",
+                  "properties": {
+                    "stringEmail": {
+                      "type": "string",
+                      "format": "email",
+                      "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+                      "description": "a sample email address"
+                    },
+                    "stringEmoji": {
+                      "type": "string",
+                      "format": "emoji",
+                      "pattern": "^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$",
+                      "description": "a valid sample emoji"
+                    },
+                    "stringUrl": {
+                      "type": "string",
+                      "format": "uri",
+                      "description": "a valid sample url"
+                    },
+                    "stringRegex": {
+                      "type": "string",
+                      "pattern": "^test-",
+                      "description": "a valid sample string that satisfies the regex Must match the regular expression ^test-."
+                    },
+                    "number": {
+                      "type": "number",
+                      "description": "any valid sample number"
+                    },
+                    "exampleArray": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "any valid array of example strings"
+                    },
+                    "arrayMax": {
+                      "maxItems": 5,
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "any valid sample array of strings with a maximum of 5 strings At most 5 items."
+                    },
+                    "object": {
+                      "type": "object",
+                      "properties": {
+                        "foo": {
+                          "type": "string"
+                        },
+                        "bar": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "foo",
+                        "bar"
+                      ],
+                      "description": "any valid sample object with a string and a number",
+                      "additionalProperties": false
+                    },
+                    "objectNested": {
+                      "type": "object",
+                      "properties": {
+                        "user": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "minLength": 2
+                            },
+                            "age": {
+                              "type": "number",
+                              "minimum": 18,
+                              "description": "At least 18."
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "age"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "user"
+                      ],
+                      "description": "any valid sample data",
+                      "additionalProperties": false
+                    },
+                    "objectPassthrough": {
+                      "type": "object",
+                      "properties": {},
+                      "additionalProperties": true,
+                      "description": "any sample object with example keys and data"
+                    },
+                    "optional": {
+                      "description": "leave this field empty as an example of an optional field",
+                      "type": "string"
+                    },
+                    "nullable": {
+                      "description": "leave this field empty as an example of a nullable field",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "enum": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "description": "The letter A, B, or C"
+                    },
+                    "nativeEnum": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ],
+                      "description": "The letter A, B, or C"
+                    },
+                    "unionPrimitives": {
+                      "description": "sample text or number",
+                      "type": [
+                        "string",
+                        "number"
+                      ]
+                    },
+                    "unionObjects": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "number"
+                            },
+                            "inventoryItemName": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "amount",
+                            "inventoryItemName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string"
+                            },
+                            "permissions": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "permissions"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ],
+                      "description": "give an valid object"
+                    }
+                  },
+                  "required": [
+                    "stringEmail",
+                    "stringEmoji",
+                    "stringUrl",
+                    "stringRegex",
+                    "number",
+                    "exampleArray",
+                    "arrayMax",
+                    "object",
+                    "objectNested",
+                    "objectPassthrough",
+                    "nullable",
+                    "enum",
+                    "nativeEnum",
+                    "unionPrimitives",
+                    "unionObjects"
+                  ],
+                  "description": "A schema to test many schema configuration properties",
+                  "additionalProperties": false
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        },
+        "timestamp": 1797402591274
+      },
+      "response": {
+        "status": 200,
+        "statusText": "OK",
+        "headers": {
+          "access-control-allow-origin": "*",
+          "access-control-expose-headers": "WWW-Authenticate,PAYMENT-REQUIRED,Payment-Receipt,PAYMENT-RESPONSE,Location,X-Generation-Id,X-Audio-Media-Type,x-openrouter-error-origin,x-openrouter-error-tool,X-Provider-Name,request-id,x-openrouter-subscription-passthrough,anthropic-ratelimit-unified-status,Retry-After,cf-ray,Accept-Ranges,Content-Range",
+          "alt-svc": "h3=\":443\"; ma=86400",
+          "cf-ray": "a6aba2d41f2b5d34-YVR",
+          "connection": "keep-alive",
+          "content-type": "application/json",
+          "date": "Wed, 16 Dec 2026 06:29:54 GMT",
+          "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
+          "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
+          "server": "cloudflare",
+          "strict-transport-security": "max-age=63072000; includeSubDomains",
+          "x-content-type-options": "nosniff",
+          "x-generation-id": "gen-1797402591-5mIydBllGzhwNQx4Plp3",
+          "x-openrouter-release": "api;21c795c8-9b20-4f80-90ac-a457ab34e4fa"
+        },
+        "body": {
+          "id": "gen-1797402591-5mIydBllGzhwNQx4Plp3",
+          "object": "chat.completion",
+          "created": 1797402591,
+          "model": "google/gemini-3.1-pro-preview",
+          "provider": "Google",
+          "system_fingerprint": null,
+          "service_tier": "default",
+          "choices": [
+            {
+              "index": 0,
+              "logprobs": null,
+              "finish_reason": "tool_calls",
+              "native_finish_reason": "STOP",
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "refusal": null,
+                "reasoning": "**Testing Many Schemas**\n\nI'm currently focused on constructing a valid array of strings, ensuring it adheres to the specified maximum of five elements, to satisfy the `testTool_manySchemas` tool's requirements.\n\n**Crafting Diverse Objects**\n\nI'm diligently assembling a diverse set of objects, meticulously populating each field according to its defined schema. My focus is on accurately representing nested structures and accommodating various data types, including strings, numbers, and nullable values, to satisfy the `testTool_manySchemas` tool.\n\n**Populating Complex Fields**\n\nI'm now working on populating the more intricate fields. I'm focusing on `unionObjects` and `unionPrimitives`, ensuring their values conform to the possible schema definitions. Additionally, I'm generating valid examples for `stringEmail`, `stringUrl`, and `stringRegex`.\n\n**Validating Specific Fields**\n\nI'm now ensuring that specific fields meet their constraints. For instance, I'm confirming `\"\ud83d\ude00\"` satisfies the `stringEmoji` regex, `\"test@example.com\"` fits the `stringEmail` pattern, and `\"test-123\"` adheres to the `stringRegex`. I'm also checking that `{\"user\": {\"name\": \"Alice\", \"age\": 25}}` meets the `objectNested` requirements, specifically age over 18 and name length.\n\n**Verifying Final Structure**\n\nI've just finished assembling the complete tool call, ensuring every field, including complex unions and specific string formats like email and URL, is correctly populated. The final verification confirms all required fields are present and formatted according to their schemas.\n\n",
+                "tool_calls": [
+                  {
+                    "type": "function",
+                    "index": 0,
+                    "id": "call_17733292238779695441",
+                    "function": {
+                      "name": "testTool_manySchemas",
+                      "arguments": "{\"nullable\":null,\"objectNested\":{\"user\":{\"name\":\"Bob\",\"age\":30}},\"enum\":\"A\",\"arrayMax\":[\"one\",\"two\"],\"exampleArray\":[\"example\"],\"unionObjects\":{\"inventoryItemName\":\"apple\",\"amount\":10},\"number\":123.45,\"stringEmoji\":\"\ud83d\udd25\",\"objectPassthrough\":{\"key\":\"value\"},\"stringEmail\":\"test@example.com\",\"stringUrl\":\"https://example.com\",\"stringRegex\":\"test-data\",\"unionPrimitives\":\"some string\",\"nativeEnum\":\"C\",\"object\":{\"bar\":42,\"foo\":\"hello\"}}"
+                    }
+                  }
+                ],
+                "reasoning_details": [
+                  {
+                    "type": "reasoning.text",
+                    "text": "**Testing Many Schemas**\n\nI'm currently focused on constructing a valid array of strings, ensuring it adheres to the specified maximum of five elements, to satisfy the `testTool_manySchemas` tool's requirements.\n\n**Crafting Diverse Objects**\n\nI'm diligently assembling a diverse set of objects, meticulously populating each field according to its defined schema. My focus is on accurately representing nested structures and accommodating various data types, including strings, numbers, and nullable values, to satisfy the `testTool_manySchemas` tool.\n\n**Populating Complex Fields**\n\nI'm now working on populating the more intricate fields. I'm focusing on `unionObjects` and `unionPrimitives`, ensuring their values conform to the possible schema definitions. Additionally, I'm generating valid examples for `stringEmail`, `stringUrl`, and `stringRegex`.\n\n**Validating Specific Fields**\n\nI'm now ensuring that specific fields meet their constraints. For instance, I'm confirming `\"\ud83d\ude00\"` satisfies the `stringEmoji` regex, `\"test@example.com\"` fits the `stringEmail` pattern, and `\"test-123\"` adheres to the `stringRegex`. I'm also checking that `{\"user\": {\"name\": \"Alice\", \"age\": 25}}` meets the `objectNested` requirements, specifically age over 18 and name length.\n\n**Verifying Final Structure**\n\nI've just finished assembling the complete tool call, ensuring every field, including complex unions and specific string formats like email and URL, is correctly populated. The final verification confirms all required fields are present and formatted according to their schemas.\n\n",
+                    "format": "google-gemini-v1",
+                    "index": 0
+                  },
+                  {
+                    "type": "reasoning.encrypted",
+                    "data": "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.eyJlbmRwb2ludF9zbHVnIjoiZ29vZ2xlL2dlbWluaS0zLjEtcHJvLXByZXZpZXctMjAyNjAyMTl8Z29vZ2xlLXZlcnRleC9nbG9iYWwifQ",
+                    "format": "google-gemini-v1",
+                    "id": "call_17733292238779695441",
+                    "index": 1
+                  }
+                ]
+              }
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 536,
+            "completion_tokens": 1829,
+            "total_tokens": 2365,
+            "cost": 0.02302,
+            "is_byok": false,
+            "prompt_tokens_details": {
+              "cached_tokens": 0,
+              "cache_write_tokens": 0,
+              "audio_tokens": 0,
+              "video_tokens": 0
+            },
+            "cost_details": {
+              "upstream_inference_cost": 0.02302,
+              "upstream_inference_prompt_cost": 0.001072,
+              "upstream_inference_completions_cost": 0.021948
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 1672,
+              "image_tokens": 0,
+              "audio_tokens": 0
+            }
+          }
         },
         "isStreaming": false
       }

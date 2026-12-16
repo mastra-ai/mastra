@@ -1,5 +1,7 @@
+import type { JSONSchema7 } from 'json-schema';
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
+import { standardSchemaToJSONSchema, toStandardSchema } from '../standard-schema/standard-schema';
 import type { ModelInformation } from '../types';
 import { applyCompatLayer } from '../utils';
 import { AnthropicSchemaCompatLayer } from './anthropic';
@@ -99,44 +101,30 @@ describe('GoogleSchemaCompatLayer', () => {
   });
 
   describe('processToAISDKSchema', () => {
-    it('removes JSON Schema type arrays for Gemini compatibility', () => {
-      const schema = applyCompatLayer({
-        schema: {
-          type: 'object',
-          properties: {
-            nullableString: {
-              type: ['string', 'null'],
-              description: 'A nullable string',
-            },
-            jsonValue: {
-              type: ['string', 'number', 'integer', 'boolean', 'object', 'null'],
-              description: 'A JSON-serializable value',
-            },
-            literalUnion: {
-              anyOf: [
-                { type: 'boolean', enum: [false] },
-                { type: 'string', enum: ['auto'] },
-              ],
-            },
-          },
-        },
-        compatLayers: [layer],
-        mode: 'aiSdkSchema',
-      });
-
-      expect(schema.jsonSchema).toMatchObject({
+    it('keeps JSON Schema type arrays, which Gemini and the AI SDK conversion accept', () => {
+      const input = {
         type: 'object',
         properties: {
-          nullableString: {
-            type: 'string',
-            nullable: true,
-            description: 'A nullable string',
+          nullableString: { type: ['string', 'null'], description: 'A nullable string' },
+          jsonValue: {
+            type: ['string', 'number', 'integer', 'boolean', 'object', 'null'],
+            description: 'A JSON value',
           },
-          jsonValue: {},
         },
-      });
-      expect((schema.jsonSchema as any).properties.jsonValue.type).toBeUndefined();
-      expect((schema.jsonSchema as any).properties.jsonValue.nullable).toBeUndefined();
+      } as JSONSchema7;
+      const result = applyCompatLayer({ schema: input, compatLayers: [layer], mode: 'jsonSchema' });
+      const converted = standardSchemaToJSONSchema(toStandardSchema(input as any), { target: 'draft-07', io: 'input' });
+
+      expect(result).toEqual(converted);
+    });
+
+    it('describes a boolean literal in a union instead of sending it as an enum', () => {
+      const schema = layer.processToAISDKSchema(z.object({ value: z.union([z.literal(false), z.literal('auto')]) }));
+
+      expect((schema.jsonSchema as any).properties.value.anyOf).toEqual([
+        { type: 'boolean', description: 'Must be false.' },
+        { type: 'string', const: 'auto', enum: ['auto'] },
+      ]);
     });
 
     it('does not crash on zod v4 record schemas with the buggy zod <= 4.3.6 def shape (#17051)', () => {
@@ -156,27 +144,12 @@ describe('GoogleSchemaCompatLayer', () => {
 
       expect((result.jsonSchema as any).properties.flags.type).toBe('object');
     });
-
-    it('removes non-string enum values from union branches', () => {
-      const schema = layer.processToAISDKSchema(
-        z.object({
-          value: z.union([z.literal(false), z.literal('auto')]),
-        }),
-      );
-
-      expect((schema.jsonSchema as any).properties.value.anyOf[0].enum).toBeUndefined();
-      // const is rewritten to enum by the OpenAPI 3.0 sanitizer
-      expect((schema.jsonSchema as any).properties.value.anyOf[1].enum).toEqual(['auto']);
-    });
   });
 
   describe('processToJSONSchema — OpenAPI 3.0 compat (issue #17057)', () => {
-    it('rewrites typeless z.any() properties into a permissive anyOf (issue #17325)', () => {
-      // z.any() serialises to `{}` (no type), which Gemini rejects via OpenRouter even when
-      // the property is optional, producing a misleading "required[0]: property is not defined"
-      // error for valid required properties like `prompt`. The property must stay in the schema
-      // (the model is expected to fill it, e.g. `resumeData` for tool suspend/resume), so it is
-      // rewritten into a permissive anyOf instead of dropped.
+    it('sends a typeless z.any() property as written (#17325)', () => {
+      // #17325 was a 400 through OpenRouter for this agent-as-tool schema. Every sender now accepts the typeless
+      // property as written (AI SDK Google v6 and v7, and OpenRouter on gemini-3.1-flash-lite and gemini-3.5-flash).
       const schema = z.object({
         prompt: z.string().describe('Prompt for the sub-agent'),
         threadId: z.string().nullish().describe('Thread ID'),
@@ -186,49 +159,8 @@ describe('GoogleSchemaCompatLayer', () => {
 
       const result = layer.processToJSONSchema(schema) as Record<string, any>;
 
-      // Valid required + optional typed properties survive.
-      expect(result.properties.prompt.type).toBe('string');
-      expect(result.required).toContain('prompt');
-      expect(result.properties.threadId).toBeDefined();
-      expect(result.properties.suspendedToolRunId).toBeDefined();
-
-      // The typeless property is kept and given a Gemini-compatible permissive shape.
-      const resumeData = result.properties.resumeData;
-      expect(resumeData).toBeDefined();
-      expect(resumeData.type).toBeUndefined();
-      expect(resumeData.nullable).toBe(true);
-      expect(resumeData.anyOf.map((v: any) => v.type)).toEqual([
-        'string',
-        'number',
-        'integer',
-        'boolean',
-        'object',
-        'array',
-      ]);
-      expect(resumeData.description).toBe('Resume data');
-    });
-
-    it('gives the permissive anyOf array branch a Gemini-valid items schema', () => {
-      // z.any() accepts array values too. Gemini's OpenAPI 3.0 schema requires `items`
-      // whenever `type: 'array'` is present, so the array branch needs its own permissive
-      // items schema — without it, an array-valued resumeData would fail Gemini's schema
-      // validation even though the top-level property allows it.
-      const schema = z.object({
-        resumeData: z.any().optional().describe('Resume data'),
-      });
-
-      const result = layer.processToJSONSchema(schema) as Record<string, any>;
-      const arrayBranch = result.properties.resumeData.anyOf.find((v: any) => v.type === 'array');
-
-      expect(arrayBranch).toBeDefined();
-      expect(arrayBranch.items).toBeDefined();
-      expect(arrayBranch.items.anyOf.map((v: any) => v.type)).toEqual([
-        'string',
-        'number',
-        'integer',
-        'boolean',
-        'object',
-      ]);
+      expect(result.required).toEqual(['prompt']);
+      expect(result.properties.resumeData).toEqual({ description: 'Resume data' });
     });
 
     it('rewrites oneOf to anyOf for discriminated unions', () => {
@@ -249,27 +181,16 @@ describe('GoogleSchemaCompatLayer', () => {
       expect(result.properties.event.anyOf).toHaveLength(2);
     });
 
-    it('rewrites const to enum for literal types', () => {
-      const schema = z.object({ mode: z.literal('strict') });
+    it('adds a matching enum to a string const', () => {
+      const result = layer.processToJSONSchema(z.object({ mode: z.literal('strict') })) as Record<string, any>;
 
-      const result = layer.processToJSONSchema(schema) as Record<string, any>;
-      const json = JSON.stringify(result);
-
-      // Must not contain const
-      expect(json).not.toContain('"const"');
-      // mode should have enum: ['strict']
-      expect(result.properties.mode.enum).toEqual(['strict']);
+      expect(result.properties.mode).toEqual({ type: 'string', const: 'strict', enum: ['strict'] });
     });
 
-    it('collapses nullable types', () => {
-      const schema = z.object({ name: z.string().nullable() });
+    it('keeps a nullable type as written', () => {
+      const result = layer.processToJSONSchema(z.object({ name: z.string().nullable() })) as Record<string, any>;
 
-      const result = layer.processToJSONSchema(schema) as Record<string, any>;
-
-      // Should collapse to type: 'string', nullable: true
-      expect(result.properties.name.type).toBe('string');
-      expect(result.properties.name.nullable).toBe(true);
-      expect(result.properties.name.anyOf).toBeUndefined();
+      expect(result.properties.name).toEqual({ type: ['string', 'null'] });
     });
 
     it('converts tuple items from array form to single anyOf schema', () => {
@@ -282,15 +203,11 @@ describe('GoogleSchemaCompatLayer', () => {
       expect(result.properties.coords.items).toHaveProperty('anyOf');
     });
 
-    it('strips $schema, additionalProperties, and propertyNames', () => {
-      const schema = z.object({ name: z.string() });
+    it('keeps $schema and additionalProperties, which Gemini accepts', () => {
+      const result = layer.processToJSONSchema(z.object({ name: z.string() })) as Record<string, any>;
 
-      const result = layer.processToJSONSchema(schema) as Record<string, any>;
-      const json = JSON.stringify(result);
-
-      expect(json).not.toContain('"$schema"');
-      expect(json).not.toContain('"additionalProperties"');
-      expect(json).not.toContain('"propertyNames"');
+      expect(result.$schema).toBe('http://json-schema.org/draft-07/schema#');
+      expect(result.additionalProperties).toBe(false);
     });
 
     const refTarget = (schema: Record<string, any>, ref: string) => {
@@ -348,78 +265,32 @@ describe('GoogleSchemaCompatLayer', () => {
       expect(result).toEqual({ value: { tree: { at: when, children: [{ at: when, children: [{ at: when }] }] } } });
     });
 
-    it('handles record types by stripping additionalProperties', () => {
-      const schema = z.object({ tags: z.record(z.string(), z.string()) });
+    it('keeps a record as an object with additionalProperties', () => {
+      const result = layer.processToJSONSchema(z.object({ tags: z.record(z.string(), z.string()) })) as Record<
+        string,
+        any
+      >;
 
-      const result = layer.processToJSONSchema(schema) as Record<string, any>;
-      const json = JSON.stringify(result);
-
-      // additionalProperties should be stripped (record semantics become open shape)
-      expect(json).not.toContain('"additionalProperties"');
+      expect(result.properties.tags.type).toBe('object');
+      expect(result.properties.tags.additionalProperties).toEqual({ type: 'string' });
     });
 
-    it('handles type arrays from external JSON Schema input', () => {
+    it('sends type arrays from external JSON Schema as written', () => {
+      // External tools (MCP, raw JSON Schema) often use type arrays. Gemini accepts them and the AI SDK conversion
+      // turns them into its own nullable form, so they are not changed.
+      const properties = {
+        value: { type: ['string', 'null'] },
+        either: { type: ['string', 'number', 'null'] },
+        resumeData: { description: 'Resume data', type: ['string', 'number', 'integer', 'boolean', 'object', 'null'] },
+      };
       const result = applyCompatLayer({
-        schema: {
-          type: 'object',
-          properties: {
-            value: { type: ['string', 'null'] },
-          },
-        } as any,
+        schema: { type: 'object', properties, required: ['resumeData'] } as any,
         compatLayers: [layer],
         mode: 'jsonSchema',
       });
 
-      expect((result as any).properties.value.type).toBe('string');
-      expect((result as any).properties.value.nullable).toBe(true);
-    });
-
-    it('rewrites multi-non-null type arrays into a nullable anyOf', () => {
-      // Gemini can't represent `type: ['string', 'number', 'null']` as a single
-      // OpenAPI 3.0 type. Emit an `anyOf` of the per-type variants (the shape Gemini
-      // accepts) plus `nullable: true` for the null member, rather than dropping
-      // `type` and leaving the property typeless.
-      const result = applyCompatLayer({
-        schema: {
-          type: 'object',
-          properties: {
-            value: { type: ['string', 'number', 'null'] },
-          },
-        } as any,
-        compatLayers: [layer],
-        mode: 'jsonSchema',
-      });
-
-      const value = (result as any).properties.value;
-      expect(value.type).toBeUndefined();
-      expect(value.nullable).toBe(true);
-      expect(value.anyOf.map((v: any) => v.type)).toEqual(['string', 'number']);
-    });
-
-    it('types a required multi-type property instead of leaving it typeless', () => {
-      // A required property with a multi-type array (e.g. from a raw JSON Schema / MCP
-      // tool) is exempt from the optional-strip, so before this fix it reached Gemini
-      // typeless and still triggered the INVALID_ARGUMENT 400.
-      const result = applyCompatLayer({
-        schema: {
-          type: 'object',
-          properties: {
-            resumeData: {
-              description: 'Resume data',
-              type: ['string', 'number', 'integer', 'boolean', 'object', 'null'],
-            },
-          },
-          required: ['resumeData'],
-        } as any,
-        compatLayers: [layer],
-        mode: 'jsonSchema',
-      });
-
-      const resumeData = (result as any).properties.resumeData;
-      expect(resumeData.type).toBeUndefined();
-      expect(resumeData.nullable).toBe(true);
-      expect(resumeData.anyOf.map((v: any) => v.type)).toEqual(['string', 'number', 'integer', 'boolean', 'object']);
-      expect((result as any).required).toContain('resumeData');
+      expect((result as any).properties).toEqual(properties);
+      expect((result as any).required).toEqual(['resumeData']);
     });
   });
 });

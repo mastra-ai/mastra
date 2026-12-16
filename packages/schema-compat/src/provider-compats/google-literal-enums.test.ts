@@ -5,9 +5,10 @@ import { z as zv3 } from 'zod/v3';
 import { applyCompatLayer } from '../utils';
 import { GoogleSchemaCompatLayer } from './google';
 
-// Gemini's `Schema.enum` only accepts non-empty strings on a `type: "string"` node,
-// and it has no `const`. Anything else makes the whole generateContent request fail
-// with HTTP 400 before the model runs, for every tool on the agent (#29167).
+// Gemini's `Schema.enum` only accepts non-empty strings on a `type: "string"` node. Anything else makes the whole
+// generateContent request fail with HTTP 400 (or the AI SDK conversion throw) before the model runs, for every tool on
+// the agent (#29167). A non-empty string `const` is fine next to a matching `enum`: the conversion turns it into that
+// enum, and Gemini accepts it as sent.
 function geminiEnumViolations(node: unknown, path = '$'): string[] {
   if (Array.isArray(node)) {
     return node.flatMap((item, i) => geminiEnumViolations(item, `${path}[${i}]`));
@@ -16,7 +17,12 @@ function geminiEnumViolations(node: unknown, path = '$'): string[] {
 
   const schema = new Map<string, unknown>(Object.entries(node));
   const violations: string[] = [];
-  if (schema.has('const')) {
+  const constValue = schema.get('const');
+  const constMatchesEnum =
+    typeof constValue === 'string' &&
+    constValue !== '' &&
+    JSON.stringify(schema.get('enum')) === JSON.stringify([constValue]);
+  if (schema.has('const') && !constMatchesEnum) {
     violations.push(`${path}.const = ${JSON.stringify(schema.get('const'))}`);
   }
   if (schema.has('enum')) {
@@ -88,33 +94,30 @@ describe('GoogleSchemaCompatLayer: literal and enum values Gemini rejects (#2916
 
     expect(geminiEnumViolations(result)).toEqual([]);
     expect(at(result, 'properties', 'm')).toEqual({
-      anyOf: [
-        { type: 'string', enum: ['a', 'b'] },
-        { type: 'number', description: 'Must be 3.' },
-      ],
-      nullable: true,
+      anyOf: [{ type: 'string', enum: ['a', 'b'] }, { type: 'number', description: 'Must be 3.' }, { type: 'null' }],
     });
   });
 
-  it('turns a string enum that includes null into a nullable string enum', () => {
+  it('turns a string enum that includes null into a string enum or null', () => {
     const result = toolInput(z.object({ choice: z.literal(['a', 'b', null]) }));
 
     expect(geminiEnumViolations(result)).toEqual([]);
-    expect(at(result, 'properties', 'choice')).toEqual({ type: 'string', enum: ['a', 'b'], nullable: true });
+    expect(at(result, 'properties', 'choice')).toEqual({
+      anyOf: [{ type: 'string', enum: ['a', 'b'] }, { type: 'null' }],
+    });
   });
 
-  it('drops enum: [null] from null literals and still collapses a string-or-null-literal union', async () => {
+  it('drops enum: [null] from null literals and keeps a string-or-null-literal union', async () => {
     const original = z.object({ none: z.literal(null), name: z.union([z.string(), z.literal(null)]) });
     const result = toolInput(original);
 
     expect(geminiEnumViolations(result)).toEqual([]);
-    // A null-only node keeps `type: 'null'` so a parent anyOf can still recognise and drop it.
-    expect(at(result, 'properties', 'none')).toEqual({ type: 'null', nullable: true, description: 'Must be null.' });
-    expect(at(result, 'properties', 'name')).toEqual({ type: 'string', nullable: true });
+    expect(at(result, 'properties', 'none')).toEqual({ type: 'null' });
+    expect(at(result, 'properties', 'name')).toEqual({ anyOf: [{ type: 'string' }, { type: 'null' }] });
 
     const aiSdk = layer.processToAISDKSchema(original);
     expect(geminiEnumViolations(aiSdk.jsonSchema)).toEqual([]);
-    expect(at(aiSdk.jsonSchema, 'properties', 'name')).toEqual({ type: 'string', nullable: true });
+    expect(at(aiSdk.jsonSchema, 'properties', 'name')).toEqual({ anyOf: [{ type: 'string' }, { type: 'null' }] });
 
     const compat = layer.processToCompatSchema(original);
     expect((await compat['~standard'].validate({ none: null, name: null })).issues).toBeUndefined();
@@ -128,7 +131,7 @@ describe('GoogleSchemaCompatLayer: literal and enum values Gemini rejects (#2916
 
     expect(geminiEnumViolations(result)).toEqual([]);
     expect(at(result, 'properties', 'mixed')).toEqual({
-      anyOf: [{ type: 'integer' }, { type: 'string' }],
+      type: ['integer', 'string'],
       description: 'Must be one of: 1, "a".',
     });
   });
@@ -151,17 +154,16 @@ describe('GoogleSchemaCompatLayer: literal and enum values Gemini rejects (#2916
     expect(geminiEnumViolations(result)).toEqual([]);
     expect(at(result, 'properties', 'level')).toEqual({ type: 'integer', description: 'Must be one of: 1, 2, 3.' });
     expect(at(result, 'properties', 'ratio')).toEqual({ type: 'number', description: 'Must be one of: 0.5, 1.' });
-    expect(at(result, 'properties', 'mode')).toEqual({ type: 'string', enum: ['fast'], nullable: true });
+    expect(at(result, 'properties', 'mode')).toEqual({ anyOf: [{ type: 'string', enum: ['fast'] }, { type: 'null' }] });
     expect(at(result, 'properties', 'count')).toEqual({
-      type: 'integer',
-      nullable: true,
+      type: ['integer', 'null'],
       description: 'Must be one of: 1, 2, null.',
     });
     expect(at(result, 'properties', 'size')).toEqual({ type: 'string', enum: ['s', 'm'] });
     // String values on a node that is not a plain string node can't stay an enum either.
     expect(at(result, 'properties', 'code')).toEqual({ type: 'integer', description: 'Must be one of: "1", "2".' });
     expect(at(result, 'properties', 'either')).toEqual({
-      anyOf: [{ type: 'string' }, { type: 'number' }],
+      type: ['string', 'number'],
       description: 'Must be one of: "a", "b".',
     });
   });
@@ -172,28 +174,28 @@ describe('GoogleSchemaCompatLayer: literal and enum values Gemini rejects (#2916
     expect(at(result, 'properties', 'flag', 'description')).toBe('Turns the feature on Must be true.');
   });
 
-  it('keeps the outer description first when a nullable literal is collapsed', () => {
+  it('moves the outer description into the branch the AI SDK collapses a nullable literal into', () => {
+    // The v6 conversion collapses a nullable anyOf into its one non-null branch, and that branch's description
+    // replaces the outer one.
     const result = toolInput(z.object({ flag: z.literal(true).nullable().describe('Turns the feature on') }));
 
     expect(geminiEnumViolations(result)).toEqual([]);
     expect(at(result, 'properties', 'flag')).toEqual({
-      type: 'boolean',
-      nullable: true,
-      description: 'Turns the feature on Must be true.',
+      anyOf: [{ type: 'boolean', description: 'Turns the feature on Must be true.' }, { type: 'null' }],
     });
   });
 
   it('does not repeat a description that zod v3 copies onto both levels of a nullable literal', () => {
     const result = toolInput(zv3.object({ flag: zv3.literal(true).describe('Turns the feature on').nullable() }));
 
-    expect(at(result, 'properties', 'flag', 'description')).toBe('Turns the feature on Must be true.');
+    expect(at(result, 'properties', 'flag', 'anyOf', '0', 'description')).toBe('Turns the feature on Must be true.');
   });
 
   it('keeps every description and the allowed values through a doubly nullable literal', () => {
     const result = toolInput(z.object({ v: z.literal(1).nullable().describe('inner').nullable().describe('outer') }));
 
     expect(geminiEnumViolations(result)).toEqual([]);
-    expect(at(result, 'properties', 'v', 'description')).toBe('outer inner Must be 1.');
+    expect(at(result, 'properties', 'v', 'anyOf', '0', 'anyOf', '0', 'description')).toBe('outer inner Must be 1.');
   });
 
   it('keeps the allowed values when the enum sits on a nullable anyOf parent', () => {
@@ -207,17 +209,16 @@ describe('GoogleSchemaCompatLayer: literal and enum values Gemini rejects (#2916
 
     expect(geminiEnumViolations(result)).toEqual([]);
     expect(at(result, 'properties', 'text')).toEqual({
-      type: 'string',
-      nullable: true,
-      description: 'Must be one of: "", null. Text branch',
+      anyOf: [{ type: 'string', description: 'Must be one of: "", null. Text branch' }, { type: 'null' }],
     });
   });
 
-  it('leaves descriptions on ordinary nullable fields as they were', () => {
-    // Only branches that got an allowed-values note merge in the parent description.
+  it('keeps both descriptions of a nullable field through the AI SDK collapse', () => {
     const result = toolInput(z.object({ name: z.string().describe('inner').nullable().describe('outer') }));
 
-    expect(at(result, 'properties', 'name')).toEqual({ type: 'string', nullable: true, description: 'inner' });
+    expect(at(result, 'properties', 'name')).toEqual({
+      anyOf: [{ type: 'string', description: 'outer inner' }, { type: 'null' }],
+    });
   });
 
   it('fixes zod v3 literal schemas the same way', () => {
@@ -235,8 +236,10 @@ describe('GoogleSchemaCompatLayer: literal and enum values Gemini rejects (#2916
       }),
     );
 
-    expect(at(result, 'properties', 'mode')).toEqual({ type: 'string', enum: ['strict'] });
-    expect(at(result, 'properties', 'level')).toEqual({ type: 'string', enum: ['low', 'high'], nullable: true });
+    expect(at(result, 'properties', 'mode')).toEqual({ type: 'string', const: 'strict', enum: ['strict'] });
+    expect(at(result, 'properties', 'level')).toEqual({
+      anyOf: [{ type: 'string', enum: ['low', 'high'] }, { type: 'null' }],
+    });
   });
 
   it('sends Gemini-valid enums through the AI SDK schema path too', () => {

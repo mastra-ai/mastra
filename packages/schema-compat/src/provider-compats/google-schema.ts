@@ -1,0 +1,368 @@
+import type { JSONSchema7 } from 'json-schema';
+
+/**
+ * Gemini tool schema rules. Mastra sends a tool schema to Gemini as written and changes only what a live run
+ * showed fails. Each rule names the failure it prevents. Two senders were checked: the AI SDK Google provider v6
+ * (Mastra's model router), which converts the schema to Gemini's OpenAPI `parameters` first, and v7, which sends
+ * `parametersJsonSchema` unchanged. Every rule produces JSON Schema both accept, since the layer cannot tell them apart.
+ */
+
+type Node = Record<string, unknown>;
+
+const isNode = (value: unknown): value is Node => !!value && typeof value === 'object' && !Array.isArray(value);
+
+/** Mastra's own markers, used to read the model's arguments. They are not part of the user's schema. */
+const MASTRA_MARKERS = ['x-date'] as const;
+
+/** Name of the root-level definition a root self-reference is pointed at. */
+export const ROOT_DEFINITION = '__root';
+
+/** Item schema for an array whose items are not described. */
+const ANY_ITEM: Node = { anyOf: ['string', 'number', 'integer', 'boolean', 'object'].map(type => ({ type })) };
+
+const TYPE_KEYWORDS: Record<string, readonly string[]> = {
+  string: ['minLength', 'maxLength', 'pattern', 'format', 'contentEncoding', 'contentMediaType'],
+  number: ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'],
+  integer: ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'],
+  array: [
+    'items',
+    'prefixItems',
+    'additionalItems',
+    'minItems',
+    'maxItems',
+    'uniqueItems',
+    'contains',
+    'minContains',
+    'maxContains',
+  ],
+  object: [
+    'properties',
+    'required',
+    'additionalProperties',
+    'patternProperties',
+    'propertyNames',
+    'minProperties',
+    'maxProperties',
+  ],
+};
+
+/** Calls `visit` on every direct subschema of `node`. */
+function forEachSubschema(node: Node, visit: (child: Node) => void): void {
+  for (const key of ['properties', 'patternProperties', 'definitions', '$defs'] as const) {
+    if (isNode(node[key])) Object.values(node[key]).forEach(child => isNode(child) && visit(child));
+  }
+  for (const key of [
+    'items',
+    'additionalItems',
+    'additionalProperties',
+    'contains',
+    'propertyNames',
+    'not',
+    'if',
+    'then',
+    'else',
+  ] as const) {
+    if (isNode(node[key])) visit(node[key]);
+  }
+  for (const key of ['anyOf', 'oneOf', 'allOf', 'prefixItems', 'items'] as const) {
+    if (Array.isArray(node[key])) (node[key] as unknown[]).forEach(child => isNode(child) && visit(child));
+  }
+}
+
+function appendNote(node: Node, note: string): void {
+  const description = node['description'];
+  node['description'] = typeof description === 'string' && description !== '' ? `${description} ${note}` : note;
+}
+
+const formatValue = (value: unknown) => JSON.stringify(value);
+
+/**
+ * Points every root self-reference (`$ref: "#"`, which zod emits for a recursive root) at a copy of the root stored
+ * as a root-level definition. The v6 conversion only follows references to root-level definitions and throws
+ * `Google schema conversion only supports references to direct children of root-level $defs or definitions`.
+ * Other `$ref`s stay: inlining them collapses recursion, and Gemini then sends child nodes as empty objects.
+ */
+function pointRootSelfRefsAtDefinition(schema: Node): void {
+  if (!JSON.stringify(schema).includes('"$ref":"#"')) return;
+
+  const group = schema['$defs'] ? '$defs' : 'definitions';
+  const ref = `#/${group}/${ROOT_DEFINITION}`;
+  const { $schema: _, definitions: _definitions, $defs: _defs, ...root } = structuredClone(schema);
+  schema[group] = { ...((schema[group] as Node) ?? {}), [ROOT_DEFINITION]: root };
+
+  const repoint = (node: unknown) => {
+    if (Array.isArray(node)) return node.forEach(repoint);
+    if (!isNode(node)) return;
+    if (node['$ref'] === '#') node['$ref'] = ref;
+    Object.values(node).forEach(repoint);
+  };
+  repoint(schema);
+}
+
+/**
+ * Gemini needs the root to be an object. A root `anyOf`/`oneOf` (a discriminated union) gets
+ * `Request contains an invalid argument` on both senders; a root with properties but no `type` gets
+ * `properties: only allowed for OBJECT type` on v6. A union of object branches becomes one object: properties
+ * are combined (a property defined differently across branches becomes an `anyOf` of its definitions), and only
+ * the properties every branch requires stay required.
+ */
+function rootToObject(schema: Node): void {
+  const branches = (schema['anyOf'] ?? schema['oneOf']) as unknown[] | undefined;
+  if (schema['type'] === undefined && Array.isArray(branches) && branches.length > 0 && branches.every(isNode)) {
+    const objects = branches as Node[];
+    if (objects.every(branch => branch['type'] === 'object' || isNode(branch['properties']))) {
+      const properties: Record<string, unknown[]> = {};
+      for (const branch of objects) {
+        for (const [key, value] of Object.entries((branch['properties'] as Node) ?? {})) {
+          const defs = (properties[key] ??= []);
+          if (!defs.some(def => JSON.stringify(def) === JSON.stringify(value))) defs.push(value);
+        }
+      }
+      const required = objects
+        .map(branch => (Array.isArray(branch['required']) ? (branch['required'] as string[]) : []))
+        .reduce((common, list) => common.filter(key => list.includes(key)));
+      delete schema['anyOf'];
+      delete schema['oneOf'];
+      schema['type'] = 'object';
+      schema['properties'] = Object.fromEntries(
+        Object.entries(properties).map(([key, defs]) => [key, defs.length === 1 ? defs[0] : { anyOf: defs }]),
+      );
+      schema['required'] = required;
+    }
+  }
+  if (schema['type'] === undefined && isNode(schema['properties'])) schema['type'] = 'object';
+}
+
+/**
+ * zod wraps a `$ref` that carries a description as `allOf: [{ $ref }]`. Gemini then sends the object as a plain
+ * string (every run, on both senders); `{ $ref, description }` is filled correctly. A single-entry `allOf` is merged
+ * into its node. An `allOf` with several entries (a zod intersection) is filled correctly as written and is kept.
+ */
+function mergeSingleAllOf(node: Node): void {
+  const allOf = node['allOf'];
+  if (!Array.isArray(allOf) || allOf.length !== 1 || !isNode(allOf[0])) return;
+  const { allOf: _, ...own } = node;
+  for (const key of Object.keys(node)) delete node[key];
+  Object.assign(node, allOf[0], own);
+}
+
+/** v6 converts `oneOf` loosely: Gemini sends a discriminated union as a JSON string. `anyOf` is filled correctly. */
+function oneOfToAnyOf(node: Node): void {
+  if (!Array.isArray(node['oneOf'])) return;
+  node['anyOf'] = node['oneOf'];
+  delete node['oneOf'];
+}
+
+/**
+ * A type array with several non-null types keeps its type-specific keywords on the node. v6 rejects that
+ * (`field predicate failed: $type == Type.ARRAY`, `properties: only allowed for OBJECT type`), so each type
+ * becomes an `anyOf` branch carrying its own keywords. A type array without type-specific keywords is kept.
+ */
+function splitMultiType(node: Node): void {
+  const types = node['type'];
+  if (!Array.isArray(types)) return;
+  const nonNull = types.filter(type => type !== 'null');
+  if (nonNull.length < 2) return;
+  const specific = new Set(nonNull.flatMap(type => TYPE_KEYWORDS[type as string] ?? []));
+  if (![...specific].some(key => key in node)) return;
+
+  const branches = nonNull.map(type => {
+    const branch: Node = { type };
+    for (const key of TYPE_KEYWORDS[type as string] ?? []) if (key in node) branch[key] = node[key];
+    return branch;
+  });
+  if (types.includes('null')) branches.push({ type: 'null' });
+  delete node['type'];
+  for (const key of specific) delete node[key];
+  node['anyOf'] = branches;
+}
+
+/**
+ * Gemini rejects an `items` list (`Unknown name "items"… cannot start list` on v6, `items must be a boolean or an
+ * object` on v7), and v6 rejects an array without `items`, or with `items: false` (`items: missing field`). A tuple's entries become one
+ * `items` schema (`anyOf` of the entries; `prefixItems` is kept), and an array with no item schema gets one.
+ */
+function fixItems(node: Node): void {
+  const isArray = node['type'] === 'array' || (Array.isArray(node['type']) && node['type'].includes('array'));
+  if (Array.isArray(node['items'])) {
+    const entries = node['items'] as unknown[];
+    node['items'] = entries.length === 1 ? entries[0] : { anyOf: entries };
+    if (node['additionalItems'] === false) delete node['additionalItems'];
+  } else if (isArray && (node['items'] === undefined || node['items'] === false)) {
+    node['items'] = Array.isArray(node['prefixItems']) ? { anyOf: node['prefixItems'] } : structuredClone(ANY_ITEM);
+  }
+}
+
+const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value !== '';
+
+function inferType(values: unknown[]): string | string[] | undefined {
+  const types = new Set<string>();
+  const numberType = values.every(value => typeof value !== 'number' || Number.isInteger(value)) ? 'integer' : 'number';
+  for (const value of values) {
+    if (typeof value === 'string' || typeof value === 'boolean') types.add(typeof value);
+    else if (typeof value === 'number') types.add(numberType);
+    else return undefined;
+  }
+  return types.size === 1 ? [...types][0] : types.size > 1 ? [...types] : undefined;
+}
+
+/**
+ * Gemini only takes an `enum` of non-empty strings: v6 throws `Google does not support this JSON Schema enum` for any
+ * other value (and converts `const` to an `enum` first), and v7 rejects mixed-type enums. Gemini also ignores `const`
+ * on v7 (every run sent another value), while `enum: [value]` is followed.
+ *
+ * - A non-empty string `const` gets a matching `enum`; the `const` is kept.
+ * - A string enum stays. A `null` among its values becomes a `{ type: 'null' }` branch.
+ * - Any other enum or const is removed, the node keeps (or gets) a type, and the allowed values go into the
+ *   description, which Gemini follows.
+ */
+function fixEnum(node: Node): void {
+  if ('const' in node) {
+    if (isNonEmptyString(node['const'])) {
+      if (!Array.isArray(node['enum'])) node['enum'] = [node['const']];
+    } else {
+      node['enum'] = [node['const']];
+      delete node['const'];
+    }
+  }
+  const values = node['enum'];
+  if (!Array.isArray(values) || values.length === 0) return;
+
+  const nonNull = values.filter(value => value !== null);
+  const typed =
+    node['type'] === undefined ||
+    node['type'] === 'string' ||
+    (Array.isArray(node['type']) && node['type'].every(t => t === 'string' || t === 'null'));
+  if (typed && nonNull.length > 0 && nonNull.every(isNonEmptyString) && node['anyOf'] === undefined) {
+    const allowsNull = values.includes(null) || (Array.isArray(node['type']) && node['type'].includes('null'));
+    node['enum'] = nonNull;
+    if (!allowsNull) {
+      node['type'] = 'string';
+      return;
+    }
+    const { description, title, ...rest } = node;
+    for (const key of Object.keys(node)) delete node[key];
+    Object.assign(node, {
+      ...(title !== undefined ? { title } : {}),
+      ...(description !== undefined ? { description } : {}),
+      anyOf: [{ ...rest, type: 'string' }, { type: 'null' }],
+    });
+    return;
+  }
+
+  delete node['enum'];
+  if (node['type'] === 'null') return;
+  if (node['type'] === undefined && node['anyOf'] === undefined) {
+    const type = inferType(nonNull);
+    if (type !== undefined) node['type'] = type;
+  }
+  if (values.includes(null)) {
+    if (typeof node['type'] === 'string') node['type'] = [node['type'], 'null'];
+    else if (Array.isArray(node['type']) && !node['type'].includes('null')) node['type'] = [...node['type'], 'null'];
+  }
+  const formatted = values.map(formatValue);
+  appendNote(node, formatted.length === 1 ? `Must be ${formatted[0]}.` : `Must be one of: ${formatted.join(', ')}.`);
+}
+
+/** The one non-null branch of a nullable `anyOf`, which the v6 conversion collapses the node into. */
+function collapsedBranch(node: Node): Node | undefined {
+  const anyOf = node['anyOf'];
+  if (!Array.isArray(anyOf) || !anyOf.some(branch => isNode(branch) && branch['type'] === 'null')) return undefined;
+  const nonNull = anyOf.filter(branch => !(isNode(branch) && branch['type'] === 'null'));
+  return nonNull.length === 1 && isNode(nonNull[0]) ? nonNull[0] : undefined;
+}
+
+/**
+ * The v6 conversion collapses a nullable `anyOf` with one non-null branch into that branch, and the branch's
+ * description replaces the node's (`Object.assign(result, converted)` in `@ai-sdk/google`). The node's description
+ * is moved into the branch that survives, ahead of the branch's own.
+ */
+function keepNullableDescription(node: Node): void {
+  const description = node['description'];
+  if (typeof description !== 'string' || description === '') return;
+  let target = collapsedBranch(node);
+  if (!target) return;
+  for (let next = collapsedBranch(target); next; next = collapsedBranch(target)) {
+    if (typeof target['description'] === 'string') break;
+    target = next;
+  }
+  const own = target['description'];
+  if (typeof own === 'string' && own !== '') {
+    target['description'] = own.startsWith(description) ? own : `${description} ${own}`;
+  } else {
+    target['description'] = description;
+  }
+  delete node['description'];
+}
+
+/**
+ * Constraints the v6 conversion drops before sending, or that Gemini ignores on both senders, are described in
+ * words as well. The keyword stays in the schema. Gemini follows the description: for example `gt`/`lt` plus
+ * `multipleOf` went from 2 to 18 valid calls out of 18, and a `pattern` on v6 from 0 to 9 out of 9.
+ */
+function describeLostConstraints(node: Node, contains: string | undefined): void {
+  const notes: string[] = [];
+  // zod emits a pattern for every string format it knows; the format already says it, so no note.
+  if (typeof node['pattern'] === 'string' && typeof node['format'] !== 'string') {
+    notes.push(`Must match the regular expression ${node['pattern']}.`);
+  }
+  if (typeof node['maxLength'] === 'number') notes.push(`At most ${node['maxLength']} characters.`);
+  // zod gives every `.int()` the safe-integer range; that is not a constraint worth describing.
+  const bound = (value: unknown): value is number =>
+    typeof value === 'number' && Math.abs(value) !== Number.MAX_SAFE_INTEGER;
+  if (bound(node['minimum'])) notes.push(`At least ${node['minimum']}.`);
+  if (typeof node['exclusiveMinimum'] === 'number') notes.push(`Greater than ${node['exclusiveMinimum']}.`);
+  if (bound(node['maximum'])) notes.push(`At most ${node['maximum']}.`);
+  if (typeof node['exclusiveMaximum'] === 'number') notes.push(`Less than ${node['exclusiveMaximum']}.`);
+  if (typeof node['multipleOf'] === 'number') notes.push(`Must be a multiple of ${node['multipleOf']}.`);
+  const min = node['minItems'];
+  const max = node['maxItems'];
+  if (typeof min === 'number' && min === max) notes.push(`Exactly ${min} items.`);
+  else {
+    if (typeof min === 'number' && min > 0) notes.push(`At least ${min} items.`);
+    if (typeof max === 'number') notes.push(`At most ${max} items.`);
+  }
+  if (node['uniqueItems'] === true) notes.push('Items must be unique.');
+  if (contains !== undefined) {
+    const count = typeof node['minContains'] === 'number' ? node['minContains'] : 1;
+    notes.push(`At least ${count} item${count === 1 ? '' : 's'} must match ${contains}.`);
+  }
+  if (notes.length > 0) appendNote(node, notes.join(' '));
+}
+
+/** Applies every rule to `node` and its subschemas, children first. */
+function applyRules(node: Node): void {
+  mergeSingleAllOf(node);
+  // Described as the user wrote it, before its own subschema rules run.
+  const contains = isNode(node['contains']) ? JSON.stringify(node['contains']) : undefined;
+  forEachSubschema(node, applyRules);
+  oneOfToAnyOf(node);
+  splitMultiType(node);
+  fixItems(node);
+  fixEnum(node);
+  describeLostConstraints(node, contains);
+  keepNullableDescription(node);
+}
+
+/**
+ * Returns the schema to send to Gemini: `schema` with only the changes Gemini needs. It keeps Mastra's markers;
+ * remove them with {@link withoutMastraMarkers} before sending.
+ */
+export function toGeminiJSONSchema(schema: JSONSchema7): JSONSchema7 {
+  const result = structuredClone(schema) as Node;
+  pointRootSelfRefsAtDefinition(result);
+  rootToObject(result);
+  applyRules(result);
+  return result as JSONSchema7;
+}
+
+/** Returns a copy of `schema` without Mastra's validation markers, ready to send. */
+export function withoutMastraMarkers(schema: JSONSchema7): JSONSchema7 {
+  const copy = structuredClone(schema) as Node;
+  const strip = (node: Node) => {
+    for (const marker of MASTRA_MARKERS) delete node[marker];
+    forEachSubschema(node, strip);
+  };
+  strip(copy);
+  return copy as JSONSchema7;
+}

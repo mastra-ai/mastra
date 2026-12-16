@@ -330,8 +330,9 @@ const modelsToTestV1 = [
   openrouter('openai/gpt-4.1-mini'),
   openai('o3-mini'),
   openai('o4-mini'),
-  openrouter('google/gemini-2.5-pro'),
-  openrouter('google/gemini-2.5-flash'),
+  // gemini-2.5-pro and gemini-2.5-flash were delisted from OpenRouter; use the current pro and flash tiers
+  openrouter('google/gemini-3.1-pro-preview'),
+  openrouter('google/gemini-3.5-flash'),
   // gemini-2.0-flash-lite-001 was delisted from OpenRouter; use the current lite tier
   openrouter('google/gemini-3.1-flash-lite'),
 ];
@@ -343,8 +344,8 @@ const modelsToTestV2 = [
   openrouter_v5('openai/o3-mini'),
   openai_v5('o3-mini'),
   openai_v5('o4-mini'),
-  openrouter_v5('google/gemini-2.5-pro'),
-  openrouter_v5('google/gemini-2.5-flash'),
+  openrouter_v5('google/gemini-3.1-pro-preview'),
+  openrouter_v5('google/gemini-3.5-flash'),
   openrouter_v5('google/gemini-3.1-flash-lite'),
 ];
 
