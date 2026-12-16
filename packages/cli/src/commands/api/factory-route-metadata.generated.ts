@@ -8159,6 +8159,10 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 "switchModel": {
                   "type": "boolean"
                 },
+                "rebaseChangeRequest": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "ownershipLock": {
                   "type": "string",
                   "enum": [
