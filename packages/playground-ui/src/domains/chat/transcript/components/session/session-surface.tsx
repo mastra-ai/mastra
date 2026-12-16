@@ -116,9 +116,7 @@ export function TaskPanel({ tasks }: { tasks: AgentControllerTaskSnapshot[] }) {
 }
 
 export function TranscriptHistoryLoader({ loading }: { loading: boolean }) {
-  if (!loading) return null;
-
-  return <LoadingMore label="Loading older messages" />;
+  return <LoadingMore loading={loading} label="Loading older messages" />;
 }
 
 /** Placeholder turns while a thread's first message window loads. */

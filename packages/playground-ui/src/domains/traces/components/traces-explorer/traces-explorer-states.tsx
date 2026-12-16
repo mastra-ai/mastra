@@ -85,7 +85,7 @@ export function TracesExplorerLoadMoreError({ onRetry }: { onRetry: () => void }
 
 /** Under the rows while the host loads the next page. */
 export function TracesExplorerLoadingMore() {
-  return <LoadingMore label="Loading more traces" />;
+  return <LoadingMore loading label="Loading more traces" />;
 }
 
 /** The histogram strip while the host loads the counts. */

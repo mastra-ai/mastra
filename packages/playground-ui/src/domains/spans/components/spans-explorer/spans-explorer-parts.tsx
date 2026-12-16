@@ -161,5 +161,5 @@ export function SpansExplorerLoadMore(props: TracesListLoadMoreProps) {
 
 /** Under the rows while the host loads the next page. */
 export function SpansExplorerLoadingMore() {
-  return <LoadingMore label="Loading more spans" />;
+  return <LoadingMore loading label="Loading more spans" />;
 }

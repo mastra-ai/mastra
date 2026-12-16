@@ -456,7 +456,7 @@ describe('Thread', () => {
       // The live messages should still be visible
       expect(screen.getByText('live question', { selector: 'p' })).toBeTruthy();
 
-      expect(screen.getByRole('status', { name: 'Loading older messages' })).toBeTruthy();
+      expect(screen.getByRole('status', { name: 'Loading older messages' }).textContent).toContain('Loading more…');
     });
 
     it('does not show the loading-more state when not fetching previous page', async () => {
@@ -466,7 +466,7 @@ describe('Thread', () => {
         renderThread([userMessage('live question')], { isLoadingPrevious: false });
       });
 
-      expect(screen.queryByRole('status', { name: 'Loading older messages' })).toBeNull();
+      expect(screen.getByRole('status', { name: 'Loading older messages' }).textContent).toBe('');
     });
   });
 

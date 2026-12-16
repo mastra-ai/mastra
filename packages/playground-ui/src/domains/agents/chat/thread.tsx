@@ -211,11 +211,9 @@ const ThreadContent = ({
           <ChatShell.Viewport style={{ overflowAnchor: 'none' }}>
             <ThreadRailLayer turns={threadRailTurns} />
             <ChatShell.Content className={landingShown ? 'flex-none' : undefined}>
-              {isLoadingPrevious && (
-                <ChatShell.Column>
-                  <LoadingMore label="Loading older messages" />
-                </ChatShell.Column>
-              )}
+              <ChatShell.Column>
+                <LoadingMore loading={Boolean(isLoadingPrevious)} label="Loading older messages" />
+              </ChatShell.Column>
               {isEmpty && isHistoryLoading ? (
                 <ChatShell.Column data-testid="thread-history-skeleton" aria-busy="true" className="flex-1">
                   <div className="py-4">{LoadingSkeleton ? <LoadingSkeleton /> : null}</div>

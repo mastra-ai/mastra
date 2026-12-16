@@ -64,9 +64,8 @@ export function LoadMoreSentinel({ hasNextPage, onLoadMore, loaded, label, loadi
 
   return (
     <div ref={setRef}>
-      {reading ? (
-        <LoadingMore label={loadingLabel} />
-      ) : (
+      <LoadingMore loading={reading} label={loadingLabel} />
+      {!reading && (
         <div className="flex justify-center py-2">
           <Button variant="ghost" size="sm" onClick={loadMore}>
             {label}

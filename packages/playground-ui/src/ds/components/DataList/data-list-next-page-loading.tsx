@@ -17,7 +17,7 @@ export function DataListNextPageLoading({ isLoading, setEndOfListElement, label 
     // Zero-height when idle so it adds no trailing space below the last row;
     // IntersectionObserver still fires for a zero-area target at the viewport edge.
     <div ref={setEndOfListElement} className="col-span-full -mt-px">
-      {isLoading && <LoadingMore label={label} />}
+      <LoadingMore loading={Boolean(isLoading)} label={label} />
     </div>
   );
 }

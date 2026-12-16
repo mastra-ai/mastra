@@ -187,7 +187,7 @@ describe('The board of a large project', () => {
     if (!moreOfTriage) throw new Error('Triage offers no more cards');
 
     await user.click(moreOfTriage);
-    await screen.findByRole('status', { name: 'Loading more cards' });
+    await screen.findByText('Loading more cards');
     await user.click(screen.getByRole('button', { name: 'Load more cards' }));
     try {
       // Planning is asked for while Triage's read is still held.

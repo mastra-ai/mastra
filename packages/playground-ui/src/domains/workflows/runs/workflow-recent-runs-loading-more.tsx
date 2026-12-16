@@ -4,7 +4,7 @@ import { LoadingMore } from '@/ds/components/LoadingMore';
 export function WorkflowRecentRunsLoadingMore() {
   return (
     <li>
-      <LoadingMore label="Loading more runs" />
+      <LoadingMore loading label="Loading more runs" />
     </li>
   );
 }

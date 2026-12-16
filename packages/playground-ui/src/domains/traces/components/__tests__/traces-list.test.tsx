@@ -718,11 +718,11 @@ describe('TracesList — pagination footer', () => {
         <ComposedTracesList
           traces={[makeTrace({ traceId: 'a' })]}
           onTraceClick={vi.fn()}
-          footer={<TracesList.LoadingMore label="Loading more traces" />}
+          footer={<TracesList.LoadingMore loading label="Loading more traces" />}
         />,
       );
 
-      expect(screen.getByRole('status', { name: 'Loading more traces' }).textContent).toBe('Loading more…');
+      expect(screen.getByRole('status', { name: 'Loading more traces' }).textContent).toContain('Loading more…');
     });
   });
 });

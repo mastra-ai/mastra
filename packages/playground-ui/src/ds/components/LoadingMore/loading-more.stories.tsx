@@ -14,6 +14,7 @@ type Story = StoryObj<typeof LoadingMore>;
 
 export const Default: Story = {
   args: {
+    loading: true,
     label: 'Loading more traces',
   },
 };
