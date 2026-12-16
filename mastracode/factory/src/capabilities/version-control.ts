@@ -343,9 +343,10 @@ export interface VersionControl {
    * Rejects when the provider could not rebase (conflicts, a protected head
    * branch), and with a {@link RebasePendingError} when the provider accepted
    * the rebase but had not reported an outcome by the end of the wait.
+   * If supplied, compare the provider's latest head with `expectedHeadSha` before requesting the rewrite.
    * Optional because not every provider can rebase server-side.
    */
-  rebasePullRequest?(input: PullRequestRef): Promise<RebasePullRequestResult>;
+  rebasePullRequest?(input: PullRequestRef & { expectedHeadSha?: string }): Promise<RebasePullRequestResult>;
   listComments(input: ListPullRequestCommentsInput): Promise<PullRequestCommentPage>;
   createComment(input: CreatePullRequestCommentInput): Promise<PullRequestComment>;
   updateComment(input: UpdatePullRequestCommentInput): Promise<PullRequestComment>;

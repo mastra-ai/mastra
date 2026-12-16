@@ -609,7 +609,14 @@ async function resolveSessionChangeRequest(
     actingUserId,
   };
   const pullRequest = await versionControl.getPullRequest(ref);
-  if (!pullRequest) return null;
+  // Matching commits alone cannot distinguish a different branch or a fork at the same tip.
+  if (
+    !pullRequest ||
+    pullRequest.headBranch !== session.branch ||
+    pullRequest.headRepositoryExternalId !== repository.externalId
+  ) {
+    return null;
+  }
   return { ref, repository, pullRequest };
 }
 
@@ -1120,7 +1127,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
 
           let headSha: string;
           try {
-            ({ headSha } = await rebasePullRequest(ref));
+            ({ headSha } = await rebasePullRequest({ ...ref, expectedHeadSha: previousHeadSha }));
           } catch (error) {
             if (!(error instanceof RebasePendingError)) return c.json({ error: errorMessage(error) }, 409);
             // The code host took the rebase and may still rewrite the branch after this request ends.

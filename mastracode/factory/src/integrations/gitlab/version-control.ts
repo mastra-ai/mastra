@@ -143,6 +143,9 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     const mergeRequestIid = requirePositiveId(input.pullRequestId, 'merge request');
     const before = await context.api.getMergeRequest(input.sourceId, mergeRequestIid);
     if (before.state !== 'opened') throw new Error('Only an open merge request can be rebased.');
+    if (input.expectedHeadSha !== undefined && before.sha !== input.expectedHeadSha) {
+      throw new Error('The merge request changed while checking the session branch. Review the latest push and try again.');
+    }
     await context.api.rebaseMergeRequest(input.sourceId, mergeRequestIid);
 
     // GitLab rebases in a background job and reports its outcome only on the merge request.
