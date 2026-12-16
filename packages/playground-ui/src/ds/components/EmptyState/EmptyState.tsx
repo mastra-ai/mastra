@@ -147,5 +147,5 @@ export type EmptyStatePrimaryActionProps = Omit<ButtonProps, 'variant' | 'size'>
 
 /** An empty state's main step: always the primary button at the default size. Goes in `primaryAction`. */
 export function EmptyStatePrimaryAction(props: EmptyStatePrimaryActionProps) {
-  return <Button {...props} variant="primary" />;
+  return <Button {...props} variant="primary" size="md" />;
 }

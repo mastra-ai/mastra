@@ -2,7 +2,9 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { EmptyStateIllustration } from './empty-state-illustration';
-import { EmptyState } from './EmptyState';
+import { EmptyState, EmptyStatePrimaryAction } from './EmptyState';
+import { Button } from '@/ds/components/Button';
+import type { ButtonProps } from '@/ds/components/Button';
 
 describe('EmptyState', () => {
   afterEach(cleanup);
@@ -24,6 +26,24 @@ describe('EmptyState', () => {
       expect(wrapper?.className).toContain('justify-center-safe');
       expect(wrapper?.contains(screen.getByRole('heading', { name: 'Nothing here' }))).toBe(true);
     });
+  });
+});
+
+describe('EmptyStatePrimaryAction', () => {
+  afterEach(cleanup);
+
+  it('stays the default-size primary button when spread props carry a size or variant', () => {
+    const shared: ButtonProps = { size: 'sm', variant: 'ghost', children: 'New environment' };
+    render(
+      <>
+        <EmptyStatePrimaryAction {...shared} />
+        <Button variant="primary">Reference</Button>
+      </>,
+    );
+    const action = screen.getByRole('button', { name: 'New environment' });
+    const reference = screen.getByRole('button', { name: 'Reference' });
+    expect(action.className).toBe(reference.className);
+    expect(action.getAttribute('data-variant')).toBe('primary');
   });
 });
 
