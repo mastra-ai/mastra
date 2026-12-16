@@ -58,7 +58,7 @@ MCP providers ([Attio](/integrations/crm/attio), [Canva](/integrations/other/can
 | <ProviderLogo src="https://svgl.app/library/slack.svg" /> [Slack](#slack) | `slack` | 52 |
 | <ProviderLogo slug="snowflake" /> [Snowflake](#snowflake) | `snowflake` | 15 |
 | <ProviderLogo slug="supabase" /> [Supabase](#supabase) | `supabase` | 27 |
-| <ProviderLogo src="https://app.nango.dev/images/template-logos/workday.svg" /> [Workday](#workday) | `workday-oauth` | 15 |
+| <ProviderLogo src="https://app.nango.dev/images/template-logos/workday.svg" /> [Workday](#workday) | `workday` | 15 |
 | <ProviderLogo src="https://svgl.app/library/workos.svg" /> [WorkOS](#workos) | `workos` | 40 |
 | <ProviderLogo slug="zendesk" mono /> [Zendesk](#zendesk) | `zendesk` | 36 |
 
@@ -1915,35 +1915,35 @@ Provider ID: `supabase` · 27 tools
 
 ## Workday
 
-Provider ID: `workday-oauth` · 15 tools
+Provider ID: `workday` · 15 tools
 
 :::note
 
 Workday OAuth requires an administrator to register an API client for each customer tenant and configure its credentials and redirect URI with the integration operator. Users in that tenant then authorize access by signing in to Workday, without registering their own API clients. API client registration and per-customer credential configuration happen outside this toolset.
 
-For `workday-oauth`, supply `authorizationDomain`, `tokenDomain`, and `tenant` in the connection config. Use the hostnames from your tenant’s authorization and token endpoints, without `https://` or paths. The API client scopes and the signed-in user’s Workday permissions must allow the requested operations. WQL queries require the WQL service to be enabled in the tenant.
+The Mastra provider key is `workday`, backed by Nango’s `workday-oauth` integration. Supply `authorizationDomain`, `tokenDomain`, and `tenant` in the connection config. Use the hostnames from your tenant’s authorization and token endpoints, without `https://` or paths. The API client scopes and the signed-in user’s Workday permissions must allow the requested operations. WQL queries require the WQL service to be enabled in the tenant.
 
-Existing `workday-cc` connections also work with `providers: ['workday-oauth']` and the same `workday_oauth_*` tool keys. If both connection types exist, select a specific `connectionId`. Every tool reads `tenant` from the connection config first and falls back to metadata.
+Existing `workday-cc` connections also work with `providers: ['workday']` and the same `workday_*` tool keys. If both connection types exist, select a specific `connectionId`. Every tool reads `tenant` from the connection config first and falls back to metadata.
 
 :::
 
 | Tool | Description |
 | - | - |
-| `workday_oauth_execute_wql_query` | Execute a Workday Query Language (WQL) query and return structured tabular results |
-| `workday_oauth_get_custom_object_definition` | Get a single custom object definition by id. |
-| `workday_oauth_get_job_requisition` | Get a single job requisition by id. |
-| `workday_oauth_get_organization` | Get a single organization by id |
-| `workday_oauth_get_supervisory_organization` | Get a single supervisory organization by id. |
-| `workday_oauth_get_time_off_detail` | Get a single time-off entry's details. |
-| `workday_oauth_get_worker` | Get a single worker's record by id. |
-| `workday_oauth_get_worker_compensation` | Get a worker's compensation details (base pay, compensation plans, etc.). |
-| `workday_oauth_list_job_requisitions` | List open/filled job requisitions. |
-| `workday_oauth_list_organizations` | List organizations (cost centers, companies, regions, etc.). |
-| `workday_oauth_list_supervisory_organizations` | List supervisory organizations (Workday management-hierarchy org units) |
-| `workday_oauth_list_worker_absence_balances` | List a worker's current absence/PTO plan balances |
-| `workday_oauth_list_worker_time_off` | List a worker's time-off/absence entries. |
-| `workday_oauth_list_workers` | List worker (employee/contingent worker) records. |
-| `workday_oauth_submit_time_off_request` | Submit a new time-off request for a worker |
+| `workday_execute_wql_query` | Execute a Workday Query Language (WQL) query and return structured tabular results |
+| `workday_get_custom_object_definition` | Get a single custom object definition by id. |
+| `workday_get_job_requisition` | Get a single job requisition by id. |
+| `workday_get_organization` | Get a single organization by id |
+| `workday_get_supervisory_organization` | Get a single supervisory organization by id. |
+| `workday_get_time_off_detail` | Get a single time-off entry's details. |
+| `workday_get_worker` | Get a single worker's record by id. |
+| `workday_get_worker_compensation` | Get a worker's compensation details (base pay, compensation plans, etc.). |
+| `workday_list_job_requisitions` | List open/filled job requisitions. |
+| `workday_list_organizations` | List organizations (cost centers, companies, regions, etc.). |
+| `workday_list_supervisory_organizations` | List supervisory organizations (Workday management-hierarchy org units) |
+| `workday_list_worker_absence_balances` | List a worker's current absence/PTO plan balances |
+| `workday_list_worker_time_off` | List a worker's time-off/absence entries. |
+| `workday_list_workers` | List worker (employee/contingent worker) records. |
+| `workday_submit_time_off_request` | Submit a new time-off request for a worker |
 
 ## WorkOS
 
