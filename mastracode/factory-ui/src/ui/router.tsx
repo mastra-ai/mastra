@@ -31,9 +31,7 @@ import { AppPageLoader } from './layouts/AppPageLoader';
 import { lazyPage } from './layouts/PageSuspense';
 import type { LazyPageComponent } from './layouts/PageSuspense';
 import { AppRouteErrorPage, RouteErrorPage } from './layouts/RouteErrorPage';
-import { NavigatingAwayContext } from './navigatingAway';
 import {
-  awaitDraftStart,
   createLoadOnEntry,
   prefetchAppLayout,
   prefetchBoard,
@@ -49,7 +47,6 @@ import {
   prefetchSessionFrame,
   prefetchSettingsSection,
   reloadOnAnotherThread,
-  reloadOnAnotherDraft,
   retiredReviewBoardSearch,
 } from './routeLoaders';
 import type { Prefetch, RouteLoaderServices } from './routeLoaders';
@@ -262,10 +259,8 @@ function CardDraftRedirect() {
   return <Navigate replace to={cardDraftPath(factoryId, workItemId, draftSessionId)} />;
 }
 
-/** `router` reads the data router these routes end up in, late, since it is built from them (`createAppRouter`). */
-export function createAppRoutes(services?: RouteLoaderServices, router?: () => DataRouter | undefined): RouteObject[] {
-  const loadOnEntry = createLoadOnEntry(services, () => holdsNavigation(router?.()));
-  const isNavigatingAway = router && ((pathname: string) => navigatingAway(router(), pathname));
+export function createAppRoutes(services?: RouteLoaderServices, holdsNavigation?: () => boolean): RouteObject[] {
+  const loadOnEntry = createLoadOnEntry(services, holdsNavigation);
   const lazyRoute = (Page: LazyPageComponent, prefetch?: Prefetch, shouldRevalidate?: ShouldRevalidateFunction) => ({
     element: <Page />,
     ...loadOnEntry(prefetch, Page, shouldRevalidate),
@@ -277,11 +272,7 @@ export function createAppRoutes(services?: RouteLoaderServices, router?: () => D
   return [
     {
       path: '/',
-      element: (
-        <NavigatingAwayContext.Provider value={isNavigatingAway}>
-          <RootGuards />
-        </NavigatingAwayContext.Provider>
-      ),
+      element: <RootGuards />,
       errorElement: <RouteErrorPage />,
       children: [
         {
@@ -307,11 +298,7 @@ export function createAppRoutes(services?: RouteLoaderServices, router?: () => D
                       children: [
                         { index: true, element: <FactoryHomeRedirect /> },
                         { path: 'workspaces/:sessionId', ...lazyRoute(NewPage, prefetchComposer) },
-                        {
-                          path: 'user/new/:draftSessionId',
-                          element: <NewPage />,
-                          ...loadOnEntry(prefetchDraft, NewPage, reloadOnAnotherDraft, awaitDraftStart),
-                        },
+                        { path: 'user/new/:draftSessionId', ...lazyRoute(NewPage, prefetchDraft) },
                         {
                           path: 'cards/:workItemId',
                           element: <CardDraftRedirect />,
@@ -408,17 +395,11 @@ export function createAppRouter(
 ) {
   // The first load's loaders can run inside `createRouter`, before `router` is assigned.
   let router: DataRouter | undefined;
-  router = createRouter(createAppRoutes(services, () => router));
+  router = createRouter(createAppRoutes(services, () => holdsNavigation(router)));
   return router;
 }
 
 /** Clicks never wait for a page's reads; a draft continuing into its thread may (`holdsThreadNavigation`). */
 function holdsNavigation(router: DataRouter | undefined): boolean {
   return router?.state.initialized === true && holdsThreadNavigation(router.state.navigation.location?.state);
-}
-
-function navigatingAway(router: DataRouter | undefined, pathname: string): boolean {
-  if (!router) return false;
-  const { navigation, location } = router.state;
-  return (navigation.location ?? location).pathname !== pathname;
 }

@@ -4,8 +4,7 @@ import { http, HttpResponse } from 'msw';
 
 import type { VoiceSettingsResponse } from '../src/api/types';
 import { DRAFT_SESSION_ID, FACTORY_ID, stubDraftRoute } from '../src/ui/pages/__tests__/fixtures/draftRoute';
-import { server } from './ui/msw-server';
-import { TEST_BASE_URL } from './ui/render';
+import { server, TEST_BASE_URL } from './ui/msw-server';
 
 const NEW_SESSION = `/factories/${FACTORY_ID}/user/new/${DRAFT_SESSION_ID}`;
 const CREATED = '2026-10-01T00:00:00.000Z';
@@ -28,9 +27,10 @@ const noVoice: VoiceSettingsResponse = {
   keys: [],
 };
 
+const tallDraft = Array.from({ length: 8 }, (_, line) => `my idea ${line}`).join('\n');
 const drafts = [
   ['an empty composer', ''],
-  ['a draft taller than the empty composer', Array.from({ length: 8 }, (_, line) => `my idea ${line}`).join('\n')],
+  ['a draft taller than the empty composer', tallDraft],
 ];
 
 function settle(page: Page) {
@@ -53,7 +53,8 @@ async function snapshot(message: Locator, suggestion: Locator) {
     };
     return {
       value: input instanceof HTMLTextAreaElement ? input.value : undefined,
-      edges: [...edges(input), ...edges(other)],
+      composer: edges(input),
+      starter: edges(other),
     };
   }, row);
 }
@@ -124,6 +125,7 @@ test.describe('New session page', () => {
         () => new HttpResponse(null, { status: 404 }),
       ),
       http.get(`${TEST_BASE_URL}/web/voice/settings`, () => HttpResponse.json(noVoice)),
+      http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, () => new HttpResponse(null, { status: 404 })),
     );
     await context.route(
       url => url.origin === baseURL && /^\/(web|auth|api)\//.test(url.pathname),
@@ -139,6 +141,31 @@ test.describe('New session page', () => {
     );
   });
 
+  test.describe('when a prompt grows to several lines', () => {
+    test('keeps the starters in place as the composer expands and shrinks', async ({ page }) => {
+      stubDraftRoute({ starters: fiveKinds, cards: [{ createdAt: CREATED }] });
+      await page.goto(NEW_SESSION);
+      const message = page.getByRole('textbox', { name: 'Message' });
+      const suggestion = page.getByRole('button', { name: 'Triage the 5 newest' });
+      await expect(suggestion).toBeVisible();
+      await expect(page.getByRole('region', { name: 'This week' })).toBeVisible();
+      await settle(page);
+      const before = await snapshot(message, suggestion);
+
+      await message.fill(tallDraft);
+      await settle(page);
+      const expanded = await snapshot(message, suggestion);
+      expect(expanded.composer[0]).toBeLessThan(before.composer[0]);
+      expectUnmoved(expanded.starter, before.starter);
+
+      await message.clear();
+      await settle(page);
+      const cleared = await snapshot(message, suggestion);
+      expectUnmoved(cleared.starter, before.starter);
+      expectUnmoved(cleared.composer, before.composer);
+    });
+  });
+
   for (const [name, draft] of drafts) {
     test(`previews a suggestion over ${name} without moving anything under the pointer`, async ({ page }) => {
       await page.goto(NEW_SESSION);
@@ -152,15 +179,19 @@ test.describe('New session page', () => {
 
       await suggestion.hover();
       await expect(message).not.toHaveValue(draft);
+      await settle(page);
 
       const previewing = await snapshot(message, suggestion);
       expect(previewing.value).not.toBe(draft);
-      expectUnmoved(previewing.edges, before.edges);
+      expectUnmoved(previewing.starter, before.starter);
 
       await page.mouse.move(0, 0);
       await expect(message).toHaveValue(draft);
+      await settle(page);
 
-      expectUnmoved((await snapshot(message, suggestion)).edges, before.edges);
+      const restored = await snapshot(message, suggestion);
+      expectUnmoved(restored.starter, before.starter);
+      expectUnmoved(restored.composer, before.composer);
     });
   }
 

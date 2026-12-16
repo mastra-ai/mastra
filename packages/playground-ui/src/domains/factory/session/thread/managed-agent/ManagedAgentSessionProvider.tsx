@@ -440,11 +440,10 @@ function ManagedThread({
 
   const resolvePrompt = useCallback((id: string) => setResolvedPrompts(prev => new Set(prev).add(id)), []);
   const pushNotice = useCallback(
-    (text: string, level: 'info' | 'error' = 'info', id = createLocalMessageId()) =>
-      setNotices(prev => [...prev, { kind: 'notice', id, level, text }]),
+    (text: string, level: 'info' | 'error' = 'info') =>
+      setNotices(prev => [...prev, { kind: 'notice', id: createLocalMessageId(), level, text }]),
     [],
   );
-  const dismissNotice = useCallback((id: string) => setNotices(prev => prev.filter(notice => notice.id !== id)), []);
 
   const record = objective.data?.goal;
   const runtime = useMemo<ChatRuntimeApi>(() => {
@@ -539,7 +538,6 @@ function ManagedThread({
       resolvePrompt,
       clearPending: () => {},
       pushNotice,
-      dismissNotice,
       loadMore: { hasMore: false, isLoading: false },
     };
   }, [
@@ -557,7 +555,6 @@ function ManagedThread({
     historyError,
     resolvePrompt,
     pushNotice,
-    dismissNotice,
   ]);
 
   // Snapshot each history page once. Live tokens and optimistic prompts must never drive cache writes.

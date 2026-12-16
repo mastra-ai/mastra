@@ -1,11 +1,9 @@
 import { DEFAULT_BOARD_ID, PULL_REQUEST_SOURCE_FILTER } from '@internal/factory-contract';
 import { noop } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
-import { replace } from 'react-router';
 import type { LoaderFunctionArgs, ShouldRevalidateFunction } from 'react-router';
 
 import type { ApiConfig } from '../api/config';
-import { queryKeys } from '../api/keys';
 import { defaultModelQueryOptions } from '../hooks/use-default-model';
 import { mastraGatewayCreditsQueryOptions, providersQueryOptions } from '../hooks/use-providers';
 import { availableModelsQueryOptions } from '../hooks/useAvailableModels';
@@ -26,7 +24,6 @@ import {
   pullRequestSubscriptionsQueryOptions,
   voiceSettingsQueryOptions,
 } from '@mastra/react/hooks/factory';
-import { awaitDraftSessionStart } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/draftSessionStarts';
 import { factoryProjectQueryOptions } from '../hooks/useFactoryDefaultModel';
 import { gitLabStatusQueryOptions } from '../hooks/useGitLabData';
 import { githubStatusQueryOptions } from '../hooks/useGithubStatus';
@@ -68,36 +65,24 @@ export interface RouteLoaderServices {
 /** Starts a page's reads. A prefetch may return the reads a held navigation waits for. */
 export type Prefetch = (services: RouteLoaderServices, args: LoaderFunctionArgs) => void | Promise<unknown>;
 
-/** A prerequisite for entering a route, even when its reads can finish in the background. */
-export type EntryWait = (services: RouteLoaderServices, args: LoaderFunctionArgs) => Promise<unknown> | undefined;
-
 /**
  * Route loaders start a page's code and reads as the navigation begins, and a click never waits
  * for them: the page opens at once and shows its own loading states while the reads it shares
  * with the loader answer. Only a navigation that keeps the page on screen (`holdsNavigation`),
- * such as a draft continuing into its thread, waits for the reads its prefetch returns. A page
- * that can't open before some work ends names it as `waitFor`, which runs before its prefetch.
+ * such as a draft continuing into its thread, waits for the reads its prefetch returns.
  */
 export function createLoadOnEntry(services: RouteLoaderServices | undefined, holdsNavigation?: () => boolean) {
   return function loadOnEntry(
     prefetch?: Prefetch,
     page?: Pick<LazyPageComponent, 'preload'>,
     shouldRevalidate: ShouldRevalidateFunction = () => false,
-    waitFor?: EntryWait,
   ) {
     if (!services) return {};
-    const enter = (args: LoaderFunctionArgs) => {
-      const reads = prefetch?.(services, args);
-      return holdsNavigation?.() ? reads : undefined;
-    };
     return {
       loader: (args: LoaderFunctionArgs) => {
         page?.preload().catch(noop);
-        const waiting = waitFor?.(services, args);
-        if (!waiting) return enter(args);
-        return waiting.then(() => {
-          if (!args.request.signal.aborted) return enter(args);
-        });
+        const reads = prefetch?.(services, args);
+        return holdsNavigation?.() ? reads : undefined;
       },
       shouldRevalidate,
     };
@@ -239,32 +224,17 @@ export const prefetchComposer: Prefetch = ({ queryClient, api }, { params }) => 
     .catch(noop);
 };
 
-/**
- * A draft offers starters counted off the board, and the board's activity, around the composer. A draft
- * whose session started after it was left opens that session's thread instead, which sends its first
- * prompt, so returning to it can't start the same session twice.
- */
+/** A draft offers starters counted off the board, and the board's activity, around the composer. */
 export const prefetchDraft: Prefetch = (services, args) => {
-  const { factoryId, draftSessionId } = args.params;
-  const { queryClient, api } = services;
-  if (factoryId && draftSessionId && queryClient.getQueryData(queryKeys.userSession(draftSessionId))) {
-    throw replace(`/factories/${factoryId}/user/threads/${draftSessionId}`);
-  }
   prefetchComposer(services, args);
+  const { factoryId } = args.params;
   if (!factoryId) return;
+  const { queryClient, api } = services;
   void queryClient.query(workItemStartersQueryOptions(api.mastra.getFactory(factoryId))).catch(noop);
   void queryClient
     .query(workItemActivityQueryOptions(api.mastra.getFactory(factoryId), activityDepth(DEFAULT_ACTIVITY_PERIOD)))
     .catch(noop);
 };
-
-/** Each draft is its own: returning to one may find its session started, which sends it on to the thread. */
-export const reloadOnAnotherDraft: ShouldRevalidateFunction = ({ currentParams, nextParams }) =>
-  currentParams.draftSessionId !== nextParams.draftSessionId;
-
-/** Wait for the first send before deciding whether Back should show the draft or its thread. */
-export const awaitDraftStart: EntryWait = ({ queryClient }, { params, request }) =>
-  params.draftSessionId ? awaitDraftSessionStart(queryClient, params.draftSessionId, request.signal) : undefined;
 
 /**
  * A card's draft offers the card's own actions under the composer, and its panel names the

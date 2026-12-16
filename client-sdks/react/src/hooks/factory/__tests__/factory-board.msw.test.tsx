@@ -262,31 +262,33 @@ describe('when the board reads who is working on its cards', () => {
 });
 
 describe('when a card is bound to a session', () => {
-  it('lists the card and its related cards on the session as soon as the bind resolves', async () => {
+  it('shows the card on the session it was bound to', async () => {
     let bound = false;
-    const boundCard = {
-      ...wireCard('backlog'),
-      sessions: { chat: { sessionId: 's1', threadId: 's1', branch: 'main' } },
-    };
-    const relatedCard = { ...wireCard('backlog'), id: 'w2', parentWorkItemId: 'w1' };
     server.use(
       http.get(`${API}/work-items`, ({ request: req }) =>
         HttpResponse.json({
-          workItems: bound && new URL(req.url).searchParams.get('sessionId') === 's1' ? [boundCard, relatedCard] : [],
+          workItems:
+            bound && new URL(req.url).searchParams.get('sessionId') === 's1'
+              ? [{ ...wireCard('backlog'), sessions: { chat: { sessionId: 's1', threadId: 's1', branch: 'main' } } }]
+              : [],
         }),
       ),
       http.patch('*/work-items/w1', () => {
         bound = true;
-        return HttpResponse.json({ workItem: boundCard });
+        return HttpResponse.json({
+          workItem: { ...wireCard('backlog'), sessions: { chat: { sessionId: 's1', threadId: 's1', branch: 'main' } } },
+        });
       }),
     );
     const { wrapper } = setup();
-    const bind = renderHook(() => useBindCardSession(FP), { wrapper }).result;
+    const { result } = renderHook(
+      () => ({ sessionCards: useSessionWorkItemsQuery(FP, 's1'), bind: useBindCardSession(FP) }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.sessionCards.data).toEqual([]));
 
-    await act(() => bind.current({ workItemId: 'w1', sessionId: 's1', threadId: 's1', branch: 'main' }));
+    await act(() => result.current.bind({ workItemId: 'w1', sessionId: 's1', threadId: 's1', branch: 'main' }));
 
-    // The session's page mounts once the bind resolves, and draws its cards from the first render.
-    const sessionCards = renderHook(() => useSessionWorkItemsQuery(FP, 's1'), { wrapper }).result;
-    expect(sessionCards.current.data?.map(item => item.id)).toEqual(['w1', 'w2']);
+    await waitFor(() => expect(result.current.sessionCards.data?.map(item => item.id)).toEqual(['w1']));
   });
 });

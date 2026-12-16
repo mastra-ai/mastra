@@ -183,8 +183,7 @@ type Action =
   | { type: 'localUser'; id?: string; text: string; steer?: boolean; files?: OutgoingFile[] }
   | { type: 'failLocalUser'; id: string }
   | { type: 'clearPending' }
-  | { type: 'localNotice'; text: string; level: 'info' | 'error'; id?: string }
-  | { type: 'dismissNotice'; id: string }
+  | { type: 'localNotice'; text: string; level: 'info' | 'error' }
   | { type: 'resolvePrompt'; id: string }
   | { type: 'mergeWindow'; messages: MastraDBMessage[] }
   | { type: 'reset'; threadId?: string };
@@ -264,9 +263,7 @@ export function transcriptReducer(state: TranscriptState, action: Action): Trans
         }),
       };
     case 'localNotice':
-      return pushNotice(state, action.level, action.text, undefined, action.id);
-    case 'dismissNotice':
-      return { ...state, entries: state.entries.filter(entry => entry.kind !== 'notice' || entry.id !== action.id) };
+      return pushNotice(state, action.level, action.text);
     case 'resolvePrompt':
       return { ...state, entries: state.entries.filter(e => !('id' in e) || e.id !== action.id) };
     case 'event':
@@ -1548,9 +1545,8 @@ function pushNotice(
   level: 'info' | 'error',
   text: string,
   error?: MastraErrorPart['error'],
-  id = `notice-${Date.now()}-${noticeSeq++}`,
 ): TranscriptState {
-  const notice: NoticeEntry = { kind: 'notice', id, level, text };
+  const notice: NoticeEntry = { kind: 'notice', id: `notice-${Date.now()}-${noticeSeq++}`, level, text };
   if (error) notice.error = error;
   return { ...state, entries: [...state.entries, notice] };
 }

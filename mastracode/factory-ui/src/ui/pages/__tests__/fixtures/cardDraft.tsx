@@ -1,6 +1,5 @@
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider } from 'react-router';
-import type { RouteObject } from 'react-router';
 import { vi } from 'vitest';
 
 import { server } from '../../../../../e2e/ui/msw-server';
@@ -71,11 +70,10 @@ export function stubCard(metadata: Record<string, string | boolean> = linearCard
   return runStarts;
 }
 
-/** `routes` changes the app's routes before they mount, e.g. to hold a page's loader. */
-export function renderAt(path: string, routes: (routes: RouteObject[]) => RouteObject[] = appRoutes => appRoutes) {
+export function renderAt(path: string) {
   const queryClient = createQueryClient();
-  const router = createAppRouter({ queryClient, api: TEST_API }, appRoutes =>
-    createMemoryRouter(routes(appRoutes), { initialEntries: [path] }),
+  const router = createAppRouter({ queryClient, api: TEST_API }, routes =>
+    createMemoryRouter(routes, { initialEntries: [path] }),
   );
   return { router, ...renderWithProviders(<RouterProvider router={router} />, queryClient) };
 }

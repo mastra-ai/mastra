@@ -9,7 +9,6 @@ import { StarterBoard } from '../domains/chat/components/starters/StarterBoard';
 import { ChatSessionBoundary } from '../domains/chat/context/ChatSessionProvider';
 import { useDraftModelGuards } from '../domains/chat/hooks/useDraftModelGuards';
 import type { DraftModelGuards } from '../domains/chat/hooks/useDraftModelGuards';
-import { useStartUserSessionFromDraft } from '../domains/chat/hooks/useStartUserSessionFromDraft';
 import { FactoryActivity } from '../domains/factory/components/activity/FactoryActivity';
 
 export function NewPage() {
@@ -23,20 +22,11 @@ export function NewPage() {
       ) : (
         // Remount only the chat content per draft, never the app shell.
         <ChatSessionBoundary key={draftSessionId}>
-          {draftSessionId ? (
-            <UserDraft guards={guards} />
-          ) : (
-            <SessionView emptyState={<DraftSessionStart guards={guards} userDraft={false} />} />
-          )}
+          <SessionView emptyState={<DraftSessionStart guards={guards} userDraft={draftSessionId !== undefined} />} />
         </ChatSessionBoundary>
       )}
     </ChatPageLayout>
   );
-}
-
-function UserDraft({ guards }: { guards: DraftModelGuards }) {
-  const start = useStartUserSessionFromDraft();
-  return <SessionView start={start} emptyState={<DraftSessionStart guards={guards} userDraft />} />;
 }
 
 /** What a new session's empty thread offers: a heading, then the board's starters and recent activity on a draft. */

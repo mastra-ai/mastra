@@ -12,10 +12,8 @@ import { useChatModels } from '../context/useChatModels';
 import { useChatSessionActions } from '../context/useChatSessionActions';
 import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
-import { useSessionNavigate } from '../context/useSessionNavigate';
 import { useComposerConnectionNotice } from '../hooks/useComposerConnectionNotice';
 import { useCreateUserSessionFromDraft } from '../hooks/useCreateUserSessionFromDraft';
-import { useDraftStartFailure } from '../hooks/useDraftStartFailure';
 import { clearPendingHandoff } from '../hooks/useHandoffPrompt';
 import { usePendingPlanFeedback } from '../hooks/usePendingPlanFeedback';
 import { usePreparingThreadId } from '../hooks/usePreparingThreadId';
@@ -54,21 +52,16 @@ function sendTitleFor(state: {
 
 export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
   const { sessionId, sessionEnabled, baseUrl, factorySessionState } = useChatSessionContext();
-  const { routeKind, links, composerPlaceholder, data } = useSessionHost();
-  const navigate = useSessionNavigate();
+  const { routeKind, navigate, links, composerPlaceholder, data } = useSessionHost();
   const { voice } = data;
   const onDraftComposer = routeKind === 'draft';
+  const onUserDraft = routeKind === 'user-draft';
   const draftStart = useContext(DraftSessionStartContext);
-  // Deprecated, removed at the next major: a user draft whose host provides no start creates its session
-  // the way it did before `DraftSessionStartContext`, through `SessionHostData.createUserSession`.
-  const legacyUserDraft = draftStart === undefined && routeKind === 'user-draft';
-  const createUserSessionFromDraft = useCreateUserSessionFromDraft();
-  const onDraft = draftStart !== undefined || legacyUserDraft;
+  const onDraft = onUserDraft || draftStart !== undefined;
   const { status } = useChatConnection();
   const connectionNotice = useComposerConnectionNotice(status);
   const connectionLost = connectionNotice !== undefined;
   const { busy, phase, localUser, failLocalUser, reset, clearPending, pushNotice } = useChatTranscript();
-  const startFailure = useDraftStartFailure(draftStart);
   const chatPreparing = phase === 'initializing';
   const scroller = useOptionalMessageScroller();
   const { isLoading: modelLoading, error: modelError } = useChatModels();
@@ -87,9 +80,11 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
 
   const preparingThreadId = usePreparingThreadId();
   const liveRun = phase === 'working' && !preparingThreadId && sessionEnabled;
+  const createUserSessionFromDraft = useCreateUserSessionFromDraft();
+  const createSessionFromDraft = draftStart?.start ?? createUserSessionFromDraft;
   const blocked = draftStart
     ? !draftStart.ready
-    : legacyUserDraft
+    : onUserDraft
       ? !factorySessionState
       : status !== 'ready' && !preparingThreadId;
   // A draft send waits for a model still loading, so only a model that failed to load holds it back.
@@ -274,21 +269,9 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
       }
       return;
     }
-    if (draftStart) {
-      startFailure.dismiss();
+    if (onDraft) {
       try {
-        await withPendingImages(async files => draftStart.start({ prompt: message, files }));
-      } catch (error) {
-        updateDraft(text);
-        restoreAnnotations(sentAnnotations);
-        clearPending();
-        startFailure.show(error);
-      }
-      return;
-    }
-    if (legacyUserDraft) {
-      try {
-        await withPendingImages(async files => createUserSessionFromDraft({ prompt: message, files }));
+        await withPendingImages(async files => createSessionFromDraft({ prompt: message, files }));
       } catch (error) {
         updateDraft(text);
         throw error;

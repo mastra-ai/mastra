@@ -17,6 +17,7 @@ import {
 import type { LinkedRepositoryPayload, FactoryUserSession } from '@internal/factory-contract';
 import { isFactoryOwnedSession } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionPresentation';
 import { AGENT_CONTROLLER_ID } from '../services/constants';
+import { readFailedDraft } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/handoffFiles';
 import { opensWithPrompt } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/promptHandoff';
 import { ChatCommandsProvider } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatCommandsProvider';
 import { ComposerImagesProvider } from './ComposerImagesProvider';
@@ -130,8 +131,8 @@ export function ChatSessionConfigProvider({
   // for an in-session mount. Distinct from `!sandboxReady`, which is also
   // false outside any session. Track the pending query (not `!sandboxReady`)
   // so a denied/missing session cannot keep the preparing loader up forever.
-  // A thread opened with its first prompt shows that prompt, not the preparing
-  // steps, while its session's record loads, and sends it once the session is ready.
+  // A thread opened with its first prompt is mid-create: it shows that prompt,
+  // not the preparing steps, and sends it once the session exists.
   const openingWithPrompt = opensWithPrompt(location.state);
   const sandboxPreparing = resolvingSession && !addressOverride && !openingWithPrompt;
   // Outside a session the factory resource is addressable straight away (its id
@@ -191,7 +192,9 @@ export function ChatSessionBoundary({
   threadId?: string;
   deferUntilMessagesReady?: boolean;
 }) {
-  const { sessionId, resourceReady, baseUrl, sessionThreadId } = useChatSessionContext();
+  const { sessionId, resourceReady, baseUrl, sessionThreadId, draftSessionId } = useChatSessionContext();
+  const { location } = useSessionHost();
+  const failedDraft = readFailedDraft(location.state, draftSessionId);
   const transcript = useTranscriptKey({ sessionId, threadId });
   const messagesQuery = useAgentControllerThreadMessages({
     agentControllerId: AGENT_CONTROLLER_ID,
@@ -230,10 +233,10 @@ export function ChatSessionBoundary({
             isLoadingMoreHistory={messagesQuery.isLoadingMore}
             loadMoreHistory={messagesQuery.loadMore}
           >
-            <ChatModelsProvider>
+            <ChatModelsProvider initialDraftSelection={failedDraft?.modelSelection}>
               <ChatThinkingProvider>
-                <ChatCommandsProvider>
-                  <ComposerImagesProvider>
+                <ChatCommandsProvider initialDraft={failedDraft?.prompt}>
+                  <ComposerImagesProvider initialImages={failedDraft?.files}>
                     {/* Below the keyed transcript, so each thread starts with no annotations. */}
                     <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>
                   </ComposerImagesProvider>
