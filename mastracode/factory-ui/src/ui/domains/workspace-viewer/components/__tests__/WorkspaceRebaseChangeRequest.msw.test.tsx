@@ -322,12 +322,13 @@ describe('Rebasing a merge request from the workspace panel', () => {
   it('shows a failed background rebase to a panel opened after it happened', async () => {
     const server = installHandlers();
     server.setBackgroundRebase({ id: 'attempt-0', status: 'unsynced', headSha: 'b'.repeat(40), error: 'Move .env.' });
-    renderPanel();
+    const { client } = renderPanel();
 
     const dialog = await screen.findByRole('alertdialog', {
       name: 'Rebased the merge request, but this session did not follow',
     });
     expect(within(dialog).getByRole('alert').textContent).toBe('Move .env.');
+    await waitForMutationsIdle(client);
   });
 
   it('keeps what to do next on screen when GitLab rebased but the session checkout could not follow', async () => {
