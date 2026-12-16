@@ -145,8 +145,13 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     if (before.state !== 'opened') throw new Error('Only an open merge request can be rebased.');
     const sourceProject = before.source_project_id == null ? input.sourceId : String(before.source_project_id);
     const readHead = () => context.api.getBranchHead(sourceProject, before.source_branch);
+    // Capture the target before the last source check. The target can advance again during the job.
+    const targetSha = await context.api.getBranchHead(input.sourceId, before.target_branch);
     const previousHeadSha = await readHead();
-    if (previousHeadSha !== before.sha || (input.expectedHeadSha !== undefined && previousHeadSha !== input.expectedHeadSha)) {
+    if (
+      previousHeadSha !== before.sha ||
+      (input.expectedHeadSha !== undefined && previousHeadSha !== input.expectedHeadSha)
+    ) {
       throw new Error('The merge request changed while checking the session branch. Review the latest push and try again.');
     }
 
@@ -166,10 +171,22 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
       }
       // The merge request SHA belongs to its saved diff, which can lag the source branch.
       const headSha = await readHead();
-      if (headSha !== previousHeadSha || current.diverged_commits_count === 0) {
-        return { previousHeadSha, headSha };
+      if (headSha !== previousHeadSha) {
+        // A push or merge on top of the old tip preserves it. A rebase must replace it
+        // and include the target, even when GitLab retains an earlier merge_error.
+        const [includesTarget, preservesTip] = await Promise.all([
+          context.api.isAncestor(sourceProject, targetSha, headSha),
+          context.api.isAncestor(sourceProject, previousHeadSha, headSha),
+        ]);
+        if (includesTarget && !preservesTip) return { previousHeadSha, headSha };
+        throw new RebaseFailed(
+          'The source branch changed, but its history does not confirm a rebase. Review the branch before retrying.',
+        );
       }
       if (awaitingAcknowledgement && current.merge_error === before.merge_error) return null;
+      if (current.diverged_commits_count === 0 && (await context.api.isAncestor(sourceProject, targetSha, headSha))) {
+        return { previousHeadSha, headSha };
+      }
       throw new RebaseFailed(
         `GitLab could not rebase this merge request: ${current.merge_error?.trim() || 'it did not report a reason'}. Rebase the branch by hand and resolve any conflicts.`,
       );

@@ -847,6 +847,20 @@ describe('rebasing a merge request that fell behind its target branch', () => {
     vi.useRealTimers();
   });
 
+  const targetSha = 'f'.repeat(40);
+  function repositoryRead(url: URL, head: string) {
+    if (url.pathname.endsWith('/repository/branches')) {
+      return json([
+        { name: BEHIND.source_branch, commit: { id: head } },
+        { name: BEHIND.target_branch, commit: { id: targetSha } },
+      ]);
+    }
+    if (url.pathname.endsWith('/repository/merge_base')) {
+      const refs = url.searchParams.getAll('refs[]');
+      return json({ id: refs.includes(targetSha) ? targetSha : '0'.repeat(40) });
+    }
+  }
+
   function gitlab(
     reads: Array<Partial<GitLabMergeRequest>>,
     rebase: () => Response = () => json({ rebase_in_progress: true }, 202),
@@ -856,10 +870,9 @@ describe('rebasing a merge request that fell behind its target branch', () => {
     const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
       const { pathname, search } = new URL(String(url));
       requests.push(`${init?.method} ${pathname}${search}`);
-      if (pathname.endsWith('/repository/branches')) {
-        const head = reads[Math.min(read - 1, reads.length - 1)]?.sha ?? BEHIND.sha;
-        return json([{ name: BEHIND.source_branch, commit: { id: head } }]);
-      }
+      const head = reads[Math.min(read - 1, reads.length - 1)]?.sha ?? BEHIND.sha;
+      const repository = repositoryRead(new URL(String(url)), head);
+      if (repository) return repository;
       if (init?.method === 'PUT' && pathname.endsWith('/merge_requests/17/rebase')) return rebase();
       if (init?.method === 'GET' && pathname.endsWith('/merge_requests/17')) {
         const next = reads[Math.min(read, reads.length - 1)]!;
@@ -1001,9 +1014,8 @@ describe('rebasing a merge request that fell behind its target branch', () => {
     const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
       const { pathname } = new URL(String(url));
       requests.push(`${init?.method} ${pathname}`);
-      if (pathname.endsWith('/repository/branches')) {
-        return json([{ name: BEHIND.source_branch, commit: { id: reads === 1 ? BEHIND.sha : rebased } }]);
-      }
+      const repository = repositoryRead(new URL(String(url)), reads === 1 ? BEHIND.sha : rebased);
+      if (repository) return repository;
       if (init?.method === 'PUT') return json({ rebase_in_progress: true }, 202);
       reads += 1;
       if (reads === 1) return json(BEHIND);

@@ -350,6 +350,16 @@ export class GitLabApiClient {
     return head;
   }
 
+  async isAncestor(projectId: string, ancestor: string, head: string): Promise<boolean> {
+    const base = await this.#request<{ id: string }>(
+      'GET',
+      `/api/v4/projects/${encodeURIComponent(projectId)}/repository/merge_base`,
+      { query: { 'refs[]': [ancestor, head] } },
+    );
+    if (!base?.id) throw new GitLabApiError('GitLab did not return a merge base.', null);
+    return base.id === ancestor;
+  }
+
   async getMergeRequest(
     projectId: string,
     mergeRequestIid: number,
@@ -671,11 +681,17 @@ export class GitLabApiClient {
   async #request<T>(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
-    options: { query?: Record<string, string | number | undefined>; body?: unknown; ignoreResponseBody?: boolean } = {},
+    options: {
+      query?: Record<string, string | string[] | number | undefined>;
+      body?: unknown;
+      ignoreResponseBody?: boolean;
+    } = {},
   ): Promise<T> {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(options.query ?? {})) {
-      if (value !== undefined) query.set(key, String(value));
+      if (Array.isArray(value)) {
+        for (const item of value) query.append(key, item);
+      } else if (value !== undefined) query.set(key, String(value));
     }
     const suffix = query.size > 0 ? `?${query.toString()}` : '';
     // Repository targets carry both the immutable numeric ID for GitLab API

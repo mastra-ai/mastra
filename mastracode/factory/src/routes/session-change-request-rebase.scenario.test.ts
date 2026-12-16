@@ -89,6 +89,10 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     return async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const { pathname, searchParams } = new URL(String(url));
       gitlabRequests.push(`${init?.method} ${pathname}`);
+      if (pathname.endsWith('/repository/merge_base')) {
+        const refs = searchParams.getAll('refs[]');
+        return json({ id: git(origin, 'merge-base', ...refs) });
+      }
       if (pathname.endsWith('/repository/branches')) {
         const pattern = new RegExp(searchParams.get('regex')!);
         const branches = [BRANCH, 'main'].filter(name => pattern.test(name));
@@ -623,6 +627,27 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({ error: expect.stringMatching(/agent is working/) });
     expect(remoteHead()).toBe(pushedHead);
+  });
+
+  it.each(['push', 'merge'] as const)('does not audit a teammate’s %s as a successful rebase after a conflict', async action => {
+    await writeFile(path.join(host, 'feature.txt'), 'conflicting change on main\n');
+    git(host, 'add', '.');
+    git(host, 'commit', '-m', 'Change the same file');
+    git(host, 'push', 'origin', 'main');
+    // A teammate advances the original branch before Factory sees the failed job. Even a
+    // merge that includes the target and leaves zero divergence is not a rewrite.
+    whileGitLabRebases = () => {
+      if (action === 'merge') git(host, 'merge', '-s', 'ours', '--no-edit', 'origin/main');
+      else git(host, 'commit', '--allow-empty', '-m', 'Concurrent push');
+      git(host, 'push', 'origin', BRANCH);
+    };
+
+    const response = await rebase();
+
+    expect(remoteHead()).not.toBe(pushedHead);
+    expect(response.status).toBe(409);
+    expect(audited).toEqual([]);
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
   });
 
   it('reports a conflict GitLab cannot rebase through and leaves the checkout alone', async () => {
