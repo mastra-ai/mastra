@@ -578,6 +578,19 @@ describe('OpenAI schema rules: strict limits', () => {
     expect(() => layer(true).processToJSONSchema(viaDefs as any)).not.toThrow();
   });
 
+  it('counts the objects inside anyOf branches, not the anyOf, as levels', () => {
+    // Same shape as the live cases: 10 objects each wrapped in anyOf with null were accepted, 11 were rejected.
+    const nestedAnyOf = (levels: number): JSONSchema7 => {
+      let node: JSONSchema7 = S;
+      for (let i = 0; i < levels; i++) node = { anyOf: [closed({ n: node }), { type: 'null' }] };
+      return closed({ v: node });
+    };
+    expect(() => layer(true).processToJSONSchema(nestedAnyOf(9) as any)).not.toThrow();
+    expect(() => layer(true).processToJSONSchema(nestedAnyOf(10) as any)).toThrow(
+      'OpenAI strict mode allows at most 10 levels of nested objects; this schema has 11.',
+    );
+  });
+
   it('accepts 5000 properties and rejects more with a clear error', () => {
     expect(() => layer(true).processToJSONSchema(wide(5000) as any)).not.toThrow();
     expect(() => layer(true).processToJSONSchema(wide(5002) as any)).toThrow(

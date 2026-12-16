@@ -219,6 +219,38 @@ describe('AISDKV5LanguageModel', () => {
       expect(call.tools[0].inputSchema).toEqual(optionalSchema);
     });
 
+    // A tool sent without strict keeps its open map, so a strict request must close it like the strict layer does.
+    it.each(['openai.responses', 'azure.responses'])(
+      'closes a record field of a strict: false tool when another tool makes a %s request strict',
+      async provider => {
+        const model = Object.assign(createMockV2Model(), { provider, modelId: 'gpt-5.4-mini' });
+        const recordSchema = {
+          type: 'object',
+          properties: {
+            tags: { type: 'object', propertyNames: { type: 'string' }, additionalProperties: { type: 'string' } },
+            note: { type: 'string' },
+          },
+          required: ['tags'],
+          additionalProperties: false,
+        };
+        await new AISDKV5LanguageModel(model).doGenerate({
+          prompt: [],
+          tools: [
+            { type: 'function', name: 'label', strict: false, inputSchema: recordSchema },
+            { type: 'function', name: 'lookup', strict: true, inputSchema: strictReadySchema },
+          ],
+        } as any);
+
+        const call = (model.doGenerate as ReturnType<typeof vi.fn>).mock.calls[0][0];
+        expect(call.providerOptions.openai.strictJsonSchema).toBe(true);
+        const sent = call.tools[0].inputSchema;
+        expect(sent.required).toEqual(['tags', 'note']);
+        expect(sent.properties.tags).toMatchObject({ type: 'object', properties: {}, additionalProperties: false });
+        expect(sent.properties.tags).not.toHaveProperty('propertyNames');
+        expect(sent.properties.note).toEqual({ type: ['string', 'null'] });
+      },
+    );
+
     describe('strict limits on Chat Completions', () => {
       const chatModel = () => Object.assign(createMockV2Model(), { provider: 'openai.chat' });
       const enumTool = (values: number) => ({
