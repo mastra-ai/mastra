@@ -26,7 +26,7 @@ Mastra uses a dual-license model with the Apache License 2.0 for the majority of
 
 ## What requires an EE license
 
-Whether you need a Mastra Enterprise Edition (EE) license depends on which features you configure, not on which packages you install or distribute. The table shows which features need a license in production. Every feature works without a license in development and testing.
+Whether you need a Mastra Enterprise Edition (EE) license depends on which features you configure, not on which packages you install. The table shows which features need a license in production. Every feature works without a license in development and testing.
 
 | Feature | EE license required in production |
 | - | - |
@@ -47,9 +47,9 @@ Set your license key in the `MASTRA_LICENSE_KEY` environment variable. Mastra al
 
 ### Distributing Mastra in your product
 
-You can include Mastra packages in your own product, for example in a Docker image or a bundled `node_modules`, without an EE license. Published packages like `@mastra/core` contain EE code that the rest of the package imports, so leave those files in place. The license rule stays the same: distributing the files doesn't require a license, but configuring an EE feature does.
+Published packages like `@mastra/core` contain EE code that the rest of the package imports, so leave those files in place. Distributing that code to third parties, for example in a Docker image or a bundled `node_modules`, is governed by the [Mastra Enterprise License](https://github.com/mastra-ai/mastra/blob/main/ee/LICENSE) and any written agreement you have with Mastra. [Contact Mastra](https://mastra.ai/contact) before you distribute a product that includes Mastra.
 
-If your customers configure an EE feature in production, each of them needs their own EE license from Mastra: a written agreement and a license key. You don't need one as the distributor. For questions, [contact Mastra](https://mastra.ai/contact).
+If your customers configure an EE feature in production, each of them needs their own EE license from Mastra: a written agreement and a license key.
 
 ## Apache License 2.0
 
