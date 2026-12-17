@@ -276,6 +276,18 @@ const response = await agent.generate("Hello!", {
         "isOptional": true
     },
     {
+        "name": "midConversationSystemMessages",
+        "type": "boolean | undefined",
+        "description": "",
+        "isOptional": true
+    },
+    {
+        "name": "allowInlineToolDefinitions",
+        "type": "boolean | undefined",
+        "description": "",
+        "isOptional": true
+    },
+    {
         "name": "structuredOutputMode",
         "type": "\"auto\" | \"outputFormat\" | \"jsonTool\" | undefined",
         "description": "",
