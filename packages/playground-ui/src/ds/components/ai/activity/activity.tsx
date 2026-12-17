@@ -298,6 +298,8 @@ export interface ActivityHeadlineProps extends Omit<ComponentProps<typeof Activi
   detail?: string;
   description?: string;
   wrapDetail?: boolean;
+  /** Shows the detail as given rather than relative to the working directory: see `ActivityDetail`'s `verbatim`. */
+  verbatimDetail?: boolean;
   badges?: ReactNode;
 }
 
@@ -308,6 +310,7 @@ export const ActivityHeadline = ({
   detail,
   description,
   wrapDetail,
+  verbatimDetail,
   badges,
   ...props
 }: ActivityHeadlineProps) => {
@@ -323,7 +326,7 @@ export const ActivityHeadline = ({
         {badges}
         {/* Beside badges the detail moves under them rather than squeezing below 10rem. */}
         {!description && detail && (
-          <ActivityDetail wrap={wrapDetail} className={cn(hasBadges && 'shrink basis-40')}>
+          <ActivityDetail wrap={wrapDetail} verbatim={verbatimDetail} className={cn(hasBadges && 'shrink basis-40')}>
             {detail}
           </ActivityDetail>
         )}
@@ -378,6 +381,8 @@ export interface ActivityItemProps extends Omit<ActivityProps, 'children' | 'ope
   icon: ReactNode;
   label: string;
   detail?: string;
+  /** Shows the detail as given rather than relative to the working directory: see `ActivityDetail`'s `verbatim`. */
+  verbatimDetail?: boolean;
   badges?: ReactNode;
   collapsible?: boolean;
   children?: ReactNode;
@@ -388,6 +393,7 @@ export function ActivityItem({
   icon,
   label,
   detail,
+  verbatimDetail,
   badges,
   collapsible = true,
   children,
@@ -398,7 +404,14 @@ export function ActivityItem({
   return (
     <Activity {...props} foldable={folds} open={collapsible ? undefined : true}>
       <ActivityTrigger>
-        <ActivityHeadline icon={icon} label={label} detail={detail} wrapDetail={!folds} badges={badges} />
+        <ActivityHeadline
+          icon={icon}
+          label={label}
+          detail={detail}
+          wrapDetail={!folds}
+          verbatimDetail={verbatimDetail}
+          badges={badges}
+        />
       </ActivityTrigger>
       {children && <ActivityContent>{children}</ActivityContent>}
     </Activity>
