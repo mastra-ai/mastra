@@ -21,17 +21,6 @@ const SERVER_CONTEXT: Record<keyof ServerContext, true> = {
 };
 export const SERVER_CONTEXT_KEYS: ReadonlySet<string> = new Set([...Object.keys(SERVER_CONTEXT), 'tools']);
 
-/**
- * What an app with an observability reader does with an observability route. A route without one (adding
- * scores and feedback) is left alone: its own handler answers, and the app's exporters carry the write to
- * the reader's source.
- * - `read`: the reader answers, unless the request is scoped to a tenant (`organizationId`): the reader's
- *   source covers the whole project and can't filter by the app's tenants, so those answer 501.
- * - `unsupported`: 501, since the app can't change the data the reader reads (deletes, trace scoring,
- *   replacing feedback or updating its review status). Without a reader the handler answers.
- */
-export type ObservabilityReaderAccess = 'read' | 'unsupported';
-
 export interface ReaderParams {
   mastra: Mastra;
   requestContext: RequestContext;
@@ -41,40 +30,43 @@ export interface ReaderParams {
   [key: string]: unknown;
 }
 
-const ACCESS = new WeakMap<object, ObservabilityReaderAccess>();
+const READER_ROUTES = new WeakSet<object>();
 
-/** The access `withObservabilityReader` recorded for the route, or `undefined` for a route built without it. */
-export function getObservabilityReaderAccess(route: object): ObservabilityReaderAccess | undefined {
-  return ACCESS.get(route);
+/** Whether `withObservabilityReader` built the route. */
+export function isObservabilityReaderRoute(route: object): boolean {
+  return READER_ROUTES.has(route);
 }
 
 /**
- * Applies `access` to the route when the app has an observability reader (`new Observability({ reader })`).
- * Runs inside the route handler, so only after the server's auth, RBAC and FGA checks have passed. Without
- * a reader, the route's own handler answers.
+ * When the app has an observability reader (`new Observability({ reader })`), the reader answers the route,
+ * unless the request is scoped to a tenant (`organizationId`): the reader's source covers the whole project
+ * and can't filter by the app's tenants, so those answer 501. Runs inside the route handler, so only after
+ * the server's auth, RBAC and FGA checks have passed. Without a reader, the route's own handler answers.
+ *
+ * Routes that can't run while a reader is set call `refuseWithObservabilityReader` first. The others (adding
+ * scores and feedback) run their own handler, and the app's exporters carry the write to the reader's source.
  */
-export function withObservabilityReader<TRoute extends ServerRoute<any, any, any>>(
-  route: TRoute,
-  access: ObservabilityReaderAccess,
-): TRoute {
-  const wrapped = {
-    ...route,
-    handler: access === 'read' ? readHandler(route) : unsupportedHandler(route),
-  } as TRoute;
-  ACCESS.set(wrapped, access);
+export function withObservabilityReader<TRoute extends ServerRoute<any, any, any>>(route: TRoute): TRoute {
+  const wrapped = { ...route, handler: readHandler(route) } as TRoute;
+  READER_ROUTES.add(wrapped);
   return wrapped;
 }
 
-function unsupportedHandler(route: ServerRoute<any, any, any>) {
-  const handler = route.handler;
-  return async (params: ReaderParams) => {
-    if (!params.mastra.observability?.getReader?.()) return handler(params as never);
-    const body = {
-      code: 'OBSERVABILITY_READER_UNSUPPORTED',
-      message: `${route.method} ${route.path} isn't supported when observability is read through a reader: the app can't change the data the reader reads.`,
-    };
-    throw new HTTPException(501, { message: body.message, res: Response.json(body, { status: 501 }) });
+/**
+ * 501 when the app has an observability reader: the route would change the app's own store, which isn't
+ * what the reader returns. Two kinds of route call it:
+ * - Signal edits (deleting scores or feedback, replacing feedback, updating its review status). Mastra
+ *   Platform accepts them, so a writer could take them later.
+ * - Trace deletion and trace scoring. Unsupported with a reader either way: Platform refuses trace deletes,
+ *   and scoring runs the app's scorers on a trace the app doesn't hold.
+ */
+export function refuseWithObservabilityReader(mastra: Mastra, route: { method: string; path: string }): void {
+  if (!mastra.observability?.getReader?.()) return;
+  const body = {
+    code: 'OBSERVABILITY_READER_UNSUPPORTED',
+    message: `${route.method} ${route.path} isn't supported when observability is read through a reader: the app can't change the data the reader reads.`,
   };
+  throw new HTTPException(501, { message: body.message, res: Response.json(body, { status: 501 }) });
 }
 
 function readHandler(route: ServerRoute<any, any, any>) {

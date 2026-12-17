@@ -40,14 +40,15 @@ import {
   REPLACE_FEEDBACK,
   UPDATE_FEEDBACK_REVIEW_STATUS,
 } from './observability-new-endpoints';
-import { getObservabilityReaderAccess, SERVER_CONTEXT_KEYS, withObservabilityReader } from './observability-reader';
+import { isObservabilityReaderRoute, SERVER_CONTEXT_KEYS, withObservabilityReader } from './observability-reader';
 
 type Mode = 'read' | 'skipped' | 'unsupported';
 
 // Every observability route and what an app with a reader does with it. A new route has to be added
-// here, so whether the reader answers it is a reviewed decision. `read`: the reader answers.
-// `skipped` (no `reader` on the route): the route's own handler answers, and for writes the app's
-// exporters carry them to the reader's source. `unsupported`: 501, since the app can't change the data the reader reads.
+// here, so whether the reader answers it is a reviewed decision. `read` (`reader: true`): the reader
+// answers. `skipped`: the route's own handler answers, and for writes the app's exporters carry them to
+// the reader's source. `unsupported` (`refuseWithObservabilityReader`): 501, since the reader only reads
+// and the route would change the app's own store, which isn't what the reader returns.
 const ACCESS: Record<string, Mode> = {
   'GET /observability/traces': 'read',
   'GET /observability/traces/light': 'read',
@@ -57,6 +58,7 @@ const ACCESS: Record<string, Mode> = {
   'GET /observability/traces/:traceId/light': 'read',
   'GET /observability/traces/:traceId/spans/:spanId': 'read',
   'GET /observability/traces/:traceId/trajectory': 'read',
+  // Trace deletion and scoring: unsupported with a reader either way.
   'POST /observability/traces/delete': 'unsupported',
   'POST /observability/traces/score': 'unsupported',
   'GET /observability/traces/:traceId/:spanId/scores': 'read',
@@ -73,6 +75,7 @@ const ACCESS: Record<string, Mode> = {
   'GET /observability/logs': 'read',
   'GET /observability/scores': 'read',
   'POST /observability/scores': 'skipped',
+  // Signal edits: Mastra Platform accepts them, so a writer could take them later.
   'DELETE /observability/scores': 'unsupported',
   'GET /observability/scores/:scoreId': 'read',
   'POST /observability/scores/aggregate': 'read',
@@ -82,6 +85,7 @@ const ACCESS: Record<string, Mode> = {
   'GET /observability/feedback': 'read',
   'GET /observability/feedback/:feedbackId': 'read',
   'POST /observability/feedback': 'skipped',
+  // Signal edits.
   'PUT /observability/feedback/:feedbackId': 'unsupported',
   'DELETE /observability/feedback': 'unsupported',
   'PATCH /observability/feedback/:feedbackId/review-status': 'unsupported',
@@ -295,21 +299,31 @@ describe('observability reader', () => {
       },
     );
 
-    // A route without `reader` skips the reader. A new route has to be added to the table, so a read
-    // route that forgets `reader` (it would answer from the app's own storage) or a delete that forgets
-    // it (it would delete only the app's copy) fails here.
-    it('matches the reviewed table for every observability route', () => {
-      const actual = Object.fromEntries(
-        OBSERVABILITY_ROUTES.map(route => [routeName(route), getObservabilityReaderAccess(route) ?? 'skipped']),
+    // What the route does with a reader set: answered by it, refused with its code, or left to the route.
+    async function modeOf(route: ServerRoute<any, any, any>): Promise<Mode> {
+      if (isObservabilityReaderRoute(route)) return 'read';
+      const error = await callHandler(route, setup()).then(
+        () => undefined,
+        (e: unknown) => e,
       );
+      const body =
+        error instanceof HTTPException && error.status === 501 ? await error.getResponse().json() : undefined;
+      return body?.code === 'OBSERVABILITY_READER_UNSUPPORTED' ? 'unsupported' : 'skipped';
+    }
+
+    // A new route has to be added to the table, so a read route that forgets `reader: true` (it would
+    // answer from the app's own storage) or a delete that forgets `refuseWithObservabilityReader` (it would
+    // delete only the app's copy) fails here.
+    it('matches the reviewed table for every observability route', async () => {
+      const actual: Record<string, Mode> = {};
+      for (const route of OBSERVABILITY_ROUTES) actual[routeName(route)] = await modeOf(route);
       expect(actual).toEqual(ACCESS);
     });
 
-    it('reads every GET through the reader and never skips or reads a DELETE', () => {
+    it('reads every GET through the reader and refuses every DELETE', async () => {
       for (const route of OBSERVABILITY_ROUTES) {
-        const mode = getObservabilityReaderAccess(route);
-        if (route.method === 'GET') expect(mode, routeName(route)).toBe('read');
-        if (route.method === 'DELETE') expect(mode, routeName(route)).toBe('unsupported');
+        if (route.method === 'GET') expect(isObservabilityReaderRoute(route), routeName(route)).toBe(true);
+        if (route.method === 'DELETE') expect(await modeOf(route), routeName(route)).toBe('unsupported');
       }
     });
   });
@@ -524,7 +538,6 @@ describe('observability reader', () => {
           requiresAuth: false,
           handler: async () => ({ from: 'app' }),
         }),
-        'read',
       );
 
     it('sends path params in the path, declared query params in the URL and body fields in the body', async () => {

@@ -26,7 +26,7 @@ import type { ServerRoute } from '../server-adapter/routes';
 import { createRoute, pickParams, wrapSchemaForQueryParams } from '../server-adapter/routes/route-builder';
 import { handleError } from './error';
 import { paginationArgsSchema } from './observability-list-query-schemas';
-import { withObservabilityReader } from './observability-reader';
+import { refuseWithObservabilityReader, withObservabilityReader } from './observability-reader';
 import {
   assertObservabilityDeltaSupported,
   createObservabilityListQuerySchema,
@@ -165,7 +165,6 @@ export const LIST_TRACES_ROUTE: ServerRoute = withObservabilityReader(
       }
     },
   }),
-  'read',
 );
 
 /** Route: GET /observability/traces/light - paginated lightweight trace listing with filtering and sorting. */
@@ -221,7 +220,6 @@ export const LIST_TRACES_LIGHT_ROUTE = withObservabilityReader(
       }
     },
   }),
-  'read',
 );
 
 /** Route: GET /observability/branches - paginated branch-anchor span listing across all traces. */
@@ -259,7 +257,6 @@ export const LIST_BRANCHES_ROUTE = withObservabilityReader(
       }
     },
   }),
-  'read',
 );
 
 /** Route: GET /observability/traces/:traceId/branches/:spanId - retrieve the subtree rooted at a span. */
@@ -291,7 +288,6 @@ export const GET_BRANCH_ROUTE = withObservabilityReader(
       }
     },
   }),
-  'read',
 );
 /** Route: GET /observability/traces/:traceId - retrieve a single trace with all spans. */
 export const GET_TRACE_ROUTE: ServerRoute = withObservabilityReader(
@@ -322,7 +318,6 @@ export const GET_TRACE_ROUTE: ServerRoute = withObservabilityReader(
       }
     },
   }),
-  'read',
 );
 
 /** Route: GET /observability/traces/:traceId/light - lightweight trace for timeline rendering. */
@@ -360,7 +355,6 @@ export const GET_TRACE_LIGHT_ROUTE: ServerRoute = withObservabilityReader(
       }
     },
   }),
-  'read',
 );
 
 /** Route: GET /observability/traces/:traceId/spans/:spanId - get a single span with full details. */
@@ -396,7 +390,6 @@ export const GET_SPAN_ROUTE: ServerRoute = withObservabilityReader(
       }
     },
   }),
-  'read',
 );
 
 /** Route: GET /observability/traces/:traceId/trajectory - extract trajectory from a trace. */
@@ -438,81 +431,76 @@ export const GET_TRACE_TRAJECTORY_ROUTE = withObservabilityReader(
       }
     },
   }),
-  'read',
 );
 
 /** Route: POST /observability/traces/delete - batch delete traces with cross-signal cascade. */
-export const DELETE_TRACES_ROUTE: ServerRoute = withObservabilityReader(
-  createRoute({
-    method: 'POST',
-    path: '/observability/traces/delete',
-    responseType: 'json',
-    bodySchema: batchDeleteTracesArgsSchema.pick({ traceIds: true }),
-    responseSchema: batchDeleteTracesResponseSchema,
-    maxBodySize: 256 * 1024,
-    summary: 'Delete traces',
-    description:
-      'Deletes traces by ID, cascading to all associated data: spans, trace roots/branches, and signal events (scores, feedback, metrics, logs) that reference the deleted traces. Signals without a trace ID are untouched. Experiment traces are deleted like any other trace. On ClickHouse-backed stores, deletes are lightweight and reads may briefly return deleted rows until the delete is fully applied.',
-    tags: ['Observability'],
-    requiresAuth: true,
-    handler: async ({ mastra, traceIds }) => {
-      try {
-        const observabilityStore = await getObservabilityStore(mastra);
-        await observabilityStore.batchDeleteTraces({ traceIds });
-        return { success: true as const };
-      } catch (error) {
-        return handleError(error, 'Error deleting traces');
-      }
-    },
-  }),
-  'unsupported',
-);
+export const DELETE_TRACES_ROUTE: ServerRoute = createRoute({
+  method: 'POST',
+  path: '/observability/traces/delete',
+  responseType: 'json',
+  bodySchema: batchDeleteTracesArgsSchema.pick({ traceIds: true }),
+  responseSchema: batchDeleteTracesResponseSchema,
+  maxBodySize: 256 * 1024,
+  summary: 'Delete traces',
+  description:
+    'Deletes traces by ID, cascading to all associated data: spans, trace roots/branches, and signal events (scores, feedback, metrics, logs) that reference the deleted traces. Signals without a trace ID are untouched. Experiment traces are deleted like any other trace. On ClickHouse-backed stores, deletes are lightweight and reads may briefly return deleted rows until the delete is fully applied.',
+  tags: ['Observability'],
+  requiresAuth: true,
+  handler: async ({ mastra, traceIds }) => {
+    refuseWithObservabilityReader(mastra, { method: 'POST', path: '/observability/traces/delete' });
+    try {
+      const observabilityStore = await getObservabilityStore(mastra);
+      await observabilityStore.batchDeleteTraces({ traceIds });
+      return { success: true as const };
+    } catch (error) {
+      return handleError(error, 'Error deleting traces');
+    }
+  },
+});
 
 /** Route: POST /observability/traces/score - score traces using a specified scorer (fire-and-forget). */
-export const SCORE_TRACES_ROUTE = withObservabilityReader(
-  createRoute({
-    method: 'POST',
-    path: '/observability/traces/score',
-    responseType: 'json',
-    bodySchema: scoreTracesRequestSchema,
-    responseSchema: scoreTracesResponseSchema,
-    summary: 'Score traces',
-    description: 'Scores one or more traces using a specified scorer (fire-and-forget)',
-    tags: ['Observability'],
-    requiresAuth: true,
-    handler: async ({ mastra, ...params }) => {
-      try {
-        // Validate storage exists before starting background task
-        getStorage(mastra);
+export const SCORE_TRACES_ROUTE = createRoute({
+  method: 'POST',
+  path: '/observability/traces/score',
+  responseType: 'json',
+  bodySchema: scoreTracesRequestSchema,
+  responseSchema: scoreTracesResponseSchema,
+  summary: 'Score traces',
+  description: 'Scores one or more traces using a specified scorer (fire-and-forget)',
+  tags: ['Observability'],
+  requiresAuth: true,
+  handler: async ({ mastra, ...params }) => {
+    refuseWithObservabilityReader(mastra, { method: 'POST', path: '/observability/traces/score' });
+    try {
+      // Validate storage exists before starting background task
+      getStorage(mastra);
 
-        const { scorerName, targets } = params;
+      const { scorerName, targets } = params;
 
-        const scorer = mastra.getScorerById(scorerName);
-        if (!scorer) {
-          throw new HTTPException(404, { message: `Scorer '${scorerName}' not found` });
-        }
-
-        scoreTraces({
-          scorerId: scorer.config.id || scorer.config.name,
-          targets,
-          mastra,
-        }).catch(error => {
-          const logger = mastra.getLogger();
-          logger?.error(`Background trace scoring failed: ${error.message}`, error);
-        });
-
-        return {
-          status: 'success',
-          message: `Scoring started for ${targets.length} ${targets.length === 1 ? 'trace' : 'traces'}`,
-          traceCount: targets.length,
-        };
-      } catch (error) {
-        return handleError(error, 'Error processing trace scoring');
+      const scorer = mastra.getScorerById(scorerName);
+      if (!scorer) {
+        throw new HTTPException(404, { message: `Scorer '${scorerName}' not found` });
       }
-    },
-  }),
-  'unsupported',
-);
+
+      scoreTraces({
+        scorerId: scorer.config.id || scorer.config.name,
+        targets,
+        mastra,
+      }).catch(error => {
+        const logger = mastra.getLogger();
+        logger?.error(`Background trace scoring failed: ${error.message}`, error);
+      });
+
+      return {
+        status: 'success',
+        message: `Scoring started for ${targets.length} ${targets.length === 1 ? 'trace' : 'traces'}`,
+        traceCount: targets.length,
+      };
+    } catch (error) {
+      return handleError(error, 'Error processing trace scoring');
+    }
+  },
+});
 
 export const LIST_SCORES_BY_SPAN_ROUTE = withObservabilityReader(
   createRoute({
@@ -543,7 +531,6 @@ export const LIST_SCORES_BY_SPAN_ROUTE = withObservabilityReader(
       }
     },
   }),
-  'read',
 );
 
 export const LIST_SCORES_BY_TRACE_ROUTE = withObservabilityReader(
@@ -588,7 +575,6 @@ export const LIST_SCORES_BY_TRACE_ROUTE = withObservabilityReader(
       }
     },
   }),
-  'read',
 );
 
 const getTraceScoreArgsSchema = z.object({ traceId: z.string().min(1), scoreId: z.string().min(1) });
@@ -615,5 +601,4 @@ export const GET_TRACE_SCORE_ROUTE = withObservabilityReader(
       }
     },
   }),
-  'read',
 );
