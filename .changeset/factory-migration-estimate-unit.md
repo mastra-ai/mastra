@@ -11,9 +11,11 @@ If you read the unit from a dry-run report, use the count on its own:
 
 ```ts
 // Before
-const { rows, unit } = entry.estimate;
-console.log(`about ${rows} ${unit} left to change`);
+if (entry.estimate) {
+  const { rows, unit } = entry.estimate;
+  console.log(`about ${rows} ${unit} left to change`);
+}
 
 // After
-console.log(`about ${entry.estimate.rows} left to change`);
+if (entry.estimate) console.log(`about ${entry.estimate.rows} left to change`);
 ```
