@@ -18,7 +18,7 @@ import { FactoryTransitionService } from '../rules/transition-service.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { RecordAuditEventInput } from '../storage/domains/audit/base.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
-import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { FIRST_RECORDS_ERA } from '../storage/domains/work-items/board-engine-era.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { boardRunId } from './board-workflow.js';
@@ -117,16 +117,20 @@ async function setup({
     kickoffMessage: null,
   });
   await storage.update({ orgId: ORG, id: prepared.item.id, userId: 'user-1', patch: { stages: ['planning'] } });
-  // Told as the dispatcher tells it: a run that ended without an outcome is run once more.
-  return {
-    storage,
-    engine,
-    mastra,
-    runsUrl,
-    audited,
-    ...prepared,
-    binding: { ...prepared.binding, runsAgain: true },
-  };
+  return { storage, engine, mastra, runsUrl, audited, ...prepared };
+}
+
+/** A run of the card's phase as the dispatcher tells of it: it starts, ends, and left no outcome. */
+async function runWithoutOutcome(
+  engine: WorkflowBoardEngine,
+  binding: FactoryRunBindingRecord,
+  runEnd: string,
+  attempt = 1,
+) {
+  const run = { ...binding, runKey: 'phase-run', attempt };
+  await engine.runStarted(run);
+  await expect(engine.runEnded({ ...binding, runEnd }, engine)).resolves.toBe(false);
+  return engine.runEndedWithoutOutcome({ ...run, runEnd });
 }
 
 function personMove(storage: WorkItemsStorage, id: string, stage: string, identity: string) {
@@ -557,24 +561,23 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
         patch: { metadata: reported(exitTool) },
       });
 
-      await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+      await runWithoutOutcome(engine, binding, 'run-1');
       await expect(engine.describe({ workItemId: item.id }), exitTool ?? 'in words').resolves.toMatchObject({ state });
     }
   });
 
   it("counts no probe for a run end nobody follows with another run, like a person's chat turn", async () => {
     const { engine, item, binding } = await setup();
-    const chat = { ...binding, runsAgain: undefined };
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-1');
     const probing = { state: 'probing', deadlineAt: expect.any(Number), phase: 'planning', probes: 1 };
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(probing);
 
-    await expect(engine.runEnded({ ...chat, runEnd: 'run-2' }, engine)).resolves.toBe(false);
-    await expect(engine.runEnded({ ...chat, runEnd: 'run-3' }, engine)).resolves.toBe(false);
+    await expect(engine.runEnded({ ...binding, runEnd: 'run-2' }, engine)).resolves.toBe(false);
+    await expect(engine.runEnded({ ...binding, runEnd: 'run-3' }, engine)).resolves.toBe(false);
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(probing);
 
     // The dispatcher's telling still counts for a run the session's own telling came first for.
-    await expect(engine.runEnded({ ...binding, runEnd: 'run-3' }, engine)).resolves.toBe(false);
+    await expect(runWithoutOutcome(engine, binding, 'run-3', 2)).resolves.toBe('give_up');
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
       state: 'needs_attention',
       probes: 2,
@@ -628,7 +631,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       kickoffMessage: null,
     });
     await storage.update({ orgId: ORG, id: item.id, userId: 'user-1', patch: { stages: ['planning'] } });
-    await engine.runEnded({ ...binding, runEnd: 'run-1', runsAgain: true }, engine);
+    await runWithoutOutcome(engine, binding, 'run-1');
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
       state: 'probing',
       deadlineAt: expect.any(Number),
@@ -660,8 +663,8 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       deadlineAt: expect.any(Number),
       probes: 0,
     });
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
-    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-1');
+    await runWithoutOutcome(engine, binding, 'run-2', 2);
     const flagged = await engine.describe({ workItemId: item.id });
     expect(flagged).toMatchObject({ state: 'needs_attention', phase: 'planning', probes: 2 });
 
@@ -674,10 +677,10 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
   it('counts nothing for a run end told again after a later run ended', async () => {
     const { engine, item, binding } = await setup();
 
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
-    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
-    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-1');
+    await runWithoutOutcome(engine, binding, 'run-2', 2);
+    await runWithoutOutcome(engine, binding, 'run-1');
+    await runWithoutOutcome(engine, binding, 'run-2', 2);
 
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
       state: 'needs_attention',
@@ -688,7 +691,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
   it('probes a run that ended without an outcome, and flags the card when the next one ends the same way', async () => {
     const { storage, engine, item, binding } = await setup();
 
-    await expect(engine.runEnded({ ...binding, runEnd: 'run-1' }, engine)).resolves.toBe(false);
+    await expect(runWithoutOutcome(engine, binding, 'run-1')).resolves.toBe('run_again');
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'probing',
       deadlineAt: expect.any(Number),
@@ -696,7 +699,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       probes: 1,
     });
 
-    await expect(engine.runEnded({ ...binding, runEnd: 'run-2' }, engine)).resolves.toBe(false);
+    await expect(runWithoutOutcome(engine, binding, 'run-2', 2)).resolves.toBe('give_up');
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'needs_attention',
       phase: 'planning',
@@ -706,12 +709,90 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
   });
 
+  it('has a phase run once more when a person starts it again after it was given up', async () => {
+    const { engine, item, binding } = await setup();
+    await runWithoutOutcome(engine, binding, 'run-1');
+    await expect(runWithoutOutcome(engine, binding, 'run-2', 2)).resolves.toBe('give_up');
+
+    // A person's retry counts its attempts from one, and the card says a run follows while one does.
+    await expect(runWithoutOutcome(engine, binding, 'run-3')).resolves.toBe('run_again');
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing' });
+  });
+
+  it('answers for a run another process started', async () => {
+    const { storage, engine, runsUrl, item, binding } = await setup();
+    const run = { ...binding, runKey: 'phase-run', attempt: 1 };
+    await engine.runStarted(run);
+
+    const { engine: afterRestart } = replica(storage, runsUrl);
+    await expect(afterRestart.runEndedWithoutOutcome({ ...run, runEnd: 'run-1' })).resolves.toBe('run_again');
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
+  });
+
+  it("stops probing once the phase's second run did its work, so no sweep flags the card", async () => {
+    const { storage, engine, item, binding } = await setup();
+    await expect(runWithoutOutcome(engine, binding, 'run-1')).resolves.toBe('run_again');
+    const second = { ...binding, runKey: 'phase-run', attempt: 2 };
+    await engine.runStarted(second);
+    await storage.update({
+      orgId: ORG,
+      id: item.id,
+      userId: 'agent',
+      patch: { metadata: { changeRequest: 'opened' } },
+    });
+
+    await expect(engine.runEndedWithoutOutcome({ ...second, runEnd: 'run-2' })).resolves.toBe('finished');
+    await engine.sweep(Date.now() + 7 * HOUR, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
+      state: 'awaiting_start',
+      phase: 'planning',
+      probes: 1,
+    });
+  });
+
+  it("has a phase run once more when its run waited for a person's answer, then said nothing", async () => {
+    const { engine, item, binding } = await setup();
+    const run = { ...binding, runKey: 'phase-run', attempt: 1 };
+    await engine.runStarted(run);
+    await engine.runPaused(binding);
+
+    await expect(engine.runEndedWithoutOutcome({ ...run, runEnd: 'run-1' })).resolves.toBe('run_again');
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
+  });
+
+  it("counts nothing for a first attempt's end told late, while the second runs", async () => {
+    const { engine, item, binding } = await setup();
+    const run = { ...binding, runKey: 'phase-run' };
+    await runWithoutOutcome(engine, binding, 'run-1');
+    const probing = await engine.describe({ workItemId: item.id });
+    await engine.runStarted({ ...run, attempt: 2 });
+
+    const late = await engine.runEndedWithoutOutcome({ ...run, attempt: 1, runEnd: 'run-1-told-late' });
+    expect(late).toBe('finished');
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(probing);
+
+    const second = await engine.runEndedWithoutOutcome({ ...run, attempt: 2, runEnd: 'run-2' });
+    expect(second).toBe('give_up');
+  });
+
+  it('counts nothing against the phase the card moved on to while its last run was ending', async () => {
+    const { storage, engine, item, binding } = await setup();
+    const run = { ...binding, runKey: 'phase-run', attempt: 1 };
+    await engine.runStarted(run);
+    // The same role works Building, so only the run's start tells its end from Building's.
+    await engine.requestMove(await personMove(storage, item.id, 'execute', 'drag-1')());
+    const building = await engine.describe({ workItemId: item.id });
+
+    await expect(engine.runEndedWithoutOutcome({ ...run, runEnd: 'run-1' })).resolves.toBe('finished');
+    await expect(engine.describe({ workItemId: item.id })).resolves.toEqual(building);
+  });
+
   it('says a phase without an exit tool ended without an outcome reported', async () => {
     const { storage, engine, item, binding } = await setup();
     await storage.update({ orgId: ORG, id: item.id, userId: 'user-1', patch: { stages: ['execute'] } });
 
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
-    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-1');
+    await runWithoutOutcome(engine, binding, 'run-2', 2);
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
       state: 'needs_attention',
       phase: 'execute',
@@ -723,7 +804,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     const { engine, item, binding } = await setup();
 
     // The dispatcher's attempts were spent on an earlier failure: this end is the phase's last.
-    await expect(engine.runEnded({ ...binding, runEnd: 'run-1', runsAgain: false }, engine)).resolves.toBe(false);
+    await expect(runWithoutOutcome(engine, binding, 'run-1', 2)).resolves.toBe('give_up');
 
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'needs_attention',
@@ -752,8 +833,8 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       attempts: 1,
     });
 
-    // The run that ran again ended without an outcome: probing keeps the attempts counted.
-    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
+    // A person started the phase again and it ended without an outcome: probing keeps the attempts counted.
+    await runWithoutOutcome(engine, binding, 'run-2');
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
       state: 'probing',
       deadlineAt: expect.any(Number),
@@ -834,12 +915,12 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     });
     await expect(deadline()).resolves.toBe(running);
 
-    await within(5_000, () => engine.runEnded({ ...binding, runEnd: 'run-1' }, engine));
+    await within(5_000, () => runWithoutOutcome(engine, binding, 'run-1'));
     await engine.runPaused(binding);
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'awaiting_approval' });
     await expect(deadline()).resolves.toBeUndefined();
 
-    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-2', 2);
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'needs_attention' });
     await expect(deadline()).resolves.toBeUndefined();
 
@@ -870,7 +951,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
   it('gives a running card six hours and a probing card half an hour by default', async () => {
     const { engine, item, binding } = await setup();
     const from = Date.now();
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-1');
     expect((await engine.describe({ workItemId: item.id }))?.deadlineAt).toBeGreaterThanOrEqual(from + 30 * 60_000);
     expect((await engine.describe({ workItemId: item.id }))?.deadlineAt).toBeLessThanOrEqual(Date.now() + 30 * 60_000);
 
@@ -1003,7 +1084,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
       { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
     );
-    await engine.runEnded({ ...binding, runEnd: 'end-1' }, engine);
+    await runWithoutOutcome(engine, binding, 'end-1');
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
 
     await engine.sweep(Date.now() + HOUR, engine);
@@ -1209,7 +1290,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     const going = { inFlight: true, stops: true };
     const { runs, stopped } = sweptRuns(going);
     const { storage, engine, item, binding } = await setup({ runs });
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-1');
 
     // The probe is the phase run once more: still going past half an hour, it is left to run.
     await engine.sweep(Date.now() + HOUR, engine);
@@ -1242,7 +1323,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
   it('gives a live probe one running window, and stops it as overdue past that one too', async () => {
     const { runs, stopped } = sweptRuns({ inFlight: true, stops: true });
     const { engine, item, binding } = await setup({ runs });
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-1');
 
     await engine.sweep(Date.now() + HOUR, engine);
     const extended = await engine.describe({ workItemId: item.id });
@@ -1283,7 +1364,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role },
       { code: 'run_failed', attempt: 1, terminal: false, decisionId: 'decision-1', runKey: 'decision-1-key' },
     );
-    await engine.runEnded({ ...binding, runEnd: 'end-1' }, engine);
+    await runWithoutOutcome(engine, binding, 'end-1');
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing' });
     await storage.update({
       orgId: ORG,
@@ -1347,7 +1428,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     const { runs } = sweptRuns({ inFlight: false });
     const { engine, item, binding } = await setup({ runs });
     const card = { orgId: ORG, factoryProjectId: PROJECT_ID, workItemId: item.id, role: binding.role };
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-1');
     // What a sweep read while the card was probing, before the next attempt ran.
     const read = await engine.workflow.listWorkflowRuns({ status: 'suspended' });
     await engine.runFailed(card, {
@@ -1396,7 +1477,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       decisionId: 'decision-1',
       runKey: 'decision-1-key',
     });
-    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-2');
     const probing = await engine.describe({ workItemId: item.id });
 
     await engine.runFailed(card, {
@@ -1624,7 +1705,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       probes: 0,
     });
     // The new run ends without an outcome and is probed: it is still the run the card names.
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-1');
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing', probes: 1 });
     await engine.runStopped({ ...seat, runKey: 'ingress-before:planning:plan' });
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({ state: 'probing' });
@@ -1726,12 +1807,19 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
 
     // The dispatcher watching the run and the session itself both tell of the one end.
     const told = await Promise.all([
-      engine.runEnded({ ...binding, runEnd: 'run-1' }, engine),
+      runWithoutOutcome(engine, binding, 'run-1'),
       engine.runEnded({ ...binding, runEnd: 'run-1' }, engine),
     ]);
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    // Told again, as when the process died before it noted the answer: the answer stays the same.
+    const toldAgain = await engine.runEndedWithoutOutcome({
+      ...binding,
+      runKey: 'phase-run',
+      attempt: 1,
+      runEnd: 'run-1',
+    });
 
-    expect(told).toEqual([false, false]);
+    expect(told).toEqual(['run_again', false]);
+    expect(toldAgain).toBe('run_again');
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'probing',
       deadlineAt: expect.any(Number),
@@ -1791,7 +1879,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     await openRuns.end(run.kickoffId, { reason: 'complete', endedAt: Date.now() });
     await openRuns.close(run, Date.now());
     await expect(Promise.all(ranIt.told)).resolves.toEqual([false]);
-    await expect(engine.runEnded({ ...binding, runEnd: run.kickoffId }, engine)).resolves.toBe(false);
+    await expect(runWithoutOutcome(engine, binding, run.kickoffId)).resolves.toBe('run_again');
 
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'probing',
@@ -1831,7 +1919,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     });
     await expect(engine.runEnded({ ...binding, runEnd: 'run-1' }, engine)).resolves.toBe(true);
 
-    await expect(engine.runEnded({ ...binding, runEnd: 'run-2' }, engine)).resolves.toBe(false);
+    await expect(runWithoutOutcome(engine, binding, 'run-2')).resolves.toBe('run_again');
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'probing',
       deadlineAt: expect.any(Number),
@@ -1839,7 +1927,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       probes: 1,
       lastOutcome: 'advance',
     });
-    await expect(engine.runEnded({ ...binding, runEnd: 'run-3' }, engine)).resolves.toBe(false);
+    await expect(runWithoutOutcome(engine, binding, 'run-3', 2)).resolves.toBe('give_up');
     await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
       state: 'needs_attention',
       probes: 2,
@@ -1985,7 +2073,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
 
   it("starts the count over in the card's next phase, and counts nothing for a session that doesn't work it", async () => {
     const { storage, engine, item, binding } = await setup();
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-1');
 
     await engine.requestMove(await personMove(storage, item.id, 'intake', 'drag-1')());
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
@@ -2008,7 +2096,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       state: 'awaiting_start',
       probes: 0,
     });
-    await engine.runEnded({ ...binding, runEnd: 'run-4' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-4');
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
       state: 'probing',
       deadlineAt: expect.any(Number),
@@ -2019,7 +2107,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
 
   it("leaves the card awaiting approval while its phase's session waits on a person, keeping its probe count", async () => {
     const { storage, engine, item, binding } = await setup();
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await runWithoutOutcome(engine, binding, 'run-1');
 
     await engine.runPaused(binding);
     await expect(engine.describe({ workItemId: item.id })).resolves.toEqual({
@@ -2835,7 +2923,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     it('keeps a record written before eras, flag and all, in the first era', async () => {
       let era: string | undefined;
       const { storage, engine, item, binding } = await setup({ era: () => era });
-      await engine.runEnded({ ...binding, runEnd: 'run-1', runsAgain: false }, engine);
+      await runWithoutOutcome(engine, binding, 'run-1', 2);
       const flagged = await engine.describe({ workItemId: item.id });
       expect(flagged).toMatchObject({ state: 'needs_attention', phase: 'planning' });
 
@@ -2852,7 +2940,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
 
     it("leaves an earlier era's record in its era when an input changes nothing about it", async () => {
       let era = 'era-1';
-      const { storage, engine, item } = await setup({ era: () => era });
+      const { storage, engine, item, binding } = await setup({ era: () => era });
       await movedByDispatcher(storage, item.id, 'planning', 'drag-1');
       await engine.adopt(card(item.id));
 
@@ -2860,6 +2948,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       // A move asked on a revision the card has left is refused, and the record stays as it was.
       const stale = { ...(await personMove(storage, item.id, 'execute', 'drag-2')()), expectedRevision: 0 };
       expect((await engine.requestMove(stale)).status).not.toBe('accepted');
+      await engine.runStarted({ ...binding, runKey: 'phase-run', attempt: 1 });
       expect((await engine.holdsWhereTheyAre())((await storage.get({ orgId: ORG, id: item.id }))!)).toBe(false);
       await expect(engine.adopt(card(item.id))).resolves.toBe(true);
     });

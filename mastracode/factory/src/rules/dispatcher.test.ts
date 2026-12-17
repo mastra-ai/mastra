@@ -12,6 +12,7 @@ import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FactoryBoardEngine, FactoryCardPlacement } from '../board-engine/engine.js';
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
+import { createWorkflowBoardEngine } from '../board-engine/workflow-engine.js';
 import {
   boardRegistryOf,
   CHANGE_REQUEST_AUTHOR_METADATA_KEY,
@@ -5724,58 +5725,42 @@ describe('FactoryDecisionDispatcher', () => {
       expect(decision).toMatchObject({ status: 'succeeded' });
       expect(requestMove).not.toHaveBeenCalled();
     });
-    it('tells the board engine a run ends unanswered only when the phase is run again', async () => {
-      const tellings = async (boards: ReturnType<typeof autoStartingBoards>, key: string) => {
-        const storage = (await createFactoryStorageForTests()).workItems;
-        const { item, transitionService } = await queueDecision(storage, {
-          type: 'invokeSkill',
-          role: 'work',
-          skillName: 'factory-build',
-          arguments: 'Continue building',
-          idempotencyKey: key,
-        });
-        await bindWorkRun(storage, item.id);
-        const runEnded = vi.fn<FactoryBoardEngine['runEnded']>(async () => false);
-        const { controller } = createSession(undefined, {
-          signalAccepted: Promise.resolve({ accepted: true, action: 'wake' }),
-          emitAgentEndDuringSignal: true,
-          agentEndReason: 'complete',
-        });
-        const dispatcher = new FactoryDecisionDispatcher({
-          controller: controller as never,
-          boards,
-          transitionService,
-          boardEngine: { requestMove: vi.fn(), requestPlacement: vi.fn(), runEnded },
-          storage,
-          ownerId: 'worker-1',
-        });
-        await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
-        const [decision] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
-        const told = () => runEnded.mock.calls.map(([binding]) => binding.runsAgain ?? 'unmarked');
-        const first = { decision, told: told() };
-        await dispatcher.runOnce(new Date('2030-01-01T00:10:00Z'));
-        const [last] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
-        return { ...first, last: { decision: last, told: told().slice(first.told.length) } };
-      };
+    it.each([
+      ['run_again', { status: 'retry', failureCode: 'run_incomplete' }],
+      ['give_up', { status: 'failed', failureCode: 'run_incomplete' }],
+      ['finished', { status: 'succeeded' }],
+    ] as const)('leaves it to the board engine whether the phase is run again: %s', async (verdict, outcome) => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item, transitionService } = await queueDecision(storage, {
+        type: 'invokeSkill',
+        role: 'work',
+        skillName: 'factory-build',
+        arguments: 'Continue building',
+        idempotencyKey: 'run-without-outcome',
+      });
+      await bindWorkRun(storage, item.id);
+      const { controller } = createSession(undefined, {
+        signalAccepted: Promise.resolve({ accepted: true, action: 'wake' }),
+        emitAgentEndDuringSignal: true,
+        agentEndReason: 'complete',
+      });
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: controller as never,
+        boards: autoStartingBoards(),
+        transitionService,
+        boardEngine: {
+          requestMove: vi.fn(),
+          requestPlacement: vi.fn(),
+          runEnded: async () => false,
+          runEndedWithoutOutcome: async () => verdict,
+        },
+        storage,
+        ownerId: 'worker-1',
+      });
 
-      // Building names how it ends: an unchanged card is a run to do again, and only then is it marked.
-      const building = await tellings(autoStartingBoards(), 'run-end-marked');
-      expect(building.decision).toMatchObject({ status: 'retry', failureCode: 'run_incomplete' });
-      expect(building.told).toEqual(['unmarked', true]);
-      // Its second run is its last: the engine hears that no third follows.
-      expect(building.last.decision).toMatchObject({ status: 'failed', failureCode: 'run_incomplete' });
-      expect(building.last.told).toEqual(['unmarked', false]);
+      await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
 
-      // A phase that doesn't name how it ends is never run again.
-      const open = await tellings(
-        autoStartingBoards(
-          createLifecycleTestRegistry({ execute: { runner: { skill: 'factory-build', context: 'work' } } }),
-        ),
-        'run-end-unmarked',
-      );
-      expect(open.decision).toMatchObject({ status: 'succeeded' });
-      expect(open.told).toEqual(['unmarked']);
-      expect(open.last.told).toEqual([]);
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject(outcome);
     });
   });
 
@@ -13112,7 +13097,10 @@ describe('a run queued for an agent Factory does not run', () => {
   });
 });
 
-describe('a phase run a host started that ends without an outcome', () => {
+describe.each([
+  ['default', createDispatcherBoardEngine],
+  ['workflow', createWorkflowBoardEngine],
+] as const)('a phase run a host started that ends without an outcome, on the %s board engine', (name, createEngine) => {
   async function hostedBuilding(boards = createLifecycleTestRegistry()) {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { id } = await createItem(storage);
@@ -13134,22 +13122,29 @@ describe('a phase run a host started that ends without an outcome', () => {
       kickoffKey: 'building-run',
       kickoffMessage: 'Build the approved plan.',
     });
-    const runEnded = vi.fn<FactoryBoardEngine['runEnded']>(async () => false);
     const executePhaseKickoff = vi.fn<
       NonNullable<ConstructorParameters<typeof FactoryDecisionDispatcher>[0]['executePhaseKickoff']>
     >(async () => ({ runId: 'hosted-run' }));
+    const transitionService = new FactoryTransitionService({ storage, configVersion: 'rules-v1' });
+    const boardEngine = createEngine({ transitionService, workItems: storage, boards: autoStartingBoards(boards) });
+    const mastra = new Mastra({
+      storage: new LibSQLStore({ id: `hosted-runs-${randomUUID()}`, url: ':memory:' }),
+      workflows: { ...boardEngine.workflows },
+      logger: false,
+    });
+    onTestFinished(() => mastra.shutdown().catch(() => undefined));
     const dispatcher = new FactoryDecisionDispatcher({
       controller: { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) },
       boards: autoStartingBoards(boards),
-      transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
-      boardEngine: { requestMove: vi.fn(), requestPlacement: vi.fn(), runEnded },
+      transitionService,
+      boardEngine,
       storage,
       executePhaseKickoff,
     });
     /** Hands the due kickoff to the host, whose run does `work` and then completes. */
     const runHosted = async (at: string, work?: () => Promise<unknown>) => {
       await dispatcher.runOnce(new Date(at));
-      const { record, cardAtStart } = executePhaseKickoff.mock.lastCall![0];
+      const { record } = executePhaseKickoff.mock.lastCall![0];
       await work?.();
       return dispatcher.hostedRunEnded({
         orgId: 'org-1',
@@ -13157,73 +13152,10 @@ describe('a phase run a host started that ends without an outcome', () => {
         bindingId: record.bindingId,
         attempt: record.attempts,
         result: 'completed',
-        cardAtStart,
       });
     };
     const kickoff = async () => (await storage.listPendingStarts('org-1', PROJECT_ID))[0];
-    const toldRunsAgain = () => runEnded.mock.calls.map(([ended]) => ended.runsAgain);
-    return { storage, id, dispatcher, executePhaseKickoff, runHosted, kickoff, toldRunsAgain };
-  }
-
-  it('is run once more, then given up, and the board hears which', async () => {
-    const { dispatcher, executePhaseKickoff, runHosted, kickoff, toldRunsAgain } = await hostedBuilding();
-
-    expect(await runHosted('2030-01-01T00:00:00Z')).toEqual({ attempt: 1, terminal: false });
-    expect(toldRunsAgain()).toEqual([true]);
-    expect(await kickoff()).toMatchObject({ status: 'retry' });
-
-    expect(await runHosted('2030-01-01T00:10:00Z')).toEqual({ attempt: 2, terminal: true });
-    expect(executePhaseKickoff.mock.lastCall![0]).toMatchObject({ resume: true, record: { attempts: 2 } });
-    expect(toldRunsAgain()).toEqual([true, false]);
-    expect(await kickoff()).toMatchObject({ status: 'failed' });
-
-    await dispatcher.runOnce(new Date('2030-01-01T00:20:00Z'));
-    expect(executePhaseKickoff).toHaveBeenCalledTimes(2);
-  });
-
-  it('is heard once when the host reports its end twice', async () => {
-    const { runHosted, dispatcher, executePhaseKickoff, kickoff, toldRunsAgain } = await hostedBuilding();
-    await runHosted('2030-01-01T00:00:00Z');
-
-    const { bindingId } = (await kickoff())!;
-    const { cardAtStart } = executePhaseKickoff.mock.lastCall![0];
-    const repeated = { orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId, attempt: 1 };
-    expect(await dispatcher.hostedRunEnded({ ...repeated, result: 'completed', cardAtStart })).toBeNull();
-
-    expect(toldRunsAgain()).toEqual([true]);
-  });
-
-  it('is not run again when it changed its card', async () => {
-    const { storage, id, runHosted, kickoff, toldRunsAgain } = await hostedBuilding();
-
-    await runHosted('2030-01-01T00:00:00Z', () =>
-      storage.update({ orgId: 'org-1', id, userId: 'agent', patch: { metadata: { changeRequest: 'opened' } } }),
-    );
-
-    expect(await kickoff()).toMatchObject({ status: 'sent' });
-    expect(toldRunsAgain()).toEqual([]);
-  });
-
-  it('is run again when all it left on its card is who pushed', async () => {
-    const { storage, id, runHosted, kickoff, toldRunsAgain } = await hostedBuilding();
-
-    await runHosted('2030-01-01T00:00:00Z', () =>
-      storage.update({
-        orgId: 'org-1',
-        id,
-        userId: 'agent',
-        patch: { metadata: { [CHANGE_REQUEST_AUTHOR_METADATA_KEY]: 'work' } },
-      }),
-    );
-
-    expect(await kickoff()).toMatchObject({ status: 'retry' });
-    expect(toldRunsAgain()).toEqual([true]);
-  });
-
-  it('is not run again when its change request is reviewed on its own card', async () => {
-    const { storage, id, runHosted, kickoff, toldRunsAgain } = await hostedBuilding();
-
-    await runHosted('2030-01-01T00:00:00Z', () =>
+    const handOffChangeRequest = () =>
       storage.upsert({
         orgId: 'org-1',
         userId: 'user-1',
@@ -13236,22 +13168,100 @@ describe('a phase run a host started that ends without an outcome', () => {
           sessions: {},
           metadata: {},
         },
-      }),
+      });
+    /** What the card shows a person; only the workflow engine keeps it. */
+    const expectCard = async (shown: Record<string, unknown> | undefined) => {
+      if (name === 'workflow') expect(await boardEngine.describe!({ workItemId: id })).toEqual(shown);
+    };
+    return { storage, id, dispatcher, executePhaseKickoff, runHosted, kickoff, handOffChangeRequest, expectCard };
+  }
+
+  it('is run once more, then given up, and the card asks for attention', async () => {
+    const { dispatcher, executePhaseKickoff, runHosted, kickoff, expectCard } = await hostedBuilding();
+
+    expect(await runHosted('2030-01-01T00:00:00Z')).toEqual({ attempt: 1, terminal: false });
+    expect(await kickoff()).toMatchObject({ status: 'retry' });
+    await expectCard({ state: 'probing', phase: 'execute', probes: 1, deadlineAt: expect.any(Number) });
+
+    expect(await runHosted('2030-01-01T00:10:00Z')).toEqual({ attempt: 2, terminal: true });
+    expect(executePhaseKickoff.mock.lastCall![0]).toMatchObject({ resume: true, record: { attempts: 2 } });
+    expect(await kickoff()).toMatchObject({ status: 'failed' });
+    await expectCard({
+      state: 'needs_attention',
+      phase: 'execute',
+      probes: 2,
+      reason: "The agent's run ended twice without reporting how the phase ended.",
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:20:00Z'));
+    expect(executePhaseKickoff).toHaveBeenCalledTimes(2);
+  });
+
+  it('is heard once when the host reports its end twice', async () => {
+    const { runHosted, dispatcher, kickoff, expectCard } = await hostedBuilding();
+    await runHosted('2030-01-01T00:00:00Z');
+
+    const { bindingId } = (await kickoff())!;
+    const repeated = { orgId: 'org-1', factoryProjectId: PROJECT_ID, bindingId, attempt: 1 };
+    expect(await dispatcher.hostedRunEnded({ ...repeated, result: 'completed' })).toBeNull();
+
+    await expectCard({ state: 'probing', phase: 'execute', probes: 1, deadlineAt: expect.any(Number) });
+  });
+
+  it('is not run again when it changed its card', async () => {
+    const { storage, id, runHosted, kickoff, expectCard } = await hostedBuilding();
+
+    await runHosted('2030-01-01T00:00:00Z', () =>
+      storage.update({ orgId: 'org-1', id, userId: 'agent', patch: { metadata: { changeRequest: 'opened' } } }),
     );
 
     expect(await kickoff()).toMatchObject({ status: 'sent' });
-    expect(toldRunsAgain()).toEqual([]);
+    await expectCard(undefined);
+  });
+
+  it('is done once its second run hands its change request to a card of its own', async () => {
+    const { handOffChangeRequest, runHosted, kickoff, expectCard } = await hostedBuilding();
+    await runHosted('2030-01-01T00:00:00Z');
+
+    await runHosted('2030-01-01T00:10:00Z', handOffChangeRequest);
+
+    expect(await kickoff()).toMatchObject({ status: 'sent' });
+    await expectCard({ state: 'awaiting_start', phase: 'execute', probes: 1 });
+  });
+
+  it('is run again when all it left on its card is who pushed', async () => {
+    const { storage, id, runHosted, kickoff } = await hostedBuilding();
+
+    await runHosted('2030-01-01T00:00:00Z', () =>
+      storage.update({
+        orgId: 'org-1',
+        id,
+        userId: 'agent',
+        patch: { metadata: { [CHANGE_REQUEST_AUTHOR_METADATA_KEY]: 'work' } },
+      }),
+    );
+
+    expect(await kickoff()).toMatchObject({ status: 'retry' });
+  });
+
+  it('is not run again when its change request is reviewed on its own card', async () => {
+    const { handOffChangeRequest, runHosted, kickoff, expectCard } = await hostedBuilding();
+
+    await runHosted('2030-01-01T00:00:00Z', handOffChangeRequest);
+
+    expect(await kickoff()).toMatchObject({ status: 'sent' });
+    await expectCard(undefined);
   });
 
   it("is not run again when the phase doesn't name how it ends", async () => {
-    const { runHosted, kickoff, toldRunsAgain } = await hostedBuilding(
+    const { runHosted, kickoff, expectCard } = await hostedBuilding(
       createLifecycleTestRegistry({ execute: { runner: { skill: 'factory-build', context: 'work' } } }),
     );
 
     await runHosted('2030-01-01T00:00:00Z');
 
     expect(await kickoff()).toMatchObject({ status: 'sent' });
-    expect(toldRunsAgain()).toEqual([]);
+    await expectCard(undefined);
   });
 });
 

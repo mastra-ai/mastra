@@ -29,6 +29,9 @@ import type {
   FactoryBoardEngineFactory,
   FactoryCardPlacement,
   FactoryCardPlacementResult,
+  FactoryEndedPhaseRun,
+  FactoryPhaseRun,
+  FactoryPhaseRunVerdict,
   FactoryRunEndedBinding,
   FactoryCardSeat,
   FactoryCardStop,
@@ -36,6 +39,8 @@ import type {
   FactoryRunFailure,
   FactorySubmittedMove,
 } from './engine.js';
+import { isStartOf, leftPhaseUnfinished, phaseRunsAgain, phaseRunStart } from './phase-run.js';
+import type { PhaseRunStart } from './phase-run.js';
 
 /**
  * How long an input waits for a card's run that another process is driving. Longer than a
@@ -81,6 +86,16 @@ type PendingInput =
       answer?: { outcome: boolean } | { error: unknown };
     }
   | {
+      runStarted: FactoryPhaseRun;
+      /** The card as the run found it. */
+      start: PhaseRunStart;
+      answer?: { heard: true };
+    }
+  | {
+      runEndedWithoutOutcome: FactoryEndedPhaseRun;
+      answer?: { verdict: FactoryPhaseRunVerdict } | { error: unknown };
+    }
+  | {
       runPaused: FactoryRunEndedBinding;
       /** The board and phase the card was in when the session stopped for its answer. */
       board: string;
@@ -120,19 +135,15 @@ type CardRef = Pick<FactoryTransitionRequest, 'workItemId'>;
 
 /** The card an input is for. */
 function addressOf(pending: PendingInput): CardAddress {
-  return 'runEnded' in pending
-    ? pending.runEnded
-    : 'runPaused' in pending
-      ? pending.runPaused
-      : 'runFailed' in pending
-        ? pending.runFailed
-        : 'runStopped' in pending
-          ? pending.runStopped
-          : 'deadline' in pending
-            ? pending.deadline
-            : 'adopt' in pending
-              ? pending.adopt
-              : pending.request;
+  if ('runStarted' in pending) return pending.runStarted;
+  if ('runEnded' in pending) return pending.runEnded;
+  if ('runEndedWithoutOutcome' in pending) return pending.runEndedWithoutOutcome;
+  if ('runPaused' in pending) return pending.runPaused;
+  if ('runFailed' in pending) return pending.runFailed;
+  if ('runStopped' in pending) return pending.runStopped;
+  if ('deadline' in pending) return pending.deadline;
+  if ('adopt' in pending) return pending.adopt;
+  return pending.request;
 }
 
 /** The record a board run's stored snapshot holds for its card. */
@@ -164,7 +175,26 @@ function carried(previous: FactoryCardRunRecord): Partial<FactoryCardRunRecord> 
     ...(previous.appliedMoves ? { appliedMoves: previous.appliedMoves } : {}),
     ...(previous.countedFailures ? { countedFailures: previous.countedFailures } : {}),
     ...(previous.runKey !== undefined ? { runKey: previous.runKey } : {}),
+    ...(previous.runStart ? { runStart: previous.runStart } : {}),
   };
+}
+
+/** What the card's record says follows a run of its phase that ended without an outcome. */
+function verdictOf(record: FactoryCardRunRecord): FactoryPhaseRunVerdict {
+  if (record.state === 'probing') return 'run_again';
+  return record.state === 'needs_attention' ? 'give_up' : 'finished';
+}
+
+/**
+ * Once the phase's second run did its work, the card waits for what moves it on (its change request
+ * being merged, say): it is no longer probing, so no sweep flags it. Any other run leaves it as it was.
+ */
+function stateAfterFinishedProbe(
+  run: FactoryPhaseRun,
+  previous: FactoryCardRunRecord,
+): FactoryCardRunRecord | undefined {
+  const finished = previous.state === 'probing' && isStartOf(previous.runStart, run);
+  return finished ? { ...previous, state: 'awaiting_start' } : undefined;
 }
 
 /** The failed attempts counted in this visit of the phase; a phase entered anew starts with none. */
@@ -211,10 +241,12 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       storageVersion: context.workflowStorageVersion,
       apply: async (inputId, workItemId, state) => {
         const applied = await this.#apply(inputId, workItemId, state);
-        // A record an input left as it was keeps its era: stamping it would make an earlier era's record current.
-        const era = applied === state ? undefined : this.#context.era?.();
-        const next = applied && { ...this.#withDeadline(state, applied), ...(era !== undefined ? { era } : {}) };
         const pending = this.#pending.get(inputId);
+        // A record an input left as it was, or only added a run's start to, keeps its era: stamping it would
+        // make an earlier era's record current.
+        const sameState = applied === state || (pending !== undefined && 'runStarted' in pending);
+        const era = sameState ? undefined : this.#context.era?.();
+        const next = applied && { ...this.#withDeadline(state, applied), ...(era !== undefined ? { era } : {}) };
         if (pending && next?.state === 'needs_attention' && state.state !== 'needs_attention') {
           this.#flagged.set(pending, next);
         }
@@ -257,6 +289,26 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       try {
         const next = await this.#stateAfterRunEnd(pending.runEnded, state);
         pending.answer = { outcome: next?.state === 'running' && next.lastOutcome !== undefined };
+        return next;
+      } catch (error) {
+        pending.answer = { error };
+        return undefined;
+      }
+    }
+    if ('runStarted' in pending) {
+      if (pending.runStarted.workItemId !== workItemId) return undefined;
+      pending.answer = { heard: true };
+      return { ...state, runStart: pending.start };
+    }
+    if ('runEndedWithoutOutcome' in pending) {
+      const run = pending.runEndedWithoutOutcome;
+      if (run.workItemId !== workItemId) return undefined;
+      try {
+        const unfinished = await leftPhaseUnfinished(context, state.runStart, run);
+        const next = unfinished
+          ? await this.#stateAfterRunEnd(run, state, phaseRunsAgain(run))
+          : stateAfterFinishedProbe(run, state);
+        pending.answer = { verdict: unfinished ? verdictOf(next ?? state) : 'finished' };
         return next;
       } catch (error) {
         pending.answer = { error };
@@ -354,9 +406,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
   /**
    * Tells the card's run that a run of its session ended. With an outcome on the card's phase, the
    * card moves by it: the move is requested through the engine Factory holds once the card's run
-   * has answered, so it reaches that run as one more input (and a wrapping engine sees it). With
-   * none, the card's run counts the end: the first leaves the card probing, while the dispatcher
-   * runs the phase once more, and the second leaves it needing attention.
+   * has answered, so it reaches that run as one more input (and a wrapping engine sees it).
    */
   async runEnded(binding: FactoryRunEndedBinding, engine: Pick<FactoryBoardEngine, 'requestMove'>): Promise<boolean> {
     const pending = { runEnded: binding } satisfies PendingInput as Extract<PendingInput, { runEnded: unknown }>;
@@ -367,6 +417,28 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       { storage: this.#context.workItems, boards: this.#context.boards, boardEngine: engine },
       binding,
     );
+  }
+
+  /** Keeps the card as a run of its phase finds it, in the card's run, so any process can tell of the run's end. */
+  async runStarted(run: FactoryPhaseRun): Promise<void> {
+    const start = await phaseRunStart(this.#context, run);
+    if (!start) return;
+    await this.#ask(run, { runStarted: run, start });
+  }
+
+  /**
+   * Decides what follows a run that ended without an outcome, and records it on the card. A phase
+   * left unfinished is run once more, which leaves the card probing; after that one the card needs
+   * attention.
+   */
+  async runEndedWithoutOutcome(run: FactoryEndedPhaseRun): Promise<FactoryPhaseRunVerdict> {
+    const pending = { runEndedWithoutOutcome: run } satisfies PendingInput as Extract<
+      PendingInput,
+      { runEndedWithoutOutcome: unknown }
+    >;
+    await this.#ask(run, pending);
+    if (pending.answer && 'error' in pending.answer) throw pending.answer.error;
+    return pending.answer?.verdict ?? 'finished';
   }
 
   /**
@@ -591,6 +663,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       appliedMoves: _applied,
       countedFailures: _failures,
       runKey: _run,
+      runStart: _start,
       board: _board,
       era: _era,
       ...state
@@ -654,11 +727,13 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
 
   /**
    * What the card is doing once a run of its session ended. An end told of a phase the session's
-   * role doesn't work (a chat on a resting card) changes nothing.
+   * role doesn't work (a chat on a resting card) changes nothing. `runsAgain` says whether a run that
+   * left its phase unfinished is followed by another; without it, an end with no outcome counts nothing.
    */
   async #stateAfterRunEnd(
-    binding: FactoryRunEndedBinding,
+    binding: Omit<FactoryRunEndedBinding, 'id'>,
     previous: FactoryCardRunRecord,
+    runsAgain?: boolean,
   ): Promise<FactoryCardRunRecord | undefined> {
     const item = await this.#context.workItems.get({ orgId: binding.orgId, id: binding.workItemId });
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
@@ -674,6 +749,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       ...moves,
       // The run working this visit stays named, so a late Stop or failure of an earlier one is told apart.
       ...(previous.runKey !== undefined && sameVisit(previous, board.id, phase) ? { runKey: previous.runKey } : {}),
+      ...(previous.runStart ? { runStart: previous.runStart } : {}),
       ...(previous.countedFailures ? { countedFailures: previous.countedFailures } : {}),
       ...attemptsIn(previous, board.id, phase),
       ...(binding.runEnd && !heard.includes(binding.runEnd)
@@ -704,18 +780,15 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       return { state: 'awaiting_start', ...at, probes, ...kept, ...counted };
     }
     const exitTool = definition.exitTool;
-    // Only a teller that decides whether the phase is run again says how it is going; an end
-    // nobody follows up (a person's chat turn with the session, or an end the dispatcher lets
-    // stand) stays uncounted, so the teller that does follow up is still heard.
-    if (binding.runsAgain === undefined) return undefined;
-    // A second run is the probe. Without one, whatever the count, nothing is working the phase.
-    const probed = binding.runsAgain && probes === 0;
+    // An end nobody follows up (a person's chat turn with the session, or the session's own telling
+    // of a run the dispatcher watches) stays uncounted, so the teller that does follow up is still heard.
+    if (runsAgain === undefined) return undefined;
     return {
       ...at,
       probes: probes + 1,
       ...kept,
       ...counted,
-      ...(probed
+      ...(runsAgain
         ? { state: 'probing' as const }
         : {
             state: 'needs_attention' as const,
@@ -1055,10 +1128,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       workItemId: binding.workItemId,
       // One name per expiry, so a run end told for it again counts nothing.
       runEnd: `deadline:${pending.deadlineAt}`,
-      // Nothing is queued to run the phase again, and a sweep starts no run.
-      runsAgain: false,
     };
-    const next = await this.#stateAfterRunEnd(ended, previous);
+    // Nothing is queued to run the phase again, and a sweep starts no run.
+    const next = await this.#stateAfterRunEnd(ended, previous, false);
     if (next?.state === 'running' && next.lastOutcome !== undefined) {
       answer.outcome = ended;
       if (previous.runKey !== undefined) answer.runKey = previous.runKey;
@@ -1077,8 +1149,10 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const asked = addressOf(pending);
     if (await this.#context.workItems.get({ orgId: asked.orgId, id: asked.workItemId })) return false;
     if ('runEnded' in pending) pending.answer = { outcome: false };
+    else if ('runEndedWithoutOutcome' in pending) pending.answer = { verdict: 'finished' };
     else if ('runPaused' in pending) pending.answer = { paused: true };
-    else if ('runFailed' in pending || 'runStopped' in pending) pending.answer = { heard: true };
+    else if ('runStarted' in pending || 'runFailed' in pending || 'runStopped' in pending)
+      pending.answer = { heard: true };
     else if ('deadline' in pending) pending.answer = {};
     else if ('adopt' in pending) pending.answer = { adopted: false };
     else pending.answer = { result: await this.#context.transitionService.transition(pending.request) };

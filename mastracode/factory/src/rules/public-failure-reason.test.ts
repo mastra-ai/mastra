@@ -127,6 +127,7 @@ describe('publicFailureReason', () => {
     // which answer it with `reason: 'gone'`; no run or automation ever holds that sandbox.
     const notNamed = new Set([
       'FactoryDispatchError',
+      'FactoryPhaseUnfinishedError',
       'FactoryRuleRejectedError',
       'OperationError',
       'RunEndedInError',

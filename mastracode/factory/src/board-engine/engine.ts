@@ -15,6 +15,8 @@ import type { AuditActorProfileInput } from '../storage/domains/audit/base.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactoryCardRunState } from './board-workflow.js';
+import { leftPhaseUnfinished, phaseRunsAgain, phaseRunStart } from './phase-run.js';
+import type { PhaseRunStart } from './phase-run.js';
 
 /**
  * A card filed somewhere without a transition: re-filed by a reconcile pass, or moved to another
@@ -35,17 +37,29 @@ export type FactoryRunEndedBinding = Pick<
    * carries the same name, so an engine that counts run ends counts it once.
    */
   runEnd?: string;
-  /**
-   * Set by a teller that decides whether the phase is run again when the run ended without an
-   * outcome, as the dispatcher does: true when a second run follows, which makes the end a probe,
-   * false when the teller gives the phase up. An end that says neither (a person's chat turn with
-   * the card's session, a resumed run nobody watches) is followed by no second run.
-   */
-  runsAgain?: boolean;
 };
 
 /** A card and the role whose runs work it: the seat a run of the card's phase sits in, bound or not yet. */
 export type FactoryCardSeat = Pick<FactoryRunEndedBinding, 'role' | 'orgId' | 'factoryProjectId' | 'workItemId'>;
+
+/** An attempt at running a card's phase that the dispatcher started, named the same at its start and its end. */
+export interface FactoryPhaseRun extends FactoryCardSeat {
+  /** Names the run; every attempt at it carries the same key. */
+  runKey: string;
+  /** Which attempt this is, counting from 1. */
+  attempt: number;
+  /** The skill the run was started with, `null` for a plain prompt; left out when the teller doesn't know. */
+  skillName?: string | null;
+}
+
+/** A phase run that ended, with the name every telling of that end carries (see `FactoryRunEndedBinding`). */
+export type FactoryEndedPhaseRun = FactoryPhaseRun & Pick<FactoryRunEndedBinding, 'runEnd'>;
+
+/**
+ * What follows a run that ended without an outcome: nothing when its phase's work is done
+ * (`finished`), one more run (`run_again`), or a person (`give_up`).
+ */
+export type FactoryPhaseRunVerdict = 'finished' | 'run_again' | 'give_up';
 
 /**
  * A person's Stop of a card's run: the seat, and the key (`idempotencyKey`) of the phase run decision
@@ -111,6 +125,17 @@ export interface FactoryBoardEngine {
    */
   runEnded(binding: FactoryRunEndedBinding, engine: Pick<FactoryBoardEngine, 'requestMove'>): Promise<boolean>;
   /**
+   * Tells the engine that the dispatcher is about to start a run of a card's phase, so it can tell
+   * at the run's end whether the phase was worked.
+   */
+  runStarted?(run: FactoryPhaseRun): Promise<void>;
+  /**
+   * Asks what follows a run told of by `runStarted` that ended `complete` with no outcome to move
+   * its card by. The dispatcher starts the phase again only on `run_again`, so an engine without
+   * this never has a phase run again. Asked again for one run end, it answers the same.
+   */
+  runEndedWithoutOutcome?(run: FactoryEndedPhaseRun): Promise<FactoryPhaseRunVerdict>;
+  /**
    * Tells the engine that a run of a session bound to a card stopped to wait for a person: a tool
    * call held for approval, or a tool (a submitted plan) that asks for a yes or no. The run carries
    * on once someone answers. For an engine that keeps what a card is doing.
@@ -174,8 +199,8 @@ export type FactorySubmittedMove =
 export interface FactoryBoardEngineContext {
   /** Factory's governed stage-transition service, with every board check and commit hook installed. */
   transitionService: Pick<FactoryTransitionService, 'transition'>;
-  /** Reads the card a run ended on, with the outcome its session reported. */
-  workItems: Pick<WorkItemsStorage, 'get'> &
+  /** Reads the card a run works and the cards linked to it, with the outcome its session reported. */
+  workItems: Pick<WorkItemsStorage, 'get' | 'listLinked'> &
     Partial<
       Pick<
         WorkItemsStorage,
@@ -230,8 +255,10 @@ export type FactoryBoardEngineFactory = (context: FactoryBoardEngineContext) => 
  */
 export class DispatcherBoardEngine implements FactoryBoardEngine {
   readonly #transitionService: Pick<FactoryTransitionService, 'transition'>;
-  readonly #workItems: Pick<WorkItemsStorage, 'get'>;
+  readonly #workItems: FactoryBoardEngineContext['workItems'];
   readonly #boards: BoardRegistry | ProjectBoardSource;
+  /** The latest run started in each seat, in this process only: a run that ends in another one is never run again. */
+  readonly #runStarts = new Map<string, PhaseRunStart>();
 
   constructor(context: FactoryBoardEngineContext) {
     this.#transitionService = context.transitionService;
@@ -251,6 +278,22 @@ export class DispatcherBoardEngine implements FactoryBoardEngine {
   runEnded(binding: FactoryRunEndedBinding, engine: Pick<FactoryBoardEngine, 'requestMove'>): Promise<boolean> {
     return applyPhaseOutcome({ storage: this.#workItems, boards: this.#boards, boardEngine: engine }, binding);
   }
+
+  async runStarted(run: FactoryPhaseRun): Promise<void> {
+    const start = await phaseRunStart({ workItems: this.#workItems, boards: this.#boards }, run);
+    if (start) this.#runStarts.set(seatKey(run), start);
+  }
+
+  async runEndedWithoutOutcome(run: FactoryPhaseRun): Promise<FactoryPhaseRunVerdict> {
+    const start = this.#runStarts.get(seatKey(run));
+    const unfinished = await leftPhaseUnfinished({ workItems: this.#workItems, boards: this.#boards }, start, run);
+    if (!unfinished) return 'finished';
+    return phaseRunsAgain(run) ? 'run_again' : 'give_up';
+  }
+}
+
+function seatKey({ workItemId, role }: FactoryCardSeat): string {
+  return `${workItemId}:${role}`;
 }
 
 export const createDispatcherBoardEngine: FactoryBoardEngineFactory = context => new DispatcherBoardEngine(context);

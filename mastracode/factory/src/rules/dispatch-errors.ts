@@ -68,6 +68,17 @@ export class FactoryDispatchError extends Error {
   }
 }
 
+/** A run that ended without finishing its phase, as the board engine judged it. */
+export class FactoryPhaseUnfinishedError extends FactoryDispatchError {
+  constructor(
+    /** The board engine gave the phase up, so only a person starts it again. */
+    readonly givenUp: boolean,
+  ) {
+    super('run_incomplete', 'Factory skill run ended before completing the working phase.');
+    this.name = 'FactoryPhaseUnfinishedError';
+  }
+}
+
 /** A transition the board's rules rejected while a decision was being applied. */
 export class FactoryRuleRejectedError extends Error {
   constructor(

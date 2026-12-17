@@ -1,6 +1,7 @@
 import { CARD_RUN_STATES } from '@internal/factory-contract';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
+import { phaseRunStartSchema } from './phase-run.js';
 
 export const FACTORY_BOARD_WORKFLOW_ID = 'factory-board';
 
@@ -35,6 +36,8 @@ const runStateSchema = z.object({
   attempts: z.number().int().nonnegative().optional(),
   /** The key of the run decision the card's last move queued in this phase: a Stop of another run isn't its. */
   runKey: z.string().optional(),
+  /** The card as the latest run of its phase found it, to tell at that run's end whether the phase was worked. */
+  runStart: phaseRunStartSchema.optional(),
   /** The failure code that left the card needing attention, never its error text. */
   failure: z.string().optional(),
   /** When a `running` or `probing` card is looked at again if nothing else happened (epoch ms). */
@@ -57,7 +60,7 @@ const runStateSchema = z.object({
  */
 export type FactoryCardRunState = Omit<
   FactoryCardRunRecord,
-  'countedRunEnds' | 'appliedMoves' | 'countedFailures' | 'board' | 'runKey' | 'probeExtended' | 'era'
+  'countedRunEnds' | 'appliedMoves' | 'countedFailures' | 'board' | 'runKey' | 'runStart' | 'probeExtended' | 'era'
 >;
 
 /** Everything the run carries from one input to the next. */
@@ -81,7 +84,8 @@ export interface FactoryBoardWorkflowDeps {
  *
  * The run's card comes from its run id, and a resume carries only the input's id. The request
  * and its answer stay with the engine that asked, so a run started or resumed through Mastra's
- * workflow API can't move a card, and the run stores nothing of the card but its id and state.
+ * workflow API can't move a card, and the run stores nothing of the card but its id and state, and
+ * a digest of it as its phase's run found it.
  */
 export function createFactoryBoardWorkflow(deps: FactoryBoardWorkflowDeps) {
   const phase = createStep({
