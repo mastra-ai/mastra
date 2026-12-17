@@ -807,20 +807,22 @@ describe('Knowledge reembed()', () => {
     });
 
     it('respects SDK byte limits and stops serial item calls at a payment refusal', async () => {
-      await seedSequence(3);
+      // Exactly 6 bytes, then 7 on its own, then three short values limited by count.
+      const valuesInOrder = ['éé', 'é', 'abcdefg', 'x', 'y', 'z'];
+      await seedSequence(valuesInOrder.length, n => valuesInOrder[valuesInOrder.length - 1 - n]!);
       const calls: string[][] = [];
       let refused = false;
       const model = {
         specificationVersion: 'v4' as const,
         provider: 'test',
         modelId: 'byte-limit',
-        maxEmbeddingsPerCall: 10,
+        maxEmbeddingsPerCall: 2,
         supportsParallelCalls: true,
-        [Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall')]: 10,
+        [Symbol.for('vercel.ai.embeddingModel.maxInputBytesPerCall')]: 6,
         async doEmbed({ values }: { values: string[] }) {
-          if (values[0]?.startsWith('message')) {
+          if (valuesInOrder.includes(values[0]!)) {
             calls.push(values);
-            if (!refused && values.includes('message 1')) {
+            if (!refused && values.includes('abcdefg')) {
               refused = true;
               throw retryable(402);
             }
@@ -835,13 +837,22 @@ describe('Knowledge reembed()', () => {
         embedder: model,
         embedderOptions: { maxRetries: 1 },
       });
-      const options = { scope: 'org:acme', pauseOnPaymentRequired: true };
+      const options = { pauseOnPaymentRequired: true };
       const paused = await client.reembed(options);
       expect(paused.paymentRequired).toBe(true);
-      expect(calls).toEqual([['message 2'], ['message 1']]);
+      expect(calls).toEqual([['éé', 'é'], ['abcdefg']]);
+      const manifest = await new KnowledgeSemanticIndex(
+        vector,
+        model,
+        async () => (await storage.getStore('knowledge'))!,
+      ).manifest();
+      expect((await manifest.state())?.state.ready).toBe(false);
+      expect(paused.embedded.items).toBe(2);
       const resumed = await client.reembed({ ...options, cursor: paused.nextCursor });
       expect(resumed.failed).toEqual([]);
-      expect(calls.slice(2)).toEqual([['message 1'], ['message 0']]);
+      expect(resumed.embedded.items).toBe(4);
+      expect((await manifest.state())?.state.ready).toBe(true);
+      expect(calls.slice(2)).toEqual([['abcdefg'], ['x', 'y'], ['z']]);
     });
 
     it('stops SDK retries on a retryable payment refusal during embedMany', async () => {
