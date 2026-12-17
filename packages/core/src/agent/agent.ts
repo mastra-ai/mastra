@@ -374,6 +374,7 @@ import {
   getSnapshotScopes,
   getSuspendedToolCalls,
   getSuspendedToolInfo,
+  listStoredSuspendedRuns,
 } from './suspended-run-snapshot';
 import type { ActiveThreadRun, AgentThreadRunRegistration } from './thread-stream-runtime';
 import { agentThreadStreamRuntime, AgentThreadLeaseConflictError } from './thread-stream-runtime';
@@ -10661,7 +10662,7 @@ export class Agent<
    * ```
    */
   async listSuspendedRuns(options: AgentListSuspendedRunsOptions = {}): Promise<AgentListSuspendedRunsResult> {
-    const { threadId, resourceId, fromDate, toDate, perPage, page } = options;
+    const { perPage, page } = options;
 
     if (perPage !== undefined && (!Number.isInteger(perPage) || perPage <= 0)) {
       throw new MastraError({
@@ -10696,88 +10697,15 @@ export class Agent<
       });
     }
 
-    // resourceId is a storage column and threadId is a best-effort JSON-path
-    // filter, so push both down to narrow the query where the adapter supports
-    // them. The in-process checks below stay as the correctness backstop:
-    // adapters silently skip filters they can't evaluate (missing column,
-    // non-JSON snapshot storage) and return a superset, and rows persisted
-    // before the resourceId column was populated carry the resource only in
-    // the snapshot. Durable agents persist their agentic loop under a separate
-    // workflow name, so query both — otherwise suspended durable runs are
-    // never discoverable. Durable wrappers from other engines (e.g. Inngest)
-    // namespace that name and advertise it on the runtime agent.
-    const storagePageSize = 100;
-    const isPaginated = perPage !== undefined && page !== undefined;
-    const firstRequestedMatch = isPaginated ? page * perPage : 0;
-    const pastLastRequestedMatch = isPaginated ? firstRequestedMatch + perPage : Number.POSITIVE_INFINITY;
-    const matchedRuns: AgentRun[] = [];
-    let total = 0;
-
     const runtimeLoopWorkflowName = (
       this.#threadRuntimeAgent as Partial<Pick<DurableAgentLike, 'durableLoopWorkflowName'>> | undefined
     )?.durableLoopWorkflowName;
-    const workflowNames = new Set(['agentic-loop', DurableStepIds.AGENTIC_LOOP]);
-    if (typeof runtimeLoopWorkflowName === 'string') workflowNames.add(runtimeLoopWorkflowName);
-
-    for (const workflowName of workflowNames) {
-      for (let storagePage = 0; ; storagePage++) {
-        const { runs: workflowRuns } = await workflowsStore.listWorkflowRuns({
-          workflowName,
-          status: 'suspended',
-          resourceId,
-          threadId,
-          fromDate,
-          toDate,
-          perPage: storagePageSize,
-          page: storagePage,
-        });
-
-        for (const run of workflowRuns) {
-          let snapshot = run.snapshot;
-          if (typeof snapshot === 'string') {
-            try {
-              snapshot = JSON.parse(snapshot) as WorkflowRunState;
-            } catch {
-              continue;
-            }
-          }
-          if (snapshot?.status !== 'suspended') continue;
-
-          // Snapshots persist the owning agent's id, so runs started by other
-          // agents sharing the same agentic-loop snapshot storage are skipped.
-          // Default-deny: a snapshot whose owning agent id is missing or does not
-          // match is not surfaced, so runs cannot leak across agents.
-          const runAgentId = getSnapshotAgentId(snapshot);
-          if (runAgentId !== this.id) continue;
-
-          // thread/resource info travels in the suspended stream state; the run row's
-          // resourceId column is used as the primary source when present.
-          const memoryInfo = getSnapshotMemoryInfo(snapshot);
-          const runThreadId = memoryInfo?.threadId;
-          const runResourceId = run.resourceId ?? memoryInfo?.resourceId;
-          if (threadId && runThreadId !== threadId) continue;
-          if (resourceId && runResourceId !== resourceId) continue;
-
-          // Storage pagination bounds candidate snapshots. Filtered output
-          // pagination still needs to scan every batch to return an exact total.
-          const matchingIndex = total++;
-          if (matchingIndex < firstRequestedMatch || matchingIndex >= pastLastRequestedMatch) continue;
-
-          matchedRuns.push({
-            runId: run.runId,
-            status: 'suspended',
-            threadId: runThreadId,
-            resourceId: runResourceId,
-            suspendedAt: run.updatedAt,
-            toolCalls: getSuspendedToolCalls(snapshot),
-          });
-        }
-
-        if (workflowRuns.length < storagePageSize) break;
-      }
-    }
-
-    return { runs: matchedRuns, total };
+    return listStoredSuspendedRuns(workflowsStore, {
+      ...options,
+      // Default-deny: runs whose snapshots name another agent, or none, are not surfaced.
+      agentId: this.id,
+      ...(typeof runtimeLoopWorkflowName === 'string' ? { loopWorkflowName: runtimeLoopWorkflowName } : {}),
+    });
   }
 
   /** @internal Allows server adapters to detect thread-wide cancellation and clear-on-abort support. */
