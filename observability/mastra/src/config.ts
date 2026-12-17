@@ -226,9 +226,9 @@ export interface ObservabilityRegistryConfig {
    * Answers the app's observability reads (Studio's traces, scores, metrics, logs and feedback pages)
    * from somewhere other than the app's own storage, such as a Mastra Platform project:
    * `reader: project.getObservabilityReader()`. The server calls it after auth and permission checks,
-   * for reads only: scores and feedback added or reviewed in Studio are written to the app's
-   * observability store and reach the reader's source through the exporters; deletes and trace
-   * scoring answer 501.
+   * for reads only: scores and feedback added in Studio are written to the app's observability store
+   * and reach the reader's source through the exporters; deletes, trace scoring, replacing feedback and
+   * updating its review status answer 501.
    */
   reader?: ObservabilityReader;
 }

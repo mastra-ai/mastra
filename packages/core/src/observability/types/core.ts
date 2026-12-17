@@ -332,8 +332,9 @@ export interface ObservabilityInstance {
  * Answers the app's observability reads from somewhere other than its own storage, such as a
  * hosted Mastra Platform project. The server calls it from its observability read routes after auth
  * and permission checks, so it only sees requests the caller was allowed to make. It never receives
- * writes: adding or reviewing scores and feedback runs the app's own route, which writes to the app's
- * observability store and hands the record to its exporters. Deletes and trace scoring answer 501.
+ * writes: adding scores and feedback runs the app's own route, which writes to the app's observability
+ * store and hands the record to its exporters. Deletes, trace scoring, replacing feedback and updating
+ * its review status answer 501.
  */
 export interface ObservabilityReader {
   /**

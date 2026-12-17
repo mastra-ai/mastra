@@ -7,7 +7,7 @@ import type { ObservabilityStorage } from '@mastra/core/storage';
 import { Observability, TestExporter } from '@mastra/observability';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { MASTRA_RESOURCE_ID_KEY, MASTRA_USER_KEY } from '../constants';
+import { MASTRA_USER_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
 import { dispatchRoute } from '../server-adapter';
 import type { ServerRoute } from '../server-adapter/routes';
@@ -81,9 +81,9 @@ const ACCESS: Record<string, Mode> = {
   'GET /observability/feedback': 'read',
   'GET /observability/feedback/:feedbackId': 'read',
   'POST /observability/feedback': 'skipped',
-  'PUT /observability/feedback/:feedbackId': 'skipped',
+  'PUT /observability/feedback/:feedbackId': 'unsupported',
   'DELETE /observability/feedback': 'unsupported',
-  'PATCH /observability/feedback/:feedbackId/review-status': 'skipped',
+  'PATCH /observability/feedback/:feedbackId/review-status': 'unsupported',
   'POST /observability/feedback/aggregate': 'read',
   'POST /observability/feedback/breakdown': 'read',
   'POST /observability/feedback/timeseries': 'read',
@@ -160,7 +160,7 @@ function setup({
 type Setup = ReturnType<typeof setup>;
 
 /** Seeds a trace, a score and a feedback record in the app's own store. */
-async function seed(s: Setup, { feedbackResourceId }: { feedbackResourceId?: string } = {}) {
+async function seed(s: Setup) {
   const store = await s.store();
   await store.batchCreateSpans({
     records: [
@@ -187,7 +187,6 @@ async function seed(s: Setup, { feedbackResourceId }: { feedbackResourceId?: str
       value: 1,
       timestamp: TIMESTAMP,
       reviewStatus: 'needs-review',
-      ...(feedbackResourceId ? { resourceId: feedbackResourceId } : {}),
     } as never,
   });
   return store;
@@ -276,14 +275,14 @@ describe('observability reader', () => {
     // it (it would delete only the app's copy) fails here.
     it('matches the reviewed table for every observability route', () => {
       const actual = Object.fromEntries(
-        OBSERVABILITY_ROUTES.map(route => [routeName(route), getObservabilityReaderAccess(route)?.mode ?? 'skipped']),
+        OBSERVABILITY_ROUTES.map(route => [routeName(route), getObservabilityReaderAccess(route) ?? 'skipped']),
       );
       expect(actual).toEqual(ACCESS);
     });
 
     it('reads every GET through the reader and never skips or reads a DELETE', () => {
       for (const route of OBSERVABILITY_ROUTES) {
-        const mode = getObservabilityReaderAccess(route)?.mode;
+        const mode = getObservabilityReaderAccess(route);
         if (route.method === 'GET') expect(mode, routeName(route)).toBe('read');
         if (route.method === 'DELETE') expect(mode, routeName(route)).toBe('unsupported');
       }
@@ -302,8 +301,8 @@ describe('observability reader', () => {
     });
   });
 
-  // Writes keep the handler's rules (trusted scope, signed-in author, ownership) and reach the
-  // reader's source through the app's exporters.
+  // Adding scores and feedback keeps the handler's rules (trusted scope, signed-in author) and reaches
+  // the reader's source through the app's exporters.
   describe('write routes', () => {
     const writes: Record<string, (s: Setup) => Promise<void>> = {
       'POST /observability/scores': async s => {
@@ -317,24 +316,6 @@ describe('observability reader', () => {
         const result = await send(s, CREATE_FEEDBACK, { body: { feedback: { ...feedbackInput, feedbackId: 'f-2' } } });
         expect(result).toMatchObject({ ok: true, result: { success: true, data: { feedbackId: 'f-2' } } });
         expect(await (await s.store()).getFeedbackById('f-2')).toMatchObject({ traceId: 't1', value: 1 });
-      },
-      'PUT /observability/feedback/:feedbackId': async s => {
-        const result = await send(s, REPLACE_FEEDBACK, {
-          path: { feedbackId: 'feedback-1' },
-          body: {
-            feedback: { ...feedbackInput, feedbackId: 'feedback-1', timestamp: TIMESTAMP.toISOString(), value: 0 },
-          },
-        });
-        expect(result).toMatchObject({ ok: true, result: { success: true } });
-        expect(await (await s.store()).getFeedbackById('feedback-1')).toMatchObject({ value: 0 });
-      },
-      'PATCH /observability/feedback/:feedbackId/review-status': async s => {
-        const result = await send(s, UPDATE_FEEDBACK_REVIEW_STATUS, {
-          path: { feedbackId: 'feedback-1' },
-          body: { reviewStatus: 'reviewed' },
-        });
-        expect(result).toMatchObject({ ok: true, result: { feedbackId: 'feedback-1', reviewStatus: 'reviewed' } });
-        expect(await (await s.store()).getFeedbackById('feedback-1')).toMatchObject({ reviewStatus: 'reviewed' });
       },
     };
 
@@ -367,29 +348,16 @@ describe('observability reader', () => {
       ]);
       expect(s.calls).toHaveLength(0);
     });
-
-    it("refuses a resource-scoped caller another resource's feedback", async () => {
-      const s = setup();
-      await seed(s, { feedbackResourceId: 'resource-other' });
-      s.requestContext.set(MASTRA_RESOURCE_ID_KEY, 'resource-mine');
-
-      const result = await send(s, UPDATE_FEEDBACK_REVIEW_STATUS, {
-        path: { feedbackId: 'feedback-1' },
-        body: { reviewStatus: 'reviewed' },
-      });
-
-      expect(result).toMatchObject({ ok: false, status: 404 });
-      expect(await (await s.store()).getFeedbackById('feedback-1')).toMatchObject({ reviewStatus: 'needs-review' });
-      expect(s.calls).toHaveLength(0);
-    });
   });
 
-  // Deleting or scoring the app's copy would report success while the reader's data stays as it was.
+  // Deleting, scoring or editing the app's copy would report success while the reader's data stays as it
+  // was (or answer 404 for records only the reader has).
   describe('unsupported routes', () => {
     const unsupported: Record<
       string,
       {
         route: ServerRoute<any, any, any>;
+        path?: Record<string, string>;
         body: unknown;
         unchanged: (store: ObservabilityStorage) => Promise<void>;
         changed: (store: ObservabilityStorage, result: unknown) => Promise<void>;
@@ -406,6 +374,24 @@ describe('observability reader', () => {
         body: { feedbackIds: ['feedback-1'] },
         unchanged: async store => expect(await store.getFeedbackById('feedback-1')).not.toBeNull(),
         changed: async store => expect(await store.getFeedbackById('feedback-1')).toBeNull(),
+      },
+      'PUT /observability/feedback/:feedbackId': {
+        route: REPLACE_FEEDBACK,
+        path: { feedbackId: 'feedback-1' },
+        body: {
+          feedback: { ...feedbackInput, feedbackId: 'feedback-1', timestamp: TIMESTAMP.toISOString(), value: 0 },
+        },
+        unchanged: async store => expect(await store.getFeedbackById('feedback-1')).toMatchObject({ value: 1 }),
+        changed: async store => expect(await store.getFeedbackById('feedback-1')).toMatchObject({ value: 0 }),
+      },
+      'PATCH /observability/feedback/:feedbackId/review-status': {
+        route: UPDATE_FEEDBACK_REVIEW_STATUS,
+        path: { feedbackId: 'feedback-1' },
+        body: { reviewStatus: 'reviewed' },
+        unchanged: async store =>
+          expect(await store.getFeedbackById('feedback-1')).toMatchObject({ reviewStatus: 'needs-review' }),
+        changed: async store =>
+          expect(await store.getFeedbackById('feedback-1')).toMatchObject({ reviewStatus: 'reviewed' }),
       },
       'POST /observability/traces/delete': {
         route: DELETE_TRACES_ROUTE,
@@ -431,11 +417,11 @@ describe('observability reader', () => {
 
     it.each(Object.entries(unsupported))(
       '%s answers 501 with a reader, leaving the app data alone',
-      async (name, { route, body, unchanged }) => {
+      async (name, { route, path, body, unchanged }) => {
         const s = setup();
         const store = await seed(s);
 
-        const result = await send(s, route, { body });
+        const result = await send(s, route, { path, body });
 
         expect(result).toMatchObject({ ok: false, status: 501 });
         expect((result as { body: unknown }).body).toEqual({
@@ -447,15 +433,18 @@ describe('observability reader', () => {
       },
     );
 
-    it.each(Object.entries(unsupported))('%s still runs without a reader', async (_name, { route, body, changed }) => {
-      const s = setup({ reader: false });
-      const store = await seed(s);
+    it.each(Object.entries(unsupported))(
+      '%s still runs without a reader',
+      async (_name, { route, path, body, changed }) => {
+        const s = setup({ reader: false });
+        const store = await seed(s);
 
-      const result = await send(s, route, { body });
+        const result = await send(s, route, { path, body });
 
-      expect(result).toMatchObject({ ok: true });
-      await changed(store, (result as { result: unknown }).result);
-    });
+        expect(result).toMatchObject({ ok: true });
+        await changed(store, (result as { result: unknown }).result);
+      },
+    );
   });
 
   // The reader's request carries only what the route validated: anything else the caller put in the
@@ -507,7 +496,7 @@ describe('observability reader', () => {
           requiresAuth: false,
           handler: async () => ({ from: 'app' }),
         }),
-        { mode: 'read' },
+        'read',
       );
 
     it('sends path params in the path, declared query params in the URL and body fields in the body', async () => {
@@ -766,48 +755,23 @@ describe('observability reader', () => {
     });
   });
 
-  // Feedback read locally carries the author from the app's auth provider; feedback the reader
-  // answers with has to as well, since only the app knows its users.
-  describe('feedback authors', () => {
+  // Feedback is being deprecated: the app adds nothing to the feedback the reader answers with.
+  it("returns the reader's feedback as it is, without the app's authors", async () => {
     const auth = {
       authenticateToken: async () => null,
       getCurrentUser: async () => null,
       getUser: async (id: string) => (id === 'u1' ? { id: 'u1', name: 'Ada', email: 'ada@example.com' } : null),
     };
-    const record = {
-      feedbackId: 'f1',
-      traceId: 't1',
-      feedbackType: 'thumbs',
-      value: 1,
-      feedbackUserId: 'u1',
-      timestamp: TIMESTAMP.toISOString(),
+    const listed = {
+      feedback: [{ feedbackId: 'f1', traceId: 't1', feedbackType: 'thumbs', value: 1, feedbackUserId: 'u1' }],
+      pagination: { total: 1, page: 0, perPage: 10, hasMore: false },
     };
+    const s = setup({ auth, respond: () => Response.json(listed) });
 
-    it('adds the author to feedback listed by the reader', async () => {
-      const s = setup({
-        auth,
-        respond: () =>
-          Response.json({ feedback: [record], pagination: { total: 1, page: 0, perPage: 10, hasMore: false } }),
-      });
+    const result = await send(s, LIST_FEEDBACK);
 
-      const result = await send(s, LIST_FEEDBACK);
-
-      expect(result).toMatchObject({
-        ok: true,
-        result: { feedback: [{ ...record, author: { id: 'u1', name: 'Ada', email: 'ada@example.com' } }] },
-      });
-    });
-
-    it('adds the author to feedback read by the reader', async () => {
-      const s = setup({ auth, respond: () => Response.json({ feedback: record }) });
-
-      const result = await send(s, GET_FEEDBACK, { path: { feedbackId: 'f1' } });
-
-      expect(result).toMatchObject({
-        ok: true,
-        result: { feedback: { ...record, author: { id: 'u1', name: 'Ada', email: 'ada@example.com' } } },
-      });
-    });
+    expect(result).toMatchObject({ ok: true });
+    expect((result as { result: unknown }).result).toEqual(listed);
   });
 
   // Fields that aren't the server's own context keys are forwarded as the request's query or body.

@@ -140,9 +140,9 @@ This works under `mastra dev` and in a deployed app, on every server adapter. An
 
 The reader only answers reads. The server calls it after its own auth and permission checks, so callers need `observability:read`. It forwards only the params each route declares, and of the caller's headers only `accept`. Keep these in mind:
 
-- Your app handles the scores and feedback you add or review in Studio: it writes them to its observability store and the exporter sends them to the project, so they show up after the next batch, up to five seconds later. Callers need `observability:write`. Without `storage`, Mastra uses an in-memory store that handles this. If you configure `storage` without an observability domain, adding scores and feedback fails.
-- Reviewing or replacing feedback only works on feedback stored in your app. Feedback that only exists in the project answers 404.
-- Deleting scores, feedback or traces, and scoring traces from Studio, answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`: the app can't change the project's data. Studio still shows the feedback delete button.
+- Your app handles the scores and feedback you add in Studio: it writes them to its observability store and the exporter sends them to the project, so they show up after the next batch, up to five seconds later. Callers need `observability:write`. Without `storage`, Mastra uses an in-memory store that handles this. If you configure `storage` without an observability domain, adding scores and feedback fails.
+- Deleting scores, feedback or traces, scoring traces, replacing feedback and updating its review status from Studio answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`: the app can't change the project's data. Studio still shows the feedback delete button.
+- Feedback read from the project has no `author`, so Studio shows it without the author's name or avatar.
 - The legacy `/api/scores` and `/api/logs` routes still read your app's storage.
 - Reads scoped to a tenant with the reserved `organizationId` request-context key answer 501 with code `OBSERVABILITY_READER_UNSUPPORTED`. The project holds every tenant's data and can't filter by your app's tenants.
 - Results default to the app's environment (`Mastra({ environment })`, `development` under `mastra dev`). Anyone who may read observability can still filter for any other environment in the project.

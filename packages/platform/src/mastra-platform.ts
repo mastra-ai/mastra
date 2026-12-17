@@ -416,12 +416,12 @@ export class MastraProject {
    * from this project on Mastra Platform. Pass it as `reader` to `Observability` and send
    * observability with `MastraPlatformExporter`.
    *
-   * The reader only reads. Scores and feedback added or reviewed in Studio are written to the app's
+   * The reader only reads. Scores and feedback added in Studio are written to the app's
    * observability store and reach the project through `MastraPlatformExporter`, so they show up after
    * the exporter's next flush (up to about 5 seconds). Without a `storage` config Mastra uses an
    * in-memory store, which is enough; a `storage` without an observability domain makes those writes
-   * fail. Reviewing or replacing feedback only works on feedback stored in the app. Deleting scores,
-   * feedback or traces, and scoring traces, answer 501.
+   * fail. Deleting scores, feedback or traces, scoring traces, replacing feedback and updating its
+   * review status answer 501. Feedback read from the project has no `author`.
    *
    * The server calls it from its observability routes after `server.auth` and permission checks
    * (`observability:read`). Without a signed-in user it only answers Studio at `localhost` under

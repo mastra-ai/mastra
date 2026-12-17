@@ -85,13 +85,12 @@ import { observabilityStorageCapabilitiesSchema } from '../schemas/system';
 import type { InferParams, RouteMCPConfig, ServerContext, ServerRouteHandler } from '../server-adapter/routes';
 import { createRoute, pickParams, wrapSchemaForQueryParams } from '../server-adapter/routes/route-builder';
 import { prepareAuthorEnrichment } from './author-enrichment';
-import type { ResolvedAuthor } from './author-enrichment';
 import { getCallerPermissions } from './authorship';
 import { handleError } from './error';
 import { exportPersistedEvent, persistedFeedbackEvent, persistedScoreEvent } from './observability-export';
 import { paginationArgsSchema } from './observability-list-query-schemas';
 import { withObservabilityReader } from './observability-reader';
-import type { ObservabilityReaderAccess, ReaderParams } from './observability-reader';
+import type { ObservabilityReaderAccess } from './observability-reader';
 import {
   isTraceQueryUnsupportedError,
   assertObservabilityDeltaSupported,
@@ -330,7 +329,7 @@ function resolveTraceQueryScope(
 }
 
 export const QUERY_TRACES = createNewRoute(NEW_ROUTE_DEFS.QUERY_TRACES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability',
     name: 'query_traces',
@@ -525,7 +524,7 @@ const traceAggregateValidationError: ValidationErrorHook = error => ({
 });
 
 export const AGGREGATE_TRACES = createNewRoute(NEW_ROUTE_DEFS.AGGREGATE_TRACES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability',
     name: 'aggregate_traces',
@@ -675,7 +674,7 @@ const spanAggregateValidationError: ValidationErrorHook = error => ({
 });
 
 export const AGGREGATE_SPANS = createNewRoute(NEW_ROUTE_DEFS.AGGREGATE_SPANS, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability',
     name: 'aggregate_spans',
@@ -816,7 +815,7 @@ const spanQueryValidationError: ValidationErrorHook = error => ({
 });
 
 export const QUERY_SPANS = createNewRoute(NEW_ROUTE_DEFS.QUERY_SPANS, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability',
     name: 'query_spans',
@@ -947,7 +946,7 @@ if (QUERY_SPANS.openapi) {
 }
 
 export const GET_TRACE_QUERY_FIELDS = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QUERY_FIELDS, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability',
     name: 'get_trace_query_fields',
@@ -1045,7 +1044,7 @@ export const GET_TRACE_QUERY_FIELDS = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QU
 });
 
 export const GET_TRACE_QUERY_VALUES = createNewRoute(NEW_ROUTE_DEFS.GET_TRACE_QUERY_VALUES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability',
     name: 'get_trace_query_values',
@@ -1120,7 +1119,7 @@ for (const route of [GET_TRACE_QUERY_FIELDS, GET_TRACE_QUERY_VALUES]) {
 }
 
 export const QUERY_THREADS = createNewRoute(NEW_ROUTE_DEFS.QUERY_THREADS, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability',
     name: 'query_threads',
@@ -1270,7 +1269,7 @@ if (QUERY_THREADS.openapi) {
 // ============================================================================
 
 export const LIST_LOGS = createNewRoute(NEW_ROUTE_DEFS.LIST_LOGS, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability',
     name: 'list_logs',
@@ -1306,7 +1305,7 @@ export const LIST_LOGS = createNewRoute(NEW_ROUTE_DEFS.LIST_LOGS, {
 // ============================================================================
 
 export const LIST_SCORES = createNewRoute(NEW_ROUTE_DEFS.LIST_SCORES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'list_scores',
@@ -1357,7 +1356,7 @@ export const CREATE_SCORE = createNewRoute(NEW_ROUTE_DEFS.CREATE_SCORE, {
 });
 
 export const DELETE_SCORES = createNewRoute(NEW_ROUTE_DEFS.DELETE_SCORES, {
-  reader: { mode: 'unsupported' },
+  reader: 'unsupported',
   bodySchema: deleteScoresArgsSchema,
   responseSchema: deleteScoresResponseSchema,
   handler: async ({ mastra, ...params }) => {
@@ -1374,7 +1373,7 @@ export const DELETE_SCORES = createNewRoute(NEW_ROUTE_DEFS.DELETE_SCORES, {
 });
 
 export const GET_SCORE = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE, {
-  reader: { mode: 'read' },
+  reader: 'read',
   pathParamSchema: z.object({ scoreId: z.string() }),
   responseSchema: z.object({ score: scoreRecordSchema.nullable() }),
   handler: async ({ mastra, scoreId }) => {
@@ -1385,7 +1384,7 @@ export const GET_SCORE = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE, {
 });
 
 export const GET_SCORE_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_AGGREGATE, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_scores',
@@ -1402,7 +1401,7 @@ export const GET_SCORE_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_AGGRE
 });
 
 export const GET_SCORE_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_BREAKDOWN, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_scores',
@@ -1419,7 +1418,7 @@ export const GET_SCORE_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_BREAK
 });
 
 export const GET_SCORE_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_TIME_SERIES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_scores',
@@ -1436,7 +1435,7 @@ export const GET_SCORE_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_TIM
 });
 
 export const GET_SCORE_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_PERCENTILES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_scores',
@@ -1456,34 +1455,8 @@ export const GET_SCORE_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_SCORE_PER
 // Feedback Routes
 // ============================================================================
 
-/** Adds the author of each feedback record, as the app's auth provider knows them (`/auth/me`'s fields). */
-async function withFeedbackAuthors<T extends { feedbackUserId?: string | null }>(
-  records: T[],
-  { mastra, requestContext, request }: Pick<ReaderParams, 'mastra' | 'requestContext' | 'request'>,
-): Promise<(T & { author?: ResolvedAuthor })[]> {
-  const authors = await prepareAuthorEnrichment(
-    mastra,
-    requestContext,
-    records.map(record => record.feedbackUserId),
-    isStudioClientTypeHeader(request?.headers.get(MASTRA_CLIENT_TYPE_HEADER) ?? undefined),
-  );
-  return records.map(record => {
-    const author = record.feedbackUserId ? authors?.get(record.feedbackUserId) : undefined;
-    return author ? { ...record, author } : record;
-  });
-}
-
-// Feedback the reader answers with gets its authors from this app, like feedback read locally.
-const listedFeedbackAuthors = async (result: { feedback?: unknown }, params: ReaderParams) =>
-  Array.isArray(result.feedback) ? { ...result, feedback: await withFeedbackAuthors(result.feedback, params) } : result;
-
-const readFeedbackAuthors = async (result: { feedback?: unknown }, params: ReaderParams) =>
-  result.feedback && typeof result.feedback === 'object'
-    ? { ...result, feedback: (await withFeedbackAuthors([result.feedback], params))[0] }
-    : result;
-
 export const GET_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK, {
-  reader: { mode: 'read', enrich: readFeedbackAuthors },
+  reader: 'read',
   pathParamSchema: z.object({ feedbackId: z.string() }),
   responseSchema: z.object({ feedback: feedbackResponseSchema.nullable() }),
   handler: async ({ mastra, requestContext, request, feedbackId }) => {
@@ -1495,13 +1468,19 @@ export const GET_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK, {
     }
     const feedback = await observabilityStore.getFeedbackById(feedbackId);
     if (!feedback) return { feedback: null };
-    const [withAuthor] = await withFeedbackAuthors([feedback], { mastra, requestContext, request });
-    return { feedback: withAuthor! };
+    const authors = await prepareAuthorEnrichment(
+      mastra,
+      requestContext,
+      [feedback.feedbackUserId],
+      isStudioClientTypeHeader(request?.headers.get(MASTRA_CLIENT_TYPE_HEADER) ?? undefined),
+    );
+    const author = feedback.feedbackUserId ? authors?.get(feedback.feedbackUserId) : undefined;
+    return { feedback: author ? { ...feedback, author } : feedback };
   },
 });
 
 export const LIST_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.LIST_FEEDBACK, {
-  reader: { mode: 'read', enrich: listedFeedbackAuthors },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'list_feedback',
@@ -1526,7 +1505,19 @@ export const LIST_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.LIST_FEEDBACK, {
           ? { mode, filters, pagination, orderBy }
           : { filters, pagination, orderBy },
     );
-    return { ...result, feedback: await withFeedbackAuthors(result.feedback, { mastra, requestContext, request }) };
+    const authors = await prepareAuthorEnrichment(
+      mastra,
+      requestContext,
+      result.feedback.map(record => record.feedbackUserId),
+      isStudioClientTypeHeader(request?.headers.get(MASTRA_CLIENT_TYPE_HEADER) ?? undefined),
+    );
+    return {
+      ...result,
+      feedback: result.feedback.map(record => {
+        const author = record.feedbackUserId ? authors?.get(record.feedbackUserId) : undefined;
+        return author ? { ...record, author } : record;
+      }),
+    };
   },
 });
 
@@ -1583,6 +1574,7 @@ export const CREATE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.CREATE_FEEDBACK, {
 });
 
 export const REPLACE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.REPLACE_FEEDBACK, {
+  reader: 'unsupported',
   pathParamSchema: z.object({ feedbackId: z.string() }),
   bodySchema: replaceFeedbackBodySchema,
   responseSchema: createFeedbackResponseSchema,
@@ -1667,7 +1659,7 @@ export const REPLACE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.REPLACE_FEEDBACK, 
 });
 
 export const DELETE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.DELETE_FEEDBACK, {
-  reader: { mode: 'unsupported' },
+  reader: 'unsupported',
   bodySchema: deleteFeedbackArgsSchema,
   responseSchema: deleteFeedbackResponseSchema,
   handler: async ({ mastra, ...params }) => {
@@ -1684,6 +1676,7 @@ export const DELETE_FEEDBACK = createNewRoute(NEW_ROUTE_DEFS.DELETE_FEEDBACK, {
 });
 
 export const UPDATE_FEEDBACK_REVIEW_STATUS = createNewRoute(NEW_ROUTE_DEFS.UPDATE_FEEDBACK_REVIEW_STATUS, {
+  reader: 'unsupported',
   pathParamSchema: z.object({ feedbackId: z.string() }),
   bodySchema: z.object({ reviewStatus: feedbackReviewStatusSchema }),
   responseSchema: feedbackRecordSchema,
@@ -1715,7 +1708,7 @@ export const UPDATE_FEEDBACK_REVIEW_STATUS = createNewRoute(NEW_ROUTE_DEFS.UPDAT
 });
 
 export const GET_FEEDBACK_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK_AGGREGATE, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_feedback',
@@ -1732,7 +1725,7 @@ export const GET_FEEDBACK_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK
 });
 
 export const GET_FEEDBACK_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK_BREAKDOWN, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_feedback',
@@ -1749,7 +1742,7 @@ export const GET_FEEDBACK_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK
 });
 
 export const GET_FEEDBACK_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK_TIME_SERIES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_feedback',
@@ -1766,7 +1759,7 @@ export const GET_FEEDBACK_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBA
 });
 
 export const GET_FEEDBACK_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBACK_PERCENTILES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_feedback',
@@ -1787,7 +1780,7 @@ export const GET_FEEDBACK_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_FEEDBA
 // ============================================================================
 
 export const LIST_METRICS = createNewRoute(NEW_ROUTE_DEFS.LIST_METRICS, {
-  reader: { mode: 'read' },
+  reader: 'read',
   queryParamSchema: createObservabilityListQuerySchema(metricsFilterSchema, metricsOrderBySchema),
   responseSchema: listMetricsResponseSchema,
   handler: async ({ mastra, mode, after, limit, ...params }) => {
@@ -1813,7 +1806,7 @@ export const LIST_METRICS = createNewRoute(NEW_ROUTE_DEFS.LIST_METRICS, {
 });
 
 export const GET_METRIC_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_AGGREGATE, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_metrics',
@@ -1831,7 +1824,7 @@ export const GET_METRIC_AGGREGATE = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_AGG
 });
 
 export const GET_METRIC_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_BREAKDOWN, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_metrics',
@@ -1849,7 +1842,7 @@ export const GET_METRIC_BREAKDOWN = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_BRE
 });
 
 export const GET_METRIC_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_TIME_SERIES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_metrics',
@@ -1867,7 +1860,7 @@ export const GET_METRIC_TIME_SERIES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_T
 });
 
 export const GET_METRIC_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_PERCENTILES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'analyze_metrics',
@@ -1889,7 +1882,7 @@ export const GET_METRIC_PERCENTILES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_P
 // ============================================================================
 
 export const GET_METRIC_NAMES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_NAMES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'list_metric_names',
@@ -1907,7 +1900,7 @@ export const GET_METRIC_NAMES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_NAMES, 
 });
 
 export const GET_METRIC_LABEL_KEYS = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_LABEL_KEYS, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'list_metric_names',
@@ -1925,7 +1918,7 @@ export const GET_METRIC_LABEL_KEYS = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_LA
 });
 
 export const GET_METRIC_LABEL_VALUES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_LABEL_VALUES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   mcp: {
     toolset: 'observability_analytics',
     name: 'list_metric_names',
@@ -1943,7 +1936,7 @@ export const GET_METRIC_LABEL_VALUES = createNewRoute(NEW_ROUTE_DEFS.GET_METRIC_
 });
 
 export const GET_ENTITY_TYPES = createNewRoute(NEW_ROUTE_DEFS.GET_ENTITY_TYPES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   // Only the observability MCP App calls it (as an app-only tool), for its filter bars' suggestions.
   mcp: {
     toolset: 'observability',
@@ -1959,7 +1952,7 @@ export const GET_ENTITY_TYPES = createNewRoute(NEW_ROUTE_DEFS.GET_ENTITY_TYPES, 
 });
 
 export const GET_ENTITY_NAMES = createNewRoute(NEW_ROUTE_DEFS.GET_ENTITY_NAMES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   // Only the observability MCP App calls it (as an app-only tool), for its filter bars' suggestions.
   mcp: {
     toolset: 'observability',
@@ -1977,7 +1970,7 @@ export const GET_ENTITY_NAMES = createNewRoute(NEW_ROUTE_DEFS.GET_ENTITY_NAMES, 
 });
 
 export const GET_SERVICE_NAMES = createNewRoute(NEW_ROUTE_DEFS.GET_SERVICE_NAMES, {
-  reader: { mode: 'read' },
+  reader: 'read',
   // Only the observability MCP App calls it (as an app-only tool), for its filter bars' suggestions.
   mcp: {
     toolset: 'observability',
@@ -1993,7 +1986,7 @@ export const GET_SERVICE_NAMES = createNewRoute(NEW_ROUTE_DEFS.GET_SERVICE_NAMES
 });
 
 export const GET_ENVIRONMENTS = createNewRoute(NEW_ROUTE_DEFS.GET_ENVIRONMENTS, {
-  reader: { mode: 'read' },
+  reader: 'read',
   // Only the observability MCP App calls it (as an app-only tool), for its filter bars' suggestions.
   mcp: {
     toolset: 'observability',
@@ -2009,7 +2002,7 @@ export const GET_ENVIRONMENTS = createNewRoute(NEW_ROUTE_DEFS.GET_ENVIRONMENTS, 
 });
 
 export const GET_TAGS = createNewRoute(NEW_ROUTE_DEFS.GET_TAGS, {
-  reader: { mode: 'read' },
+  reader: 'read',
   // Only the observability MCP App calls it (as an app-only tool), for its filter bars' suggestions.
   mcp: {
     toolset: 'observability',
@@ -2069,7 +2062,7 @@ export const GET_CAPABILITIES = withObservabilityReader(
       }
     },
   }),
-  { mode: 'read' },
+  'read',
 );
 
 export const NEW_ROUTES = {

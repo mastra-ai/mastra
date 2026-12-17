@@ -22,18 +22,15 @@ const SERVER_CONTEXT: Record<keyof ServerContext, true> = {
 export const SERVER_CONTEXT_KEYS: ReadonlySet<string> = new Set([...Object.keys(SERVER_CONTEXT), 'tools']);
 
 /**
- * What an app with an observability reader does with an observability route. A route without one (the
- * writes: adding scores and feedback, replacing feedback, reviewing it) is left alone: its own handler
- * answers, and the app's exporters carry the write to the reader's source.
+ * What an app with an observability reader does with an observability route. A route without one (adding
+ * scores and feedback) is left alone: its own handler answers, and the app's exporters carry the write to
+ * the reader's source.
  * - `read`: the reader answers, unless the request is scoped to a tenant (`organizationId`): the reader's
- *   source covers the whole project and can't filter by the app's tenants, so those answer 501. `enrich`
- *   adds to the reader's result what only the app knows (e.g. feedback authors).
- * - `unsupported`: 501, since the app can't change the data the reader reads (deletes, trace scoring).
- *   Without a reader the handler answers.
+ *   source covers the whole project and can't filter by the app's tenants, so those answer 501.
+ * - `unsupported`: 501, since the app can't change the data the reader reads (deletes, trace scoring,
+ *   replacing feedback or updating its review status). Without a reader the handler answers.
  */
-export type ObservabilityReaderAccess =
-  | { mode: 'read'; enrich?: (result: any, params: ReaderParams) => Promise<unknown> }
-  | { mode: 'unsupported' };
+export type ObservabilityReaderAccess = 'read' | 'unsupported';
 
 export interface ReaderParams {
   mastra: Mastra;
@@ -62,7 +59,7 @@ export function withObservabilityReader<TRoute extends ServerRoute<any, any, any
 ): TRoute {
   const wrapped = {
     ...route,
-    handler: access.mode === 'read' ? readHandler(route, access) : unsupportedHandler(route),
+    handler: access === 'read' ? readHandler(route) : unsupportedHandler(route),
   } as TRoute;
   ACCESS.set(wrapped, access);
   return wrapped;
@@ -80,7 +77,7 @@ function unsupportedHandler(route: ServerRoute<any, any, any>) {
   };
 }
 
-function readHandler(route: ServerRoute<any, any, any>, access: Extract<ObservabilityReaderAccess, { mode: 'read' }>) {
+function readHandler(route: ServerRoute<any, any, any>) {
   const handler = route.handler;
   const queryKeys = declaredKeys(route);
   const bodyShape = declaredBody(route);
@@ -111,8 +108,7 @@ function readHandler(route: ServerRoute<any, any, any>, access: Extract<Observab
         message: `The observability reader answered ${path} with ${contentType ?? 'no content type'}, not JSON`,
       });
     }
-    const result = await response.json();
-    return access.enrich ? access.enrich(result, params) : result;
+    return response.json();
   };
 }
 
@@ -199,11 +195,11 @@ function fillPath(path: string, params: Record<string, unknown>): string {
 }
 
 /**
- * The request for the reader: the route's path and the caller's headers without its credentials, built
- * from the validated params the same way for HTTP and in-process (e.g. MCP) calls. Handlers get path
- * params, query params and body fields spread together. The query string carries the fields the route's
- * query schema declares; the body carries the rest, minus the server's context keys and the path params.
- * A route without a query schema gets the caller's query unvalidated, so those keys are dropped too.
+ * The request for the reader, built from the validated params the same way for HTTP and in-process (e.g.
+ * MCP) calls. Handlers get path params, query params and body fields spread together: the path is filled
+ * from the path params, the query string carries the fields the route's query schema declares, and the
+ * body (not on GET) the fields its body schema declares, plus any other non-context fields when that
+ * schema is a passthrough object. Of the caller's headers only `accept` is sent.
  */
 function toReaderRequest(
   route: ServerRoute<any, any, any>,
