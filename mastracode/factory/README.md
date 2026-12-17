@@ -808,6 +808,18 @@ const releaseBoard = defineBoard({
 
 **Migration:** `defineBoard()` still accepts the old field names and maps them to the new ones straight away: `title` → `name`, `role` → `runner.context`, `next` → `nextPhases`. It logs one warning per board that still uses them. Setting both `title` and `name`, or `role` and `runner.context`, to different values is rejected. `outcomes`, `onEnter` and `onExit` are ignored (see [Board lifecycle rules](#board-lifecycle-rules)); outcome targets are added to `nextPhases`. The board `defineBoard()` returns still has the old names as read-only copies — `board.title` and `phase.title` equal `name`, a working phase's `role` equals `runner.context`, and `phase.next` is set when the phase declared `next` — so code that reads them, or passes a defined board's phases to `defineBoard()` again, keeps working. They are deprecated; read `name`, `runner.context` and `nextPhases` instead. The board catalog (`GET /web/factory/projects/:id/boards`) still sends `title` and `role` beside the new fields for older clients. Card session keys do not change: a phase's context is its old role.
 
+### Runs that outlive their process
+
+Every Factory session and phase run executes on the evented workflow engine, whatever `MASTRACODE_EXPERIMENTAL_AGENT` or the `experimentalAgent` setting say. Each agent step is a message on the `pubsub`. When the process running a step stops (a crash, a deploy, an out-of-memory kill), the run continues only if the pubsub hands that unacknowledged message to another consumer: a pubsub whose `redeliversUnacked` is `true`, such as `RedisStreamsPubSub` from `@mastra/redis-streams`. That holds at any process count, one included, because the restarted process picks the message up again.
+
+On any other pubsub, including the in-process default, a run whose process stops fails instead, and Factory logs a warning at startup saying so. The in-process default also delivers only within one process, so a Factory on it must run as a single process; the warning says that too. Factory sets no `recovery` option on the Mastra instance: the broker's redelivery is what continues a run.
+
+```typescript
+import { RedisStreamsPubSub } from '@mastra/redis-streams';
+
+new MastraFactory({ storage, pubsub: new RedisStreamsPubSub({ url: process.env.REDIS_URL }) });
+```
+
 ### Run cap and the run queue
 
 Each server process runs at most 10 automated runs at once. A run is a skill or prompt started on a card (`invokeSkill`), a message sent to a card's session (`sendMessage`), or pull request activity delivered to one (`signalActivity`). Runs past the cap wait, oldest first, until a slot frees. Raise or lower the cap with `dispatcher.maxInFlight`, or `MASTRACODE_DISPATCH_MAX_IN_FLIGHT` in the Mastra Code web server:
