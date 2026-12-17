@@ -49,12 +49,18 @@ jobs:
             });
 
             // Filter to only changeset files early. Pre mode moves already-released changesets
-            // into .changeset/pre/, which is not a new bump.
+            // into .changeset/pre/ unchanged, which is not a new bump. Any other change there is
+            // applied by the next stable release, so it must be checked like a new changeset.
+            const isReleaseArchive = file =>
+              file.status === 'renamed' &&
+              file.changes === 0 &&
+              /^\.changeset\/[^/]+\.md$/.test(file.previous_filename ?? '') &&
+              file.filename === file.previous_filename.replace('.changeset/', '.changeset/pre/');
             const changesetFiles = files.filter(
               file => file.filename.startsWith('.changeset/') && 
-                      !file.filename.startsWith('.changeset/pre/') &&
                       file.filename.endsWith('.md') &&
-                      file.status !== 'removed'
+                      file.status !== 'removed' &&
+                      !isReleaseArchive(file)
             );
 
             if (changesetFiles.length === 0) {

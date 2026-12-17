@@ -147,7 +147,16 @@ jobs:
         run: node --test .github/scripts/check-changeset-packages.test.mjs
 
       - name: Test release versioning
-        run: node --test .github/scripts/version-prerelease.test.mjs
+        run: node --test .github/scripts/version-prerelease.test.mjs .github/scripts/check-archived-changesets.test.mjs
+
+      # A stable release applies everything archived in .changeset/pre/, but the
+      # checks below only cover .changeset/*.md.
+      - name: Reject changes to archived changesets
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          BASE_SHA: ${{ needs.changes.outputs.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/check-archived-changesets.mjs "$BASE_SHA" "$HEAD_SHA"
 
       # Check all pending changesets, including on changeset-only PRs.
       - name: Reject unknown or ignored changeset packages
