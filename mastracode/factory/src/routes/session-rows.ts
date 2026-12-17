@@ -27,7 +27,7 @@ interface ProjectScope {
 
 type ViewerScope = ProjectScope & { userId: string };
 
-export interface SessionRowRouteDependencies {
+interface SessionRowRouteDependencies {
   /** The caller and the project in the `:id` param; throws the refusal otherwise. */
   resolveProject(input: OperationInput, ctx: OperationContext): Promise<ViewerScope>;
   auth: RouteAuth;
@@ -44,7 +44,6 @@ export interface SessionRowRouteDependencies {
 
 interface SessionFacts {
   seen: SeenSessions<RowSession>;
-  cards: readonly Card[];
   index: SessionRowIndex;
   viewer: SessionStatusViewer;
 }
@@ -76,7 +75,6 @@ async function sessionFacts(deps: SessionRowRouteDependencies, scope: ViewerScop
   const { parked } = live;
   return {
     seen,
-    cards,
     index,
     viewer: {
       viewerUserId: scope.userId,
@@ -143,12 +141,11 @@ export function sessionRowOperations(deps: SessionRowRouteDependencies): Factory
       effect: 'read',
       handle: async (input, ctx) => {
         const resolved = await deps.resolveProject(input, ctx);
-        const { seen, cards, index, viewer } = await sessionFacts(deps, resolved);
+        const { seen, index, viewer } = await sessionFacts(deps, resolved);
         return revalidated(
           hashedBody(
             sessionActivity({
               sessions: seen.sessions,
-              cards,
               cardSessionIds: index.cardSessionIds,
               runningSessionIds: viewer.runningSessionIds,
               parkedSessionIds: viewer.parkedSessionIds,
@@ -160,10 +157,6 @@ export function sessionRowOperations(deps: SessionRowRouteDependencies): Factory
       },
     }),
   ];
-}
-
-export function buildSessionRowRoutes(deps: SessionRowRouteDependencies): ApiRoute[] {
-  return sessionRowOperations(deps).map(operation => operationRoute(operation, deps));
 }
 
 export interface SessionRowRoutesDeps extends RouteDependencies {

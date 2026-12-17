@@ -21,7 +21,10 @@ import type { SessionRunSources, ThreadRun } from './session-runs.js';
 const PROJECT = 'fp1';
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 
-function row(sessionId: string, { userId = 'u1', visibility = 'org' as RowSession['visibility'] } = {}): RowSession {
+function row(
+  sessionId: string,
+  { userId = 'u1', visibility = 'org' }: { userId?: string; visibility?: RowSession['visibility'] } = {},
+): RowSession {
   return { id: sessionId, sessionId, userId, title: sessionId, visibility, updatedAt: new Date(0) };
 }
 
@@ -29,7 +32,10 @@ function row(sessionId: string, { userId = 'u1', visibility = 'org' as RowSessio
  * What the session routes ask for one reader: the sessions it sees, the sessions the project's cards name,
  * and those of them isolated under their own id.
  */
-function query(rows: RowSession[], { viewer = 'u1', cards = [] as string[], isolated = [] as string[] } = {}) {
+function query(
+  rows: RowSession[],
+  { viewer = 'u1', cards = [], isolated = [] }: { viewer?: string; cards?: string[]; isolated?: string[] } = {},
+) {
   const sessions = new ProjectSessions(rows);
   return {
     orgId: 'org1',

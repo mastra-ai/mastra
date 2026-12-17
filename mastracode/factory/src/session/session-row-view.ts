@@ -12,7 +12,6 @@ import type {
   SessionRowsQuery,
   SessionRowsResponse,
 } from '../routes/contracts.js';
-import type { Card } from '../storage/domains/work-items/base.js';
 import { isInFlight } from './session-rows.js';
 import type { CardSessionStatus, RowSession } from './session-rows.js';
 
@@ -155,19 +154,15 @@ function liveSessionCounts(statuses: Iterable<SessionRow['status']>): SessionAct
 
 export function sessionActivity(facts: {
   sessions: readonly RowSession[];
-  cards: readonly Card[];
-  /** The sessions `cards` name, by the id their rows go by. Defaults to each session ref's `sessionId`. */
-  cardSessionIds?: Iterable<string>;
+  /** The sessions the project's cards name, by the id their rows go by. */
+  cardSessionIds: Iterable<string>;
   runningSessionIds: ReadonlySet<string>;
   parkedSessionIds: ReadonlySet<string>;
   cardStatuses: ReadonlyMap<string, CardSessionStatus>;
   /** Each session's own status, for the sessions neither idle nor done. */
   sessionStatuses: ReadonlyMap<string, SessionActivityResponse['sessionStatuses'][string]>;
 }): SessionActivityResponse {
-  const known = new Set([
-    ...facts.sessions.map(session => session.sessionId),
-    ...(facts.cardSessionIds ?? facts.cards.flatMap(card => Object.values(card.sessions).map(ref => ref.sessionId))),
-  ]);
+  const known = new Set([...facts.sessions.map(session => session.sessionId), ...facts.cardSessionIds]);
   const sorted = (ids: Iterable<string>) => [...ids].toSorted((a, b) => a.localeCompare(b));
   const cards = [...facts.cardStatuses];
   const inFlight = cards.filter(([, { status }]) => isInFlight(status));
