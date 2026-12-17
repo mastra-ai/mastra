@@ -2645,7 +2645,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       expect(await engine.describe({ workItemId: item.id })).toMatchObject({ state: 'running' });
       await engine.runFailed(
         { ...card(item.id), role: 'work' },
-        { code: 'run_failed', attempt: 2, terminal: true, decisionId: 'kickoff-started', runKey: 'kickoff-started' },
+        { code: 'run_failed', attempt: 5, terminal: true, decisionId: 'kickoff-started', runKey: 'kickoff-started' },
       );
       expect(await engine.describe({ workItemId: item.id })).toMatchObject({
         state: 'needs_attention',
