@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TooltipProvider } from '../../../Tooltip';
 import { SignalActivity } from './signal-activity';
@@ -13,6 +13,24 @@ describe('SignalActivity', () => {
     const message = screen.getByText('1 repository at /workspace');
     expect(message.classList).not.toContain('truncate');
     expect(message.classList).toContain('break-words');
+  });
+
+  it('stays a plain line when the message is empty, with its detail read whole in the line', () => {
+    render(<SignalActivity kind="reminder" label="system-reminder" detail="/workspace/notes/today.md" message="" />);
+
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByText('/workspace/notes/today.md').classList).not.toContain('truncate');
+  });
+
+  it('opens onto the whole detail, which the line may cut, above the message', () => {
+    const path = '/workspace/packages/playground-ui/src/domains/chat/messages/system-reminder-badge.tsx';
+    render(<SignalActivity kind="reminder" label="system-reminder" detail={path} message={'Line one\nLine two'} />);
+
+    expect(screen.getAllByText(path)).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /System reminder/ }));
+
+    expect(screen.getAllByText(path)).toHaveLength(2);
+    expect(screen.getByText(/Line one/)).toBeTruthy();
   });
 
   it('opens onto the message with a copy for it when copyable', () => {

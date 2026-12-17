@@ -22,32 +22,48 @@ const signalIcons = {
   reminder: agentGlyph('notice'),
 } as const;
 
-/** A signal by name, its mode beside it. A message short enough to read in the line has no body to open. */
+/**
+ * A signal by name, its mode beside it. It opens only when it has more to show than its line: a message short enough
+ * to read there, or none at all, leaves nothing to open.
+ */
 export function SignalActivity({ kind, label, message, detail, mode, defaultOpen, copyable }: SignalActivityProps) {
   const Icon = signalIcons[kind];
   const name = humanize(label);
+  const hasMessage = message.trim() !== '';
   const lineHoldsMessage = detail === undefined && messagePreviewShowsAll(message);
+  const folds = hasMessage && !lineHoldsMessage;
 
   return (
     <SignalLine
       icon={<Icon aria-hidden />}
       label={name}
       notes={mode ? [mode] : undefined}
-      detail={lineHoldsMessage ? message || undefined : detail}
+      detail={lineHoldsMessage ? (hasMessage ? message : undefined) : detail}
       defaultOpen={defaultOpen}
       data-signal-kind={kind}
       aria-label={`Signal: ${name}`}
     >
-      {lineHoldsMessage ? undefined : <SignalMessage message={message} copyable={copyable} />}
+      {folds ? <SignalBody detail={detail} message={message} copyable={copyable} /> : undefined}
     </SignalLine>
   );
 }
 
-function SignalMessage({ message, copyable }: { message: string; copyable?: boolean }) {
-  if (copyable) return <ToolCallOutput text={message.trim()} />;
+/** The detail the line may cut, read whole, then the message. */
+function SignalBody({ detail, message, copyable }: { detail?: string; message: string; copyable?: boolean }) {
   return (
-    <Txt tone="muted" className="break-words whitespace-pre-wrap">
-      {message}
-    </Txt>
+    <>
+      {detail && (
+        <Txt variant="meta" font="mono" tone="muted" className="break-all">
+          {detail}
+        </Txt>
+      )}
+      {copyable ? (
+        <ToolCallOutput text={message.trim()} />
+      ) : (
+        <Txt tone="muted" className="break-words whitespace-pre-wrap">
+          {message}
+        </Txt>
+      )}
+    </>
   );
 }

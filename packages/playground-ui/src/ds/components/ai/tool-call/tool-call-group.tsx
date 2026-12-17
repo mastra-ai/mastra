@@ -51,9 +51,9 @@ export function ToolCallGroup({ steps, leading, children }: ToolCallGroupProps) 
           <ActivityIcon>
             <IconArrowsHide aria-hidden className="size-icon-sm text-subtle-foreground" />
           </ActivityIcon>
-          <ActivityLabel>{title}</ActivityLabel>
+          <ActivityLabel className="shrink-0">{title}</ActivityLabel>
           {live && live.description ? (
-            <ActivityLabel className="max-w-none min-w-0 shrink">{live.description}</ActivityLabel>
+            <ActivityLabel>{live.description}</ActivityLabel>
           ) : (
             live && live.detail && <ActivityDetail>{live.detail}</ActivityDetail>
           )}

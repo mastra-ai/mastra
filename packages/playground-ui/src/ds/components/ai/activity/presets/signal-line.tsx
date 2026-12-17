@@ -19,7 +19,7 @@ export function SignalLine({ badges, notes = [], ...props }: SignalLineProps) {
       <>
         {badges}
         {notes.map(note => (
-          <ActivityDetail key={note} className="shrink-0">
+          <ActivityDetail key={note} className="shrink-0 basis-auto">
             {note}
           </ActivityDetail>
         ))}
